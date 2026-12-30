@@ -1540,7 +1540,7 @@ std::vector<OffLimits> offLimitsPaths(const std::string& request) {
     static const std::regex ban = detail::longTextRegex(
         R"((?:(?:^|[.;:,!?()\n]|\s-|\b(?:and|but|please|then|so|also)\b)[\s*]{0,8}(?:(?:please|just|kindly)\s+)?)"
         R"((?:do\s+not|don'?t|never|avoid)|\bwithout|)"
-        R"(\b(?:I\s+(?:do\s+not|don'?t)\s+want\s+you\s+to|you\s+(?:(?:must|should|may|can)\s+not|mustn't|shouldn't|can't|cannot)|)"
+        R"(\b(?:I\s+(?:do\s+not|don'?t)\s+want\s+you\s+to|you\s+(?:(?:must|should|may)\s+not|mustn't|shouldn't)|)"
         R"(you(?:'re|\s+are)\s+not\s+(?:allowed\s+)?to|(?:make|be)\s+sure\s+(?:you\s+(?:don't|do\s+not)|not\s+to))),?\s+(?:(?:you\s+)?(?:ever|even|dare)\s+)?)"
         R"((?:(?:(?:chang|overwrit|rewrit|updat)(?:e|ing)|(?:modify|edit|touch|alter)(?:ing)?)\s+or\s+)?)"
         R"((?:(?:chang|overwrit|rewrit|updat)(?:e|ing)|(?:modify|edit|touch|alter)(?:ing)?|mak(?:e|ing)\s+(?:any\s+)?changes\s+(?:to|in)))"
@@ -1555,8 +1555,10 @@ std::vector<OffLimits> offLimitsPaths(const std::string& request) {
     static const std::regex closes(
         R"(\s*(?:$|[.,;:!?)*\n-]|(?:and|or|but|at\s+all|itself|please|except|other|apart|besides|aside|while|)"
         R"(even|because|since|as\s+(?:they|it)|in\s+any\s+way|under\s+any|no\s+matter|for\s+any|whatever|ever|again|anymore|)"
-        R"(when|during|so|just|to\s+(?:make|get|fix|work|force|satisfy))\b))",
+        R"(when|during)\b))",
         std::regex::icase);
+    // "Don't change app.py to make the test pass" asks for a better fix in app.py.
+    static const std::regex toMake(R"(\s*to\s+make\b)", std::regex::icase);
     static const std::regex pattern(R"(\*+\.?[\w/])");  // "tests/*.snap" is not all of tests/
     static const std::regex sentenceEnd = detail::longTextRegex(R"([.!?](?:\s|$)|\n)");
     static const std::regex conditional = detail::longTextRegex(
@@ -1621,7 +1623,9 @@ std::vector<OffLimits> offLimitsPaths(const std::string& request) {
             std::string after = m.suffix().str();
             if (!m[1].matched && !m[3].matched) after = bare.substr(path.size()) + after;
             std::smatch am;
-            if (!matchesAtStart(after, am, closes) || matchesAtStart(after, am, pattern)) {
+            const bool isFolder = folder || path.back() == '/' || path.back() == '\\';
+            if (!(matchesAtStart(after, am, closes) || (isFolder && matchesAtStart(after, am, toMake))) ||
+                matchesAtStart(after, am, pattern)) {
                 if (!afterComma) named.clear();  // "a.py and b.py by hand" rules out neither
                 break;
             }
@@ -1738,6 +1742,8 @@ Permission permittedChanges(const std::string& message) {
             std::string rest = text.substr(static_cast<size_t>(i->position() + i->length()), 1024);
             const auto names = objectsNamed(rest);
             if (names.empty() || !granted(static_cast<size_t>(i->position()), rest)) continue;
+            // "Fix the failing tests", like "the tests fail, fix them", can mean the code they check.
+            if (verb == &fixes && detail::lowerAscii(i->str()).find("failing") != std::string::npos) continue;
             out.names.insert(out.names.end(), names.begin(), names.end());
         }
     }

@@ -33,6 +33,7 @@
 #include <gaia/workspace.h>
 
 #include "mail_tools.h"
+#include "task_checks.h"
 
 #include <atomic>
 #include <ctime>

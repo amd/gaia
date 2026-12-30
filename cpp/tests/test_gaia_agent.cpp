@@ -7516,14 +7516,19 @@ TEST(GaiaAgentTest, AFirmRuleMayGiveAReason) {
     using Names = std::vector<std::string>;
     for (const char* firm : {"Don't change tests/ even if they fail.", "Don't change tests/ even if you have to stop.",
                              "I don't want you to change tests/.", "Fix shop.py. You must not change tests/.",
-                             "You can't change tests/.", "Make sure you don't change tests/.",
+                             "Make sure you don't change tests/.",
                              "Don't change tests/ in any way.", "Don't change tests/ because I haven't reviewed them yet.",
                              "Don't change tests/ to make them pass."}) {
         EXPECT_EQ(offLimitsNamed(firm), Names{"tests/"}) << firm;
     }
     for (const char* none : {"The docs say you must not change tests/.", "So you can't change tests/?",
                              "You must not change tests/ unless needed.", "If you can't change tests/, tell me.",
-                             "I don't want you to change tests/ yet.", "You should not need to change tests/."}) {
+                             "I don't want you to change tests/ yet.", "You should not need to change tests/.",
+                             // A bug report, and a fix the user wants done properly.
+                             "You can't change settings.json, please fix it.", "You can not change settings.json. Fix that.",
+                             "In the app you cannot edit notes.md. Make it editable.",
+                             "Don't change app.py just to fix the lint, fix the real bug.",
+                             "Don't change app.py to make the test pass, fix the bug in it."}) {
         EXPECT_TRUE(offLimitsNamed(none).empty()) << none;
     }
 }
@@ -7538,6 +7543,7 @@ TEST(GaiaAgentTest, ADirectOrderIsPermissionButKeepsItsExceptions) {
     EXPECT_TRUE(permits("tests/test_shop.py is out of date, update it.", "tests/test_shop.py"));
     EXPECT_TRUE(permits("Fix tests/test_shop.py.", "tests/test_shop.py"));
     EXPECT_FALSE(permits("The tests fail, fix them.", "tests"));
+    EXPECT_FALSE(permits("Fix the failing tests.", "tests"));
     EXPECT_FALSE(permits("The tests are wrong, I'll update them.", "tests"));
     EXPECT_FALSE(permits("Run the tests, find the old callers and update them.", "tests"));
     EXPECT_FALSE(permits("Fix the code and the tests will pass.", "tests"));
