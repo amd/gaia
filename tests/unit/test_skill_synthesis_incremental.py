@@ -23,7 +23,7 @@ import numpy as np
 import pytest
 
 from gaia.agents.base.memory import MemoryMixin
-from gaia.agents.base.memory_store import MemoryStore
+from gaia.agents.base.memory_store import _SCHEMA_VERSION, MemoryStore
 from gaia.agents.base.procedural_memory import ProceduralMemoryMixin
 from gaia.agents.base.skill_synthesis import reconcile_and_store
 
@@ -663,7 +663,7 @@ class TestOldStore:
             version = store._conn.execute(
                 "SELECT version FROM schema_version ORDER BY version DESC LIMIT 1"
             ).fetchone()[0]
-            assert version == 9
+            assert version == _SCHEMA_VERSION
             assert store.get_synthesis_watermark() is None
             assert store.get_synthesis_marks() == {}
             assert len(store.iter_sessions()) == 3  # history survived

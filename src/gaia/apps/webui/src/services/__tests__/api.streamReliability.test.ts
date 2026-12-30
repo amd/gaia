@@ -12,6 +12,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { attachToRun, sendMessageStream, type StreamCallbacks } from '../api';
+import { onUnexpected } from '../../utils/unexpectedErrors';
 
 const encoder = new TextEncoder();
 
@@ -55,6 +56,25 @@ describe('chat stream idle watchdog (E4)', () => {
     afterEach(() => {
         vi.useRealTimers();
         vi.unstubAllGlobals();
+    });
+
+    it.each(['send', 'attach'])('keeps the originating chat on unexpected errors from %s', async (mode) => {
+        const s = openStream();
+        fetchMock().mockResolvedValue(s.response);
+        const cb = callbacks();
+        const heard = vi.fn();
+        const stop = onUnexpected(heard);
+        try {
+            if (mode === 'send') sendMessageStream('origin', 'hi', cb);
+            else attachToRun('origin', cb);
+            s.send({ type: 'error', unexpected: true, content: 'Turn failed' });
+            s.close();
+            await vi.advanceTimersByTimeAsync(0);
+            expect(cb.onError).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: 'Turn failed' }));
+            expect(heard).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId: 'origin', text: 'Turn failed' }));
+        } finally {
+            stop();
+        }
     });
 
     it('ends a stream that goes silent for 30 s with a stalled error', async () => {

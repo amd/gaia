@@ -1144,7 +1144,11 @@ def search_conversations(
     limit: int = Query(20, ge=1, le=100),
 ) -> List[Dict]:
     """Full-text search across all conversations."""
-    return _get_store().search_conversations(query, limit=limit)
+    turns = _get_store().search_conversations(query, limit=limit)
+    for turn in turns:
+        # The native request time is internal to the agent's forget filter.
+        turn.pop("asked_at", None)
+    return turns
 
 
 @router.get(

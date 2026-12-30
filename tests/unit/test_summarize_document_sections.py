@@ -62,8 +62,10 @@ class _Host(RAGToolsMixin):
 def summarize():
     saved = dict(_TOOL_REGISTRY)
 
-    def build(chat, pages, *, damaged=(), cached=True):
+    def build(chat, pages, *, damaged=(), partly_read=(), cached=True):
         host = _Host(chat, pages)
+        if partly_read:
+            host.rag.file_metadata[DOC]["partly_read_pages"] = list(partly_read)
         if damaged:
             metadata = host.rag.file_metadata[DOC]
             metadata["damaged_pages"] = list(damaged)
@@ -108,6 +110,17 @@ def test_damaged_page_is_reported_with_every_summary(
     if field == "section_summaries":
         assert result["pages_covered"] == ["1"]
         assert result["pages_missing"] == ["3"]
+
+
+def test_a_partly_read_page_makes_the_summary_partial(summarize):
+    chat = _Chat()
+    tool = summarize(chat, pages=3, partly_read=[2])
+    result = tool(file_path=DOC, max_words_per_section=1000)
+
+    assert result["status"] == "partial"
+    assert result["partly_read_pages"] == "2"
+    assert "damaged_pages" not in result
+    assert "Page 2 is damaged and only partly read." in result["note"]
 
 
 def test_summary_coverage_leaves_a_gap_for_a_damaged_middle_page(summarize):

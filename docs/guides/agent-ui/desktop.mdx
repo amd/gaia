@@ -152,10 +152,12 @@ The shortcut works while you're typing in a page in the pane too.
   over https; `localhost:5173`, `127.0.0.1` and other addresses on this PC
   open over http, so local dev servers work as typed.
 - **Back, Forward and Reload.** Reload turns into **Stop** while a page loads.
-- **A frozen page doesn't hold you up.** If a page stops answering when you or
-  GAIA open another address in its tab, it is ended after about 10 seconds and
-  the new page loads. Anything typed into the frozen page is lost. Back, Forward
-  and Reload don't end a frozen page; open an address instead.
+- **A frozen page doesn't hold you up.** If a page stops answering, press
+  **Reload**, go **Back** or **Forward**, or open an address, the same one or
+  another. The frozen page is ended after about 10 seconds and the page you asked
+  for loads. GAIA does the same when it opens an address, and says so. Anything
+  typed into the frozen page is lost. A page that still answers is never reloaded
+  by GAIA opening its address again, so text typed in it stays.
 - **Developer tools** opens Chromium's DevTools docked at the bottom of the
   page, inspecting that page rather than GAIA.
 - **Responsive** shows the page at a phone, tablet or laptop size, at a width
@@ -425,6 +427,9 @@ in this example.
   possible server. Check which step was running before giving it more time.
   A timed-out check that may have started a server stops polling. The browser
   serves a page from its folder instead of opening a `file://` link.
+- **Commands that never end.** In Ask and Auto, GAIA also refuses commands that
+  only stop when someone stops them, such as `tail -f app.log`, and uses one that
+  ends, such as `tail -n 50 app.log`.
 - **Servers belong to the app, not one chat.** Any chat's GAIA can use a
   running server. **Dev servers** names the chat that started each one, and
   deleting a chat stops the servers no other chat has asked for. GAIA in one
@@ -433,6 +438,101 @@ in this example.
 - **Quitting GAIA stops every dev server.** If GAIA crashes, the next launch
   stops the servers it left running, checking each process is still the one
   it started.
+
+</Accordion>
+
+</AccordionGroup>
+
+## Send feedback
+
+Select **Send feedback**, the speech-bubble button at the top of the sidebar
+or near **Settings** when the sidebar is collapsed. Describe the problem or
+your idea, review what you’re sharing and select **Send**.
+Your feedback goes to the GAIA team without an account or installation ID.
+
+<AccordionGroup>
+
+<Accordion title="What is sent, what GAIA masks and what you can leave out">
+
+- **Your message goes with five details:** the GAIA version, your system, the
+  model, the agent program, and whether you use the desktop app or a browser.
+  They are listed under **Sent with your message**. Select one to leave it
+  out; select it again to add it back. A model you added yourself is sent as
+  "custom model".
+- **You choose what to attach.** You can add **This chat**, **Recent logs**
+  and **PC specs and settings**. After **Report this**, choose **The error**
+  to include it. Long errors and logs can be shortened. Read each attachment in
+  the preview before sending.
+- **GAIA masks sensitive text on your PC.** In chats, logs, error reports and
+  system details, it removes keys it recognizes, email addresses and your home
+  folder. In the settings, web addresses, accounts, file paths and cloud
+  providers you added show only as "(set)". Chats and logs can still name
+  files or people. GAIA also removes recognized keys and your home folder
+  from your message. If the text changes, GAIA shows you the result and waits
+  for you to press **Send** again.
+- **Want a reply?** Add your email.
+- **How long it is kept.** Your email and everything you attach (chat, logs,
+  error, PC specs, files) are deleted after 90 days. Your message and the app
+  details stay until someone deletes them, and the team may turn a message into
+  a public GitHub issue. To have a report deleted, email
+  [gaia@amd.com](mailto:gaia@amd.com) with the reference number shown after
+  you send.
+- **Your internet address isn't kept with the report.** Like any website, the
+  server sees it. To limit abuse it keeps a one-way code made from it, apart
+  from the reports, and deletes it within two days.
+
+</Accordion>
+
+<Accordion title="Add a screenshot, images or documents">
+
+- **Include a screenshot of GAIA** adds a picture of GAIA's own window, taken
+  just before the feedback window opened. It is off until you tick it, and shows
+  as a small picture you can select to enlarge. Clear the checkbox to leave it
+  out of the report. You can add it back while the feedback window is open.
+  The picture excludes pages in the browser pane. Only the desktop app offers it.
+- **Add image or document** takes PNG, JPEG and WebP images, and PDF, Word,
+  PowerPoint, Excel, text, Markdown, log and CSV files. You can also drag files
+  in, or paste an image.
+- **Limits:** 4 files, 1.5 MB each and 3 MB together, the screenshot included.
+  GAIA makes images smaller and saves them as JPEG, which also drops where a
+  photo was taken.
+- **Check files and screenshots before sending.** GAIA can't remove names,
+  keys or private details from them. A document also keeps its own details, such
+  as the author's name. GAIA keeps the files you add in memory while you work on
+  the report.
+
+</Accordion>
+
+<Accordion title="How to report a failed answer or an unexpected error">
+
+- **Report this** under a failed answer opens the feedback window as a bug
+  report. You can include a screenshot, images and documents.
+- **GAIA can also offer to open the window** after a crash or an answer that
+  failed for no known reason. The offer appears once per error until GAIA
+  restarts. Problems with their own fix, such as no model, no credit or
+  Internet off, don't trigger an offer.
+- **Nothing is sent by itself.** **Send feedback** opens the window with the
+  error in it, where you can read it or take it out.
+- **To turn it off,** select **Don't show this on errors**. To turn it back on,
+  use **Offer to send feedback after an error** in **Settings → Safety and privacy → Privacy**. The
+  command line follows the same setting.
+
+</Accordion>
+
+<Accordion title="If it can't be sent">
+
+- **Your text stays** in the window until it is sent, even after you close
+  GAIA. Attachments and files are not kept, so you choose them again.
+- **Local only, Offline, or Internet off for the chat:** GAIA sends nothing and
+  says which one is on.
+- **The inbox can't take files right now.** Remove them and send the message
+  alone, or try again the next day.
+- **The team's inbox isn't open or is paused, or a company network refuses the
+  connection.** Select **Copy text**
+  to copy the message as shown in the preview, with GAIA's masking applied.
+  Review the text before using **Report on GitHub**. GitHub issues are public.
+- **From another device:** you can send feedback only on the PC running GAIA.
+- **From a terminal:** use [`gaia feedback`](/reference/cli#feedback-command).
 
 </Accordion>
 
@@ -610,42 +710,61 @@ The version list only shows releases that have an installer for your current pla
 
 ## Uninstall
 
+If you want to free space, remove individual models **before** uninstalling.
+Open **Settings → Models → Model provider → Manage downloads and disk space**.
+Other apps may use the same files. Removing the app or deleting `~/.gaia`
+can leave models in the shared Hugging Face cache or a separate folder you
+chose during setup.
+
+To remove GAIA data such as chats and settings, back up what you want to keep
+and close the app. Check what will be removed before confirming. The
+[cleanup guide](/guides/install#tiered-cleanup-with-gaia-uninstall) explains
+which files each option removes. For a desktop installer, follow the
+[steps for your platform](/guides/install#uninstalling). For npm, use the
+preview in the npm tab. If you installed the GAIA terminal, its preview
+lists the affected files without changing them.
+
+```bash
+gaia uninstall --purge --dry-run
+```
+
 On Windows, uninstall via Windows Settings → Apps → Installed apps → GAIA. [Uninstalling](/guides/install#uninstalling) covers every platform and what is kept.
 
 <Accordion title="Ubuntu, npm and Python CLI uninstall commands">
 
-On Ubuntu, `sudo apt remove gaia-desktop`.
+Removing the Ubuntu package leaves your personal data in place.
+
+```bash
+sudo apt remove gaia-desktop
+```
 
 <Tabs>
   <Tab title="npm">
-    ```bash
-    npm uninstall -g @amd-gaia/agent-ui
+    After the first full launch of `gaia-ui`, use the installed copy to preview
+    cleanup even if your terminal cannot find `gaia`.
+
+    <CodeGroup>
+    ```powershell Windows (PowerShell)
+    & "$HOME\.gaia\venv\Scripts\gaia.exe" uninstall --purge --dry-run
     ```
 
-    To also remove all GAIA data (sessions, config, downloaded models):
+    ```bash macOS and Linux
+    ~/.gaia/venv/bin/gaia uninstall --purge --dry-run
+    ```
+    </CodeGroup>
+
+    Removing just the npm package keeps your chats, settings and models.
 
     ```bash
-    # macOS / Linux
-    rm -rf ~/.gaia
-
-    # Windows (PowerShell)
-    Remove-Item -Recurse -Force "$env:USERPROFILE\.gaia"
+    npm uninstall -g @amd-gaia/agent-ui
     ```
   </Tab>
 
   <Tab title="Python CLI">
+    Uninstalling the Python package also keeps your personal data.
+
     ```bash
     uv pip uninstall amd-gaia
-    ```
-
-    To also remove all GAIA data:
-
-    ```bash
-    # macOS / Linux
-    rm -rf ~/.gaia
-
-    # Windows (PowerShell)
-    Remove-Item -Recurse -Force "$env:USERPROFILE\.gaia"
     ```
   </Tab>
 </Tabs>

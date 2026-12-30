@@ -1462,6 +1462,9 @@ class ChatAgent(
             damaged = damaged_documents(self.rag, indexed)
             if damaged:
                 lines.append(f"[{damaged_documents_note(damaged)}]")
+            partly = damaged_documents(self.rag, indexed, "partly_read_pages")
+            if partly:
+                lines.append(f"[{damaged_documents_note(partly, partly_read=True)}]")
         failed_paths = {os.path.realpath(path) for path in restore_failures}
         not_loaded = [
             path

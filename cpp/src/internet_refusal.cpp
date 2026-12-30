@@ -1366,6 +1366,7 @@ bool offlineLineGoesOnline(const std::string& asked) {
         R"((?:install|reinstall|upgrade|update|download|search|add|fetch|tap|source|dist-upgrade|full-upgrade)\b)"
         R"(|pacman\s+-S|(?:install|update|find|save)-(?:module|package|script)\b|start-bitstransfer\b|bitsadmin\b)"
         R"(|certutil\b.*-urlcache|aria2c\b|(?:huggingface-cli|hf)\s+(?:download|upload|login)\b|ollama\s+(?:pull|push)\b)"
+        R"(|gaia(?:\.exe|\.cli)?['"]?\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?)*feedback(?=$|[\s;&|)'"`<>]))"
         R"(|gh\s|ssh\b|scp\b|sftp\b|ftp\b|rsync\b|nc\b|ncat\b|telnet\b|socat\b)"
         R"(|nslookup\b|dig\b|ping\b|traceroute\b|tracert\b|/dev/(?:tcp|udp)/)"
         R"(|(?:https?|all|ftp)_proxy=)"

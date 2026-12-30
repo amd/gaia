@@ -690,7 +690,9 @@ agent. These scores do not measure native document search.
 ### Editing and upscaling local images
 
 Use `--enable-sd-edit-tools` or pass `enable_sd_edit_tools=True` to
-`gaiapy.GaiaAgent`. Keep media and image tools enabled. The agent checks
+`gaiapy.GaiaAgent`. If media is off in GAIA's settings, either form turns it
+on for the run; on the command line, passing `--no-media` or
+`--no-image-generation` still withholds the tools. The agent checks
 the source against its read permissions and asks for approval. It sends
 the image only to a local Lemonade server with the selected model already
 downloaded.
@@ -711,7 +713,9 @@ files it created for that request.
 
 Install a TRELLIS model in local Lemonade. Start the native agent with
 `--enable-3d-tools` or pass `enable_3d_tools=True` to `gaiapy.GaiaAgent`.
-Leave image generation and media enabled. Fast mode omits the tool.
+If media is off in GAIA's settings, either form turns it on for the run;
+on the command line, `--no-media` or `--no-image-generation` still
+withholds the tools. Fast mode omits the tool.
 
 Ask the agent to make a 3D model from an image in an allowed folder.
 `generate_3d_model` requests approval to read the image and save a new

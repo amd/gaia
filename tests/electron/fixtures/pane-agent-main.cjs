@@ -117,6 +117,8 @@ app.whenReady().then(async () => {
     res.setHeader("Content-Type", "text/html").end(
       req.url === "/form"
         ? `<!doctype html><title>Form</title><input aria-label="Draft" oninput="onbeforeunload = (e) => e.preventDefault()"><a href="/next">Next</a>`
+        : req.url === "/stuck" // freezes by itself each time it is loaded again
+        ? `<!doctype html><title>Stuck</title>Works once<script>if (sessionStorage.seen) setTimeout(() => { for (;;); }, 100); sessionStorage.seen = 1;</script>`
         : `<!doctype html><title>${req.url}</title><p>This is ${req.url}</p>`
     )
   );
@@ -332,6 +334,46 @@ app.whenReady().then(async () => {
   const jump = /(g\d+e\d+)\W+button\W+Late/.exec(after.said.join());
   if (jump) await turn(["browser_click", { ref: jump[1] }]);
   const frozen = { said: after.said.join(), orders };
+  // The same address again, with text typed in a form that warns before it is left: kept while the page answers.
+  const formUrl = `http://127.0.0.1:${unsavedPort}/form`;
+  const page = () => pane.getHost().shownTab().view.webContents;
+  const freeze = () => page().executeJavaScript("setTimeout(() => { for (;;); }); 0");
+  const draftText = () => page().executeJavaScript("document.querySelector('input').value");
+  const writeDraft = async (said) => turn(["browser_type", { ref: /(g\d+e\d+)\W+\w+\W+Draft/.exec(said)[1], text: "Pat" }]);
+  chat = "chat-pane-reopen";
+  pane.getHost().setView(chat, true);
+  // The second address opens in GAIA's own tab, which the form then follows.
+  for (const at of ["first", "second"]) await turn(["browser_open", { url: `http://127.0.0.1:${unsavedPort}/${at}` }]);
+  await writeDraft((await turn(["browser_open", { url: formUrl }])).said.join());
+  const reopened = { alive: (await turn(["browser_open", { url: formUrl }])).said.join(), kept: await draftText() };
+  await freeze();
+  reopened.read = (await turn(["browser_snapshot", {}])).said.join();
+  reopened.same = (await turn(["browser_open", { url: formUrl }])).said.join();
+  reopened.cleared = await draftText();
+  // Reload and Back, as the user presses them.
+  for (const [action, path] of [["reload", "/form"], ["back", "/second"]]) {
+    await writeDraft((await turn(["browser_open", { url: formUrl }])).said.join());
+    await freeze();
+    const loaded = new Promise((done) => page().once("did-navigate", (_event, url) => done(url)));
+    pane.getHost().history(pane.getHost().shownTab().state.id, action);
+    const landed = await Promise.race([loaded, new Promise((done) => setTimeout(done, 20_000, "nowhere"))]);
+    reopened[action] = landed.endsWith(path) && (await page().executeJavaScript("document.body.innerText + location.pathname"));
+  }
+  // Back from a frozen page that doesn't warn before it is left, as the user and as GAIA.
+  const visit = (path) => turn(["browser_open", { url: `http://127.0.0.1:${unsavedPort}/${path}` }]);
+  await visit("third");
+  await freeze();
+  const shown = new Promise((done) => page().once("did-navigate", (_event, url) => done(url)));
+  pane.getHost().history(pane.getHost().shownTab().state.id, "back");
+  await Promise.race([shown, new Promise((done) => setTimeout(done, 20_000))]);
+  reopened.plainBack = await Promise.race([page().executeJavaScript("document.body.innerText"), new Promise((done) => setTimeout(done, 3_000, "no answer"))]);
+  await visit("fourth");
+  await freeze();
+  reopened.agentBack = (await turn(["browser_back", {}])).said.join();
+  // A page that freezes again after its reload: said once, with no third try suggested.
+  await visit("stuck");
+  await freeze();
+  reopened.again = (await visit("stuck")).said.join();
   // A form that warns before it is left: GAIA stays, and opens the next address beside it.
   const form = `http://127.0.0.1:${unsavedPort}/form`;
   const tabs = () => pane.getHost().listTabs(chat).tabs.map((t) => `${t.active ? "*" : ""}${new URL(t.url).pathname}`);
@@ -347,7 +389,7 @@ app.whenReady().then(async () => {
   unsaved.stayed = tabs();
   unsaved.open = (await turn(["browser_open", { url: `http://127.0.0.1:${unsavedPort}/other` }])).said.join();
   unsaved.tabs = tabs();
-  console.log(`FIXTURE ${JSON.stringify({ gaiaPort, strangerPort, shopPort, refused, opened, chosen, acted, followed, long, store, flat, unsaved, riskyPort, risky, frozen, slow, slowVisits, framesPort, cardPort, framed })}`);
+  console.log(`FIXTURE ${JSON.stringify({ gaiaPort, strangerPort, shopPort, refused, opened, chosen, acted, followed, long, store, flat, unsaved, riskyPort, risky, frozen, reopened, slow, slowVisits, framesPort, cardPort, framed })}`);
   // quit() would wait on the box the last page left open.
   app.exit(0);
 }).catch((err) => {

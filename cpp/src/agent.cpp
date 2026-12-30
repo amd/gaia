@@ -218,6 +218,7 @@ void Agent::applyFollowups(const std::deque<std::string>& batch, std::vector<Mes
                 "this addition: it replaces your previous draft above, which the user will not see.";
         }
         messages.push_back(std::move(m));
+        onFollowupTaken(text);
         if (followupTakenCallback_) followupTakenCallback_(text);
         console_->printInfo("Picked up your follow-up: " + text);
     }
@@ -1439,6 +1440,11 @@ void Agent::ensureTurnModelLoaded(const AgentConfig& cfg) {
         lemonade_.keepModelWindow(cfg.modelId, turnWindowRetry_.size);
     } else {
         lemonade_.ensureModelLoaded(cfg.modelId);
+    }
+    if (cpuNoticeModel_ == cfg.modelId) return;
+    cpuNoticeModel_ = cfg.modelId;
+    if (const auto notice = lemonade_.cpuOnlyNotice(cfg.modelId)) {
+        console_->printKeyedWarning(notice->message, notice->key, notice->params);
     }
 }
 

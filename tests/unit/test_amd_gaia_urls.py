@@ -24,6 +24,8 @@ _ALLOWLIST = {
     "https://amd-gaia.ai/docs",
     "https://amd-gaia.ai/install.ps1",
     "https://amd-gaia.ai/install.sh",
+    # The feedback intake (workers/admin), an API route rather than a page.
+    "https://amd-gaia.ai/api/feedback",
 }
 _SCAN_EXTENSIONS = {
     ".py",

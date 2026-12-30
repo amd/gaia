@@ -235,6 +235,27 @@ def test_a_question_finds_its_guide_section(topic, title_part):
     ]
 
 
+def test_sending_feedback_help_shows_where_to_start():
+    topic = "How can I send feedback?"
+    found = app_help.search(topic, ("agent_ui",), app_help.named_places(topic))
+    assert "speech-bubble button" in found[0].text
+    assert "sidebar" in found[0].text and "**Settings**" in found[0].text
+    assert "**Send**" in found[0].text
+
+
+def test_feedback_help_explains_what_gaia_masks():
+    topic = "What does GAIA mask before sending feedback?"
+    found = app_help.search(topic, ("agent_ui",), app_help.named_places(topic))
+    assert any("keys it recognizes" in section.text for section in found)
+
+
+def test_feedback_file_help_explains_what_to_check():
+    topic = "Can GAIA remove private details from files and screenshots?"
+    found = app_help.search(topic, ("agent_ui",), app_help.named_places(topic))
+    assert "GAIA can't remove names" in found[0].text
+    assert "Clear the checkbox" in found[0].text
+
+
 def test_internet_off_help_includes_the_limits_of_the_filter():
     topic = "What does Internet off block?"
     found = app_help.search(topic, ("agent_ui",), app_help.named_places(topic))

@@ -419,6 +419,9 @@ class GaiaConfig:
             from its view, in every harness mode. ``GAIA_HISTORY_COMPACTION``
             (``on`` or ``off``) overrides it. See
             :mod:`gaia.agents.base.history_compaction`.
+        feedback_after_errors: After an unexpected error, the apps offer to send
+            feedback about it and ``gaia`` prints a line naming ``gaia feedback``.
+            Nothing is sent by itself either way.
         developer_mode: Let GAIA work on its own source: the flagship loads
             its engineering skill and tools. Runs only on a DeepSeek model
             served by Fireworks; see :mod:`gaia.developer_mode`.
@@ -504,6 +507,7 @@ class GaiaConfig:
     read_aloud_auto: bool = False
     dynamic_tools: bool = True
     history_compaction: bool = True
+    feedback_after_errors: bool = True
     developer_mode: bool = False
     developer_coder: str = "gaia"
     developer_coder_model: Optional[str] = None

@@ -5,12 +5,14 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import struct
 import sys
 import zlib
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -441,3 +443,36 @@ def test_benchmark_driver_keeps_earlier_approvals_on_a_resumed_run(
     assert [(e["task"], e["choice"]) for e in log[1:]] == [
         ("t2", "Allow for this chat")
     ]
+
+
+# ── cdp ──────────────────────────────────────────────────────────────────
+
+
+def test_a_pane_page_is_never_taken_for_the_app(monkeypatch):
+    cdp, launch = _load("cdp"), _load("launch_isolated")
+    listed = [
+        {"type": "page", "url": url, "webSocketDebuggerUrl": "ws://127.0.0.1:1/pane"}
+        for url in (
+            "gaia-page://0123/solar/index.html",
+            "http://localhost:5173/index.html?api=http://127.0.0.1:9999/api",
+        )
+    ]
+    monkeypatch.setattr(
+        cdp.urllib.request,
+        "urlopen",
+        lambda *a, **k: io.BytesIO(json.dumps(listed).encode()),
+    )
+    with pytest.raises(SystemExit, match="no window yet"):
+        cdp.Page(9333)
+    assert launch.backend_port(9333) is None
+
+    app = "file:///C:/GAIA/dist/index.html?api=http%3A%2F%2F127.0.0.1%3A4200%2Fapi"
+    listed.append(
+        {"type": "page", "url": app, "webSocketDebuggerUrl": "ws://127.0.0.1:2/app"}
+    )
+    assert launch.backend_port(9333) == 4200
+    connect = MagicMock(side_effect=ConnectionRefusedError)
+    monkeypatch.setattr(cdp.socket, "create_connection", connect)
+    with pytest.raises(ConnectionRefusedError):
+        cdp.Page(9333)
+    assert connect.call_args.args == (("127.0.0.1", 2),)
