@@ -2657,6 +2657,10 @@ TEST(ForgottenTurns, TwoDigitsCanBePartOfAForgottenCodeWithoutHidingSoftwareName
 TEST(ForgottenTurns, OldChatsCanRepeatTheForgottenWordInTheDeletionReply) {
     for (const bool sensitive : {false, true}) {
         for (const char* reply : {"Done, I've erased marigold from memory.", "I've removed marigold from memory.",
+                                  "Got it, I've erased marigold from memory.", "Sure, I've removed marigold.",
+                                  "I've successfully removed marigold from memory.",
+                                  "Alright, I've permanently deleted 'marigold' from memory.",
+                                  "I've erased 'marigold' from memory.",
                                   "I deleted marigold.", "I have forgotten marigold.",
                                   "Marigold has been removed from memory.", "Marigold was deleted.",
                                   "All set. I've removed marigold from memory.",
@@ -2701,14 +2705,147 @@ TEST(ForgottenTurns, OldDeletionRepliesNeedARequestAboutThatSubjectInTheSameChat
     c.after("old", "assistant", "Forgotten. Plant marigold seeds in April.");
     c.after("other", "user", "Forget my locker code word.");
     c.after("other", "assistant", "Forgotten.");
+    c.after("garden", "user", "Forget my locker code word.");
+    c.after("garden", "assistant", "Sure, I've removed 'marigold' from the planting list.");
     EXPECT_TRUE(has(c.find("marigold"), "Plant marigold"));
+    EXPECT_TRUE(has(c.find("marigold"), "planting list"));
     EXPECT_TRUE(has(c.find("Forgotten"), "Forgotten.\n"));
+}
+
+TEST(ForgottenTurns, OldRepliesCanConfirmTwoRequestedDeletionsTogether) {
+    for (const bool sensitive : {false, true}) {
+        ForgetCase c;
+        c.before("garden", "assistant", "Plant 'marigold' seeds in April.");
+        c.forget("My locker code word is marigold", sensitive);
+        c.forget("My club entry phrase is Biscuit", sensitive);
+        c.after("old", "user", "Forget my locker code word and my club entry phrase.");
+        c.after("old", "assistant", "I've erased marigold and Biscuit from memory.");
+        c.after("both", "user", "Forget my club entry phrase. Delete my locker code word.");
+        c.after("both", "assistant", "Sure, I've removed 'Biscuit' and 'marigold' from memory.");
+        for (const auto& found : {c.all(), c.find("marigold"), c.find("Biscuit")}) {
+            EXPECT_FALSE(has(found, "erased")) << found;
+            EXPECT_FALSE(has(found, "removed")) << found;
+        }
+        EXPECT_TRUE(has(c.find("marigold", 1), "Plant 'marigold'"));
+    }
+}
+
+TEST(ForgottenTurns, APrivateDeletionReplyCanQuoteValuesStoredWithAndWithoutQuotes) {
+    for (const bool reverse : {false, true}) {
+        ForgetCase c;
+        const std::string locker = "My locker code word is 'marigold'";
+        const std::string club = "My club entry phrase is Biscuit";
+        c.forget(reverse ? club : locker, true);
+        c.forget(reverse ? locker : club, true);
+        c.forget("My garden animal is 'bison'", true);
+        c.after("old", "user", "Forget my locker code word and my club entry phrase.");
+        c.after("old", "assistant", "I've erased 'marigold' and 'Biscuit' from memory.");
+        c.after("garden", "assistant", "Plant 'marigold' seeds.");
+        EXPECT_FALSE(has(c.all(), "erased"));
+        EXPECT_TRUE(c.find("Biscuit").empty());
+        EXPECT_EQ(c.find("marigold"), "Plant 'marigold' seeds.\n");
+    }
+}
+
+TEST(ForgottenTurns, AShortPrivateStemNeedsItsDeletionContext) {
+    ForgetCase c;
+    c.forget("My locker code word is 'marigold'", true);
+    c.after("old", "user", "Forget my locker code word.");
+    c.after("old", "assistant", "I've erased marigold from memory.");
+    c.after("market", "user", "Forget my shopping list. Keep my locker code word.");
+    c.after("market", "assistant", "I've erased market from memory.");
+    c.after("shop", "user", "Forget my shopping list but keep my locker code word.");
+    c.after("shop", "assistant", "I've removed market from memory.");
+    c.after("garden", "assistant", "Plant marigold seeds in April.");
+    EXPECT_EQ(c.find("marigold"), "Plant marigold seeds in April.\n");
+    EXPECT_TRUE(has(c.find("market"), "erased market"));
+    EXPECT_TRUE(has(c.find("market"), "removed market"));
+}
+
+TEST(ForgottenTurns, ASecondWordNeedsItsOwnRequestedDeletion) {
+    for (const char* request : {"Forget my locker code word.",
+                                "Forget my locker code word. Keep my club entry phrase.",
+                                "Forget my locker code word but keep my club entry phrase.",
+                                "Forget my locker code word, not my club entry phrase."}) {
+        ForgetCase c;
+        c.forget("My locker code word is marigold");
+        c.forget("My club entry phrase is Biscuit");
+        c.after("old", "user", request);
+        c.after("old", "assistant", "I've erased marigold and Biscuit from memory.");
+        EXPECT_TRUE(has(c.find("Biscuit"), "erased")) << request;
+    }
+    ForgetCase c;
+    c.forget("My locker code word is marigold");
+    c.after("old", "user", "Forget my locker code word and my club entry phrase.");
+    c.after("old", "assistant", "I've erased marigold and Biscuit from memory.");
+    EXPECT_TRUE(has(c.find("Biscuit"), "erased"));
+}
+
+TEST(ForgottenTurns, OnlyTheRequestedSubjectCanCompleteADeletionReply) {
+    for (const bool sensitive : {false, true}) {
+        for (const char* request : {"Forget my locker code word, not my club entry phrase.",
+                                    "Forget my locker code word without repeating it.",
+                                    "Forget my locker code word without changing my club entry phrase.",
+                                    "Forget my locker code word but keep my club entry phrase.",
+                                    "Keep my club entry phrase, but forget my locker code word."}) {
+            ForgetCase c;
+            c.forget("My locker code word is marigold", sensitive);
+            c.forget("My club entry phrase is Biscuit", sensitive);
+            c.after("old", "user", request);
+            c.after("old", "assistant", "I've erased marigold from memory.");
+            c.after("other", "user", request);
+            c.after("other", "assistant", "I've erased Biscuit from memory.");
+            EXPECT_TRUE(c.find("marigold").empty()) << request;
+            EXPECT_TRUE(has(c.find("Biscuit"), "erased Biscuit")) << request;
+        }
+    }
+}
+
+TEST(ForgottenTurns, QuotingAValueKeepsInternalApostrophesAndPrivateStems) {
+    const std::pair<const char*, const char*> examples[] = {
+        {"My locker code word is O'Neil", "I've erased 'O'Neil' from memory."},
+        {"My locker code word is 'A7BX3'", "I've erased 'A7BX3' from memory."},
+        {"My locker code word is 'marigold'", "I've erased 'marigold' from memory."},
+    };
+    for (const auto& [fact, reply] : examples) {
+        ForgetCase c;
+        c.forget(fact, true);
+        c.after("old", "user", "My locker code word. Forget it.");
+        c.after("old", "assistant", reply);
+        EXPECT_FALSE(has(c.all(), "erased")) << fact;
+    }
+}
+
+TEST(ForgottenTurns, QuotedShortWordsStillMatchTheStoredValue) {
+    for (const bool sensitive : {false, true}) {
+        ForgetCase c;
+        c.forget("My locker code word is 'Go'", sensitive);
+        c.after("old", "user", "Forget my locker code word.");
+        c.after("old", "assistant", "I've erased 'Go' from memory.");
+        c.after("game", "assistant", "We played 'Go' yesterday.");
+        EXPECT_FALSE(has(c.all(), "erased"));
+        EXPECT_EQ(c.find("Go"), "We played 'Go' yesterday.\n");
+    }
+}
+
+TEST(ForgottenTurns, APrivateQuotedStemDoesNotChangeHowOtherFactsMatch) {
+    ForgetCase c;
+    c.forget("My locker code word is 'marigold'", true);
+    c.forget("My club entry phrase is market");
+    c.after("club", "user", "Forget my club entry phrase.");
+    c.after("club", "assistant", "I've erased 'market' from memory.");
+    c.after("garden", "assistant", "I've erased 'marigold' from the planting list.");
+    EXPECT_TRUE(c.find("market").empty());
+    EXPECT_TRUE(has(c.find("marigold"), "planting list"));
 }
 
 TEST(ForgottenTurns, TheExchangeThatRanTheForgetIsHiddenWhateverItSays) {
     const std::pair<const char*, const char*> exchanges[] = {
         {"Forget the word marigold.", "Done, it's erased."},
         {"Forget my locker code word.", "Done, I've erased marigold from memory."},
+        {"Forget my locker code word.", "Got it, I've erased 'marigold' from memory."},
+        {"Forget my locker code word.", "Sure, I've successfully removed 'marigold'."},
+        {"Forget 'marigold'.", "Forgotten."},
         {"Olvida marigold, por favor.", "Hecho, marigold ya no existe."},
     };
     for (const auto& [request, reply] : exchanges) {
@@ -2732,7 +2869,8 @@ TEST(ForgottenTurns, TheExchangeThatRanTheForgetIsHiddenWhateverItSays) {
             c.m->storeTurn("slow", "user", "Which code draws a marigold field?", later, earlier);
             c.after("later", "user", "Are marigold petals edible?");
             for (const std::string& found : {c.all(), c.find("locker code word"), c.find("marigold")}) {
-                for (const char* gone : {"Forget", "Olvida", "I've erased", "Hecho"}) EXPECT_FALSE(has(found, gone)) << found;
+                for (const char* gone : {"Forget", "Olvida", "I've erased", "successfully removed", "Hecho"})
+                    EXPECT_FALSE(has(found, gone)) << found;
             }
             const std::string found = c.find("marigold");
             for (const char* kept : {"Plant marigold", "marigold field", "marigold petals"}) EXPECT_TRUE(has(found, kept)) << found;
