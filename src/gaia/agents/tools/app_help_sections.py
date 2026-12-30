@@ -428,7 +428,7 @@ SECTIONS = (
     (
         "agent_ui",
         "What you can do › Stay in control › See what cloud chats cost",
-        "The message box shows what a chat has cost and today's total. Set a monthly limit and GAIA stops sending chats to the cloud once you reach it.\n\n**Good for:** no surprise bills. · Cloud cost and limits",
+        "While a priced model works, **This reply** shows an estimate after each measured response from the main model. Open it to see input, cached input and output tokens. The context meter shows how the current request has grown since the start of the reply. After the reply ends, the message box shows what the chat has cost and today's total. Set a monthly limit and GAIA stops sending chats to the cloud once you reach it.\n\n**Good for:** no surprise bills. · Cloud cost and limits",
     ),
     (
         "agent_ui",
@@ -518,7 +518,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Chatting with GAIA › The message box",
-        "Type your message and press `Enter` to send; `Shift+Enter` starts a new line. Use **+** to attach files (or drag them in), work in a folder, run a skill, or turn on **Research** for a cited report. Under the box you can see what GAIA may do, which model answers and where it runs. After the first answer, **Context** shows how full the chat is.",
+        "Type your message and press `Enter` to send; `Shift+Enter` starts a new line. Use **+** to attach files (or drag them in), work in a folder, run a skill, or turn on **Research** for a cited report. Under the box you can see what GAIA may do, which model answers and where it runs. During a reply, **Context** shows how much of the model’s window the chat uses.",
     ),
     (
         "agent_ui",
@@ -528,7 +528,12 @@ SECTIONS = (
     (
         "agent_ui",
         "Chatting with GAIA › The message box › What each control in the message box does",
-        "  If the first send fails after you switch chats, check **New chat**.\n  Open **An earlier message was not sent** to review it. Finish your current\n  draft first, then choose **Restore draft**. A folder you've picked since\n  stays, and permissions or Internet access may be stricter. Review them\n  before you send.\n- **The one button** says what it will do: **Send**, **Queue** while GAIA is\n  answering, **Answer** when it asked you something, or **Stop** when the box is\n  empty. While you type during a reply, **Stop** stays beside **Queue**.\n- **Under the box** you can choose the permission mode, where chat runs and\n  which model answers. **Advanced** opens run modes, features, keyboard\n  shortcuts or the model server and logs. Use ↑ and ↓ to move between choices, Enter to open one and Escape to return to the draft. After the first reply, **Context**\n  shows how full the model's view of the chat is. A priced cloud model adds\n  what the chat has cost. A new chat also says whether it will\n  be remembered (**Memory · On**). Click it to choose **Private\n  chat**, or, when memory is off, to open the setting.\n- **Research:** in the **+** menu. While it is on,\n  each message in that chat is researched: GAIA searches the web, reads the\n  sources and writes a report that cites each page it read. Turned on before a\n  new chat's first message, it stays on in the chat that starts; other chats\n  are not affected. Typing `/research <topic>` does the same for one message. See Deep research.\n\n`Enter` sends and `Shift+Enter` starts a new line. The rest are under Shortcuts.",
+        "  If the first send fails after you switch chats, check **New chat**.\n  Open **An earlier message was not sent** to review it. Finish your current\n  draft first, then choose **Restore draft**. A folder you've picked since\n  stays, and permissions or Internet access may be stricter. Review them\n  before you send.\n- **The one button** says what it will do: **Send**, **Queue** while GAIA is\n  answering, **Answer** when it asked you something, or **Stop** when the box is\n  empty. While you type during a reply, **Stop** stays beside **Queue**.\n- **Under the box** you can choose the permission mode, where chat runs and\n  which model answers. **Advanced** opens run modes, features, keyboard\n  shortcuts or the model server and logs. Use ↑ and ↓ to move between choices, Enter to open one and Escape to return to the draft. During a long reply,\n  **Context** shows an arrow from the initial prompt size to the latest\n  context size. A priced cloud model shows the estimated cost of the reply\n  beside it as the model reports its use. A new chat also says whether it will\n  be remembered (**Memory · On**). Click it to choose **Private\n  chat**, or, when memory is off, to open the setting.\n- **Research:** in the **+** menu. While it is on,\n  each message in that chat is researched: GAIA searches the web, reads the\n  sources and writes a report that cites each page it read. Turned on before a\n  new chat's first message, it stays on in the chat that starts; other chats\n  are not affected. Typing `/research <topic>` does the same for one message. See Deep research.",
+    ),
+    (
+        "agent_ui",
+        "Chatting with GAIA › The message box › What each control in the message box does",
+        "`Enter` sends and `Shift+Enter` starts a new line. The rest are under Shortcuts.",
     ),
     (
         "agent_ui",
@@ -1143,7 +1148,12 @@ SECTIONS = (
     (
         "agent_ui",
         "Models, control and privacy › Cloud cost and limits › The cost shown in the message box",
-        'While a chat runs on a priced cloud model, the composer shows what it has cost\nso far and what all your chats have cost today, such as "$0.04 · today $0.31".\nClick it for each answer\'s cost, newest first, and a link to this month\'s total\nand limit. The chat\'s amount adds up the cost each answer\'s details show, priced\nthe same way as the monthly total. "Today"\nis your own calendar day and counts every cloud turn billed in it, as the\nmonthly total does, including answers you later edited, retried or deleted;\nits count of chats covers only the chats you still have. A stopped answer\nsends no token count, so its cost is unknown: it shows "Not reported", the\ntotal it belongs to reads as a floor, such as "≥ $0.04", and the breakdown says\nhow many were left out, since the provider may still bill them. A message that\nfailed before any reply came is not one of these and is not counted, here or\nin the month\'s total. On a model on\nthis PC, or a cloud model with no known price, nothing is shown.',
+        "During a reply on a priced cloud model, **This reply** estimates the cost\nso far. Each measured response from the main model updates the estimate.\nThat update includes earlier measured helper calls. The estimate can\nstay still while a tool runs or the model writes a long answer. Click the\nestimate to see input, cached input and output tokens. Cached input is\nalready part of the input count and is priced at the model's cache rate.\n\n**Context** shows the initial prompt size and the space used by the latest\nprompt and its reply. That number can fall when GAIA shortens the history.\nThe cost still covers all the calls made so far.",
+    ),
+    (
+        "agent_ui",
+        "Models, control and privacy › Cloud cost and limits › The cost shown in the message box",
+        'Once the reply ends, the composer returns to the chat total and what all\nyour chats have cost today, such as "$0.04 · today $0.31".\nClick it for each answer\'s cost, newest first, and a link to this month\'s total\nand limit. The chat\'s amount adds up the cost each answer\'s details show, priced\nthe same way as the monthly total. "Today"\nis your own calendar day and counts every cloud turn billed in it, as the\nmonthly total does, including answers you later edited, retried or deleted;\nits count of chats covers only the chats you still have. A stopped answer\nsends no token count, so its cost is unknown: it shows "Not reported", the\ntotal it belongs to reads as a floor, such as "≥ $0.04", and the breakdown says\nhow many were left out, since the provider may still bill them. A message that\nfailed before any reply came is not one of these and is not counted, here or\nin the month\'s total. On a model on\nthis PC, or a cloud model with no known price, nothing is shown.',
     ),
     (
         "agent_ui",

@@ -47,6 +47,7 @@ describe('formatUsd', () => {
     it('keeps a share of a cent from reading as nothing', () => {
         expect(formatUsd(0)).toBe('$0.00');
         expect(formatUsd(0.0042)).toBe('$0.0042');
+        expect(formatUsd(0.0000096)).toBe('<$0.0001');
         expect(formatUsd(0.31)).toBe('$0.31');
         expect(formatUsd(12.345)).toBe('$12.35');
         expect(formatUsd(0.02, 4)).toBe('$0.0200');
@@ -63,6 +64,55 @@ describe('startOfLocalDay', () => {
 });
 
 describe('SpendMeter', () => {
+    it('prices a measured hybrid route even before saved spending loads', async () => {
+        useModelStore.setState({ active: { ...CLOUD, model: 'hybrid' } });
+        let resolve!: (s: ChatSpending) => void;
+        const pending = new Promise<ChatSpending>((done) => { resolve = done; });
+        mockedApi.getChatSpending.mockReturnValue(pending);
+        const live = { start_tokens: 2000, input_tokens: 10000, cached_tokens: 5000, output_tokens: 500, usd: 0.0123 };
+        const { rerender } = render(<SpendMeter sessionId="s1" busy live={live} />);
+        const button = screen.getByRole('button', { name: /This reply.*0.0123/ });
+        fireEvent.click(button);
+        expect(screen.getByText(/10K input tokens/)).toBeInTheDocument();
+        await act(async () => resolve(spending({ paid: false, model: 'hybrid' })));
+        expect(button).toBeInTheDocument();
+        expect(screen.queryByText('$0.31')).toBeNull();
+        rerender(<SpendMeter sessionId="s1" busy live={{ start_tokens: 8000 }} />);
+        expect(screen.queryByRole('button', { name: /This reply/ })).toBeNull();
+    });
+
+    it('ignores an older popover request that finishes after the reply totals', async () => {
+        let finish!: (s: ChatSpending) => void;
+        const pending = new Promise<ChatSpending>((done) => { finish = done; });
+        const fresh = spending();
+        fresh.chat.usd = 1.25;
+        mockedApi.getChatSpending.mockResolvedValueOnce(spending()).mockReturnValueOnce(pending).mockResolvedValue(fresh);
+        const { rerender } = render(<SpendMeter sessionId="s1" busy />);
+        const chip = await screen.findByRole('button', { name: /Cloud spending/ });
+        fireEvent.click(chip);
+        rerender(<SpendMeter sessionId="s1" busy={false} />);
+        await waitFor(() => expect(chip.textContent).toContain('$1.25'));
+        await act(async () => finish(spending()));
+        expect(chip.textContent).toContain('$1.25');
+    });
+
+    it('replaces a live estimate on replay and switches back to saved totals when the turn ends', async () => {
+        mockedApi.getChatSpending.mockResolvedValue(spending());
+        const live = { start_tokens: 20000, input_tokens: 130000, cached_tokens: 40000, output_tokens: 1500, usd: 0.0363 };
+        const { rerender } = render(<SpendMeter sessionId="s1" busy live={live} />);
+        const button = await screen.findByRole('button', { name: /This reply.*0.0363/ });
+        fireEvent.click(button);
+        expect(screen.getByText(/130K input tokens/).textContent).toContain('40K cached');
+        for (const usd of [0.0411, 0.0411]) {
+            rerender(<SpendMeter sessionId="s1" busy live={{ ...live, usd }} />);
+            expect(button.textContent).toContain('$0.0411');
+        }
+        rerender(<SpendMeter sessionId="s1" busy={false} live={live} />);
+        expect(button.textContent).not.toContain('This reply');
+        expect(button.textContent).toContain('$0.04');
+        await act(async () => {});
+    });
+
     it('shows this chat and today, and asks for the model the chip shows', async () => {
         const all = spending();
         mockedApi.getChatSpending.mockResolvedValue(spending({

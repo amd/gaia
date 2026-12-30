@@ -897,6 +897,10 @@ TEST_F(GaiacppStdio, AnOnlineModelsOwnCountMovesTheContextMeter) {
 
     const auto reports = contextReports(events());
     ASSERT_EQ(reports.size(), 2u) << "one after every model call";
+    EXPECT_EQ(reports[0].at("turn_usage"),
+              (json{{"input_tokens", 100}, {"cached_tokens", 0}, {"output_tokens", 7}}));
+    EXPECT_EQ(reports[1].at("turn_usage"),
+              (json{{"input_tokens", 200}, {"cached_tokens", 0}, {"output_tokens", 14}}));
     const json fields = wireFixture()["events"]["context_usage"]["fields"];
     for (const auto& e : reports) {
         EXPECT_EQ(e["used"], 107) << e.dump();

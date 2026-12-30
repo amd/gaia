@@ -36,6 +36,20 @@ constexpr size_t kTaskEchoChars = 200;
 constexpr size_t kRequestEchoChars = 2000;  // most of the user's request each helper sees as background
 constexpr std::uintmax_t kWorthSpreadingBytes = 40000;  // about 10,000 tokens of reading
 
+UsageStats helperUsage(const json& result) {
+    UsageStats usage;
+    const auto it = result.find("usage");
+    if (it != result.end() && it->is_object()) {
+        usage.promptTokens = it->value("prompt_tokens", 0);
+        usage.completionTokens = it->value("completion_tokens", 0);
+        usage.totalTokens = it->value("total_tokens", 0);
+        usage.cachedTokens = it->value("cached_tokens", 0);
+        usage.estimated = it->value("estimated", false);
+    }
+    if (usage.promptTokens <= 0) usage.estimated = true;
+    return usage;
+}
+
 json refusal(const std::string& why) {
     return json{{"status", "error"}, {"error", why}, {"executed", false}};
 }
@@ -879,12 +893,9 @@ json GaiaAgent::delegateTasks(const json& args) {
                         for (const char* k : {"steps_taken", "tool_calls", "llm_retries", "rate_limited"}) {
                             merged[k] = r.value(k, 0) + again.value(k, 0);
                         }
-                        const auto usageOf = [](const json& x, const char* k) {
-                            return x.contains("usage") && x["usage"].is_object() ? x["usage"].value(k, 0) : 0;
-                        };
-                        for (const char* k : {"prompt_tokens", "completion_tokens", "total_tokens", "cached_tokens"}) {
-                            merged["usage"][k] = usageOf(r, k) + usageOf(again, k);
-                        }
+                        auto combined = helperUsage(r);
+                        combined += helperUsage(again);
+                        merged["usage"] = combined.toJson();
                         r = std::move(merged);
                         if (answered) {
                             evidence = checkHelperEvidence(detail::trim(stripReasoning(r.value("result", ""))),
@@ -901,14 +912,7 @@ json GaiaAgent::delegateTasks(const json& args) {
                 rec["tool_calls"] = r.value("tool_calls", 0);
                 rec["llm_retries"] = r.value("llm_retries", 0);
                 rec["rate_limited"] = r.value("rate_limited", 0);
-                if (r.contains("usage") && r["usage"].is_object()) {
-                    UsageStats u;
-                    u.promptTokens = r["usage"].value("prompt_tokens", 0);
-                    u.completionTokens = r["usage"].value("completion_tokens", 0);
-                    u.totalTokens = r["usage"].value("total_tokens", 0);
-                    u.cachedTokens = r["usage"].value("cached_tokens", 0);
-                    usages[i] = u;
-                }
+                usages[i] = helperUsage(r);
                 // A clock that ran out during the second ask keeps the first answer.
                 if (!answeredFirst && (timedOut.load() || std::chrono::steady_clock::now() >= deadline)) {
                     fail("timeout", "No answer within " + std::to_string(options_.helperTimeoutSeconds) + " s.");

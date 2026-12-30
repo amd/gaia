@@ -10710,6 +10710,40 @@ function streamThenWait(events: unknown[]): void {
 }
 
 for (const locale of ['en', 'ar']) {
+    test(`live cost and context advance before the answer finishes (${locale})`, async ({ page }) => {
+        await page.addInitScript(streamThenWait, [{
+            type: 'context_usage', ...MEASURED_CONTEXT, model: FLASH, window: 1048576,
+            used: 83796, at_risk: [],
+            live: { usd: 0.2214, start_tokens: 22849, input_tokens: 2900000, cached_tokens: 2590000, output_tokens: 82000 },
+        }]);
+        await open(page, `#${ANSWER_SESSION}`, locale, withCloudSpending);
+        await page.locator('textarea').first().fill('Build a solar system explorer');
+        await page.keyboard.press('Enter');
+        const status = page.locator('.composer-status');
+        const context = status.locator('.context-meter:not(.spend-meter)');
+        await expect(context).toContainText('83.8K');
+        await expect(context).toContainText('8%');
+        await expect(status.locator('.spend-meter')).toContainText('$0.2214');
+        for (const width of [1440, 390]) {
+            await page.setViewportSize({ width, height: 844 });
+            await nextFrames(page);
+            await expect(context).toBeInViewport({ ratio: 1 });
+            await expect(status.locator('.spend-meter')).toBeInViewport({ ratio: 1 });
+            await shot(page, `live-meters-${locale}-${width}`);
+            // The closed mobile sidebar waits off-screen. Inspect the composer itself there.
+            if (width > 700) expect(await audit(page)).toEqual([]);
+            expect(await composerOverlaps(page)).toEqual([]);
+            await status.locator('.spend-meter').click();
+            const popover = page.locator('.popover:has(.spend-meter-panel)');
+            await expect(popover).toBeInViewport({ ratio: 1 });
+            await expect(popover.locator('strong').first()).toBeInViewport({ ratio: 1 });
+            expect(await popover.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+            await shot(page, `live-meter-detail-${locale}-${width}`);
+            await page.keyboard.press('Escape');
+            await expect(page.locator('.spend-meter-panel')).not.toBeVisible();
+        }
+    });
+
     test(`Stop keeps the queue as a draft after leaving the chat (${locale})`, async ({ page }) => {
         const queued = locale === 'ar' ? 'أضف ملاحظات الاجتماع إلى المسودة' : 'Add the meeting notes to the draft';
         const sent: string[] = [];

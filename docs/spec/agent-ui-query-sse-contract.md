@@ -375,10 +375,20 @@ indistinguishable from a dead one.
   } }
 
 // context_usage (contract >= 2.28; not terminal)
+// Optional live replaces the prior snapshot. cached_tokens is included in input_tokens.
+// The relay converts native turn_usage to live. Neither field is saved on final.context.
 { "type": "object",
   "required": ["type", "window", "used"],
   "properties": {
     "type":          { "const": "context_usage" },
+    "live":          { "type": "object", "required": ["start_tokens"],
+                       "properties": {
+                         "start_tokens": { "type": "integer" },
+                         "input_tokens": { "type": "integer" },
+                         "cached_tokens": { "type": "integer" },
+                         "output_tokens": { "type": "integer" },
+                         "usd": { "type": "number" }
+                       } },
     "window":        { "type": "integer" },  // the model's admitted context, in tokens
     "used":          { "type": "integer" },  // what the next call holds, by kind
     "turns_in_view": { "type": "integer" },  // earlier turns the model still sees

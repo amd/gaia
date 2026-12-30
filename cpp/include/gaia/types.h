@@ -7,6 +7,7 @@
 #pragma once
 
 #include <algorithm>
+#include <limits>
 #include <cstdint>
 #include <cstdlib>
 #include <functional>
@@ -388,12 +389,26 @@ struct UsageStats {
     int serverWindow = 0;
     /// GAIA's own guess for a stopped reply whose server sent no count.
     bool estimated = false;
+    /// At least one provider request omitted a count needed to price this turn.
+    bool incomplete = false;
+
+    int promptAndCompletion() const {
+        const auto count = static_cast<long long>(promptTokens) + completionTokens;
+        return static_cast<int>((std::min)(count, static_cast<long long>((std::numeric_limits<int>::max)())));
+    }
 
     void operator+=(const UsageStats& other) {
-        promptTokens += other.promptTokens;
-        completionTokens += other.completionTokens;
-        totalTokens += other.totalTokens;
-        cachedTokens += other.cachedTokens;
+        // Provider counts are untrusted. Keep long-running totals monotonic.
+        const auto add = [](int a, int b) {
+            constexpr int high = (std::numeric_limits<int>::max)();
+            return b <= 0 ? a : a > high - b ? high : a + b;
+        };
+        promptTokens = add(promptTokens, other.promptTokens);
+        completionTokens = add(completionTokens, other.completionTokens);
+        totalTokens = add(totalTokens, other.totalTokens);
+        cachedTokens = add(cachedTokens, other.cachedTokens);
+        estimated |= other.estimated;
+        incomplete |= other.incomplete;
         peakContextTokens = (std::max)(peakContextTokens, other.peakContextTokens);  // parenthesised: windows.h defines max()
         // A count describes one request, so the latest one stands.
         if (other.serverPromptTokens > 0) {
@@ -406,10 +421,9 @@ struct UsageStats {
         json j = {{"prompt_tokens", promptTokens},
                   {"completion_tokens", completionTokens},
                   {"total_tokens", totalTokens}};
-        if (peakContextTokens > 0) {
-            j["cached_tokens"] = cachedTokens;
-            j["peak_context_tokens"] = peakContextTokens;
-        }
+        if (peakContextTokens > 0 || cachedTokens > 0) j["cached_tokens"] = cachedTokens;
+        if (peakContextTokens > 0) j["peak_context_tokens"] = peakContextTokens;
+        if (estimated || incomplete) j["estimated"] = true;
         return j;
     }
 };

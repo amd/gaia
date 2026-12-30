@@ -700,6 +700,33 @@ TEST(AgentStreaming, ANamelessCallCountsAgainstTheTurnBudgetBeforeAskingAgain) {
     EXPECT_EQ(r["llm_calls"], 1);
 }
 
+TEST(AgentStreaming, LostTerminatorCountsCachedTokensOnceAlongsideTheSuccessfulRetry) {
+    bench::MockLlmServer mock;
+    AgentConfig cfg = streamingCfgFor(mock);
+    cfg.headless = true;
+    cfg.llmRetries = 1;
+    const auto callBody = json::parse(call("c1", "add", R"({"a":1,"b":2})"));
+    const std::string first =
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":20,\"prompt_tokens_details\":{\"cached_tokens\":8}}}\n\n";
+    const std::string emitted = "data: {\"choices\":[],\"usage\":{\"completion_tokens\":3}}\n\n";
+    mock.pushSseStream(streamedDelta(callBody["choices"][0]["message"], "tool_calls") + first + emitted + first);
+    const std::string second =
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":30,\"prompt_tokens_details\":{\"cached_tokens\":9}}}\n\n";
+    mock.pushSseStream(streamedDelta({{"content", "Done"}}, "stop") + second + emitted + emitted + "data: [DONE]\n\n");
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const auto r = agent.processQuery("go");
+    EXPECT_TRUE(agent.executed.empty());
+    ASSERT_EQ(mock.requestCount(), 2) << r.dump();
+    EXPECT_EQ(r.at("result"), "Done");
+    const auto& usage = r.at("usage");
+    EXPECT_EQ(usage.at("prompt_tokens"), 50);
+    EXPECT_EQ(usage.at("completion_tokens"), 6);
+    EXPECT_EQ(usage.at("total_tokens"), 56);
+    EXPECT_EQ(usage.at("cached_tokens"), 17);
+    EXPECT_FALSE(usage.value("estimated", false));
+}
+
 TEST(AgentStreaming, AnInterruptedCallCountsOnceAgainstTheBudgetBeforeARetry) {
     for (const bool malformed : {false, true}) {
         SCOPED_TRACE(malformed);
@@ -4979,6 +5006,7 @@ TEST(AgentReasoningBudget, AStoppedThinkWithNoCountIsNotReportedAsTheProvidersCo
     ASSERT_EQ(r["result"], "Acted.") << r.dump();
     ASSERT_EQ(reports.size(), 1u) << "only the counted reply is reported";
     EXPECT_EQ(reports[0]["measured"]["prompt_tokens"], 58) << reports[0].dump();
+    EXPECT_FALSE(reports[0].contains("turn_usage")) << "the reasoning retry was estimated";
 }
 
 TEST(AgentContextReport, ToolDefinitionsAreTheSchemasTheRequestCarried) {
@@ -5004,6 +5032,59 @@ TEST(AgentContextReport, ToolDefinitionsAreTheSchemasTheRequestCarried) {
         EXPECT_EQ(reports[0]["tool_definitions"], expected) << reports[0].dump();
         EXPECT_EQ(reports[0]["tools"], expected) << reports[0].dump();
         EXPECT_EQ(reports[0]["used"], 20000);
+    }
+}
+
+TEST(AgentContextReport, MissingFirstCallCountsDoNotTurnIntoAPriceOnTheSecondCall) {
+    for (bool partial : {false, true}) {
+        SCOPED_TRACE(partial);
+        bench::MockLlmServer mock;
+        auto first = json::parse(call("sum", "add", R"({"a":1,"b":2})"));
+        first.erase("usage");
+        if (partial) first["usage"] = {{"prompt_tokens", 30}};
+        mock.pushResponse(first.dump());
+        auto second = json::parse(answer("3"));
+        second["usage"] = {{"prompt_tokens", 1000}, {"completion_tokens", 10}};
+        second["x_lemonade_context"] = {{"last_prompt_tokens", 1000}, {"capacity_tokens", 65536}};
+        mock.pushResponse(second.dump());
+        auto cfg = cfgFor(mock);
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        std::vector<json> frames;
+        agent.setContextCallback([&](const json& frame) { frames.push_back(frame); });
+        auto result = agent.processQuery("Add one and two.");
+        ASSERT_FALSE(frames.empty()) << result.dump();
+        EXPECT_EQ(frames.back().at("measured").at("prompt_tokens"), 1000);
+        for (const auto& frame : frames) EXPECT_FALSE(frame.contains("turn_usage"));
+        EXPECT_TRUE(result.at("usage").value("estimated", false));
+    }
+}
+
+TEST(AgentContextReport, CorrectionsAfterAnUncountedReplyNeverLookFullyPriced) {
+    for (bool flood : {true, false}) {
+        SCOPED_TRACE(flood);
+        bench::MockLlmServer mock;
+        auto cfg = streamingCfgFor(mock);
+        cfg.llmRetries = 0;
+        const auto missing = json::parse(call("bad", "", "{}"));
+        if (flood) {
+            mock.pushSseStream(streamedCalls(400));
+        } else {
+            mock.pushSseStream(streamedDelta(missing["choices"][0]["message"], "tool_calls") + "data: [DONE]\n\n");
+        }
+        mock.pushSseStream(streamedDelta({{"content", "done"}}, "stop") +
+                           R"(data: {"choices":[],"x_lemonade_context":{"last_prompt_tokens":1000,"capacity_tokens":65536},"usage":{"prompt_tokens":1000,"completion_tokens":10,"total_tokens":1010}})" "\n\n"
+                           "data: [DONE]\n\n");
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        std::vector<json> frames;
+        agent.setContextCallback([&](const json& e) { frames.push_back(e); });
+        const auto result = agent.processQuery("go");
+        EXPECT_EQ(result.at("result"), "done") << result.dump();
+        ASSERT_EQ(frames.size(), 1u) << result.dump();
+        EXPECT_FALSE(frames.front().contains("turn_usage"));
+        EXPECT_TRUE(result.at("usage").value("estimated", false));
     }
 }
 

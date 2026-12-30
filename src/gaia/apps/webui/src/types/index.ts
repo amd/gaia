@@ -380,6 +380,14 @@ export interface ContextMeasured {
 
 /** Tokens a model call holds, by kind (GET /api/chat/context, and streamed after every call). */
 export interface ContextUsage {
+    /** One request fills the window. All requests contribute to this reply's cost. */
+    live?: {
+        start_tokens: number;
+        usd?: number;
+        input_tokens?: number;
+        cached_tokens?: number;
+        output_tokens?: number;
+    };
     window: number;
     reply_reserve: number;
     system: number;

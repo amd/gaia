@@ -1091,7 +1091,7 @@ private:
     std::function<void(const std::vector<std::string>&)> followupReturnedCallback_;
     std::function<void(const json&)> contextCallback_;
     /// Hand the call's own count to contextCallback_: Lemonade's, else an online provider's.
-    void reportContext(const UsageStats& call, const std::vector<Message>& messages,
+    void reportContext(const UsageStats& call, const UsageStats& turn, const std::vector<Message>& messages,
                        const std::string& systemPrompt, const AgentConfig& cfg);
     std::shared_ptr<EventInbox> events_ = std::make_shared<EventInbox>();
     /// Append waiting events to `messages`, and to `taken`: what the running turn must answer.

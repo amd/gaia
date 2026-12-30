@@ -268,18 +268,21 @@ export function ContextDetails({ sessionId, busy, onUsage, live }: ContextDetail
     const [scope, setScope] = useState<'turn' | 'chat'>('turn');
     const onUsageRef = useRef(onUsage);
     onUsageRef.current = onUsage;
+    const streaming = useRef(false);
+    streaming.current = busy && !!live?.live && !!live.categories;
+    const revision = useRef(0);
 
     // Each section loads on its own, so one failing endpoint never blanks the other.
     const load = useCallback(() => {
-        let stale = false;
+        const request = ++revision.current;
         const failed = (what: string, setFailure: (msg: string) => void) => (err: unknown) => {
-            if (stale) return;
+            if (request !== revision.current || (setFailure === setUsageError && streaming.current)) return;
             log.chat.error(`Could not read the ${what} for session=${sessionId}`, err);
             setFailure(err instanceof Error ? err.message : String(err));
         };
         api.getContextUsage(sessionId)
             .then((ctx) => {
-                if (stale) return;
+                if (request !== revision.current || streaming.current) return;
                 if (ctx.available) {
                     setUsage(ctx);
                     setUnavailable(null);
@@ -293,12 +296,12 @@ export function ContextDetails({ sessionId, busy, onUsage, live }: ContextDetail
             .catch(failed('context usage', setUsageError));
         api.getChatPerformance(sessionId)
             .then((p) => {
-                if (stale) return;
+                if (request !== revision.current) return;
                 setPerf(p);
                 setPerfError(null);
             })
             .catch(failed('performance', setPerfError));
-        return () => { stale = true; };
+        return () => { if (request === revision.current) ++revision.current; };
     }, [sessionId]);
 
     // On open, and once each reply ends; never on a timer.
@@ -309,6 +312,7 @@ export function ContextDetails({ sessionId, busy, onUsage, live }: ContextDetail
         if (!live?.categories) return;
         setUsage((shown) => (shown ? { ...shown, ...live } : live));
         setUnavailable(null);
+        setUsageError(null);
     }, [live]);
     const wasBusy = useRef(busy);
     useEffect(() => {

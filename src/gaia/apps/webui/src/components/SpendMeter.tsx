@@ -8,7 +8,8 @@ import { useChatStore } from '../stores/chatStore';
 import { useModelStore, selectChipModel } from '../stores/modelStore';
 import { dateLocale, useT } from '../i18n/useT';
 import { log } from '../utils/logger';
-import type { ChatSpending } from '../types';
+import type { ChatSpending, ContextUsage } from '../types';
+import { formatTokens } from '../utils/format';
 import './ContextMeter.css';
 import './SpendMeter.css';
 
@@ -19,6 +20,7 @@ export function usdDigits(...amounts: number[]): number {
 
 /** "$0.04"; pass `digits` so amounts shown side by side keep the same precision. */
 export function formatUsd(usd: number, digits: number = usdDigits(usd)): string {
+    if (usd > 0 && usd < 10 ** -digits) return `<$${(10 ** -digits).toFixed(digits)}`;
     return `$${usd.toFixed(digits)}`;
 }
 
@@ -31,59 +33,68 @@ export function startOfLocalDay(now: Date = new Date()): string {
 
 interface SpendMeterProps {
     sessionId: string;
+    live?: ContextUsage['live'];
     /** A reply is running; the totals refresh once it ends. */
     busy: boolean;
 }
 
 /** This chat's and today's cloud spending, shown only while a priced cloud model is in use. */
-export function SpendMeter({ sessionId, busy }: SpendMeterProps) {
+export function SpendMeter({ sessionId, busy, live }: SpendMeterProps) {
     const t = useT();
     const active = useModelStore((s) => s.active);
     const model = useChatStore((s) => selectChipModel(active, s.sessions, s.currentSessionId));
     const openSettings = useChatStore((s) => s.openSettings);
     const anchor = useRef<HTMLButtonElement>(null);
     const [open, setOpen] = useState(false);
-    const [spend, setSpend] = useState<ChatSpending | null>(null);
+    const [saved, setSaved] = useState<{ session: string; data: ChatSpending } | null>(null);
+    const revision = useRef(0);
     const close = useCallback(() => setOpen(false), []);
 
     const load = useCallback(() => {
-        let stale = false;
+        const request = ++revision.current;
         void (async () => {
             try {
                 const s = await api.getChatSpending(sessionId, startOfLocalDay(), model ?? null);
-                if (!stale) setSpend(s ?? null);
+                if (request === revision.current) setSaved(s ? { session: sessionId, data: s } : null);
             } catch (err) {
-                if (!stale) log.chat.error(`Could not read cloud spending for session=${sessionId}`, err);
+                if (request === revision.current) log.chat.error(`Could not read cloud spending for session=${sessionId}`, err);
             }
         })();
-        return () => { stale = true; };
     }, [sessionId, model]);
 
-    useEffect(() => load(), [load]);
+    useEffect(() => {
+        load();
+        window.addEventListener('focus', load);
+        return () => {
+            ++revision.current;
+            window.removeEventListener('focus', load);
+        };
+    }, [load]);
     const wasBusy = useRef(busy);
     useEffect(() => {
         const ended = wasBusy.current && !busy;
         wasBusy.current = busy;
-        return ended ? load() : undefined;
+        if (ended) load();
     }, [busy, load]);
     // Opening re-reads, so a chat left open past midnight starts a new "today".
-    useEffect(() => (open ? load() : undefined), [open, load]);
-    // Coming back to the window re-reads too: other chats or a new day may have moved "today".
-    useEffect(() => {
-        let cancel: (() => void) | undefined;
-        const onFocus = () => { cancel?.(); cancel = load(); };
-        window.addEventListener('focus', onFocus);
-        return () => { window.removeEventListener('focus', onFocus); cancel?.(); };
-    }, [load]);
+    useEffect(() => { if (open) load(); }, [open, load]);
 
-    if (!spend?.paid || spend.model !== (model ?? null)) return null;
-    const { chat, today } = spend;
-    const digits = usdDigits(chat.usd, today.usd);
+    // The measured model can differ from a hybrid chat's selection. A
+    // priced frame is self-contained, even if saved spending is unavailable.
+    const current = busy && live?.usd != null && Number.isFinite(live.usd) && live.usd >= 0
+        ? formatUsd(live.usd, 4) : null;
+    const spend = saved?.session === sessionId && saved.data.model === (model ?? null) && saved.data.paid
+        ? saved.data : null;
+    if (!current && !spend) return null;
+    const chat = spend?.chat;
+    const today = spend?.today;
+    const digits = usdDigits(chat?.usd ?? 0, today?.usd ?? 0);
     // A stopped answer sends no token count, so a total missing one is a floor.
     const floor = (s: { usd: number; unpriced_answers: number }) =>
         `${s.unpriced_answers > 0 ? '≥ ' : ''}${formatUsd(s.usd, digits)}`;
-    const excluded = chat.unpriced_answers + today.unpriced_answers > 0;
-    const answers = [...chat.items].reverse();
+    const excluded = chat && today && chat.unpriced_answers + today.unpriced_answers > 0;
+    const savedLabel = chat && today ? t('spend.aria', { chat: floor(chat), today: floor(today) }) : undefined;
+    const answers = chat ? [...chat.items].reverse() : [];
     const at = (iso: string) => new Date(iso).toLocaleTimeString(dateLocale(t), { hour: 'numeric', minute: '2-digit' });
 
     return (
@@ -94,49 +105,63 @@ export function SpendMeter({ sessionId, busy }: SpendMeterProps) {
                 className="context-meter spend-meter"
                 onClick={() => setOpen((v) => !v)}
                 aria-expanded={open}
-                aria-label={t('spend.aria', { chat: floor(chat), today: floor(today) })}
-                title={t(excluded ? 'spend.titleExcluded' : 'spend.title')}
+                aria-label={current ? t('spend.live', { cost: current }) : savedLabel}
+                title={current ? t('spend.liveNote') : t(excluded ? 'spend.titleExcluded' : 'spend.title')}
             >
-                <bdi dir="ltr">{floor(chat)}</bdi>
-                <span className="spend-meter-today">
-                    · {t.bare('spend.today')} <bdi dir="ltr">{floor(today)}</bdi>
-                </span>
+                {current ? <span>{t.bare('spend.live', { cost: current })}</span> : chat && today && <>
+                    <bdi dir="ltr">{floor(chat)}</bdi>
+                    <span className="spend-meter-today">
+                        · {t.bare('spend.today')} <bdi dir="ltr">{floor(today)}</bdi>
+                    </span>
+                </>}
             </button>
             <Popover open={open} onClose={close} anchor={anchor} label={t('spend.window')} align="end">
                 <div className="context-meter-panel spend-meter-panel">
-                    <dl className="context-meter-rows">
-                        <div className="context-meter-row">
-                            <dt>{t('spend.thisChat')}</dt>
-                            <dd><bdi dir="ltr">{floor(chat)}</bdi></dd>
-                        </div>
-                        <div className="context-meter-row">
-                            <dt>{t.plural('spend.todayChats', today.chats)}</dt>
-                            <dd><bdi dir="ltr">{floor(today)}</bdi></dd>
-                        </div>
-                    </dl>
-                    {excluded && (
-                        <p className="context-meter-note spend-meter-excluded" role="note">
-                            {t('spend.excluded', { chat: chat.unpriced_answers, today: today.unpriced_answers })}
-                        </p>
-                    )}
-                    {answers.length > 0 && (
-                        <>
-                            <div className="spend-meter-heading">{t('spend.perAnswer')}</div>
-                            <dl className="context-meter-rows spend-meter-answers">
-                                {answers.map((a) => (
-                                    <div key={a.message_id} className="context-meter-row">
-                                        <dt><bdi dir="ltr">{at(a.created_at)}</bdi></dt>
-                                        <dd>
-                                            {a.kind === 'estimate' && a.usd != null
-                                                ? <bdi dir="ltr">{formatUsd(a.usd)}</bdi>
-                                                : <span className="spend-meter-unknown">{t(a.kind === 'unreported' ? 'ctx.costUnreported' : 'ctx.unknown')}</span>}
-                                        </dd>
-                                    </div>
-                                ))}
-                            </dl>
-                        </>
-                    )}
-                    <p className="context-meter-note">{t('spend.note')}</p>
+                    {current && <>
+                        <strong>{t('spend.live', { cost: current })}</strong>
+                        {live?.input_tokens != null && live.cached_tokens != null && live.output_tokens != null && (
+                            <p className="context-meter-note">{t('spend.liveTokens', {
+                                input: formatTokens(live.input_tokens), cached: formatTokens(live.cached_tokens),
+                                output: formatTokens(live.output_tokens),
+                            })}</p>
+                        )}
+                        <p className="context-meter-note">{t('spend.liveNote')}</p>
+                    </>}
+                    {chat && today && <>
+                        <dl className="context-meter-rows">
+                            <div className="context-meter-row">
+                                <dt>{t('spend.thisChat')}</dt>
+                                <dd><bdi dir="ltr">{floor(chat)}</bdi></dd>
+                            </div>
+                            <div className="context-meter-row">
+                                <dt>{t.plural('spend.todayChats', today.chats)}</dt>
+                                <dd><bdi dir="ltr">{floor(today)}</bdi></dd>
+                            </div>
+                        </dl>
+                        {excluded && (
+                            <p className="context-meter-note spend-meter-excluded" role="note">
+                                {t('spend.excluded', { chat: chat.unpriced_answers, today: today.unpriced_answers })}
+                            </p>
+                        )}
+                        {answers.length > 0 && (
+                            <>
+                                <div className="spend-meter-heading">{t('spend.perAnswer')}</div>
+                                <dl className="context-meter-rows spend-meter-answers">
+                                    {answers.map((a) => (
+                                        <div key={a.message_id} className="context-meter-row">
+                                            <dt><bdi dir="ltr">{at(a.created_at)}</bdi></dt>
+                                            <dd>
+                                                {a.kind === 'estimate' && a.usd != null
+                                                    ? <bdi dir="ltr">{formatUsd(a.usd)}</bdi>
+                                                    : <span className="spend-meter-unknown">{t(a.kind === 'unreported' ? 'ctx.costUnreported' : 'ctx.unknown')}</span>}
+                                            </dd>
+                                        </div>
+                                    ))}
+                                </dl>
+                            </>
+                        )}
+                        <p className="context-meter-note">{t('spend.note')}</p>
+                    </>}
                     <button
                         type="button"
                         className="context-meter-details"

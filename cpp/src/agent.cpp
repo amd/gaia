@@ -3,6 +3,7 @@
 
 #include <gaia/claude_compat.h>
 #include "gaia/agent.h"
+#include "gaia/sse_parser.h"
 #include "gaia/context_eviction.h"
 #include "gaia/context_load.h"
 #include "gaia/file_changes.h"
@@ -1275,6 +1276,7 @@ bool hasReasoningText(const json& message) {
 
 StreamSummary summarizeStream(const std::string& raw) {
     StreamSummary summary;
+    detail::ReplyUsage counters;
     json serverContext;  // on the final choice event, ahead of the usage one
     for (size_t pos = 0; pos < raw.size();) {
         size_t end = raw.find('\n', pos);
@@ -1284,7 +1286,7 @@ StreamSummary summarizeStream(const std::string& raw) {
         if (line.rfind("data:", 0) != 0) continue;
         const json event = parseBoundedJsonOrDiscarded(line.substr(5));
         if (!event.is_object()) continue;
-        if (event.contains("usage") && event["usage"].is_object()) summary.usage = extractUsage(event);
+        if (event.contains("usage")) counters.observe(event["usage"]);
         if (const auto context = event.find("x_lemonade_context"); context != event.end()) serverContext = *context;
         const auto choices = event.find("choices");
         if (choices == event.end() || !choices->is_array() || choices->empty()) continue;
@@ -1296,28 +1298,15 @@ StreamSummary summarizeStream(const std::string& raw) {
         if (delta == choice.end() || !delta->is_object()) continue;
         if (hasReasoningText(*delta)) summary.reasoned = true;
     }
+    summary.usage = counters.counts();
     readServerContext(serverContext, summary.usage);
     return summary;
 }
 
 UsageStats extractUsage(const json& responseJson) {
-    UsageStats usage;
-    if (responseJson.contains("usage") && responseJson["usage"].is_object()) {
-        const auto& u = responseJson["usage"];
-        // Some servers send null for a count they don't keep.
-        const auto count = [](const json& from, const char* key) {
-            const auto it = from.find(key);
-            return it != from.end() && it->is_number() ? it->get<int>() : 0;
-        };
-        usage.promptTokens = count(u, "prompt_tokens");
-        usage.completionTokens = count(u, "completion_tokens");
-        usage.totalTokens = count(u, "total_tokens");
-        const auto details = u.find("prompt_tokens_details");
-        if (details != u.end() && details->is_object()) {
-            usage.cachedTokens = count(*details, "cached_tokens");
-        }
-        usage.peakContextTokens = usage.promptTokens + usage.completionTokens;
-    }
+    detail::ReplyUsage counters;
+    if (responseJson.contains("usage")) counters.observe(responseJson["usage"]);
+    auto usage = counters.counts();
     if (const auto context = responseJson.find("x_lemonade_context"); context != responseJson.end()) {
         readServerContext(*context, usage);
     }
@@ -1411,23 +1400,34 @@ bool runsOnNpu(const std::string& modelId, const std::string& recipe) {
 }
 } // namespace
 
-void Agent::reportContext(const UsageStats& call, const std::vector<Message>& messages,
+void Agent::reportContext(const UsageStats& call, const UsageStats& turn, const std::vector<Message>& messages,
                           const std::string& systemPrompt, const AgentConfig& cfg) {
     if (!contextCallback_) return;
+    // The context describes one request. Spend needs the cumulative counts, including
+    // cache hits, so a replayed event replaces the previous estimate rather than adding to it.
+    const auto emit = [&](json context) {
+        UsageStats running = turn;
+        running += sideUsage();  // workers are added to the final total only at turn end
+        if (!call.estimated && !call.incomplete && !running.estimated && !running.incomplete &&
+            running.promptTokens > 0) {
+            context["turn_usage"] = {{"input_tokens", running.promptTokens}, {"cached_tokens", running.cachedTokens},
+                                     {"output_tokens", running.completionTokens}};
+        }
+        contextCallback_(context);
+    };
     if (call.serverPromptTokens > 0) {
         UsageStats counted = call;
         counted.serverWindow = cappedLoadedWindow(cfg, call.serverWindow);
-        contextCallback_(
-            measuredContextUsage(counted, messages, systemPrompt, cfg.contextSize, cfg.maxTokens, cfg.modelId,
-                                 ContextCount::Lemonade, lastToolSchemaBytes_));
+        emit(measuredContextUsage(counted, messages, systemPrompt, cfg.contextSize, cfg.maxTokens, cfg.modelId,
+                                  ContextCount::Lemonade, lastToolSchemaBytes_));
         return;
     }
     if (call.promptTokens <= 0 || call.estimated) return;
     // A local server's usage can leave out its cached tokens, and its real window isn't known.
     const bool hosted = runsOnHostedProvider(cfg) || !resolveCloudProvider(cfg).empty();
     if (!hosted && cloudServerName(cfg.baseUrl).empty()) return;
-    contextCallback_(measuredContextUsage(call, messages, systemPrompt, turnWindow(cfg, hosted), cfg.maxTokens,
-                                          cfg.modelId, ContextCount::Provider, lastToolSchemaBytes_));
+    emit(measuredContextUsage(call, messages, systemPrompt, turnWindow(cfg, hosted), cfg.maxTokens,
+                              cfg.modelId, ContextCount::Provider, lastToolSchemaBytes_));
 }
 
 void Agent::ensureTurnModelLoaded(const AgentConfig& cfg) {
@@ -2513,6 +2513,7 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
         const auto spent = chargedTokens(usage);
         budget_.addTokens(spent);
         if (paidBy_) paidBy_->addTokens(spent);
+        if (usage.promptTokens <= 0) discardedUsage_.estimated = true;
         discardedUsage_ += usage;
     };
     bool sendLonger = false;  // a longer copy goes out from here on; the conversation keeps the original
@@ -6849,6 +6850,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             // again, told the cap, like a batch cut off at the length limit; three in a row end the
             // turn.
             if (const auto* flood = dynamic_cast<const ToolCallFlood*>(&e)) {
+                // The stream was cut before its final usage event.
+                totalUsage.estimated = true;
                 if (++malformedStreak > 2) {
                     finalAnswer = "Unable to complete task: three replies in a row each began more than " +
                                   std::to_string(flood->limit) +
@@ -6882,6 +6885,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 rejected.content = missing->preamble;
                 rejected.usage = missing->usage;
                 totalUsage += rejected.usage;
+                if (rejected.usage.promptTokens <= 0) totalUsage.estimated = true;
                 logLlmCall(stepsTaken, llmStarted, rejected, turnLlmRetries_ - retriesBefore,
                            turnRateLimited_ - rateLimitedBefore);
                 if (!rejected.content.empty()) {
@@ -6953,9 +6957,12 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
         const std::string& response = llmResult.content;
         totalUsage += llmResult.usage;
+        // A missing provider count makes the running price incomplete even
+        // if a later call supplies an accurate measurement of its own window.
+        if (llmResult.usage.promptTokens <= 0) totalUsage.estimated = true;
         totalUsage += std::exchange(discardedUsage_, {});
         if (evictor) measuredBytes = historyBytes(messages) + promptBytes(turnSystemPrompt);
-        reportContext(llmResult.usage, messages, turnSystemPrompt, cfg);
+        reportContext(llmResult.usage, totalUsage, messages, turnSystemPrompt, cfg);
         logLlmCall(stepsTaken, llmStarted, llmResult, turnLlmRetries_ - retriesBefore,
                    turnRateLimited_ - rateLimitedBefore);
 
@@ -7605,8 +7612,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             (void)resolveApiKey(saveCfg);
             auto proposal = callLlm(messages, prompt, saveCfg, true, saveThinking, std::nullopt, offered);
             totalUsage += proposal.usage;
+            if (proposal.usage.promptTokens <= 0) totalUsage.estimated = true;
             if (evictor) measuredBytes = historyBytes(messages) + prompt.size() + lastToolSchemaBytes_;
-            reportContext(proposal.usage, messages, prompt, cfg);
+            reportContext(proposal.usage, totalUsage, messages, prompt, cfg);
             logLlmCall(stepsTaken, started, proposal, 0, 0);
             if (!stopRequested() && timeToSave()) {
                 // A length stop can interrupt the last call. Only an ensuing call confirms
@@ -7708,8 +7716,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 LlmResult closingResult =
                     callLlmResilient(messages, evictedOriginals, fileReads, closingPrompt, closingCfg, false);
                 totalUsage += closingResult.usage;
+                if (closingResult.usage.promptTokens <= 0) totalUsage.estimated = true;
                 totalUsage += std::exchange(discardedUsage_, {});
-                reportContext(closingResult.usage, messages, closingPrompt, cfg);
+                reportContext(closingResult.usage, totalUsage, messages, closingPrompt, cfg);
                 logLlmCall(stepsTaken, closingStarted, closingResult,
                            turnLlmRetries_ - closingRetriesBefore,
                            turnRateLimited_ - closingRateLimitedBefore);

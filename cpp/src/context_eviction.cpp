@@ -32,6 +32,8 @@ double cachedInputPriceRatio(const std::string& modelId) {
         {"kimi-k3", 0.1},
         {"qwen3p8-max", 0.125},
         {"hy4-flash", 0.0429},
+        {"deepseek-v4p1-flash-1214-ultrafast", 0.02},
+        {"accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast", 0.02},
         {"glm-5p3-fast", 0.1857},
         {"kimi-k3-fast", 0.1},
         {"accounts/fireworks/routers/glm-5p3-fast", 0.1857},

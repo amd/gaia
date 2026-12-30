@@ -19,6 +19,15 @@ button.context-meter:hover {
     color: var(--text-primary);
 }
 
+.context-meter-live {
+    white-space: nowrap;
+    color: var(--text-primary);
+}
+
+@media (max-width: 600px) {
+    .context-meter-live + .context-meter-bar { display: none; }
+}
+
 .context-meter-bar {
     position: relative;
     width: 40px;

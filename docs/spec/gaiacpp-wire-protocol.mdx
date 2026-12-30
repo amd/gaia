@@ -220,6 +220,8 @@ When stdin closes, queries already read still run while something reads stdout, 
 
 The shared `gaia_stdio_wire.json` fixture also covers transports that send `draft` and `speed` events. The stdio host receives neither. It can opt in to clarification questions with `--stdio-questions`. Warnings may carry `level` and `key`. A multi-step task's `update_plan` call appears as `status.plan` with `steps` and `current_step`.
 
+A live `context_usage` event can include `turn_usage` with cumulative `input_tokens`, `cached_tokens` and `output_tokens` for this turn. Cached tokens are a subset of input. Replace the previous snapshot on each event, including on replay. An update after a measured main reply includes earlier measured helper calls. Readers must accept missing counts, including on older senders and when any call was estimated. Only `measured` describes the latest request's context. The running snapshot is absent from `final.context`. On the desktop sidecar, `final.usage.estimated: true` identifies incomplete counts. GAIA retains the step count and withholds the priceable token fields so the partial amount cannot appear as a complete turn.
+
 The terminal UI shows the most recent `context_usage` in `/context`. For local models, Lemonade reports `x_lemonade_context` (`measured.source` is `lemonade`). The reported window respects `max_context_tokens` even on a server loaded with a larger window. Online models report the provider's `usage` (`measured.source` is `provider`). Until a model call reports a count, the meter is empty. The terminal can also list native sessions and the skills announced at startup.
 
 ### The same protocol from your own C++ program
@@ -312,7 +314,7 @@ When a `final` carries `usage`, `usage.elapsed` is the sidecar's wall time in se
 
 A turn nobody can answer for (no `session_id`, or `can_answer_questions: false`) never waits on an approval: it ends at the first gated tool with a failed `final` that names it.
 
-gaiacpp sends `context_usage` only after a counted model call, as on stdio. A terminal event with `session_created: true` marks the first turn in a new session or the first after eviction. Clear stale grants in the client. A routed answer also carries `final.route` with the selected model and reason.
+gaiacpp sends `context_usage` only after a counted model call, with the same optional `turn_usage` snapshot as on stdio. A terminal event with `session_created: true` marks the first turn in a new session or the first after eviction. Clear stale grants in the client. A routed answer also carries `final.route` with the selected model and reason.
 
 ## Serve (OpenAI-compatible HTTP)
 

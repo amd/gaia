@@ -839,7 +839,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "What you can do \342\200\272 Stay in control \342\200\272 See what cloud chats cost",
-     "The message box shows what a chat has cost and today's total. Set a monthly limit and GAIA stops sending chats to the cloud once you reach it.\n"
+     "While a priced model works, **This reply** shows an estimate after each measured response from the main model. Open it to see input, cached input and output tokens. The context meter shows how the current request has grown since the start of the reply. After the reply ends, the message box shows what the chat has cost and today's total. Set a monthly limit and GAIA stops sending chats to the cloud once you reach it.\n"
          "\n"
          "**Good for:** no surprise bills. \302\267 Cloud cost and limits",
      "",
@@ -961,7 +961,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 The message box",
-     "Type your message and press `Enter` to send; `Shift+Enter` starts a new line. Use **+** to attach files (or drag them in), work in a folder, run a skill, or turn on **Research** for a cited report. Under the box you can see what GAIA may do, which model answers and where it runs. After the first answer, **Context** shows how full the chat is.",
+     "Type your message and press `Enter` to send; `Shift+Enter` starts a new line. Use **+** to attach files (or drag them in), work in a folder, run a skill, or turn on **Research** for a cited report. Under the box you can see what GAIA may do, which model answers and where it runs. During a reply, **Context** shows how much of the model\342\200\231s window the chat uses.",
      "",
      ""},
     {"agent_ui",
@@ -997,18 +997,22 @@ constexpr SectionEntry kSections[] = {
          "  empty. While you type during a reply, **Stop** stays beside **Queue**.\n"
          "- **Under the box** you can choose the permission mode, where chat runs and\n"
          "  which model answers. **Advanced** opens run modes, features, keyboard\n"
-         "  shortcuts or the model server and logs. Use \342\206\221 and \342\206\223 to move between choices, Enter to open one and Escape to return to the draft. After the first reply, **Context**\n"
-         "  shows how full the model's view of the chat is. A priced cloud model adds\n"
-         "  what the chat has cost. A new chat also says whether it will\n"
+         "  shortcuts or the model server and logs. Use \342\206\221 and \342\206\223 to move between choices, Enter to open one and Escape to return to the draft. During a long reply,\n"
+         "  **Context** shows an arrow from the initial prompt size to the latest\n"
+         "  context size. A priced cloud model shows the estimated cost of the reply\n"
+         "  beside it as the model reports its use. A new chat also says whether it will\n"
          "  be remembered (**Memory \302\267 On**). Click it to choose **Private\n"
          "  chat**, or, when memory is off, to open the setting.\n"
          "- **Research:** in the **+** menu. While it is on,\n"
          "  each message in that chat is researched: GAIA searches the web, reads the\n"
          "  sources and writes a report that cites each page it read. Turned on before a\n"
          "  new chat's first message, it stays on in the chat that starts; other chats\n"
-         "  are not affected. Typing `/research <topic>` does the same for one message. See Deep research.\n"
-         "\n"
-         "`Enter` sends and `Shift+Enter` starts a new line. The rest are under Shortcuts.",
+         "  are not affected. Typing `/research <topic>` does the same for one message. See Deep research.",
+     "",
+     ""},
+    {"agent_ui",
+     "Chatting with GAIA \342\200\272 The message box \342\200\272 What each control in the message box does",
+     "`Enter` sends and `Shift+Enter` starts a new line. The rest are under Shortcuts.",
      "",
      ""},
     {"agent_ui",
@@ -2676,8 +2680,22 @@ constexpr SectionEntry kSections[] = {
      "settings.model"},
     {"agent_ui",
      "Models, control and privacy \342\200\272 Cloud cost and limits \342\200\272 The cost shown in the message box",
-     "While a chat runs on a priced cloud model, the composer shows what it has cost\n"
-         "so far and what all your chats have cost today, such as \"$0.04 \302\267 today $0.31\".\n"
+     "During a reply on a priced cloud model, **This reply** estimates the cost\n"
+         "so far. Each measured response from the main model updates the estimate.\n"
+         "That update includes earlier measured helper calls. The estimate can\n"
+         "stay still while a tool runs or the model writes a long answer. Click the\n"
+         "estimate to see input, cached input and output tokens. Cached input is\n"
+         "already part of the input count and is priced at the model's cache rate.\n"
+         "\n"
+         "**Context** shows the initial prompt size and the space used by the latest\n"
+         "prompt and its reply. That number can fall when GAIA shortens the history.\n"
+         "The cost still covers all the calls made so far.",
+     "",
+     ""},
+    {"agent_ui",
+     "Models, control and privacy \342\200\272 Cloud cost and limits \342\200\272 The cost shown in the message box",
+     "Once the reply ends, the composer returns to the chat total and what all\n"
+         "your chats have cost today, such as \"$0.04 \302\267 today $0.31\".\n"
          "Click it for each answer's cost, newest first, and a link to this month's total\n"
          "and limit. The chat's amount adds up the cost each answer's details show, priced\n"
          "the same way as the monthly total. \"Today\"\n"

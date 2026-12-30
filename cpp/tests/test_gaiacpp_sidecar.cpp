@@ -2120,6 +2120,31 @@ TEST_F(GaiacppSidecar, ABadResendReasoningValueStopsTheSidecar) {
 
 // ---- 4. a tool turn ----
 
+TEST_F(GaiacppSidecar, MissingFirstCallKeepsTheFinalAndLiveCostUnreported) {
+    auto first = json::parse(toolReply("file_read", {{"path", (work_ / "note.txt").string()}}));
+    first.erase("usage");
+    mock().pushResponse(first.dump());
+    auto second = json::parse(answerReply("Hello."));
+    second["usage"] = {{"prompt_tokens", 1000}, {"completion_tokens", 10}, {"total_tokens", 1010}};
+    second["x_lemonade_context"] = {{"last_prompt_tokens", 1000}, {"capacity_tokens", 65536}};
+    mock().pushResponse(second.dump());
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    Turn t(port_, queryBody("run-cost", "What does note.txt say?",
+                             {{"session_id", "chat-cost"}, {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+    const auto at = indexOf(events, "context_usage");
+    ASSERT_GE(at, 0) << t.describe();
+    EXPECT_FALSE(events[at].contains("turn_usage"));
+    const auto& final = events.back();
+    EXPECT_EQ(final.at("context").at("used"), 1010);
+    const auto& usage = final.at("usage");
+    EXPECT_TRUE(usage.value("estimated", false)) << final.dump();
+    EXPECT_FALSE(usage.contains("tokens"));
+    EXPECT_FALSE(usage.contains("input_tokens"));
+}
+
 TEST_F(GaiacppSidecar, EachCallLemonadeCountedMovesTheContextMeter) {
     // Lemonade's own count of each request: streamed as it comes, and the last one is final.context.
     const fs::path note = work_ / "note.txt";
@@ -2145,6 +2170,12 @@ TEST_F(GaiacppSidecar, EachCallLemonadeCountedMovesTheContextMeter) {
     EXPECT_EQ(used, (std::vector<int>{1208, 1508})) << t.describe();
     const json& final = events.back();
     ASSERT_TRUE(final.contains("context")) << final.dump();
+    std::vector<int> outputs;
+    for (const auto& e : events) {
+        if (e.value("type", "") == "context_usage") outputs.push_back(e.at("turn_usage").at("output_tokens"));
+    }
+    EXPECT_EQ(outputs, (std::vector<int>{8, 16}));
+    EXPECT_FALSE(final.at("context").contains("turn_usage"));
     EXPECT_FALSE(final.contains("context_error")) << final.dump();
     EXPECT_EQ(final["context"]["used"], 1508);
     EXPECT_EQ(final["context"]["window"], 262144);
@@ -2164,7 +2195,7 @@ TEST_F(GaiacppSidecar, AnOnlineModelsOwnCountMovesTheContextMeter) {
     const json usage = {{"prompt_tokens", 32},
                         {"completion_tokens", 26},
                         {"total_tokens", 58},
-                        {"prompt_tokens_details", {{"cached_tokens", 0}}}};
+                        {"prompt_tokens_details", {{"cached_tokens", 11}}}};
     mock().pushSseStream(text + event({{"choices", json::array()}, {"usage", usage}}) + "data: [DONE]\n\n");
     mock().pushSseStream(text + "data: [DONE]\n\n");
     ASSERT_NO_FATAL_FAILURE(startSidecar());
@@ -2176,6 +2207,7 @@ TEST_F(GaiacppSidecar, AnOnlineModelsOwnCountMovesTheContextMeter) {
     const int at = indexOf(events, "context_usage");
     ASSERT_GE(at, 0) << counted.describe();
     EXPECT_EQ(events[at]["used"], 58);
+    EXPECT_EQ(events[at].at("turn_usage"), (json{{"input_tokens", 32}, {"cached_tokens", 11}, {"output_tokens", 26}}));
     ASSERT_TRUE(events.back().contains("context")) << events.back().dump();
     const json& context = events.back()["context"];
     EXPECT_EQ(context["window"], 200000);

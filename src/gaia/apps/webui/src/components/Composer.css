@@ -234,6 +234,11 @@
     margin-inline-start: auto;
 }
 .composer-meters:has(.spend-meter) .context-meter-bar { width: 28px; }
+/* Long live counts and localised prices can exceed a phone's width together. */
+.composer-meters:has(.context-meter-live) {
+    max-width: 100%;
+    flex-wrap: wrap;
+}
 
 /* The second half of a chip: which model. */
 .composer-chip-detail {

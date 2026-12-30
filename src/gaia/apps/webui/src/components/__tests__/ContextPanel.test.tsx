@@ -155,6 +155,24 @@ describe('ContextPanel', () => {
         expect(mockedApi.getContextUsage).toHaveBeenCalledTimes(1);
     });
 
+    it('keeps live rows when a saved response is late or unavailable', async () => {
+        type Response = Awaited<ReturnType<typeof api.getContextUsage>>;
+        const reads: Array<(r: Response) => void> = [];
+        mockedApi.getContextUsage.mockImplementation(() => new Promise((resolve) => { reads.push(resolve); }));
+        const onUsage = vi.fn();
+        const live = usage({ used: 40000, window: 100000, live: { start_tokens: 5000 } });
+        const props = { sessionId: 's1', onClose: () => {}, onUsage };
+        const { rerender } = render(<ContextPanel {...props} busy live={live} />);
+        await screen.findByText('40% used');
+        await act(async () => reads[0]({ available: false, reason: 'No saved turn' }));
+        expect(screen.getByText('40% used')).toBeInTheDocument();
+        expect(onUsage).not.toHaveBeenCalled();
+        rerender(<ContextPanel {...props} busy={false} />);
+        await act(async () => reads[1]({ available: true, ...usage({ used: 50000, window: 100000 }) }));
+        expect(screen.getByText('50% used')).toBeInTheDocument();
+        expect(onUsage).toHaveBeenCalledTimes(1);
+    });
+
     it('keeps its rows for a streamed report that carries none', async () => {
         mockedApi.getContextUsage.mockResolvedValue({ available: true, ...usage({ window: 1000000, used: 100000 }) });
         const { rerender } = render(<ContextPanel sessionId="s1" busy={true} onClose={() => {}} />);

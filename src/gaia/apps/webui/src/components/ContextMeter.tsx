@@ -48,6 +48,7 @@ export function ContextMeter({ usage, sessionId, busy = false, onUsage, onDetail
         : null;
     if (!usage) return null;
     const pct = Math.min(100, Math.round((usage.used / usage.window) * 100));
+    const start = busy ? usage.live?.start_tokens : undefined;
     const warn = usage.at_risk.length > 0;
     const free = Math.max(0, usage.window - usage.used - usage.reply_reserve);
     // The meter fills against GAIA's admitted window, which can be far below a cloud model's own.
@@ -69,11 +70,17 @@ export function ContextMeter({ usage, sessionId, busy = false, onUsage, onDetail
                 aria-expanded={open}
                 aria-label={t.compose((say) => {
                     const fill = say('ctx.meter.aria', { pct, used: formatTokens(usage.used), window: formatWindow(usage.window) });
-                    return cap ? `${fill} (${say('ctx.meter.capNote', cap)})` : fill;
+                    const label = cap ? `${fill} (${say('ctx.meter.capNote', cap)})` : fill;
+                    return start == null ? label : `${label} · ${say('ctx.meter.start', { start: formatTokens(start) })}`;
                 })}
                 title={[cap ? t('ctx.meter.titleCapped', cap) : t('ctx.meter.title'), setupNote].filter(Boolean).join('\n')}
             >
                 <span className="context-meter-word">{t('ctx.meter.word')}</span>
+                {start != null && (
+                    <bdi className="context-meter-live" dir="ltr">
+                        {formatTokens(start)} → {formatTokens(usage.used)}
+                    </bdi>
+                )}
                 <span className="context-meter-bar" aria-hidden="true"><span style={{ width: `${pct}%` }} /></span>
                 <span className="context-meter-label"><bdi dir="ltr">{pct}%</bdi></span>
             </button>

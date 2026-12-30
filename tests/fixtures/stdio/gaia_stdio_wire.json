@@ -83,6 +83,7 @@
     },
     "error": { "fields": ["detail", "status", "source"], "not_sent_over_stdio": ["source"] },
     "context_usage": {
+      "native_extension": ["turn_usage"],
       "fields": [
         "window",
         "reply_reserve",
