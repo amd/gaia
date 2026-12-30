@@ -1570,16 +1570,10 @@ public:
     // Said before the forget, or since then with a part of the fact the user has not told GAIA again.
     bool hides(const ConversationTurn& turn, const std::string& askedAt) {
         const auto plain = read(turn);
-        std::optional<TurnText> legacy;
-        const auto quote = !hasQuoted_ ? std::string::npos : turn.content.find('\'');
-        if (quote != std::string::npos && turn.content.find('\'', quote + 1) != std::string::npos) {
-            legacy.emplace();
-            for (const auto& part : sentences(turn.content)) add(*legacy, part, true);
-        }
         const auto said = instantOf(askedAt);
         for (auto& fact : facts_) {
             // Private memories can still contain the original quoted stems.
-            const auto* text = fact.quoted && legacy ? &*legacy : plain.get();
+            const auto* text = fact.quoted && plain->quoted ? plain->quoted.get() : plain.get();
             Stems own = shared(fact, text->all);
             if (own.empty() && !fact.quoted) continue;
             const bool ran = ranForget(fact, turn, said);
@@ -1618,6 +1612,10 @@ private:
         bool assistant = false;
         Stems question;  // only the final question in an assistant turn
         Stems explicitTargets;  // only subjects of a request to forget
+
+        // Keep the quoted spelling for both a reply and its neighbours.
+        // A private record can keep the opening quote in its first stem.
+        std::unique_ptr<TurnText> quoted;
     };
     using Text = std::shared_ptr<const TurnText>;
 
@@ -1811,7 +1809,14 @@ private:
     // Whether the turn says the fact once read with the one beside it, as "Calgary." answers "Where do I live?".
     static bool saysWith(const Fact& fact, const TurnText& text, const TurnText* beside) {
         if (!beside) return false;
-        if (says(fact, *beside)) {
+        // The neighbour might quote the subject ("my 'locker code'") or
+        // the private value. The former still needs its plain spelling.
+        return completesFact(fact, text, *beside) ||
+               (fact.quoted && beside->quoted && completesFact(fact, text, *beside->quoted));
+    }
+
+    static bool completesFact(const Fact& fact, const TurnText& text, const TurnText& beside) {
+        if (says(fact, beside)) {
             const Stems common = shared(fact, text.all);
             // "Saved: marigold." next to the full fact gives the value back. Years and small counts do not.
             const bool telling = std::any_of(common.begin(), common.end(), [](const std::string& w) { return !plainStem(w); });
@@ -1821,7 +1826,7 @@ private:
         for (const auto& a : text.sentences) {
             const size_t own = shared(fact, a).size();
             if (own == 0) continue;
-            for (const auto& b : beside->sentences) {
+            for (const auto& b : beside.sentences) {
                 const size_t other = shared(fact, b).size();
                 if (other == 0 || own + other < std::min<size_t>(2, fact.stems.size())) continue;
                 const Stems both = joined(a, b);
@@ -1979,6 +1984,11 @@ private:
         text->assistant = turn.role == "assistant";
         const auto parts = sentences(detail::trimAllSpace(turn.content));
         for (const auto& sentence : parts) add(*text, sentence);
+        const auto quote = !hasQuoted_ ? std::string::npos : turn.content.find('\'');
+        if (quote != std::string::npos && turn.content.find('\'', quote + 1) != std::string::npos) {
+            text->quoted = std::make_unique<TurnText>();
+            for (const auto& part : parts) add(*text->quoted, part, true);
+        }
         if (turn.role == "user") {
             static const Stems verbs = contentStems("forget erase delete remove");
             const auto present = [&](const std::string& verb) { return text->all.count(verb) != 0; };

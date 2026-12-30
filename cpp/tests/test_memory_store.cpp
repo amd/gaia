@@ -2942,6 +2942,36 @@ TEST(ForgottenTurns, QuotedShortWordsStillMatchTheStoredValue) {
     }
 }
 
+TEST(ForgottenTurns, APrivateQuotedReplyUsesTheSameSpellingAsItsNeighbour) {
+    for (const bool answerFirst : {false, true}) {
+        ForgetCase c;
+        const auto request = "Please remember that my marker is 'marigold' and keep it private.";
+        const auto reply = "Saved: 'marigold'.";
+        if (answerFirst) c.before("old", "assistant", reply);
+        c.before("old", "user", request);
+        if (!answerFirst) c.before("old", "assistant", reply);
+        c.before("other", "assistant", "The gardener saved 'marigold' seeds.");
+        c.forget("My marker is 'marigold'", true);
+        for (const auto& found : {c.find("marigold"), c.all()}) {
+            EXPECT_FALSE(has(found, "Saved:")) << found;
+            EXPECT_FALSE(has(found, "keep it private")) << found;
+            EXPECT_TRUE(has(found, "gardener")) << found;
+        }
+    }
+}
+
+TEST(ForgottenTurns, QuotingTheSubjectStillMatchesThePlainWordsInThePrivateRecord) {
+    ForgetCase c;
+    c.before("old", "user", "What was my 'locker code'?");
+    c.before("old", "assistant", "'marigold'.");
+    c.before("other", "assistant", "The gardener planted 'marigold' seeds.");
+    c.forget("My locker code is 'marigold'", true);
+    for (const auto& found : {c.find("marigold"), c.all()}) {
+        EXPECT_FALSE(has(found, "'marigold'.")) << found;
+        EXPECT_TRUE(has(found, "planted")) << found;
+    }
+}
+
 TEST(ForgottenTurns, APrivateQuotedStemDoesNotChangeHowOtherFactsMatch) {
     ForgetCase c;
     c.forget("My locker code word is 'marigold'", true);
