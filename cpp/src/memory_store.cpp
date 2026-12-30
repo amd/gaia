@@ -1606,6 +1606,27 @@ private:
                std::any_of(present.begin(), present.end(), [](const std::string& w) { return !plainStem(w); });
     }
 
+    // Whether a sentence gives the fact's value without its subject, as "Forget the code B7K2X9." does.
+    // Ordinary words never count alone, so "code" or "marigold" in another chat is still found.
+    // Python's _gives_value is the same rule for a whole text.
+    static bool givesValue(const Stems& here, const Stems& sentence) {
+        const auto digit = [](char c) { return c >= '0' && c <= '9'; };
+        const bool mostly = 2 * here.size() >= sentence.size();
+        const auto telling = std::count_if(here.begin(), here.end(), [](const std::string& w) { return !plainStem(w); });
+        for (const auto& w : here) {
+            const auto digits = static_cast<size_t>(std::count_if(w.begin(), w.end(), digit));
+            if (digits == 0) continue;
+            if (mostly && here.size() >= 3 && telling > 0) return true;  // "Saved: violet-otter-92."
+            if (plainStem(w)) continue;
+            size_t switches = 0;  // between letters and digits: many in a code, one in "python3"
+            for (size_t i = 1; i < w.size(); ++i) {
+                if (digit(w[i]) != digit(w[i - 1])) ++switches;
+            }
+            if (switches >= 2 || (digits == w.size() && mostly) || (digits >= 2 && telling >= 2)) return true;
+        }
+        return false;
+    }
+
     // Whether neighbouring sentences state the fact. Python compares a whole text, but the words of a
     // memory scattered over a long answer say nothing about it.
     static bool says(const Fact& fact, const TurnText& text) {
@@ -1621,7 +1642,7 @@ private:
             const Stems two = joined(last, here);
             const Stems three = joined(before, two);
             const Stems& close = n == 2 ? two : three;
-            if (most(close.size(), fact) || value(close, fact)) return true;
+            if (most(close.size(), fact) || value(close, fact) || givesValue(here, sentence)) return true;
             // A name that is also a word hides too much: with a daughter May, "my daughter may join". Safer than too little.
             if (fact.core.size() >= 2 && std::includes(two.begin(), two.end(), fact.core.begin(), fact.core.end())) {
                 return true;
@@ -1637,12 +1658,9 @@ private:
         if (!beside) return false;
         if (says(fact, *beside)) {
             const Stems common = shared(fact, text.all);
-            // "Noted: 48213." can give the entire value back. Require a short reply next
-            // to the full fact and an exact number, excluding years and small counts.
-            if (common.size() == 1 && text.all.size() <= 3) {
-                const auto& token = *common.begin();
-                return !plainStem(token) && token.find_first_not_of("0123456789") == std::string::npos;
-            }
+            // "Saved: marigold." next to the full fact gives the value back. Years and small counts do not.
+            const bool telling = std::any_of(common.begin(), common.end(), [](const std::string& w) { return !plainStem(w); });
+            if (telling && text.all.size() <= common.size() + 2) return true;
             return common.size() >= 2 && 2 * common.size() >= fact.stems.size();
         }
         for (const auto& a : text.sentences) {

@@ -768,6 +768,43 @@ _PLAIN_STEMS = (
 )
 
 
+def _plain_stem(stem: str) -> bool:
+    """Whether a stem says nothing alone: a common word, a short number or a year."""
+    digits = sum(c.isdigit() for c in stem)
+    if not digits:
+        return stem in _PLAIN_STEMS
+    year = len(stem) == digits == 4 and "1900" <= stem <= "2100"
+    return len(stem) <= 4 and (digits <= 3 or year)
+
+
+def _gives_value(text: set, memory: set) -> bool:
+    """Whether *text* gives a memory's value without its subject: "It's violet-otter-92".
+
+    Ordinary words never count alone. gaiacpp's ``givesValue`` is the same rule
+    for one sentence.
+    """
+    shared = text & memory
+    mostly = 2 * len(shared) >= len(text)
+    telling = sum(not _plain_stem(w) for w in shared)
+    for word in shared:
+        digits = sum(c.isdigit() for c in word)
+        if not digits:
+            continue
+        if mostly and len(shared) >= 3 and telling:
+            return True
+        if _plain_stem(word):
+            continue
+        # Between letters and digits: many in a code like B7K2X9, one in "python3".
+        switches = sum(a.isdigit() != b.isdigit() for a, b in zip(word, word[1:]))
+        if (
+            switches >= 2
+            or (digits == len(word) and mostly)
+            or (digits >= 2 and telling >= 2)
+        ):
+            return True
+    return False
+
+
 #: Two capitals that are not an acronym naming something ("MS", "IQ" are).
 _COMMON_CAPS = frozenset("AM PM OK TV ID IT US UK EU".split())
 
@@ -4004,10 +4041,13 @@ class MemoryStore:
     def mentions_forgotten(self, text: str, said_before: Optional[str] = None) -> bool:
         """Whether a longer *text*, such as a session summary, repeats a forgotten memory."""
         stems = _comparison_stems(_all_stems(text))
-        return bool(stems) and any(
-            _mentions(stems, _forgotten_stems(c, sensitive))
+        if not stems:
+            return False
+        forgotten = (
+            _forgotten_stems(c, sensitive)
             for c, sensitive in self._forgotten_rows(said_before)
         )
+        return any(_mentions(stems, f) or _gives_value(stems, f) for f in forgotten)
 
     def mentions_sensitive(self, text: str) -> bool:
         """Whether *text*, such as a past turn, repeats a current sensitive memory."""

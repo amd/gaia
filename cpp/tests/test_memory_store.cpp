@@ -2544,6 +2544,53 @@ TEST(ForgottenTurns, AShortReplyWithTheExactNumberIsNotSearchable) {
     }
 }
 
+TEST(ForgottenTurns, AMessageWithOnlyTheValueIsLeftOut) {
+    for (const bool sensitive : {false, true}) {
+        ForgetCase c;
+        c.before("garage", "user", "My garage code is B7K2X9.");
+        c.before("garage", "assistant", "Saved: B7K2X9.");
+        c.before("gym", "user", "My gym code word is marigold.");
+        c.before("gym", "assistant", "Saved: marigold.");
+        c.before("locker", "user", "My gym locker code word is violet-otter-92.");
+        c.before("locker", "assistant", "Saved: violet-otter-92.");
+        c.before("asked", "user", "What's my locker code?");
+        c.before("asked", "assistant", "violet-otter-92");
+        c.before("number", "user", "My bike lock number is 48213.");
+        c.forget("User's garage code is B7K2X9", sensitive);
+        c.forget("User's gym code word is marigold", sensitive);
+        c.forget("User's gym locker code word is violet-otter-92", sensitive);
+        c.forget("User's bike lock number is 48213", sensitive);
+        c.after("forget", "user", "Forget the code B7K2X9.");
+        c.after("forget", "assistant", "Done, it's erased.");
+        c.after("forget number", "user", "Forget the number 48213.");
+        c.after("forget number", "assistant", "Done, that one is erased too.");
+        for (const std::string& found : {c.all(), c.find("garage code"), c.find("B7K2X9"), c.find("marigold")}) {
+            for (const char* gone : {"B7K2X9", "marigold", "otter", "48213"}) EXPECT_FALSE(has(found, gone)) << found;
+        }
+        EXPECT_TRUE(has(c.all(), "Done, it's erased."));
+    }
+}
+
+TEST(ForgottenTurns, OtherChatsSharingAWordWithTheFactStayFindable) {
+    for (const bool sensitive : {false, true}) {
+        ForgetCase c;
+        const std::vector<std::string> kept = {
+            "The code review is done",       "The garage door is stuck",  "Is there a locker at the pool?",
+            "Plant marigold seeds in April", "An otter swam past us",     "My flight leaves from gate 92",
+            "How do I install python3?",     "Which gym opens at six?",   "The violet paint is dry",
+        };
+        for (size_t i = 0; i < kept.size(); ++i) c.before("k" + std::to_string(i), "user", kept[i]);
+        c.forget("User's garage code is B7K2X9", sensitive);
+        c.forget("User's gym code word is marigold", sensitive);
+        c.forget("User's gym locker code word is violet-otter-92", sensitive);
+        c.forget("User's project uses python3", sensitive);
+        const std::string found = c.all();
+        for (const auto& t : kept) EXPECT_TRUE(has(found, t)) << t;
+        EXPECT_EQ(c.find("garage code"), c.find("code garage"));
+        EXPECT_TRUE(has(c.find("garage code"), "garage door"));
+    }
+}
+
 TEST(ForgottenTurns, AdjacentYearsAndCountsStayFindable) {
     ForgetCase c;
     c.before("year", "user", "My trip to Lima was in 2024.");

@@ -430,6 +430,32 @@ def test_a_fact_in_any_script_stays_forgotten_until_it_is_taught_again(
 
 
 @pytest.mark.parametrize("sensitive", [False, True])
+@pytest.mark.parametrize(
+    "fact, text, hidden",
+    [
+        ("User's locker code word is violet-otter-92", "It's violet-otter-92", True),
+        ("User's gym locker code word is violet-otter-92", "violet-otter-92", True),
+        ("User's garage code is B7K2X9", "Forget the code B7K2X9.", True),
+        ("User's bike lock number is 48213", "Noted: 48213.", True),
+        ("User's garage code is B7K2X9", "The code review is done", False),
+        ("User's garage code is B7K2X9", "The garage door is stuck", False),
+        ("User's gym code word is marigold", "Plant marigold seeds", False),
+        ("User's locker code word is violet-otter-92", "Flight at gate 92", False),
+        ("User's project uses python3", "How do I install python3?", False),
+        ("User's trip to Lima was in 2024", "The 2024 Olympics", False),
+    ],
+)
+def test_the_value_alone_is_kept_out_but_a_shared_word_is_not(
+    store, fact, text, hidden, sensitive
+):
+    _Host(store, [])
+    store.store_turn("chat", "assistant", text)
+    store.forget(store.store(category="fact", content=fact, sensitive=sensitive))
+    found = _tool("search_past_conversations")(days=7)
+    assert [r["content"] for r in found["results"]] == ([] if hidden else [text])
+
+
+@pytest.mark.parametrize("sensitive", [False, True])
 def test_teaching_a_different_number_keeps_the_previous_one_forgotten(store, sensitive):
     # All the character pairs match. The locker number itself does not.
     old, new = "我的储物柜号码是48213", "我的储物柜号码是79356"
