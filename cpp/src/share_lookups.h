@@ -17,7 +17,7 @@ namespace gaia::detail {
 GAIA_API bool offLimitsShare(const std::string& path, const std::string& from,
                              const std::function<bool(const std::string&)>& outsideShare = nullptr);
 
-/// Called with each path the shell checks are about to look up. For tests, which may count or throw.
+/// Called with each path these checks are about to look up. For tests, which may count or throw.
 GAIA_API std::function<void(const std::string&)>& beforeShellLookup();
 
 }  // namespace gaia::detail

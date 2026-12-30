@@ -1475,6 +1475,58 @@ TEST(NetworkShareTest, MovesAndValuesWrittenAgainstAFlagAreRefusedUnopened) {
     fs::remove_all(work);
 }
 
+// What the model was told after each call of one turn, with every tool approved.
+std::vector<std::string> toldAfterCalls(const fs::path& work, const std::string& request,
+                                        const std::vector<std::pair<std::string, json>>& calls) {
+    bench::MockLlmServer mock;
+    for (const auto& [name, args] : calls) mock.pushResponse(toolCall(name, args));
+    for (int i = 0; i < 4; ++i) mock.pushResponse(answer("Done."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.maxSteps = 12;
+    auto options = optionsFor(work, /*fullAccess=*/false);
+    options.shell = BashTools::newSession(work.u8string());
+    GaiaAgent agent(cfg, options);
+    agent.toolRegistry().setConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
+    agent.processQuery(request);
+    auto bodies = mock.receivedBodies();
+    bodies.erase(bodies.begin());
+    return bodies;
+}
+
+TEST(NetworkShareTest, AFileWriteToOneIsRefusedUnopened) {
+    TempHome home;
+    const fs::path work = freshDir("write");
+    LookupWatch watch;
+    const auto told = toldAfterCalls(work, "Write the notes.",
+                                     {{"file_write", {{"path", "other.txt"}, {"content", "a"}}},
+                                      {"file_write", {{"path", "//server.invalid/share/x.txt"}, {"content", "a"}}}});
+    ASSERT_GE(told.size(), 2u);
+    EXPECT_TRUE(names(watch.seen, "other.txt")) << "a local file is looked up as today";
+    EXPECT_FALSE(names(watch.seen, "server.invalid"));
+    EXPECT_NE(told[1].find("is outside the folders this agent may use"), std::string::npos) << told[1];
+    fs::remove_all(work);
+}
+
+TEST(NetworkShareTest, AWriteToOneIsRefusedUnopenedWhenTheUserRuledOutAPlace) {
+    if (BashTools::detectShell().empty()) GTEST_SKIP() << "no bash on this machine";
+    TempHome home;
+    const fs::path work = freshDir("ruledout");
+    put(work / "tests" / "a.txt", "a\n");
+    LookupWatch watch;
+    const auto told = toldAfterCalls(work, "Write the notes. Don't change tests/ or //server.invalid/share/docs/.",
+                                     {{"bash_execute", {{"command", "echo a > other.txt"}}},
+                                      {"bash_execute", {{"command", "echo a > //server.invalid/share/x.txt"}}},
+                                      {"file_write", {{"path", "//server.invalid/share/docs/x.txt"}, {"content", "a"}}},
+                                      {"file_write", {{"path", "tests/a.txt"}, {"content", "b"}}}});
+    ASSERT_GE(told.size(), 4u);
+    EXPECT_TRUE(names(watch.seen, "other.txt")) << "a local target is looked up as today";
+    EXPECT_FALSE(names(watch.seen, "server.invalid"));
+    EXPECT_NE(told[1].find("is outside the folders this agent may use"), std::string::npos) << told[1];
+    EXPECT_NE(told[2].find("The user said not to change //server.invalid/share/docs"), std::string::npos) << told[2];
+    EXPECT_NE(told[3].find("The user said not to change tests/"), std::string::npos) << told[3];
+    fs::remove_all(work);
+}
+
 TEST(NetworkShareTest, ARegexThatLooksLikeAShareIsStillAccepted) {
     const fs::path work = freshDir("regex");
     put(work / "notes.txt", "hello\n");

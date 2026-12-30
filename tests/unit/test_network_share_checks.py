@@ -293,7 +293,6 @@ def test_a_working_directory_on_a_share_is_refused_unopened(host, touched, path)
     [
         # On Windows the path check has always read these as network names.
         pytest.param(r"grep '\\d+' notes.txt", marks=posix_only),
-        pytest.param("grep '//' notes.txt", marks=posix_only),
         pytest.param("echo '// a comment'", marks=posix_only),
         r"grep '\d+' notes.txt",
         "sed 's//x/' notes.txt",

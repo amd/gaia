@@ -11838,6 +11838,7 @@ std::string textState(std::string content) {
 
 // What a file holds, so one put back as it was reads as unchanged. "" when there is no file.
 std::string fileState(const fs::path& path) {
+    if (const auto& watch = detail::beforeShellLookup()) watch(path.u8string());
     std::error_code ec;
     if (!fs::is_regular_file(path, ec)) return {};
     const auto size = fs::file_size(path, ec);
@@ -11854,11 +11855,21 @@ bool inTestCache(const fs::path& path) {
     });
 }
 
-std::string resolvedPath(const std::string& path, const fs::path& folder) {
+// Where `path` leads once links are followed; as written when `outsideShare` is true for it.
+std::string resolvedPath(const std::string& path, const fs::path& folder,
+                         const std::function<bool(const std::string&)>& outsideShare = nullptr) {
     std::error_code ec;
-    const fs::path full = folder / fs::u8path(nativeOutputPath(paths::expandUser(path)));
-    const fs::path real = fs::weakly_canonical(full, ec);
-    std::string out = (ec ? full.lexically_normal() : real).generic_u8string();
+    const std::string named = nativeOutputPath(paths::expandUser(path));
+    fs::path full = folder / fs::u8path(named);
+    fs::path real;
+    if (outsideShare && (outsideShare(named) || outsideShare(full.u8string()))) {
+        real = (outsideShare(named) ? fs::u8path(named) : full).lexically_normal();
+    } else {
+        if (const auto& watch = detail::beforeShellLookup()) watch(full.u8string());
+        real = fs::weakly_canonical(full, ec);
+        if (ec) real = full.lexically_normal();
+    }
+    std::string out = real.generic_u8string();
     while (out.size() > 1 && out.back() == '/') out.pop_back();
     return out;
 }
@@ -11884,16 +11895,17 @@ std::string nameSome(std::vector<std::string> names) {
 
 }  // namespace
 
-void GaiaAgent::OffLimitsPlace::allow(const std::string& path, const std::string& here) {
+void GaiaAgent::OffLimitsPlace::allow(const std::string& path, const std::string& here,
+                                      const std::function<bool(const std::string&)>& outsideShare) {
     if (anywhere) {
         const std::string tail = pathTail(path);
         allowed.push_back(hasTail(tail, root) ? tail : root + "/" + tail);
         return;
     }
     // "Update src/, but don't change src/a.py" still rules out src/a.py.
-    const std::string full = resolvedPath(path, fs::u8path(here));
+    const std::string full = resolvedPath(path, fs::u8path(here), outsideShare);
     if (samePlaceOrUnder(full, root)) allowed.push_back(full);
-    const std::string inside = resolvedPath(path, fs::u8path(root));
+    const std::string inside = resolvedPath(path, fs::u8path(root), outsideShare);
     if (samePlaceOrUnder(inside, root) && comparablePath(inside) != comparablePath(root)) allowed.push_back(inside);
 }
 
@@ -11907,18 +11919,26 @@ bool GaiaAgent::OffLimitsPlace::holds(const std::string& full, const std::string
     return in(root) && std::none_of(allowed.begin(), allowed.end(), in);
 }
 
+std::function<bool(const std::string&)> GaiaAgent::outsideShares(const std::string& from) const {
+    if (!workspace_) return [from](const std::string& p) { return detail::offLimitsShare(p, from); };
+    return [readable = workspace_->forReading()](const std::string& p) { return readable->outsideShare(p); };
+}
+
 void GaiaAgent::noteOffLimits(const std::vector<task_checks::OffLimits>& named) {
     if (named.empty()) return;
     const std::string here = resolvedPath(".", fs::u8path(workingFolder()));
+    const auto outsideShare = outsideShares(here);
     std::vector<OffLimitsPlace> places;
     std::map<std::string, std::string> before;
     for (const auto& ban : named) {
         OffLimitsPlace place;
         place.named = ban.path;
-        place.root = resolvedPath(ban.path, fs::u8path(here));
+        place.root = resolvedPath(ban.path, fs::u8path(here), outsideShare);
         std::error_code ec;
         const fs::path root = fs::u8path(place.root);
-        if (!fs::exists(root, ec) && !fs::u8path(ban.path).is_absolute()) {
+        if (outsideShare(place.root)) {
+            // Matched as written, so nothing there is looked up or recorded.
+        } else if (!fs::exists(root, ec) && !fs::u8path(ban.path).is_absolute()) {
             place.anywhere = true;
             place.root = pathTail(ban.path);
         } else if (!workspace_ || workspace_->checkPath(place.root).empty()) {
@@ -11929,7 +11949,7 @@ void GaiaAgent::noteOffLimits(const std::vector<task_checks::OffLimits>& named) 
                 else if (it->is_regular_file(ec)) before.emplace(it->path().generic_u8string(), fileState(it->path()));
             }
         }
-        for (const auto& path : ban.allowed) place.allow(path, here);
+        for (const auto& path : ban.allowed) place.allow(path, here, outsideShare);
         places.push_back(std::move(place));
     }
     std::lock_guard<std::mutex> lock(turnListingMu_);
@@ -11947,11 +11967,12 @@ void GaiaAgent::noteOffLimits(const std::vector<task_checks::OffLimits>& named) 
 void GaiaAgent::onFollowupTaken(const std::string& text) {
     const auto permitted = task_checks::permittedChanges(text);
     const std::string here = resolvedPath(".", fs::u8path(workingFolder()));
+    const auto outsideShare = outsideShares(here);
     const auto names = [&](const std::string& name, const OffLimitsPlace& place) {
         const std::string tail = detail::lowerAscii(pathTail(name));
         if (tail.find('/') != std::string::npos) {
             return place.anywhere ? tail == detail::lowerAscii(place.root)
-                                  : comparablePath(resolvedPath(name, fs::u8path(here))) == comparablePath(place.root);
+                                  : comparablePath(resolvedPath(name, fs::u8path(here), outsideShare)) == comparablePath(place.root);
         }
         // "The tests" and "the test files" are tests/.
         const std::string known = detail::lowerAscii(fs::u8path(comparablePath(place.root)).filename().u8string());
@@ -11965,7 +11986,7 @@ void GaiaAgent::onFollowupTaken(const std::string& text) {
                    (permitted.everything || std::any_of(permitted.names.begin(), permitted.names.end(), isPlace));
         }), turnOffLimits_.end());
         for (auto& place : turnOffLimits_) {
-            for (const auto& name : permitted.names) place.allow(name, here);
+            for (const auto& name : permitted.names) place.allow(name, here, outsideShare);
         }
     }
     auto ruledOut = task_checks::offLimitsPaths(text);
@@ -11979,7 +12000,7 @@ std::string GaiaAgent::offLimitsPlace(const std::string& path) const {
     std::lock_guard<std::mutex> lock(turnListingMu_);
     if (turnOffLimits_.empty() || inTestCache(fs::u8path(path))) return {};
     const std::string here = resolvedPath(".", fs::u8path(workingFolder()));
-    const std::string full = resolvedPath(path, fs::u8path(here));
+    const std::string full = resolvedPath(path, fs::u8path(here), outsideShares(here));
     for (const auto& place : turnOffLimits_) {
         if (place.holds(full, here)) return place.named;
     }
@@ -11995,14 +12016,15 @@ std::string GaiaAgent::offLimitsRefusal(const std::string& tool, const json& arg
             if (turnOffLimits_.empty()) return {};
         }
         const std::string command = tool == "wait_for_condition" ? waitCommandAsRun(args) : strArg(args, "command");
-        const auto writes = judgeShellCommand(command, folder, {}, nullptr).writes;
+        const auto writes = judgeShellCommand(command, folder, {}, nullptr, outsideShares(folder)).writes;
         targets = writes.paths;
         for (const auto& [dest, names] : writes.into) {
             for (const auto& name : names) targets.push_back((fs::u8path(dest) / fs::u8path(name)).u8string());
         }
     } else if (const std::string path = strArg(args, "path"); !path.empty()) {
-        const std::string full = resolvedPath(path, fs::u8path(workingFolder()));
-        if (tool != "download_file") {
+        const auto outsideShare = outsideShares(workingFolder());
+        const std::string full = resolvedPath(path, fs::u8path(workingFolder()), outsideShare);
+        if (tool != "download_file" && !outsideShare(full)) {
             const std::string state = fileState(fs::u8path(full));
             std::lock_guard<std::mutex> lock(turnListingMu_);
             const auto before = turnFilesBefore_.emplace(full, state).first;
