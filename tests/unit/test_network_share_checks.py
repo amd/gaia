@@ -19,6 +19,7 @@ from types import SimpleNamespace
 import pytest
 
 import gaia.security as security
+from gaia.agents.base.tool_grants import _is_network_path
 from gaia.agents.base.tools import _TOOL_REGISTRY
 from gaia.canonical_path import is_off_this_pc
 from gaia.security import PathValidator
@@ -36,6 +37,7 @@ SHARES = [
     f"//?/UNC/{HOST}/share/a.txt",
     f"\\\\.\\UNC\\{HOST}\\share\\a.txt",
     f"\\??\\UNC\\{HOST}\\share\\a.txt",
+    f"\\\\?\\C:\\..\\UNC\\{HOST}\\share\\a.txt",
 ]
 SLASHED = SHARES[0]
 
@@ -130,6 +132,7 @@ def _tier(host, command, working_directory=None):
 @pytest.mark.parametrize("path", SHARES)
 def test_a_share_is_recognised_by_its_spelling(touched, path):
     assert is_off_this_pc(path)
+    assert _is_network_path(path)
 
 
 @windows_only
@@ -149,6 +152,22 @@ def test_a_share_is_recognised_by_its_spelling(touched, path):
 )
 def test_a_path_on_this_pc_is_not_a_share(touched, path):
     assert not is_off_this_pc(path)
+
+
+@windows_only
+@pytest.mark.parametrize(
+    "path",
+    [
+        "C:\\w\\a.txt",
+        "\\\\?\\C:\\",
+        "\\\\?\\C:\\w\\a.txt",
+        "//./C:/w/a.txt",
+        "\\\\?\\C:\\w\\.\\sub\\..\\a.txt",
+    ],
+)
+def test_both_checks_keep_a_drive_path_local(touched, path):
+    assert not is_off_this_pc(path)
+    assert not _is_network_path(path)
 
 
 @posix_only

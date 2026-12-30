@@ -110,6 +110,21 @@ def _component(part: str, for_comparison: bool, original: str) -> str:
     return trimmed
 
 
+def stays_on_drive(rest: str) -> bool:
+    r"""Whether *rest*, a device path after its prefix, names a place on one drive."""
+    rest = rest.replace("/", "\\")
+    if not _DRIVE_RE.match(rest):
+        return False
+    depth = 0
+    for part in rest[2:].split("\\"):
+        if part in ("", "."):
+            continue
+        depth += 1 if part.strip(". ") else -1
+        if depth < 0:
+            return False
+    return True
+
+
 def _windows_local_spelling(path: str, original: str, for_comparison: bool) -> str:
     """*path* with device prefixes, this PC's shares and Win32 trimming undone."""
     path = path.replace("/", "\\")
@@ -120,7 +135,7 @@ def _windows_local_spelling(path: str, original: str, for_comparison: bool) -> s
         rest = path[len(prefix) :]
         if rest[:4].lower() == "unc\\":
             path = "\\\\" + rest[4:]
-        elif _DRIVE_RE.match(rest):
+        elif stays_on_drive(rest):
             path = rest
         else:
             raise _refusal(
@@ -208,6 +223,12 @@ def is_off_this_pc(path: Any) -> bool:
     except UncheckablePathError:
         return True
     return False
+
+
+def lexical_abspath(path: str) -> str:
+    """``os.path.abspath``, but a path off this PC never comes back as one on it."""
+    flat = os.path.abspath(path)
+    return path if is_off_this_pc(path) and not is_off_this_pc(flat) else flat
 
 
 def join_under(base: Any, path: Any) -> str:

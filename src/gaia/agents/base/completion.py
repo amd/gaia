@@ -20,7 +20,7 @@ from urllib.parse import unquote, urlparse
 
 from gaia.agents.base.text_task import instruction_part
 from gaia.agents.base.tool_outcome import tool_result_dict
-from gaia.canonical_path import is_off_this_pc
+from gaia.canonical_path import is_off_this_pc, lexical_abspath
 from gaia.home import gaia_home
 
 WRITE_TOOLS = frozenset(
@@ -828,7 +828,7 @@ def _normalize_key(path: str, base: str) -> str:
     if joined.startswith(("\\\\", "//")) or is_off_this_pc(joined):
         # A network share: resolving it is a network round trip per mention,
         # and an unreachable server raises. Its identity is its text.
-        return os.path.normcase(os.path.normpath(joined))
+        return os.path.normcase(lexical_abspath(joined))
     # Write tools report resolved paths; junctions and macOS /tmp are symlinks.
     try:
         return os.path.normcase(os.path.realpath(joined))

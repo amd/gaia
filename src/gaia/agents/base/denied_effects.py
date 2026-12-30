@@ -44,7 +44,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from gaia.agents.base.call_risk import DESTRUCTIVE, shell_command_risk
 from gaia.agents.base.command_wrappers import unwrap_command_argv
-from gaia.canonical_path import canonical_path, is_off_this_pc
+from gaia.canonical_path import canonical_path, is_off_this_pc, lexical_abspath
 
 logger = logging.getLogger(__name__)
 
@@ -428,7 +428,7 @@ def _canonical(path: str) -> str:
         path = canonical_path(path, for_comparison=True)
     except (OSError, ValueError) as e:  # UncheckablePathError included
         logger.debug("compared a target as written: %s", e)
-    return os.path.normcase(os.path.abspath(path))
+    return os.path.normcase(lexical_abspath(path))
 
 
 def _lexical_path(raw: str, cwd: str) -> Optional[str]:
@@ -441,7 +441,7 @@ def _lexical_path(raw: str, cwd: str) -> Optional[str]:
         if os.name == "nt" and re.match(r"[\\/]\?\?[\\/]", expanded):
             # The same place, in the spelling a join keeps.
             expanded = "\\\\?\\" + expanded[4:]
-        return os.path.normcase(os.path.abspath(os.path.join(cwd, expanded)))
+        return os.path.normcase(lexical_abspath(os.path.join(cwd, expanded)))
     except (TypeError, ValueError):
         return None
 
