@@ -911,7 +911,8 @@ json StdioServer::runModelCommand(const std::string& arg) {
                                                                   : agent_.resolveCloudProvider(cfg);
     try {
         if (options_.launchEffort.empty()) {
-            applySavedEffort(cfg, [&] { return !provider.empty() || isHostedModel(target, cfg.baseUrl); });
+            applySavedEffort(cfg, [&] { return !provider.empty() || isHostedModel(target, cfg.baseUrl); },
+                             options_.routedPick);
         }
         applyStdioModel(cfg, target, options_.nativeTools, !provider.empty());
         resizeUnsetWindow(cfg, !provider.empty());
@@ -1003,7 +1004,7 @@ bool StdioServer::applyTurnEffort(AgentConfig& cfg) const {
     const bool optional = cfg.reasoningEffortOptional;
     applySavedEffort(cfg, [&] {
         return isHostedModel(cfg.modelId, cfg.baseUrl) || !agent_.resolveCloudProvider(cfg).empty();
-    });
+    }, options_.routedPick);
     return cfg.reasoningEffort != before || cfg.reasoningEffortOptional != optional;
 }
 

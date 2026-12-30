@@ -836,11 +836,6 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"agent_ui",
-     "What you can do \342\200\272 Stay in control \342\200\272 Check a web app",
-     "With browser and vision support, GAIA can run a local HTML app, inspect two screen sizes, try a control and review the result after a repair. While GAIA works",
-     "",
-     ""},
-    {"agent_ui",
      "What you can do \342\200\272 Stay in control \342\200\272 It asks first",
      "New chats start in **Auto**: routine work runs, and before a risky step GAIA shows you what it wants to do and why. Allow it once, always, or not at all. Want a question before every change\? Pick **Ask before acting**. **Workspace** lets edits and commands run freely inside the chat's folders.\n"
          "\n"

@@ -427,11 +427,6 @@ SECTIONS = (
     ),
     (
         "agent_ui",
-        "What you can do › Stay in control › Check a web app",
-        "With browser and vision support, GAIA can run a local HTML app, inspect two screen sizes, try a control and review the result after a repair. While GAIA works",
-    ),
-    (
-        "agent_ui",
         "What you can do › Stay in control › It asks first",
         "New chats start in **Auto**: routine work runs, and before a risky step GAIA shows you what it wants to do and why. Allow it once, always, or not at all. Want a question before every change? Pick **Ask before acting**. **Workspace** lets edits and commands run freely inside the chat's folders.\n\n**Good for:** letting GAIA work in your folders while you keep the final say. · Permissions",
     ),

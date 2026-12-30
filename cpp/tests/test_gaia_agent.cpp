@@ -7781,6 +7781,8 @@ TEST(GaiaAgentTest, AppGuidanceFollowsTheRequestedAction) {
                              "What does this app's code do?", "Review this app's code for readability.",
                              "Generate a static visualization.", "How do I build an app?",
                              "Update the app's README.", "Write the app documentation.",
+                             "Write an email about the app launch.", "Create a slide deck about our app.",
+                             "Write the app's press release.", "Build a web app. Analysis only.",
                              "Explain how to code an app. No code changes.",
                              "How can I build an app, then make it responsive?"}) {
         EXPECT_FALSE(GaiaAgent::appRequest(text)) << text;
@@ -7789,16 +7791,15 @@ TEST(GaiaAgentTest, AppGuidanceFollowsTheRequestedAction) {
                              "Please fix the app's controls.", "Build a web app for job applications.",
                              "Build a Three.js interactive simulation.", "Build a D3.js dashboard.",
                              "Build a loan app.", "Create a test runner app.",
+                             "Build an app with no browser storage.", "Build a mail app. No tests needed.",
+                             "Build an interactive email app.", "Build a web app but do not run it.",
                              "Could you make a budget dashboard?", "Explain how to build an app, then implement it.",
                              "Review the issue. Then build an interactive timeline."}) {
         EXPECT_TRUE(GaiaAgent::appRequest(text)) << text;
     }
-    const auto* existing = "No code changes. Run verify_app on index.html and check Save.";
-    EXPECT_FALSE(GaiaAgent::previewForbidden(existing));
+    const auto* existing = "No code changes. Check the Save button in index.html.";
     EXPECT_TRUE(GaiaAgent::appBuildForbidden(existing));
     EXPECT_FALSE(GaiaAgent::appRequest(existing));
-    EXPECT_TRUE(GaiaAgent::previewForbidden("Analysis only. Should I run verify_app on index.html?"));
-    EXPECT_TRUE(GaiaAgent::previewForbidden("No code changes. Do not run the app."));
 }
 
 TEST(GaiaAgentTest, RequestsNotToActAreRecognised) {

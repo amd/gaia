@@ -490,11 +490,16 @@ TEST_F(GaiaSetup, AutomaticFireworksRoutingKeepsOnlyTheMatchingSavedPreferences)
     cfg.modelId = fireworksModelId(pick);
     ASSERT_EQ(cfg.modelId, "accounts/fireworks/models/deepseek-v4p1-flash-1214");
     EXPECT_EQ(savedThinkingLevel(modelSettingsKey(cfg.modelId, pick)), "none");
+    applySavedEffort(cfg, [] { return true; }, pick);
+    EXPECT_EQ(cfg.reasoningEffort, "none");
+    EXPECT_FALSE(cfg.reasoningEffortOptional);
     EXPECT_EQ(automaticReplyLimit(cfg, true, pick), 8192);
     EXPECT_EQ(automaticReplyLimit(cfg, false, pick), 65536);
     EXPECT_EQ(automaticReplyLimit(cfg, true, ""), 32768) << "explicit direct model";
     cfg.modelId = router;
     EXPECT_EQ(savedThinkingLevel(modelSettingsKey(cfg.modelId, pick)), "high");
+    applySavedEffort(cfg, [] { return true; }, pick);
+    EXPECT_EQ(cfg.reasoningEffort, "high");
     EXPECT_EQ(automaticReplyLimit(cfg, true, pick), 16384);
 }
 

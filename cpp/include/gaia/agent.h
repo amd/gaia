@@ -897,11 +897,12 @@ private:
     /// @param thinkingOverride  when set, overrides knownThinking(cfg.modelId) for this call.
     /// @param deadline  Optional cutoff for a tool's own model request.
     /// @param newFiles  When set, offer only creation of these files.
+    /// @param autoEffortSent  Records an automatic effort on this attempt for targeted error handling.
     LlmResult callLlm(const std::vector<Message>& messages, const std::string& systemPrompt,
                       const AgentConfig& cfg, bool allowTools = true,
                       std::optional<bool> thinkingOverride = std::nullopt,
                       std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt,
-                      const std::vector<std::string>& newFiles = {});
+                      const std::vector<std::string>& newFiles = {}, bool* autoEffortSent = nullptr);
 
     /// callLlm with cfg.llmRetries extra attempts on transient failures, and
     /// a single attempt to restore a shrunken window before trimming the request in stages.
@@ -1149,6 +1150,8 @@ private:
     bool reasoningRefused_ = false;
     /// The model that refused an optional reasoning effort; it is sent none for the rest of the run.
     std::string effortRefusedBy_;
+    /// A refused automatic app budget does not disable a user's named effort.
+    std::string autoEffortRefusedBy_;
     /// When the turn's time limit (cfg.timeLimitSec) runs out; a tool's own timeout is cut to it.
     std::optional<std::chrono::steady_clock::time_point> turnDeadline_;
     /// The clock the time limit is measured on: the steady clock, moved on by `clockSkew_`, which

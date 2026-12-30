@@ -1595,7 +1595,7 @@ void switchReplModel(gaia::Agent& agent, const std::string& modelId, const Setti
     cfg.modelId = modelId;
     const bool hosted =
         gaia::isHostedModel(modelId, cfg.baseUrl) || !agent.resolveCloudProvider(cfg).empty();
-    if (settings.launchEffort.empty()) gaia::applySavedEffort(cfg, [&] { return hosted; });
+    if (settings.launchEffort.empty()) gaia::applySavedEffort(cfg, [&] { return hosted; }, settings.routedPick);
     if (!settings.windowSet) {
         cfg.contextSize = gaia::unsetWindowFor(modelId, cfg.baseUrl, kUnsetWindow, hosted,
                                                [&] { return agent.hostedContextWindow(cfg); });
@@ -2019,6 +2019,7 @@ int runStdio(const Cli& cli) {
         so.memory = options.memory;
         so.nativeTools = launchMode;
         so.launchEffort = settings.launchEffort;
+        so.routedPick = settings.routedPick;
         so.unsetWindow = settings.windowSet ? 0 : kUnsetWindow;
         so.hostAlive = stdoutHasReader;
         so.exitWhenHostGone = true;
@@ -2104,6 +2105,7 @@ int runAcp(const Cli& cli) {
         so.memory = options.memory;
         so.nativeTools = launchMode;
         so.launchEffort = settings.launchEffort;
+        so.routedPick = settings.routedPick;
         so.unsetWindow = settings.windowSet ? 0 : kUnsetWindow;
         so.reasoningDeltas = true;  // ACP clients show them as the agent's thoughts
         auto backend = std::make_unique<gaia::StdioAcpBackend>(std::move(agent), std::move(so), std::move(sink));

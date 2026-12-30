@@ -6510,7 +6510,7 @@ TEST_F(GaiacppSidecar, AutomaticReplyLimitLeavesRoomForAppsAndRespectsTheChosenE
 TEST_F(GaiacppSidecar, AutomaticLoomEffortIsOnlyForAppWorkOnTheTestedModel) {
     fs::create_directories(root_ / "home");
     const std::string model = "Qwen4-35B-A3B-UD-Q4_K_XL-Loom";
-    for (int i = 0; i < 14; ++i) mock().pushResponse(answerReply("ok"));
+    for (int i = 0; i < 19; ++i) mock().pushResponse(answerReply("ok"));
     ASSERT_NO_FATAL_FAILURE(startSidecar());
     const auto ask = [&](const std::string& id, const std::string& task, json args) {
         args["session_id"] = id;
@@ -6534,11 +6534,16 @@ TEST_F(GaiacppSidecar, AutomaticLoomEffortIsOnlyForAppWorkOnTheTestedModel) {
     ASSERT_NO_FATAL_FAILURE(ask("loom-code", "What does this app's code do?", {{"model", model}}));
     ASSERT_NO_FATAL_FAILURE(ask("loom-review", "Review the app's code for readability.", {{"model", model}}));
     ASSERT_NO_FATAL_FAILURE(ask("loom-follow", "Explain how to build a web app, then implement it.", {{"model", model}}));
+    ASSERT_NO_FATAL_FAILURE(ask("loom-no-tests", task + " No tests needed.", {{"model", model}}));
+    ASSERT_NO_FATAL_FAILURE(ask("loom-storage", "Build a web app with no browser storage.", {{"model", model}}));
+    ASSERT_NO_FATAL_FAILURE(ask("loom-no-run", task + " Do not run it.", {{"model", model}}));
+    ASSERT_NO_FATAL_FAILURE(ask("loom-email", "Write an email about the app launch.", {{"model", model}}));
+    ASSERT_NO_FATAL_FAILURE(ask("loom-slides", "Create a slide deck about this app.", {{"model", model}}));
     std::ofstream(root_ / "home" / "config.json")
         << json{{"thinking_levels", {{model, "xhigh"}}}}.dump();
     ASSERT_NO_FATAL_FAILURE(ask("loom-saved", task, {{"model", model}}));
     const auto sent = modelRequests();
-    ASSERT_EQ(sent.size(), 14u);
+    ASSERT_EQ(sent.size(), 19u);
     EXPECT_EQ(sent[0].value("reasoning_effort", ""), "high");
     EXPECT_FALSE(sent[0].contains("chat_template_kwargs"));
     EXPECT_EQ(sent[0].value("temperature", -1.), sent[1].value("temperature", -2.));
@@ -6547,8 +6552,9 @@ TEST_F(GaiacppSidecar, AutomaticLoomEffortIsOnlyForAppWorkOnTheTestedModel) {
     EXPECT_EQ(sent[5].value("reasoning_effort", ""), "low");
     EXPECT_EQ(sent[6].value("reasoning_effort", ""), "high");
     for (int i = 7; i <= 11; ++i) EXPECT_FALSE(sent[i].contains("reasoning_effort")) << i;
-    EXPECT_EQ(sent[12].value("reasoning_effort", ""), "high");
-    EXPECT_EQ(sent[13].value("reasoning_effort", ""), "xhigh");
+    for (int i = 12; i <= 15; ++i) EXPECT_EQ(sent[i].value("reasoning_effort", ""), "high") << i;
+    for (int i : {16, 17}) EXPECT_FALSE(sent[i].contains("reasoning_effort")) << i;
+    EXPECT_EQ(sent[18].value("reasoning_effort", ""), "xhigh");
 }
 
 TEST_F(GaiacppSidecar, QuantizedLoomThinkingUsesExactSavedChoiceAndKeepsSampling) {

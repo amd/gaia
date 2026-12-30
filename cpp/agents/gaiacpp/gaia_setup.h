@@ -97,7 +97,7 @@ std::string savedCloudEffort(const std::string& modelId);
 
 /// Sets `cfg`'s reasoning effort to the one GAIA saved for its model: the thinking level, else, when
 /// `hosted()`, savedCloudEffort(). For a session with no effort of its own. Throws as those do.
-void applySavedEffort(AgentConfig& cfg, const std::function<bool()>& hosted);
+void applySavedEffort(AgentConfig& cfg, const std::function<bool()>& hosted, const std::string& routedPick = {});
 
 /// The window for the local model `modelId` when no flag, settings file or GAIA_CONTEXT_SIZE set one,
 /// in the Python agent's order: GAIA_CTX_SIZE, the size chosen for it in Settings (`context_sizes`),

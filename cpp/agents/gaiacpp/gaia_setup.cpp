@@ -618,11 +618,12 @@ std::string savedCloudEffort(const std::string& modelId) {
     return effort;
 }
 
-void applySavedEffort(AgentConfig& cfg, const std::function<bool()>& hosted) {
-    cfg.reasoningEffort = savedThinkingLevel(cfg.modelId);
+void applySavedEffort(AgentConfig& cfg, const std::function<bool()>& hosted, const std::string& routedPick) {
+    const auto key = modelSettingsKey(cfg.modelId, routedPick);
+    cfg.reasoningEffort = savedThinkingLevel(key);
     cfg.reasoningEffortOptional = false;
     if (!cfg.reasoningEffort.empty()) return;
-    const std::string effort = savedCloudEffort(cfg.modelId);
+    const std::string effort = savedCloudEffort(key);
     if (effort.empty() || !hosted()) return;
     cfg.reasoningEffort = effort;
     cfg.reasoningEffortOptional = true;

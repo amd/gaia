@@ -56,6 +56,8 @@ struct StdioOptions {
     NativeToolCalls nativeTools = NativeToolCalls::Auto;
     // Effort set explicitly at launch; empty means read config.json's per model (applySavedEffort).
     std::string launchEffort;
+    // The original name in settings when a model is served directly by Fireworks.
+    std::string routedPick;
     // The window each model starts from when nobody set one; 0 = one was set at launch
     // (--ctx-size, GAIA_CONTEXT_SIZE, the settings file) and every model keeps it. A local
     // model's own size (localWindowFor) replaces it.

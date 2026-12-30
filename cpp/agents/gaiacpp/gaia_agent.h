@@ -505,7 +505,6 @@ public:
     /// Whether the user's own words this turn forbid acting ("use no tools", "plan only").
     static bool asksForNoAction(const std::string& request);
     static std::string appBrief(const std::string& request);
-    static bool previewForbidden(const std::string& request);
     static bool appBuildForbidden(const std::string& request);
     static bool appRequest(const std::string& request);
     bool appBuildRequested() const;
@@ -518,9 +517,9 @@ public:
     static bool looksLikeWsl(const std::string& procVersion, bool inContainer, bool wslDistroNamed,
                              bool windowsDriveMounted);
 
-    /// What a chat user can do about a reply cut off at the limit: the app and the terminal UI
-    /// set the limit themselves, so "--max-tokens" names nothing they can reach.
-    static constexpr const char* kChatReplyLimitRemedy = "Break the request into smaller steps";
+    /// Desktop and terminal chat both read the per-model limit saved by the desktop app.
+    static constexpr const char* kChatReplyLimitRemedy =
+        "Break the request into smaller steps, check Reply limit in the desktop app under Settings > Models > Agent,";
 
     /// What an Agent UI user can do about a reasoning-only reply: the sidecar picks the tool
     /// protocol per turn, so "--native-tools" names nothing they can reach.

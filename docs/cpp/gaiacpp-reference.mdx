@@ -196,14 +196,7 @@ Each source overrides the one before it:
 3. [Environment variables](#environment-variables)
 4. Flags
 
-The desktop saves **Settings → Models → Agent → Reply limit** by model ID in
-`reply_token_limits` in GAIA's shared `config.json`. The native agent reads
-it for the active model each turn. **Automatic** removes the entry. Explicit
-`--max-tokens`, `GAIA_MAX_TOKENS` and the native settings file's `maxTokens`
-take priority. A launch specifying both model and endpoint stays independent
-of these desktop preferences. Compact mode and the half-window ceiling still
-apply. One response includes any generated reasoning, text and tool arguments.
-Preview image calls have a separate limit.
+See [Reply limits](#reply-limits) for the saved limit and how GAIA sizes each call.
 
 On `Qwen4-35B-A3B-UD-Q4_K_XL-Loom`, the native agent uses `high` for
 automatic tool requests when building interactive web apps. Ordinary chat,
@@ -223,6 +216,7 @@ additional tokens when ending thinking. See the
 ## Reply limits
 
 One message can trigger many model calls. Each call has its own reply limit.
+It covers reasoning, text and tool arguments. Image analysis has a separate cap.
 In **Settings → Models → Agent**, choose **Reply limit** for the current model.
 The next message uses the new limit. **Automatic** removes the entry from
 `reply_token_limits` in GAIA's `config.json`. Explicit `--max-tokens`,

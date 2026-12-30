@@ -4094,22 +4094,33 @@ credential store (the slot the TUI uses). A key is never echoed back or logged.
     outside 8,192 to 16,777,216 (nothing is saved then).
   </Accordion>
 
+  <Accordion title="PUT /api/providers/reply-limit">
+    Send `{"model": "your-model-id", "reply_limit": 32768}` to set the maximum
+    output tokens for each model call starting with the next message. This
+    leaves the context window unchanged. Send `null` for `reply_limit` to restore
+    automatic sizing. The response matches `GET /api/providers/context-cap` for
+    that model and includes `reply_limit` and `reply_limit_locked`.
+
+    **409** means `GAIA_MAX_TOKENS` controls the limit. **422** means the
+    request needs a specific serving model and a positive integer up to
+    2,147,483,647 or an explicit `null`. Set each model used by Hybrid
+    separately. **503** means GAIA could not access its configuration.
+  </Accordion>
+
   <Accordion title="GET /api/providers/local/thinking">
-    The thinking levels a local model (the `model` query parameter) may be set
-    to: `options`, only the levels GAIA tested it at (empty when it offers no
-    choice), and the `chosen` one (or `null` for the model's own default).
-    `stale` is a saved level the model no longer lists: chat with it is
-    refused until a PUT resets it. **422** for a cloud model.
+    Pass a model ID in `model` to get its tested thinking levels in `options`.
+    This also works for supported cloud models. `chosen` is the saved choice
+    or `null` for Automatic. `stale` names a saved level the model no longer
+    lists. Reset it before sending another message. **422** means GAIA has
+    no tested thinking levels for that cloud model.
   </Accordion>
 
   <Accordion title="PUT /api/providers/local/thinking">
-    Remember a thinking level for a model in `~/.gaia/config.json`
-    (`thinking_levels`). Body: `{"model", "level"}`, with `level: null` for
-    Automatic. Nothing reloads: from the next message on, every chat request
-    to that model carries it as `reasoning_effort`, from either harness and
-    from the terminal UI too. **422**
-    for a level the model doesn't list, or for a cloud model (nothing is saved
-    then).
+    Send `{"model": "your-model-id", "level": "high"}` with a level listed in
+    `options` to save it in `~/.gaia/config.json` under `thinking_levels`.
+    Send `null` for `level` to restore Automatic. The change applies to the
+    next message without reloading the model. **422** means the model or
+    level is unsupported.
   </Accordion>
 
   <Accordion title="GET /api/providers/local/status">

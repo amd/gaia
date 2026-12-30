@@ -300,6 +300,7 @@ export const ROUTE_ACCESS: Readonly<Record<string, RouteAccessClass>> = {
     'PUT /api/providers/context-cap': 'not_on_listener',
     'PUT /api/providers/local/context': 'not_on_listener',
     'PUT /api/providers/local/thinking': 'not_on_listener',
+    'PUT /api/providers/reply-limit': 'not_on_listener',
     'PUT /api/run-modes/{mode}': 'not_on_listener',
     'PUT /api/schedules/{name:path}': 'not_on_listener',
     'PUT /api/sessions/{session_id}': 'not_on_listener',
