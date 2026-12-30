@@ -215,7 +215,10 @@ useWorkStore.subscribe((next, prev) => {
 });
 function savedDraftProject(): string | null {
     try {
-        return readDraft(NEW_CHAT_DRAFT_KEY) ? localStorage.getItem(DRAFT_PROJECT) : null;
+        if (readDraft(NEW_CHAT_DRAFT_KEY)) return localStorage.getItem(DRAFT_PROJECT);
+        // Left behind, it would attach itself to whatever is written next.
+        localStorage.removeItem(DRAFT_PROJECT);
+        return null;
     } catch (err) {
         log.ui.warn('Could not read the draft\u2019s project', err);
         return null;

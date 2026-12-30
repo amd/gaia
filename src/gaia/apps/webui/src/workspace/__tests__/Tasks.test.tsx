@@ -606,8 +606,9 @@ describe('task list inside My work', () => {
         fireEvent.click(screen.getByRole('checkbox', { name: 'Complete “One”' }));
         fireEvent.click(screen.getByRole('checkbox', { name: 'Complete “Two”' }));
         await waitFor(() => expect(getState().desk?.tasks?.every(item => item.status === 'done')).toBe(true));
-        const undo = await screen.findByRole('button', { name: 'Undo' });
-        fireEvent.click(undo, { detail: 1 });
+        // Both ticks have settled once their rows are gone.
+        await waitFor(() => expect(screen.queryAllByRole('checkbox')).toEqual([]));
+        fireEvent.click(screen.getByRole('button', { name: 'Undo' }), { detail: 1 });
         fireEvent.click(screen.getByRole('button', { name: 'Undo' }), { detail: 2 });
         await screen.findByRole('checkbox', { name: /^Complete/ });
         expect(getState().desk?.tasks?.filter(item => item.status === 'done')).toHaveLength(1);
@@ -864,6 +865,17 @@ describe('task list inside My work', () => {
         await act(async () => {});
         expect(getState().desk?.watches[0].note).toBe('Theirs');
         expect(screen.getByRole('alert')).toBeVisible();
+    });
+
+    it('puts away a project whose reminder has already come until a day still ahead', async () => {
+        const watch = { kind: 'project' as const, id: project.id, seen: '', due: Date.now() - 3 * 864e5, paused: false, shelved: false, note: '' };
+        setState({ request: { project: project.id }, desk: { ...fixture(), watches: [watch] } });
+        show();
+        click('More project actions');
+        click('Put away until…');
+        click('Save');
+        await waitFor(() => expect(getState().desk?.watches[0].shelved).toBe(true));
+        expect(getState().desk!.watches[0].due).toBeGreaterThan(Date.now());
     });
 
     it('gives the keyboard a place when a new task pushes its row to the next page', async () => {

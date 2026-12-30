@@ -359,6 +359,7 @@ export function watchState(watch: WorkWatch, index: Sources, now: number) {
 export function readyFollowUps(desk: WorkDesk, index: Sources, now: number) {
     let count = 0;
     for (const item of desk.watches) {
+        if (index.restricted.has(sourceKey(item))) continue;
         if (item.kind === 'document' && !index.publicFiles.has(item.id) && !sourceGone(item, index)) continue;
         const project = item.kind === 'project' && index.projects.get(item.id);
         if (item.kind === 'project' && (!project || !searchableProject(project, index))) continue;

@@ -488,6 +488,7 @@ describe('follow-up state and project lifecycle', () => {
             const pending = { ...gone, unchecked: true, filesUnread: true };
             for (const index of [secret, pending]) {
                 expect(suggestions(index, desk, quiet, now).filter(s => s.kind === 'watch')).toEqual([]);
+                expect(readyFollowUps(desk, index, now)).toBe(0);
             }
         }
     });

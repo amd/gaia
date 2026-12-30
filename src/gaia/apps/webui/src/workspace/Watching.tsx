@@ -241,7 +241,7 @@ export function WatchEditor({ source, shelve }: { source: Source; shelve?: boole
     const scheduled = source.kind === 'schedule' ? index.schedules.get(source.id) : undefined;
     const [note, setNote] = useState(existing?.note ?? '');
     const [away, setAway] = useState(shelve || !!existing?.shelved);
-    const [day, setDay] = useState(() => existing?.due ? localDay(existing.due) : tomorrow());
+    const [day, setDay] = useState(() => existing?.due && !(shelve && existing.due <= Date.now()) ? localDay(existing.due) : tomorrow());
     const empty = source.kind === 'project' && !index.projects.get(source.id)?.links.length;
     const [dated, setDated] = useState(!!existing?.due || empty || !!shelve);
     const [edited, setEdited] = useState(false);
@@ -259,7 +259,9 @@ export function WatchEditor({ source, shelve }: { source: Source; shelve?: boole
     const [opened] = useState(source.kind === 'project' ? null : seen);
     const baseline = existing && existing.due === null && state !== 'missing' ? existing.seen : opened ?? seen;
     const change = existing && changedLink(existing, index);
-    const sameDay = !!existing?.due && day === localDay(existing.due);
+    // A day that has come may stay on a reminder being edited, but nothing can be put away until then.
+    const sameDay = !!existing?.due && day === localDay(existing.due)
+        && (existing.due > Date.now() || !away || (existing.shelved && !shelve));
     const due = !dated ? null : sameDay ? existing.due : new Date(day + 'T00:00:00').valueOf();
     const past = dated && !!due && due <= Date.now() && !sameDay;
     const invalid = pendingFiles(source, index) || (dated ? !due || past : seen === null || empty);

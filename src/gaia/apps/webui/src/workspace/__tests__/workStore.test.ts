@@ -141,6 +141,18 @@ describe('edits shared by windows', () => {
         localStorage.clear();
     });
 
+    it('forgets the project of an emptied message instead of giving it to a later one', async () => {
+        localStorage.setItem('gaia:draft:new-chat', 'Plan the trip');
+        setState({ draftProject: 'p' });
+        for (const words of ['', 'Something unrelated']) {
+            if (words) localStorage.setItem('gaia:draft:new-chat', words);
+            else localStorage.removeItem('gaia:draft:new-chat');
+            vi.resetModules();
+            expect((await import('../../stores/workStore')).useWorkStore.getState().draftProject).toBeNull();
+        }
+        localStorage.clear();
+    });
+
     it('pauses edits after a conflict until the user reloads, without writing over another window', async () => {
         api.mockRejectedValueOnce(reject(409));
         expect(await Promise.all([getState().save(add('code')), getState().save(add('travel'))])).toEqual([false, false]);
