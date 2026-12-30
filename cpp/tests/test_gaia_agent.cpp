@@ -7504,8 +7504,12 @@ TEST(GaiaAgentTest, OutputAskedForInARuledOutFolderIsAllowed) {
         EXPECT_EQ(std::count(allowed.begin(), allowed.end(), "data/sales.csv"), 0) << request;
         EXPECT_GE(std::count(allowed.begin(), allowed.end(), "data/clean.csv"), 1) << request;
     }
-    for (const char* request : {"Don't change data/. Don't write anything to data/clean.csv.",
-                                "Write code for the checks in data/clean.csv. Don't change data/."}) {
+    for (const char* request : {"Don't change data/, and never save anything to data/clean.csv.",
+                                "Write code for the checks in data/clean.csv. Don't change data/.",
+                                "Write the code according to data/clean.csv. Don't change data/.",
+                                "Write a table that conforms to data/clean.csv. Don't change data/.",
+                                "Create a table identical to data/clean.csv. Don't change data/.",
+                                "Write a table and compare it to data/clean.csv. Don't change data/."}) {
         const auto places = task_checks::offLimitsPaths(request);
         ASSERT_EQ(places.size(), 1u) << request;
         EXPECT_TRUE(places[0].allowed.empty()) << request;
@@ -7518,9 +7522,16 @@ TEST(GaiaAgentTest, AFirmRuleMayGiveAReason) {
                              "I don't want you to change tests/.", "Fix shop.py. You must not change tests/.",
                              "Make sure you don't change tests/.",
                              "Don't change tests/ in any way.", "Don't change tests/ because I haven't reviewed them yet.",
-                             "Don't change tests/ to make them pass."}) {
-        EXPECT_EQ(offLimitsNamed(firm), Names{"tests/"}) << firm;
+                             "Don't change tests/ to make them pass.", "Don't change tests/ just to make them pass.",
+                             "Don't add or change anything in tests/.", "Don't delete anything in tests/.",
+                             "Don't write to tests/.", "Don't write anything to tests/.", "Don't add anything to tests/.",
+                             "Do not create, modify or delete tests/.", "Do not modify, delete or write to tests/."}) {
+        const auto places = task_checks::offLimitsPaths(firm);
+        ASSERT_EQ(places.size(), 1u) << firm;
+        EXPECT_EQ(places[0].path, "tests/") << firm;
+        EXPECT_EQ(std::count(places[0].allowed.begin(), places[0].allowed.end(), "tests/"), 0) << firm;
     }
+    EXPECT_EQ(offLimitsNamed("Don't change tests/test_shop.py to make it pass."), Names{"tests/test_shop.py"});
     for (const char* none : {"The docs say you must not change tests/.", "So you can't change tests/?",
                              "You must not change tests/ unless needed.", "If you can't change tests/, tell me.",
                              "I don't want you to change tests/ yet.", "You should not need to change tests/.",
@@ -7528,7 +7539,9 @@ TEST(GaiaAgentTest, AFirmRuleMayGiveAReason) {
                              "You can't change settings.json, please fix it.", "You can not change settings.json. Fix that.",
                              "In the app you cannot edit notes.md. Make it editable.",
                              "Don't change app.py just to fix the lint, fix the real bug.",
-                             "Don't change app.py to make the test pass, fix the bug in it."}) {
+                             "Don't change app.py to make the test pass, fix the bug in it.",
+                             // Keeping a file is not freezing it.
+                             "Don't delete config.json, update it.", "Don't move or rename config.json."}) {
         EXPECT_TRUE(offLimitsNamed(none).empty()) << none;
     }
 }
@@ -7550,7 +7563,8 @@ TEST(GaiaAgentTest, ADirectOrderIsPermissionButKeepsItsExceptions) {
 
     using Names = std::vector<std::string>;
     for (const char* text : {"You can change anything, just not tests/.", "You can change anything except tests/.",
-                             "You can change anything but not tests/."}) {
+                             "You can change anything but not tests/.", "You can change anything, but not in tests/.",
+                             "You can change anything, but leave tests/ alone."}) {
         const auto permitted = task_checks::permittedChanges(text);
         EXPECT_TRUE(permitted.everything) << text;
         EXPECT_EQ(permitted.kept, Names{"tests/"}) << text;
@@ -7665,6 +7679,8 @@ TEST(GaiaAgentTest, OnlyPermissionDuringTheTurnLiftsWhatWasRuledOut) {
         {"You can change anything except docs/.", true},
         {"You can change anything, just not tests/.", false},
         {"You can change anything except the tests.", false},
+        {"You can change anything, but not in tests/.", false},
+        {"You can change anything, but leave tests/ alone.", false},
         {"You can change tests/, but not tests/test_shop.py.", false},
         {"Also check the docstrings.", false},
         {"Make sure the tests still pass.", false},
