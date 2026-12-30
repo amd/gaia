@@ -94,6 +94,8 @@ void SseParser::processData(const std::string& payload) {
         const json j = parseBoundedJson(data);
 
         if (j.is_object() && j.contains("error") && !j["error"].is_null()) {
+            // A terminal error can carry the only counts for this request.
+            if (j.contains("usage")) usage_.observe(j["usage"]);
             if (errorEvent_.is_null()) errorEvent_ = j;
             return;
         }

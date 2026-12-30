@@ -8,6 +8,7 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <exception>
 
 #include <thread>
 
@@ -7978,6 +7979,162 @@ TEST(AgentOddReply, AnInvalidBatchDoesNotRunAValidPrefix) {
     }
 }
 
+namespace {
+json loomGeneratedCallError() {
+    return {{"type", "loom_output_error"}, {"code", "INVALID_ARGUMENT"},
+            {"message", "tool call 0 at byte 356: generated tool call expected '</function>'; got '<function=bad>...'"}};
+}
+}  // namespace
+
+TEST(AgentOddReply, LoomCanCorrectARejectedCallWithoutRepeatingEarlierWork) {
+    for (bool streaming : {true, false}) {
+        SCOPED_TRACE(streaming);
+        bench::MockLlmServer mock;
+        auto cfg = replyCfg(mock, streaming);
+        cfg.llmRetries = 0;
+        auto calls = callPiece(R"({"a":1})")["tool_calls"];
+        pushCalls(mock, streaming, calls);
+        const auto error = loomGeneratedCallError();
+        if (streaming) {
+            mock.pushSseStream(streamedError(error));
+        } else {
+            auto wrapped = error;
+            wrapped["status_code"] = 500;
+            wrapped["details"]["response"]["error"] = error;
+            mock.pushResponse(json{{"error", wrapped}}.dump(), 500);
+        }
+        calls[0]["id"] = "c2";
+        calls[0]["function"] = {{"name", "big"}, {"arguments", "{}"}};
+        pushCalls(mock, streaming, calls);
+        pushText(mock, streaming, "Checked.");
+        std::vector<json> rejected;
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        agent.setStepLogger([&](const json& line) {
+            if (line.value("batch_rejected", false)) rejected.push_back(line);
+        });
+        const auto result = agent.processQuery("go");
+        EXPECT_EQ(agent.executed, (std::vector<std::string>{"add", "big"}));
+        ASSERT_EQ(mock.requestCount(), 4) << result;
+        EXPECT_EQ(result.at("result"), "Checked.");
+        EXPECT_EQ(result.at("llm_calls"), 4);
+        ASSERT_EQ(rejected.size(), 1u);
+        EXPECT_TRUE(rejected[0].at("usage_estimated"));
+        const auto retry = mock.receivedBodies()[2];
+        expectSendableHistory(retry);
+        EXPECT_NE(retry.find("[Your tool call was not run]"), std::string::npos);
+        EXPECT_EQ(retry.find("function=bad"), std::string::npos);
+        expectSendableHistory(mock.receivedBodies()[3]);
+    }
+}
+
+TEST(AgentOddReply, LoomRejectsTheEntireBatchAndKeepsPartialCounts) {
+    bench::MockLlmServer mock;
+    const auto cfg = replyCfg(mock);
+    mock.pushSseStream(sse({delta(callPiece(R"({"a":1})")), {{"usage", {{"prompt_tokens", 37}, {"completion_tokens", 2}}}},
+                            {{"error", loomGeneratedCallError()}}}));
+    mock.pushSseStream(sse({delta({{"content", "Corrected."}}, "stop"),
+                            {{"usage", {{"prompt_tokens", 50}, {"completion_tokens", 7}}}}}));
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const auto result = agent.processQuery("go");
+    EXPECT_TRUE(agent.executed.empty());
+    ASSERT_EQ(mock.requestCount(), 2) << result;
+    EXPECT_EQ(result.at("result"), "Corrected.");
+    const auto& usage = result.at("usage");
+    ASSERT_TRUE(usage.value("estimated", false)) << usage;
+    EXPECT_EQ(usage.at("prompt_tokens"), 87);
+    EXPECT_EQ(usage.at("completion_tokens"), 9);
+    EXPECT_EQ(usage.at("reported").at("input_tokens"), 87);
+    EXPECT_EQ(usage.at("reported").at("output_tokens"), 9);
+    expectSendableHistory(mock.receivedBodies()[1]);
+}
+
+TEST(AgentOddReply, CountsOnALoomErrorStillEnforceTheTurnBudget) {
+    bench::MockLlmServer mock;
+    auto cfg = replyCfg(mock);
+    cfg.maxTurnTokens = 10;
+    mock.pushSseStream(sse({{{"error", loomGeneratedCallError()},
+                             {"usage", {{"prompt_tokens", 9}, {"completion_tokens", 2}}}}}));
+    pushText(mock, true, "Unexpected retry.");
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const auto result = agent.processQuery("go");
+    ASSERT_EQ(mock.requestCount(), 1) << result;
+    EXPECT_EQ(result.at("stop_reason"), "token_limit_reached");
+    EXPECT_EQ(result.at("usage").at("total_tokens"), 11);
+    EXPECT_FALSE(result.at("usage").value("estimated", false));
+}
+
+TEST(AgentOddReply, StopOnVisibleTextKeepsCountsOnALoomErrorInTheSameChunk) {
+    struct StopOnText : SilentConsole {
+        StopOnText(JumpAgent& agent, bool cancel) : agent(agent), cancel(cancel) {}
+        JumpAgent& agent;
+        bool cancel;
+        void printStreamToken(const std::string&) override {
+            if (cancel) agent.requestCancel();
+            else agent.jump(125);
+        }
+    };
+    for (bool cancel : {true, false}) {
+        SCOPED_TRACE(cancel);
+        bench::MockLlmServer mock;
+        auto cfg = replyCfg(mock);
+        cfg.timeLimitSec = 120;
+        const json error = {{"error", loomGeneratedCallError()},
+                            {"usage", {{"prompt_tokens", 31}, {"completion_tokens", 7}}}};
+        mock.pushSseStream(sse({delta({{"content", "Starting."}}), error}));
+        JumpAgent agent(cfg);
+        agent.initForTest();
+        agent.setOutputHandler(std::make_unique<StopOnText>(agent, cancel));
+        const auto result = agent.processQuery("go");
+        EXPECT_TRUE(agent.executed.empty());
+        EXPECT_EQ(mock.requestCount(), 1);
+        if (cancel) EXPECT_EQ(result.at("status"), "cancelled");
+        else EXPECT_EQ(result.value("stop_reason", ""), "time");
+        ASSERT_TRUE(result.contains("usage")) << result;
+        EXPECT_EQ(result.at("usage").at("total_tokens"), 38);
+        EXPECT_FALSE(result.at("usage").value("estimated", false));
+    }
+}
+
+TEST(AgentOddReply, LoomCannotKeepRequestingCorrections) {
+    bench::MockLlmServer mock;
+    const auto cfg = replyCfg(mock);
+    for (int i = 0; i < 4; ++i) mock.pushSseStream(streamedError(loomGeneratedCallError()));
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const auto result = agent.processQuery("go");
+    EXPECT_TRUE(agent.executed.empty());
+    EXPECT_EQ(mock.requestCount(), 3) << result;
+    EXPECT_NE(result.at("result").get<std::string>().find("three times"), std::string::npos);
+}
+
+TEST(AgentOddReply, LoomDoesNotRetryRequestsOrVisibleAnswersAsBrokenCalls) {
+    for (const std::string mode : {"request", "other_output", "other_code", "refusal", "disabled", "none", "visible"}) {
+        SCOPED_TRACE(mode);
+        bench::MockLlmServer mock;
+        auto cfg = replyCfg(mock);
+        cfg.llmRetries = 0;
+        auto error = loomGeneratedCallError();
+        if (mode == "request") error["type"] = "loom_request_error";
+        if (mode == "other_output") error["message"] = "output is not valid";
+        if (mode == "other_code") error["code"] = "UNAVAILABLE";
+        if (mode == "refusal") error["status_code"] = 403;
+        if (mode == "disabled") cfg.nativeToolCalls = NativeToolCalls::Never;
+        if (mode == "none") cfg.toolChoice = "none";
+        std::string prefix;
+        if (mode == "visible") prefix = streamedDelta({{"content", "Already shown."}});
+        mock.pushSseStream(prefix + streamedError(error));
+        pushText(mock, true, "Unexpected retry.");
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        const auto result = agent.processQuery("go");
+        EXPECT_TRUE(agent.executed.empty());
+        EXPECT_EQ(mock.requestCount(), 1) << result;
+    }
+}
+
 TEST(AgentOddReply, AnInvalidBatchAtAStopKeepsTheCompletedUsage) {
     enum class Stop { Reasoning, Deadline, Cancel };
     struct StopOnReasoning : SilentConsole {
@@ -8068,6 +8225,72 @@ TEST(AgentOddReply, ArgumentsOfTheWrongTypeInAWholeReplyGoBackToTheModel) {
     EXPECT_TRUE(agent.executed.empty());
     ASSERT_EQ(mock.requestCount(), 2);
     expectSendableHistory(mock.receivedBodies()[1]);
+}
+
+TEST(AgentOddReply, ACountedErrorCanExhaustTheBudgetBeforeAClosingRequest) {
+    const json rejected = {{"type", "loom_output_error"}, {"code", "INVALID_ARGUMENT"},
+                           {"message", "tool call 0 at byte 77: generated tool call expected '</function>'"}};
+    for (const auto& error : {rejected, unavailableBackend()}) {
+        SCOPED_TRACE(error.dump());
+        bench::MockLlmServer mock;
+        auto cfg = replyCfg(mock, false);
+        cfg.stepBudgetNotices = true;
+        cfg.maxTurnTokens = 38;
+        cfg.timeLimitSec = 120;
+        const json body = {{"error", error}, {"usage", {{"prompt_tokens", 31}, {"completion_tokens", 7}}}};
+        mock.pushResponse(body.dump());
+        mock.pushResponse(answer("Unexpected closing request."));
+        JumpAgent agent(cfg);
+        agent.initForTest();
+        bool advanced = false;
+        agent.setCancelCheck([&] {
+            if (!advanced && std::current_exception() && mock.requestCount() != 0) {
+                advanced = true;
+                agent.jump(95);  // only the closing reserve remains
+            }
+            return false;
+        });
+        int charged = 0;
+        agent.setStepLogger([&](const json& line) {
+            if (line.value("kind", "") == "discarded_reply") ++charged;
+        });
+        const auto result = agent.processQuery("go");
+        EXPECT_TRUE(advanced);
+        EXPECT_TRUE(agent.executed.empty());
+        EXPECT_EQ(mock.requestCount(), 1) << result;
+        EXPECT_EQ(charged, 1);
+        ASSERT_TRUE(result.contains("usage")) << result;
+        EXPECT_EQ(result.at("usage").at("total_tokens"), 38);
+        EXPECT_FALSE(result.at("usage").value("estimated", false));
+    }
+}
+
+TEST(AgentOddReply, AStopDuringANonStreamingErrorKeepsTheReportedTokens) {
+    for (const int status : {200, 500}) {
+        SCOPED_TRACE(status);
+        bench::MockLlmServer mock;
+        auto cfg = replyCfg(mock, false);
+        cfg.llmRetries = 0;
+        const json error = {{"type", "loom_output_error"}, {"code", "INVALID_ARGUMENT"},
+                            {"message", "tool call 0 at byte 77: generated tool call expected '</function>'"}};
+        const json body = {{"error", error}, {"usage", {{"prompt_tokens", 31}, {"completion_tokens", 7}}}};
+        mock.pushResponse(body.dump(), status);
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        // Stop in the catch after the response arrives, never during the HTTP transfer.
+        std::atomic<bool> stop{false};
+        agent.setCancelCheck([&] {
+            if (std::current_exception() && mock.requestCount() != 0) stop = true;
+            return stop.load();
+        });
+        const auto result = agent.processQuery("go");
+        ASSERT_EQ(mock.requestCount(), 1) << result;
+        EXPECT_EQ(result.at("status"), "cancelled");
+        EXPECT_TRUE(agent.executed.empty());
+        ASSERT_TRUE(result.contains("usage")) << result;
+        EXPECT_EQ(result.at("usage").at("total_tokens"), 38);
+        EXPECT_FALSE(result.at("usage").value("estimated", false));
+    }
 }
 
 TEST(AgentOddReply, AProxysErrorPageIsStillRetriedAndNeverShownAsHtml) {

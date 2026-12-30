@@ -1072,6 +1072,7 @@ private:
     RunBudget* paidBy_ = nullptr;  // countTokensToward()
     UsageStats discardedUsage_;    // replies paid for and thrown away, until the turn's total takes them
     void nameBudgetStop(json& toolResult) const;
+    void countDiscarded(const UsageStats& usage);
     bool userCancelRequested() const {
         // A stopped turn's flag stays set until the next turn starts; between turns it must not
         // cancel a model-list or load request made outside one.

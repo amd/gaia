@@ -1649,6 +1649,15 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                   << std::endl;
     }
 
+    // Use the same bounded correction as a malformed batch decoded here.
+    // The server diagnostic can quote a command. Never echo it into the prompt.
+    const auto rejectedCall = [&](const std::exception& failure) -> std::optional<UsageStats> {
+        if (!nativeTools || cfg.toolChoice == "none" || !requestBody.contains("tools")) return std::nullopt;
+        return detail::rejectedToolCall(failure);
+    };
+    constexpr auto kRejectedCall = "The server could not parse the tool calls. None ran. "
+                                   "Use one call for the next unfinished step. Do not repeat successful work.";
+
     int timeoutSec =
         requestTimeout_ ? std::clamp(requestTimeout_(), 1, LEMONADE_REQUEST_TIMEOUT) : LEMONADE_REQUEST_TIMEOUT;
     // Under a time limit a model call ends with it, by the wall clock: a reply that keeps streaming
@@ -1833,6 +1842,14 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         } catch (const std::exception& e) {
             auto shown = stripReasoning(accumulated);
             const bool visible = draftShown || !shown.empty();
+            const auto rejected = rejectedCall(e);
+            // Keep terminal counts even if Stop arrived in the same network read.
+            // Only an interactive answer already on screen takes the partial-reply path.
+            if (rejected && (cfg.headless || draftShown || !visible || cancelRequested() || pastCallCutoff())) {
+                if (!accumulated.empty() && !cancelRequested()) console_->printStreamEnd();
+                if (cfg.headless) throw InvalidToolBatch(*rejected, kRejectedCall);
+                throw InvalidToolBatch(*rejected, kRejectedCall, std::move(shown), draftShown);
+            }
             replyBegan_ = acted || visible;
             const auto* stopped = dynamic_cast<const CancelledChatStream*>(&e);
             const auto* cut = dynamic_cast<const IncompleteChatStream*>(&e);
@@ -1871,7 +1888,8 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                              : std::string("The model's reply was cut off after part of it was already shown (") + e.what() +
                                    "). The request was not sent again, because the text already shown would repeat. "
                                    "Check the connection to the model server, then send your message again.",
-                accumulated, dropped.empty() ? replyCutCause(e, cfg.baseUrl) : dropped, !dropped.empty(), streamUsage);
+                accumulated, dropped.empty() ? replyCutCause(e, cfg.baseUrl) : dropped, !dropped.empty(),
+                rejected.value_or(streamUsage));
         }
 
         // The whole stream may arrive before the stop is seen. Past the budget with no answer and no
@@ -1969,11 +1987,13 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     } catch (const std::exception& e) {
         const bool cancelled = cancelRequested();
         if (cancelled || pastCallCutoff()) {
-            // A non-streaming call has no counters until its response arrives.
-            if (!dynamic_cast<const HttpCancelledBeforeSend*>(&e)) discardedUsage_.markIncomplete();
+            // Stop can arrive while decoding an error that has already been billed.
+            if (const auto usage = detail::chatErrorUsage(e)) countDiscarded(*usage);
+            else if (!dynamic_cast<const HttpCancelledBeforeSend*>(&e)) discardedUsage_.markIncomplete();
             if (cancelled) throw;
             throw TimeLimitReached("the model had not replied when the time limit came");
         }
+        if (const auto rejected = rejectedCall(e)) throw InvalidToolBatch(*rejected, kRejectedCall);
         throw;
     }
 
@@ -2493,6 +2513,15 @@ std::string stripToolCallMarkup(const std::string& text) {
     return kept.substr(first, kept.find_last_not_of(" \t\r\n") + 1 - first);
 }
 
+void Agent::countDiscarded(const UsageStats& usage) {
+    const auto spent = chargedTokens(usage);
+    budget_.addTokens(spent);
+    if (paidBy_) paidBy_->addTokens(spent);
+    if (usage.promptTokens <= 0) discardedUsage_.markIncomplete();
+    discardedUsage_ += usage;
+    if (spent) logStep({{"kind", "discarded_reply"}, {"usage", usage.toJson()}});
+}
+
 Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                                          std::map<std::string, std::string>& originals,
                                          detail::VisibleFileReads& fileReads, const std::string& sysPrompt,
@@ -2543,14 +2572,6 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
     // A hosted model is measured against its provider's window.
     const auto windowFull = [&](const UsageStats& usage) {
         return filledTheWindow(usage, cfg, turnWindow(cfg, runsOnHostedProvider(cfg)));
-    };
-    const auto countDiscarded = [&](const UsageStats& usage) {
-        const auto spent = chargedTokens(usage);
-        budget_.addTokens(spent);
-        if (paidBy_) paidBy_->addTokens(spent);
-        if (usage.promptTokens <= 0) discardedUsage_.markIncomplete();
-        discardedUsage_ += usage;
-        if (spent) logStep({{"kind", "discarded_reply"}, {"usage", usage.toJson()}});
     };
     bool sendLonger = false;  // a longer copy goes out from here on; the conversation keeps the original
     bool reloaded = false;
