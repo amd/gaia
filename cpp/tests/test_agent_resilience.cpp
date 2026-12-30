@@ -7865,6 +7865,27 @@ void expectSendableHistory(const std::string& body) {
 }
 }  // namespace
 
+TEST(AgentOddReply, AnInvalidBatchDoesNotRunAValidPrefix) {
+    for (const bool streaming : {false, true}) {
+        const auto valid = callPiece(R"({"a":1})")["tool_calls"][0];
+        for (const auto& calls : {valid, json::object(), json::array({nullptr}), json::array({valid, nullptr})}) {
+            SCOPED_TRACE(calls.dump());
+            SCOPED_TRACE(streaming);
+            bench::MockLlmServer mock;
+            const auto cfg = replyCfg(mock, streaming);
+            pushCalls(mock, streaming, calls);
+            pushText(mock, streaming, "Corrected.");
+            ResilienceAgent agent(cfg);
+            agent.initForTest();
+            const auto result = agent.processQuery("go");
+            EXPECT_TRUE(agent.executed.empty()) << result;
+            ASSERT_EQ(mock.requestCount(), 2);
+            EXPECT_EQ(result.at("result"), "Corrected.") << result;
+            expectSendableHistory(mock.receivedBodies()[1]);
+        }
+    }
+}
+
 TEST(AgentOddReply, AnEmptyArgumentArrayRunsANoArgumentToolOnce) {
     for (const bool streaming : {false, true}) {
         SCOPED_TRACE(streaming);

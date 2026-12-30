@@ -1232,27 +1232,31 @@ void validateToolBatch(std::vector<ToolCall>& calls, const UsageStats& usage) {
     }
 }
 
+// Null and an empty list mean no calls. Other containers must be validated,
+// even an empty object accompanying text that looks like a final answer.
+bool hasToolBatch(const json& message) {
+    const auto calls = message.find("tool_calls");
+    return calls != message.end() && !calls->is_null() && (!calls->is_array() || !calls->empty());
+}
+
 /// Never echo a nameless call into history. A strict server will reject the next request.
 std::vector<ToolCall> parseToolCallsArray(const json& arr, const UsageStats& usage) {
     std::vector<ToolCall> calls;
     if (!arr.is_array()) {
-        throw std::runtime_error(
-            "Malformed LLM response: 'tool_calls' is a JSON " +
-            std::string(arr.type_name()) + ", expected an array.");
+        throw InvalidToolBatch(usage, "Expected an array in 'tool_calls'. No calls from this reply ran.");
     }
     calls.reserve(arr.size());
     for (const auto& entry : arr) {
-        if (entry.is_object()) {
-            const auto fn = entry.find("function");
-            if (fn == entry.end() || !fn->contains("name") || !(*fn)["name"].is_string() ||
-                (*fn)["name"].get_ref<const std::string&>().find_first_not_of(" \t\r\n") == std::string::npos) {
-                throw InvalidToolBatch(usage);
-            }
+        if (!entry.is_object()) {
+            throw InvalidToolBatch(usage, "Each entry in 'tool_calls' must be an object. No calls from this reply ran.");
         }
-        const auto id = entry.is_object() ? entry.find("id") : entry.end();
-        const bool hasId = entry.is_object() && id != entry.end() && id->is_string() &&
-                           !id->get_ref<const std::string&>().empty();
-        if (entry.is_object() && !hasId) {
+        const auto fn = entry.find("function");
+        if (fn == entry.end() || !fn->contains("name") || !(*fn)["name"].is_string() ||
+            (*fn)["name"].get_ref<const std::string&>().find_first_not_of(" \t\r\n") == std::string::npos) {
+            throw InvalidToolBatch(usage);
+        }
+        const auto id = entry.find("id");
+        if (id == entry.end() || !id->is_string() || id->get_ref<const std::string&>().empty()) {
             json withId = entry;
             withId["id"] = assignedToolCallId();
             calls.push_back(ToolCall::fromJson(withId));
@@ -1906,9 +1910,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                         const auto reason = choice.find("finish_reason");
                         const auto finish = reason != choice.end() && reason->is_string()
                                                 ? reason->get<std::string>() : std::string();
-                        if (nativeTools && message.contains("tool_calls")
-                            && !message["tool_calls"].is_null()
-                            && !message["tool_calls"].empty()) {
+                        if (nativeTools && hasToolBatch(message)) {
                             return nativeReply(responseJson, message, finish);
                         }
                         if (message.contains("content") && message["content"].is_string() &&
@@ -1993,9 +1995,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             // Gated on nativeTools — a server that volunteers tool_calls we did
             // not request must not knock an opted-out agent off the prompt-JSON
             // path (its `content` is still the answer we want).
-            if (nativeTools && message.contains("tool_calls")
-                && !message["tool_calls"].is_null()
-                && !message["tool_calls"].empty()) {
+            if (nativeTools && hasToolBatch(message)) {
                 return nativeReply(responseJson, message, finish);
             }
             const bool reasoned = hasReasoningText(message);

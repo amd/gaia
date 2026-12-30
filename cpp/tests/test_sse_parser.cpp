@@ -756,6 +756,16 @@ TEST(SseParserUsage, AStreamCanStopAfterSeparateCumulativeCounters) {
     EXPECT_EQ(counts.totalTokens, 116);
 }
 
+TEST(SseParserUsage, AZeroPromptIsProvisionalUntilTheInputCountArrives) {
+    SseParser parser([](const std::string&) {});
+    feedString(parser, "data: {\"usage\":{\"prompt_tokens\":0,\"completion_tokens\":7}}\n\n");
+    EXPECT_TRUE(parser.reportedUsage().incomplete);
+    feedString(parser, "data: {\"usage\":{\"prompt_tokens\":23}}\n\n");
+    const auto usage = parser.reportedUsage();
+    EXPECT_FALSE(usage.incomplete);
+    EXPECT_EQ(usage.totalTokens, 30);
+}
+
 TEST(SseParserUsage, AReportedZeroIsDifferentFromAMissingCount) {
     SseParser parser([](const std::string&) {});
     feedString(parser, "data: {\"usage\":{\"prompt_tokens\":8,\"completion_tokens\":null}}\n\n");

@@ -115,8 +115,9 @@ void SseParser::processData(const std::string& payload) {
 
         const auto& delta = choice["delta"];
 
-        if (delta.contains("tool_calls") && delta["tool_calls"].is_array()) {
-            if (accumulateToolCalls(delta["tool_calls"])) progress.made = true;
+        if (const auto calls = delta.find("tool_calls"); calls != delta.end() && !calls->is_null()) {
+            if (!calls->is_array()) throw UnusableArguments{};
+            if (accumulateToolCalls(*calls)) progress.made = true;
         }
 
         for (const char* key : {"reasoning_content", "reasoning"}) {
@@ -163,11 +164,13 @@ void SseParser::finish() {
 }
 
 bool SseParser::accumulateToolCalls(const json& deltaToolCalls) {
+    // Validate the entire event before publishing a draft for its first call.
+    for (const auto& entry : deltaToolCalls) {
+        if (!entry.is_object()) throw UnusableArguments{};
+    }
     int positional = 0;
     bool grew = false;
     for (const auto& entry : deltaToolCalls) {
-        if (!entry.is_object()) continue;
-
         // A delta carrying an `id` is a first-or-restated call; one without is a
         // continuation fragment. That distinction is what keeps a repeated
         // `{"id":..,"name":"echo"}` from accumulating into "echoecho" while
