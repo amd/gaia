@@ -362,6 +362,7 @@ describe("an agent only reaches its own chat's tabs", () => {
     ["logs", { tabId, kind: "console", afterSeq: 0, errorsOnly: false, pattern: null, limit: 10, ...scope }],
     ["act", { tabId, action: { kind: "click" }, target: { frameId: null, selector: "button" }, ...scope }],
     ["navigate", { tabId, to: `${LOCAL}/elsewhere`, ...scope }],
+    ["reopen", { tabId, ...scope }],
     ["origin", { tabId }],
     ["script", { tabId, expression: "document.title", ...scope }],
     ["viewport", { tabId, size: null, colorScheme: "dark" }],
