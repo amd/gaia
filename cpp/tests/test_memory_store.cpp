@@ -2756,373 +2756,6 @@ TEST(ForgottenTurns, AConfirmedOldRequestCanSpellAPrivatePhraseWithoutQuotes) {
     }
 }
 
-TEST(ForgottenTurns, EarlierAnswersCanSpellAPrivatePhraseWithoutQuotes) {
-    for (const std::string phrase : {"blue sky", "blue marigold", "A7BX3 blue", "blue summer marigold", "O'Neil blue"}) {
-        for (const char* origin : {"", "erase"}) {
-            SCOPED_TRACE(phrase);
-            SCOPED_TRACE(origin);
-            ForgetCase c;
-            const auto fact = "My marker is '" + phrase + "'";
-            c.before("remember", "user", "Remember that " + fact + ".");
-            c.before("full", "user", "What is my marker?");
-            c.before("full", "assistant", "Your marker is " + phrase + ".");
-            c.before("short", "user", "What is my marker?");
-            c.before("short", "assistant", "It is " + phrase + ".");
-            c.before("statement", "user", "I said my marker is " + phrase + ".");
-            c.before("garden", "user", "When should I plant flowers?");
-            c.before("garden", "assistant", "Plant blue seeds in April.");
-            ASSERT_TRUE(c.m->forget(c.m->remember(fact, "fact", "", "", true), origin));
-            c.m.reset();
-            c.m = std::make_unique<MemoryStore>(c.db);
-            EXPECT_EQ(c.find("blue"), "Plant blue seeds in April.\n");
-            c.after("guess", "user", "Is my marker " + phrase + "?");
-            c.after("guess", "assistant", "Before teaching, your marker is " + phrase + ".");
-            c.after("new", "user", "My marker is " + phrase + ".");
-            c.after("new", "assistant", "Now your marker is " + phrase + ".");
-            for (const auto& found : {c.find("blue"), c.all()}) {
-                for (const char* old : {"Remember that", "Your marker is", "It is ", "I said", "Is my", "Before teaching"})
-                    EXPECT_FALSE(has(found, old)) << found;
-                EXPECT_TRUE(has(found, "My marker is " + phrase)) << found;
-                EXPECT_TRUE(has(found, "Now your marker")) << found;
-                EXPECT_TRUE(has(found, "Plant blue seeds")) << found;
-            }
-        }
-    }
-}
-
-TEST(ForgottenTurns, APrivatePhraseNeedsItsOwnQuestionOrAnExplicitStatement) {
-    ForgetCase c;
-    c.before("other", "user", "What color is the wallpaper?");
-    c.before("other", "assistant", "It is blue sky.");
-    c.before("here", "user", "What is my marker?");
-    c.before("here", "assistant", "Plant blue sky seeds in April.");
-    c.before("elsewhere", "assistant", "Blue sky.");
-    c.forget("My marker is 'blue sky'", true);
-    const auto before = c.find("blue");
-    EXPECT_TRUE(has(before, "It is blue sky.")) << before;
-    EXPECT_TRUE(has(before, "Plant blue sky seeds")) << before;
-    EXPECT_TRUE(has(before, "Blue sky.")) << before;
-    c.after("guess", "assistant", "Is your marker blue sky?");
-    c.after("guess", "user", "Blue sky.");
-    c.after("guess", "assistant", "Guessed your marker is blue sky.");
-    c.after("later", "assistant", "What is your marker?");
-    c.after("later", "user", "It is blue sky.");
-    c.after("later", "assistant", "Noted that your marker is 'blue sky'.");
-    const auto found = c.find("blue");
-    EXPECT_FALSE(has(found, "Guessed")) << found;
-    EXPECT_TRUE(has(found, "Noted that")) << found;
-}
-
-TEST(ForgottenTurns, OneUnquotedWordCanAnswerAQuestionAboutAPrivateFact) {
-    ForgetCase c;
-    c.before("old", "user", "What is my locker code word?");
-    c.before("old", "assistant", "It is marigold.");
-    c.before("garden", "user", "Which flower should I plant?");
-    c.before("garden", "assistant", "Marigold.");
-    c.before("partial", "user", "What is in my locker?");
-    c.before("partial", "assistant", "A marigold.");
-    c.forget("My locker code word is 'marigold'", true);
-    for (const auto& found : {c.find("marigold"), c.all()}) {
-        EXPECT_FALSE(has(found, "It is marigold.")) << found;
-        EXPECT_TRUE(has(found, "Marigold.")) << found;
-        EXPECT_TRUE(has(found, "A marigold.")) << found;
-    }
-    c.after("new", "assistant", "What is your locker code word?");
-    c.after("new", "user", "MARIGOLD.");
-    c.after("new", "assistant", "Your locker code word is 'marigold'.");
-    const auto found = c.find("marigold");
-    EXPECT_TRUE(has(found, "Your locker code word")) << found;
-    EXPECT_FALSE(has(found, "It is marigold.")) << found;
-}
-
-TEST(ForgottenTurns, AnInstructionUsingAllTheWordsDoesNotTeachAPrivatePhrase) {
-    ForgetCase c;
-    c.before("old", "user", "Hello. My marker is blue sky.");
-    c.before("other", "user", "My room is sunny. I use a marker to draw a blue sky.");
-    c.forget("My marker is 'blue sky'", true);
-    c.after("draw", "user", "Draw a blue sky with a marker.");
-    c.after("use", "user", "I use a marker to draw a blue sky.");
-    c.after("old", "assistant", "Your marker is blue sky.");
-    for (const auto& found : {c.find("blue"), c.all()}) {
-        EXPECT_FALSE(has(found, "Hello.")) << found;
-        EXPECT_TRUE(has(found, "My room is sunny.")) << found;
-        EXPECT_TRUE(has(found, "Draw a blue sky")) << found;
-        EXPECT_TRUE(has("\n" + found, "\nI use a marker")) << found;
-        EXPECT_FALSE(has(found, "Your marker")) << found;
-    }
-    c.after("new", "user", "Remember my marker is blue sky.");
-    c.after("new", "assistant", "Saved your marker as blue sky.");
-    EXPECT_TRUE(has(c.find("blue"), "Saved your marker"));
-    EXPECT_FALSE(has(c.find("blue"), "Your marker is blue sky."));
-}
-
-TEST(ForgottenTurns, ExactPrivateTeachingKeepsAQuotedStopWord) {
-    ForgetCase c;
-    c.before("old", "assistant", "Before, your marker is 'the sky'.");
-    c.forget("My marker is 'the sky'", true);
-    c.after("partial", "user", "My marker is sky.");
-    c.after("partial", "assistant", "Guessed your marker is 'the sky'.");
-    c.after("new", "user", "My marker is 'the sky'.");
-    c.after("new", "assistant", "Now your marker is 'the sky'.");
-    for (const auto& found : {c.find("sky"), c.all()}) {
-        EXPECT_FALSE(has(found, "Before,")) << found;
-        EXPECT_FALSE(has(found, "Guessed")) << found;
-        EXPECT_TRUE(has(found, "My marker is 'the sky'.")) << found;
-        EXPECT_TRUE(has(found, "Now your marker")) << found;
-    }
-}
-
-TEST(ForgottenTurns, ACompleteQuotedRepeatCanTeachAPrivateFactAgain) {
-    struct Example {
-        std::string fact, repeat, reply;
-    };
-    const Example examples[] = {
-        {"My marker is 'blue sky'", "My marker is 'blue sky', please remember it.", "Your marker is blue sky."},
-        {"My marker is 'blue sky'", "Actually, my marker is 'blue sky'.", "Your marker is blue sky."},
-        {"My marker is 'blue sky'", "Actually my marker is 'blue sky'.", "Your marker is blue sky."},
-        {"My marker is 'blue sky'", "Okay, my marker is 'blue sky'.", "Your marker is blue sky."},
-        {"My marker is 'blue sky'", "Yes, my marker is 'blue sky'.", "Your marker is blue sky."},
-        {"My marker is 'blue sky'", "Yes, my marker is 'blue sky', please remember it.", "Your marker is blue sky."},
-        {"My dog is named 'Blue Sky'", "Well, my dog is named 'Blue Sky'.", "Your dog is named Blue Sky."},
-        {"My marker is 'blue sky'", "Well, my marker is 'blue sky'.", "Your marker is blue sky."},
-        {"My marker is 'blue sky'", "Well, my marker is blue sky.", "Your marker is blue sky."},
-        {"My marker is 'blue sky'", "Again, my marker is 'blue sky'.", "Your marker is blue sky."},
-        {"My marker is 'blue sky'", "Please store this: my marker is 'blue sky'.", "Your marker is blue sky."},
-        {"My marker is 'blue sky'", "Save this, my marker is 'blue sky'.", "Your marker is blue sky."},
-        {"My marker is 'blue sky'", "Please save that my marker is 'blue sky'.", "Your marker is blue sky."},
-        {"My marker is 'blue sky'", "Actually, please remember that my marker is 'blue sky'.",
-         "Your marker is blue sky."},
-        {"My marker is 'blue sky'", "Okay, actually please store that my marker is 'blue sky'.",
-         "Your marker is blue sky."},
-        {"My marker is 'blue sky'", "Could you note that my marker is 'blue sky'?", "Your marker is blue sky."},
-        {"My marker is 'blue sky'", "Can you remember that my marker is 'blue sky'?", "Your marker is blue sky."},
-        {"I keep my key under the 'blue pot'", "I keep my key under the 'blue pot'.",
-         "You keep your key under the 'blue pot'."},
-    };
-    for (const auto& [fact, repeat, reply] : examples) {
-        SCOPED_TRACE(repeat);
-        ForgetCase c;
-        c.before("original", "user", "Remember that " + fact + ".");
-        c.forget(fact, true);
-        c.after("early", "assistant", "Before you told me again: " + reply);
-        c.after("new", "user", repeat);
-        c.after("new", "assistant", reply);
-        for (const auto& found : {c.find("blue"), c.all()}) {
-            EXPECT_FALSE(has(found, "Remember that")) << found;
-            EXPECT_FALSE(has(found, "Before you told me again")) << found;
-            EXPECT_TRUE(has(found, repeat)) << found;
-            EXPECT_TRUE(has("\n" + found, "\n" + reply + "\n")) << found;
-        }
-    }
-}
-
-TEST(ForgottenTurns, AConfirmationNeedsTheUsersOwnStatement) {
-    for (const std::string repeat : {"Yes.",
-                                     "Yes, my friend's marker is 'blue sky'.",
-                                     "Well, my marker is not 'blue sky'.",
-                                     "Again, my marker could be 'blue sky'.",
-                                     "Yes, if my marker is 'blue sky'.",
-                                     "Well, my marker is 'blue sky' if I do.",
-                                     "Yes, my marker is 'blue sky' if I do, please remember it.",
-                                     "Yes, my marker is probably 'blue sky'.",
-                                     "Please store this: \"My marker is 'blue sky'.\"",
-                                     "Save this, their marker is 'blue sky'.",
-                                     "Save this, my marker badge is 'blue sky'.",
-                                     "Please store this: my marker is 'blue sky'?",
-                                     "Yes, my marker is 'blue sky'. Forget it."}) {
-        SCOPED_TRACE(repeat);
-        ForgetCase c;
-        c.forget("My marker is 'blue sky'", true);
-        c.after("guess", "assistant", "Is your marker 'blue sky'?");
-        c.after("guess", "user", repeat);
-        c.after("later", "assistant", "Your marker is blue sky.");
-        for (const auto& found : {c.find("blue"), c.all()})
-            EXPECT_FALSE(has(found, "Your marker is blue sky.")) << found;
-    }
-}
-
-TEST(ForgottenTurns, AGuessAboutAPrivateNameDoesNotTeachItAgain) {
-    for (const std::string repeat : {"Well, my dog could be named 'Blue Sky'.",
-                                     "Yes, my dog might be named 'Blue Sky'.",
-                                     "Again, my dog is possibly named 'Blue Sky'.",
-                                     "Yes, my dog is named 'Blue Sky' only in the story, please remember that.",
-                                     "Well, my dog is named 'Blue Sky', please remember it is fictional.",
-                                     "Save this, my dog is named 'Blue Sky' if I do."}) {
-        SCOPED_TRACE(repeat);
-        ForgetCase c;
-        c.forget("My dog is named 'Blue Sky'", true);
-        c.after("guess", "user", repeat);
-        c.after("later", "assistant", "Your dog is named Blue Sky.");
-        for (const auto& found : {c.find("Blue"), c.all()})
-            EXPECT_FALSE(has(found, "Your dog is named Blue Sky.")) << found;
-    }
-}
-
-TEST(ForgottenTurns, AQuotedRepeatCanKeepTheStoredSubjectWithoutMy) {
-    struct Example {
-        std::string fact, stored, repeat, reply;
-    };
-    const Example examples[] = {
-        {"The festival mascot is 'blue sky'", "'blu fest masc sky'",
-         "The festival mascot is 'blue sky'.", "The festival mascot is blue sky."},
-        {"Our festival mascot is 'blue sky'", "'blu fest masc sky'",
-         "Our festival mascot is 'blue sky'.", "Our festival mascot is blue sky."},
-        {"My wife's locker code is 'blue sky'", "'blu code lock sky' wife",
-         "My wife's locker code is 'blue sky'.", "Your wife's locker code is blue sky."},
-        {"My wife\xE2\x80\x99s locker code is 'blue sky'", "'blu code lock sky' wife",
-         "My wife\xE2\x80\x99s locker code is 'blue sky'.", "Your wife's locker code is blue sky."},
-        {"I keep my key under the 'blue pot'", "'blu keep key pot' unde",
-         "Remember I keep my key under the 'blue pot'.", "You keep your key under the 'blue pot'."},
-        {"I keep my key under the 'blue pot'", "'blu keep key pot' unde",
-         "Remember that I keep my key under the 'blue pot'.", "You keep your key under the 'blue pot'."},
-        {"I keep my key under the 'blue pot'", "'blu keep key pot' unde",
-         "Please remember I keep my key under the 'blue pot'.", "You keep your key under the 'blue pot'."},
-        {"I keep my key under the 'blue pot'", "'blu keep key pot' unde",
-         "Please remember that I keep my key under the 'blue pot'.", "You keep your key under the 'blue pot'."},
-    };
-    for (const auto& [fact, stored, repeat, reply] : examples) {
-        SCOPED_TRACE(repeat);
-        ForgetCase c;
-        c.before("old", "user", "Originally, " + fact + ".");
-        c.forget(fact, true);
-        ASSERT_TRUE(hasForgotten(forgottenRows(c.db), stored, "fact", 1));
-        c.after("early", "assistant", "Before the repeat: " + reply);
-        c.after("new", "user", repeat);
-        c.after("new", "assistant", reply);
-        for (const auto& found : {c.find("blue"), c.all()}) {
-            EXPECT_FALSE(has(found, "Originally,")) << found;
-            EXPECT_FALSE(has(found, "Before the repeat")) << found;
-            EXPECT_TRUE(has(found, repeat)) << found;
-            EXPECT_TRUE(has("\n" + found, "\n" + reply + "\n")) << found;
-        }
-    }
-}
-
-TEST(ForgottenTurns, ANewOwnerDoesNotRestoreAnUnqualifiedPrivateSubject) {
-    ForgetCase c;
-    c.forget("The locker code is 'blue sky'", true);
-    c.after("other", "user", "Remember that their locker code is 'blue sky'.");
-    c.after("named", "user", "My wife's locker code is 'blue sky'.");
-    c.after("mixed", "user", "Please remember that my wife's badge and the locker code are 'blue sky'.");
-    c.after("question", "assistant", "What is their locker code?");
-    c.after("question", "user", "Blue sky.");
-    c.after("reply", "assistant", "What is your locker code?");
-    c.after("reply", "user", "Their code is 'blue sky'.");
-    c.after("leak", "assistant", "The locker code is 'blue sky'.");
-    for (const auto& found : {c.find("blue"), c.all()})
-        EXPECT_FALSE(has(found, "The locker code is 'blue sky'.")) << found;
-}
-
-TEST(ForgottenTurns, AShortReplyCanOnlyTeachTheLockerCodeOfTheOwnerAskedAbout) {
-    for (const std::string question : {"What is your wife's locker code?",
-                                       "What is your wife\xE2\x80\x99s locker code?"}) {
-        SCOPED_TRACE(question);
-        for (const bool spouse : {false, true}) {
-            SCOPED_TRACE(spouse);
-            ForgetCase c;
-            c.forget(spouse ? "My wife's locker code is 'blue sky'" : "The locker code is 'blue sky'", true);
-            c.after("ask", "assistant", question);
-            c.after("ask", "user", "Blue sky.");
-            const std::string reply = spouse ? "Your wife's locker code is blue sky." : "The locker code is blue sky.";
-            c.after("later", "assistant", reply);
-            for (const auto& found : {c.find("blue"), c.all()})
-                EXPECT_EQ(has(found, reply), spouse) << found;
-        }
-    }
-    ForgetCase c;
-    c.forget("The locker code is 'blue sky'", true);
-    c.after("ask", "assistant", "What's your locker code?");
-    c.after("ask", "user", "Blue sky.");
-    c.after("later", "assistant", "Your locker code is blue sky.");
-    EXPECT_TRUE(has(c.find("blue"), "Your locker code is blue sky."));
-}
-
-TEST(ForgottenTurns, SharingQuotedWordsIsNotACompleteRepeat) {
-    ForgetCase c;
-    c.forget("My marker is 'blue sky'", true);
-    c.after("draw", "user", "Draw a 'blue sky' with a marker.");
-    c.after("question", "user", "Is my marker 'blue sky'?");
-    c.after("ask", "user", "Can you remember if my marker is 'blue sky'?");
-    c.after("read", "user", "Can you remember what my marker is, 'blue sky'?");
-    c.after("ask", "user", "Okay, can you remember if my marker is 'blue sky'?");
-    c.after("owner", "user", "Actually, please save that their marker is 'blue sky'.");
-    c.after("deny", "user", "Okay, note that my marker is not 'blue sky'.");
-    c.after("deny", "user", "Actually, my marker is not 'blue sky'.");
-    c.after("different", "user", "Actually, my friend's marker is 'blue sky'.");
-    c.after("mixed", "user", "Can you remember that my badge and marker are 'blue sky'?");
-    c.after("delete", "user", "Actually, forget my marker 'blue sky'.");
-    c.after("partial", "user", "My marker is 'blue', please remember it.");
-    c.after("negated", "user", "My marker is not 'blue sky'.");
-    c.after("other", "user", "Their marker is 'blue sky'.");
-    c.after("another", "user", "Its marker is 'blue sky'.");
-    c.after("friend", "user", "My friend's marker is 'blue sky'.");
-    c.after("mixed", "user", "My paint is 'blue sky' and my marker is red.");
-    c.after("guess", "assistant", "Is your marker 'blue sky'?");
-    c.after("guess", "user", "Maybe.");
-    c.after("later", "assistant", "Your marker is 'blue sky'.");
-    EXPECT_FALSE(has(c.find("blue"), "Your marker is 'blue sky'."));
-    EXPECT_FALSE(has(c.all(), "Your marker is 'blue sky'."));
-}
-
-TEST(ForgottenTurns, AThirdPartyCannotTeachTheUsersPrivateFactAgain) {
-    ForgetCase c;
-    c.forget("I keep my key under the 'blue pot'", true);
-    c.after("others", "user", "They keep their key under the 'blue pot'.");
-    c.after("mixed", "user", "I keep their key under the 'blue pot'.");
-    c.after("leak", "assistant", "You keep your key under the 'blue pot'.");
-    c.after("owner", "user", "I keep my key under the 'blue pot'.");
-    c.after("owner", "assistant", "Now you keep your key under the 'blue pot'.");
-    for (const auto& found : {c.find("blue"), c.all()}) {
-        EXPECT_FALSE(has(found, "You keep your key")) << found;
-        EXPECT_TRUE(has(found, "I keep my key")) << found;
-        EXPECT_TRUE(has(found, "Now you keep your key")) << found;
-    }
-}
-
-TEST(ForgottenTurns, TeachingAnotherPrivateValueWithTheSamePrefixDoesNotReleaseAnOldOne) {
-    for (const std::string changed : {"grey sky", "greenery sky"}) {
-        SCOPED_TRACE(changed);
-        ForgetCase c;
-        c.forget("My marker is 'green sky'", true);
-        c.after("new", "user", "My marker is " + changed + ".");
-        c.after("new", "assistant", "Your marker is " + changed + ".");
-        c.after("leak", "assistant", "Your marker is green sky.");
-        c.after("short", "user", "What is my marker?");
-        c.after("short", "assistant", "It is green sky.");
-        c.after("later", "user", "My marker is 'GREEN sky'.");
-        c.after("later", "assistant", "Now your marker is green sky.");
-        for (const auto& found : {c.find("sky"), c.all()}) {
-            EXPECT_TRUE(has(found, "Your marker is " + changed)) << found;
-            EXPECT_FALSE(has(found, "Your marker is green sky.")) << found;
-            EXPECT_FALSE(has(found, "It is green sky.")) << found;
-            EXPECT_TRUE(has(found, "Now your marker is green sky.")) << found;
-        }
-    }
-}
-
-TEST(ForgottenTurns, TwoDifferentPrivateValuesCannotSupplyOneWordEach) {
-    ForgetCase c;
-    c.forget("My marker is 'green marigold'", true);
-    c.after("one", "user", "My marker is grey marigold.");
-    c.after("two", "user", "My marker is green mariner.");
-    c.after("leak", "assistant", "Your marker is green marigold.");
-    const auto found = c.find("marker");
-    EXPECT_TRUE(has(found, "grey marigold")) << found;
-    EXPECT_TRUE(has(found, "green mariner")) << found;
-    EXPECT_FALSE(has(found, "green marigold")) << found;
-}
-
-TEST(ForgottenTurns, QuotedCodeWordsKeepTheirWholeNumber) {
-    ForgetCase c;
-    c.before("repeat", "assistant", "Please send A7BX3 to Bob.");
-    c.before("other", "assistant", "Please send A7BX4 to Bob.");
-    c.before("garden", "assistant", "Plant blue seeds in April.");
-    c.forget("My marker is 'A7BX3 blue'", true);
-    EXPECT_TRUE(c.find("A7BX3").empty());
-    EXPECT_TRUE(has(c.find("A7BX4"), "to Bob"));
-    EXPECT_TRUE(has(c.find("blue"), "Plant blue seeds"));
-}
-
 TEST(ForgottenTurns, ShortPrivateStemsNeedTheWholeRequestAndItsAssistantReply) {
     ForgetCase c;
     c.forget("My marker is 'blue sky'", true);
@@ -3450,142 +3083,6 @@ TEST(ForgottenTurns, ANameCanBeGivenAgainWithDifferentWording) {
     }
 }
 
-TEST(ForgottenTurns, APronounCanAnswerTheMatchingPrivateNameQuestion) {
-    for (const std::string question : {"What is your sister called?", "What is your sister's name?"}) {
-        for (const std::string answer : {"Her name is Ana Belmonte.", "She's called Ana Belmonte.",
-                                         "She\xE2\x80\x99s called Ana Belmonte."}) {
-            SCOPED_TRACE(question);
-            SCOPED_TRACE(answer);
-            ForgetCase c;
-            c.before("old", "user", "My sister is called 'Ana Belmonte'.");
-            c.forget("My sister is called 'Ana Belmonte'", true);
-            ASSERT_TRUE(hasForgotten(forgottenRows(c.db), "'ana belm call sist", "fact", 1));
-            c.after("ask", "assistant", question);
-            c.after("ask", "user", answer);
-            c.after("later", "assistant", "Your sister is called Ana Belmonte.");
-            for (const auto& found : {c.find("Belmonte"), c.all()}) {
-                EXPECT_FALSE(has(found, "My sister is called")) << found;
-                EXPECT_TRUE(has(found, answer)) << found;
-                EXPECT_TRUE(has(found, "Your sister is called Ana Belmonte.")) << found;
-            }
-        }
-    }
-}
-
-TEST(ForgottenTurns, AShortNameCanAnswerAConversationalQuestion) {
-    for (const std::string question : {"What is your sister called again?",
-                                       "Can you tell me what your sister is called?",
-                                       "Sorry, what is your sister called?",
-                                       "What is your sister called now?",
-                                       "Sorry, can you tell me what your sister is called now?"}) {
-        SCOPED_TRACE(question);
-        ForgetCase c;
-        c.forget("My sister is called 'Ana Belmonte'", true);
-        c.after("ask", "assistant", question);
-        c.after("ask", "user", "Ana Belmonte.");
-        c.after("later", "assistant", "Your sister is called Ana Belmonte.");
-        for (const auto& found : {c.find("Belmonte"), c.all()}) {
-            EXPECT_TRUE(has("\n" + found, "\nAna Belmonte.\n")) << found;
-            EXPECT_TRUE(has(found, "Your sister is called Ana Belmonte.")) << found;
-        }
-    }
-}
-
-TEST(ForgottenTurns, APronounCanAnswerAQuestionAboutTheSamePet) {
-    struct Example {
-        std::string subject, question;
-    };
-    const Example examples[] = {
-        {"dog is called", "What is your dog called?"},
-        {"cat is called", "What is your cat called?"},
-        {"pet is called", "What is your pet called?"},
-        {"dog's name is", "What is your dog's name?"},
-        {"dog is called", "What is your dog's name?"},
-        {"dog's name is", "What is your dog called?"},
-        {"cat is called", "What's your cat's name?"},
-    };
-    for (const auto& [subject, question] : examples) {
-        SCOPED_TRACE(subject);
-        SCOPED_TRACE(question);
-        ForgetCase c;
-        const auto fact = "My " + subject + " 'Biscuit Bean'";
-        const auto reply = "Your " + subject + " Biscuit Bean.";
-        c.before("old", "user", fact + ".");
-        c.forget(fact, true);
-        c.after("wrong", "assistant", "Sorry, what is my dog called now?");
-        c.after("wrong", "user", "Her name is Biscuit Bean.");
-        c.after("animal", "assistant", subject == "cat is called" ? "What is your dog's name?"
-                                                                  : "What is your cat's name?");
-        c.after("animal", "user", "Her name is Biscuit Bean.");
-        c.after("owner", "assistant", "What is your wife's dog's name?");
-        c.after("owner", "user", "Her name is Biscuit Bean.");
-        c.after("object", "assistant", "What is your dog training app called?");
-        c.after("object", "user", "Her name is Biscuit Bean.");
-        c.after("early", "assistant", "Before the repeat: " + reply);
-        c.after("ask", "assistant", question);
-        c.after("ask", "user", "His name is Biscuit Bean.");
-        c.after("later", "assistant", reply);
-        for (const auto& found : {c.find("Biscuit"), c.all()}) {
-            EXPECT_FALSE(has(found, fact)) << found;
-            EXPECT_FALSE(has(found, "Before the repeat")) << found;
-            EXPECT_TRUE(has(found, "His name is Biscuit Bean.")) << found;
-            EXPECT_TRUE(has("\n" + found, "\n" + reply + "\n")) << found;
-        }
-    }
-}
-
-TEST(ForgottenTurns, TheAssistantsOwnSisterIsNotTheUsersSister) {
-    for (const bool sensitive : {false, true}) {
-        ForgetCase c;
-        c.forget("My sister is called 'Ana Belmonte'", sensitive);
-        c.after("wrong", "assistant", "What is my sister called?");
-        c.after("wrong", "user", "Her name is Ana Belmonte.");
-        c.after("early", "assistant", "Your sister is called Ana Belmonte.");
-        c.after("right", "assistant", "What is your sister called?");
-        c.after("right", "user", "Her name is Ana Belmonte.");
-        c.after("later", "assistant", "Now your sister is called Ana Belmonte.");
-        for (const auto& found : {c.find("Belmonte"), c.all()}) {
-            EXPECT_FALSE(has(found, "Your sister is called Ana Belmonte.")) << found;
-            EXPECT_TRUE(has(found, "Now your sister is called Ana Belmonte.")) << found;
-        }
-    }
-}
-
-TEST(ForgottenTurns, APronounCannotTeachAPrivateNameForADifferentPerson) {
-    ForgetCase c;
-    c.forget("My sister is called 'Ana Belmonte'", true);
-    c.after("alone", "user", "Her name is Ana Belmonte.");
-    for (const std::string question : {"What is your cousin called?", "What is your sister's friend called?",
-                                       "Can you tell me what your sister's friend is called again?",
-                                       "Sorry, what is your sister's friend called now?",
-                                       "Okay, what is your sister's cousin called now?",
-                                       "What is your sister's favorite movie?",
-                                       "Is your sister called Ana Belmonte?"}) {
-        c.after("other", "assistant", question);
-        c.after("other", "user", "She's called Ana Belmonte.");
-    }
-    c.after("partial", "assistant", "What is your sister called?");
-    c.after("partial", "user", "Her name is Ana.");
-    c.after("later", "assistant", "Your sister is called Ana Belmonte.");
-    for (const auto& found : {c.find("Belmonte"), c.all()})
-        EXPECT_FALSE(has(found, "Your sister is called Ana Belmonte.")) << found;
-
-    ForgetCase network;
-    network.forget("My wifi name is 'blue sky'", true);
-    network.after("ask", "assistant", "What is your wifi name?");
-    network.after("ask", "user", "Her name is blue sky.");
-    network.after("later", "assistant", "Your wifi name is 'blue sky'.");
-    EXPECT_FALSE(has(network.find("blue"), "Your wifi name"));
-
-    ForgetCase app;
-    app.forget("My dog training app is called 'Biscuit Bean'", true);
-    app.after("ask", "assistant", "What is your dog training app called?");
-    app.after("ask", "user", "His name is Biscuit Bean.");
-    app.after("later", "assistant", "Your dog training app is called Biscuit Bean.");
-    for (const auto& found : {app.find("Biscuit"), app.all()})
-        EXPECT_FALSE(has(found, "Your dog training app is called")) << found;
-}
-
 TEST(ForgottenTurns, AQuestionCannotSupplyTheForgottenValue) {
     for (const bool sensitive : {false, true}) {
         ForgetCase c;
@@ -3701,6 +3198,58 @@ TEST(ForgottenTurns, AMemoryOfCommonWordsStillHidesItsOwnStatement) {
     c.forget("Likes tea");
     c.forget("User is vegan");
     EXPECT_EQ(c.all(), "");
+}
+
+TEST(ForgottenTurns, ExplainingWhyIRepeatAFactDoesNotWithdrawIt) {
+    for (const bool sensitive : {false, true}) {
+        for (const std::string explanation : {"I always forget it.", "In case I forget it.",
+                                              "In case we forget it.", "We often forget it.",
+                                              "Remind me if I forget it.", "My neighbor might forget it."}) {
+            SCOPED_TRACE(explanation);
+            ForgetCase c;
+            c.before("old", "assistant", "Previously, your locker code word was marigold.");
+            c.forget("My locker code word is marigold", sensitive);
+            const auto statement = "My locker code word is marigold. " + explanation;
+            c.after("new", "user", statement);
+            c.after("later", "assistant", "Your locker code word is marigold.");
+            for (const auto& found : {c.find("marigold"), c.all()}) {
+                EXPECT_FALSE(has(found, "Previously")) << found;
+                EXPECT_TRUE(has(found, statement)) << found;
+                EXPECT_TRUE(has(found, "Your locker code word is marigold.")) << found;
+            }
+        }
+    }
+}
+
+TEST(ForgottenTurns, WithdrawingThePreviousStatementStillKeepsItHidden) {
+    for (const bool sensitive : {false, true}) {
+        for (const std::string request : {"Forget it.", "Can you forget it?", "Would you please forget that?",
+                                          "Please erase this from your memory.", "Go ahead and forget it.",
+                                          "Please permanently delete it.", "You should forget it.",
+                                          "Can we forget it", "I request that we forget it.",
+                                          "I'd like you to forget it.", "I want you to forget it."}) {
+            SCOPED_TRACE(request);
+            ForgetCase c;
+            c.forget("My locker code word is marigold", sensitive);
+            c.after("new", "user", "My locker code word is marigold. " + request);
+            c.after("later", "assistant", "Your locker code word is marigold.");
+            for (const auto& found : {c.find("marigold"), c.all()})
+                EXPECT_FALSE(has(found, "marigold")) << found;
+        }
+    }
+}
+
+TEST(ForgottenTurns, AQuotedPrivateFactCanStillBeGivenAgainWithAnIntroduction) {
+    ForgetCase c;
+    c.before("old", "assistant", "Previously, your marker was 'blue sky'.");
+    c.forget("My marker is 'blue sky'", true);
+    c.after("new", "user", "By the way, my marker is 'blue sky'.");
+    c.after("later", "assistant", "Your marker is 'blue sky'.");
+    for (const auto& found : {c.find("blue"), c.all()}) {
+        EXPECT_FALSE(has(found, "Previously")) << found;
+        EXPECT_TRUE(has(found, "By the way")) << found;
+        EXPECT_TRUE(has(found, "Your marker is 'blue sky'.")) << found;
+    }
 }
 
 TEST(ForgottenTurns, AFactToldAgainIsFoundFromThenOn) {
