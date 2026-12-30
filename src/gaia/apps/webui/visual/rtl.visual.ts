@@ -8740,17 +8740,19 @@ const MONTH_SPENDING = {
 };
 
 for (const locale of ['ar', 'en']) {
-    test(`monthly spending headline leaves out unpriced and unreported turns (${locale})`, async ({ page }) => {
+    test(`monthly spending shows a minimum and counts fully priced turns (${locale})`, async ({ page }) => {
         await openModelPage(page, locale);
         await page.route((url) => url.pathname === '/api/spending', (route) => route.fulfill({ json: MONTH_SPENDING }));
         await page.getByRole('radio', { name: /Fireworks AI/ }).click();
         const spending = page.locator('section.spending');
-        await expect(spending.locator('.spending-total')).toContainText('$3.42');
+        await expect(spending.locator('.spending-total strong')).toHaveText('≥ $3.42');
         await expect(spending.locator('.spending-total')).toContainText('$20');
         await expect(spending.locator('.spending-total')).toContainText(locale === 'ar' ? 'أدوار المحادثة السحابية: 28' : /28 cloud chat turns/);
         await expect(spending.locator('p.settings-hint')).toHaveCount(2);
         await expect(spending.locator('p.settings-hint').nth(0)).toContainText(locale === 'ar' ? '(4)' : 'Plus 4 turns on models with an unknown price');
-        await expect(spending.locator('p.settings-hint').nth(1)).toContainText(locale === 'ar' ? '(5)' : 'Plus 5 turns whose usage wasn’t reported');
+        await expect(spending.locator('p.settings-hint').nth(1)).toContainText(locale === 'ar'
+            ? 'عدد الرموز غير مكتمل في بعض الجولات (5). يشمل المجموع الرسوم المعروفة.'
+            : 'GAIA lacks full token counts for 5 turns. The total includes their known charges.');
         await spending.scrollIntoViewIfNeeded();
         await scrollPane(page, 'bottom');
         await shot(page, `spending-month-${locale}`);

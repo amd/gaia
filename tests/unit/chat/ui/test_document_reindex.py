@@ -8,7 +8,6 @@ on an existing DB that lacks last_error).
 """
 
 import sqlite3
-import threading
 
 import pytest
 
@@ -26,14 +25,14 @@ def db():
 
 
 @pytest.fixture
-def legacy_db():
+def legacy_db(tmp_path):
     """Simulate an existing DB created before last_error was added.
 
-    Builds the documents table *without* last_error or indexing_status to
-    mimic a pre-1079 on-disk database, then wires up a ChatDatabase so
-    _migrate() runs and must add the column via ALTER TABLE.
+    Open a pre-1079 database the same way the desktop does. Startup creates
+    missing tables before migrating columns on the existing documents table.
     """
-    conn = sqlite3.connect(":memory:")
+    path = str(tmp_path / "legacy.db")
+    conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA journal_mode = WAL")
@@ -110,13 +109,8 @@ def legacy_db():
         """)
     conn.commit()
 
-    # Construct ChatDatabase without calling __init__ (which would create a new
-    # connection), then inject the pre-seeded connection and run _migrate().
-    database = ChatDatabase.__new__(ChatDatabase)
-    database._db_path = ":memory:"
-    database._lock = threading.RLock()
-    database._conn = conn
-    database._migrate()
+    conn.close()
+    database = ChatDatabase(path)
     yield database
     database.close()
 
@@ -209,6 +203,14 @@ class TestColdSchemaLastError:
 
 
 class TestMigrationLastError:
+    def test_upgrade_creates_missing_spending_and_usage_tables(self, legacy_db):
+        for table, column in (
+            ("cloud_spend", "partial"),
+            ("usage_turns", "partial_tokens"),
+        ):
+            columns = legacy_db._conn.execute(f"PRAGMA table_info({table})")
+            assert column in {row[1] for row in columns}
+
     def test_legacy_db_gains_last_error_column_after_migrate(self, legacy_db):
         """An old DB without last_error must gain the column after _migrate()."""
         cols = [

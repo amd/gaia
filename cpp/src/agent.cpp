@@ -843,9 +843,10 @@ struct ReplyLimitReached : std::runtime_error {
 /// A model call kept failing and the time limit leaves no room for another try: the turn stops
 /// for time, as it would had the call succeeded, not as an error.
 struct TimeLimitReached : std::runtime_error {
-    explicit TimeLimitReached(const std::string& what, std::string partial = "")
-        : std::runtime_error(what), partial(std::move(partial)) {}
+    explicit TimeLimitReached(const std::string& what, std::string partial = "", UsageStats usage = {})
+        : std::runtime_error(what), partial(std::move(partial)), usage(usage) {}
     std::string partial;  // the text of a reply still streaming when the time came
+    UsageStats usage;
 };
 
 /// A streamed reply stopped because its reasoning passed cfg.reasoningBudget before any answer.
@@ -1658,22 +1659,6 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         if (newChat) console_->printToolProgress("reading", "Reading the prompt on the NPU");
     }
 
-    // Only a request already sent can leave a partial bill. A deadline
-    // while waiting for a model or between steps leaves prior counts intact.
-    const auto interrupted = [&](const std::exception& error) {
-        if (dynamic_cast<const HttpCancelledBeforeSend*>(&error)) return;
-        UsageStats reported;
-        if (const auto* stopped = dynamic_cast<const StoppedChatStream*>(&error)) reported = stopped->usage;
-        if (const auto* broken = dynamic_cast<const IncompleteChatStream*>(&error)) reported = broken->usage;
-        reported.markIncomplete();
-        discardedUsage_ += reported;
-        const auto spent = chargedTokens(reported);
-        if (spent > 0) {
-            budget_.addTokens(spent);
-            if (paidBy_) paidBy_->addTokens(spent);
-            logStep({{"kind", "discarded_reply"}, {"usage", reported.toJson()}});
-        }
-    };
     const auto nativeReply = [](const json& response, const json& message, const std::string& finish) {
         const auto usage = extractUsage(response);
         std::string text;
@@ -1769,14 +1754,16 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         // A stopped reply still cost its whole prompt and what it reasoned: the server's count when the
         // stream sent one, else about four bytes a token of each.
         const auto stoppedUsage = [&](UsageStats sent) {
-            if (sent.totalTokens > 0 || sent.promptTokens > 0) return sent;
-            UsageStats about;
-            about.estimated = true;
-            about.promptTokens = static_cast<int>(requestBody.dump().size() / 4);
-            about.completionTokens = static_cast<int>(reasonedBytes / 4);
-            about.totalTokens = about.promptTokens + about.completionTokens;
-            about.peakContextTokens = about.totalTokens;
-            return about;
+            if (!sent.incomplete && (sent.totalTokens > 0 || sent.promptTokens > 0)) return sent;
+            // A running tally can precede most of the reasoning. The turn budget
+            // still covers that work. Only the provider's part counts as measured.
+            sent.measuredPart = sent.reported();
+            sent.estimated = true;
+            if (sent.promptTokens == 0) sent.promptTokens = static_cast<int>(requestBody.dump().size() / 4);
+            sent.completionTokens = (std::max)(sent.completionTokens, static_cast<int>(reasonedBytes / 4));
+            sent.totalTokens = (std::max)(sent.totalTokens, sent.promptAndCompletion());
+            sent.peakContextTokens = (std::max)(sent.peakContextTokens, sent.totalTokens);
+            return sent;
         };
         lemonade_.setMaxToolCallsPerReply(nativeTools ? kMaxStreamedToolCallsPerReply : 0);
         StreamSummary toolSummary;
@@ -1805,18 +1792,22 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             auto shown = stripReasoning(accumulated);
             const bool visible = draftShown || !shown.empty();
             replyBegan_ = acted || visible;
-            const bool cancelled = cancelRequested();
-            if (cancelled || pastCallCutoff()) {
-                interrupted(e);
-                if (cancelled) throw;
+            const auto* stopped = dynamic_cast<const CancelledChatStream*>(&e);
+            const auto* cut = dynamic_cast<const IncompleteChatStream*>(&e);
+            auto streamUsage = stopped ? stopped->usage : cut ? cut->usage : UsageStats{};
+            if (pastCallCutoff() && !cancelRequested()) {
                 if (!accumulated.empty()) console_->printStreamEnd();
-                throw TimeLimitReached("the model was still replying when the time limit came", accumulated);
+                // A deadline before dispatch leaves the previous total exact.
+                if (!stopped && !cut && !dynamic_cast<const HttpCancelledBeforeSend*>(&e)) {
+                    streamUsage.markIncomplete();
+                }
+                throw TimeLimitReached("the model was still replying when the time limit came", accumulated, streamUsage);
             }
             if (reasoningStopped_.exchange(false) && !cancelRequested() && accumulated.empty() && !acted) {
                 throw ReasoningBudgetSpent("stopped after about " + std::to_string(reasonedBytes / 4) +
                                                " tokens of reasoning with no answer or tool call",
                                            static_cast<int>(reasonedBytes / 4), reasoningTail(reasonedText, kTailBytes),
-                                           stoppedUsage(UsageStats{}));
+                                           stoppedUsage(streamUsage));
             }
             // A flood of tool calls is a discarded reply, whatever text came with it.
             if (dynamic_cast<const ToolCallFlood*>(&e)) {
@@ -1946,7 +1937,8 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     } catch (const std::exception& e) {
         const bool cancelled = cancelRequested();
         if (cancelled || pastCallCutoff()) {
-            interrupted(e);
+            // A non-streaming call has no counters until its response arrives.
+            if (!dynamic_cast<const HttpCancelledBeforeSend*>(&e)) discardedUsage_.markIncomplete();
             if (cancelled) throw;
             throw TimeLimitReached("the model had not replied when the time limit came");
         }
@@ -2537,6 +2529,7 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
         if (paidBy_) paidBy_->addTokens(spent);
         if (usage.promptTokens <= 0) discardedUsage_.markIncomplete();
         discardedUsage_ += usage;
+        if (spent) logStep({{"kind", "discarded_reply"}, {"usage", usage.toJson()}});
     };
     bool sendLonger = false;  // a longer copy goes out from here on; the conversation keeps the original
     bool reloaded = false;
@@ -2593,7 +2586,19 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
             }
             return r;
         } catch (const std::exception& e) {
-            if (cancelRequested() || dynamic_cast<const TimeLimitReached*>(&e)) throw;
+            // Neither a deadline nor a user stop retries the request. Include
+            // any counts received before the stop exactly once in the turn.
+            if (const auto* timed = dynamic_cast<const TimeLimitReached*>(&e)) {
+                if (timed->usage.incomplete || timed->usage.promptTokens > 0 || timed->usage.totalTokens > 0) {
+                    countDiscarded(timed->usage);
+                }
+                throw;
+            }
+            if (const auto* stopped = dynamic_cast<const CancelledChatStream*>(&e)) {
+                countDiscarded(stopped->usage);
+                throw;
+            }
+            if (cancelRequested()) throw;
             // The loop asks again with a note; sent as it is, the reply would loop the same way.
             if (dynamic_cast<const ToolCallFlood*>(&e) || dynamic_cast<const MissingToolName*>(&e)) throw;
             if (const auto* spent = dynamic_cast<const ReasoningBudgetSpent*>(&e)) {

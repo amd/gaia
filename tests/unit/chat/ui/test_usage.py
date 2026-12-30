@@ -356,11 +356,11 @@ def test_upgrade_preserves_a_measured_subtotal_as_incomplete(tmp_path):
         conn.execute("ALTER TABLE usage_turns DROP COLUMN partial_tokens")
         conn.executemany(
             "INSERT INTO usage_turns (message_id, created_at, session_id, model, "
-            "local, tokens_in, tokens_out, usd, cost_kind) "
-            "VALUES (?, ?, 's', 'm', 0, ?, ?, ?, ?)",
+            "local, tokens_in, tokens_out, usd, cost_kind, generation_tps) "
+            "VALUES (?, ?, 's', 'm', 0, ?, ?, ?, ?, ?)",
             [
-                (1, NOW.isoformat(), 54000, 1500, 0.005178, "partial"),
-                (2, NOW.isoformat(), 1000, 100, 0.01, "estimate"),
+                (1, NOW.isoformat(), 54000, 1500, 0.005178, "partial", 2.0),
+                (2, NOW.isoformat(), 1000, 100, 0.01, "estimate", 50.0),
             ],
         )
         conn.commit()
@@ -369,6 +369,8 @@ def test_upgrade_preserves_a_measured_subtotal_as_incomplete(tmp_path):
     store = ChatDatabase(path)
     try:
         report = usage.usage_report(store, 7, now=NOW)
+        # Only the complete answer has a trustworthy generation speed.
+        assert report["models"][0]["tokens_per_second"] == 50.0
         for row in (report["totals"]["cloud"], report["models"][0]):
             assert row["answers"] == 2
             assert row["uncounted"] == row["unpriced"] == 1

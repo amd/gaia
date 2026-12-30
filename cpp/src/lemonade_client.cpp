@@ -1314,43 +1314,49 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
     bool tooLarge = false;
     bool flooded = false;
 
-    const auto receive = [&](const char* data, size_t len) -> bool {
-        if (abortCheck_ && abortCheck_()) return false;
-        if (len > maxReplyBytes_ - rawBytes.size()) {
-            tooLarge = true;
-            return false;
-        }
-        rawBytes.append(data, len);
-        if (rawBytes.size() - len < 64 && startsWithHtml(rawBytes)) return false;
-        const bool more = parser.feed(data, len);
-        if (maxToolCalls_ > 0 && parser.toolCallCount() > maxToolCalls_) {
-            flooded = true;
-            return false;
-        }
-        const auto now = std::chrono::steady_clock::now();
-        if (parser.progressCount() != outputSeen) {
-            outputSeen = parser.progressCount();
-            lastOutput = now;
-        } else if (more && now - lastOutput >= patience) {
-            stalled = true;
-            return false;
-        }
-        return more;
-    };
+    const auto receive =
+        [&](const char* data, size_t len) -> bool {
+            if (abortCheck_ && abortCheck_()) return false;
+            if (len > maxReplyBytes_ - rawBytes.size()) {
+                tooLarge = true;
+                return false;
+            }
+            rawBytes.append(data, len);
+            if (rawBytes.size() - len < 64 && startsWithHtml(rawBytes)) return false;
+            const bool more = parser.feed(data, len);
+            if (maxToolCalls_ > 0 && parser.toolCallCount() > maxToolCalls_) {
+                flooded = true;
+                return false;
+            }
+            const auto now = std::chrono::steady_clock::now();
+            if (parser.progressCount() != outputSeen) {
+                outputSeen = parser.progressCount();
+                lastOutput = now;
+            } else if (more && now - lastOutput >= patience) {
+                stalled = true;
+                return false;
+            }
+            return more;
+        };
     const std::string url = displayUrl() + "/chat/completions";
+    const auto cancelled = [&](const std::string& message) {
+        auto usage = parser.reportedUsage();
+        // A later event could have raised the count. Keep only the known minimum.
+        if (!parser.done()) usage.markIncomplete();
+        return CancelledChatStream(message, url, usage);
+    };
     HttpResponse response;
     try {
         response = http_.postStreaming(
-            "/chat/completions", body.dump(-1, ' ', false, json::error_handler_t::replace), receive, {},
-            silenceSec > 0 ? (std::min)(silenceSec, effectiveTimeout(timeoutSec)) : timeoutSec);
+            "/chat/completions", body.dump(-1, ' ', false, json::error_handler_t::replace),
+            receive, {}, silenceSec > 0 ? (std::min)(silenceSec, effectiveTimeout(timeoutSec)) : timeoutSec);
     } catch (const HttpCancelledBeforeSend&) {
         throw;
-    } catch (const HttpCancelledError&) {
-        // The caller may stop the HTTP worker while it waits for the next chunk.
-        throw StoppedChatStream(url, parser.reportedUsage());
+    } catch (const HttpCancelledError& e) {
+        throw cancelled(e.what());
     }
     if (abortCheck_ && abortCheck_() && !parser.done()) {
-        throw StoppedChatStream(url, parser.reportedUsage());
+        throw cancelled("Stream stopped: the request was cancelled.");
     }
     rejectWebPage(response, rawBytes, url);
     if (stalled) {
@@ -1391,7 +1397,11 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
         throwServerError(event, /*chat=*/true);
     }
     const auto incomplete = [&](const std::string& problem) {
-        return IncompleteChatStream("POST " + url + " streaming failed: " + problem, url, parser.reportedUsage());
+        auto usage = parser.reportedUsage();
+        // A running count may precede more output. A finish reason can
+        // establish the final count even if the [DONE] marker was lost.
+        if (!parser.finished()) usage.markIncomplete();
+        return IncompleteChatStream("POST " + url + " streaming failed: " + problem, url, usage);
     };
     if (parser.malformedEventCount() > 0) {
         throw incomplete(std::to_string(parser.malformedEventCount()) +

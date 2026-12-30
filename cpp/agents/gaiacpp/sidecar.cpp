@@ -3016,7 +3016,9 @@ private:
                     terminal = timeLimitFinal(*run);
                     terminal["usage"] = usage;
                 } else if (run->cancelled) {
-                    terminal = {{"type", "final"}, {"answer", ""}, {"usage", usage}};
+                    // Stop clears the answer. Requests already made can still cost money.
+                    terminal = {{"type", "final"}, {"answer", ""}};
+                    if (usage.contains("input_tokens") || usage.contains("estimated")) terminal["usage"] = usage;
                 } else {
                     terminal = {{"type", "final"}, {"answer", r.value("result", "")}, {"usage", usage}};
                     withContext(*run, terminal);

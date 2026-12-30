@@ -143,13 +143,11 @@ struct GAIA_API ToolCallFlood : std::runtime_error {
     size_t limit;  // the cap that was passed
 };
 
-/// A caller stopped a live stream. Its last counters are a lower bound,
-/// and stopping it must not trigger the transport retry path.
-struct GAIA_API StoppedChatStream : HttpCancelledError {
-    StoppedChatStream(const std::string& url, UsageStats reported)
-        : HttpCancelledError("Stream stopped: the request was cancelled.", url), usage(reported) {
-        usage.markIncomplete();
-    }
+/// A cancelled request can already have a provider count. This remains
+/// a cancellation so callers never retry it as a broken connection.
+struct GAIA_API CancelledChatStream : HttpCancelledError {
+    CancelledChatStream(const std::string& what, const std::string& url, const UsageStats& reported)
+        : HttpCancelledError(what, url), usage(reported) {}
     UsageStats usage;
 };
 
