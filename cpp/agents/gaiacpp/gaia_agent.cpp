@@ -11903,9 +11903,32 @@ std::optional<std::string> GaiaAgent::unresolvedEncodingRefusal() const {
         const auto failure = parseBoundedJsonOrDiscarded(it->output);
         if (!failure.is_object() || strArg(failure, "error_type") != "encoding") continue;
         const auto targets = namedTaskFiles();
-        if (std::none_of(targets.begin(), targets.end(), [&](const auto& name) {
-                return comparablePath(name) == key;
-            })) continue;
+        const bool known = std::any_of(targets.begin(), targets.end(), [&](const auto& name) {
+            return comparablePath(name) == key;
+        });
+        if (!known) {
+            // A later relative destination may follow another file, as in
+            // "Append the contents of notes.txt to audit.log". Match the actual
+            // path, including its directory, without expanding closing-write eligibility.
+            const auto relative = path.lexically_relative(fs::u8path(workingFolder()).lexically_normal());
+            const std::string name = comparablePath(relative.u8string());
+            if (name.empty()) continue;
+            const std::string request = comparablePath(turnRequest());
+            const std::string before = " \t\r\n(`'\"[";
+            const std::string after = " \t\r\n)`'\"]!?;,:";
+            bool mentioned = false;
+            for (size_t at = request.find(name); at != std::string::npos; at = request.find(name, at + 1)) {
+                const size_t start = at >= 2 && request.compare(at - 2, 2, "./") == 0 ? at - 2 : at;
+                if (start && before.find(request[start - 1]) == std::string::npos) continue;
+                size_t end = at + name.size();
+                if (end < request.size() && request[end] == '.') ++end;
+                if (end == request.size() || after.find(request[end]) != std::string::npos) {
+                    mentioned = true;
+                    break;
+                }
+            }
+            if (!mentioned) continue;
+        }
         // Touching a file or replacing text with itself can also update its timestamp.
         // Compare bytes only after an action that could have fixed the failed write.
         const auto before = strArg(failure, "content_hash");

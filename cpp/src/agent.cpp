@@ -1211,10 +1211,11 @@ std::string assignedToolCallId() {
 struct InvalidToolBatch : std::runtime_error {
     explicit InvalidToolBatch(UsageStats usage, const char* problem =
                                  "A call is missing a tool name in 'function.name'. No calls from this reply ran.",
-                              std::string preamble = {})
-        : std::runtime_error(problem), usage(std::move(usage)), preamble(std::move(preamble)) {}
+                              std::string preamble = {}, bool draftShown = false)
+        : std::runtime_error(problem), usage(std::move(usage)), preamble(std::move(preamble)), draftShown(draftShown) {}
     UsageStats usage;
     std::string preamble;
+    bool draftShown;
 };
 
 void validateToolBatch(std::vector<ToolCall>& calls, const UsageStats& usage) {
@@ -1829,11 +1830,11 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             if (cancelRequested()) throw;
             if (!accumulated.empty()) console_->printStreamEnd();
             const auto* invalid = dynamic_cast<const InvalidToolBatch*>(&e);
-            // A complete reply can be corrected after its preamble. A file draft
-            // would be shown twice if the model sent the batch again.
-            if (invalid && (cfg.headless || !draftShown)) {
-                if (cfg.headless || shown.empty()) throw;
-                throw InvalidToolBatch(invalid->usage, invalid->what(), std::move(shown));
+            // This reply arrived in full. A displayed draft prevents a retry, but
+            // the problem is still a malformed call, not a connection failure.
+            if (invalid) {
+                if (cfg.headless || (shown.empty() && !draftShown)) throw;
+                throw InvalidToolBatch(invalid->usage, invalid->what(), std::move(shown), draftShown);
             }
             if (!visible) {
                 const auto* http = dynamic_cast<const HttpError*>(&e);
@@ -1843,7 +1844,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             // Only thinking had arrived: no answer text would repeat, so it can be sent again.
             if (!dropped.empty() ? !visible : !replyBegan_ && localEngineDied(e, cfg)) throw;
             const auto* broken = dynamic_cast<const IncompleteChatStream*>(&e);
-            const auto usage = broken ? broken->usage : invalid ? invalid->usage : UsageStats{};
+            const auto usage = broken ? broken->usage : UsageStats{};
             throw PartialStreamError(
                 // Unattended, nobody saw the text, and the request is sent again.
                 cfg.headless ? std::string("The model's reply was cut off before it was finished (") + e.what() + ")"
@@ -5769,7 +5770,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     long lastPromptTokens = 0;
     long lastContextTokens = 0;
     auto logLlmCall = [&](int step, std::chrono::steady_clock::time_point started, const LlmResult& r,
-                          int retries, int rateLimited) {
+                          int retries, int rateLimited, bool rejectedBatch = false) {
         const UsageStats& u = r.usage;
         // Lemonade counts the whole prompt, while usage can omit the cached prefix.
         lastPromptTokens = u.serverPromptTokens > 0 ? u.serverPromptTokens : (std::max)(u.promptTokens, 0);
@@ -5797,14 +5798,18 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (stepLogger_) {
             json line = llmCallLog.back();
             line["kind"] = "llm";
-            // A tool line after a reply with no native calls means the model wrote the call as text.
-            line["finish_reason"] = r.finishReason;
-            line["native_tool_calls"] = r.toolCalls.size();
-            line["reply_chars"] = r.content.size();
-            size_t argumentBytes = 0;
-            for (const auto& call : r.toolCalls) argumentBytes += call.arguments.size();
-            line["tool_argument_bytes"] = argumentBytes;
-            line["usage_estimated"] = u.estimated;
+            // Rejected calls never produced a complete result. Their sizes are unknown.
+            if (rejectedBatch) {
+                line["batch_rejected"] = true;
+            } else {
+                line["finish_reason"] = r.finishReason;
+                line["native_tool_calls"] = r.toolCalls.size();
+                line["reply_chars"] = r.content.size();
+                size_t argumentBytes = 0;
+                for (const auto& call : r.toolCalls) argumentBytes += call.arguments.size();
+                line["tool_argument_bytes"] = argumentBytes;
+            }
+            line["usage_estimated"] = u.estimated || u.incomplete;
             line["reasoning_stopped"] = r.reasoningCapped;
             if (replyTrace_.limit > 0) {
                 line["max_tokens"] = replyTrace_.limit;
@@ -6312,6 +6317,15 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             return true;
         }
         return false;
+    };
+    // A rejected batch still consumed a model call, including during the last save.
+    auto logRejectedBatch = [&](const InvalidToolBatch& invalid, std::chrono::steady_clock::time_point started,
+                                int retries, int rateLimited) {
+        LlmResult rejected;
+        rejected.content = invalid.preamble;
+        rejected.usage = invalid.usage;
+        totalUsage += rejected.usage;
+        logLlmCall(stepsTaken, started, rejected, retries, rateLimited, true);
     };
     auto askForCorrectedCall = [&](const std::string& problem) {
         console_->printWarning("Malformed tool call: " + problem);
@@ -6919,16 +6933,21 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             }
             totalUsage += std::exchange(discardedUsage_, {});
             if (const auto* invalid = dynamic_cast<const InvalidToolBatch*>(&e)) {
-                LlmResult rejected;
-                rejected.content = invalid->preamble;
-                rejected.usage = invalid->usage;
-                totalUsage += rejected.usage;
-                logLlmCall(stepsTaken, llmStarted, rejected, turnLlmRetries_ - retriesBefore,
-                           turnRateLimited_ - rateLimitedBefore);
-                if (!rejected.content.empty()) {
+                logRejectedBatch(*invalid, llmStarted, turnLlmRetries_ - retriesBefore,
+                                 turnRateLimited_ - rateLimitedBefore);
+                if (invalid->draftShown) {
+                    // Even a successful read would otherwise invite a closing summary
+                    // that could tell the user this rejected draft was saved.
+                    failureLog = "GAIA could not save the displayed draft.";
+                    finalAnswer = failureLog + " " + invalid->what() +
+                                  " The request was not repeated because the draft was already visible.";
+                    failed = true;
+                    break;
+                }
+                if (!invalid->preamble.empty()) {
                     Message kept;
                     kept.role = MessageRole::ASSISTANT;
-                    kept.content = std::move(rejected.content);
+                    kept.content = invalid->preamble;
                     messages.push_back(std::move(kept));
                 }
                 if (askForCorrectedCall(e.what())) continue;
@@ -7629,8 +7648,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             ". Give each a simple valid result. Skip any you cannot complete. Never invent missing data.";
         budgetNotices.push_back(notice.content);
         messages.push_back(std::move(notice));
+        const auto started = std::chrono::steady_clock::now();
         try {
-            const auto started = std::chrono::steady_clock::now();
             AgentConfig saveCfg = cfg;
             saveCfg.streaming = false;  // a proposal is never the answer
             saveCfg.maxTokens = (std::min)(saveCfg.maxTokens, 4096);
@@ -7687,6 +7706,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                     }
                 }
             }
+        } catch (const InvalidToolBatch& e) {
+            logRejectedBatch(e, started, 0, 0);
+            console_->printWarning(std::string("Could not finish saving files: ") + e.what());
         } catch (const std::exception& e) {
             console_->printWarning(std::string("Could not finish saving files: ") + e.what());
         }

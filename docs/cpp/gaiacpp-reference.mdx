@@ -395,7 +395,11 @@ Use `--trace` to see where long model calls spend time. In each model record,
 `max_tokens` is the requested reply limit. `reasoning_budget` is the separate
 pre-action guard on a stream (zero disables that guard). `reasoning_stopped`
 distinguishes a local budget stop from a server length stop. Check
-`usage_estimated` before treating a count as provider-reported.
+`usage_estimated` before treating a count as provider-reported. It also flags
+incomplete counts. If GAIA discards a reply before retrying, its token counts
+appear under `usage` in a `discarded_reply` record when available. If GAIA
+rejects an invalid set of calls, `batch_rejected` is true. That record omits
+the call and byte counts because validation stopped before they were recorded.
 
 The streaming guard estimates one reasoning token per four bytes until
 the model starts answering or calling a tool. With shorter tokens the
@@ -409,7 +413,8 @@ separate reasoning fields, `prior_reasoning_bytes` counts what was sent back
 with earlier messages, and `tool_argument_bytes` counts the returned native
 arguments. Byte counts cannot establish an exact token split. These counters
 do not include the text itself. An explicit `GAIA_STEP_LOG` can include raw
-tool arguments, so handle it as private.
+tool arguments, so handle it as private. An automatic trace includes only
+standard stop reasons such as `length`, `tool_calls` and `stop`.
 
 ## MCP config file
 

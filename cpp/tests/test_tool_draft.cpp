@@ -369,7 +369,10 @@ TEST_F(FileWriteDraft, ADamagedBatchDoesNotRepeatAShownDraftOrWriteTheFile) {
     auto missing = callStart("", "{}");
     missing["tool_calls"][0]["index"] = 1;
     missing["tool_calls"][0]["id"] = "c2";
-    for (const auto& reply : {broken, sse({callStart("file_write", args), missing})}) {
+    auto duplicate = callStart("note", R"({"content":"same id"})");
+    duplicate["tool_calls"][0]["index"] = 1;
+    const auto repeatedId = sse({callStart("file_write", args), duplicate});
+    for (const auto& reply : {broken, sse({callStart("file_write", args), missing}), repeatedId}) {
         SCOPED_TRACE(reply);
         bench::MockLlmServer mock;
         mock.enableSseStreaming(true);
@@ -387,7 +390,45 @@ TEST_F(FileWriteDraft, ADamagedBatchDoesNotRepeatAShownDraftOrWriteTheFile) {
         EXPECT_FALSE(fs::exists(work_ / "plan.md"));
         EXPECT_EQ(mock.requestCount(), 1);
         EXPECT_EQ(r["status"], "error") << r.dump();
+        if (reply == repeatedId) {
+            EXPECT_FALSE(r.contains("reply_cut"));
+            EXPECT_NE(r.value("result", "").find("share an ID"), std::string::npos);
+            EXPECT_NE(r.value("result", "").find("displayed draft"), std::string::npos);
+            EXPECT_EQ(r.value("result", "").find("connection"), std::string::npos);
+            EXPECT_EQ(r["llm_calls"], 1);
+        }
     }
+}
+
+TEST_F(FileWriteDraft, ARejectedDraftAfterASuccessfulCallStopsBeforeAClosingSummary) {
+    const auto path = work_ / "plan.md";
+    const auto args = json{{"path", path.u8string()}, {"content", "Visible draft"}}.dump();
+    auto duplicate = callStart("note", R"({"content":"duplicate"})");
+    duplicate["tool_calls"][0]["index"] = 1;
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream(sse({callStart("note", R"({"content":"first"})")}));
+    mock.pushSseStream(sse({callStart("file_write", args), duplicate}));
+    mock.pushSseStream(sse({json{{"content", "Everything was saved."}}}));
+    std::vector<Emitted> drafts;
+    std::vector<json> rejected;
+    WritingAgent agent(streamingCfg(mock));
+    agent.setOutputHandler(std::make_unique<DraftConsole>(drafts));
+    agent.setStepLogger([&](const json& step) {
+        if (step.value("batch_rejected", false)) rejected.push_back(step);
+    });
+    agent.initForTest();
+    const auto r = agent.processQuery("take a note and write the plan");
+    EXPECT_EQ(r["status"], "error") << r;
+    EXPECT_EQ(r["tool_calls"], 1);
+    EXPECT_EQ(r["llm_calls"], 2);
+    EXPECT_EQ(mock.requestCount(), 2);
+    EXPECT_EQ(drafts.size(), 1u);
+    EXPECT_FALSE(fs::exists(path));
+    EXPECT_NE(r.value("result", "").find("could not save the displayed draft"), std::string::npos);
+    ASSERT_EQ(rejected.size(), 1u);
+    EXPECT_FALSE(rejected[0].contains("native_tool_calls"));
+    EXPECT_FALSE(rejected[0].contains("tool_argument_bytes"));
 }
 
 TEST_F(FileWriteDraft, AStreamedCallToAToolWithNoDraftArgumentShowsNothing) {

@@ -424,6 +424,30 @@ TEST_F(GaiacppCli, RateLimitedRetriesAreReportedInTheJsonResult) {
     EXPECT_EQ(mock.requestCount(), 2);
 }
 
+TEST_F(GaiacppCli, AutomaticTraceRecordsKnownStopReasonsWithoutProviderText) {
+    bench::MockLlmServer mock;
+    auto read = json::parse(withUsage(toolCall("file_read", R"({"path":"note.txt"})"), 100, 0, 5));
+    read["choices"][0]["finish_reason"] = "tool_calls";
+    mock.pushResponse(read.dump());
+    auto done = json::parse(withUsage(finalAnswer("all done"), 110, 90, 8));
+    done["choices"][0]["finish_reason"] = "provider-private-detail";
+    mock.pushResponse(done.dump());
+    const auto r = run(mock, "", " --trace --no-final-check");
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    int calls = 0;
+    for (const auto& file : fs::directory_iterator(dir_ / "gaia-home" / "traces")) {
+        std::ifstream log(file.path());
+        for (std::string line; std::getline(log, line);) {
+            EXPECT_EQ(line.find("provider-private-detail"), std::string::npos);
+            const auto entry = json::parse(line);
+            if (entry.value("kind", "") != "llm") continue;
+            if (++calls == 1) EXPECT_EQ(entry.value("finish_reason", ""), "tool_calls");
+            else EXPECT_FALSE(entry.contains("finish_reason"));
+        }
+    }
+    EXPECT_EQ(calls, 2);
+}
+
 TEST_F(GaiacppCli, TraceRespectsExplicitStepLogAndStatsStayOffStdout) {
     bench::MockLlmServer mock;
     mock.pushResponse(withUsage(toolCall("file_read", R"({"path":"note.txt"})"), 1000, 0, 40));

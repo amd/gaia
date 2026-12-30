@@ -1922,8 +1922,25 @@ std::function<void(const gaia::json&)> writeStepLog(gaia::GaiaAgent& agent, cons
                                     "output_tokens", "cached_tokens", "llm_retries", "rate_limited",
                                     "native_tool_calls", "reply_chars", "result_chars", "phase", "max_tokens",
                                     "reasoning_budget", "reasoning_bytes", "prior_reasoning_bytes", "first_tool_s",
-                                    "tool_argument_bytes", "usage_estimated", "reasoning_stopped"}) {
+                                    "tool_argument_bytes", "usage_estimated", "reasoning_stopped", "batch_rejected"}) {
                 if (step.contains(key)) line[key] = step[key];
+            }
+            // A server can put arbitrary text in its stop reason. Only standard
+            // labels and token counts belong in an automatically created trace.
+            if (const auto reason = step.find("finish_reason"); reason != step.end() && reason->is_string()) {
+                for (const auto* known : {"stop", "length", "tool_calls", "function_call", "content_filter"}) {
+                    if (*reason == known) line["finish_reason"] = known;
+                }
+            }
+            if (step.value("kind", "") == "discarded_reply" && step.contains("usage")) {
+                const auto& usage = step["usage"];
+                for (const auto* key : {"prompt_tokens", "completion_tokens", "total_tokens", "cached_tokens",
+                                        "peak_context_tokens"}) {
+                    if (usage.contains(key) && usage[key].is_number_integer()) line["usage"][key] = usage[key];
+                }
+                if (usage.contains("estimated") && usage["estimated"].is_boolean()) {
+                    line["usage"]["estimated"] = usage["estimated"];
+                }
             }
         } else {
             line = step;

@@ -3007,11 +3007,13 @@ TEST(GaiaAgentTest, RechecksAnUnresolvedPythonImportAfterAnUnrelatedPassingTest)
 }
 
 TEST(GaiaAgentTest, ClaimedAppendCannotHideAnEncodingRefusalOnTheRequestedFile) {
-    for (const std::string mode : {"append", "edit", "elsewhere", "retry", "unchanged", "incidental"}) {
+    for (const std::string mode : {"append", "edit", "elsewhere", "retry", "unchanged", "incidental",
+                                   "second", "later", "other-directory", "source", "log", "different-extension"}) {
         SCOPED_TRACE(mode);
         Workdir w;
         CwdGuard cwd(w.path);
-        const auto path = w.path / "audit.txt";
+        const std::string name = mode == "log" ? "audit.log" : "audit.txt";
+        const auto path = w.path / name;
         const bool legacy = mode == "retry" || mode == "unchanged";
         const std::string bytes = legacy ? std::string("caf\xe9") : std::string("\xff\xfe" "A\0", 4);
         std::ofstream(path, std::ios::binary).write(bytes.data(), bytes.size());
@@ -3020,7 +3022,7 @@ TEST(GaiaAgentTest, ClaimedAppendCannotHideAnEncodingRefusalOnTheRequestedFile) 
             mock.pushResponse(toolCallResponse("file_edit", {{"path", "audit.txt"},
                                                             {"old_string", "A"}, {"new_string", "AA"}}));
         } else {
-            mock.pushResponse(toolCallResponse("file_write", {{"path", "audit.txt"}, {"append", true},
+            mock.pushResponse(toolCallResponse("file_write", {{"path", name}, {"append", true},
                                                              {"content", "\xc3\xa9"}}));
         }
         if (mode == "unchanged") {
@@ -3031,11 +3033,18 @@ TEST(GaiaAgentTest, ClaimedAppendCannotHideAnEncodingRefusalOnTheRequestedFile) 
             mock.pushResponse(toolCallResponse("file_write", {{"path", mode == "retry" ? "./audit.txt" : "other.txt"},
                                                              {"append", true}, {"content", "!"}}, "next"));
         }
-        const bool incidental = mode == "incidental";
-        mock.pushResponse(answer(incidental ? "The task is complete." : "Appended text to audit.txt."));
+        const bool incidental = mode == "incidental" || mode == "other-directory" || mode == "different-extension";
+        mock.pushResponse(answer(incidental ? "The task is complete." : "Appended text to " + name + "."));
         GaiaAgent agent(cfgFor(mock), optionsFor(w));
         agent.toolRegistry().setConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
-        const auto result = agent.processQuery(incidental ? "What is two plus two?" : "Append text to audit.txt.");
+        const auto result = agent.processQuery(
+            mode == "second" ? "Read notes.txt. Append text to audit.txt." :
+            mode == "later" ? "Please do this. Edit audit.txt." :
+            mode == "other-directory" ? "Read notes.txt. Append text to other/audit.txt." :
+            mode == "source" ? "Read notes.txt. Append the contents of notes.txt to audit.txt." :
+            mode == "log" ? "Read notes.txt. Append text to audit.log." :
+            mode == "different-extension" ? "Read notes.txt. Append text to audit.txt.bak." :
+            incidental ? "What is two plus two?" : "Append text to audit.txt.");
         const bool unresolved = !incidental && mode != "retry";
         EXPECT_EQ(result.value("status", ""), unresolved ? "incomplete" : "success") << result;
         const auto text = result.value("result", "");
@@ -10543,6 +10552,37 @@ TEST(GaiaAgentTest, EmptyRepliesLeaveOneWriteBatchForEachMissingOutputThenOnlyAn
     EXPECT_EQ(msgs[msgs.size() - 3]["tool_call_id"], "one");
     EXPECT_EQ(msgs[msgs.size() - 2]["tool_call_id"], "two");
     for (const auto& m : agent.history()) EXPECT_EQ(m.content.find("[Save before stopping]"), std::string::npos);
+}
+
+TEST(GaiaAgentTest, RejectedClosingBatchCountsOnceAndWritesNothing) {
+    Workdir w;
+    CwdGuard cwd(w.path);
+    writeText("orders.csv", "id,status\n831,ok\n937,bad\n");
+    bench::MockLlmServer mock;
+    stopOnEmpty(mock);
+    auto batch = closingWriteReply("clean.csv", "id\n831\n", "same");
+    auto& calls = batch["choices"][0]["message"]["tool_calls"];
+    calls.push_back(closingWriteReply("rejected.csv", "id\n937\n", "same")["choices"][0]["message"]["tool_calls"][0]);
+    batch["usage"] = {{"prompt_tokens", 113}, {"completion_tokens", 19}, {"total_tokens", 132}};
+    mock.pushResponse(batch.dump());
+    mock.pushResponse(answer("No output saved."));
+    auto cfg = cfgFor(mock);
+    cfg.headless = true;
+    GaiaAgent agent(cfg, optionsFor(w));
+    agent.setToolConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
+    const auto result = agent.processQuery("Read orders.csv and write clean.csv and rejected.csv.");
+    EXPECT_FALSE(fs::exists("clean.csv"));
+    EXPECT_FALSE(fs::exists("rejected.csv"));
+    EXPECT_EQ(result["status"], "incomplete") << result;
+    EXPECT_EQ(result["tool_calls"], 1);
+    EXPECT_EQ(mock.requestCount(), 5);
+    EXPECT_EQ(result["llm_calls"], 5);
+    const auto& logged = result["telemetry"]["llm_calls"];
+    ASSERT_EQ(logged.size(), 5u);
+    EXPECT_EQ(logged[3]["input_tokens"], 113);
+    EXPECT_EQ(logged[3]["output_tokens"], 19);
+    EXPECT_EQ(result["usage"]["prompt_tokens"], 113);
+    EXPECT_EQ(result["usage"]["completion_tokens"], 19);
 }
 
 TEST(GaiaAgentTest, AClosingWriteNeverOverwritesOrRetriesARefusedFile) {
