@@ -93,6 +93,7 @@ from gaia.ui.sse_handler import (
 )
 from gaia.ui.sse_translation import MCP_TOOL_FIELDS, SUMMARY_VIEW_KEYS
 from gaia.ui.turn_insights import turn_record_problem
+from gaia.unexpected import is_unexplained_reply
 
 logger = get_logger(__name__)
 
@@ -403,6 +404,22 @@ def _user_wait(
                 return None
         return confirm_id
     return None
+
+
+#: ``failure`` codes a sidecar names; each has its own remedy in the UI.
+_FAILURE_CODE_RE = re.compile(r"[a-z]+(?:_[a-z]+)+")
+
+
+def _is_refusal(status: Any) -> bool:
+    """Whether *status* says the request was refused, such as a wrong key or no credit."""
+    return isinstance(status, int) and 400 <= status < 500
+
+
+def _unexplained(failure: Optional[str], text: str) -> bool:
+    """Whether a relayed failure has no cause GAIA can name."""
+    if failure and _FAILURE_CODE_RE.fullmatch(failure):
+        return False
+    return is_unexplained_reply(RuntimeError(failure or text))
 
 
 def _with_relayed_failure_record(
@@ -1023,6 +1040,11 @@ def _dispatch_one(
                     out["retryable"] = status == 429
                     model_id = model  # the model that answered, also for the report
                     out["provider_model"] = model_id
+            if not failure_detail and out.get("failure") == failure_text:
+                refused = isinstance(refusal, dict) and _is_refusal(
+                    refusal.get("status_code")
+                )
+                out["unexpected"] = not refused and _unexplained(failure_text, cleaned)
             # A native sidecar writes no GF-* fault record of its own.
             out["content"] = _with_relayed_failure_record(
                 cleaned,
@@ -1105,17 +1127,22 @@ def _dispatch_one(
             )
             content = profile.stream_ended_text()
             failure = AGENT_FAILED
+            unexpected = True
         else:
             detail = (
                 event.get("detail")
                 or f"Unknown error from the {profile.display_name} agent."
             )
             content = _augment_error_detail(str(detail), profile)
+            unexpected = not _is_refusal(event.get("status")) and _unexplained(
+                None, str(detail)
+            )
         error = {
             "type": "agent_error",
             "content": content,
             # Ends the turn, unlike an in-process tool's agent_error.
             "fatal": True,
+            "unexpected": unexpected,
         }
         if failure:
             error["failure"] = failure
@@ -1642,6 +1669,7 @@ def relay_query(
                 "content": crash_message,
                 "fatal": True,
                 "failure": AGENT_FAILED,
+                "unexpected": True,
             }
         )
 

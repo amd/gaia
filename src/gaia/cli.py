@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import time
+from functools import wraps
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 
@@ -1062,6 +1063,9 @@ def _launch_agent_ui(
         if damaged:
             exit_damaged(damaged)
         print(f"Error: {e}")
+        from gaia.feedback_cli import suggest_feedback
+
+        suggest_feedback(e, sys.argv[1:])
         sys.exit(1)
 
 
@@ -2270,6 +2274,11 @@ def build_parser(argv=None):
     from gaia import knowledge_cli
 
     knowledge_cli.add_subparser(subparsers)
+
+    # Feedback command — see gaia.feedback_cli
+    from gaia import feedback_cli
+
+    feedback_cli.add_subparser(subparsers)
 
     # Add model download command
     download_parser = subparsers.add_parser(
@@ -5273,6 +5282,23 @@ def _shows_log_lines(args) -> bool:
     )
 
 
+def _offer_feedback_on_crash(command):
+    """Offer feedback after an uncaught error without changing CLI startup."""
+
+    @wraps(command)
+    def run(argv=None):
+        try:
+            return command(argv)
+        except Exception as e:
+            from gaia.feedback_cli import suggest_after_crash
+
+            suggest_after_crash(e, sys.argv[1:] if argv is None else argv)
+            raise
+
+    return run
+
+
+@_offer_feedback_on_crash
 def main(argv=None):
     from gaia.platform_guard import avoid_wmi
 
@@ -6241,6 +6267,9 @@ Let me know your answer!
             return
         except Exception as e:  # noqa: BLE001 -- CLI boundary: report and fail
             print(f"❌ Error: {e}", file=sys.stderr)
+            from gaia.feedback_cli import suggest_feedback
+
+            suggest_feedback(e, sys.argv[1:])
             # The install/start advice only when the server really is gone: a
             # stalled stream also says "timeout", with Lemonade up.
             if not _lemonade_answers(getattr(args, "base_url", None)):
@@ -6622,6 +6651,13 @@ Let me know your answer!
         from gaia import cache_cli
 
         cache_cli.handle(args)
+        return
+
+    # Handle Feedback command — see gaia.feedback_cli
+    if args.action == "feedback":
+        from gaia import feedback_cli
+
+        feedback_cli.handle(args)
         return
 
     # Handle Knowledge command — see gaia.knowledge_cli

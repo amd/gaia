@@ -9,6 +9,8 @@ import { NewChat, type ChatOrigin } from './components/NewChat';
 import { enqueueFirst } from './utils/messageQueue';
 import { ModelNeededDialog } from './components/ModelNeededDialog';
 import { LogsDialog } from './components/LogsDialog';
+import { FeedbackDialog } from './components/FeedbackDialog';
+import { FeedbackPrompt } from './components/FeedbackPrompt';
 import { ShortcutsDialog } from './components/ShortcutsDialog';
 import { SetupScreen } from './components/SetupScreen';
 import { GoBackOffer } from './components/setup/GoBackOffer';
@@ -1433,6 +1435,8 @@ function App() {
             {settingsSection && <SettingsDialog onUseSkill={useSkill} />}
             <ModelNeededDialog />
             <LogsDialog />
+            <FeedbackPrompt />
+            <FeedbackDialog />
             {showShortcuts && <ShortcutsDialog onClose={() => setShowShortcuts(false)} />}
             <UpdateIndicator />
             {createError && (

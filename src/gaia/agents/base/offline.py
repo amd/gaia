@@ -110,6 +110,7 @@ _ONLINE_COMMAND_RE = re.compile(
     r"|start-bitstransfer\b|bitsadmin\b|certutil\b.*-urlcache|aria2c\b"
     r"|(?:huggingface-cli|hf)\s+(?:download|upload|login)\b|ollama\s+(?:pull|push)\b"
     r"|(?:mvn|mvnw|gradle|gradlew)(?:\s|$)"
+    r"|(?:(?:python[0-9.]*|py)\s+-m\s+)?gaia(?:\.cli)?\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?)*feedback\b"
     r"|gh\s|curl\b|wget\b|ssh\b|scp\b|iwr\b|irm\b|invoke-(?:webrequest|restmethod)\b)",
     re.IGNORECASE,
 )

@@ -14,6 +14,7 @@
  *   gaia:update:*    — Auto-update status & manual check (Phase F)
  *   power:*          — Keep the PC awake while a chat turn runs (#5226)
  *   dialog:*         — The OS folder picker
+ *   feedback:*       — A picture of GAIA's own window (services/feedback-screenshot.cjs)
  *   backend:*        — Backend restarts after a crash (services/backend-supervisor.cjs)
  *   terminal:*       — The terminal panel's shells (services/terminal-manager.cjs)
  */
@@ -61,6 +62,11 @@ contextBridge.exposeInMainWorld("gaiaAPI", {
   // ── OS folder picker; resolves the chosen path, or null on cancel ─────
   dialog: {
     pickFolder: (defaultPath) => ipcRenderer.invoke("dialog:pick-folder", defaultPath),
+  },
+
+  // ── Send feedback: GAIA's own window as a JPEG data URL, kept in memory ─
+  feedback: {
+    captureWindow: () => ipcRenderer.invoke("feedback:capture-window"),
   },
 
   // ── GAIA's backend process: restarts after a crash, and its new port ──
