@@ -6959,6 +6959,29 @@ TEST_F(GaiacppSidecar, TimeLimitStopsATurnStillRunningAtItsLimit) {
     EXPECT_NE(events.back()["answer"].get<std::string>().find("2-second time limit"), std::string::npos);
 }
 
+TEST_F(GaiacppSidecar, ATimeLimitDuringTheSecondCallWithholdsTheFinalPrice) {
+    auto first = json::parse(toolReply("file_read", {{"path", (work_ / "note.txt").string()}}));
+    first["x_lemonade_context"] = {{"last_prompt_tokens", 120}, {"capacity_tokens", 65536}};
+    mock().pushResponse(first.dump());
+    hold();
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    Turn t(port_, queryBody("run-cost-limit", "Read note.txt and explain.",
+                             {{"time_limit", 3}, {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(t.waitDone(seconds(20))) << t.describe();
+    const auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+    ASSERT_EQ(mock().requestCount(), 2);
+    const auto at = indexOf(events, "context_usage");
+    ASSERT_GE(at, 0) << t.describe();
+    EXPECT_EQ(events[at].at("turn_usage").at("input_tokens"), 120);
+    const auto& final = events.back();
+    EXPECT_TRUE(final.value("time_limit_reached", false)) << final;
+    const auto& usage = final.at("usage");
+    EXPECT_TRUE(usage.value("estimated", false)) << final;
+    EXPECT_FALSE(usage.contains("tokens"));
+    EXPECT_FALSE(usage.contains("input_tokens"));
+}
+
 TEST_F(GaiacppSidecar, ATurnInsideItsTimeLimitAnswersNormally) {
     mock().pushResponse(answerReply("Quick."));
     ASSERT_NO_FATAL_FAILURE(startSidecar());

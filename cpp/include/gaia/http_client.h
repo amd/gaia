@@ -136,6 +136,12 @@ public:
     using HttpError::HttpError;
 };
 
+/// No request worker was started, so no provider usage is outstanding.
+class GAIA_API HttpCancelledBeforeSend : public HttpCancelledError {
+public:
+    using HttpCancelledError::HttpCancelledError;
+};
+
 // ---- Config ----
 
 struct GAIA_API HttpClientConfig {

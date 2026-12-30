@@ -1314,39 +1314,44 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
     bool tooLarge = false;
     bool flooded = false;
 
-    const auto response = http_.postStreaming(
-        "/chat/completions",
-        body.dump(-1, ' ', false, json::error_handler_t::replace),
-        [&](const char* data, size_t len) -> bool {
-            if (abortCheck_ && abortCheck_()) return false;
-            if (len > maxReplyBytes_ - rawBytes.size()) {
-                tooLarge = true;
-                return false;
-            }
-            rawBytes.append(data, len);
-            if (rawBytes.size() - len < 64 && startsWithHtml(rawBytes)) return false;
-            const bool more = parser.feed(data, len);
-            if (maxToolCalls_ > 0 && parser.toolCallCount() > maxToolCalls_) {
-                flooded = true;
-                return false;
-            }
-            const auto now = std::chrono::steady_clock::now();
-            if (parser.progressCount() != outputSeen) {
-                outputSeen = parser.progressCount();
-                lastOutput = now;
-            } else if (more && now - lastOutput >= patience) {
-                stalled = true;
-                return false;
-            }
-            return more;
-        },
-        {}, silenceSec > 0 ? (std::min)(silenceSec, effectiveTimeout(timeoutSec)) : timeoutSec
-    );
-
-    if (abortCheck_ && abortCheck_() && !parser.done()) {
-        throw std::runtime_error("Stream stopped: the request was cancelled.");
-    }
+    const auto receive = [&](const char* data, size_t len) -> bool {
+        if (abortCheck_ && abortCheck_()) return false;
+        if (len > maxReplyBytes_ - rawBytes.size()) {
+            tooLarge = true;
+            return false;
+        }
+        rawBytes.append(data, len);
+        if (rawBytes.size() - len < 64 && startsWithHtml(rawBytes)) return false;
+        const bool more = parser.feed(data, len);
+        if (maxToolCalls_ > 0 && parser.toolCallCount() > maxToolCalls_) {
+            flooded = true;
+            return false;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (parser.progressCount() != outputSeen) {
+            outputSeen = parser.progressCount();
+            lastOutput = now;
+        } else if (more && now - lastOutput >= patience) {
+            stalled = true;
+            return false;
+        }
+        return more;
+    };
     const std::string url = displayUrl() + "/chat/completions";
+    HttpResponse response;
+    try {
+        response = http_.postStreaming(
+            "/chat/completions", body.dump(-1, ' ', false, json::error_handler_t::replace), receive, {},
+            silenceSec > 0 ? (std::min)(silenceSec, effectiveTimeout(timeoutSec)) : timeoutSec);
+    } catch (const HttpCancelledBeforeSend&) {
+        throw;
+    } catch (const HttpCancelledError&) {
+        // The caller may stop the HTTP worker while it waits for the next chunk.
+        throw StoppedChatStream(url, parser.reportedUsage());
+    }
+    if (abortCheck_ && abortCheck_() && !parser.done()) {
+        throw StoppedChatStream(url, parser.reportedUsage());
+    }
     rejectWebPage(response, rawBytes, url);
     if (stalled) {
         throw HttpError("POST " + url + " streaming failed: the model server sent no new output for " +

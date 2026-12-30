@@ -5061,6 +5061,39 @@ TEST(AgentContextReport, MissingFirstCallCountsDoNotTurnIntoAPriceOnTheSecondCal
     }
 }
 
+TEST(AgentContextReport, PricingACorrectionRequiresCountsFromTheRejectedReply) {
+    for (const int prompt : {0, 30}) {
+        SCOPED_TRACE(prompt);
+        bench::MockLlmServer mock;
+        auto rejected = json::parse(call("bad", "", "{}"));
+        rejected["usage"] = {{"prompt_tokens", prompt}, {"completion_tokens", 4}};
+        mock.pushResponse(rejected.dump());
+        auto second = json::parse(answer("done"));
+        second["usage"] = {{"prompt_tokens", 1000}, {"completion_tokens", 10}};
+        second["x_lemonade_context"] = {{"last_prompt_tokens", 1000}, {"capacity_tokens", 65536}};
+        mock.pushResponse(second.dump());
+        auto cfg = cfgFor(mock);
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        std::vector<json> frames;
+        agent.setContextCallback([&](const json& frame) { frames.push_back(frame); });
+        const auto result = agent.processQuery("go");
+        EXPECT_EQ(result.at("result"), "done") << result;
+        ASSERT_EQ(mock.requestCount(), 2);
+        ASSERT_EQ(frames.size(), 1u) << result;
+        EXPECT_EQ(frames.front().at("measured").at("prompt_tokens"), 1000);
+        EXPECT_EQ(result.at("usage").value("estimated", false), prompt == 0);
+        if (prompt == 0) {
+            EXPECT_FALSE(frames.front().contains("turn_usage"));
+        } else {
+            const auto& counts = frames.front().at("turn_usage");
+            EXPECT_EQ(counts.at("input_tokens"), 1030);
+            EXPECT_EQ(counts.at("output_tokens"), 14);
+        }
+    }
+}
+
 TEST(AgentContextReport, CorrectionsAfterAnUncountedReplyNeverLookFullyPriced) {
     for (bool flood : {true, false}) {
         SCOPED_TRACE(flood);
@@ -6056,6 +6089,99 @@ struct ClockJumpConsole : SilentConsole {
     }
 };
 }  // namespace
+
+TEST(AgentContextReport, ADeadlineMidStreamKeepsCountsButWithholdsThePrice) {
+    struct AdvanceOnReasoning : SilentConsole {
+        explicit AdvanceOnReasoning(JumpAgent& a) : agent(a) {}
+        JumpAgent& agent;
+        void printReasoningDelta(const std::string&) override { agent.jump(95); }
+    };
+    for (const bool partial : {false, true}) {
+        SCOPED_TRACE(partial);
+        bench::MockLlmServer mock;
+        auto cfg = streamingCfgFor(mock);
+        cfg.headless = true;
+        cfg.finalCheck = false;
+        cfg.timeLimitSec = 120;
+        cfg.reasoningBudget = 0;
+        const auto counted = [](int prompt, int output) {
+            json event = {{"choices", json::array()},
+                          {"x_lemonade_context", {{"last_prompt_tokens", prompt}, {"capacity_tokens", 65536}}},
+                          {"usage", {{"prompt_tokens", prompt}, {"completion_tokens", output}}}};
+            return "data: " + event.dump() + "\n\ndata: [DONE]\n\n";
+        };
+        const auto first = json::parse(call("sum", "add", R"({"a":2,"b":1})"));
+        mock.pushSseStream(streamedDelta(first["choices"][0]["message"], "tool_calls") + counted(100, 7));
+        std::string wait;
+        if (partial) wait = "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":120,\"completion_tokens\":3}}\n\n";
+        mock.pushSseStream(wait + streamedDelta({{"reasoning_content", "thinking"}}));
+        mock.pushSseStream(streamedDelta({{"content", "Stopped for time."}}, "stop") + counted(150, 9));
+        JumpAgent agent(cfg);
+        agent.initForTest();
+        agent.setOutputHandler(std::make_unique<AdvanceOnReasoning>(agent));
+        std::vector<json> frames;
+        agent.setContextCallback([&](const json& frame) { frames.push_back(frame); });
+        const auto result = agent.processQuery("add one and two");
+        ASSERT_EQ(result.value("stop_reason", ""), "time") << result;
+        ASSERT_EQ(mock.requestCount(), 3);
+        ASSERT_EQ(frames.size(), 2u) << result;
+        EXPECT_EQ(frames.front().at("turn_usage").at("input_tokens"), 100);
+        EXPECT_EQ(frames.back().at("measured").at("prompt_tokens"), 150);
+        EXPECT_FALSE(frames.back().contains("turn_usage"));
+        const auto& usage = result.at("usage");
+        EXPECT_TRUE(usage.value("estimated", false)) << usage;
+        EXPECT_EQ(usage.at("prompt_tokens"), partial ? 370 : 250);
+        EXPECT_EQ(usage.at("completion_tokens"), partial ? 19 : 16);
+    }
+}
+
+TEST(AgentContextReport, ARunBudgetTimeoutRetainsTheLastCountsFromAStalledStream) {
+    bench::MockLlmServer mock;
+    auto cfg = streamingCfgFor(mock);
+    cfg.maxTurnSeconds = 2;
+    cfg.finalCheck = false;
+    const auto first = json::parse(call("sum", "add", R"({"a":2,"b":1})"));
+    mock.pushSseStream(streamedDelta(first["choices"][0]["message"], "tool_calls") +
+                       "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":7}}\n\n"
+                       "data: [DONE]\n\n");
+    // No next chunk in time. The HTTP cancellation poll ends the wait.
+    mock.pushPacedSseStream("data: {\"choices\":[],\"usage\":{\"prompt_tokens\":120,\"completion_tokens\":3}}\n\n"
+                            "data: [DONE]\n\n", 3500);
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const auto result = agent.processQuery("add one and two");
+    ASSERT_EQ(result.value("stop_reason", ""), "time_limit_reached") << result;
+    ASSERT_EQ(mock.requestCount(), 2);
+    const auto& usage = result.at("usage");
+    EXPECT_TRUE(usage.value("estimated", false)) << usage;
+    EXPECT_EQ(usage.at("prompt_tokens"), 220);
+    EXPECT_EQ(usage.at("completion_tokens"), 10);
+}
+
+TEST(AgentContextReport, ADeadlineBetweenCallsPreservesThePrice) {
+    bench::MockLlmServer mock;
+    auto first = json::parse(call("clock", "advance", R"({"s":95})"));
+    first["usage"] = {{"prompt_tokens", 100}, {"completion_tokens", 7}};
+    mock.pushResponse(first.dump());
+    auto closing = json::parse(answer("Stopped for time."));
+    closing["usage"] = {{"prompt_tokens", 150}, {"completion_tokens", 9}};
+    closing["x_lemonade_context"] = {{"last_prompt_tokens", 150}, {"capacity_tokens", 65536}};
+    mock.pushResponse(closing.dump());
+    auto cfg = cfgFor(mock);
+    cfg.headless = true;
+    cfg.timeLimitSec = 120;
+    TimedAgent agent(cfg);
+    agent.initForTest();
+    std::vector<json> frames;
+    agent.setContextCallback([&](const json& frame) { frames.push_back(frame); });
+    const auto result = agent.processQuery("wait");
+    ASSERT_EQ(result.value("stop_reason", ""), "time") << result;
+    ASSERT_EQ(mock.requestCount(), 2);
+    ASSERT_FALSE(frames.empty());
+    EXPECT_EQ(frames.back().at("turn_usage").at("input_tokens"), 250);
+    EXPECT_EQ(frames.back().at("turn_usage").at("output_tokens"), 16);
+    EXPECT_FALSE(result.at("usage").value("estimated", false));
+}
 
 // A step's model call that keeps failing until no time is left ends the turn for time, with a
 // closing answer, not as an LLM error: before, the work summary was lost and the run read "error".

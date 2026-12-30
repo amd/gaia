@@ -1658,6 +1658,22 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         if (newChat) console_->printToolProgress("reading", "Reading the prompt on the NPU");
     }
 
+    // Only a request already sent can leave a partial bill. A deadline
+    // while waiting for a model or between steps leaves prior counts intact.
+    const auto interrupted = [&](const std::exception& error) {
+        if (dynamic_cast<const HttpCancelledBeforeSend*>(&error)) return;
+        UsageStats reported;
+        if (const auto* stopped = dynamic_cast<const StoppedChatStream*>(&error)) reported = stopped->usage;
+        if (const auto* broken = dynamic_cast<const IncompleteChatStream*>(&error)) reported = broken->usage;
+        reported.incomplete = true;
+        discardedUsage_ += reported;
+        const auto spent = chargedTokens(reported);
+        if (spent > 0) {
+            budget_.addTokens(spent);
+            if (paidBy_) paidBy_->addTokens(spent);
+            logStep({{"kind", "discarded_reply"}, {"usage", reported.toJson()}});
+        }
+    };
     const auto nativeReply = [](const json& response, const json& message, const std::string& finish) {
         const auto usage = extractUsage(response);
         std::string text;
@@ -1789,7 +1805,10 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             auto shown = stripReasoning(accumulated);
             const bool visible = draftShown || !shown.empty();
             replyBegan_ = acted || visible;
-            if (pastCallCutoff() && !cancelRequested()) {
+            const bool cancelled = cancelRequested();
+            if (cancelled || pastCallCutoff()) {
+                interrupted(e);
+                if (cancelled) throw;
                 if (!accumulated.empty()) console_->printStreamEnd();
                 throw TimeLimitReached("the model was still replying when the time limit came", accumulated);
             }
@@ -1924,8 +1943,11 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     std::string responseBody;
     try {
         responseBody = lemonade_.chatCompletions(requestBody, timeoutSec);
-    } catch (const std::exception&) {
-        if (pastCallCutoff() && !cancelRequested()) {
+    } catch (const std::exception& e) {
+        const bool cancelled = cancelRequested();
+        if (cancelled || pastCallCutoff()) {
+            interrupted(e);
+            if (cancelled) throw;
             throw TimeLimitReached("the model had not replied when the time limit came");
         }
         throw;
@@ -6885,7 +6907,6 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 rejected.content = missing->preamble;
                 rejected.usage = missing->usage;
                 totalUsage += rejected.usage;
-                if (rejected.usage.promptTokens <= 0) totalUsage.estimated = true;
                 logLlmCall(stepsTaken, llmStarted, rejected, turnLlmRetries_ - retriesBefore,
                            turnRateLimited_ - rateLimitedBefore);
                 if (!rejected.content.empty()) {
@@ -7612,7 +7633,6 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             (void)resolveApiKey(saveCfg);
             auto proposal = callLlm(messages, prompt, saveCfg, true, saveThinking, std::nullopt, offered);
             totalUsage += proposal.usage;
-            if (proposal.usage.promptTokens <= 0) totalUsage.estimated = true;
             if (evictor) measuredBytes = historyBytes(messages) + prompt.size() + lastToolSchemaBytes_;
             reportContext(proposal.usage, totalUsage, messages, prompt, cfg);
             logLlmCall(stepsTaken, started, proposal, 0, 0);
