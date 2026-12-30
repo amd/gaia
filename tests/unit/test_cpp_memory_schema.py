@@ -249,7 +249,7 @@ def test_v9_preserves_end_times_for_deleting_long_turns(tmp_path, native_first):
         store.close()
 
 
-@pytest.mark.parametrize("version", [2, 5, 7, 8, 9, memory_store._SCHEMA_VERSION])
+@pytest.mark.parametrize("version", [2, 4, 5, 6, 7, 8, 9, memory_store._SCHEMA_VERSION])
 def test_python_still_upgrades_an_older_file_gaiacpp_used(tmp_path, version):
     db = tmp_path / "memory.db"
     _old_store(db, version)
