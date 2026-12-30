@@ -538,6 +538,139 @@ def test_an_image_is_never_saved_to_a_share(host, touched, path):
 
 
 @windows_only
+@pytest.mark.parametrize("path", [f"{FOLDER}/a.wav", FOLDER, *SHARES])
+@pytest.mark.parametrize("tool", ["generate_music", "generate_sound_effect"])
+def test_generated_audio_is_never_saved_to_a_share(host, touched, tool, path):
+    from gaia.agents.tools.audio_generation_tools import AudioGenerationToolsMixin
+
+    kind = {"generate_music": "acestep", "generate_sound_effect": "thinksound"}[tool]
+    maker = type("_Maker", (AudioGenerationToolsMixin,), {})()
+    maker.path_validator = host.path_validator
+    saved = dict(_TOOL_REGISTRY)
+    try:
+        maker.init_audio_generation(str(Path.cwd()))
+        maker.audio_gen_client = MagicMock()
+        maker.audio_gen_client.list_models.return_value = {
+            "data": [{"id": "m", "recipe": kind, "labels": ["audio-generation"]}]
+        }
+        result = _TOOL_REGISTRY[tool]["function"](
+            prompt="rain", model="m", save_to=path
+        )
+    finally:
+        _TOOL_REGISTRY.clear()
+        _TOOL_REGISTRY.update(saved)
+
+    assert result["status"] == "error"
+    maker.audio_gen_client.generate_audio.assert_not_called()
+
+
+# ── Skill tools ──────────────────────────────────────────────────────────
+
+SKILLS = Path(__file__).resolve().parents[2] / "hub" / "skills"
+
+
+@pytest.fixture
+def skill_tools(host):
+    """``use(name)`` binds a bundled skill's call and returns its tools."""
+    from gaia.skills import context, parse_skill_file
+    from gaia.skills.loader import register_skill_tools, unregister_skill_tools
+    from gaia.skills.manager import ROOT_AGENT_BUNDLED
+
+    saved, bound = dict(_TOOL_REGISTRY), []
+
+    def use(name):
+        skill = parse_skill_file(SKILLS / name)
+        skill.root = ROOT_AGENT_BUNDLED
+        tools = register_skill_tools(skill)
+        call = context.bind(host, skill)
+        call.__enter__()
+        bound.append((call, name))
+        return {key.split("/", 1)[1]: tool for key, tool in tools.items()}
+
+    yield use
+    for call, name in reversed(bound):
+        call.__exit__(None, None, None)
+        unregister_skill_tools(name)
+    _TOOL_REGISTRY.clear()
+    _TOOL_REGISTRY.update(saved)
+
+
+@windows_only
+@pytest.mark.parametrize("path", SHARES)
+def test_a_skill_never_looks_a_share_up_to_refuse_it(host, touched, path):
+    from gaia.skills import context
+    from gaia.skills.errors import SkillPermissionError
+
+    skill = SimpleNamespace(name="any", parsed_permissions=lambda: [])
+    with context.bind(host, skill):
+        for check in (context.check_read, context.check_write):
+            with pytest.raises(SkillPermissionError):
+                check(path)
+
+
+@windows_only
+@pytest.mark.parametrize("path", SHARES)
+def test_a_log_on_a_share_is_never_looked_up(skill_tools, touched, path):
+    triage = skill_tools("log-triage")["triage_logs"]
+    quoted = f'"{path}"'
+    log = Path("app.log")
+    log.write_text("2025-03-04 00:00:00 ERROR disk full\n" * 20, encoding="utf-8")
+
+    read = triage["function"](paths=[quoted])
+    args = {"paths": [str(log.absolute())], "output_path": quoted}
+    asked = triage["preflight"].prompt_args_of(args)
+    written = triage["function"](**args)
+
+    assert "No readable log files" in read["error"]
+    assert not any(asked.values())
+    assert written["output"]["written"] is False
+    assert "was not written" in written["error"]
+
+
+@windows_only
+@pytest.mark.parametrize("path", [SLASHED, SHARES[1], SHARES[4], SHARES[-2]])
+def test_a_deck_never_looks_a_share_up(skill_tools, folder, touched, path):
+    tools = skill_tools("slide-decks")
+    deck = str(folder / "deck.pptx")
+    title = {"type": "title", "title": "Plan"}
+    picture = [title, {"type": "image", "title": "Map", "path": path}]
+    chart = [title, {"type": "chart", "title": "Sales", "data_path": path}]
+    calls = [
+        ("build_deck", {"outline": {"slides": picture}, "output_path": deck}),
+        ("build_deck", {"outline": {"slides": chart}, "output_path": deck}),
+        ("build_deck", {"outline": {"slides": [title]}, "output_path": f" {path}"}),
+        ("add_slide", {"deck_path": path, "slide": title}),
+        ("export_slide_image", {"deck_path": path}),
+    ]
+    for name, args in calls:
+        asked = tools[name]["preflight"].prompt_args_of(args)
+        assert not any(asked.values()), (name, args)
+        assert tools[name]["function"](**args)["status"] == "error", (name, args)
+
+
+@windows_only
+@pytest.mark.parametrize("path", [SLASHED, SHARES[1], SHARES[4], SHARES[-2]])
+def test_a_deck_check_never_looks_a_share_up(skill_tools, folder, touched, path):
+    pytest.importorskip("pptx")
+    tools = skill_tools("slide-decks")
+    deck = str(folder / "deck.pptx")
+    title = {"type": "title", "title": "Plan"}
+    picture = [title, {"type": "image", "title": "Map", "path": path}]
+    chart = [title, {"type": "chart", "title": "Sales", "data_path": path}]
+    built = tools["build_deck"]["function"](
+        outline={"slides": [title]}, output_path=deck
+    )
+    assert built["status"] != "error", built
+    verify = tools["verify_deck"]["function"]
+    for extra in (
+        {"render_dir": path},
+        {"outline": {"slides": picture}},
+        {"outline": {"slides": chart}},
+    ):
+        assert verify(path=deck, render=False, **extra)["status"] == "error"
+
+
+@windows_only
 @pytest.mark.parametrize("path", SHARES)
 def test_an_upload_from_a_share_is_refused_unopened(folder, touched, path, monkeypatch):
     from gaia.agents.tools.browser_use_tools import BrowserUseToolsMixin
@@ -612,6 +745,15 @@ def test_a_script_on_a_share_is_never_read_to_judge_it(host, folder, touched, pa
     )
     effects_of_call("execute_python_file", args, str(folder))
     render_call("execute_python_file", args)
+
+
+@windows_only
+@pytest.mark.parametrize("path", SHARES)
+def test_a_share_named_in_code_is_not_a_folder_to_watch(folder, touched, path):
+    jobs = pytest.importorskip("gaia_reference.python_jobs")
+    local = str(folder / "out.txt")
+
+    assert jobs.folders_named_in(f"a = {path!r}\nb = {local!r}") == [str(folder)]
 
 
 @pytest.mark.parametrize(
