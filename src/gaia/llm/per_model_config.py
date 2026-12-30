@@ -10,23 +10,32 @@ choice. Ids match the way Lemonade names models (``_model_ids_match``), so a
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Dict, Optional
 
 
-def per_model_value(key: str, model_id: Optional[str]) -> Optional[Any]:
+def per_model_value(
+    key: str, model_id: Optional[str], *, path: Optional[Path] = None
+) -> Optional[Any]:
     """What ``config.json``'s *key* map holds for *model_id*, or None."""
     if not model_id:
         return None
     from gaia.config import GaiaConfig
     from gaia.llm.lemonade_client import _model_ids_match
 
-    for name, value in getattr(GaiaConfig.load(), key).items():
+    for name, value in getattr(GaiaConfig.load(path), key).items():
         if _model_ids_match(name, model_id):
             return value
     return None
 
 
-def set_per_model_value(key: str, model_id: str, value: Optional[Any]) -> None:
+def set_per_model_value(
+    key: str,
+    model_id: str,
+    value: Optional[Any],
+    *,
+    path: Optional[Path] = None,
+) -> None:
     """Store *value* for *model_id* under *key*; None removes the entry.
 
     Any entry naming the same model under another spelling is replaced, and an
@@ -48,4 +57,4 @@ def set_per_model_value(key: str, model_id: str, value: Optional[Any]) -> None:
         else:
             doc.pop(key, None)
 
-    GaiaConfig.edit_doc(_apply)
+    GaiaConfig.edit_doc(_apply, path)

@@ -7342,6 +7342,15 @@ def handle_config_command(args):
         )
         sys.exit(1)
 
+    if action == "set" and "." in args.key:
+        root, model_id = args.key.split(".", 1)
+        if root == "thinking_levels":
+            _set_thinking_level_config(model_id, args.value, path, config_file)
+            return
+        if root == "context_sizes":
+            _set_context_size_config(model_id, args.value, path, config_file)
+            return
+
     if action == "set" and args.key in _LEMONADE_CHOICE_KEYS:
         _set_lemonade_config(args.key, args.value, config_file, path)
         return
@@ -7369,6 +7378,211 @@ def handle_config_command(args):
                 print(f"   {line}")
         print(f"   Saved to {config_file}")
         return
+
+
+def _clean_per_model_id(raw_id: str, root: str) -> str:
+    """Validate `<model>` in `<root>.<model>`, rejecting empty and bare `user.` ids."""
+    from gaia.config import GaiaConfigError
+
+    model = raw_id.strip()
+    if not model or model.lower() == "user.":
+        raise GaiaConfigError(f"Missing model id in {root}.<model>.")
+    return model
+
+
+def _is_known_cloud_model(model: str) -> bool:
+    """True for known cloud ids including `user.`-prefixed or mixed-case spellings."""
+    from gaia.llm.lemonade_client import cloud_model_provider, is_cloud_model
+
+    candidates = [model, model.lower()]
+    if model.lower().startswith("user."):
+        bare = model[5:]
+        candidates.extend([bare, bare.lower()])
+    return any(cloud_model_provider(c) or is_cloud_model(c) for c in candidates if c)
+
+
+def _parse_context_size_arg(raw: str, model_id: str) -> Optional[int]:
+    """Parse ``<tokens|auto>`` (supports ``32K`` / ``1M`` / commas) for ``context_sizes.<model>``."""
+    import re
+
+    from gaia.config import GaiaConfigError
+
+    stripped = raw.strip().lower()
+    if stripped in ("", "auto", "automatic", "default", "none"):
+        return None
+    if not re.fullmatch(r"(?:\d+|\d{1,3}(?:,\d{3})+)[km]?", stripped):
+        raise GaiaConfigError(
+            f"context_sizes.{model_id} takes a positive token count "
+            "(for example 131072 or 128K), or 'auto' to reset — "
+            f"not {raw!r}."
+        )
+    multiplier = 1
+    digits = stripped
+    if stripped.endswith("k"):
+        multiplier = 1024
+        digits = stripped[:-1]
+    elif stripped.endswith("m"):
+        multiplier = 1024 * 1024
+        digits = stripped[:-1]
+    digits = digits.replace(",", "")
+    if not digits.isascii() or not digits.isdigit():
+        raise GaiaConfigError(
+            f"context_sizes.{model_id} takes a positive token count "
+            "(for example 131072 or 128K), or 'auto' to reset — "
+            f"not {raw!r}."
+        )
+    if len(digits.lstrip("0")) > 12:
+        raise GaiaConfigError(f"context_sizes.{model_id} value {raw!r} is too large.")
+    value = int(digits) * multiplier
+    if value == 0:
+        return None
+    return value
+
+
+def _set_thinking_level_config(
+    model_id: str, raw_value: str, path, config_file
+) -> None:
+    """``gaia config set thinking_levels.<model> <level|auto>``."""
+    from gaia.config import GaiaConfigError
+    from gaia.llm.thinking_choice import (
+        ThinkingChoiceError,
+        save_thinking_level,
+        thinking_levels,
+    )
+
+    try:
+        model = _clean_per_model_id(model_id, "thinking_levels")
+    except GaiaConfigError as e:
+        print(f"❌ {e}", file=sys.stderr)
+        sys.exit(1)
+
+    normalized = raw_value.strip().lower()
+    offered = thinking_levels(model)
+    clear_words = ("", "auto", "automatic", "default", "none")
+    level = (
+        None if normalized in clear_words and normalized not in offered else normalized
+    )
+
+    if level is not None and _is_known_cloud_model(model):
+        print(
+            "❌ Cloud models think at their provider's level; there is nothing to choose.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    try:
+        save_thinking_level(model, level, path=path)
+    except (ThinkingChoiceError, GaiaConfigError) as e:
+        print(f"❌ {e}", file=sys.stderr)
+        sys.exit(1)
+
+    if level is None:
+        print(f"✅ Reset thinking_levels.{model} to the model's default")
+    else:
+        print(f"✅ Set thinking_levels.{model} = {level}")
+    print(f"   Saved to {config_file}")
+    print("   Applies from the next message.")
+
+
+def _set_context_size_config(model_id: str, raw_value: str, path, config_file) -> None:
+    """``gaia config set context_sizes.<model> <tokens|auto>``."""
+    from gaia.config import GaiaConfigError
+    from gaia.llm.context_choice import ContextChoiceError, save_context_size
+    from gaia.llm.lemonade_client import (
+        LemonadeClient,
+        LemonadeClientError,
+        _model_ids_match,
+        find_model_requirement,
+        is_cloud_model_entry,
+    )
+    from gaia.llm.model_fit import ModelFitError, capacity_from_system_info
+
+    try:
+        model = _clean_per_model_id(model_id, "context_sizes")
+    except GaiaConfigError as e:
+        print(f"❌ {e}", file=sys.stderr)
+        sys.exit(1)
+
+    try:
+        tokens = _parse_context_size_arg(raw_value, model)
+    except GaiaConfigError as e:
+        print(f"❌ {e}", file=sys.stderr)
+        sys.exit(1)
+
+    # Resetting to automatic never needs Lemonade or hardware capacity.
+    if tokens is None:
+        try:
+            save_context_size(model, None, None, path=path)
+        except (ContextChoiceError, GaiaConfigError) as e:
+            print(f"❌ {e}", file=sys.stderr)
+            sys.exit(1)
+        print(f"✅ Reset context_sizes.{model} to automatic")
+        print(f"   Saved to {config_file}")
+        print("   Applies the next time the model loads.")
+        return
+
+    if _is_known_cloud_model(model):
+        print(
+            "❌ Cloud models run at their provider's context size; there is nothing to choose.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    client = LemonadeClient(verbose=False)
+    try:
+        system_info = client.get_system_info(timeout=15)
+        capacity = capacity_from_system_info(system_info)
+    except LemonadeClientError as e:
+        print(
+            f"❌ Can't check how much context {model} fits on this PC because "
+            f"Lemonade Server isn't answering ({e}). Start Lemonade Server and try "
+            f"again, or reset with `gaia config set context_sizes.{model} auto`.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    except ModelFitError as e:
+        print(f"❌ {e}", file=sys.stderr)
+        sys.exit(1)
+
+    trained_max = None
+    if find_model_requirement(model) is None:
+        try:
+            catalog = client.list_models(show_all=True).get("data", [])
+        except LemonadeClientError as e:
+            print(
+                f"❌ Can't read the context sizes {model} was trained for from "
+                f"Lemonade Server ({e}). Try again once the local model server is "
+                "answering.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        for entry in catalog:
+            if _model_ids_match(str(entry.get("id") or ""), model):
+                if is_cloud_model_entry(entry):
+                    print(
+                        "❌ Cloud models run at their provider's context size; there is nothing to choose.",
+                        file=sys.stderr,
+                    )
+                    sys.exit(1)
+                window = entry.get("max_context_window")
+                if (
+                    isinstance(window, int)
+                    and not isinstance(window, bool)
+                    and window > 0
+                ):
+                    trained_max = window
+                break
+
+    try:
+        save_context_size(model, tokens, capacity, trained_max, path=path)
+    except (ContextChoiceError, GaiaConfigError) as e:
+        print(f"❌ {e}", file=sys.stderr)
+        sys.exit(1)
+
+    label = f"{tokens} ({tokens // 1024}K)" if tokens % 1024 == 0 else str(tokens)
+    print(f"✅ Set context_sizes.{model} = {label}")
+    print(f"   Saved to {config_file}")
+    print("   Applies the next time the model loads.")
 
 
 def _set_features(key, value, path, config_file) -> None:
