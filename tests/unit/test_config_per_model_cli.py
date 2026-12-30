@@ -253,21 +253,77 @@ def test_context_size_unregistered_model_reads_catalog_and_rejects_cloud(
         assert "Cloud models" in capsys.readouterr().err
 
 
+def test_context_size_non_whole_k_error_lists_exact_accepted_values(tmp_path, capsys):
+    config_file = tmp_path / "config.json"
+
+    with (
+        patch.object(
+            LemonadeClient, "get_system_info", return_value=_halo_system_info(128)
+        ),
+        patch.object(
+            LemonadeClient,
+            "list_models",
+            return_value={
+                "data": [{"id": "user.OddWindow-GGUF", "max_context_window": 100000}]
+            },
+        ),
+    ):
+        with pytest.raises(SystemExit) as exc:
+            _run("set", "context_sizes.user.OddWindow-GGUF", config_file, "65537")
+        assert exc.value.code == 1
+        err = capsys.readouterr().err
+        assert "65537 is not offered" in err
+        assert "Choose one of: 32K, 64K, 100000." in err
+
+        # Every size named in the error must succeed when typed back.
+        offered = err.split("Choose one of: ", 1)[1].split(".", 1)[0].split(", ")
+        for choice in offered:
+            _run("set", "context_sizes.user.OddWindow-GGUF", config_file, choice)
+            capsys.readouterr()
+        assert _read(config_file)["context_sizes"]["user.OddWindow-GGUF"] == 100000
+
+
 def test_context_size_fails_loudly_when_lemonade_unreachable_or_size_rejected(
     tmp_path, capsys
 ):
+    from gaia.llm.lemonade_client import LemonadeAuthError
+
     config_file = tmp_path / "config.json"
 
-    with patch.object(
-        LemonadeClient,
-        "get_system_info",
-        side_effect=LemonadeClientError("connection refused"),
+    refused_err = LemonadeClientError("Connection refused")
+    refused_err.__cause__ = ConnectionRefusedError("Connection refused")
+    with (
+        patch.object(
+            LemonadeClient,
+            "get_system_info",
+            side_effect=refused_err,
+        ),
+        patch(
+            "gaia.llm.lemonade_launcher.describe_start_hint",
+            return_value=SimpleNamespace(
+                instruction="Start it with `gaia daemon start`."
+            ),
+        ),
     ):
         with pytest.raises(SystemExit) as exc:
             _run("set", f"context_sizes.{LARGE_DEFAULT_MODEL_NAME}", config_file, "64K")
         assert exc.value.code == 1
         err = capsys.readouterr().err
-        assert "Lemonade Server isn't answering" in err
+        assert "gaia daemon start" in err
+        assert f"context_sizes.{LARGE_DEFAULT_MODEL_NAME} auto" in err
+
+    with patch.object(
+        LemonadeClient,
+        "get_system_info",
+        side_effect=LemonadeAuthError("401 Unauthorized: invalid API key"),
+    ):
+        with pytest.raises(SystemExit) as exc:
+            _run("set", f"context_sizes.{LARGE_DEFAULT_MODEL_NAME}", config_file, "64K")
+        assert exc.value.code == 1
+        err = capsys.readouterr().err
+        assert "401 Unauthorized" in err
+        assert "Fix that and try again" in err
+        assert "Start" not in err
         assert f"context_sizes.{LARGE_DEFAULT_MODEL_NAME} auto" in err
 
     with patch.object(

@@ -7528,18 +7528,28 @@ def _set_context_size_config(model_id: str, raw_value: str, path, config_file) -
         )
         sys.exit(1)
 
+    def _print_server_error(action_desc: str, err: Exception) -> None:
+        from gaia.llm.lemonade_choice import connection_refused
+        from gaia.llm.lemonade_launcher import describe_start_hint
+
+        fix = (
+            f"{describe_start_hint().instruction.rstrip('.')}. Then try again"
+            if connection_refused(err)
+            else "Fix that and try again"
+        )
+        print(
+            f"❌ Can't {action_desc}: {err}\n"
+            f"   {fix}, or reset with `gaia config set context_sizes.{model} auto`.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
     client = LemonadeClient(verbose=False)
     try:
         system_info = client.get_system_info(timeout=15)
         capacity = capacity_from_system_info(system_info)
     except LemonadeClientError as e:
-        print(
-            f"❌ Can't check how much context {model} fits on this PC because "
-            f"Lemonade Server isn't answering ({e}). Start Lemonade Server and try "
-            f"again, or reset with `gaia config set context_sizes.{model} auto`.",
-            file=sys.stderr,
-        )
-        sys.exit(1)
+        _print_server_error(f"check how much context {model} fits on this PC", e)
     except ModelFitError as e:
         print(f"❌ {e}", file=sys.stderr)
         sys.exit(1)
@@ -7549,13 +7559,7 @@ def _set_context_size_config(model_id: str, raw_value: str, path, config_file) -
         try:
             catalog = client.list_models(show_all=True).get("data", [])
         except LemonadeClientError as e:
-            print(
-                f"❌ Can't read the context sizes {model} was trained for from "
-                f"Lemonade Server ({e}). Try again once the local model server is "
-                "answering.",
-                file=sys.stderr,
-            )
-            sys.exit(1)
+            _print_server_error(f"read the context sizes {model} was trained for", e)
         for entry in catalog:
             if _model_ids_match(str(entry.get("id") or ""), model):
                 if is_cloud_model_entry(entry):

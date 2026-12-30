@@ -104,7 +104,7 @@ def describe_cap(cap: int) -> List[str]:
 
 
 def _k(tokens: int) -> str:
-    return f"{tokens // 1024}K"
+    return f"{tokens // 1024}K" if tokens % 1024 == 0 else str(tokens)
 
 
 def _steps(floor: int, top: int) -> list:
