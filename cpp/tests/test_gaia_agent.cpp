@@ -7814,6 +7814,81 @@ TEST(GaiaAgentTest, OtherFilesRuleSeparatesBugReportsFromApprovalConditions) {
     }
 }
 
+TEST(GaiaAgentTest, OtherFilesRuleSeparatesAccessChecksFromApproval) {
+    // The caller being checked is part of the program.
+    for (const auto* request : {
+             "If the user is not authorized, return 403 in src/a.py.",
+             "If the user lacks permission, raise an error in src/a.py.",
+             "When I confirm the order, it crashes, so fix src/a.py.",
+             "When I confirm the order, the request fails, so fix src/a.py.",
+             "When I confirm the order, the confirmation dialog crashes, so fix src/a.py.",
+             "When I click Approve, nothing happens, so update src/a.py.",
+             "If the user does not have permission, return 403 in src/a.py.",
+             "If the user doesn't have permission, return 403 in src/a.py.",
+             "If the user isn't authorized, return 403 in src/a.py.",
+             "If the authorization header is missing, return 401 in src/a.py.",
+             "When the user confirms the order, nothing happens, so fix src/a.py.",
+             "When users click confirm, it throws an exception, so fix src/a.py.",
+             "If needed, update src/a.py.",
+             "If necessary, fix src/a.py.",
+             "If required, edit src/a.py."}) {
+        checkOtherFiles(request, "src/", {"src/a.py"});
+    }
+    // Actual consent is still pending.
+    for (const auto* request : {
+             "If needed, update src/a.py only after my approval.",
+             "If needed, update src/a.py only after my confirmation.",
+             "If needed, update src/a.py only after my authorization.",
+             "If needed, update src/a.py only after the reviewer confirms.",
+             "When I click Approve, the patch is authorized, then update src/a.py.",
+             "When I click Approve, it authorizes the patch, so update src/a.py.",
+             "When I click Approve, the confirmation dialog grants permission, so edit src/a.py.",
+             "When I click Approve, the patch is authorized, so update src/a.py.",
+             "When we approve the new plan, it should work, so update src/a.py.",
+             "When I confirm the change, it will be fine, so fix src/a.py.",
+             "If needed, fix src/a.py after you get my permission.",
+             "Update src/a.py after receiving approval.",
+             "Update src/a.py only with my permission.",
+             "After the reviewer confirms, edit src/a.py.",
+             "If you are authorized, update src/a.py.",
+             "If the user confirms, update src/a.py.",
+             "When the user confirms the change, update src/a.py.",
+             "If the user gives permission, update src/a.py.",
+             "If the user is authorized, update src/a.py.",
+             "If the user has permission, update src/a.py.",
+             "If I approve, it will be fine, so fix src/a.py."}) {
+        checkOtherFiles(request, "src/", {});
+    }
+}
+
+TEST(GaiaAgentTest, OtherFilesRuleKeepsAnOutputAfterAFilter) {
+    // A condition on a row does not make the destination conditional.
+    for (const auto* request : {
+             "Extract the rows that failed, output: src/result.csv.",
+             "Read src/input.csv, drop rows if the total is zero, output: src/result.csv.",
+             "Check src/input.csv for duplicates, output: src/result.csv.",
+             "Validate src/input.csv, output: src/result.csv.",
+             "Extract rows that have no price from src/input.csv, output file: src/result.csv.",
+             "Extract the rows that failed and the CSV output is src/result.csv.",
+             "Find every row that failed, output path = src/result.csv.",
+             "Check the data, output file: src/result.csv."}) {
+        checkOtherFiles(request, "src/", {"src/result.csv"});
+    }
+    checkOtherFiles("Check src/input.csv for duplicates, output: src/dups.csv.", "src/", {"src/dups.csv"});
+    // Here the question governs both clauses.
+    for (const auto* request : {
+             "Show me whether the input is valid and the CSV output is src/result.csv.",
+             "Confirm that src/input.csv is valid, and the output is src/result.csv.",
+             "Inspect whether the input is valid and the output is src/result.csv.",
+             "Find out whether the input is correct and the output is src/result.csv.",
+             "Tell me if the input is valid and the output is src/result.csv.",
+             "Check that the input is correct, output: src/result.csv.",
+             "Verify whether all rows match, output: src/result.csv.",
+             "Read src/input.csv and check whether the output is src/result.csv."}) {
+        checkOtherFiles(request, "src/", {});
+    }
+}
+
 TEST(GaiaAgentTest, OtherFilesRuleKeepsConditionsAndReferences) {
     for (const auto* request : {
              "After I approve, the CSV output is src/result.csv.",

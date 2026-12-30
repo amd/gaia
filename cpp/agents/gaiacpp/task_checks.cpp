@@ -1539,6 +1539,66 @@ std::string actionWords(const std::string& clause) {
     return matchesAtStart(clause, start, opener) ? start.suffix().str() : clause;
 }
 
+// Look for approval in the condition itself, before or after the
+// file. A later sentence about a different change is independent.
+const std::regex& approvalWords() {
+    static const std::regex consent = detail::longTextRegex(
+        R"(\b(?:approv\w*|permissions?|authori[sz]\w*|confirm\w*|consent|agree\w*|decide\w*|go[- ]ahead|)"
+        R"(sign(?:s|ed)?[- ]off|says?\s+(?:yes|ok(?:ay)?|so)|ask(?:ed)?)\b)", std::regex::icase);
+    return consent;
+}
+
+bool approvalClause(const std::string& text) {
+    static const std::regex qualifier = detail::longTextRegex(
+        R"(\s*,?\s*(?:(?:but|and)\s+)?(?:only\s+)?(?:before|once|after|when|upon|if|until|with\s+(?:my|our|their))\b)"
+        R"(([^,;.!?\n]{0,180}))", std::regex::icase);
+    std::smatch m;
+    return matchesAtStart(text, m, qualifier) && std::regex_search(m[1].first, m[1].second, approvalWords());
+}
+
+// "After I approve, edit ..." withholds permission across the comma.
+// Separate that from a description of an access check or a button click.
+bool awaitsApproval(const std::string& opening) {
+    static const std::regex conditional = detail::longTextRegex(
+        R"((?:unless|until|only\s+(?:if|when|after|once)|if\s+(?:needed|necessary|required|possible|ready))\b)",
+        std::regex::icase);
+    std::smatch m;
+    if (!matchesAtStart(opening, m, conditional) && !approvalClause(opening)) return false;
+
+    // "If needed" leaves an explicit edit to GAIA's judgment. Do not
+    // infer permission from a less specific "validate the input in ...".
+    static const std::regex optional(R"(if\s+(?:needed|necessary|required|possible)\s*,\s*)", std::regex::icase);
+    if (matchesAtStart(opening, m, optional)) {
+        const auto command = actionWords(m.suffix().str());
+        return !matchesAtStart(command, m, changeRequest()) && !matchesAtStart(command, m, fixRequest());
+    }
+
+    static const std::regex accessState = detail::longTextRegex(
+        R"((?:if|when)\s+(?:(?:the|a|an|any|current)\s+){0,2}(?:authori[sz]ation\s+header\b[^,;.!?\n]{0,60},|)"
+        R"((?:users?|clients?|callers?|accounts?|requests?|sessions?)\s+)"
+        R"((?:(?:(?:is|are)(?:\s+not|n't)\s+|(?:is|are)\s+un)authori[sz]ed|)"
+        R"((?:lacks?|ha(?:s|ve)\s+no|do(?:es)?(?:\s+not|n't)\s+have)\s+permissions?)\s*,))", std::regex::icase);
+    if (matchesAtStart(opening, m, accessState)) return false;
+
+    // Require an action on a control or on an object, followed by
+    // a description. "When the user confirms, edit ..." still waits.
+    static const std::regex event = detail::longTextRegex(
+        R"((?:when|after|if)\s+(?:(?:[\w-]+\s+){1,5}(?:click|tap|press|select)(?:s|ed|ing)?|)"
+        R"((?:I|we|(?:(?:a|the|our)\s+)?users?)\s+(?:approves?|confirms?)\s+(?:a|an|the))\s+)"
+        R"(([^,;.!?\n]{1,80}),\s+((?:it|nothing|something|the|my|our|this)\s+[^,;.!?\n]{1,100})(?:;|,\s*so\b))",
+        std::regex::icase);
+    static const std::regex approvalSubject(R"(\b(?:change|edit|fix|plan|patch|request)s?\b)", std::regex::icase);
+    if (!matchesAtStart(opening, m, event) || std::regex_search(m[1].first, m[1].second, approvalSubject)) return true;
+    // A consent word can also name a control ("the confirmation
+    // dialog crashes"). Keep checking what the control actually does.
+    static const std::regex control = detail::longTextRegex(
+        R"((?:the|my|our|this)\s+(?:confirmation|permission|approval|authori[sz]ation|confirm|approve)\s+)"
+        R"((?:dialog|box|button|prompt|window|screen|form|page|popup|menu|panel)\b)", std::regex::icase);
+    const auto consequence = m.str(2);
+    if (matchesAtStart(consequence, m, control)) return std::regex_search(m.suffix().str(), approvalWords());
+    return std::regex_search(consequence, approvalWords());
+}
+
 bool grantsChange(const std::string& text, size_t at, const std::string& after, const std::string& clause) {
     static const std::regex condition = detail::longTextRegex(
         R"(\b(?:if|before|unless|until|when(?!\s+\w+ing\b)|whenever|whether|(?:once|after)(?!\s+(?:done|finished|complete)\b)|)"
@@ -1551,28 +1611,17 @@ bool grantsChange(const std::string& text, size_t at, const std::string& after, 
     static const std::regex question(
         R"(\W*(?:did|does|do\s+(?:you|we|I|they)|is|are|was|were|should|why|how|what|who|has|have|would\s+it)\b)",
         std::regex::icase);
-    static const std::regex later(R"(\s*,?\s*(?:myself|(?:only\s+)?(?:after|once|when|if|until)\s+(?:I|we|they))\b)",
-                                  std::regex::icase);
+    static const std::regex later = detail::longTextRegex(
+        R"(\s*,?\s*(?:myself|(?:but\s+)?(?:only\s+)?(?:after|once|when|if|until)\s+(?:I|we|they))\b)",
+        std::regex::icase);
     static const std::regex unlessNeeded(
         R"(\s*,?\s*unless\s+(?:you|it|needed|necessary|absolutely|really)\b)", std::regex::icase);
 
     // Keep the question in "Did you read and save ...?" even after a conjunction.
     const std::string sentence = sentenceBefore(text, at);
     std::smatch m;
-    // Carry an approval requirement across a comma. A bug report
-    // ("when I confirm the order, the app crashes, so fix ...")
-    // describes the program's behavior before the actual instruction.
-    static const std::regex conditional = detail::longTextRegex(
-        R"((?:unless|until|only\s+(?:if|when|after|once)|if\s+(?:needed|necessary|required|possible|ready)|)"
-        R"((?:before|once|after|when|upon|if)\b[^,;.!?\n]{0,180}\b)"
-        R"((?:approv\w*|permission|authori[sz]\w*|confirm\w*|consent|agree\w*|decide\w*|go[- ]ahead|)"
-        R"(sign(?:s|ed)?[- ]off|says?\s+(?:yes|ok(?:ay)?|so)|ask(?:ed)?))\b)", std::regex::icase);
-    static const std::regex symptom = detail::longTextRegex(
-        R"((?:when|after|if)\b[^,;.!?\n]{0,180},\s+(?:it|(?:the|my|our|this)\s+(?:[\w-]+\s+){0,3}[\w-]+)\s+)"
-        R"((?:crashes|fails|freezes|hangs|breaks|stops\s+working)\b[^,;.!?\n]{0,60}[,;])", std::regex::icase);
-    const auto opening = actionWords(sentence);
     if (matchesAtStart(sentence, m, question) || matchesAtStart(after, m, later) ||
-        (matchesAtStart(opening, m, conditional) && !matchesAtStart(opening, m, symptom))) return false;
+        approvalClause(after) || awaitsApproval(actionWords(sentence))) return false;
     if (forbids(clause)) return matchesAtStart(after, m, unlessNeeded);
     return !std::regex_search(clause, condition) && !matchesAtStart(clause, m, question) &&
            (!std::regex_search(clause, someoneElse) || std::regex_search(clause, toGaia));
@@ -1735,14 +1784,20 @@ std::vector<std::string> outputsNamed(const std::string& text,
         auto command = sentenceBefore(text, at);
         const auto separator = command.rfind(';');
         if (separator != std::string::npos) command.erase(0, separator + 1);
-        // In "Read a.csv, output: b.csv" the read applies only to
-        // a.csv. A check or a question can govern both clauses.
+        // "Check the rows, output: a.csv" names a destination.
+        // "Check that the rows match and the output is a.csv" asks
+        // a question. A relative clause in "the rows that failed"
+        // modifies the rows, not the output.
         static const std::regex verifies(
             R"((?:check|verify|confirm|validate|assert|inspect|test|determine|tell\s+me|find\s+out)\b)", std::regex::icase);
-        static const std::regex question(R"(\b(?:whether|if|that)\b)", std::regex::icase);
+        static const std::regex question(
+            R"((?:[\w-]+(?:\s+(?:me|us))?|find\s+out)\s+(?:whether|if|that)\b)", std::regex::icase);
+        static const std::regex separateField(R"(,\s*(?:and\s+)?$)", std::regex::icase);
         const auto first = actionWords(command);
+        const bool field = i->str().find_first_of(":=") != std::string::npos && std::regex_search(command, separateField);
         if (!matchesAtStart(lead, m, ensure) &&
-            (matchesAtStart(first, m, verifies) || (inspectsOutput(first) && std::regex_search(first, question)))) continue;
+            ((!field && matchesAtStart(first, m, verifies)) ||
+             (inspectsOutput(first) && matchesAtStart(first, m, question)))) continue;
         take(at, at + static_cast<size_t>(i->length()));
     }
     return out;
@@ -1768,7 +1823,12 @@ FileUse fileUse(const std::string& lead) {
         if (std::regex_search(action, m, inspectOutput) && (m[1].matched || inspectsOutput(action))) {
             return FileUse::ReadOnly;
         }
-        if (readsFile(action) || std::regex_search(lead, relation)) {
+        // Validating a named file inspects it. "Validate the input
+        // in a.py" below can be an instruction to implement validation.
+        static const std::regex checkFile(
+            R"((?:validate|confirm|assert|determine|tell\s+me)(?:\s+(?:that|whether|if))?\s+(?:the\s+)?(?:file\s+)?$)",
+            std::regex::icase);
+        if (readsFile(action) || matchesAtStart(action, m, checkFile) || std::regex_search(lead, relation)) {
             return FileUse::Reference;
         }
         return FileUse::Other;
