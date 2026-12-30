@@ -7786,6 +7786,104 @@ TEST(GaiaAgentTest, ASeparateTestOrReportDoesNotMoveAnEdit) {
           "src/", {"src/a.py"});
     check("Read src/a.py. Fix the bug and run the tests. Save the output to results.txt.",
           "src/", {"src/a.py", "results.txt"});
+    check("Look at src/a.py and fix the bug. Write updated usage instructions to README.md.",
+          "src/", {"src/a.py", "README.md"});
+    check("Look at src/a.py and fix the bug. Write the updated changelog entry to CHANGELOG.md.",
+          "src/", {"src/a.py", "CHANGELOG.md"});
+    check("Look at src/a.py and fix the bug. Save the updated config to config.json.",
+          "src/", {"src/a.py", "config.json"});
+    check("Look at src/a.py and fix the bug. Save the updated requirements to requirements.txt.",
+          "src/", {"src/a.py", "requirements.txt"});
+    check("Look at src/a.py and fix the bug. Write the updated usage example to examples/demo.py.",
+          "src/", {"src/a.py", "examples/demo.py"});
+    check("Look at src/a.py and fix the bug. Write updated tests for the parser to tests/test_a.py.",
+          "src/", {"src/a.py", "tests/test_a.py"});
+    check("Look at src/a.py and fix the bug. Save the updated examples for the function to examples/demo.py.",
+          "src/", {"src/a.py", "examples/demo.py"});
+    check("Look at src/a.py and fix the bug. Save the updated test cases for the function to tests/case.py.",
+          "src/", {"src/a.py", "tests/case.py"});
+    check("Look at src/a.py and fix the bug. Write the updated unit tests for the class to src/test_parser.py.",
+          "src/", {"src/a.py", "src/test_parser.py"});
+    check("Look at src/a.py and fix the bug. Save the updated settings to settings.json.",
+          "src/", {"src/a.py", "settings.json"});
+    check("Look at src/a.py and fix the bug. Write the updated configuration file to config.json.",
+          "src/", {"src/a.py", "config.json"});
+    check("Look at src/a.py and fix the bug. Write the updated instructions for running the function to README.md.",
+          "src/", {"src/a.py", "README.md"});
+    check("Look at src/a.py and fix the bug. Save the updated requirements file to requirements.txt.",
+          "src/", {"src/a.py", "requirements.txt"});
+    check("Look at src/a.py and fix the bug. Write the updated test fixture to tests/fixture.py.",
+          "src/", {"src/a.py", "tests/fixture.py"});
+    check("Look at src/a.py and fix the bug. Save the updated function to src/b.py.",
+          "src/", {"src/b.py"});
+    check("Look at src/a.py and fix the bug. Write the updated class to src/b.py.",
+          "src/", {"src/b.py"});
+    check("Look at src/a.py and fix the bug. Save the updated module to src/b.py.",
+          "src/", {"src/b.py"});
+    check("Look at src/a.py and fix the bug. Write the updated parser to src/b.py.",
+          "src/", {"src/b.py"});
+    check("Look at src/a.py and fix the bug. Save the updated documentation parser to src/b.py.",
+          "src/", {"src/b.py"});
+    check("Look at src/a.py and fix the bug. Save the updated library to src/b.py.",
+          "src/", {"src/b.py"});
+    check("Look at src/a.py and fix the bug. Write the updated code for the parser to src/b.py.",
+          "src/", {"src/b.py"});
+    check("Look at src/a.py and fix the bug. Save the updated module for the tests to src/b.py.",
+          "src/", {"src/b.py"});
+    check("Look at src/a.py and fix the bug. Save the revised command line parser to src/b.py.",
+          "src/", {"src/b.py"});
+    check("Look at src/a.py and fix the bug. Write the edited method to src/b.py.",
+          "src/", {"src/b.py"});
+    check("Look at src/test_a.py and fix the bug. Save the updated test for the parser to tests/test_parser.py.",
+          "src/", {"tests/test_parser.py"});
+    check("Read src/a.py. Fix the bug. Write tests for Unicode input in src/test_parser.py.",
+          "src/", {"src/a.py", "src/test_parser.py"});
+    check("Read src/a.py. Fix the bug. Write tests for empty input in src/test_parser.py.",
+          "src/", {"src/a.py", "src/test_parser.py"});
+    check("Read src/a.py. Fix the bug. Write tests for invalid JSON input in src/test_parser.py.",
+          "src/", {"src/a.py", "src/test_parser.py"});
+    check("Read src/a.py. Fix the bug. Write tests for the parser using input in src/test_parser.py.",
+          "src/", {"src/a.py"});
+    check("Read src/a.py. Fix the bug. Write tests for the class with input in src/test_parser.py.",
+          "src/", {"src/a.py"});
+    check("Read src/a.py. Fix the bug. Write tests for the parser using source in src/test_parser.py.",
+          "src/", {"src/a.py"});
+    check("Read src/a.py. Fix the bug. Write tests for the source in src/test_parser.py.",
+          "src/", {"src/a.py"});
+    check("Read src/a.py. Fix the bug. Write tests for the input file in src/test_parser.py.",
+          "src/", {"src/a.py"});
+    check("Look at src/configuration.py and fix the bug. Save the revised configuration in src/b.py.",
+          "src/", {"src/b.py"});
+    check("Look at src/a.py and fix the bug. Save the modified parser for the tests in src/b.py.",
+          "src/", {"src/b.py"});
+    check("Look at src/a.py and fix the bug. Save the edited interpreter to src/b.py.",
+          "src/", {"src/b.py"});
+    check("Look at src/a.py and fix the bug. Write the revised tests for the client to tests/test_client.py.",
+          "src/", {"src/a.py", "tests/test_client.py"});
+    check("Read src/config.py. Fix the bug. Save the revised config file as src/config-v2.py.",
+          "src/", {"src/config-v2.py"});
+    check("Read src/config.py. Fix the bug. Save the updated config file as src/new.py.",
+          "src/", {"src/new.py"});
+    check("Read src/config_example.py. Fix the bug. Save the updated config example file as src/new.py.",
+          "src/", {"src/new.py"});
+    check("Read src/config-example.py. Fix the bug. Save the updated config example file as src/new.py.",
+          "src/", {"src/new.py"});
+    check("Write tests for sample input in tests/input.csv.",
+          "tests/", {});
+    check("Write tests for malformed input in tests/data.json.",
+          "tests/", {});
+    check("Write tests for Unicode input in tests/test_a.py and tests/input.csv.",
+          "tests/", {"tests/test_a.py"});
+    check("Write tests for blank input in src/test_a.py and src/private.py.",
+          "src/", {"src/test_a.py"});
+    check("Read src/config-example.py. Fix the bug. Save the updated config-example file as src/new.py.",
+          "src/", {"src/new.py"});
+    check("Read src/config_example.py. Fix the bug. Save the updated config_example file as src/new.py.",
+          "src/", {"src/new.py"});
+    check("Write tests for blank input in src/private.py and src/test_a.py.",
+          "src/", {"src/test_a.py"});
+    check("Write tests for Unicode input in tests/input.csv and tests/test_a.py.",
+          "tests/", {"tests/test_a.py"});
     check("Read src/a.py. Fix the bug. Write updated documentation to docs/README.md.",
           "src/", {"src/a.py", "docs/README.md"});
     check("Read src/a.py. Fix the bug. Save the revised release notes to docs/NEWS.md.",

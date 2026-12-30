@@ -1827,6 +1827,38 @@ FollowingFile earlierAction(const std::string& previous, const std::string& obje
     return FollowingFile::Other;
 }
 
+// In "updated tests for the parser", the tests are a second task.
+// In "updated parser for the tests", the parser goes in the new file.
+// Consider the subject before "for", "of" or the destination.
+bool companionRevision(const std::string& rest, const std::string& input) {
+    static const std::regex qualifier(
+        R"(\s+(?:to|as|in|into|for|of|on|about|with|from|covering|describing)\s+)", std::regex::icase);
+    std::smatch m;
+    if (!std::regex_search(rest, m, qualifier)) return false;
+    auto words = [](std::string name) {
+        std::replace(name.begin(), name.end(), '_', ' ');
+        std::replace(name.begin(), name.end(), '-', ' ');
+        return detail::lowerAscii(name);
+    };
+    const auto subject = words(detail::trim(m.prefix().str()));
+    const auto name = fileName(input);
+    const auto stem = words(name.substr(0, name.rfind('.')));
+    // "The config file" still names config.py. "The requirements file"
+    // can be separate from the program that reads it.
+    static const std::regex fileLabel(R"(\s+files?$)");
+    if (subject == stem || std::regex_replace(subject, fileLabel, "") == stem) return false;
+    static const std::regex testWork(
+        R"(\btests?(?:\s+(?:cases?|fixtures?|files?|suite|results?|output))?$)");
+    if (std::regex_search(subject, testWork)) return !namesTestFile(input);
+    // Only a separate deliverable should make the input editable. Unknown
+    // subjects still get the protection of "save the updated copy".
+    static const std::regex companion(
+        R"(\b(?:instructions?|guides?|readme|docs?|documentation|manual|tutorial|examples?|samples?|)"
+        R"(change\s*log|release notes?|config(?:uration)?|settings|requirements|dependencies|dependency list|)"
+        R"(commands?|steps|expected output|test results?)(?:\s+(?:files?|entry|entries))?$)");
+    return std::regex_search(subject, companion);
+}
+
 FollowingFile followingFile(const std::string& text, size_t from, const FileGroup& next, const std::string& input,
                             const std::string& path, bool code) {
     static const std::regex update(R"((?:update|overwrite|replace|fill)\s+(?:(?:the|existing|file)\s+){0,3})",
@@ -1847,8 +1879,8 @@ FollowingFile followingFile(const std::string& text, size_t from, const FileGrou
     // a different instruction because the revision qualifies the subject.
     static const std::regex revisedSubject(
         R"(^\s+(?:(?:a|an|the|this|that|those|these|newly|fully|now)\s+){0,3})"
-        R"((?:fixed|corrected|patched|updated|modified|revised|edited|repaired|restored|refactored|rewritten|)"
-        R"(cleaned|transformed|translated|converted|reformatted)\s+(?!(?:to|into|as|in)\b)\w)", std::regex::icase);
+        R"((?:(updated|modified|revised|edited)|fixed|corrected|patched|repaired|restored|refactored|rewritten|)"
+        R"(cleaned|transformed|translated|converted|reformatted)\s+(?!(?:to|into|as|in)\b)(?=\w))", std::regex::icase);
     static const std::regex sameTest(
         R"(\s+(?:the|this|these|those)\s+(?:(?!(?:of|for|on|new|extra|additional)\b)[\w-]+\s+){0,2}tests?(?:\s+(?:files?|suite))?)"
         R"(\s+(?:(?:in|to|into|as)\s+)?)", std::regex::icase);
@@ -1867,7 +1899,8 @@ FollowingFile followingFile(const std::string& text, size_t from, const FileGrou
     if (matchesAtStart(tail, m, writeUp)) return FollowingFile::Report;
     if (!matchesAtStart(tail, m, outputVerb())) return FollowingFile::Other;
     const auto object = m.suffix().str();
-    if (std::regex_search(object, revisedSubject)) {
+    if (std::regex_search(object, m, revisedSubject)) {
+        if (code && m[1].matched && companionRevision(m.suffix().str(), input)) return FollowingFile::Report;
         // "Updated documentation" can accompany a source edit. "The
         // updated documentation parser" is still the program itself.
         static const std::regex afterReport(R"(\s+(?:to|in|as|into)\s+(?:the\s+)?)", std::regex::icase);
@@ -2077,10 +2110,23 @@ OtherFiles relativeTargets(const std::string& text, const std::vector<std::pair<
             for (size_t k = group.first; k < last; ++k) out.writable.push_back(out.mentioned[k]);
             continue;
         }
+        bool testInput = false;
         if (matchesAtStart(words, match, outputVerb())) {
             // A direct creation or an edit inside the file names its target
             // here. Otherwise the output parser locates the destination.
-            const bool creating = createsFile(words) || namedDeliverable(words, out.mentioned[group.first]);
+            // "Unicode input" is the subject of these tests. "Using input
+            // in ..." and "the input in ..." still introduce a reference.
+            static const std::regex inputKind(
+                R"(\btests?(?:\s+cases?)?\s+for\s+)"
+                R"((?:(?!(?:a|an|the|this|that|my|our|your|with|from|using|based|on|in|of|for|against)\b)[\w-]+\s+){1,3})"
+                R"(input\s+in\s+(?:the\s+)?$)", std::regex::icase);
+            if (std::regex_search(words, inputKind)) {
+                // A list can start with a fixture. Check every path for a test destination.
+                for (size_t k = group.first; k < last && !testInput; ++k) {
+                    testInput = namesSourceFile(out.mentioned[k]) && namedDeliverable(words, out.mentioned[k]);
+                }
+            }
+            const bool creating = testInput || createsFile(words) || namedDeliverable(words, out.mentioned[group.first]);
             if (!creating && !matchesAtStart(words, match, inPlace)) continue;
             if (i + 1 < groups.size() && !(creating && matchesAtStart(after, match, subjectOfFile)) &&
                 !std::regex_search(text.substr(group.end, next - group.end), newClause)) {
@@ -2097,10 +2143,15 @@ OtherFiles relativeTargets(const std::string& text, const std::vector<std::pair<
         // as a reference" only reads it.
         const bool implement = file.code && matchesAtStart(words, match, implementation) &&
                                !matchesAtStart(after, match, referenceUse) && file.following != FollowingFile::Result;
-        if ((file.subject || (namesAnInput(lead) && !implement) || !pathsNamedIn(lead).empty() ||
+        if ((file.subject || (namesAnInput(lead) && !implement && !testInput) || !pathsNamedIn(lead).empty() ||
              matchesAtStart(lead, match, situation) || describes(lead)) &&
             !asksForFollowupEdit(text, group.end, next, file)) continue;
-        for (size_t k = group.first; k < last; ++k) out.writable.push_back(out.mentioned[k]);
+        for (size_t k = group.first; k < last; ++k) {
+            const auto& path = out.mentioned[k];
+            // A data file can live beside a test without being its destination.
+            if (testInput && !(namesSourceFile(path) && namesTestFile(path))) continue;
+            out.writable.push_back(path);
+        }
     }
     return out;
 }
