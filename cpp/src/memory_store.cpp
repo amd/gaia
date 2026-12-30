@@ -1662,15 +1662,38 @@ private:
         return people.count(word) != 0;
     }
 
+    static bool petWord(const std::string& word) {
+        return word == "dog" || word == "cat" || word == "pet";
+    }
+
     // "Your sister's name" and "your sister is called" identify the same
     // person. Keep the words of the name itself for the exact comparison.
     static std::string namingWord(const std::string& word) {
         if (word == "name" || word == "called" || word == "named") return {};
         if (detail::endsWith(word, "'s")) {
             const auto person = word.substr(0, word.size() - 2);
-            if (personWord(person)) return person;
+            if (personWord(person) || petWord(person)) return person;
         }
         return word;
+    }
+
+    static bool questionContraction(const std::string& word) {
+        static const Stems contractions = {"what's", "who's", "where's", "when's", "why's", "how's"};
+        return contractions.count(word) != 0;
+    }
+
+    // Only a name question about the pet itself, not its owner or e.g. a dog training app.
+    static std::string petNameSubject(const Stems& words) {
+        if (!words.count("name") && !words.count("called") && !words.count("named")) return {};
+        std::string pet;
+        for (const auto& word : words) {
+            if (questionContraction(word)) continue;
+            const auto key = namingWord(word);
+            if (key.empty()) continue;
+            if (!pet.empty() || !petWord(key)) return {};
+            pet = key;
+        }
+        return pet;
     }
 
     // "'gre" can stand for both "green" and "grey". Only the actual words in a
@@ -1920,7 +1943,18 @@ private:
         const auto asked = neighbour(turn, false);
         if (!asked || asked->assistant == (turn.role == "assistant") || asked->question.empty() ||
             !asked->explicitTargets.empty()) return false;
-        const auto subject = shared(fact, asked->question);
+        auto subject = shared(fact, asked->question);
+        std::string pet;
+        if (fact.quoted && fact.core.size() != fact.stems.size()) {
+            // Four-letter stems distinguish "dog" and "dog'". Compare the
+            // stored spelling for coverage, but use the same whole word below.
+            pet = petNameSubject(asked->questionWords);
+            if (!pet.empty()) {
+                if (fact.core.count(pet)) subject.insert(pet);
+                else if (fact.core.count(pet + "'")) subject.insert(pet + "'");
+                else return false;
+            }
+        }
         if (subject.empty() || givesValue(subject, asked->question)) return false;
         if (fact.quoted && matchingTerms(fact, asked->question).size() > subject.size()) return false;
         Stems answer = given;
@@ -1938,13 +1972,12 @@ private:
         };
         if (covers(subject) || !covers(joined(given, subject))) return false;
         if (exactSubject) {
-            *exactSubject = matchingWords(fact, asked->questionWords);
+            *exactSubject = pet.empty() ? matchingWords(fact, asked->questionWords) : Stems{pet};
             if (exactSubject->empty()) return false;
             // A question about "your wife's locker code" cannot supply the
             // subject of "the locker code". Don't mistake "what's" for an owner.
-            static const Stems contractions = {"what's", "who's", "where's", "when's", "why's", "how's"};
             for (const auto& word : asked->questionWords) {
-                if (contractions.count(word)) continue;
+                if (questionContraction(word)) continue;
                 if (fact.core.size() != fact.stems.size()) {
                     // "Your sister's friend" is a different person from "your sister".
                     const auto key = namingWord(word);
@@ -1964,6 +1997,17 @@ private:
         return std::regex_search(subject, other);
     }
 
+    // Remove conversational openers only at the start. A word in the subject
+    // or the value must still participate in the exact comparison.
+    static std::string withoutIntro(const std::string& sentence) {
+        static const std::regex intro(R"(\s*(?:actually|ok(?:ay)?|sorry)(?:\s*,\s*|\s+))", std::regex::icase);
+        auto first = sentence.cbegin();
+        std::smatch match;
+        while (std::regex_search(first, sentence.cend(), match, intro, std::regex_constants::match_continuous))
+            first = match[0].second;
+        return std::string(first, sentence.cend());
+    }
+
     static std::string assistantQuestion(const std::string& question) {
         // In an assistant turn "my sister" isn't the user's sister. Check
         // before tokenization drops "my". "Tell me" doesn't specify an owner.
@@ -1973,8 +2017,8 @@ private:
         // "friend" in "Can you tell me what your sister's friend is called?".
         static const std::regex framing(
             R"(^\s*(?:(?:can|could|will|would)\s+you\s+)?(?:please\s+)?(?:tell|remind)\s+me\s+(?:again\s+)?)"
-            R"(|\bagain\s*\?\s*$)", std::regex::icase);
-        return std::regex_replace(question, framing, "");
+            R"(|\b(?:again|now|please)\s*\?\s*$)", std::regex::icase);
+        return std::regex_replace(withoutIntro(question), framing, "");
     }
 
     // Keep the originally quoted stems: unquoting 'the sky' drops "the" as a stop word.
@@ -1983,16 +2027,21 @@ private:
         // Compare the statement itself, even when the request to remember it
         // comes before a fact with no linking verb ("I keep my key under ...").
         static const std::regex lead(
-            R"(^\s*(?:actually\s*,\s*|((?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?remember\s+that\s+))"
+            R"(^\s*(?:(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?(?:remember|save|store|note)\s+(that\s+))"
             R"(|(?:please\s+)?remember\s+))", std::regex::icase);
+        auto statement = withoutIntro(sentence);
         std::smatch prefix;
-        auto statement = std::regex_search(sentence, prefix, lead) ? prefix.suffix().str() : sentence;
+        bool suppliesFact = false;
+        if (std::regex_search(statement, prefix, lead)) {
+            suppliesFact = prefix[1].matched;
+            statement.erase(0, prefix.length());
+        }
         const auto quote = statement.find(" '");
         const auto end = statement.rfind('\'');
         if (quote != std::string::npos && end > quote + 1 && MemoryStore::asksToStore(statement.substr(end + 1)))
             statement.resize(end + 1);
         // "Can you remember that ..." supplies a fact. "Can you remember if ..." asks for it.
-        if (questionMark(statement) && !prefix[1].matched) return {};
+        if (questionMark(statement) && !suppliesFact) return {};
         const auto original = comparedStems(statement, true);
         Stems extra;
         auto given = matchingTerms(fact, original, &extra);
@@ -2018,7 +2067,10 @@ private:
         }
         Stems subject;
         if (!answered(fact, turn, joined(given, extra), given, &subject)) return {};
-        if (pronoun && std::none_of(subject.begin(), subject.end(), personWord)) return {};
+        if (pronoun && std::none_of(subject.begin(), subject.end(), personWord)) {
+            // "His name is ..." can name a dog, but not a dog training app.
+            if (subject.size() != 1 || !petWord(*subject.begin())) return {};
+        }
         return joined(words, subject);
     }
 

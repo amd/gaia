@@ -2879,12 +2879,20 @@ TEST(ForgottenTurns, ACompleteQuotedRepeatCanTeachAPrivateFactAgain) {
     const Example examples[] = {
         {"My marker is 'blue sky'", "My marker is 'blue sky', please remember it.", "Your marker is blue sky."},
         {"My marker is 'blue sky'", "Actually, my marker is 'blue sky'.", "Your marker is blue sky."},
+        {"My marker is 'blue sky'", "Actually my marker is 'blue sky'.", "Your marker is blue sky."},
+        {"My marker is 'blue sky'", "Okay, my marker is 'blue sky'.", "Your marker is blue sky."},
+        {"My marker is 'blue sky'", "Please save that my marker is 'blue sky'.", "Your marker is blue sky."},
+        {"My marker is 'blue sky'", "Actually, please remember that my marker is 'blue sky'.",
+         "Your marker is blue sky."},
+        {"My marker is 'blue sky'", "Okay, actually please store that my marker is 'blue sky'.",
+         "Your marker is blue sky."},
+        {"My marker is 'blue sky'", "Could you note that my marker is 'blue sky'?", "Your marker is blue sky."},
         {"My marker is 'blue sky'", "Can you remember that my marker is 'blue sky'?", "Your marker is blue sky."},
         {"I keep my key under the 'blue pot'", "I keep my key under the 'blue pot'.",
          "You keep your key under the 'blue pot'."},
     };
     for (const auto& [fact, repeat, reply] : examples) {
-        SCOPED_TRACE(fact);
+        SCOPED_TRACE(repeat);
         ForgetCase c;
         c.before("original", "user", "Remember that " + fact + ".");
         c.forget(fact, true);
@@ -2986,6 +2994,9 @@ TEST(ForgottenTurns, SharingQuotedWordsIsNotACompleteRepeat) {
     c.after("question", "user", "Is my marker 'blue sky'?");
     c.after("ask", "user", "Can you remember if my marker is 'blue sky'?");
     c.after("read", "user", "Can you remember what my marker is, 'blue sky'?");
+    c.after("ask", "user", "Okay, can you remember if my marker is 'blue sky'?");
+    c.after("owner", "user", "Actually, please save that their marker is 'blue sky'.");
+    c.after("deny", "user", "Okay, note that my marker is not 'blue sky'.");
     c.after("deny", "user", "Actually, my marker is not 'blue sky'.");
     c.after("different", "user", "Actually, my friend's marker is 'blue sky'.");
     c.after("mixed", "user", "Can you remember that my badge and marker are 'blue sky'?");
@@ -3413,7 +3424,10 @@ TEST(ForgottenTurns, APronounCanAnswerTheMatchingPrivateNameQuestion) {
 
 TEST(ForgottenTurns, AShortNameCanAnswerAConversationalQuestion) {
     for (const std::string question : {"What is your sister called again?",
-                                       "Can you tell me what your sister is called?"}) {
+                                       "Can you tell me what your sister is called?",
+                                       "Sorry, what is your sister called?",
+                                       "What is your sister called now?",
+                                       "Sorry, can you tell me what your sister is called now?"}) {
         SCOPED_TRACE(question);
         ForgetCase c;
         c.forget("My sister is called 'Ana Belmonte'", true);
@@ -3423,6 +3437,49 @@ TEST(ForgottenTurns, AShortNameCanAnswerAConversationalQuestion) {
         for (const auto& found : {c.find("Belmonte"), c.all()}) {
             EXPECT_TRUE(has("\n" + found, "\nAna Belmonte.\n")) << found;
             EXPECT_TRUE(has(found, "Your sister is called Ana Belmonte.")) << found;
+        }
+    }
+}
+
+TEST(ForgottenTurns, APronounCanAnswerAQuestionAboutTheSamePet) {
+    struct Example {
+        std::string subject, question;
+    };
+    const Example examples[] = {
+        {"dog is called", "What is your dog called?"},
+        {"cat is called", "What is your cat called?"},
+        {"pet is called", "What is your pet called?"},
+        {"dog's name is", "What is your dog's name?"},
+        {"dog is called", "What is your dog's name?"},
+        {"dog's name is", "What is your dog called?"},
+        {"cat is called", "What's your cat's name?"},
+    };
+    for (const auto& [subject, question] : examples) {
+        SCOPED_TRACE(subject);
+        SCOPED_TRACE(question);
+        ForgetCase c;
+        const auto fact = "My " + subject + " 'Biscuit Bean'";
+        const auto reply = "Your " + subject + " Biscuit Bean.";
+        c.before("old", "user", fact + ".");
+        c.forget(fact, true);
+        c.after("wrong", "assistant", "Sorry, what is my dog called now?");
+        c.after("wrong", "user", "Her name is Biscuit Bean.");
+        c.after("animal", "assistant", subject == "cat is called" ? "What is your dog's name?"
+                                                                  : "What is your cat's name?");
+        c.after("animal", "user", "Her name is Biscuit Bean.");
+        c.after("owner", "assistant", "What is your wife's dog's name?");
+        c.after("owner", "user", "Her name is Biscuit Bean.");
+        c.after("object", "assistant", "What is your dog training app called?");
+        c.after("object", "user", "Her name is Biscuit Bean.");
+        c.after("early", "assistant", "Before the repeat: " + reply);
+        c.after("ask", "assistant", question);
+        c.after("ask", "user", "His name is Biscuit Bean.");
+        c.after("later", "assistant", reply);
+        for (const auto& found : {c.find("Biscuit"), c.all()}) {
+            EXPECT_FALSE(has(found, fact)) << found;
+            EXPECT_FALSE(has(found, "Before the repeat")) << found;
+            EXPECT_TRUE(has(found, "His name is Biscuit Bean.")) << found;
+            EXPECT_TRUE(has("\n" + found, "\n" + reply + "\n")) << found;
         }
     }
 }
@@ -3450,6 +3507,8 @@ TEST(ForgottenTurns, APronounCannotTeachAPrivateNameForADifferentPerson) {
     c.after("alone", "user", "Her name is Ana Belmonte.");
     for (const std::string question : {"What is your cousin called?", "What is your sister's friend called?",
                                        "Can you tell me what your sister's friend is called again?",
+                                       "Sorry, what is your sister's friend called now?",
+                                       "Okay, what is your sister's cousin called now?",
                                        "What is your sister's favorite movie?",
                                        "Is your sister called Ana Belmonte?"}) {
         c.after("other", "assistant", question);
@@ -3467,6 +3526,14 @@ TEST(ForgottenTurns, APronounCannotTeachAPrivateNameForADifferentPerson) {
     network.after("ask", "user", "Her name is blue sky.");
     network.after("later", "assistant", "Your wifi name is 'blue sky'.");
     EXPECT_FALSE(has(network.find("blue"), "Your wifi name"));
+
+    ForgetCase app;
+    app.forget("My dog training app is called 'Biscuit Bean'", true);
+    app.after("ask", "assistant", "What is your dog training app called?");
+    app.after("ask", "user", "His name is Biscuit Bean.");
+    app.after("later", "assistant", "Your dog training app is called Biscuit Bean.");
+    for (const auto& found : {app.find("Biscuit"), app.all()})
+        EXPECT_FALSE(has(found, "Your dog training app is called")) << found;
 }
 
 TEST(ForgottenTurns, AQuestionCannotSupplyTheForgottenValue) {
