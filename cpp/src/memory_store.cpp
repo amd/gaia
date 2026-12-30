@@ -1577,6 +1577,7 @@ private:
     struct TurnText {
         std::vector<Stems> sentences;
         Stems all;
+        Stems question;  // only the final question in an assistant turn
     };
     using Text = std::shared_ptr<const TurnText>;
 
@@ -1606,6 +1607,16 @@ private:
                std::any_of(present.begin(), present.end(), [](const std::string& w) { return !plainStem(w); });
     }
 
+    // "Saved: ABC123" gives only the value. "Install python311" has a topic of its own.
+    static bool onlyValue(const Stems& common, const Stems& text) {
+        static const Stems acknowledgments =
+            contentStems("it's that's i've we've i'll we'll okay yes saved noted stored recorded "
+                         "remembered got forgotten erased");
+        return std::all_of(text.begin(), text.end(), [&](const std::string& w) {
+            return common.count(w) || acknowledgments.count(w);
+        });
+    }
+
     // Whether a sentence gives the fact's value without its subject, as "Forget the code B7K2X9." does.
     // Ordinary words never count alone, so "code" or "marigold" in another chat is still found.
     // Python's _gives_value is the same rule for a whole text.
@@ -1622,7 +1633,8 @@ private:
             for (size_t i = 1; i < w.size(); ++i) {
                 if (digit(w[i]) != digit(w[i - 1])) ++switches;
             }
-            if (switches >= 2 || (digits == w.size() && mostly) || (digits >= 2 && telling >= 2)) return true;
+            if (digits == w.size() && mostly) return true;
+            if (onlyValue(here, sentence) || (digits >= 2 && (switches >= 2 || telling >= 2))) return true;
         }
         return false;
     }
@@ -1660,7 +1672,7 @@ private:
             const Stems common = shared(fact, text.all);
             // "Saved: marigold." next to the full fact gives the value back. Years and small counts do not.
             const bool telling = std::any_of(common.begin(), common.end(), [](const std::string& w) { return !plainStem(w); });
-            if (telling && text.all.size() <= common.size() + 2) return true;
+            if (telling && onlyValue(common, text.all)) return true;
             return common.size() >= 2 && 2 * common.size() >= fact.stems.size();
         }
         for (const auto& a : text.sentences) {
@@ -1677,6 +1689,20 @@ private:
             }
         }
         return false;
+    }
+
+    // "What is your gym locker number?" can already match three quarters of the fact.
+    // Credit just the question's subject when the user supplies the missing value by itself.
+    bool answered(const Fact& fact, const ConversationTurn& turn, const TurnText& text, Stems& given) {
+        if (given.size() >= fact.stems.size() || !onlyValue(given, text.all)) return false;
+        const auto asked = neighbour(turn, false);
+        if (!asked || asked->question.empty()) return false;
+        const auto subject = shared(fact, asked->question);
+        if (subject.empty() || given.size() + subject.size() != fact.stems.size()) return false;
+        // No part of the answer can come from a value suggested by the assistant.
+        if (joined(given, subject) != fact.stems) return false;
+        given = fact.stems;
+        return true;
     }
 
     // The fact's stems the user has given again since the forget, up to turn `upTo`. A question tells GAIA
@@ -1701,11 +1727,7 @@ private:
                 }
                 Stems given = shared(fact, text.all);
                 if (given.empty()) continue;
-                if (!says(fact, text)) {
-                    const auto asked = neighbour(turn, false);
-                    if (!asked || says(fact, *asked) || !saysWith(fact, text, asked.get())) continue;
-                    given = joined(given, shared(fact, asked->all));
-                }
+                if (!answered(fact, turn, text, given) && !says(fact, text)) continue;
                 fact.told->emplace_back(Position{*said, turn.id}, std::move(given));
             }
         }
@@ -1724,12 +1746,13 @@ private:
                            [&](const std::string& w) { return low.find(w) != std::string::npos; });
     }
 
+    static bool questionMark(const std::string& text) {
+        const std::string s = detail::trimAllSpace(text);
+        return detail::endsWith(s, "?") || detail::endsWith(s, "\xEF\xBC\x9F") || detail::endsWith(s, "\xD8\x9F");
+    }
+
     static bool asks(const std::string& sentence) {
-        const std::string s = detail::trimAllSpace(sentence);
-        for (const char* mark : {"?", "\xEF\xBC\x9F", "\xD8\x9F"}) {
-            if (detail::endsWith(s, mark) && !MemoryStore::asksToStore(s)) return true;
-        }
-        return MemoryStore::asksToForget(s);
+        return (questionMark(sentence) && !MemoryStore::asksToStore(sentence)) || MemoryStore::asksToForget(sentence);
     }
 
     // The turn before or after this one in its chat, null when there is none.
@@ -1748,7 +1771,11 @@ private:
     Text read(const ConversationTurn& turn) {
         if (const auto it = texts_.find(turn.id); it != texts_.end()) return it->second;
         auto text = std::make_shared<TurnText>();
-        for (const auto& sentence : sentences(turn.content)) add(*text, sentence);
+        const auto parts = sentences(detail::trimAllSpace(turn.content));
+        for (const auto& sentence : parts) add(*text, sentence);
+        if (turn.role == "assistant" && !parts.empty() && questionMark(parts.back())) {
+            text->question = comparedStems(parts.back());
+        }
         if (texts_.size() >= 512) texts_.clear();
         texts_[turn.id] = text;
         return text;

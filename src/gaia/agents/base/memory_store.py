@@ -777,6 +777,14 @@ def _plain_stem(stem: str) -> bool:
     return len(stem) <= 4 and (digits <= 3 or year)
 
 
+_ACKNOWLEDGMENTS = frozenset(
+    content_stems(
+        "it's that's i've we've i'll we'll okay yes saved noted stored recorded "
+        "remembered got forgotten erased"
+    )
+)
+
+
 def _gives_value(text: set, memory: set) -> bool:
     """Whether *text* gives a memory's value without its subject: "It's violet-otter-92".
 
@@ -796,10 +804,11 @@ def _gives_value(text: set, memory: set) -> bool:
             continue
         # Between letters and digits: many in a code like B7K2X9, one in "python3".
         switches = sum(a.isdigit() != b.isdigit() for a, b in zip(word, word[1:]))
-        if (
-            switches >= 2
-            or (digits == len(word) and mostly)
-            or (digits >= 2 and telling >= 2)
+        if digits == len(word) and mostly:
+            return True
+        # "Saved: ABC123" gives only the value. "Install python311" is a different topic.
+        if text - shared <= _ACKNOWLEDGMENTS or (
+            digits >= 2 and (switches >= 2 or telling >= 2)
         ):
             return True
     return False

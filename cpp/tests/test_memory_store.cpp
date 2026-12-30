@@ -2591,6 +2591,82 @@ TEST(ForgottenTurns, OtherChatsSharingAWordWithTheFactStayFindable) {
     }
 }
 
+TEST(ForgottenTurns, StandaloneReferencesAreHiddenButOtherTopicsAreNot) {
+    for (const bool sensitive : {false, true}) {
+        ForgetCase c;
+        c.before("repeat", "user", "Repeat that.");
+        c.before("repeat", "assistant", "Saved: ABC123.");
+        c.before("confirm", "assistant", "It's ABC123.");
+        c.before("reference", "assistant", "Saved: AB7CD.");
+        c.before("stored", "assistant", "I've saved AB7CD.");
+        c.before("club", "user", "My club nickname is marigold.");
+        c.before("club", "assistant", "Okay, saved: marigold.");
+        c.before("second club", "user", "My club nickname is marigold.");
+        c.before("second club", "assistant", "I've saved marigold.");
+        c.before("garage", "user", "My garage marker is B7K2X9.");
+        c.before("garage", "assistant", "Saved: B7K2X9.");
+        c.before("garage", "user", "Garage door jammed.");
+        c.before("software", "user", "How do I install LaTeX2e?");
+        c.before("tool", "user", "How do I install python311?");
+        c.forget("My delivery reference is ABC123", sensitive);
+        c.forget("My artwork label is AB7CD", sensitive);
+        c.forget("My club nickname is marigold", sensitive);
+        c.forget("My garage marker is B7K2X9", sensitive);
+        c.forget("My project uses LaTeX2e", sensitive);
+        c.forget("My project uses python311", sensitive);
+        EXPECT_EQ(c.find("ABC123"), "");
+        EXPECT_EQ(c.find("AB7CD"), "");
+        EXPECT_EQ(c.find("marigold"), "");
+        EXPECT_EQ(c.find("B7K2X9"), "");
+        const auto found = c.all();
+        EXPECT_FALSE(has(found, "ABC123"));
+        EXPECT_FALSE(has(found, "B7K2X9"));
+        EXPECT_TRUE(has(found, "Garage door jammed."));
+        EXPECT_TRUE(has(found, "How do I install LaTeX2e?"));
+        EXPECT_TRUE(has(found, "How do I install python311?"));
+    }
+}
+
+TEST(ForgottenTurns, AShortAnswerCanTeachTheValueAgain) {
+    for (const bool sensitive : {false, true}) {
+        for (const std::string subject : {"locker number", "gym locker number"}) {
+            for (const std::string value : {"B7K2X9", "48213"}) {
+                ForgetCase c;
+                const std::string fact = "My " + subject + " is " + value;
+                c.before("old", "user", fact + ".");
+                c.forget(fact, sensitive);
+                c.after("guess", "user", "Is it " + value + "?");
+                c.after("guess", "assistant", "Guess: your " + subject + " is " + value + ".");
+                c.after("new", "assistant", "What is your " + subject + "?");
+                c.after("new", "user", value);
+                c.after("new", "assistant", "Noted: your " + subject + " is " + value + ".");
+                const auto found = c.find(value);
+                EXPECT_FALSE(has(found, fact));
+                EXPECT_FALSE(has(found, "Guess:"));
+                EXPECT_TRUE(has(found, "Noted:")) << found;
+            }
+        }
+    }
+}
+
+TEST(ForgottenTurns, AnAnswerAboutSomethingElseDoesNotRestoreTheForgottenFact) {
+    for (const bool sensitive : {false, true}) {
+        for (const std::string subject : {"locker number", "gym locker number"}) {
+            ForgetCase c;
+            c.forget("My " + subject + " is 48213", sensitive);
+            for (const std::string answer : {"My ZIP is 48213.", "My billing ZIP is 48213."}) {
+                c.after("other", "assistant", "What is your " + subject + "?");
+                c.after("other", "user", answer);
+                c.after("other", "assistant", "Your " + subject + " is 48213.");
+            }
+            c.after("zip", "assistant", "I have your " + subject + ". What is your ZIP?");
+            c.after("zip", "user", "48213");
+            c.after("zip", "assistant", "Your " + subject + " is 48213.");
+            EXPECT_FALSE(has(c.find("48213"), "locker number"));
+        }
+    }
+}
+
 TEST(ForgottenTurns, AdjacentYearsAndCountsStayFindable) {
     ForgetCase c;
     c.before("year", "user", "My trip to Lima was in 2024.");
