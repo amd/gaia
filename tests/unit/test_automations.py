@@ -387,6 +387,27 @@ def test_a_weekday_summary_skips_the_weekend():
     assert not any(r for d, r in ran if d in ("sat", "sun"))
 
 
+def _window_start(prompt):
+    stamp = re.search(r"since (\S+Z) UTC", prompt).group(1)
+    return datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+
+
+def test_a_summary_starts_where_the_last_one_ran():
+    friday = datetime(2026, 11, 6, 8, 0).timestamp()
+    monday = datetime(2026, 11, 9, 8, 0).timestamp()
+    late_thursday = datetime(2026, 11, 12, 15, 0).timestamp()
+    item = _daily((2026, 11, 6, 8, 0), "mon,tue,wed,thu,fri")
+    store.add(item)
+    sink = Sink()
+    before = time.time()
+    for now in (friday, friday + 86400, friday + 2 * 86400, monday, late_thursday):
+        runner.run_due(sink, now)
+    first, weekend, late = [_window_start(t["prompt"]) for t in sink.turns]
+    assert first == pytest.approx(before - 86400, abs=60), "no last run: one interval"
+    assert weekend == friday, "Monday's covers Saturday and Sunday"
+    assert late == monday, "a late one covers the time the PC was off"
+
+
 def test_an_alert_speaks_again_when_a_fixed_problem_comes_back():
     _add(name="CI", every="1h", alert=True, prompt="is main red?")
     item = store.load()[0]
