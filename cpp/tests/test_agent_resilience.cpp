@@ -7895,6 +7895,62 @@ TEST(AgentOddReply, AnInvalidBatchDoesNotRunAValidPrefix) {
     }
 }
 
+TEST(AgentOddReply, AnInvalidBatchAtAStopKeepsTheCompletedUsage) {
+    enum class Stop { Reasoning, Deadline, Cancel };
+    struct StopOnReasoning : SilentConsole {
+        StopOnReasoning(JumpAgent& agent, Stop stop) : agent(agent), stop(stop) {}
+        JumpAgent& agent;
+        Stop stop;
+        void printReasoningDelta(const std::string&) override {
+            if (stop == Stop::Deadline) agent.jump(95);  // only the closing reserve remains
+            if (stop == Stop::Cancel) agent.requestCancel();
+        }
+    };
+    for (const auto stop : {Stop::Reasoning, Stop::Deadline, Stop::Cancel}) {
+        SCOPED_TRACE(static_cast<int>(stop));
+        bench::MockLlmServer mock;
+        auto cfg = replyCfg(mock);
+        cfg.headless = true;
+        cfg.finalCheck = false;
+        cfg.timeLimitSec = 120;
+        cfg.llmRetries = 0;
+        cfg.reasoningBudget = stop == Stop::Reasoning ? 2 : 0;
+        // All three events arrive in the same read. The stop was requested
+        // during reasoning, but the provider's final counts are already here.
+        mock.pushSseStream(streamedDelta({{"reasoning_content", "considering the next step"},
+                                          {"tool_calls", json::array({nullptr})}}, "tool_calls") +
+                           "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":123,\"completion_tokens\":11}}\n\n"
+                           "data: [DONE]\n\n");
+        mock.pushSseStream(streamedDelta({{"content", "Finished."}}, "stop") +
+                           "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":50,\"completion_tokens\":7}}\n\n"
+                           "data: [DONE]\n\n");
+        std::vector<json> rejected;
+        JumpAgent agent(cfg);
+        agent.setStepLogger([&](const json& step) {
+            if (step.value("batch_rejected", false)) rejected.push_back(step);
+        });
+        agent.initForTest();
+        agent.setOutputHandler(std::make_unique<StopOnReasoning>(agent, stop));
+        const auto result = agent.processQuery("go");
+        EXPECT_TRUE(agent.executed.empty());
+        EXPECT_EQ(rejected.size(), 1u) << result;
+        const bool cancelled = stop == Stop::Cancel;
+        EXPECT_EQ(result.at("llm_calls"), cancelled ? 1 : 2);
+        const auto& usage = result.at("usage");
+        EXPECT_EQ(usage.at("prompt_tokens"), cancelled ? 123 : 173);
+        EXPECT_EQ(usage.at("completion_tokens"), cancelled ? 11 : 18);
+        EXPECT_FALSE(usage.value("estimated", false)) << usage;
+        ASSERT_EQ(mock.requestCount(), cancelled ? 1 : 2);
+        if (cancelled) {
+            EXPECT_EQ(result.at("status"), "cancelled");
+        } else {
+            const auto next = mock.receivedBodies()[1];
+            EXPECT_EQ(next.find("[Your tool call was not run]") != std::string::npos, stop == Stop::Reasoning);
+            if (stop == Stop::Deadline) EXPECT_EQ(result.value("stop_reason", ""), "time");
+        }
+    }
+}
+
 TEST(AgentOddReply, AnEmptyArgumentArrayRunsANoArgumentToolOnce) {
     for (const bool streaming : {false, true}) {
         SCOPED_TRACE(streaming);

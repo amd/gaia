@@ -1818,6 +1818,15 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                 }
                 validateToolBatch(streamedToolCalls, toolSummary.usage);
             }
+        } catch (const InvalidToolBatch& invalid) {
+            // Validation happens after the whole reply arrives. A stop during
+            // its final chunk must not replace the provider's counts with an
+            // estimate or make the client retry a completed request.
+            auto shown = stripReasoning(accumulated);
+            replyBegan_ = acted || draftShown || !shown.empty();
+            if (!accumulated.empty() && !cancelRequested()) console_->printStreamEnd();
+            if (cfg.headless || (shown.empty() && !draftShown)) throw;
+            throw InvalidToolBatch(invalid.usage, invalid.what(), std::move(shown), draftShown);
         } catch (const std::exception& e) {
             auto shown = stripReasoning(accumulated);
             const bool visible = draftShown || !shown.empty();
@@ -1839,13 +1848,6 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             }
             if (cancelRequested()) throw;
             if (!accumulated.empty()) console_->printStreamEnd();
-            const auto* invalid = dynamic_cast<const InvalidToolBatch*>(&e);
-            // This reply arrived in full. A displayed draft prevents a retry, but
-            // the problem is still a malformed call, not a connection failure.
-            if (invalid) {
-                if (cfg.headless || (shown.empty() && !draftShown)) throw;
-                throw InvalidToolBatch(invalid->usage, invalid->what(), std::move(shown), draftShown);
-            }
             if (!visible) {
                 const auto* http = dynamic_cast<const HttpError*>(&e);
                 if (accumulated.empty() || (http && http->transport() == TransportFailure::EndedEarly)) throw;
@@ -6324,6 +6326,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         }
         return false;
     };
+    const auto timeForStep = [&] {
+        const auto left = turnTimeLeft(true);
+        return !left || *left > std::chrono::steady_clock::duration::zero();
+    };
     // A rejected batch still consumed a model call, including during the last save.
     auto logRejectedBatch = [&](const InvalidToolBatch& invalid, std::chrono::steady_clock::time_point started,
                                 int retries, int rateLimited) {
@@ -6895,6 +6901,12 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             if (thinkFirst && llmResult.finishReason == "length") thinkingCutOff = true;
         } catch (const std::exception& e) {
             if (!cfg.streaming) console_->stopProgress();
+            totalUsage += std::exchange(discardedUsage_, {});
+            const auto* invalid = dynamic_cast<const InvalidToolBatch*>(&e);
+            if (invalid) {
+                logRejectedBatch(*invalid, llmStarted, turnLlmRetries_ - retriesBefore,
+                                 turnRateLimited_ - rateLimitedBefore);
+            }
             if (cancelRequested()) {
                 halt(true);
                 break;
@@ -6937,10 +6949,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 messages.push_back(note);
                 continue;
             }
-            totalUsage += std::exchange(discardedUsage_, {});
-            if (const auto* invalid = dynamic_cast<const InvalidToolBatch*>(&e)) {
-                logRejectedBatch(*invalid, llmStarted, turnLlmRetries_ - retriesBefore,
-                                 turnRateLimited_ - rateLimitedBefore);
+            if (invalid) {
                 if (invalid->draftShown) {
                     // Even a successful read would otherwise invite a closing summary
                     // that could tell the user this rejected draft was saved.
@@ -6955,6 +6964,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                     kept.role = MessageRole::ASSISTANT;
                     kept.content = invalid->preamble;
                     messages.push_back(std::move(kept));
+                }
+                if (!timeForStep()) {
+                    stopReason = "time";
+                    break;
                 }
                 if (askForCorrectedCall(e.what())) continue;
                 break;
@@ -7630,12 +7643,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
     // A final batch still spends a step. No extra work after a deadline, step cap, cancellation or review.
     std::vector<std::string> unsaved;
-    const auto timeToSave = [&] {
-        const auto left = turnTimeLeft(true);
-        return !left || *left > std::chrono::steady_clock::duration::zero();
-    };
     if (finalAnswer.empty() && (stopReason == "empty" || emptyStream || stopReason == "loop") &&
-        stepsTaken < stepsLimit && cfg.useNativeToolCalls() && !stopRequested() && timeToSave()) {
+        stepsTaken < stepsLimit && cfg.useNativeToolCalls() && !stopRequested() && timeForStep()) {
         unsaved = writableOutputs();
     }
     const bool triedSave = !unsaved.empty();
@@ -7676,7 +7685,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             if (evictor) measuredBytes = historyBytes(messages) + prompt.size() + lastToolSchemaBytes_;
             reportContext(proposal.usage, messages, prompt, cfg);
             logLlmCall(stepsTaken, started, proposal, 0, 0);
-            if (!stopRequested() && timeToSave()) {
+            if (!stopRequested() && timeForStep()) {
                 // A length stop can interrupt the last call. Only an ensuing call confirms
                 // the previous one is finished. Validate the entire surviving batch before
                 // asking for approval, and never put the unfinished call in the history.
@@ -7693,7 +7702,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 for (size_t i = 0; i < args.size(); ++i) {
                     step_.at = i;
                     const auto& tc = proposal.toolCalls[i];
-                    if (stopRequested() || !timeToSave()) {
+                    if (stopRequested() || !timeForStep()) {
                         Message skipped;
                         skipped.role = MessageRole::TOOL;
                         skipped.name = tc.name;
