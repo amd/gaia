@@ -1532,7 +1532,7 @@ const std::regex& fixRequest() {
 std::string actionWords(const std::string& clause) {
     static const std::regex opener(
         R"(\s*(?:(?:[-+*]|\d+[.)])\s+)?)"
-        R"((?:(?:please|also|now|first|just|both|then|to|always|(?!apply\b|supply\b)\w+ly|)"
+        R"((?:(?:please|also|now|first|just|both|then|to|always|(?!apply\b|supply\b|only\s+(?:if|when|once|after|with)\b)\w+ly|)"
         R"(make\s+sure\s+to|(?:can|could|would|will)\s+you|)"
         R"((?:I|we)\s+(?:need|want)(?:\s+you)?\s+to|I'd\s+like\s+to)\s+){0,5})", std::regex::icase);
     std::smatch start;
@@ -1548,9 +1548,7 @@ const std::regex& approvalWords() {
     return consent;
 }
 
-// Test the whole condition. A program can reject a caller or display
-// a confirmation dialog without the user withholding approval to edit it.
-bool applicationCondition(const std::string& condition, const std::string& rest, const std::string& edit) {
+bool applicationAccessCheck(const std::string& condition) {
     static const std::regex accessState = detail::longTextRegex(
         R"((?:if|when)\s+(?:(?:the|a|an|any|current)\s+){0,2}(?:)"
         R"((?:access\s+)?permissions?\s+(?:(?:is|are|was|were)\s+(?:denied|missing|revoked|changed)|changes?)|)"
@@ -1559,10 +1557,14 @@ bool applicationCondition(const std::string& condition, const std::string& rest,
         R"((?:(?:is|are)(?:\s+not|n't)\s+authori[sz]ed|(?:is|are)\s+unauthori[sz]ed|)"
         R"((?:lacks?|ha(?:s|ve)\s+no|do(?:es)?(?:\s+not|n't)\s+have|(?:is|are)\s+missing)\s+)"
         R"((?:(?:read|write|access)\s+)?permissions?)))", std::regex::icase);
-    if (std::regex_match(condition, accessState)) {
-        static const std::regex editor(R"(\b(?:you|we|I|GAIA|assistant|agent|patch|edit|change(?=\s))\b)", std::regex::icase);
-        return !std::regex_search(condition, editor);
-    }
+    static const std::regex editor(R"(\b(?:you|we|I|GAIA|assistant|agent|patch|edit|change(?=\s))\b)", std::regex::icase);
+    return std::regex_match(condition, accessState) && !std::regex_search(condition, editor);
+}
+
+// Test the whole condition. A program can reject a caller or display
+// a confirmation dialog without the user withholding approval to edit it.
+bool applicationCondition(const std::string& condition, const std::string& rest, const std::string& edit) {
+    if (applicationAccessCheck(condition)) return true;
 
     static const std::regex controlState = detail::longTextRegex(
         R"((?:if|when|before|after)\s+(?:the\s+)?(?:confirmation|permission|approval|confirm|approve)\s+)"
@@ -1699,6 +1701,19 @@ bool asksForInformation(const std::string& action) {
         R"(report|measure|identify|quote|summarise|determine|confirm|what|where|who|when|why|how|is|are)\b)", std::regex::icase);
     std::smatch m;
     return matchesAtStart(action, m, observe);
+}
+
+// "Show a warning in a.py" can be a request to read the file. A
+// preceding access check can instead specify what the program must do.
+bool describesAccessResponse(const std::string& text, size_t at, const std::string& action) {
+    static const std::regex warning(
+        R"((?:show|display|print)\s+(?:a|an)\s+(?:warning|message|error)\s+(?:in|inside|within)\s+)",
+        std::regex::icase);
+    if (!std::regex_match(action, warning)) return false;
+    const auto sentence = actionWords(sentenceBefore(text, at));
+    const auto comma = sentence.find(',');
+    if (comma == std::string::npos || detail::trim(sentence.substr(comma + 1)) != detail::trim(action)) return false;
+    return applicationAccessCheck(detail::trim(sentence.substr(0, comma)));
 }
 
 bool specifiesResponse(const std::string& action) {
@@ -2414,7 +2429,8 @@ OtherFiles relativeTargets(const std::string& text, const std::vector<std::pair<
         const auto use = fileUse(lead);
         const bool testInput = use == FileUse::InputTests;
         const bool inputWork = testInput || use == FileUse::InputHandling;
-        if (inputWork) {
+        const bool accessResponse = describesAccessResponse(text, group.begin, words);
+        if (inputWork || accessResponse) {
             // "Validate the input in a.py without changing it" preserves
             // a.py. "Without crashing" and "without changing anything else"
             // do not refer to the named file.
@@ -2446,8 +2462,8 @@ OtherFiles relativeTargets(const std::string& text, const std::vector<std::pair<
         const FileMention file{last > group.first + 1, words.empty(), code, following};
         // "Use pathlib in a.py" changes the code. "Use the helper in a.py
         // as a reference" only reads it.
-        const bool implement = file.code && use != FileUse::ReadOnly &&
-                               matchesAtStart(words, match, implementation) &&
+        const bool implement = use != FileUse::ReadOnly &&
+                               (accessResponse || (file.code && matchesAtStart(words, match, implementation))) &&
                                !matchesAtStart(after, match, referenceUse) && file.following != FollowingFile::Result;
         const bool inputTarget = inputWork && (file.following == FollowingFile::Other ||
                                                 file.following == FollowingFile::Report);
@@ -2460,6 +2476,7 @@ OtherFiles relativeTargets(const std::string& text, const std::vector<std::pair<
             static const std::regex formOrSource(
                 R"(\.(?:html?|php|vue|svelte|cs|kt|kts|swift|cc|cxx|hpp|hxx)$)", std::regex::icase);
             if (inputWork && !namesSourceFile(path) && !std::regex_search(path, formOrSource)) continue;
+            if (accessResponse && !namesSourceFile(path)) continue;
             if (testInput && !namesTestFile(path)) continue;
             out.writable.push_back(path);
         }

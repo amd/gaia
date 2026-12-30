@@ -7928,6 +7928,43 @@ TEST(GaiaAgentTest, OtherFilesRuleReadsTheSameConditionBeforeAndAfterAPath) {
     }
 }
 
+TEST(GaiaAgentTest, OtherFilesRulePreservesOnlyIfAndRecognizesAProgramResponse) {
+    for (const auto* request : {
+             "If users do not have permission, show a warning in src/a.py.",
+             "If permission is denied, show an error in src/a.py.",
+             "If the user lacks permission, show a message in src/a.py.",
+             "When the token isn't authorized, display an error in src/a.py.",
+             "If the request is unauthorized, print a warning in src/a.py.",
+             "Only edit src/a.py.",
+             "Please only fix src/a.py.",
+             "If the authorization header is missing, show an error in src/a.py."}) {
+        checkOtherFiles(request, "src/", {"src/a.py"});
+    }
+    for (const auto* request : {
+             "Only if needed, update src/a.py.",
+             "Only if necessary, fix src/a.py.",
+             "Please only if required, update src/a.py.",
+             "Only if I approve, update src/a.py.",
+             "If permission is denied, show a warning in src/a.py but don't change it.",
+             "If permission is denied, show a warning in src/a.py without changing it.",
+             "If permission is denied, show a warning in src/a.py and src/b.py but keep them unchanged.",
+             "If permission is denied, show an error in src/input.csv.",
+             "If I approve, show a warning in src/a.py.",
+             "Show a warning in src/a.py.",
+             "Show the warning in src/a.py.",
+             "If users do not have permission, show the warning in src/a.py.",
+             "If users do not have permission, show me a warning in src/a.py.",
+             "If the user lacks permission, show a message in src/a.py after my approval.",
+             "If the token is not authorized, show the error in src/a.py.",
+             "If the request is authorized, show a warning in src/a.py.",
+             "Show an error in src/a.py.",
+             "If needed, update src/a.py only after permission is granted."}) {
+        checkOtherFiles(request, "src/", {});
+    }
+    checkOtherFiles("If permission is denied, show an error in src/a.py and src/input.csv.", "src/", {"src/a.py"});
+    checkOtherFiles("If permission is denied, show an error in src/input.csv and src/a.py.", "src/", {"src/a.py"});
+}
+
 TEST(GaiaAgentTest, OtherFilesRuleKeepsAnOutputAfterAFilter) {
     // A condition on a row does not make the destination conditional.
     for (const auto* request : {
