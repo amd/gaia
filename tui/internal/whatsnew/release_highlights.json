@@ -11,11 +11,11 @@
         "\"Always allow\" covers the next Python script"
       ],
       "fixed": [
-        "Files you rule out stay unchanged",
+        "GAIA won't write to files you rule out",
         "Forgotten facts stay out of past-chat search",
-        "GAIA starts a new local chat sooner"
+        "An unsent message survives a crash"
       ],
-      "more": 91
+      "more": 92
     },
     {
       "version": "0.28.2",

@@ -9,10 +9,10 @@ description: "One agent for every GAIA app, Send feedback, better document readi
 
 - The desktop app, terminal, command line, Slack, Discord and Python run the same agent.
 - Word and PowerPoint files are read with their equations, notes and tables.
-- GAIA reads whole web pages and doesn't repeat an order it already placed.
+- GAIA reads past the start of long web pages and doesn't repeat an order it already placed.
 - A crash of the local model server no longer costs you the message or the reply so far.
 - Deleting a memory, goal or message can be undone.
-- 14 contributors merged 357 PRs and closed 163 issues since v0.28.2.
+- 13 contributors merged 357 PRs and closed 163 issues since v0.28.2.
 
 ## Breaking Changes
 
@@ -34,9 +34,10 @@ description: "One agent for every GAIA app, Send feedback, better document readi
 
 ## Bug Fixes
 
-- **Files you rule out stay unchanged** — GAIA won't write to a file or folder you name as off limits, and says so if a script changed one anyway. (PR [#12023](https://github.com/amd/gaia/pull/12023))
-- **Forgotten facts stay out of past-chat search** — GAIA no longer reads back something you asked it to forget. (PR [#12131](https://github.com/amd/gaia/pull/12131))
-- **GAIA starts a new local chat sooner** — the first request is back to about v0.28.2's size, and its wording no longer makes the model read its tools again. (PRs [#11938](https://github.com/amd/gaia/pull/11938), [#11984](https://github.com/amd/gaia/pull/11984))
+- **GAIA won't write to files you rule out** — name a file or folder as off limits; if a script changes one anyway, the answer says so. (PR [#12023](https://github.com/amd/gaia/pull/12023))
+- **Forgotten facts stay out of past-chat search** — a new chat no longer reads back something you asked GAIA to forget. (PR [#12131](https://github.com/amd/gaia/pull/12131))
+- **An unsent message survives a crash** — the desktop app saves it a second or two after you type it, except in private chats, and a restored draft keeps the choices you made since. (PRs [#12044](https://github.com/amd/gaia/pull/12044), [#12170](https://github.com/amd/gaia/pull/12170))
+- **A first message no longer makes a local model read its tool list again** (PR [#11984](https://github.com/amd/gaia/pull/11984))
 - **Word files keep their equations, footnotes and text boxes** — each is read next to the sentence it belongs to, and a damaged note no longer hides the rest of the file. (PRs [#11593](https://github.com/amd/gaia/pull/11593), [#11654](https://github.com/amd/gaia/pull/11654), [#11700](https://github.com/amd/gaia/pull/11700), [#11817](https://github.com/amd/gaia/pull/11817), [#11824](https://github.com/amd/gaia/pull/11824), [#11833](https://github.com/amd/gaia/pull/11833), [#11838](https://github.com/amd/gaia/pull/11838))
 - **GAIA doesn't place the same browser order twice** — it reads what the page really received, and won't press the same thing again until the page changes, the site returns an error or you ask. (PRs [#11748](https://github.com/amd/gaia/pull/11748), [#11800](https://github.com/amd/gaia/pull/11800), [#11820](https://github.com/amd/gaia/pull/11820))
 - **You get an answer when the local model server crashes on a message** — GAIA sends the message once more by itself, also when the model was still thinking; chat titles are asked for again too. (PRs [#11798](https://github.com/amd/gaia/pull/11798), [#11826](https://github.com/amd/gaia/pull/11826), [#11898](https://github.com/amd/gaia/pull/11898))
@@ -88,42 +89,42 @@ description: "One agent for every GAIA app, Send feedback, better document readi
 - **GAIA's cursor label stays inside the browser pane** (PR [#11575](https://github.com/amd/gaia/pull/11575))
 - **Web and proxy addresses hide the whole sign-in part** — also when it contains an `@`. (PRs [#11768](https://github.com/amd/gaia/pull/11768), [#11850](https://github.com/amd/gaia/pull/11850))
 - **The desktop app and the browser use the same page policy** (PR [#11596](https://github.com/amd/gaia/pull/11596))
-- **An unsent message survives a crash** — it is saved a second or two after you type it, and a restored draft keeps the choices you made since. (PRs [#12044](https://github.com/amd/gaia/pull/12044), [#12170](https://github.com/amd/gaia/pull/12170))
 - **A new chat works right after first-run setup** — it no longer says "The GAIA agent isn't installed". (PR [#12034](https://github.com/amd/gaia/pull/12034))
-- **GAIA reads whole web pages** — past the first screen, and including pages embedded from other sites. (PRs [#11956](https://github.com/amd/gaia/pull/11956), [#11958](https://github.com/amd/gaia/pull/11958))
+- **GAIA reads past the start of a long web page** — it also reads pages embedded in it, and asks first when one is from a site you haven't allowed. (PRs [#11956](https://github.com/amd/gaia/pull/11956), [#11958](https://github.com/amd/gaia/pull/11958))
 - **Clicks work inside embedded pages** — such as a payment form; GAIA asks for that site first. (PRs [#11991](https://github.com/amd/gaia/pull/11991), [#12050](https://github.com/amd/gaia/pull/12050), [#12066](https://github.com/amd/gaia/pull/12066))
 - **GAIA sees every button on a page** — also when many share a name. (PR [#11960](https://github.com/amd/gaia/pull/11960))
 - **A frozen or unsaved page no longer blocks the browser** — GAIA ends a frozen page, and keeps one with unsaved text while it opens the next in a new tab. (PRs [#11962](https://github.com/amd/gaia/pull/11962), [#11964](https://github.com/amd/gaia/pull/11964), [#12132](https://github.com/amd/gaia/pull/12132))
 - **GAIA asks before purchases, deletions and new accounts** — also on a site set to "Always allow". (PR [#11954](https://github.com/amd/gaia/pull/11954))
 - **Previewing a folder of web pages works in the desktop app** — and it asks only when a server will really start. (PRs [#11923](https://github.com/amd/gaia/pull/11923), [#11925](https://github.com/amd/gaia/pull/11925))
-- **A reminder request is no longer dropped** — GAIA used to answer "No automations" when the model picked a slightly wrong tool. (PRs [#11980](https://github.com/amd/gaia/pull/11980), [#12036](https://github.com/amd/gaia/pull/12036))
-- **Skills can use their own tools by name** — also tools outside the starting list. (PRs [#11935](https://github.com/amd/gaia/pull/11935), [#12040](https://github.com/amd/gaia/pull/12040))
+- **GAIA no longer answers a reminder request with "No automations"** — when the model picks a wrong tool name, it is told nothing was done and which tools to use. (PRs [#11980](https://github.com/amd/gaia/pull/11980), [#12036](https://github.com/amd/gaia/pull/12036))
 - **GAIA checks a skill before asking to install it** — so you aren't asked to approve one it will refuse. (PR [#12001](https://github.com/amd/gaia/pull/12001))
-- **GAIA stops retrying the same failing step** — it also stops waiting two minutes on an empty reply, a command that never ends or a server it started in the shell. (PRs [#11985](https://github.com/amd/gaia/pull/11985), [#12002](https://github.com/amd/gaia/pull/12002), [#12017](https://github.com/amd/gaia/pull/12017), [#12024](https://github.com/amd/gaia/pull/12024), [#12137](https://github.com/amd/gaia/pull/12137))
+- **GAIA stops retrying the same failing step** — it also stops waiting two minutes on an empty reply, a command that never ends, such as `tail -f`, or a server it started in the shell. (PRs [#11985](https://github.com/amd/gaia/pull/11985), [#12002](https://github.com/amd/gaia/pull/12002), [#12017](https://github.com/amd/gaia/pull/12017), [#12024](https://github.com/amd/gaia/pull/12024), [#12137](https://github.com/amd/gaia/pull/12137))
+- **A damaged model reply no longer stops a long task** — GAIA retries if you haven't seen any of it yet. (PR [#11983](https://github.com/amd/gaia/pull/11983))
+- **`gaiacpp -p --continue` opens the chat you saved last** (PR [#11691](https://github.com/amd/gaia/pull/11691))
 - **PowerShell commands run as written on Windows** (PR [#12000](https://github.com/amd/gaia/pull/12000))
 - **Allowing a whole drive opens everything on it** (PR [#12028](https://github.com/amd/gaia/pull/12028))
 - **Small sets of files are read directly on a local model** — instead of by several helpers sharing one GPU. (PR [#12018](https://github.com/amd/gaia/pull/12018))
 - **Slow connectors no longer hold up a chat** — they start together with a time limit, and one bad tool no longer hides the others. (PR [#11989](https://github.com/amd/gaia/pull/11989))
 - **The Connect button appears under the answer** — when mail needs an account. (PRs [#11939](https://github.com/amd/gaia/pull/11939), [#11949](https://github.com/amd/gaia/pull/11949))
-- **Excel formulas without a saved result are shown** — in answers, charts, reports and workbook checks, instead of reading as empty or zero. (PRs [#12004](https://github.com/amd/gaia/pull/12004), [#12006](https://github.com/amd/gaia/pull/12006), [#12010](https://github.com/amd/gaia/pull/12010), [#12020](https://github.com/amd/gaia/pull/12020), [#12041](https://github.com/amd/gaia/pull/12041))
+- **Excel formulas without a saved result no longer read as empty or zero** — answers and slide tables show the formula, charts and reports name the cell to fix, and workbook checks give no number until it is recalculated. (PRs [#12004](https://github.com/amd/gaia/pull/12004), [#12006](https://github.com/amd/gaia/pull/12006), [#12010](https://github.com/amd/gaia/pull/12010), [#12020](https://github.com/amd/gaia/pull/12020), [#12041](https://github.com/amd/gaia/pull/12041))
 - **Spreadsheets keep every column** — also when two share a name. (PR [#11934](https://github.com/amd/gaia/pull/11934))
 - **A PDF with a damaged page is still read** — GAIA says which page is damaged or only partly readable. (PRs [#12030](https://github.com/amd/gaia/pull/12030), [#12130](https://github.com/amd/gaia/pull/12130))
 - **Word headers and footers are searchable** (PR [#11969](https://github.com/amd/gaia/pull/11969))
 - **PowerPoint equations keep their powers and fractions** (PR [#11716](https://github.com/amd/gaia/pull/11716))
 - **Saved web pages and one-line files are searched as readable passages** (PRs [#11987](https://github.com/amd/gaia/pull/11987), [#12003](https://github.com/amd/gaia/pull/12003))
-- **A document removed from Documents is no longer quoted** (PR [#11924](https://github.com/amd/gaia/pull/11924))
+- **A document you add and remove before your next message is no longer quoted** (PR [#11924](https://github.com/amd/gaia/pull/11924))
 - **GAIA says where it really saved a file** — instead of naming your Documents folder, and it leaves its own working files out of the count. (PRs [#11827](https://github.com/amd/gaia/pull/11827), [#11920](https://github.com/amd/gaia/pull/11920))
-- **GAIA decides about a network path before looking it up** — it asks or refuses before it touches a network share. (PR [#12148](https://github.com/amd/gaia/pull/12148))
-- **Setup warns before a download nearly fills the drive** — also Settings and `gaia init`. (PR [#12037](https://github.com/amd/gaia/pull/12037))
+- **GAIA is stricter about network paths** — shares you added to the chat keep working as before. (PR [#12148](https://github.com/amd/gaia/pull/12148))
+- **Setup warns before a download nearly fills the drive** — also Settings and `gaia init`; `gaia init --yes` now stops if less than 10 GB would be left, unless you add `--allow-low-disk`. (PR [#12037](https://github.com/amd/gaia/pull/12037))
 - **Hugging Face models kept in subfolders can be added** (PRs [#12057](https://github.com/amd/gaia/pull/12057), [#12058](https://github.com/amd/gaia/pull/12058))
 - **Chat models load when Linux blocks the GPU** — on the CPU, and the chat says how to fix it. (PRs [#12074](https://github.com/amd/gaia/pull/12074), [#12140](https://github.com/amd/gaia/pull/12140))
 - **Uninstall says which models it kept** — and won't delete a folder that isn't a model cache. (PRs [#12105](https://github.com/amd/gaia/pull/12105), [#12109](https://github.com/amd/gaia/pull/12109), [#12117](https://github.com/amd/gaia/pull/12117))
 - **An empty cloud account says so** — also for OpenAI and Anthropic. (PR [#11945](https://github.com/amd/gaia/pull/11945))
 - **Menus stay readable in narrow windows** (PRs [#12121](https://github.com/amd/gaia/pull/12121), [#12141](https://github.com/amd/gaia/pull/12141))
-- **The terminal app starts in accept edits** — and shows the mode; commands and risky actions still ask. (PR [#11744](https://github.com/amd/gaia/pull/11744))
+- **The terminal app starts in accept edits** — and shows the mode; it still starts in Ask in your home folder, a drive root or a project you haven't trusted. Commands and risky actions still ask. (PR [#11744](https://github.com/amd/gaia/pull/11744))
 - **Settings lists only chats with extra access** — not every ordinary chat. (PR [#12021](https://github.com/amd/gaia/pull/12021))
 - **Temperature shows in the resource strip during sustained CPU use** (PR [#12111](https://github.com/amd/gaia/pull/12111))
-- **`gaia -p` media switches work when media is off in Settings** (PR [#12138](https://github.com/amd/gaia/pull/12138))
+- **`--enable-3d-tools` and `--enable-sd-edit-tools` work in `gaia -p` when media is off in Settings** (PR [#12138](https://github.com/amd/gaia/pull/12138))
 - **Starter skills on the download server keep working with v0.28.2** (PR [#12165](https://github.com/amd/gaia/pull/12165))
 
 ## Contributors
