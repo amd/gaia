@@ -8114,6 +8114,95 @@ TEST(GaiaAgentTest, OtherFilesRuleSeparatesRuntimeBehaviorFromCancelledFileOpera
     }
 }
 
+TEST(GaiaAgentTest, OtherFilesRuleSeparatesProgramPredicatesFromEditPrerequisites) {
+    for (const auto* request : {
+             "Fix the crash when the list is empty in src/a.py.",
+             "Fix the crash in src/a.py when the list is empty.",
+             "Fix the crash in src/a.py when the user checks the box.",
+             "Fix the crash in src/a.py when the app checks for updates.",
+             "After running tests, fix the crash in src/a.py.",
+             "If the permission check fails, show an error in src/a.py.",
+             "Fix the crash when the file is missing in src/a.py.",
+             "Fix the bug where the app hangs when the file is large in src/a.py.",
+             "Fix the login bug if the token is expired in src/a.py.",
+             "Add an error message when the file is missing in src/a.py.",
+             "Return None if the list is empty in src/a.py.",
+             "Validate the form before submitting in src/a.py.",
+             "Close the file after reading in src/a.py.",
+             "Make sure the app does not crash in src/a.py.",
+             "Fix the button that doesn't work in src/a.py.",
+             "Never log passwords in src/a.py."}) {
+        checkOtherFiles(request, "src/", {"src/a.py"});
+    }
+    for (const auto* request : {
+             "If the tests pass, fix the crash in src/a.py.",
+             "Fix the crash when the tests pass in src/a.py.",
+             "Fix the crash if the tests are successful in src/a.py.",
+             "Fix the crash if the tests are all green in src/a.py.",
+             "Fix the crash when the review is complete in src/a.py.",
+             "When the build is successful, fix the crash in src/a.py.",
+             "Fix the crash in src/a.py if the review goes well.",
+             "Fix it if tests pass in src/a.py.",
+             "Fix the crash in src/a.py when the tests pass.",
+             "Fix the crash in src/a.py when the checks pass.",
+             "Only after running tests, fix the crash in src/a.py.",
+             "If my review fails, show an error in src/a.py.",
+             "If the permission check fails, show me an error in src/a.py.",
+             "If the permission check fails, show an error in src/a.py after I approve.",
+             "After the tests pass, fix the crash in src/a.py.",
+             "Fix the crash in src/a.py when the user checks the patch.",
+             "Fix the crash in src/a.py when the user checks the changes.",
+             "Fix the crash in src/a.py when the user checks the tests.",
+             "Fix the crash in src/a.py when the app checks for approval.",
+             "Return None if the list is empty in src/a.py after my approval.",
+             "If I approve, return None if the list is empty in src/a.py.",
+             "Add an error message when the patch is ready in src/a.py.",
+             "Validate the form before I approve in src/a.py.",
+             "Close the file after reviewing in src/a.py.",
+             "Add logging after rebasing in src/a.py.",
+             "Add logging after packaging in src/a.py.",
+             "Add logging when reviewing in src/a.py.",
+             "Fix the crash only when the list is empty in src/a.py.",
+             "Hold off on fixing the crash when the list is empty in src/a.py.",
+             "Make sure the agent does not edit files in src/a.py.",
+             "Make sure your patch does not alter anything in src/a.py.",
+             "Make sure you don't fix the crash in src/a.py.",
+             "Never edit the password check in src/a.py.",
+             "Never log passwords in src/input.csv.",
+             "Don't fix the button that doesn't work in src/a.py.",
+             "Stop yourself from applying the diff when the list is empty in src/a.py.",
+             "Stop fixing the crash when the file is missing in src/a.py."}) {
+        checkOtherFiles(request, "src/", {});
+    }
+}
+
+TEST(GaiaAgentTest, OtherFilesRuleRecognizesStopAsProgramBehaviorInSourceFiles) {
+    for (const auto* request : {
+             "Stop the function from deleting files in src/a.py.",
+             "Stop the update button from flickering in src/a.py.",
+             "Stop the agent from answering twice in src/a.py.",
+             "Show a Stop Editing prompt in src/a.py.",
+             "Show a stop sign in src/a.py.",
+             "Implement start/stop in src/a.py.",
+             "Print a message when stopping in src/a.py."}) {
+        checkOtherFiles(request, "src/", {"src/a.py"});
+    }
+    for (const auto* request : {
+             "Stop the function from deleting src/a.py.",
+             "Stop editing the update button in src/a.py.",
+             "Stop the agent from editing twice in src/a.py.",
+             "Stop the agent from answering twice in src/a.py if the tests pass.",
+             "Show the Stop Editing prompt in src/a.py.",
+             "Show me a stop sign in src/a.py.",
+             "Show a stop sign in src/input.csv.",
+             "Implement start/stop in src/a.py only after I confirm.",
+             "Print a message when reviewing in src/a.py.",
+             "Print a message when stopping in src/a.py with my permission."}) {
+        checkOtherFiles(request, "src/", {});
+    }
+    checkOtherFiles("Edit start/stop.", "start/", {"start/stop"});
+}
+
 TEST(GaiaAgentTest, OtherFilesRuleChecksWhosePermissionIsNeeded) {
     for (const auto* request : {
              "Fix the crash in src/a.py when you grant permission.",
