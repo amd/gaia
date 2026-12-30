@@ -8791,17 +8791,19 @@ const MONTH_SPENDING = {
 };
 
 for (const locale of ['ar', 'en']) {
-    test(`monthly spending headline leaves out unpriced and unreported turns (${locale})`, async ({ page }) => {
+    test(`monthly spending shows a minimum and counts fully priced turns (${locale})`, async ({ page }) => {
         await openModelPage(page, locale);
         await page.route((url) => url.pathname === '/api/spending', (route) => route.fulfill({ json: MONTH_SPENDING }));
         await page.getByRole('radio', { name: /Fireworks AI/ }).click();
         const spending = page.locator('section.spending');
-        await expect(spending.locator('.spending-total')).toContainText('$3.42');
+        await expect(spending.locator('.spending-total strong')).toHaveText('≥ $3.42');
         await expect(spending.locator('.spending-total')).toContainText('$20');
         await expect(spending.locator('.spending-total')).toContainText(locale === 'ar' ? 'أدوار المحادثة السحابية: 28' : /28 cloud chat turns/);
         await expect(spending.locator('p.settings-hint')).toHaveCount(2);
         await expect(spending.locator('p.settings-hint').nth(0)).toContainText(locale === 'ar' ? '(4)' : 'Plus 4 turns on models with an unknown price');
-        await expect(spending.locator('p.settings-hint').nth(1)).toContainText(locale === 'ar' ? '(5)' : 'Plus 5 turns whose usage wasn’t reported');
+        await expect(spending.locator('p.settings-hint').nth(1)).toContainText(locale === 'ar'
+            ? 'عدد الرموز غير مكتمل في بعض الجولات (5). يشمل المجموع الرسوم المعروفة.'
+            : 'GAIA lacks full token counts for 5 turns. The total includes their known charges.');
         await spending.scrollIntoViewIfNeeded();
         await scrollPane(page, 'bottom');
         await shot(page, `spending-month-${locale}`);
@@ -10763,6 +10765,40 @@ function streamThenWait(events: unknown[]): void {
 }
 
 for (const locale of ['en', 'ar']) {
+    test(`live cost and context advance before the answer finishes (${locale})`, async ({ page }) => {
+        await page.addInitScript(streamThenWait, [{
+            type: 'context_usage', ...MEASURED_CONTEXT, model: FLASH, window: 1048576,
+            used: 83796, at_risk: [],
+            live: { usd: 0.2214, start_tokens: 22849, input_tokens: 2900000, cached_tokens: 2590000, output_tokens: 82000 },
+        }]);
+        await open(page, `#${ANSWER_SESSION}`, locale, withCloudSpending);
+        await page.locator('textarea').first().fill('Build a solar system explorer');
+        await page.keyboard.press('Enter');
+        const status = page.locator('.composer-status');
+        const context = status.locator('.context-meter:not(.spend-meter)');
+        await expect(context).toContainText('83.8K');
+        await expect(context).toContainText('8%');
+        await expect(status.locator('.spend-meter')).toContainText('$0.2214');
+        for (const width of [1440, 390]) {
+            await page.setViewportSize({ width, height: 844 });
+            await nextFrames(page);
+            await expect(context).toBeInViewport({ ratio: 1 });
+            await expect(status.locator('.spend-meter')).toBeInViewport({ ratio: 1 });
+            await shot(page, `live-meters-${locale}-${width}`);
+            // The closed mobile sidebar waits off-screen. Inspect the composer itself there.
+            if (width > 700) expect(await audit(page)).toEqual([]);
+            expect(await composerOverlaps(page)).toEqual([]);
+            await status.locator('.spend-meter').click();
+            const popover = page.locator('.popover:has(.spend-meter-panel)');
+            await expect(popover).toBeInViewport({ ratio: 1 });
+            await expect(popover.locator('strong').first()).toBeInViewport({ ratio: 1 });
+            expect(await popover.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+            await shot(page, `live-meter-detail-${locale}-${width}`);
+            await page.keyboard.press('Escape');
+            await expect(page.locator('.spend-meter-panel')).not.toBeVisible();
+        }
+    });
+
     test(`Stop keeps the queue as a draft after leaving the chat (${locale})`, async ({ page }) => {
         const queued = locale === 'ar' ? 'أضف ملاحظات الاجتماع إلى المسودة' : 'Add the meeting notes to the draft';
         const sent: string[] = [];

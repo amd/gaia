@@ -1053,7 +1053,7 @@ class TurnSummaryLiveData(BaseModel):
 class TurnSummaryCost(BaseModel):
     """What the turn cost."""
 
-    # local | estimate | unknown | unreported (priced, no usage sent) | no_reply
+    # local | estimate | partial (minimum) | unknown | unreported | no_reply
     kind: str
     usd: Optional[float] = None
 

@@ -52,6 +52,11 @@
       "output_per_mtok": 0.281,
       "cached_per_mtok": 0.003
     },
+    "fireworks.deepseek-v4p1-flash-1214-ultrafast": {
+      "input_per_mtok": 0.375,
+      "output_per_mtok": 1.5,
+      "cached_per_mtok": 0.0075
+    },
     "fireworks.glm-5p3-fast": {
       "input_per_mtok": 2.1,
       "output_per_mtok": 6.6,
@@ -61,6 +66,11 @@
       "input_per_mtok": 4.5,
       "output_per_mtok": 22.5,
       "cached_per_mtok": 0.45
+    },
+    "fireworks.accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast": {
+      "input_per_mtok": 0.375,
+      "output_per_mtok": 1.5,
+      "cached_per_mtok": 0.0075
     },
     "fireworks.accounts/fireworks/routers/glm-5p3-fast": {
       "input_per_mtok": 2.1,

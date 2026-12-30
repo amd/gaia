@@ -729,6 +729,71 @@ TEST(SseParserProgress, OutputCountsAndKeepAlivesDoNot) {
     EXPECT_EQ(parser.progressCount(), 7u);
 }
 
+TEST(SseParserUsage, AStreamCanStopAfterSeparateCumulativeCounters) {
+    SseParser parser([](const std::string&) {});
+    const auto usage = [&](const std::string& body) {
+        feedString(parser, "data: {\"choices\":[],\"usage\":" + body + "}\n\n");
+    };
+    usage(R"({"prompt_tokens":103,"prompt_tokens_details":{"cached_tokens":91}})");
+    EXPECT_TRUE(parser.reportedUsage().incomplete);
+    usage(R"({"prompt_tokens":98,"prompt_tokens_details":{"cached_tokens":72}})");
+    usage(R"({"completion_tokens":13})");
+    usage(R"({"completion_tokens":13})");
+    const auto counts = parser.reportedUsage();  // no [DONE]
+    EXPECT_FALSE(counts.incomplete);
+    EXPECT_EQ(counts.promptTokens, 103);
+    EXPECT_EQ(counts.cachedTokens, 91);
+    EXPECT_EQ(counts.completionTokens, 13);
+    EXPECT_EQ(counts.totalTokens, 116);
+}
+
+TEST(SseParserUsage, AZeroPromptIsProvisionalUntilTheInputCountArrives) {
+    SseParser parser([](const std::string&) {});
+    feedString(parser, "data: {\"usage\":{\"prompt_tokens\":0,\"completion_tokens\":7}}\n\n");
+    EXPECT_TRUE(parser.reportedUsage().incomplete);
+    feedString(parser, "data: {\"usage\":{\"prompt_tokens\":23}}\n\n");
+    const auto usage = parser.reportedUsage();
+    EXPECT_FALSE(usage.incomplete);
+    EXPECT_EQ(usage.totalTokens, 30);
+}
+
+TEST(SseParserUsage, AReportedZeroIsDifferentFromAMissingCount) {
+    SseParser parser([](const std::string&) {});
+    feedString(parser, "data: {\"usage\":{\"prompt_tokens\":8,\"completion_tokens\":null}}\n\n");
+    auto partial = parser.reportedUsage();
+    EXPECT_TRUE(partial.toJson().value("estimated", false));
+    feedString(parser, "data: {\"usage\":{\"completion_tokens\":0}}\n\n");
+    EXPECT_FALSE(parser.reportedUsage().incomplete);
+    partial += parser.reportedUsage();
+    EXPECT_TRUE(partial.incomplete);
+    EXPECT_EQ(partial.toJson().at("reported"), (json{{"input_tokens", 8}, {"output_tokens", 0}, {"cached_tokens", 0}}));
+}
+
+TEST(SseParserUsage, APartialTurnPricesOnlyCompleteReportsEvenWhenNested) {
+    detail::ReplyUsage reported;
+    reported.observe({{"prompt_tokens", 115}, {"completion_tokens", 9},
+                      {"prompt_tokens_details", {{"cached_tokens", 80}}}});
+    auto known = reported.counts();
+    auto estimated = known;
+    estimated.estimated = true;
+    auto interrupted = known;
+    interrupted.markIncomplete();
+    UsageStats helper;
+    helper += known;
+    helper += estimated;
+    helper += known;
+    UsageStats total;
+    total += estimated;
+    total += helper;
+    total += interrupted;
+    total += known;
+    EXPECT_EQ(total.totalTokens, 6 * 124);
+    EXPECT_EQ(total.toJson().at("reported"), (json{{"input_tokens", 460}, {"output_tokens", 36},
+                                                    {"cached_tokens", 320}}));
+    EXPECT_FALSE(estimated.toJson().contains("reported"));
+    EXPECT_FALSE(known.toJson().contains("reported"));
+}
+
 TEST(SseParserProgress, OnlyATokenCountAboveTheHighestSoFarCounts) {
     SseParser parser([](const std::string&) {});
     const auto usage = [&](const std::string& body) {

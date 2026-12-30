@@ -133,12 +133,25 @@ bool backendLossEvent(const json& body) {
     return code == "backend_unavailable" || code == "backend_watchdog_reset";
 }
 
-struct BackendLoss : std::runtime_error {
-    using std::runtime_error::runtime_error;
+UsageStats errorUsage(const json& body) {
+    detail::ReplyUsage usage;
+    if (body.contains("usage")) usage.observe(body.at("usage"));
+    return usage.counts();
+}
+
+struct ReportedChatError : std::runtime_error {
+    ReportedChatError(const std::string& message, const UsageStats& counts)
+        : std::runtime_error(message), usage(counts) {}
+    UsageStats usage;
+};
+
+struct BackendLoss : ReportedChatError {
+    using ReportedChatError::ReportedChatError;
 };
 
 [[noreturn]] void throwServerError(const json& body, bool chat) {
-    if (chat && backendLossEvent(body)) throw BackendLoss(describeServerError(body));
+    if (chat && backendLossEvent(body)) throw BackendLoss(describeServerError(body), errorUsage(body));
+    if (chat && body.contains("usage")) throw ReportedChatError(describeServerError(body), errorUsage(body));
     throw std::runtime_error(describeServerError(body));
 }
 
@@ -350,6 +363,16 @@ const json* findCatalogEntry(const json& catalog, const std::string& modelName) 
 }
 
 } // namespace
+
+std::optional<UsageStats> detail::chatErrorUsage(const std::exception& failure) {
+    if (const auto* reported = dynamic_cast<const ReportedChatError*>(&failure)) return reported->usage;
+    const auto* http = dynamic_cast<const HttpError*>(&failure);
+    if (http && http->status() >= 400 && detail::endsWith(http->url(), "/chat/completions")) {
+        const auto body = parseBoundedJsonOrDiscarded(http->body());
+        if (body.contains("error") && body.contains("usage")) return errorUsage(body);
+    }
+    return std::nullopt;
+}
 
 bool detail::retryableBackendLoss(const std::exception& failure) {
     if (dynamic_cast<const BackendLoss*>(&failure)) return true;
@@ -1366,9 +1389,7 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
     bool tooLarge = false;
     bool flooded = false;
 
-    const auto response = http_.postStreaming(
-        "/chat/completions",
-        body.dump(-1, ' ', false, json::error_handler_t::replace),
+    const auto receive =
         [&](const char* data, size_t len) -> bool {
             if (abortCheck_ && abortCheck_()) return false;
             if (len > maxReplyBytes_ - rawBytes.size()) {
@@ -1391,14 +1412,27 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
                 return false;
             }
             return more;
-        },
-        {}, silenceSec > 0 ? (std::min)(silenceSec, effectiveTimeout(timeoutSec)) : timeoutSec
-    );
-
-    if (abortCheck_ && abortCheck_() && !parser.done()) {
-        throw std::runtime_error("Stream stopped: the request was cancelled.");
-    }
+        };
     const std::string url = displayUrl() + "/chat/completions";
+    const auto cancelled = [&](const std::string& message) {
+        auto usage = parser.reportedUsage();
+        // A later event could have raised the count. Keep only the known minimum.
+        if (!parser.done()) usage.markIncomplete();
+        return CancelledChatStream(message, url, usage);
+    };
+    HttpResponse response;
+    try {
+        response = http_.postStreaming(
+            "/chat/completions", body.dump(-1, ' ', false, json::error_handler_t::replace),
+            receive, {}, silenceSec > 0 ? (std::min)(silenceSec, effectiveTimeout(timeoutSec)) : timeoutSec);
+    } catch (const HttpCancelledBeforeSend&) {
+        throw;
+    } catch (const HttpCancelledError& e) {
+        throw cancelled(e.what());
+    }
+    if (abortCheck_ && abortCheck_() && !parser.done()) {
+        throw cancelled("Stream stopped: the request was cancelled.");
+    }
     rejectWebPage(response, rawBytes, url);
     if (stalled) {
         throw HttpError("POST " + url + " streaming failed: the model server sent no new output for " +
@@ -1438,7 +1472,11 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
         throwServerError(event, /*chat=*/true);
     }
     const auto incomplete = [&](const std::string& problem) {
-        return IncompleteChatStream("POST " + url + " streaming failed: " + problem, url, parser.reportedUsage());
+        auto usage = parser.reportedUsage();
+        // A running count may precede more output. A finish reason can
+        // establish the final count even if the [DONE] marker was lost.
+        if (!parser.finished()) usage.markIncomplete();
+        return IncompleteChatStream("POST " + url + " streaming failed: " + problem, url, usage);
     };
     if (parser.malformedEventCount() > 0) {
         throw incomplete(std::to_string(parser.malformedEventCount()) +

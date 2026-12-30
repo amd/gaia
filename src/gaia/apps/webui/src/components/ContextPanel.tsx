@@ -12,6 +12,7 @@ import { log } from '../utils/logger';
 import type { ChatPerformance, ContextUsage, TurnPerformance } from '../types';
 import { ref } from '../i18n/registry';
 import { useT, type Translate } from '../i18n/useT';
+import { minimumUsd } from '../utils/format';
 import { formatWindow } from './modelMeta';
 import { exact, hitRate, latestTurn, MIN_TOKENS_TO_RATE, pct, pctLabel, placement, secondsShort, tokensShort } from '../utils/contextPanel.core';
 import './ContextPanel.css';
@@ -164,6 +165,7 @@ function Cost({ cost }: { cost: TurnPerformance['cost'] }) {
     if (cost.kind === 'local') return <span title={t('ctx.costLocalTitle')}>{t('ctx.costLocal')}</span>;
     if (cost.kind === 'no_reply') return <span>{t('rail.costNoReply')}</span>;
     if (cost.kind === 'unreported') return <span className="cp-unknown">{t('ctx.costUnreported')}</span>;
+    if (cost.kind === 'partial' && cost.usd != null) return <bdi dir="ltr">{minimumUsd(cost.usd)}</bdi>;
     if (cost.kind === 'estimate' && cost.usd != null) {
         return (
             <span title={t('ctx.listPriceTitle', { usd: cost.usd })}>
@@ -186,6 +188,7 @@ function ChatTotals({ perf }: { perf: ChatPerformance }) {
     const t = useT();
     const { totals } = perf;
     const local = allLocal(perf);
+    const partial = perf.turns.some(turn => turn.cost.kind === 'partial');
     const hit = hitRate(totals.tokens_cached, totals.tokens_in);
     const unknown = <span className="cp-unknown">{t('ctx.unknown')}</span>;
     return (
@@ -205,6 +208,8 @@ function ChatTotals({ perf }: { perf: ChatPerformance }) {
                     ? t('ctx.costLocal')
                     : totals.usd == null
                     ? unknown
+                    : partial
+                    ? <bdi dir="ltr" title={t('resources.tip.costFloor')}>{minimumUsd(totals.usd)}</bdi>
                     : totals.unpriced_turns > 0
                     ? <span title={t('ctx.unpricedTitle', { n: totals.unpriced_turns })}>{t('ctx.unpriced', { usd: totals.usd.toFixed(2), n: totals.unpriced_turns })}</span>
                     : totals.usd === 0 ? t('ctx.costZero') : t('ctx.about', { usd: totals.usd.toFixed(2) })}
@@ -268,18 +273,21 @@ export function ContextDetails({ sessionId, busy, onUsage, live }: ContextDetail
     const [scope, setScope] = useState<'turn' | 'chat'>('turn');
     const onUsageRef = useRef(onUsage);
     onUsageRef.current = onUsage;
+    const streaming = useRef(false);
+    streaming.current = busy && !!live?.live && !!live.categories;
+    const revision = useRef(0);
 
     // Each section loads on its own, so one failing endpoint never blanks the other.
     const load = useCallback(() => {
-        let stale = false;
+        const request = ++revision.current;
         const failed = (what: string, setFailure: (msg: string) => void) => (err: unknown) => {
-            if (stale) return;
+            if (request !== revision.current || (setFailure === setUsageError && streaming.current)) return;
             log.chat.error(`Could not read the ${what} for session=${sessionId}`, err);
             setFailure(err instanceof Error ? err.message : String(err));
         };
         api.getContextUsage(sessionId)
             .then((ctx) => {
-                if (stale) return;
+                if (request !== revision.current || streaming.current) return;
                 if (ctx.available) {
                     setUsage(ctx);
                     setUnavailable(null);
@@ -293,12 +301,12 @@ export function ContextDetails({ sessionId, busy, onUsage, live }: ContextDetail
             .catch(failed('context usage', setUsageError));
         api.getChatPerformance(sessionId)
             .then((p) => {
-                if (stale) return;
+                if (request !== revision.current) return;
                 setPerf(p);
                 setPerfError(null);
             })
             .catch(failed('performance', setPerfError));
-        return () => { stale = true; };
+        return () => { if (request === revision.current) ++revision.current; };
     }, [sessionId]);
 
     // On open, and once each reply ends; never on a timer.
@@ -309,6 +317,7 @@ export function ContextDetails({ sessionId, busy, onUsage, live }: ContextDetail
         if (!live?.categories) return;
         setUsage((shown) => (shown ? { ...shown, ...live } : live));
         setUnavailable(null);
+        setUsageError(null);
     }, [live]);
     const wasBusy = useRef(busy);
     useEffect(() => {

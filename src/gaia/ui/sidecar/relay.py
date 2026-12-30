@@ -508,6 +508,58 @@ def _recording_fields(event: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _valid_token_count(value: object) -> TypeGuard[int]:
+    """A native count is a nonnegative signed 32-bit integer. Exclude JSON booleans."""
+    return (
+        isinstance(value, int)
+        and not isinstance(value, bool)
+        and 0 <= value <= 2**31 - 1
+    )
+
+
+def _live_meter(handler: Any, context: Dict[str, Any]) -> Dict[str, Any]:
+    """Keep a turn's first measured prompt and price its latest cumulative counts."""
+    from gaia.ui.spending import turn_cost
+
+    counts = context.pop("turn_usage", None)
+    measured = context.get("measured")
+    if not isinstance(measured, dict):
+        return {}
+    prompt = measured.get("prompt_tokens")
+    if not _valid_token_count(prompt) or not prompt:
+        return {}
+    if getattr(handler, "relay_start_tokens", None) is None:
+        handler.relay_start_tokens = prompt
+    live = {"start_tokens": handler.relay_start_tokens}
+    model = measured.get("model")
+    if (
+        not isinstance(counts, dict)
+        or counts.get("estimated")
+        or not isinstance(model, str)
+    ):
+        return live
+    inputs = counts.get("input_tokens")
+    cached = counts.get("cached_tokens")
+    outputs = counts.get("output_tokens")
+    if not (
+        _valid_token_count(inputs)
+        and _valid_token_count(cached)
+        and _valid_token_count(outputs)
+    ):
+        return live
+    if cached > inputs or inputs == 0:
+        return live
+    usd = turn_cost(model, inputs, outputs, cached)
+    if usd is not None:
+        live.update(
+            usd=round(usd, 6),
+            input_tokens=inputs,
+            cached_tokens=cached,
+            output_tokens=outputs,
+        )
+    return live
+
+
 def _dispatch_one(
     handler: Any,
     event: Dict[str, Any],
@@ -993,12 +1045,16 @@ def _dispatch_one(
         # the answer so the composer fills during a long turn. Its shape is the
         # in-process one; the relay's own cuts are turns the sidecar never saw,
         # so they are added here as they are on ``final``.
-        payload = {k: v for k, v in event.items() if k != "type"}
+        payload = {k: v for k, v in event.items() if k not in ("type", "live")}
+        live = _live_meter(handler, payload)
         hidden = getattr(handler, "relay_hidden_turns", 0)
         if hidden:
             payload["turns_hidden"] = payload.get("turns_hidden", 0) + hidden
         handler.relay_context = payload
-        handler._emit({"type": "context_usage", **payload})
+        frame = {"type": "context_usage", **payload}
+        if live:
+            frame["live"] = live
+        handler._emit(frame)
 
     elif etype == "final":
         answer = str(event.get("answer", "") or "")
@@ -1060,10 +1116,29 @@ def _dispatch_one(
         # token counts and cost are recorded for a relayed turn too.
         usage = event.get("usage")
         if isinstance(usage, dict):
+            # A measured correction may follow a reply with unknown usage.
+            # Keep the steps without pricing that subset as the whole turn.
+            if usage.get("estimated"):
+                from gaia.ui.spending import reported_counts
+
+                out["estimated"] = True
+                known = reported_counts(usage)
+                if known:
+                    out["reported"] = known
+                usage = {
+                    k: v
+                    for k, v in usage.items()
+                    if k not in ("tokens", "cached_tokens", "input_tokens")
+                }
             out.update({k: usage[k] for k in _ANSWER_USAGE_KEYS if k in usage})
         context = event.get("context")
         if isinstance(context, dict):
             # Contract >= 2.21: the composer's meter, as an in-process turn streams it.
+            context = {
+                k: v
+                for k, v in context.items()
+                if k not in ("type", "live", "turn_usage")
+            }
             hidden = getattr(handler, "relay_hidden_turns", 0)
             if hidden:
                 context = {

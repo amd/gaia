@@ -2120,6 +2120,29 @@ TEST_F(GaiacppSidecar, ABadResendReasoningValueStopsTheSidecar) {
 
 // ---- 4. a tool turn ----
 
+TEST_F(GaiacppSidecar, MissingFirstCallPreservesTheMeasuredMinimumSeparately) {
+    auto first = json::parse(toolReply("file_read", {{"path", (work_ / "note.txt").string()}}));
+    first.erase("usage");
+    mock().pushResponse(first.dump());
+    auto second = json::parse(answerReply("Hello."));
+    second["usage"] = {{"prompt_tokens", 1000}, {"completion_tokens", 10}, {"total_tokens", 1010}};
+    second["x_lemonade_context"] = {{"last_prompt_tokens", 1000}, {"capacity_tokens", 65536}};
+    mock().pushResponse(second.dump());
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    Turn t(port_, queryBody("run-cost", "What does note.txt say?",
+                             {{"session_id", "chat-cost"}, {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+    const auto& final = events.back();
+    EXPECT_EQ(final.at("context").at("used"), 1010);
+    const auto& usage = final.at("usage");
+    EXPECT_TRUE(usage.value("estimated", false)) << final.dump();
+    EXPECT_EQ(usage.at("tokens"), 10);
+    EXPECT_EQ(usage.at("input_tokens"), 1000);
+    EXPECT_EQ(usage.at("reported"), (json{{"input_tokens", 1000}, {"output_tokens", 10}, {"cached_tokens", 0}}));
+}
+
 TEST_F(GaiacppSidecar, EachCallLemonadeCountedMovesTheContextMeter) {
     // Lemonade's own count of each request: streamed as it comes, and the last one is final.context.
     const fs::path note = work_ / "note.txt";
@@ -2145,6 +2168,12 @@ TEST_F(GaiacppSidecar, EachCallLemonadeCountedMovesTheContextMeter) {
     EXPECT_EQ(used, (std::vector<int>{1208, 1508})) << t.describe();
     const json& final = events.back();
     ASSERT_TRUE(final.contains("context")) << final.dump();
+    std::vector<int> outputs;
+    for (const auto& e : events) {
+        if (e.value("type", "") == "context_usage") outputs.push_back(e.at("turn_usage").at("output_tokens"));
+    }
+    EXPECT_EQ(outputs, (std::vector<int>{8, 16}));
+    EXPECT_FALSE(final.at("context").contains("turn_usage"));
     EXPECT_FALSE(final.contains("context_error")) << final.dump();
     EXPECT_EQ(final["context"]["used"], 1508);
     EXPECT_EQ(final["context"]["window"], 262144);
@@ -2164,7 +2193,7 @@ TEST_F(GaiacppSidecar, AnOnlineModelsOwnCountMovesTheContextMeter) {
     const json usage = {{"prompt_tokens", 32},
                         {"completion_tokens", 26},
                         {"total_tokens", 58},
-                        {"prompt_tokens_details", {{"cached_tokens", 0}}}};
+                        {"prompt_tokens_details", {{"cached_tokens", 11}}}};
     mock().pushSseStream(text + event({{"choices", json::array()}, {"usage", usage}}) + "data: [DONE]\n\n");
     mock().pushSseStream(text + "data: [DONE]\n\n");
     ASSERT_NO_FATAL_FAILURE(startSidecar());
@@ -2176,6 +2205,7 @@ TEST_F(GaiacppSidecar, AnOnlineModelsOwnCountMovesTheContextMeter) {
     const int at = indexOf(events, "context_usage");
     ASSERT_GE(at, 0) << counted.describe();
     EXPECT_EQ(events[at]["used"], 58);
+    EXPECT_EQ(events[at].at("turn_usage"), (json{{"input_tokens", 32}, {"cached_tokens", 11}, {"output_tokens", 26}}));
     ASSERT_TRUE(events.back().contains("context")) << events.back().dump();
     const json& context = events.back()["context"];
     EXPECT_EQ(context["window"], 200000);
@@ -2990,6 +3020,10 @@ TEST_F(GaiacppSidecar, CancelWhileWaitingForApprovalEndsTheTurnAndTheChatGoesOn)
         auto events = t.events();
         ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
         EXPECT_EQ(events.back()["answer"], "") << "a stopped turn ends with an empty final";
+        const auto& usage = events.back().at("usage");
+        EXPECT_EQ(usage.at("input_tokens"), 120);
+        EXPECT_EQ(usage.at("tokens"), 8);
+        EXPECT_FALSE(usage.value("estimated", false));
     }
     EXPECT_FALSE(fs::exists(target));
     EXPECT_EQ(mock().requestCount(), 1) << "Stop must not spend another model call";
@@ -2999,6 +3033,47 @@ TEST_F(GaiacppSidecar, CancelWhileWaitingForApprovalEndsTheTurnAndTheChatGoesOn)
     ASSERT_EQ(next.status(), 200) << next.describe();
     ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(next.events(), "final")) << next.describe();
     EXPECT_EQ(next.events().back()["answer"], "Back again.");
+}
+
+TEST_F(GaiacppSidecar, CancelAfterApprovalKeepsBothCallsOnceEvenBeforeDone) {
+    const auto target = work_ / "approved.txt";
+    json call = json::parse(nativeToolReply("file_write", writeArgs(target, "x")))["choices"][0]["message"]["tool_calls"][0];
+    call["index"] = 0;
+    mock().enableSseStreaming(true);
+    mock().pushSseStream(sseDelta({{"tool_calls", json::array({call})}}, "tool_calls") +
+                         "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":120,\"completion_tokens\":8}}\n\n"
+                         "data: [DONE]\n\n");
+    std::string slow = "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":61,\"completion_tokens\":4}}\n\n";
+    for (int i = 0; i < 100; ++i) slow += sseDelta({{"reasoning_content", " thinking"}});
+    mock().pushPacedSseStream(slow + "data: [DONE]\n\n", 50);
+    ASSERT_NO_FATAL_FAILURE(startSidecar({}, "", {"--native-tools", "always"}));
+
+    const std::string run = "run-approved";
+    Turn t(port_, queryBody(run, "write approved.txt", {{"session_id", "chat-approved"}, {"reasoning", true},
+                                                      {"allowed_paths", json::array({work_.string()})}}));
+    auto card = t.waitEvent([&](const json& e) { return isConfirmFor(e, target); });
+    ASSERT_TRUE(card) << t.describe();
+    auto allow = decide(run, "allow", card->at("confirm_id").get<std::string>());
+    ASSERT_TRUE(allow);
+    ASSERT_EQ(allow->status, 200) << allow->body;
+    ASSERT_TRUE(t.waitType("reasoning")) << t.describe();
+    auto stop = send("POST", "/v1/gaia/query/" + run + "/cancel", bearer());
+    ASSERT_TRUE(stop);
+    ASSERT_EQ(stop->status, 200);
+    ASSERT_EQ(json::parse(stop->body)["cancelled"], true);
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    const auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final"));
+    EXPECT_EQ(events.back().at("answer"), "");
+    const auto& usage = events.back().at("usage");
+    ASSERT_TRUE(usage.value("estimated", false)) << usage.dump();
+    EXPECT_EQ(usage.at("reported").at("input_tokens"), 181);
+    EXPECT_EQ(usage.at("reported").at("output_tokens"), 12);
+    EXPECT_EQ(usage.at("input_tokens"), 181);
+    EXPECT_EQ(usage.at("tokens"), 12);
+    EXPECT_EQ(usage.at("tools_used"), 1);
+    EXPECT_EQ(readFile(target), "x");
+    EXPECT_EQ(mock().requestCount(), 2);
 }
 
 TEST_F(GaiacppSidecar, CancelDuringTheModelCallEndsTheTurnEmpty) {
@@ -6925,6 +7000,30 @@ TEST_F(GaiacppSidecar, TimeLimitStopsATurnStillRunningAtItsLimit) {
     EXPECT_EQ(events.back()["time_limit_reached"], true) << t.describe();
     EXPECT_FALSE(events.back().value("failed", false)) << "stopped by the limit is not a failure";
     EXPECT_NE(events.back()["answer"].get<std::string>().find("2-second time limit"), std::string::npos);
+}
+
+TEST_F(GaiacppSidecar, ATimeLimitDuringTheSecondCallKeepsTheMinimumPrice) {
+    auto first = json::parse(toolReply("file_read", {{"path", (work_ / "note.txt").string()}}));
+    first["x_lemonade_context"] = {{"last_prompt_tokens", 120}, {"capacity_tokens", 65536}};
+    mock().pushResponse(first.dump());
+    hold();
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    Turn t(port_, queryBody("run-cost-limit", "Read note.txt and explain.",
+                             {{"time_limit", 3}, {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(t.waitDone(seconds(20))) << t.describe();
+    const auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+    ASSERT_EQ(mock().requestCount(), 2);
+    const auto at = indexOf(events, "context_usage");
+    ASSERT_GE(at, 0) << t.describe();
+    EXPECT_EQ(events[at].at("turn_usage").at("input_tokens"), 120);
+    const auto& final = events.back();
+    EXPECT_TRUE(final.value("time_limit_reached", false)) << final;
+    const auto& usage = final.at("usage");
+    EXPECT_TRUE(usage.value("estimated", false)) << final;
+    EXPECT_EQ(usage.at("tokens"), events[at].at("turn_usage").at("output_tokens"));
+    EXPECT_EQ(usage.at("input_tokens"), 120);
+    EXPECT_EQ(usage.at("reported"), events[at].at("turn_usage"));
 }
 
 TEST_F(GaiacppSidecar, ATurnInsideItsTimeLimitAnswersNormally) {

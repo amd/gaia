@@ -82,8 +82,8 @@ def _tokens(turns: List[Dict[str, Any]]) -> Dict[str, Any]:
             t["tokens_in"] for t in counted if t.get("tokens_cached") is None
         ),
         "tokens_out": sum(t["tokens_out"] for t in counted),
-        # Answers whose token counts weren't reported, so the totals are a floor.
-        "uncounted": len(turns) - len(counted),
+        # Include the measured part of a partial turn, but never call it complete.
+        "uncounted": len(turns) - sum(not t.get("partial_tokens") for t in counted),
     }
 
 
@@ -172,17 +172,26 @@ def _time_split(turns: List[Dict[str, Any]]) -> Dict[str, Optional[float]]:
     }
 
 
+def _cloud_costs(turns: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """A partial turn adds its measured subtotal and still counts as incomplete."""
+    total = 0.0
+    incomplete = 0
+    for turn in turns:
+        kind, amount = turn.get("cost_kind"), turn.get("usd")
+        if amount is not None and kind in ("estimate", "partial"):
+            total += amount
+        if amount is None or kind != "estimate":
+            incomplete += 1
+    return {"usd": round(total, 6), "unpriced": incomplete}
+
+
 def _models(turns: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     groups: Dict[Tuple[str, bool], List[Dict[str, Any]]] = defaultdict(list)
     for t in turns:
         groups[(t.get("model") or "", bool(t["local"]))].append(t)
     out = []
     for (model, local), group in groups.items():
-        priced = [
-            t
-            for t in group
-            if t.get("cost_kind") == "estimate" and t.get("usd") is not None
-        ]
+        costs = {"usd": None, "unpriced": 0} if local else _cloud_costs(group)
         out.append(
             {
                 "model": model or None,
@@ -195,8 +204,7 @@ def _models(turns: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                 "first_token_seconds": _median(
                     t.get("first_token_seconds") for t in group
                 ),
-                "usd": round(sum(t["usd"] for t in priced), 6) if not local else None,
-                "unpriced": 0 if local else len(group) - len(priced),
+                **costs,
                 "time": _time_split(group),
             }
         )
@@ -236,11 +244,6 @@ def usage_report(db, days: int, now: Optional[datetime] = None) -> Dict[str, Any
             by_day[day][bool(t["local"])].append(t)
     local = [t for t in turns if t["local"]]
     cloud = [t for t in turns if not t["local"]]
-    cloud_priced = [
-        t
-        for t in cloud
-        if t.get("cost_kind") == "estimate" and t.get("usd") is not None
-    ]
     return {
         "days": days,
         "since": start.date().isoformat(),
@@ -254,11 +257,7 @@ def usage_report(db, days: int, now: Optional[datetime] = None) -> Dict[str, Any
         ],
         "totals": {
             "local": _tokens(local),
-            "cloud": {
-                **_tokens(cloud),
-                "usd": round(sum(t["usd"] for t in cloud_priced), 6),
-                "unpriced": len(cloud) - len(cloud_priced),
-            },
+            "cloud": {**_tokens(cloud), **_cloud_costs(cloud)},
         },
         "models": _models(turns),
         "speed_by_day": _speed_by_day(turns, day_list),

@@ -511,6 +511,13 @@ def _cost(
         return {"kind": "unknown", "usd": None}
     from gaia.eval.bench.metering import price, rate_card
 
+    if stats and stats.get("estimated"):
+        usd = spending.minimum_cost(model_id, stats)
+        if usd is None:
+            kind = "unreported" if rate_card(model_id) else "unknown"
+            return {"kind": kind, "usd": None}
+        return {"kind": "partial", "usd": round(usd, 6)}
+
     if tokens_in is None or tokens_out is None:
         # A stopped stream ends before the provider reports its usage.
         kind = "unreported" if rate_card(model_id) else "unknown"
@@ -811,7 +818,7 @@ def chat_totals(turns: List[Dict[str, Any]]) -> Dict[str, Any]:
         ),
         "usd": None if usd is None else round(usd, 6),
         "unpriced_turns": sum(
-            1 for c in costs if c.get("kind") in ("unknown", "unreported")
+            1 for c in costs if c.get("kind") in ("partial", "unknown", "unreported")
         ),
     }
 

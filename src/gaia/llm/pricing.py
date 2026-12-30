@@ -40,10 +40,12 @@ RATES: Dict[str, Tuple[float, float, float]] = {
 #: Fast tiers serve the same model at a higher price. Apart from RATES, whose
 #: names are offered as models of their own.
 FAST_RATES: Dict[str, Tuple[float, float, float]] = {
+    "deepseek-v4p1-flash-1214-ultrafast": (0.375, 0.0075, 1.50),
     "glm-5p3-fast": (2.10, 0.39, 6.60),
     "kimi-k3-fast": (4.50, 0.45, 22.50),
 }
 _ALIASES = {
+    "accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast": "deepseek-v4p1-flash-1214-ultrafast",
     "accounts/fireworks/routers/glm-5p3-fast": "glm-5p3-fast",
     "accounts/fireworks/routers/kimi-k3-fast": "kimi-k3-fast",
 }

@@ -120,6 +120,7 @@ _USAGE_COLUMNS = (
     "load_seconds",
     "usd",
     "cost_kind",
+    "partial_tokens",
 )
 _USAGE_INSERT = (
     f"INSERT OR REPLACE INTO usage_turns ({', '.join(_USAGE_COLUMNS)}) "
@@ -148,11 +149,25 @@ def usage_row(
     if not isinstance(perf, dict) or non_finite_field(perf):
         return None
     cost = perf.get("cost") if isinstance(perf.get("cost"), dict) else {}
-    from gaia.ui.spending import NO_REPLY_COST_KIND
+    from gaia.ui.spending import NO_REPLY_COST_KIND, reported_counts
 
     if cost.get("kind") == NO_REPLY_COST_KIND:
         # No reply came back, so nothing was billed: the monthly total skips it too.
         return None
+    partial_tokens = (
+        bool(inference_stats.get("estimated")) or cost.get("kind") == "partial"
+    )
+    if partial_tokens:
+        # Performance requires every call for an exact total. Usage can show
+        # a measured minimum even for a local model or one without a price.
+        known = reported_counts(inference_stats)
+        perf = {
+            **perf,
+            "tokens_in": known.get("input_tokens"),
+            "tokens_cached": known.get("cached_tokens"),
+            "tokens_out": known.get("output_tokens"),
+            "generation_tokens_per_second": None,
+        }
     time_split = perf.get("time") if isinstance(perf.get("time"), dict) else {}
     loads = [
         _measured(entry.get("seconds"))
@@ -197,6 +212,7 @@ def usage_row(
         load_total if loads else None,
         _measured(cost.get("usd")),
         cost.get("kind"),
+        int(partial_tokens),
     )
 
 
@@ -408,7 +424,8 @@ CREATE TABLE IF NOT EXISTS cloud_spend (
     provider      TEXT NOT NULL,
     input_tokens  INTEGER,
     output_tokens INTEGER,
-    usd           REAL
+    usd           REAL,
+    partial       INTEGER NOT NULL DEFAULT 0
 );
 
 -- One row per measured answer, for the Usage panel. Keyed by the answer, and
@@ -433,7 +450,8 @@ CREATE TABLE IF NOT EXISTS usage_turns (
     own_seconds         REAL,
     load_seconds        REAL,
     usd                 REAL,
-    cost_kind           TEXT
+    cost_kind           TEXT,
+    partial_tokens      INTEGER NOT NULL DEFAULT 0
 );
 
 -- Indexes
@@ -476,6 +494,8 @@ _CHAT_SCHEMA_OBJECTS = frozenset(
 )
 
 _CHAT_SCHEMA_COLUMNS = {
+    "cloud_spend": {"partial"},
+    "usage_turns": {"partial_tokens"},
     "documents": {
         "error_kind",
         "file_mtime",
@@ -749,6 +769,14 @@ class ChatDatabase:
     def _migrate(self):
         """Apply incremental schema migrations for existing databases."""
         self._ensure_settings_table()
+        self._add_column("cloud_spend", "partial", "INTEGER NOT NULL DEFAULT 0")
+        self._add_column(
+            "usage_turns",
+            "partial_tokens",
+            "INTEGER NOT NULL DEFAULT 0",
+            backfill="UPDATE usage_turns SET partial_tokens = 1, generation_tps = NULL "
+            "WHERE cost_kind = 'partial'",
+        )
         self._add_column("messages", "model_messages", "TEXT")
         self._add_column("messages", "agent_steps", "TEXT")
         self._add_column("messages", "inference_stats", "TEXT")
@@ -2964,13 +2992,23 @@ class ChatDatabase:
         input_tokens: Optional[int],
         output_tokens: Optional[int],
         usd: Optional[float],
+        *,
+        partial: bool = False,
     ) -> None:
-        """Record one cloud chat turn; *usd* None when its price is unknown."""
+        """A partial price is the minimum known cost of this one cloud turn."""
         with self._transaction():
             self._conn.execute(
                 "INSERT INTO cloud_spend (month, model, provider, input_tokens, "
-                "output_tokens, usd) VALUES (?, ?, ?, ?, ?, ?)",
-                (month, model, provider, input_tokens, output_tokens, usd),
+                "output_tokens, usd, partial) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    month,
+                    model,
+                    provider,
+                    input_tokens,
+                    output_tokens,
+                    usd,
+                    int(partial),
+                ),
             )
 
     def cloud_answer_providers(self) -> List[str]:
@@ -2987,7 +3025,7 @@ class ChatDatabase:
         bound = since.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
         with self._lock:
             rows = self._conn.execute(
-                "SELECT model, provider, input_tokens, output_tokens, usd "
+                "SELECT model, provider, input_tokens, output_tokens, usd, partial "
                 "FROM cloud_spend WHERE created_at >= ? ORDER BY id",
                 (bound,),
             ).fetchall()
@@ -2997,7 +3035,7 @@ class ChatDatabase:
         """Every cloud turn recorded in *month* (``YYYY-MM``)."""
         with self._lock:
             rows = self._conn.execute(
-                "SELECT model, provider, input_tokens, output_tokens, usd "
+                "SELECT model, provider, input_tokens, output_tokens, usd, partial "
                 "FROM cloud_spend WHERE month = ? ORDER BY id",
                 (month,),
             ).fetchall()

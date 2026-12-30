@@ -329,6 +329,89 @@ def test_report_counts_unpriced_cloud_answers_apart(db, chat):
     assert cloud["usd"] == pytest.approx(0.01) and cloud["unpriced"] == 1
 
 
+def test_usage_includes_the_known_part_of_a_partial_cloud_answer(db, chat):
+    partial = perf(local=False, model="m", kind="partial", usd=0.005178)
+    at(db, chat, 0, partial, "via Fireworks AI")
+    report = usage.usage_report(db, 7, now=NOW)
+    for row in (report["totals"]["cloud"], report["models"][0]):
+        assert row["answers"] == row["unpriced"] == 1
+        assert row["usd"] == pytest.approx(0.005178)
+        # No reported subset here. A guess in the performance record can't count.
+        assert row["uncounted"] == 1
+        assert row["tokens_in"] == row["tokens_out"] == 0
+
+    at(db, chat, 0, perf(local=False, model="m", usd=0.01), "via Fireworks AI")
+    report = usage.usage_report(db, 7, now=NOW)
+    for row in (report["totals"]["cloud"], report["models"][0]):
+        assert row["answers"] == 2
+        assert row["unpriced"] == 1
+        assert row["usd"] == pytest.approx(0.015178)
+
+
+def test_upgrade_preserves_a_measured_subtotal_as_incomplete(tmp_path):
+    path = str(tmp_path / "partial.db")
+    ChatDatabase(path).close()
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute("ALTER TABLE usage_turns DROP COLUMN partial_tokens")
+        conn.executemany(
+            "INSERT INTO usage_turns (message_id, created_at, session_id, model, "
+            "local, tokens_in, tokens_out, usd, cost_kind, generation_tps) "
+            "VALUES (?, ?, 's', 'm', 0, ?, ?, ?, ?, ?)",
+            [
+                (1, NOW.isoformat(), 54000, 1500, 0.005178, "partial", 2.0),
+                (2, NOW.isoformat(), 1000, 100, 0.01, "estimate", 50.0),
+            ],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    store = ChatDatabase(path)
+    try:
+        report = usage.usage_report(store, 7, now=NOW)
+        # Only the complete answer has a trustworthy generation speed.
+        assert report["models"][0]["tokens_per_second"] == 50.0
+        for row in (report["totals"]["cloud"], report["models"][0]):
+            assert row["answers"] == 2
+            assert row["uncounted"] == row["unpriced"] == 1
+            assert (row["tokens_in"], row["tokens_out"]) == (55000, 1600)
+            assert row["usd"] == pytest.approx(0.015178)
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("local", [True, False])
+def test_usage_tracks_partial_tokens_without_a_price(db, chat, local):
+    values = perf(local=local, kind="local" if local else "unknown")
+    values["cost"]["usd"] = None
+    db.add_message(
+        chat,
+        "assistant",
+        "ok",
+        inference_stats={
+            "performance": values,
+            "estimated": True,
+            "reported": {
+                "input_tokens": 54000,
+                "cached_tokens": 26000,
+                "output_tokens": 1500,
+            },
+        },
+    )
+    report = usage.usage_report(db, 7)
+    side = "local" if local else "cloud"
+    model = report["models"][0]
+    day = next(d[side] for d in report["by_day"] if d[side]["answers"])
+    for row in (model, report["totals"][side], day):
+        assert row["answers"] == row["uncounted"] == 1
+        assert row["tokens_in"] == 54000
+        assert row["tokens_cached"] == 26000
+        assert row["tokens_out"] == 1500
+    assert model["tokens_per_second"] is None
+    assert model["unpriced"] == (0 if local else 1)
+    assert model["usd"] == (None if local else 0)
+
+
 def test_a_models_speed_is_weighted_by_the_tokens_it_wrote(db, chat):
     at(db, chat, 0, perf(rate=50.0, out=900))
     at(db, chat, 0, perf(rate=10.0, out=100))

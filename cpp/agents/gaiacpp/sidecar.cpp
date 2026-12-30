@@ -2948,6 +2948,7 @@ private:
                     {
                         std::lock_guard<std::mutex> lock(run->mu);
                         run->lastContext = context;
+                        run->lastContext.erase("turn_usage");  // only the live event has a running total
                     }
                     json event = context;
                     event["type"] = "context_usage";
@@ -3009,18 +3010,16 @@ private:
                 }
                 // A finished answer is never relabelled as stopped at the limit: the agent reports only a stop.
                 if (r.value("stop_reason", "") == "time_limit_reached") run->timedOut = true;
-                json usage = {{"steps", r.value("steps_taken", 0)}, {"tools_used", s->console->toolsUsed()}};
-                if (r.contains("usage") && r["usage"].is_object()) {
-                    // "tokens" is what the model wrote: the UI prices it at the output rate.
-                    usage["tokens"] = r["usage"].value("completion_tokens", 0);
-                    usage["input_tokens"] = r["usage"].value("prompt_tokens", 0);
-                    usage["cached_tokens"] = r["usage"].value("cached_tokens", 0);
-                }
+                json usage = JsonEventOutputHandler::finalUsage(r);
+                usage["steps"] = r.value("steps_taken", 0);
+                usage["tools_used"] = s->console->toolsUsed();
                 if (run->timedOut) {
                     terminal = timeLimitFinal(*run);
                     terminal["usage"] = usage;
                 } else if (run->cancelled) {
+                    // Stop clears the answer. Requests already made can still cost money.
                     terminal = {{"type", "final"}, {"answer", ""}};
+                    if (usage.contains("input_tokens") || usage.contains("estimated")) terminal["usage"] = usage;
                 } else {
                     terminal = {{"type", "final"}, {"answer", r.value("result", "")}, {"usage", usage}};
                     withContext(*run, terminal);

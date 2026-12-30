@@ -140,8 +140,25 @@ describe('UsageDashboard', () => {
         };
         render(<UsageDashboard />);
         await screen.findByText('Tokens per day');
-        expect(kpi('Cloud spend')).toHaveTextContent('3 cloud answers · 1 without a known price');
-        expect(screen.getByText("2 answers didn't report their tokens and aren't counted.")).toBeInTheDocument();
+        expect(kpi('Cloud spend')).toHaveTextContent('3 cloud answers · 1 with incomplete cost data');
+        expect(screen.getByText('2 answers have incomplete token counts. Totals include only reported tokens.')).toBeInTheDocument();
+    });
+
+    it('shows the measured minimum in the total and the model row even when every cloud answer was partial', async () => {
+        report = withCloud(1, 0.005178, 1);
+        const cloud = { ...tokens(1, 54000, 26000, 1499, 1), usd: 0.005178, unpriced: 1 };
+        report.totals = { local: tokens(0, 0, 0, 0), cloud };
+        report.models = report.models.filter(m => !m.local).map(m => ({ ...m, ...cloud }));
+        render(<UsageDashboard />);
+        await screen.findByText('Tokens per day');
+        expect(kpi('Cloud spend')).toHaveTextContent('≥ $0.0051');
+        expect(kpi('Cloud spend')).toHaveTextContent('1 with incomplete cost data');
+        expect(screen.getAllByText('≥ $0.0051')).toHaveLength(2);
+        expect(kpi('Tokens')).toHaveTextContent('≥ 55,499');
+        expect(kpi('Tokens')).toHaveTextContent('≥ 54,000 read · ≥ 1,499 written');
+        expect(screen.getByRole('table')).toHaveTextContent('≥ 54,000');
+        expect(screen.getByRole('table')).toHaveTextContent('≥ 1,499');
+        expect(screen.queryByText(/of all tokens/)).toBeNull();
     });
 
     it('prices local work the way a cloud bill is, at the price you pick', async () => {
@@ -165,6 +182,20 @@ describe('UsageDashboard', () => {
         const options = Array.from(document.querySelectorAll('.usage-price-pick option')).map((o) => o.textContent).slice(1);
         expect(options[0]).toContain('\u2066$0.15 / $0.50\u2069');
         for (const text of options) expect(text).toMatch(/\u2066\$[\d.]+ \/ \$[\d.]+\u2069$/);
+    });
+
+    it('keeps measured tokens and marks the saving as a minimum for partial local work', async () => {
+        const local = tokens(1, 54000, 26000, 1500, 1);
+        report = withCloud(0, 0);
+        report.totals = { ...report.totals, local };
+        report.models = report.models.map(m => ({ ...m, ...local }));
+        render(<UsageDashboard />);
+        await screen.findByText('Tokens per day');
+        expect(kpi('Run on this PC')).toHaveTextContent('≥ 55,500');
+        expect(screen.getByText(/1 answer has incomplete token counts/)).toBeInTheDocument();
+        priceAs('glm-5p3-flash');
+        expect(kpi('Saved by running local')).toHaveTextContent('≥ $0.0057');
+        expect(screen.getByRole('table')).toHaveTextContent('≥ $0.0057');
     });
 
     it('prices input with unreported reuse as reused, and says the saving is a floor', async () => {

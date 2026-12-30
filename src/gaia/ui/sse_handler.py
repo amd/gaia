@@ -1022,6 +1022,7 @@ class SSEOutputHandler(OutputHandler):
         self._relay_question_id: Optional[str] = None
         # What the sidecar measured fills its context, from its ``final`` event.
         self.relay_context: Optional[Dict[str, Any]] = None
+        self.relay_start_tokens: Optional[int] = None
         # Turns this relay left out to fit; the sidecar never sees them.
         self.relay_hidden_turns = 0
         self.relay_context_error: Optional[str] = None

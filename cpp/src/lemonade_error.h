@@ -4,8 +4,14 @@
 #pragma once
 
 #include <exception>
+#include <optional>
+
+#include "gaia/types.h"
 
 namespace gaia::detail {
+
+/// Provider counts on a completed chat error, if the server supplied them.
+std::optional<UsageStats> chatErrorUsage(const std::exception& failure);
 
 /// Whether Lemonade explicitly reported a retryable backend loss on a chat request.
 bool retryableBackendLoss(const std::exception& failure);

@@ -29,6 +29,15 @@ export function formatUsd(n: number): string {
   return n > 0 && n < 0.01 ? `$${n.toFixed(4)}` : `$${n.toFixed(2)}`;
 }
 
+/** A missing call may add to the price. Keep very small subtotals visible. */
+export function minimumUsd(n: number, digits = n > 0 && n < 0.01 ? 4 : 2): string {
+  if (n > 0 && n < 10 ** -digits) return '> $0';
+  // A lower bound must never round up above the measured charge.
+  const scale = 10 ** digits;
+  const floor = Math.floor((n + Number.EPSILON * n) * scale) / scale;
+  return `≥ $${floor.toFixed(digits)}`;
+}
+
 /**
  * Get a short hash for a session ID (for linking/troubleshooting).
  * Strips hyphens from the UUID and returns the first 7 characters.

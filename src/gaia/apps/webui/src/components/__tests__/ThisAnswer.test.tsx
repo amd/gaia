@@ -154,6 +154,11 @@ describe('ThisAnswer', () => {
         expect(screen.getByText('About $0.01 at list price')).toBeInTheDocument();
     });
 
+    it('shows the measured cost as a minimum after a missing call', () => {
+        render(<Host messages={turn(summary({ cost: { kind: 'partial', usd: 0.0036 } }))} />);
+        expect(screen.getByText('≥ $0.0036')).toBeInTheDocument();
+    });
+
     it('reports an unknown location instead of assuming this PC', () => {
         render(<Host messages={turn(summary({ model: null, cost: { kind: 'unknown' } }))} />);
         expect(screen.getByText('Not reported')).toBeInTheDocument();

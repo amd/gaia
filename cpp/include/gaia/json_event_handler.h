@@ -149,6 +149,10 @@ public:
     /// the model server could not answer.
     void emitRunResult(const json& result);
 
+    /// Model usage for both stdio and the sidecar's final event.
+    /// Only measured provider calls may contribute to a spending total.
+    static json finalUsage(const json& result);
+
     /// Emit an `error` terminal event, e.g. for an exception processQuery() threw.
     void emitRunError(const std::string& detail);
 

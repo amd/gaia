@@ -3750,6 +3750,7 @@ struct RefusalRig {
     struct TestAgent : gaia::GaiaAgent {
         using gaia::GaiaAgent::GaiaAgent;
         using gaia::GaiaAgent::toolRegistry;
+        using gaia::GaiaAgent::sideUsage;
     };
 
     const fs::path disc = fs::temp_directory_path() / ("gaia-bp-refuse-" + std::to_string(gaia_getpid()) + ".json");
@@ -3911,6 +3912,33 @@ struct RefusalRig {
 };
 
 }  // namespace
+
+TEST(BrowserPanePhase3Test, BrowserWorkerUsageDistinguishesAnOmissionFromZero) {
+    using gaia::json;
+    EnvGuard traceOff("GAIA_BROWSER_TRACE_LOG", "off");
+    bench::MockLlmServer mock;
+    gaia::AgentConfig cfg;
+    cfg.baseUrl = mock.baseUrl();
+    cfg.modelId = "Gemma-4-E4B-it-GGUF";
+    cfg.streaming = false;
+    RefusalRig rig(true, cfg);
+    rig.pageText = std::string(2400, 'a');
+    ASSERT_EQ(rig.run("browser_snapshot", json::object()).value("status", ""), "ok");
+    const json message = {{"role", "assistant"}, {"content", R"({"action":"done","summary":"Read"})"}};
+    for (const auto& counts : {json{{"prompt_tokens", 90}, {"completion_tokens", 0}}, json(),
+                               json{{"prompt_tokens", 70}}, json{{"prompt_tokens", 40}, {"completion_tokens", 12}}}) {
+        json response = {{"choices", json::array({{{"message", message}, {"finish_reason", "stop"}}})}};
+        if (!counts.is_null()) response["usage"] = counts;
+        mock.pushResponse(response.dump());
+        const auto result = rig.run("browser_browse", {{"goal", "Read the active page"}, {"max_steps", 2}});
+        ASSERT_EQ(result.value("status", ""), "ok") << result;
+        EXPECT_EQ(rig.agent->sideUsage().incomplete, mock.requestCount() > 1);
+    }
+    const auto worker = rig.agent->sideUsage();
+    EXPECT_EQ(worker.promptTokens, 200);
+    EXPECT_EQ(worker.reported().input, 130);
+    EXPECT_EQ(worker.reported().output, 12);
+}
 
 TEST(BrowserPanePhase3Test, BrowserBrowseKeepsTheTurnsSmallerWindowEvenOnAWorkerRetry) {
     using gaia::json;

@@ -82,6 +82,98 @@ def test_a_live_measurement_reaches_the_meter_before_the_answer():
     assert h.relay_context["turns_hidden"] == 2
 
 
+def test_running_cost_uses_the_whole_turn_but_context_tracks_one_call():
+    h = SSEOutputHandler()
+    model = "fireworks.accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast"
+
+    def tick(prompt, inputs, cached, outputs):
+        relay._dispatch_one(
+            h,
+            {
+                "type": "context_usage",
+                "window": 1048576,
+                "used": prompt + 50,
+                "measured": {"prompt_tokens": prompt, "model": model},
+                "turn_usage": {
+                    "input_tokens": inputs,
+                    "cached_tokens": cached,
+                    "output_tokens": outputs,
+                },
+            },
+        )
+        [event] = _events(h)
+        assert event["used"] == prompt + 50
+        assert "turn_usage" not in event
+        assert "live" not in h.relay_context
+        return event["live"]
+
+    assert tick(80000, 80000, 0, 1000)["usd"] == 0.0315
+    # The next request is shorter. Replayed counts must not be added again.
+    live = tick(50000, 130000, 40000, 1500)
+    assert live == {
+        "start_tokens": 80000,
+        "input_tokens": 130000,
+        "cached_tokens": 40000,
+        "output_tokens": 1500,
+        "usd": 0.0363,
+    }
+    assert tick(50000, 130000, 40000, 1500) == live
+
+
+@pytest.mark.parametrize(
+    "model,counts",
+    [
+        ("amd.unknown", {"input_tokens": 100, "cached_tokens": 0, "output_tokens": 30}),
+        ("fireworks.deepseek-v4p1-flash-1214", None),
+        (
+            "fireworks.deepseek-v4p1-flash-1214",
+            {"input_tokens": 100, "cached_tokens": False, "output_tokens": 1},
+        ),
+        (
+            "fireworks.deepseek-v4p1-flash-1214",
+            {"input_tokens": 10**400, "cached_tokens": 0, "output_tokens": 1},
+        ),
+        (
+            "fireworks.deepseek-v4p1-flash-1214",
+            {"input_tokens": 100, "cached_tokens": 200, "output_tokens": 1},
+        ),
+    ],
+)
+def test_live_meter_does_not_invent_a_price(model, counts):
+    h = SSEOutputHandler()
+    relay._dispatch_one(
+        h,
+        {
+            "type": "context_usage",
+            "window": 1048576,
+            "used": 130,
+            "measured": {"prompt_tokens": 100, "model": model},
+            "turn_usage": counts,
+        },
+    )
+    [event] = _events(h)
+    assert event["live"] == {"start_tokens": 100}
+
+
+def test_a_boolean_does_not_set_the_starting_context():
+    handler = SSEOutputHandler()
+    assert relay._live_meter(handler, {"measured": {"prompt_tokens": True}}) == {}
+    assert relay._live_meter(handler, {"measured": {"prompt_tokens": 420}}) == {
+        "start_tokens": 420
+    }
+
+
+def test_saved_context_never_keeps_the_transient_estimate():
+    h = SSEOutputHandler()
+    context = {"window": 65536, "used": 900, "turns_in_view": 3}
+    dirty = {**context, "live": {"usd": 0.15}, "turn_usage": {"input_tokens": 300}}
+    relay._dispatch_one(
+        h, {"type": "final", "answer": "Done.", "context": dirty}, GAIA_PROFILE
+    )
+    assert h.relay_context == context
+    assert _events(h)[0] == {"type": "context_usage", **context}
+
+
 def test_a_failed_final_does_not_leave_the_live_guess_in_the_meter():
     """A pre-answer estimate is not the failed turn's usage; ``final`` has none.
 
@@ -660,6 +752,54 @@ def test_gaiacpps_final_is_priced_on_what_the_model_wrote_and_names_the_missing_
         "reason": reason,
         "reason_code": "not_reported",
     }
+
+
+@pytest.mark.parametrize(
+    "measured_part",
+    [{}, {"tokens": 10, "input_tokens": 1000, "cached_tokens": 120}],
+)
+def test_an_estimate_never_treats_outer_counts_as_reported(
+    measured_part,
+):
+    h = SSEOutputHandler()
+    relay._dispatch_one(
+        h,
+        {
+            "type": "final",
+            "answer": "Done.",
+            "usage": {"steps": 2, "estimated": True, **measured_part},
+        },
+        GAIA_PROFILE,
+    )
+    [answer] = _events(h)
+    assert helpers._turn_inference_stats(None, answer) == {
+        "steps": 2,
+        "estimated": True,
+    }
+
+
+@pytest.mark.parametrize("cached", [0, 120, -1, True, 1001, "0"])
+def test_only_valid_reported_counts_pass_through_an_incomplete_turn(cached):
+    reported = {"input_tokens": 1000, "output_tokens": 0, "cached_tokens": cached}
+    h = SSEOutputHandler()
+    relay._dispatch_one(
+        h,
+        {
+            "type": "final",
+            "answer": "Done.",
+            "usage": {"estimated": True, "reported": reported, "input_tokens": 9999},
+        },
+        GAIA_PROFILE,
+    )
+    [answer] = _events(h)
+    stats = helpers._turn_inference_stats(
+        None, answer, {"input_tokens": 10000, "output_tokens": 100}
+    )
+    valid = type(cached) is int and 0 <= cached <= 1000
+    assert stats == (
+        {"estimated": True, "reported": reported} if valid else {"estimated": True}
+    )
+    assert helpers._usage_from_stats(stats)["reported"] == (reported if valid else {})
 
 
 def test_a_live_report_from_gaiacpp_carries_the_panels_rows():

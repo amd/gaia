@@ -110,6 +110,26 @@ describe('context meter', () => {
         expect(meter().textContent).toContain('61%');
     });
 
+    it('keeps the latest measured size when a context request returns late or the prompt shrinks', async () => {
+        let resolve!: (value: { available: true } & ContextUsage) => void;
+        mockedApi.getContextUsage.mockReturnValueOnce(new Promise((done) => { resolve = done; }));
+        render(<ChatView sessionId={SESSION.id} />);
+        await act(async () => {});
+        await act(async () => {
+            fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'q' } });
+            fireEvent.click(screen.getByLabelText('Send'));
+        });
+        const tick = (used: number) => act(() => {
+            const live = { start_tokens: 22849 };
+            callbacks!.onAgentEvent({ type: 'context_usage', ...usage({ used, window: 1048576, live }) } as unknown as StreamEvent);
+        });
+        tick(83796);
+        await act(async () => resolve({ available: true, ...usage() }));
+        expect(meter().textContent).toContain('22.8K → 83.8K');
+        tick(77309);
+        expect(meter().textContent).toContain('22.8K → 77.3K');
+    });
+
     it('passes the model’s live writing speed to the strip, for this chat only', async () => {
         mockedApi.getContextUsage.mockResolvedValue({ available: true, ...usage() });
         useLiveSpeedStore.setState({ reading: null });

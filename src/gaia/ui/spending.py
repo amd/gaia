@@ -8,8 +8,8 @@ Prices are list prices from the one rate card GAIA keeps
 shown before a model is picked, the cost recorded after a turn, and the turn's
 own estimate all agree. A model
 with no card has an unknown price: it is shown as unknown and counted apart,
-never as $0. A priced turn whose usage never came back (a stopped answer) is
-counted apart the same way, as unreported rather than unpriced.
+never as $0. When some calls have no count, the limit includes the priced
+part and the total is a minimum. A turn with no counts has an unknown cost.
 
 The limit applies to Agent UI chats. Once this month's known spending reaches
 it, a cloud turn is refused with how to go on, until the user raises the limit
@@ -83,12 +83,41 @@ def turn_cost(
 NO_REPLY_COST_KIND = "no_reply"
 
 
+def token_count(n: Any) -> bool:
+    """A nonnegative count in the native agent's integer range."""
+    return isinstance(n, int) and not isinstance(n, bool) and 0 <= n <= 2**31 - 1
+
+
+def reported_counts(stats: Dict[str, Any]) -> Dict[str, int]:
+    """Only the measured subset of a partial bill, never the outer estimates."""
+    known = stats.get("reported")
+    if not isinstance(known, dict):
+        return {}
+    keys = ("input_tokens", "output_tokens", "cached_tokens")
+    counts = {k: known.get(k) for k in keys}
+    for n in counts.values():
+        if not token_count(n):
+            return {}
+    if not counts["input_tokens"] or counts["cached_tokens"] > counts["input_tokens"]:
+        return {}
+    return counts
+
+
+def minimum_cost(model: str, stats: Dict[str, Any]) -> Optional[float]:
+    """Price only the complete provider reports in a partial turn."""
+    counts = reported_counts(stats)
+    return turn_cost(model, **counts) if counts else None
+
+
 def never_answered(failed: bool, stats: Optional[Dict[str, Any]]) -> bool:
     """Whether a turn failed with no tokens reported: no reply, so nothing billed.
 
     The one rule for a turn left out of spending, in Settings and the composer.
     """
     stats = stats or {}
+    if stats.get("estimated"):
+        # A sent request can cost money even if it failed before the last count.
+        return False
     inp, out = stats.get("input_tokens"), stats.get("output_tokens")
     return failed and not (isinstance(inp, int) and isinstance(out, int) and inp + out)
 
@@ -117,8 +146,13 @@ def record_turn(
     inp, out = stats.get("input_tokens"), stats.get("output_tokens")
     if never_answered(failed, stats):
         return
+    partial = bool(stats.get("estimated"))
     usd = None
-    if isinstance(inp, int) and isinstance(out, int):
+    if partial:
+        known = reported_counts(stats)
+        inp, out = known.get("input_tokens"), known.get("output_tokens")
+        usd = minimum_cost(model_id, stats)
+    elif isinstance(inp, int) and isinstance(out, int):
         cached = stats.get("cached_tokens")
         # A count that can't be part of this input is priced as uncached.
         if isinstance(cached, bool) or not isinstance(cached, int):
@@ -138,6 +172,7 @@ def record_turn(
         inp if isinstance(inp, int) else None,
         out if isinstance(out, int) else None,
         usd,
+        partial=partial,
     )
 
 
@@ -194,6 +229,8 @@ def month_report(db, month: Optional[str] = None) -> Dict[str, Any]:
         entry["turns"] += 1
         if r["usd"] is not None:
             entry["usd"] += r["usd"]
+            if r.get("partial"):
+                entry["unreported_turns"] += 1
         elif price_card(r["model"]) is None:
             entry["unpriced_turns"] += 1
         else:
@@ -213,7 +250,9 @@ def month_report(db, month: Optional[str] = None) -> Dict[str, Any]:
         state = "ok"
     return {
         "month": month,
-        "total_usd": round(total, 4),
+        # Keep a minimum at the same precision as the chat and daily totals.
+        # Early rounding can otherwise put it above the measured charge.
+        "total_usd": round(total, 6 if unreported or unpriced else 4),
         "turns": len(rows),
         "unpriced_turns": unpriced,
         "unreported_turns": unreported,
@@ -249,18 +288,22 @@ def _cloud_answers(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return [
         r
         for r in rows
-        if r["cost"].get("kind") == "estimate"
+        if r["cost"].get("kind") in ("estimate", "partial")
         or (r["remote"] is True and r["cost"].get("kind") != NO_REPLY_COST_KIND)
     ]
 
 
 def _totals(answers: List[Dict[str, Any]]) -> Dict[str, Any]:
-    priced = [a["cost"]["usd"] for a in answers if a["cost"].get("kind") == "estimate"]
+    priced = [
+        a["cost"]["usd"]
+        for a in answers
+        if a["cost"].get("kind") in ("estimate", "partial")
+        and a["cost"].get("usd") is not None
+    ]
     return {
         "usd": round(sum(priced), 6),
         "answers": len(answers),
-        # Stopped or unpriced answers are counted apart, never as $0.
-        "unpriced_answers": len(answers) - len(priced),
+        "unpriced_answers": sum(a["cost"].get("kind") != "estimate" for a in answers),
     }
 
 
@@ -315,7 +358,9 @@ def chat_spend(
         "today": {
             "usd": round(sum(priced), 6),
             "answers": len(billed),
-            "unpriced_answers": len(billed) - len(priced),
+            "unpriced_answers": sum(
+                r["usd"] is None or bool(r.get("partial")) for r in billed
+            ),
             "chats": len({a["session_id"] for a in answered_today}),
             "since": start_utc.isoformat(),
         },

@@ -4868,39 +4868,60 @@ def _turn_inference_stats(
     stats = {
         k: v
         for k, v in (backend_stats or {}).items()
-        if k not in ("input_tokens", "output_tokens", "time_to_first_token")
+        if k
+        not in (
+            "input_tokens",
+            "output_tokens",
+            "cached_tokens",
+            "estimated",
+            "reported",
+            "time_to_first_token",
+        )
     }
     answer_event = answer_event or {}
     result = result if isinstance(result, dict) else {}
     ttft = answer_event.get("ttft")
     if _positive_seconds(ttft):
         stats["time_to_first_token"] = round(ttft, 3)
-    output_tokens = answer_event.get("tokens")
-    if not (isinstance(output_tokens, int) and output_tokens > 0):
-        output_tokens = result.get("output_tokens")
-    if isinstance(output_tokens, int) and output_tokens > 0:
-        stats["output_tokens"] = output_tokens
-        input_tokens = answer_event.get("input_tokens")
-        if not (isinstance(input_tokens, int) and input_tokens > 0):
-            input_tokens = result.get("input_tokens")
-        if isinstance(input_tokens, int) and input_tokens > 0:
-            stats["input_tokens"] = input_tokens
-            cached = answer_event.get("cached_tokens")
-            if not (isinstance(cached, int) and cached >= 0):
-                cached = result.get("cached_tokens")
-            if isinstance(cached, int) and cached >= 0:
-                stats["cached_tokens"] = cached
     steps = answer_event.get("steps")
     if not (isinstance(steps, int) and steps > 0):
         steps = result.get("steps_taken")
     if isinstance(steps, int) and steps > 0:
         stats["steps"] = steps
+    source = answer_event if answer_event.get("estimated") else result
+    if source.get("estimated"):
+        # Do not replace the missing calls with a last-request count or a
+        # context estimate. Keep the known subset for the spending limit.
+        stats["estimated"] = True
+        known = spending.reported_counts(source)
+        if known:
+            stats["reported"] = known
+        return stats
+    # An explicit zero with billed input can be a paid, interrupted request.
+    # A missing output count does not tell us that the output was free.
+    for source, output_key in ((answer_event, "tokens"), (result, "output_tokens")):
+        output_tokens = source.get(output_key)
+        if not spending.token_count(output_tokens):
+            continue
+        input_tokens = source.get("input_tokens")
+        if not (spending.token_count(input_tokens) and input_tokens):
+            if output_tokens:
+                stats["output_tokens"] = output_tokens
+            continue
+        stats["output_tokens"] = output_tokens
+        stats["input_tokens"] = input_tokens
+        cached = source.get("cached_tokens")
+        if spending.token_count(cached) and cached <= input_tokens:
+            stats["cached_tokens"] = cached
+        break
     return stats or None
 
 
 def _usage_from_stats(stats: Optional[dict]) -> dict:
     """Saved turn totals in the shape the side rail prices its cost from."""
     stats = stats or {}
+    if stats.get("estimated"):
+        return {"estimated": True, "reported": spending.reported_counts(stats)}
     return {
         "input_tokens": stats.get("input_tokens"),
         "tokens": stats.get("output_tokens"),
@@ -7765,11 +7786,36 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
             steps_to_persist = (
                 captured_steps if (keep_steps and captured_steps) else None
             )
+            # An empty final message may follow billable calls. Count those
+            # calls once, even if the run ended with a provider failure.
+            empty_stats = _turn_inference_stats(
+                None, answer_event, result_holder.get("result")
+            )
+            empty_model = _ran_on(
+                model_id,
+                result_holder.get("route") or _turn_route(result_holder.get("result")),
+                result_holder.get("agent"),
+            )
+            billed = not spending.never_answered(True, empty_stats)
+            if billed:
+                spending.record_turn(db, empty_model, empty_stats, failed=True)
+            turn_summary = _turn_summary(
+                sse_handler,
+                result_holder.get("agent"),
+                request.message,
+                _usage_from_stats(empty_stats),
+                attached_documents=rag_file_paths,
+                relayed_location=_turn_location(empty_model) if model_id else None,
+            )
+            if not billed:
+                spending.mark_no_reply(turn_summary)
             if sse_type == "error":
                 msg_id = db.add_message(
                     request.session_id,
                     "assistant",
                     content,
+                    inference_stats=empty_stats if billed else None,
+                    turn_summary=turn_summary if billed else None,
                     ends_turn=True,
                     answered=False,
                     no_answer=True,
@@ -7787,34 +7833,6 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                 failed = sse_type == "failed"
                 if failed:
                     yield _sse({"type": "answer", "content": content})
-                # A turn that ended without a printed answer still carries
-                # its summed counts on the result; save them with the reply.
-                empty_stats = _turn_inference_stats(
-                    None,
-                    answer_event,
-                    result_holder.get("result"),
-                )
-                turn_summary = _turn_summary(
-                    sse_handler,
-                    result_holder.get("agent"),
-                    request.message,
-                    _usage_from_stats(empty_stats),
-                    attached_documents=rag_file_paths,
-                    relayed_location=(
-                        _turn_location(
-                            _ran_on(
-                                model_id,
-                                result_holder.get("route")
-                                or _turn_route(result_holder.get("result")),
-                                result_holder.get("agent"),
-                            )
-                        )
-                        if model_id
-                        else None
-                    ),
-                )
-                # No reply text: spending leaves this turn out.
-                spending.mark_no_reply(turn_summary)
                 turn_retryable = (
                     _turn_retryable(
                         None,

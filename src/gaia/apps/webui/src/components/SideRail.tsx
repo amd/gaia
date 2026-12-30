@@ -10,6 +10,7 @@ import { safeUrlTransform } from '../utils/markdown';
 import type { Message, TurnSummary } from '../types';
 import { pluralKey, type Say } from '../i18n/registry';
 import { tEn, useT, type Translate } from '../i18n/useT';
+import { minimumUsd } from '../utils/format';
 import './SideRail.css';
 import { GATEWAY_PROVIDER } from '../utils/providerText';
 import { visibleName } from './CalendarApproval';
@@ -53,6 +54,7 @@ function costText(summary: TurnSummary, t: Translate = tEn, stopped = false): st
     if (cost.kind === 'local') return t('rail.costLocal');
     if (cost.kind === 'no_reply') return t('rail.costNoReply');
     if (cost.kind === 'unreported') return t(stopped ? 'rail.costUnreportedStopped' : 'rail.costUnreported');
+    if (cost.kind === 'partial' && typeof cost.usd === 'number') return minimumUsd(cost.usd);
     if (cost.kind === 'estimate' && typeof cost.usd === 'number') {
         const usd = cost.usd < 0.01 ? cost.usd.toFixed(4) : cost.usd.toFixed(2);
         // The "$" rides inside the value so the bidi isolate keeps it left of the digits in Arabic.

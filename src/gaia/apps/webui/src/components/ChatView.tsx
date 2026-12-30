@@ -461,7 +461,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
     // Focus input
     useEffect(() => { inputRef.current?.focus(); }, [sessionId]);
 
-    const { contextUsage, refreshContext, showContextUsage } = useContextUsage(sessionId, isStale);
+    const { contextUsage, refreshContext, showContextUsage, streamContext } = useContextUsage(sessionId, isStale);
     const { comparison, comparing, comparingRef, handleRetryWith, handleKeepAnswer, handleCloseComparison, closeForNewTurn } =
         useAnswerComparison({ sessionId, isStreaming, isStale, setMessages, refreshContext, settleDeletes: flushMessageDelete });
 
@@ -992,7 +992,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                 // steps don't leak into the new session's view (#1580).
                 if (isStale()) return;
                 if (event.type === 'context_usage') {
-                    showContextUsage(event as unknown as ContextUsage);
+                    streamContext(event as unknown as ContextUsage);
                     return;
                 }
                 if (event.type === 'speed') {
@@ -1893,7 +1893,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     onUsage={showContextUsage}
                     onDetails={() => revealPanelSection('context')}
                 />
-                <SpendMeter sessionId={sessionId} busy={busy} />
+                <SpendMeter sessionId={sessionId} busy={busy} live={contextUsage?.live} />
             </div>
         </>
     ), [sessionId, retiredAgent, contextUsage, busy, showContextUsage, revealPanelSection]);

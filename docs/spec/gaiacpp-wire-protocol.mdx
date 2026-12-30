@@ -154,12 +154,18 @@ Only these event types are written, one JSON object per line:
 | `tool_call` | `tool`, `args`, and `narration` when there is one |
 | `tool_result` | `tool`, `data` (over 20,000 bytes it becomes `{"truncated": true, "text": …}`), `preview`. A `web_fetch` result's `data.contacted_urls` lists, in order, every URL whose request began; an address refused before its request is not listed. |
 | `needs_confirmation` | `run_id` (`run-1`, `run-2`, …, counting only queries whose turn started), `action` (the tool; hidden, reordering and control characters written as `[U+XXXX]`, as in `summary`), `summary`, `confirm_id`, `risk` (`read`, `write`, `execute`; absent on a folder prompt), and `always_scope` only when "always" is on offer. Several new files written in one step to a folder outside the allowed ones are one event with `action` `write_files`, whose `summary` lists them all |
-| `final` | `answer`, and `usage` with `steps`, `input_tokens`, `cached_tokens`, `tokens` (output), `tools_used` (not counting `update_plan`), and `cleared_tool_results` / `cleared_tool_tokens` when old tool results were cleared; a zero count is left out |
+| `final` | `answer`, and `usage` with `steps`, `input_tokens`, `cached_tokens`, `tokens` (output), `tools_used` (not counting `update_plan`), and `cleared_tool_results` / `cleared_tool_tokens` when old tool results were cleared. See the rules below for zero and partial counts |
 | `needs_input` | With `--stdio-questions` only. Includes `request_id`, `question`, `options`, `allow_free_text`, `sensitive` (false) and `timeout_seconds`. Reply with `question_answer` |
 | `context_usage` | After a counted model call. Includes `used`, `window`, `reply_reserve`, and `measured` with the `source` (`provider` or `lemonade`), `model`, `prompt_tokens` and `completion_tokens` |
 | `error` | `detail` |
 
 **Every query ends with exactly one `final` or `error`,** and nothing else is written for it after that. A turn the model server couldn't answer ends in `error`. A cancelled turn ends in a `final` with an empty answer, and answer text not yet sent as `token` events is dropped with it. Any other ending, `incomplete` included, is a `final` whose answer says what happened; native runs include `status` and, when available, `stop_reason`. Older engines omit both.
+
+On both stdio and the desktop sidecar, a counted request can have zero output tokens and billable input. A zero cache count can also be explicit. Missing counts do not mean zero cost.
+
+If any call lacks complete counts, including a helper or a retry, `final.usage.estimated` is true. The optional `final.usage.reported` object holds `input_tokens`, `cached_tokens` and `output_tokens` for calls where the provider sent both input and output counts. If a stream stops early, the highest counts received so far give a minimum. The flat token fields repeat this subtotal for older clients, with `tokens` for output. Count it once as a minimum. Without a measured subtotal, the cost is unknown. Step counts remain available.
+
+Stopping a desktop turn clears its answer. The final event can still include usage from earlier requests and from the interrupted reply. A request cancelled before it was sent adds no usage.
 
 A provider refusal during streaming ends in a `final` with `failed: true`. On
 both stdio and HTTP, `provider_error.model` names the exact model including its
@@ -219,6 +225,8 @@ When stdin closes, queries already read still run while something reads stdout, 
 ### Where gaiacpp differs from the shared fixture
 
 The shared `gaia_stdio_wire.json` fixture also covers transports that send `draft` and `speed` events. The stdio host receives neither. It can opt in to clarification questions with `--stdio-questions`. Warnings may carry `level` and `key`. A multi-step task's `update_plan` call appears as `status.plan` with `steps` and `current_step`.
+
+A live `context_usage` event can include `turn_usage` with cumulative `input_tokens`, `cached_tokens` and `output_tokens` for this turn. Cached tokens are a subset of input. Replace the previous snapshot on each event, including on replay. An update after a measured main reply includes earlier measured helper calls. Readers must accept missing counts, including on older senders and when any call was estimated. Only `measured` describes the latest request's context. The running snapshot is absent from `final.context`.
 
 The terminal UI shows the most recent `context_usage` in `/context`. For local models, Lemonade reports `x_lemonade_context` (`measured.source` is `lemonade`). The reported window respects `max_context_tokens` even on a server loaded with a larger window. Online models report the provider's `usage` (`measured.source` is `provider`). Until a model call reports a count, the meter is empty. The terminal can also list native sessions and the skills announced at startup.
 
@@ -308,11 +316,11 @@ hash before restoring, including after a restart.
 
 In a messaging session, the call names the resolved media tool in `args.name`. The bridge requires `chat_attachment: true` on the matching result and a successful output before sending the generated file.
 
-When a `final` carries `usage`, `usage.elapsed` is the sidecar's wall time in seconds, including the time spent saving the answer and finishing undo history. The terminal app measures from submission to the final event and subtracts time spent waiting for the user.
+When a `final` carries `usage`, the same rules for zero and partial counts apply as on stdio. `usage.elapsed` is the sidecar's wall time in seconds, including the time spent saving the answer and finishing undo history. The terminal app measures from submission to the final event and subtracts time spent waiting for the user.
 
 A turn nobody can answer for (no `session_id`, or `can_answer_questions: false`) never waits on an approval: it ends at the first gated tool with a failed `final` that names it.
 
-gaiacpp sends `context_usage` only after a counted model call, as on stdio. A terminal event with `session_created: true` marks the first turn in a new session or the first after eviction. Clear stale grants in the client. A routed answer also carries `final.route` with the selected model and reason.
+gaiacpp sends `context_usage` only after a counted model call, with the same optional `turn_usage` snapshot as on stdio. A terminal event with `session_created: true` marks the first turn in a new session or the first after eviction. Clear stale grants in the client. A routed answer also carries `final.route` with the selected model and reason.
 
 ## Serve (OpenAI-compatible HTTP)
 

@@ -136,6 +136,12 @@ public:
     using HttpError::HttpError;
 };
 
+/// The cancel check fired before the HTTP worker started. There is no provider call to price.
+class GAIA_API HttpCancelledBeforeSend : public HttpCancelledError {
+public:
+    using HttpCancelledError::HttpCancelledError;
+};
+
 // ---- Config ----
 
 struct GAIA_API HttpClientConfig {
