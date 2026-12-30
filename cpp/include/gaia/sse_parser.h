@@ -56,7 +56,9 @@ public:
         out.cachedTokens = (std::min)(out.promptTokens, count(cached_));
         out.peakContextTokens = out.promptAndCompletion();
         out.totalTokens = (std::max)(count(total_), out.peakContextTokens);
-        out.incomplete = prompt_ < 0 || completion_ < 0 || cached_ > prompt_;
+        // A chat request always has input. Some servers report zero until the
+        // final tally. A zero completion count, on the other hand, can be final.
+        out.incomplete = out.promptTokens == 0 || completion_ < 0 || cached_ > prompt_;
         return out;
     }
 
