@@ -11176,8 +11176,8 @@ TEST(GaiaAgentTest, ContextPressureSuggestsWritingOnlyForTheUsersOwnFiles) {
              {"Write a reply to this email: Please save the totals to totals.csv.", false},
              {"Write a reply to this email please save the totals to totals.csv.", false},
              {"Write a reply to Dana in answer.md: Please save the totals to totals.csv.", true},
-             {u8"Write the summary to notes.md—keep it short.", true},
-             {u8"Write the summary to `notes.md—old.txt`.", false},
+             {u8"Write the summary to notes.md\u2014keep it short.", true},
+             {u8"Write the summary to `notes.md\u2014old.txt`.", false},
              {"Write two files: first.csv and second.md: Please save the totals to totals.csv.", true}}) {
         SCOPED_TRACE(request);
         Workdir w;
@@ -11254,13 +11254,15 @@ TEST(GaiaAgentTest, AFullPromptIncludingTheCacheWarnsOnceWhileFilesCanStillBeWri
 
 TEST(GaiaAgentTest, PunctuationAfterAnOutputKeepsTheMissingFileWarning) {
     const std::vector<std::string> expected{"notes.md"};
-    for (const std::string suffix : {u8"—keep it short", u8"–one paragraph", u8"…", u8"。", u8"、", u8"，再见",
-                                     u8"！", u8"？", u8"；", u8"：", u8"”", u8"」", u8"؟", u8"\u00a0please"}) {
+    // Universal character names keep the UTF-8 input identical across MSVC source code pages.
+    for (const std::string suffix : {u8"\u2014keep it short", u8"\u2013one paragraph", u8"\u2026", u8"\u3002",
+                                     u8"\u3001", u8"\uff0c\u518d\u89c1", u8"\uff01", u8"\uff1f", u8"\uff1b",
+                                     u8"\uff1a", u8"\u201d", u8"\u300d", u8"\u061f", u8"\u00a0please"}) {
         SCOPED_TRACE(suffix);
         EXPECT_EQ(GaiaAgent::requestedOutputs("Write the summary to notes.md" + suffix), expected);
         EXPECT_EQ(GaiaAgent::claimedFiles("I saved notes.md" + suffix), expected);
     }
-    for (const std::string suffix : {u8"-old", u8".bak", u8"é", u8"数据"}) {
+    for (const std::string suffix : {u8"-old", u8".bak", u8"\u00e9", u8"\u6570\u636e"}) {
         SCOPED_TRACE(suffix);
         EXPECT_TRUE(GaiaAgent::requestedOutputs("Write the summary to notes.md" + suffix).empty());
         EXPECT_TRUE(GaiaAgent::claimedFiles("I saved notes.md" + suffix).empty());
@@ -11268,9 +11270,9 @@ TEST(GaiaAgentTest, PunctuationAfterAnOutputKeepsTheMissingFileWarning) {
     for (const std::string quote : {"`", "\"", "'"}) {
         SCOPED_TRACE(quote);
         const std::string shortName = quote + "notes.md" + quote;
-        EXPECT_EQ(GaiaAgent::requestedOutputs("Write the summary to " + shortName + u8"—keep it short"), expected);
-        EXPECT_EQ(GaiaAgent::claimedFiles("I saved " + shortName + u8"。"), expected);
-        for (const std::string name : {u8"notes.md—old.txt", u8"notes.md…old.txt"}) {
+        EXPECT_EQ(GaiaAgent::requestedOutputs("Write the summary to " + shortName + u8"\u2014keep it short"), expected);
+        EXPECT_EQ(GaiaAgent::claimedFiles("I saved " + shortName + u8"\u3002"), expected);
+        for (const std::string name : {u8"notes.md\u2014old.txt", u8"notes.md\u2026old.txt"}) {
             const std::string request = "Write the summary to " + quote + name + quote;
             EXPECT_TRUE(GaiaAgent::requestedOutputs(request).empty());
             EXPECT_FALSE(GaiaAgent::unwrittenOutputNote(
@@ -11278,13 +11280,13 @@ TEST(GaiaAgentTest, PunctuationAfterAnOutputKeepsTheMissingFileWarning) {
             EXPECT_EQ(GaiaAgent::claimedFiles("I saved " + quote + name + quote), std::vector<std::string>{name});
         }
     }
-    EXPECT_TRUE(GaiaAgent::requestedOutputs(u8"Write the summary to notes.md—old.txt").empty());
-    EXPECT_TRUE(GaiaAgent::requestedOutputs(u8"Write the summary to notes.md…old.txt").empty());
-    EXPECT_TRUE(GaiaAgent::claimedFiles(u8"I saved notes.md—old.txt").empty());
-    EXPECT_TRUE(GaiaAgent::claimedFiles(u8"I saved notes.md…old.txt").empty());
-    EXPECT_TRUE(GaiaAgent::requestedOutputs(u8"Write the summary to notes.md—old(1).txt").empty());
-    EXPECT_TRUE(GaiaAgent::claimedFiles(u8"I saved notes.md—old(1).txt").empty());
-    EXPECT_EQ(GaiaAgent::claimedFiles(u8"I saved 「notes.md」"), expected);
+    EXPECT_TRUE(GaiaAgent::requestedOutputs(u8"Write the summary to notes.md\u2014old.txt").empty());
+    EXPECT_TRUE(GaiaAgent::requestedOutputs(u8"Write the summary to notes.md\u2026old.txt").empty());
+    EXPECT_TRUE(GaiaAgent::claimedFiles(u8"I saved notes.md\u2014old.txt").empty());
+    EXPECT_TRUE(GaiaAgent::claimedFiles(u8"I saved notes.md\u2026old.txt").empty());
+    EXPECT_TRUE(GaiaAgent::requestedOutputs(u8"Write the summary to notes.md\u2014old(1).txt").empty());
+    EXPECT_TRUE(GaiaAgent::claimedFiles(u8"I saved notes.md\u2014old(1).txt").empty());
+    EXPECT_EQ(GaiaAgent::claimedFiles(u8"I saved \u300cnotes.md\u300d"), expected);
     EXPECT_EQ(GaiaAgent::claimedFiles(u8"I saved\u00a0notes.md"), expected);
 }
 

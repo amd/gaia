@@ -700,6 +700,28 @@ TEST(AgentStreaming, ANamelessCallCountsAgainstTheTurnBudgetBeforeAskingAgain) {
     EXPECT_EQ(r["llm_calls"], 1);
 }
 
+TEST(AgentStreaming, AnEarlyZeroBeforeAnUnfinishedReplyAndItsRetryIsAMinimum) {
+    bench::MockLlmServer mock;
+    AgentConfig cfg = streamingCfgFor(mock);
+    cfg.headless = true;
+    cfg.llmRetries = 1;
+    const std::string initial =
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":73,\"completion_tokens\":0}}\n\n";
+    mock.pushSseStream(initial + streamedDelta({{"reasoning_content", "Thinking past the first count"}}));
+    const std::string finalCount =
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":30,\"completion_tokens\":3}}\n\n";
+    mock.pushSseStream(streamedDelta({{"content", "Done"}}, "stop") + finalCount + "data: [DONE]\n\n");
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const auto r = agent.processQuery("go");
+    ASSERT_EQ(mock.requestCount(), 2) << r.dump();
+    EXPECT_EQ(r.at("result"), "Done");
+    const auto& usage = r.at("usage");
+    ASSERT_TRUE(usage.value("estimated", false)) << usage;
+    EXPECT_EQ(usage.at("reported").at("input_tokens"), 103);
+    EXPECT_EQ(usage.at("reported").at("output_tokens"), 3);
+}
+
 TEST(AgentStreaming, LostTerminatorCountsCachedTokensOnceAlongsideTheSuccessfulRetry) {
     bench::MockLlmServer mock;
     AgentConfig cfg = streamingCfgFor(mock);
@@ -6033,13 +6055,19 @@ TEST(AgentHeadlessChecks, AModelCallEndsWithTheTimeLimit) {
     mock.pushDelayedResponse(answerReply("Too late."), 200, 9000);
     AgentConfig cfg = cfgFor(mock);
     cfg.headless = true;
+    cfg.stepBudgetNotices = false;  // Isolate the timed-out request from a separate closing answer.
     cfg.timeLimitSec = 3;
     ResilienceAgent agent(cfg);
     agent.initForTest();
     const auto started = std::chrono::steady_clock::now();
-    agent.processQuery("fix it");
+    const auto result = agent.processQuery("fix it");
     const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
     EXPECT_LT(took, 7.0) << "the call waited past the 3 s limit";
+    ASSERT_EQ(mock.requestCount(), 1);
+    EXPECT_EQ(result.value("stop_reason", ""), "time") << result.dump();
+    ASSERT_TRUE(result.contains("usage")) << result.dump();
+    EXPECT_TRUE(result.at("usage").value("estimated", false));
+    EXPECT_FALSE(result.at("usage").contains("reported"));
 }
 
 // A reply that keeps streaming never trips the read timeout: it is stopped at the time limit by

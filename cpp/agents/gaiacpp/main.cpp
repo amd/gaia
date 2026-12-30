@@ -2642,7 +2642,12 @@ int runPrint(const Cli& cli) {
             out["session_error"] = sessionSaveError;
         }
     }
-    if (result.contains("usage")) out["usage"] = usage;
+    // A turn can carry an internal "estimated" flag without any counts.
+    // In print mode an absent usage object means the server sent none.
+    if (usage.value("total_tokens", 0) > 0 || usage.value("prompt_tokens", 0) > 0 ||
+        usage.value("completion_tokens", 0) > 0 || usage.contains("reported")) {
+        out["usage"] = usage;
+    }
     if (helpers.value("runs", 0) > 0) out["helpers"] = helpers;
     if (result.value("caveats_only", false)) out["caveats_only"] = true;
     if (!schemaErrors.empty()) out["schema_errors"] = schemaErrors;

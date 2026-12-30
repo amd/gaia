@@ -1835,17 +1835,21 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             const bool visible = draftShown || !shown.empty();
             replyBegan_ = acted || visible;
             const auto* stopped = dynamic_cast<const CancelledChatStream*>(&e);
-            const auto* broken = dynamic_cast<const IncompleteChatStream*>(&e);
-            const auto usage = stopped ? stopped->usage : broken ? broken->usage : UsageStats{};
+            const auto* cut = dynamic_cast<const IncompleteChatStream*>(&e);
+            auto streamUsage = stopped ? stopped->usage : cut ? cut->usage : UsageStats{};
             if (pastCallCutoff() && !cancelRequested()) {
                 if (!accumulated.empty()) console_->printStreamEnd();
-                throw TimeLimitReached("the model was still replying when the time limit came", accumulated, usage);
+                // A deadline before dispatch leaves the previous total exact.
+                if (!stopped && !cut && !dynamic_cast<const HttpCancelledBeforeSend*>(&e)) {
+                    streamUsage.markIncomplete();
+                }
+                throw TimeLimitReached("the model was still replying when the time limit came", accumulated, streamUsage);
             }
             if (reasoningStopped_.exchange(false) && !cancelRequested() && accumulated.empty() && !acted) {
                 throw ReasoningBudgetSpent("stopped after about " + std::to_string(reasonedBytes / 4) +
                                                " tokens of reasoning with no answer or tool call",
                                            static_cast<int>(reasonedBytes / 4), reasoningTail(reasonedText, kTailBytes),
-                                           stoppedUsage(usage));
+                                           stoppedUsage(streamUsage));
             }
             // A flood of tool calls is a discarded reply, whatever text came with it.
             if (dynamic_cast<const ToolCallFlood*>(&e)) {
@@ -1867,7 +1871,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                              : std::string("The model's reply was cut off after part of it was already shown (") + e.what() +
                                    "). The request was not sent again, because the text already shown would repeat. "
                                    "Check the connection to the model server, then send your message again.",
-                accumulated, dropped.empty() ? replyCutCause(e, cfg.baseUrl) : dropped, !dropped.empty(), usage);
+                accumulated, dropped.empty() ? replyCutCause(e, cfg.baseUrl) : dropped, !dropped.empty(), streamUsage);
         }
 
         // The whole stream may arrive before the stop is seen. Past the budget with no answer and no
@@ -1962,8 +1966,12 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     std::string responseBody;
     try {
         responseBody = lemonade_.chatCompletions(requestBody, timeoutSec);
-    } catch (const std::exception&) {
-        if (pastCallCutoff() && !cancelRequested()) {
+    } catch (const std::exception& e) {
+        const bool cancelled = cancelRequested();
+        if (cancelled || pastCallCutoff()) {
+            // A non-streaming call has no counters until its response arrives.
+            if (!dynamic_cast<const HttpCancelledBeforeSend*>(&e)) discardedUsage_.markIncomplete();
+            if (cancelled) throw;
             throw TimeLimitReached("the model had not replied when the time limit came");
         }
         throw;
@@ -2540,6 +2548,7 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
         const auto spent = chargedTokens(usage);
         budget_.addTokens(spent);
         if (paidBy_) paidBy_->addTokens(spent);
+        if (usage.promptTokens <= 0) discardedUsage_.markIncomplete();
         discardedUsage_ += usage;
         if (spent) logStep({{"kind", "discarded_reply"}, {"usage", usage.toJson()}});
     };
@@ -2604,7 +2613,9 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
             // Neither a deadline nor a user stop retries the request. Include
             // any counts received before the stop exactly once in the turn.
             if (const auto* timed = dynamic_cast<const TimeLimitReached*>(&e)) {
-                countDiscarded(timed->usage);
+                if (timed->usage.incomplete || timed->usage.promptTokens > 0 || timed->usage.totalTokens > 0) {
+                    countDiscarded(timed->usage);
+                }
                 throw;
             }
             if (const auto* stopped = dynamic_cast<const CancelledChatStream*>(&e)) {

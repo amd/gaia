@@ -644,8 +644,30 @@ TEST_F(GaiacppCli, CountersAreZeroWhenTheServerReportsNoUsage) {
     EXPECT_EQ(out["num_llm_calls"], 1);
     EXPECT_EQ(out["input_tokens"], 0);
     EXPECT_EQ(out["cached_tokens"], 0);
+    EXPECT_EQ(out["output_tokens"], 0);
     EXPECT_EQ(out["peak_context_tokens"], 0);
     EXPECT_FALSE(out.contains("usage"));
+}
+
+TEST_F(GaiacppCli, ACountedInputWithZeroOutputSurvivesAMissingReport) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(toolCall("file_read", R"({"path":"note.txt"})"), 120, 90, 0));
+    mock.pushResponse(json{{"choices", json::array({{{"message", finalAnswer("ok")}}})}}.dump());
+    const fs::path log = dir_ / "partial.jsonl";
+    const gaia::ProcessResult r = run(mock, log.string());
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    const json out = json::parse(r.stdout_output);
+    EXPECT_EQ(out.at("num_llm_calls"), 2);
+    EXPECT_EQ(out.at("input_tokens"), 120);
+    EXPECT_EQ(out.at("cached_tokens"), 90);
+    EXPECT_EQ(out.at("output_tokens"), 0);
+    const auto& usage = out.at("usage");
+    EXPECT_TRUE(usage.value("estimated", false)) << usage;
+    EXPECT_EQ(usage.at("reported"), (json{{"input_tokens", 120}, {"cached_tokens", 90}, {"output_tokens", 0}}));
+    std::ifstream in(log);
+    std::string line;
+    ASSERT_TRUE(static_cast<bool>(std::getline(in, line)));
+    EXPECT_EQ(json::parse(line).at("usage"), usage);
 }
 
 TEST_F(GaiacppCli, AnUnreachableMcpServerStopsTheRunUnlessMarkedOptional) {
