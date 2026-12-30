@@ -559,6 +559,35 @@ TEST_F(FileToolsTest, FileWrite_BasicWrite) {
     EXPECT_EQ(readFile(path), "Hello, world!");
 }
 
+TEST_F(FileToolsTest, FileWrite_AppendAndEditLeaveUtf16Intact) {
+    int i = 0;
+    for (const auto& raw : {std::string("\xFF\xFE" "A\0", 4), std::string("\xFE\xFF\0" "A", 4),
+                            std::string("A\0", 2), std::string("\0A", 2)}) {
+        const auto path = writeFile("encoded" + std::to_string(++i) + ".txt", raw);
+        const auto append = FileIOTools::fileWrite().callback(
+            {{"path", path}, {"append", true}, {"new_line", true}, {"content", "Z"}});
+        EXPECT_EQ(append.value("error_type", ""), "encoding") << append;
+        EXPECT_EQ(readFile(path), raw);
+        const auto edit = FileIOTools::fileEdit().callback(
+            {{"path", path}, {"old_string", "A"}, {"new_string", "ZZ"}});
+        EXPECT_EQ(edit.value("error_type", ""), "encoding") << edit;
+        EXPECT_EQ(readFile(path), raw);
+    }
+}
+
+TEST_F(FileToolsTest, FileWrite_AppendDoesNotMixLegacyAndUtf8Bytes) {
+    const auto path = writeFile("latin.txt", "caf\xe9");
+    const auto append = FileIOTools::fileWrite().callback;
+    const json result = append({{"path", path}, {"append", true}, {"content", "\xc3\xa9"}});
+    EXPECT_EQ(result.value("error_type", ""), "encoding");
+    EXPECT_EQ(readFile(path), "caf\xe9");
+    EXPECT_TRUE(append({{"path", path}, {"append", true}, {"content", "!"}}).value("success", false));
+    EXPECT_EQ(readFile(path), "caf\xe9!");
+    const auto utf8 = writeFile("utf8.txt", "caf\xc3\xa9");
+    EXPECT_TRUE(append({{"path", utf8}, {"append", true}, {"content", "\xc3\xa9"}}).value("success", false));
+    EXPECT_EQ(readFile(utf8), "caf\xc3\xa9\xc3\xa9");
+}
+
 TEST_F(FileToolsTest, FileWrite_AppendWritesALongFileInParts) {
     std::string path = (tempDir_ / "sub" / "parts.py").string();
     ToolInfo tool = FileIOTools::fileWrite();

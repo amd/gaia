@@ -700,6 +700,33 @@ TEST(AgentStreaming, ANamelessCallCountsAgainstTheTurnBudgetBeforeAskingAgain) {
     EXPECT_EQ(r["llm_calls"], 1);
 }
 
+TEST(AgentStreaming, LostTerminatorCountsCachedTokensOnceAlongsideTheSuccessfulRetry) {
+    bench::MockLlmServer mock;
+    AgentConfig cfg = streamingCfgFor(mock);
+    cfg.headless = true;
+    cfg.llmRetries = 1;
+    const auto callBody = json::parse(call("c1", "add", R"({"a":1,"b":2})"));
+    const std::string first =
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":20,\"prompt_tokens_details\":{\"cached_tokens\":8}}}\n\n";
+    const std::string emitted = "data: {\"choices\":[],\"usage\":{\"completion_tokens\":3}}\n\n";
+    mock.pushSseStream(streamedDelta(callBody["choices"][0]["message"], "tool_calls") + first + emitted + first);
+    const std::string second =
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":30,\"prompt_tokens_details\":{\"cached_tokens\":9}}}\n\n";
+    mock.pushSseStream(streamedDelta({{"content", "Done"}}, "stop") + second + emitted + emitted + "data: [DONE]\n\n");
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const auto r = agent.processQuery("go");
+    EXPECT_TRUE(agent.executed.empty());
+    ASSERT_EQ(mock.requestCount(), 2) << r.dump();
+    EXPECT_EQ(r.at("result"), "Done");
+    const auto& usage = r.at("usage");
+    EXPECT_EQ(usage.at("prompt_tokens"), 50);
+    EXPECT_EQ(usage.at("completion_tokens"), 6);
+    EXPECT_EQ(usage.at("total_tokens"), 56);
+    EXPECT_EQ(usage.at("cached_tokens"), 17);
+    EXPECT_FALSE(usage.value("estimated", false));
+}
+
 TEST(AgentStreaming, AnInterruptedCallCountsOnceAgainstTheBudgetBeforeARetry) {
     for (const bool malformed : {false, true}) {
         SCOPED_TRACE(malformed);
@@ -1246,20 +1273,47 @@ TEST(AgentResilience, ContextOverflowElidesOldOutputAndRetries) {
     EXPECT_EQ(stubs, 1) << "all but the two newest outputs are elided";
 }
 
+TEST(AgentResilience, AFullWindowCannotSpendPastTheTurnBudgetOnARetry) {
+    bench::MockLlmServer mock;
+    for (const char* id : {"c1", "c2", "c3"}) mock.pushResponse(call(id, "big", "{}"));
+    json partial = json::parse(answer("Cut short"));
+    partial["choices"][0]["finish_reason"] = "length";
+    partial["usage"] = {{"prompt_tokens", 31000}, {"completion_tokens", 1768}, {"total_tokens", 32768}};
+    mock.pushResponse(partial.dump());
+    mock.pushResponse(answer("Unexpected retry"));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.maxToolResultChars = 3000;
+    cfg.contextSize = 32768;
+    cfg.maxTokens = 4096;
+    cfg.maxTurnTokens = 20000;
+    cfg.headless = true;
+    cfg.contextEviction = "off";
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const auto result = agent.processQuery("go");
+    EXPECT_EQ(mock.requestCount(), 4);
+    EXPECT_EQ(result.at("status"), "incomplete") << result.dump();
+    EXPECT_EQ(result.at("stop_reason"), "token_limit_reached");
+    EXPECT_GE(result.at("usage").at("total_tokens").get<int>(), 32768);
+}
+
 // A reply that stopped because the window was full is asked for again with older output out of the
 // way; one that used its own limit is not the window's doing, so the history stays as it is.
 TEST(AgentResilience, AReplyCutOffByAFullWindowIsAskedAgainWithRoomMade) {
-    const auto cutOff = [](int prompt, int completion) {
+    const auto cutOff = [](long long prompt, int completion) {
         json r = json::parse(answer("Half of the ans"));
         r["choices"][0]["finish_reason"] = "length";
         r["usage"] = {{"prompt_tokens", prompt}, {"completion_tokens", completion},
                       {"total_tokens", prompt + completion}};
         return r.dump();
     };
-    for (const bool full : {true, false}) {
+    // A bad counter must never wrap to a negative sum, including on Windows.
+    for (const long long prompt : {31000LL, 9000LL, 3'000'000'000LL}) {
+        SCOPED_TRACE(prompt);
+        const bool full = prompt >= 31000;
         bench::MockLlmServer mock;
         for (const char* id : {"c1", "c2", "c3"}) mock.pushResponse(call(id, "big", "{}"));
-        mock.pushResponse(full ? cutOff(31000, 1768) : cutOff(9000, 4096));
+        mock.pushResponse(cutOff(prompt, full ? 1768 : 4096));
         for (int i = 0; i < 3; ++i) mock.pushResponse(answer("The whole answer."));  // checks may ask again
         AgentConfig cfg = cfgFor(mock);
         cfg.maxToolResultChars = 3000;
@@ -2882,6 +2936,59 @@ TEST(AgentResilience, StepLoggerSeesEachModelAndToolCallAsItHappens) {
     EXPECT_EQ(toolLine["args_bytes"], 13);
 }
 
+TEST(AgentResilience, StepLoggerCountsPrivateFieldsWithoutRetainingTheirText) {
+    bench::MockLlmServer mock;
+    json first = json::parse(answer("Done."));
+    first["usage"] = {{"prompt_tokens", 18}, {"completion_tokens", 7}, {"total_tokens", 25},
+                       {"completion_tokens_details", {{"reasoning_tokens", 5}}}};
+    first["choices"][0]["message"]["reasoning_content"] = "unlogged-123";
+    mock.pushResponse(first.dump());
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = false;
+    cfg.resendReasoning = false;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    std::vector<json> llm;
+    agent.setStepLogger([&](const json& step) {
+        if (step.value("kind", "") == "llm") llm.push_back(step);
+    });
+    EXPECT_EQ(agent.processQuery("go")["result"], "Done.");
+    ASSERT_EQ(llm.size(), 1u);
+    EXPECT_EQ(llm[0]["max_tokens"], json::parse(mock.receivedBodies()[0])["max_tokens"]);
+    EXPECT_EQ(llm[0]["reasoning_bytes"], 12);
+    EXPECT_EQ(llm[0]["reasoning_tokens"], 5);
+    EXPECT_EQ(llm[0]["prior_reasoning_bytes"], 0);
+    EXPECT_EQ(llm[0]["tool_argument_bytes"], 0);
+    EXPECT_FALSE(llm[0].contains("first_tool_s"));
+    EXPECT_EQ(llm[0].dump().find("unlogged-123"), std::string::npos);
+}
+
+TEST(AgentResilience, StepLoggerKeepsSplitCountsAndTheLastNonemptyStop) {
+    bench::MockLlmServer mock;
+    auto cfg = streamingCfgFor(mock);
+    cfg.reasoningEffort = "low";
+    auto first = delta({{"content", "Done."}}, "stop");
+    first["usage"] = {{"prompt_tokens", 120}, {"prompt_tokens_details", {{"cached_tokens", 100}}}};
+    auto second = delta(json::object(), "");
+    second["usage"] = {{"completion_tokens", 14}, {"completion_tokens_details", {{"reasoning_tokens", 0}}}};
+    mock.pushSseStream(sse({first, second, second, {{"usage", json::object()}}}));
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    std::vector<json> calls;
+    agent.setStepLogger([&](const json& item) {
+        if (item.value("kind", "") == "llm") calls.push_back(item);
+    });
+    const auto result = agent.processQuery("go");
+    EXPECT_EQ(result["result"], "Done.") << result;
+    ASSERT_EQ(calls.size(), 1u);
+    EXPECT_EQ(calls[0]["input_tokens"], 120);
+    EXPECT_EQ(calls[0]["cached_tokens"], 100);
+    EXPECT_EQ(calls[0]["output_tokens"], 14);
+    EXPECT_EQ(calls[0]["reasoning_tokens"], 0);
+    EXPECT_EQ(calls[0]["reasoning_effort"], "low");
+    EXPECT_EQ(calls[0]["finish_reason"], "stop");
+}
+
 TEST(AgentResilience, StepLoggerSaysWhatEachReplyAskedForAndWhyAToolFailed) {
     bench::MockLlmServer mock;
     mock.pushResponse(call("c1", "add", "{}"));
@@ -3048,11 +3155,11 @@ TEST(AgentResilience, AReplyOfPlaceholderTokensStopsTheTurnWithoutRetrying) {
     EXPECT_EQ(mock.requestCount(), 1) << "the same server would return the same noise";
 }
 
-TEST(AgentResilience, ACallCutOffWhilePastingRowsGetsAScriptExample) {
+TEST(AgentResilience, ACommandCutOffWhilePastingRowsGetsAFileBasedAlternative) {
     bench::MockLlmServer mock;
     std::string rows = "python -c \\\"import io\\ndata='''region,product,revenue\\n";
     for (int i = 0; i < 40; ++i) rows += "North,P" + std::to_string(i) + "," + std::to_string(i * 10) + "\\n";
-    const json fn = {{"name", "add"}, {"arguments", "{\"command\": \"" + rows}};
+    const json fn = {{"name", "bash_execute"}, {"arguments", "{\"command\": \"" + rows}};
     const json call = {{"id", "c1"}, {"type", "function"}, {"function", fn}};
     const json msg = {{"role", "assistant"}, {"content", nullptr}, {"tool_calls", json::array({call})}};
     const json cut = {{"choices", json::array({{{"message", msg}, {"finish_reason", "length"}}})}};
@@ -3063,12 +3170,17 @@ TEST(AgentResilience, ACallCutOffWhilePastingRowsGetsAScriptExample) {
     agent.processQuery("total the revenue");
     ASSERT_EQ(mock.receivedBodies().size(), 2u);
     EXPECT_NE(mock.receivedBodies()[1].find("pasting rows of data"), std::string::npos);
-    EXPECT_NE(mock.receivedBodies()[1].find("pd.read_csv"), std::string::npos);
+    EXPECT_NE(mock.receivedBodies()[1].find("open the original file by path"), std::string::npos);
+    EXPECT_NE(mock.receivedBodies()[1].find("write a script in parts"), std::string::npos);
+    EXPECT_EQ(mock.receivedBodies()[1].find("append set to true"), std::string::npos);
 }
 
 TEST(AgentResilience, AFileWriteCutOffIsToldToWriteInParts) {
     bench::MockLlmServer mock;
-    const json fn = {{"name", "file_write"}, {"arguments", "{\"path\": \"tests/test_big.py\", \"content\": \"import pytest\n"}};
+    // Repeated commas in source code used to trigger an unrelated spreadsheet hint.
+    std::string source = R"({"path":"renderer.js","content":")";
+    for (int i = 0; i < 20; ++i) source += "draw(x, y, z);\\n";
+    const json fn = {{"name", "file_write"}, {"arguments", source}};
     const json call = {{"id", "c1"}, {"type", "function"}, {"function", fn}};
     const json msg = {{"role", "assistant"}, {"content", nullptr}, {"tool_calls", json::array({call})}};
     const json cut = {{"choices", json::array({{{"message", msg}, {"finish_reason", "length"}}})}};
@@ -3080,6 +3192,7 @@ TEST(AgentResilience, AFileWriteCutOffIsToldToWriteInParts) {
     ASSERT_EQ(mock.receivedBodies().size(), 2u);
     EXPECT_NE(mock.receivedBodies()[1].find("append set to true"), std::string::npos);
     EXPECT_EQ(mock.receivedBodies()[1].find("pasting rows of data"), std::string::npos);
+    EXPECT_EQ(mock.receivedBodies()[1].find("pd.read_csv"), std::string::npos);
 }
 
 namespace {
@@ -3777,6 +3890,41 @@ std::string addCallSse() {
     return sse({delta(fields, "tool_calls")});
 }
 }  // namespace
+
+TEST(AgentStreaming, DuplicateIdsRejectTheBatchBeforeDispatchAndAllowACorrection) {
+    for (const bool stream : {false, true}) {
+        SCOPED_TRACE(stream);
+        bench::MockLlmServer mock;
+        auto cfg = stream ? streamingCfgFor(mock) : cfgFor(mock);
+        cfg.llmRetries = 0;
+        auto batch = json::parse(call("c1", "add", R"({"a":1,"b":2})"));
+        auto& message = batch["choices"][0]["message"];
+        auto& calls = message["tool_calls"];
+        calls[0]["index"] = 0;
+        auto other = calls[0];
+        other["index"] = 1;
+        other["function"]["arguments"] = R"({"a":3,"b":4})";
+        calls.push_back(other);
+        if (stream) {
+            mock.pushSseStream(streamedDelta(message, "tool_calls") + "data: [DONE]\n\n");
+            mock.pushSseStream(addCallSse());
+            mock.pushSseStream(streamedAnswer("The sum is 3."));
+        } else {
+            mock.pushResponse(batch.dump());
+            mock.pushResponse(call("c1", "add", R"({"a":1,"b":2})"));
+            mock.pushResponse(answer("The sum is 3."));
+        }
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        const auto result = agent.processQuery("add 1 and 2");
+        EXPECT_EQ(result["status"], "success") << result.dump();
+        EXPECT_EQ(agent.executed, std::vector<std::string>{"add"});
+        ASSERT_EQ(mock.requestCount(), 3);
+        EXPECT_NE(lastSent(mock, 1).find("share an ID"), std::string::npos);
+        const auto retry = json::parse(mock.receivedBodies().at(1))["messages"].dump();
+        EXPECT_EQ(retry.find(R"("id":"c1")"), std::string::npos);
+    }
+}
 
 TEST(AgentStreaming, ACompleteNamelessCallKeepsItsPreambleAndAsksForACorrection) {
     bench::MockLlmServer mock;
@@ -4947,8 +5095,19 @@ TEST(AgentReasoningBudget, AThinkPastTheBudgetIsStoppedAndTheModelAskedToAct) {
     cfg.reasoningBudget = 1000;  // about 4000 bytes
     ResilienceAgent agent(cfg);
     agent.initForTest();
+    std::vector<json> lines;
+    agent.setStepLogger([&](const json& step) {
+        if (step.value("kind", "") == "llm") lines.push_back(step);
+    });
     json r = agent.processQuery("go");
     EXPECT_EQ(r["result"], "Acted.") << r.dump();
+    ASSERT_EQ(lines.size(), 2u);
+    EXPECT_EQ(lines[0]["reasoning_budget"], 1000);
+    EXPECT_EQ(lines[0]["reasoning_stopped"], true);
+    EXPECT_EQ(lines[0]["usage_estimated"], true);
+    EXPECT_GT(lines[0]["reasoning_bytes"].get<size_t>(), 4000u);
+    EXPECT_EQ(lines[1]["reasoning_stopped"], false);
+    EXPECT_EQ(lines[1]["reasoning_bytes"], 2000);
     EXPECT_EQ(r["status"], "success");
     ASSERT_EQ(mock.requestCount(), 2);
     const std::string nudge = lastUserText(mock.receivedBodies()[1]);
@@ -5042,11 +5201,22 @@ TEST(AgentReasoningBudget, AReplyThatHasBegunToActIsNotStopped) {
     AgentConfig cfg = cfgFor(mock);
     cfg.streaming = true;
     cfg.reasoningBudget = 1000;
+    cfg.resendReasoning = true;
     ResilienceAgent agent(cfg);
     agent.initForTest();
+    std::vector<json> lines;
+    agent.setStepLogger([&](const json& step) {
+        if (step.value("kind", "") == "llm") lines.push_back(step);
+    });
     json r = agent.processQuery("go");
     EXPECT_EQ(r["result"], "Done.") << r.dump();
     EXPECT_EQ(mock.requestCount(), 2);
+    ASSERT_EQ(lines.size(), 2u);
+    EXPECT_TRUE(lines[0].contains("first_tool_s"));
+    EXPECT_EQ(lines[0]["tool_argument_bytes"], 7);
+    EXPECT_EQ(lines[0]["reasoning_bytes"], 20000);
+    EXPECT_FALSE(lines[1].contains("first_tool_s"));
+    EXPECT_EQ(lines[1]["prior_reasoning_bytes"], 20000);
     EXPECT_EQ(lastUserText(mock.receivedBodies()[1]).find("reasoning ran past"), std::string::npos);
 }
 

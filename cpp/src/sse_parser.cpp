@@ -4,9 +4,6 @@
 #include "gaia/sse_parser.h"
 #include "gaia/json_utils.h"
 
-#include <algorithm>
-#include <limits>
-
 namespace gaia {
 
 namespace {
@@ -17,17 +14,7 @@ struct UnusableArguments {};
 SseParser::SseParser(TokenCallback cb) : callback_(std::move(cb)) {}
 
 UsageStats SseParser::reportedUsage() const {
-    // A repeated usage event reports the same work. Don't add it twice.
-    const auto count = [](double n) {
-        constexpr double maxCount = (std::numeric_limits<int>::max)();
-        return static_cast<int>(std::clamp(n, 0.0, maxCount));
-    };
-    UsageStats usage;
-    usage.promptTokens = count(highestUsage_[0]);
-    usage.completionTokens = count(highestUsage_[1]);
-    usage.peakContextTokens = count(double(usage.promptTokens) + usage.completionTokens);
-    usage.totalTokens = (std::max)(count(highestUsage_[2]), usage.peakContextTokens);
-    return usage;
+    return usage_.counts();
 }
 
 bool SseParser::feed(const char* data, size_t len) {
@@ -112,19 +99,7 @@ void SseParser::processData(const std::string& payload) {
         }
 
         // Only a count above any seen before is progress; resent, reordered or falling counts are not.
-        if (j.contains("usage") && j["usage"].is_object()) {
-            const auto& usage = j["usage"];
-            const char* const keys[] = {"prompt_tokens", "completion_tokens", "total_tokens"};
-            for (size_t i = 0; i < 3; ++i) {
-                const auto it = usage.find(keys[i]);
-                if (it == usage.end() || !it->is_number()) continue;
-                const double n = it->get<double>();
-                if (n >= 0 && n > highestUsage_[i]) {
-                    highestUsage_[i] = n;
-                    progress.made = true;
-                }
-            }
-        }
+        if (j.contains("usage") && usage_.observe(j["usage"])) progress.made = true;
 
         if (!j.contains("choices") || !j["choices"].is_array() || j["choices"].empty()) {
             return;
@@ -224,6 +199,11 @@ bool SseParser::accumulateToolCalls(const json& deltaToolCalls) {
         ++positional;
         auto [slot, inserted] = toolCallsByIndex_.try_emplace(index);
         ToolCall& tc = slot->second;
+        // A slot can acquire an ID late or repeat it across fragments, but
+        // changing it would join two different actions into one.
+        if (hasId && !tc.id.empty() && tc.id != entry["id"].get_ref<const std::string&>()) {
+            throw UnusableArguments{};
+        }
         const bool gainedId = tc.id.empty() && hasId;
         if (gainedId) {
             tc.id = entry["id"].get<std::string>();

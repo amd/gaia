@@ -2435,6 +2435,32 @@ TEST(LoopDetectionTest, TheSameBatchOfCallsSentAgainAndAgainIsALoop) {
     EXPECT_TRUE(nudged);
 }
 
+TEST(LoopDetectionTest, ABatchCanContainTheSameCallTwiceWithoutBeingAShorterCycle) {
+    for (const bool changeLast : {false, true}) {
+        bench::MockLlmServer mock;
+        int id = 0;
+        for (int step = 0; step < 3; ++step) {
+            json batch = json::array();
+            for (const char* value : {"a", "b", "a", changeLast && step == 2 ? "d" : "c"}) {
+                const json args = {{"message", value}};
+                batch.push_back({{"id", "id_" + std::to_string(++id)}, {"type", "function"},
+                                 {"function", {{"name", "echo"}, {"arguments", args.dump()}}}});
+            }
+            mock.pushResponse(toolCallsResponse(batch.dump()));
+        }
+        mock.pushResponse(kPlainAnswer);
+        AgentConfig cfg = makeCfg(mock.baseUrl(), kToolCallingModel);
+        cfg.maxConsecutiveRepeats = 3;
+        ToolAgent agent(cfg);
+        agent.initForTest();
+        const json result = agent.processQuery("go", 10);
+        EXPECT_EQ(result.at("result"), "All done.");
+        EXPECT_EQ(agent.executed.size(), changeLast ? 12u : 11u);
+        const auto last = mock.receivedBodies().back();
+        EXPECT_EQ(last.find("repeating cycle of 4 calls") != std::string::npos, !changeLast);
+    }
+}
+
 // Steady work that revisits a call is not a loop: no cycle of up to three calls repeats.
 TEST(LoopDetectionTest, VariedCallsThatRevisitOneAreNotALoop) {
     bench::MockLlmServer mock;

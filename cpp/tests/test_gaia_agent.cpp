@@ -3006,6 +3006,52 @@ TEST(GaiaAgentTest, RechecksAnUnresolvedPythonImportAfterAnUnrelatedPassingTest)
     EXPECT_EQ(result["result"], "The CLI now reads COLOR.");
 }
 
+TEST(GaiaAgentTest, ClaimedAppendCannotHideAnEncodingRefusalOnTheRequestedFile) {
+    for (const std::string mode : {"append", "edit", "elsewhere", "retry", "unchanged", "incidental"}) {
+        SCOPED_TRACE(mode);
+        Workdir w;
+        CwdGuard cwd(w.path);
+        const auto path = w.path / "audit.txt";
+        const bool legacy = mode == "retry" || mode == "unchanged";
+        const std::string bytes = legacy ? std::string("caf\xe9") : std::string("\xff\xfe" "A\0", 4);
+        std::ofstream(path, std::ios::binary).write(bytes.data(), bytes.size());
+        bench::MockLlmServer mock;
+        if (mode == "edit") {
+            mock.pushResponse(toolCallResponse("file_edit", {{"path", "audit.txt"},
+                                                            {"old_string", "A"}, {"new_string", "AA"}}));
+        } else {
+            mock.pushResponse(toolCallResponse("file_write", {{"path", "audit.txt"}, {"append", true},
+                                                             {"content", "\xc3\xa9"}}));
+        }
+        if (mode == "unchanged") {
+            mock.pushResponse(toolCallResponse("file_edit", {{"path", "./audit.txt"}, {"old_string", "caf"},
+                                                            {"new_string", "caf"}}, "same"));
+        }
+        if (mode == "retry" || mode == "elsewhere") {
+            mock.pushResponse(toolCallResponse("file_write", {{"path", mode == "retry" ? "./audit.txt" : "other.txt"},
+                                                             {"append", true}, {"content", "!"}}, "next"));
+        }
+        const bool incidental = mode == "incidental";
+        mock.pushResponse(answer(incidental ? "The task is complete." : "Appended text to audit.txt."));
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        agent.toolRegistry().setConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
+        const auto result = agent.processQuery(incidental ? "What is two plus two?" : "Append text to audit.txt.");
+        const bool unresolved = !incidental && mode != "retry";
+        EXPECT_EQ(result.value("status", ""), unresolved ? "incomplete" : "success") << result;
+        const auto text = result.value("result", "");
+        EXPECT_EQ(text.find("encoding") != std::string::npos, unresolved) << result;
+        if (unresolved) {
+            EXPECT_FALSE(result.value("caveats_only", true)) << result;
+            EXPECT_LT(text.find("encoding"), text.find("Unverified model summary")) << result;
+            EXPECT_LT(text.find("Unverified model summary"), text.find("Appended text")) << result;
+        }
+        EXPECT_EQ(result.value("tool_errors", 0), 1) << result;
+        std::ifstream file(path, std::ios::binary);
+        const std::string after((std::istreambuf_iterator<char>(file)), {});
+        EXPECT_EQ(after, mode == "retry" ? bytes + "!" : bytes);
+    }
+}
+
 TEST(GaiaAgentTest, MissingClaimedFileSendsTheAnswerBackOnce) {
     Workdir w;
     bench::MockLlmServer mock;

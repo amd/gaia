@@ -1920,7 +1920,9 @@ std::function<void(const gaia::json&)> writeStepLog(gaia::GaiaAgent& agent, cons
         if (automatic) {
             for (const auto* key : {"kind", "step", "name", "ok", "wall_s", "ttft_s", "input_tokens",
                                     "output_tokens", "cached_tokens", "llm_retries", "rate_limited",
-                                    "native_tool_calls", "reply_chars", "result_chars", "phase"}) {
+                                    "native_tool_calls", "reply_chars", "result_chars", "phase", "max_tokens",
+                                    "reasoning_budget", "reasoning_bytes", "prior_reasoning_bytes", "first_tool_s",
+                                    "tool_argument_bytes", "usage_estimated", "reasoning_stopped"}) {
                 if (step.contains(key)) line[key] = step[key];
             }
         } else {

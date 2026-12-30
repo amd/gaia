@@ -843,6 +843,7 @@ private:
     void snapshotShellTargets(const std::string& command, const std::string& folder);
     std::optional<std::string> shellFolderState(const std::string& folder) const;
     std::vector<std::string> namedTaskFiles() const;
+    std::optional<std::string> unresolvedEncodingRefusal() const;
     Options options_;
     std::set<std::string> timedOutSuiteFolders_;  // optional broad checks stopped this turn, by shell folder
     struct PartialSummary {

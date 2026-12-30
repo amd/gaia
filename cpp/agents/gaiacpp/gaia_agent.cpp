@@ -11883,7 +11883,48 @@ bool GaiaAgent::wantsCodeEdit() const {
            (namesCodeTarget(request) || task_checks::asksForTestRepair(request));
 }
 
+// An existing file can make an unsupported "appended" claim look plausible.
+// Check only encoding refusals on explicit user targets. A later safe edit or
+// a program that changed the target can resolve one, unlike an unrelated write.
+std::optional<std::string> GaiaAgent::unresolvedEncodingRefusal() const {
+    const auto& calls = turnToolCalls();
+    bool laterProgram = false;
+    std::set<std::string> laterWrites;
+    for (auto it = calls.rbegin(); it != calls.rend(); ++it) {
+        if (!it->executed) continue;
+        if (it->name == "bash_execute" && it->ok()) laterProgram = true;
+        if (!it->source || (it->name != "file_write" && it->name != "file_edit")) continue;
+        const auto path = fs::u8path(it->source->path).lexically_normal();
+        const auto key = comparablePath(path.u8string());
+        if (it->succeeded) {
+            laterWrites.insert(key);
+            continue;
+        }
+        const auto failure = parseBoundedJsonOrDiscarded(it->output);
+        if (!failure.is_object() || strArg(failure, "error_type") != "encoding") continue;
+        const auto targets = namedTaskFiles();
+        if (std::none_of(targets.begin(), targets.end(), [&](const auto& name) {
+                return comparablePath(name) == key;
+            })) continue;
+        // Touching a file or replacing text with itself can also update its timestamp.
+        // Compare bytes only after an action that could have fixed the failed write.
+        const auto before = strArg(failure, "content_hash");
+        if (!before.empty() && (laterProgram || laterWrites.count(key))) {
+            std::error_code ec;
+            if ((!workspace_ || workspace_->checkPath(path.u8string()).empty()) &&
+                fs::is_regular_file(fs::symlink_status(path, ec))) {
+                const auto after = FileStateTracker::hashFile(path.u8string());
+                if (!after.empty() && after.substr(0, before.size()) != before) continue;
+            }
+        }
+        return "the edit to " + json(path.filename().u8string()).dump() +
+               " was refused to protect its encoding and no later change was confirmed";
+    }
+    return std::nullopt;
+}
+
 std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) {
+    bool leadWithEvidence = false;
     std::vector<CallSeen> seen;
     for (const auto& c : turnToolCalls()) {
         // A redirected helper never started, so it cannot have run a command or changed a file.
@@ -11899,7 +11940,14 @@ std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) 
     } else if (auto run = unbackedRunClaim(turnRequest(), reviewed, seen)) {
         gaps.push_back(*run);
     }
-    if (auto change = unbackedChangeClaim(turnRequest(), reviewed, seen)) gaps.push_back(*change);
+    if (auto refusal = unresolvedEncodingRefusal()) {
+        gaps.push_back(*refusal);
+        // The requested write failed. A caller must also see a nonzero exit.
+        kind = ClaimGap::Kind::Contradicted;
+        leadWithEvidence = true;
+    } else if (auto change = unbackedChangeClaim(turnRequest(), reviewed, seen)) {
+        gaps.push_back(*change);
+    }
     if (auto merge = unbackedMergeClaim(turnRequest(), reviewed, seen)) gaps.push_back(*merge);
     if (auto memory = unbackedMemoryClaim(turnRequest(), reviewed, seen)) gaps.push_back(*memory);
     if (auto reminder = unbackedReminderClaim(turnRequest(), reviewed, seen)) gaps.push_back(*reminder);
@@ -11951,7 +11999,7 @@ std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) 
         why[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(why[0])));
         out += "\n- " + why + ".";
     }
-    return ClaimGap{out, kind};
+    return ClaimGap{out, kind, leadWithEvidence};
 }
 
 std::optional<std::string> GaiaAgent::announcedStepNote(const std::string& answer) {
