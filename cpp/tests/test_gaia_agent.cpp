@@ -7494,6 +7494,33 @@ TEST(GaiaAgentTest, AnExceptionCanDescribeThePartOfAFileToFix) {
              "Check src/a.py for bugs and fix them. Don't change anything else in src/.",
              "Find the bug in src/a.py and fix it. Don't change anything else in src/.",
              "Run src/a.py and fix the errors. Don't change anything else in src/.",
+             "Look at src/a.py and fix the bug and update README.md. Don't change anything else in src/.",
+             "Look at src/a.py and add a docstring, then update README.md. Don't change anything else in src/.",
+             "Look at src/a.py and fix the login bug, then run tests/test_a.py."
+             " Don't change anything else in src/.",
+             "Can you look at src/a.py and add a docstring? Don't change anything else in src/.",
+             "Look at src/a.py and write a docstring for each function. Don't change anything else in src/.",
+             "Use pathlib in src/a.py. Don't change anything else in src/.",
+             "Read src/b.py. Use it as a reference. Improve src/a.py. Don't change anything else in src/.",
+             "Read src/a.py and fix the bug. Create README.md. Don't change anything else in src/.",
+             "Read src/a.py. Fix it in place. Create tests/test_a.py. Don't change anything else in src/.",
+             "Read src/a.py and fix it in place. Write the new tests to tests/test_a.py. Don't change anything else in src/.",
+             "src/a.py should use logging instead of print. Don't change anything else in src/.",
+             "Extract the parser in src/a.py into a separate function. Don't change anything else in src/.",
+             "Use logging rather than print inside src/a.py. Don't change anything else in src/.",
+             "src/a.py needs to use logging. Don't change anything else in src/.",
+             "Please look at src/a.py. Write tests for the function inside it. Don't change anything else in src/.",
+             "Could you extract the parser in src/a.py into a helper? Don't change anything else in src/.",
+             "Could you please read src/a.py and tidy the imports? Don't change anything else in src/.",
+             "Would you inspect src/a.py and document the functions? Don't change anything else in src/.",
+             "Look at src/a.py and add a type hint, then read src/b.py. Don't change anything else in src/.",
+             "Read src/b.py and write a docstring in src/a.py. Don't change anything else in src/.",
+             "src/a.py should use pathlib. Don't change anything else in src/.",
+             "Use the helper in src/b.py as a reference. Improve src/a.py. Don't change anything else in src/.",
+             "Read src/b.py. Write a report to results.md. Improve src/a.py. Don't change anything else in src/.",
+             "Read src/a.py and rename foo to bar. Write a report to results.md."
+             " Don't change anything else in src/.",
+             "Read src/a.py, add logging and write a summary to README.md. Don't change anything else in src/.",
              "Look at src/a.py and add a docstring. Don't change anything else in src/.",
              "Read src/a.py and fix it in place, then write a summary to README.md."
              " Don't change anything else in src/.",
@@ -7558,6 +7585,11 @@ TEST(GaiaAgentTest, AnExceptionCanDescribeThePartOfAFileToFix) {
         EXPECT_EQ(files[0].allowed, (std::vector<std::string>{"src/a.py", "src/b.py"})) << request;
     }
     for (const char* request : {
+             "Read src/a.py and src/b.py and fix the bugs. Don't change anything else in src/.",
+             "Read src/a.py and src/b.py and fix the off-by-one mistakes. Don't change anything else in src/.",
+             "Inspect src/a.py and src/b.py and add type hints. Don't change anything else in src/.",
+             "Review src/a.py, src/b.py and correct the off-by-one errors. Don't change anything else in src/.",
+             "Examine src/a.py and src/b.py, then format the code. Don't change anything else in src/.",
              "Extract the parser from src/a.py into src/b.py. Don't change anything else in src/.",
              "Move the helper from src/a.py to src/b.py. Don't change anything else in src/.",
              "Read src/a.py and src/b.py. Remove dead code from both. Don't change anything else in src/."}) {
@@ -7587,6 +7619,24 @@ TEST(GaiaAgentTest, AnExceptionCanDescribeThePartOfAFileToFix) {
     for (const char* request : {
              "Don't change anything in data/ except the header of data/clean.csv.",
              "Extract the matching rows from data/input.csv. Save data/clean.csv. Don't change anything else in data/.",
+             "Read data/input.csv. Remove duplicate rows. Save the result to data/clean.csv."
+             " Don't change anything else in data/.",
+             "Read data/input.csv, drop empty rows. Save the result as data/clean.csv."
+             " Don't change anything else in data/.",
+             "Please read data/input.csv and deduplicate it. Then write the cleaned rows to data/clean.csv."
+             " Don't change anything else in data/.",
+             "Read data/input.csv. Replace missing values with zero. Save data/clean.csv."
+             " Don't change anything else in data/.",
+             "Read data/input.csv. Trim whitespace and fix the dates. Export the result to data/clean.csv."
+             " Don't change anything else in data/.",
+             "Read data/input.csv and remove invalid rows, then put the output in data/clean.csv."
+             " Don't change anything else in data/.",
+             "Read data/input.csv, correct the spelling and save as data/clean.csv."
+             " Don't change anything else in data/.",
+             "Open data/input.csv. Sort by name. Please save the list in data/clean.csv."
+             " Don't change anything else in data/.",
+             "Use the values in data/input.csv. Save the results to data/clean.csv."
+             " Don't change anything else in data/.",
              "Extract the rows from data/input.csv into data/clean.csv. Don't change anything else in data/.",
              "Read the rows in data/input.csv, sort them and save the results to data/clean.csv."
              " Don't change anything else in data/.",
@@ -7694,6 +7744,29 @@ TEST(GaiaAgentTest, AnInputIsNotAnExceptionToAnOtherFilesRule) {
                                 "Read data/input.csv and inspect data/clean.csv. Don't change anything else in data/.",
                                 "Save the rows in data/input.csv to data/clean.csv only after I approve. "
                                 "Don't change any other file in data/."}) {
+        const auto files = task_checks::offLimitsPaths(request);
+        ASSERT_EQ(files.size(), 1u) << request;
+        EXPECT_TRUE(files[0].allowed.empty()) << request;
+    }
+    for (const char* request : {
+             "Read src/a.py and src/b.py and summarize the bugs. Don't change anything else in src/.",
+             "Read src/a.py. Use it as a reference. Don't change anything else in src/.",
+             "Review src/a.py and src/b.py. Correct the first one. Don't change anything else in src/.",
+             "Read src/a.py and use it as an example. Don't change anything else in src/.",
+             "src/a.py must be left alone. Don't change anything else in src/.",
+             "Look at src/a.py and src/b.py. Fix it. Don't change anything else in src/.",
+             "Look at src/a.py and explain the problem, but make no changes. Don't change anything else in src/.",
+             "Can you look at src/a.py and tell me what it does? Don't change anything else in src/.",
+             "Read src/a.py. Can this be simplified? Don't change anything else in src/.",
+             "Read src/a.py and write a summary. Don't change anything else in src/.",
+             "Read src/a.py and list the classes. Don't edit it. Don't change anything else in src/.",
+             "Read src/a.py and suggest how to change it. Don't change anything else in src/.",
+             "Read src/a.py and write a docstring only after I approve. Don't change anything else in src/.",
+             "src/a.py should be left alone. Don't change anything else in src/.",
+             "src/a.py should not use logging. Don't edit it. Don't change anything else in src/.",
+             "Read src/a.py, then make the change if I approve. Don't change anything else in src/.",
+             "src/a.py must stay unchanged. Don't change anything else in src/.",
+             "Should src/a.py use logging instead of print? Don't change anything else in src/."}) {
         const auto files = task_checks::offLimitsPaths(request);
         ASSERT_EQ(files.size(), 1u) << request;
         EXPECT_TRUE(files[0].allowed.empty()) << request;
