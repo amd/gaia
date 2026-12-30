@@ -12,6 +12,7 @@ import re
 from pathlib import Path
 
 from gaia.llm.lemonade_client import MODELS
+from gaia.llm.thinking_choice import _FLASH_ROUTES, _LOCAL_LEVELS, thinking_levels
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 REGISTRY = REPO_ROOT / "cpp" / "src" / "model_registry.cpp"
@@ -108,6 +109,19 @@ def test_the_cpp_smallest_windows_match_python():
     )
 
 
+def test_named_cloud_routes_and_levels_match_the_native_agent():
+    text = REGISTRY.read_text(encoding="utf-8")
+    body = text[
+        text.index("bool qualifiedFlashRoute(") : text.index("if (qualifiedFlashRoute(")
+    ]
+    routes = set(re.findall(r'id == "([^"]+)"', body))
+    assert routes == set(_FLASH_ROUTES)
+    levels = re.search(r"flash = \{([^}]*)\}", body)
+    assert levels
+    for model in routes:
+        assert thinking_levels(model) == tuple(re.findall(r'"([^"]+)"', levels[1]))
+
+
 def test_the_cpp_thinking_levels_match_python():
     text = REGISTRY.read_text(encoding="utf-8")
     body = text[text.index("kThinkingLevels = {") : text.index("kNoChoice;")]
@@ -118,6 +132,8 @@ def test_the_cpp_thinking_levels_match_python():
     python = {
         r.model_id: r.thinking_levels for r in MODELS.values() if r.thinking_levels
     }
+    assert not (set(python) & set(_LOCAL_LEVELS))
+    python.update({name: thinking_levels(name) for name in _LOCAL_LEVELS})
     assert (
         python
     ), "MODELS lists no thinking levels; the C++ table has nothing to mirror"

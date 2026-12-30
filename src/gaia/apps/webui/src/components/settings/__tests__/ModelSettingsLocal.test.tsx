@@ -7,7 +7,7 @@
  * context size (#5213).
  */
 
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgentSettings } from '../AgentSettings';
 import { ModelSettings } from '../ModelSettings';
@@ -287,6 +287,25 @@ describe('ModelSettings local models', () => {
         await renderAgent();
         fireEvent.change(await screen.findByLabelText('Context size'), { target: { value: 'auto' } });
         expect(await screen.findByText(/is already loaded at the automatic size, so nothing reloads/)).toBeInTheDocument();
+    });
+
+    it('keeps the new model’s choice if the previous read finishes last', async () => {
+        type Choice = Awaited<ReturnType<typeof thinkingApi.getThinkingChoice>>;
+        let finish!: (choice: Choice) => void;
+        const pending = new Promise<Choice>((resolve) => { finish = resolve; });
+        const next = 'Qwen4-35B-A3B-UD-Q4_K_XL-Loom';
+        mockedThinking.getThinkingChoice.mockImplementation(async (model) =>
+            model === QWEN ? pending : { model, display_name: 'Next', chosen: 'high', options: ['high', 'xhigh'] },
+        );
+        await renderAgent();
+        expect(mockedThinking.getThinkingChoice).toHaveBeenCalledWith(QWEN);
+        act(() => useModelStore.setState({ active: { ...ACTIVE, model: next } }));
+        expect(await screen.findByLabelText('Thinking level')).toHaveValue('high');
+        await act(async () => {
+            finish({ model: QWEN, display_name: 'First', chosen: 'low', options: ['low'] });
+            await pending;
+        });
+        expect(screen.getByLabelText('Thinking level')).toHaveValue('high');
     });
 
     it('offers no thinking level for a model that takes none', async () => {

@@ -1886,11 +1886,65 @@ TEST_F(GaiacppSidecar, TheSavedCapHoldsOnAModelAlreadyLoadedWithALargerWindow) {
     EXPECT_EQ(sent[1].value("max_tokens", 0), 16384) << "a quarter of the 64K size sent with the turn";
 }
 
+TEST_F(GaiacppSidecar, ReplyLimitIsSizedForEachServingRoute) {
+    const auto path = root_ / "reply-by-route.json";
+    std::ofstream(path) << "{}";
+    const std::string standard = "fireworks.deepseek-v4p1-flash-1214";
+    const std::string ultra = "fireworks.accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast";
+    const auto ask = [&](const std::string& model, int window, int expected) {
+        const std::string id = "capacity-" + std::to_string(modelRequests().size());
+        mock().pushResponse(answerReply("ok"));
+        Turn t(port_, queryBody(id, "hi", {{"session_id", id}, {"model", model}, {"ctx_size", window}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        const auto sent = modelRequests();
+        ASSERT_FALSE(sent.empty()) << t.describe();
+        EXPECT_EQ(sent.back().at("model"), model);
+        EXPECT_EQ(sent.back().at("max_tokens"), expected) << model << " " << window;
+    };
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_CONFIG_FILE", path.string()}, {"GAIA_MAX_TOKENS", std::nullopt}}));
+    ask(standard, 1048576, 65536);
+    ask("fireworks.accounts/fireworks/models/deepseek-v4p1-flash-1214", 262144, 65536);
+    ask(ultra, 1048576, 65536);
+    ask(standard, 65536, 16384);
+    ask(ultra + "-other", 1048576, 32768);
+    ask("venice.deepseek-v4p1-flash-1214", 1048576, 32768);
+    std::ofstream(path) << R"({"reply_token_limits":{"fireworks.deepseek-v4p1-flash-1214":12288}})";
+    ask(standard, 1048576, 12288);
+    ask(ultra, 1048576, 65536);
+}
+
+TEST_F(GaiacppSidecar, ReplyLimitChangesOnTheNextTurnAndClearsToAutomatic) {
+    const auto path = root_ / "reply-settings.json";
+    std::ofstream(path) << R"({"reply_token_limits":{"other-model":5000}})";
+    mock().setHealth(R"({"status":"ok","all_models_loaded":[]})");
+    for (int i = 0; i < 4; ++i) mock().pushResponse(answerReply("ok"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_CONFIG_FILE", path.string()}, {"GAIA_MAX_TOKENS", std::nullopt}}));
+    const auto turn = [&](const std::string& id, int ctx) {
+        Turn t(port_, queryBody(id, "hi", {{"session_id", "chat-reply"}, {"ctx_size", ctx}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+    };
+    turn("reply-1", 262144);
+    std::ofstream(path) << R"({"reply_token_limits":{"MOCK-MODEL":65536}})";
+    turn("reply-2", 262144);
+    turn("reply-3", 32768);
+    std::ofstream(path) << "{}";
+    turn("reply-4", 262144);
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 4u);
+    EXPECT_EQ(sent[0].value("max_tokens", 0), 32768);
+    EXPECT_EQ(sent[1].value("max_tokens", 0), 65536);
+    EXPECT_EQ(sent[2].value("max_tokens", 0), 16384) << "no more than half the serving window";
+    EXPECT_EQ(sent[3].value("max_tokens", 0), 32768);
+}
+
 TEST_F(GaiacppSidecar, GaiaMaxTokensStillSetsTheReplyLimit) {
     mock().setHealth(
         R"({"status":"ok","all_models_loaded":[{"model_name":"mock-model","recipe_options":{"ctx_size":131072}}]})");
     mock().pushResponse(answerReply("one"));
-    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_MAX_TOKENS", std::string("5000")}}));
+    const auto config = root_ / "saved-reply.json";
+    std::ofstream(config) << R"({"reply_token_limits":{"mock-model":32768}})";
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_MAX_TOKENS", std::string("5000")},
+                                          {"GAIA_CONFIG_FILE", config.string()}}));
     Turn t(port_, queryBody("run-window-env", "hi", {{"session_id", "chat-window-env"}}));
     ASSERT_TRUE(t.waitDone()) << t.describe();
     auto sent = modelRequests();
@@ -6422,6 +6476,138 @@ TEST_F(GaiacppSidecar, ATurnsContextWindowSizesThatTurnAndDoesNotCarryIntoTheNex
     EXPECT_EQ(sent[0].value("max_tokens", 0), 8192) << sent[0].dump();
     EXPECT_EQ(sent[1].value("max_tokens", 0), 32768) << sent[1].dump();
     EXPECT_EQ(sent[2].value("max_tokens", 0), 8192) << "the turn before named a window";
+}
+
+TEST_F(GaiacppSidecar, AutomaticReplyLimitLeavesRoomForAppsAndRespectsTheChosenEffort) {
+    fs::create_directories(root_ / "home");
+    const std::string model = "fireworks.deepseek-v4p1-flash-1214";
+    for (int i = 0; i < 5; ++i) mock().pushResponse(answerReply("ok"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const auto turn = [&](const std::string& id, const std::string& task, json extra) {
+        extra["session_id"] = id;
+        extra["ctx_size"] = 1048576;
+        Turn t(port_, queryBody(id, task, extra));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    };
+    const std::string task = "Build an interactive notes web app.";
+    ASSERT_NO_FATAL_FAILURE(turn("app-default", task, {{"model", model}}));
+    ASSERT_NO_FATAL_FAILURE(turn("app-other", task, {{"model", "fireworks.another"}}));
+    ASSERT_NO_FATAL_FAILURE(turn("app-low", task, {{"model", model}, {"reasoning_effort", "low"}}));
+    ASSERT_NO_FATAL_FAILURE(turn("app-chat", "Hello", {{"model", model}}));
+    std::ofstream(root_ / "home" / "config.json") << json{{"reply_token_limits", {{model, 8192}}}}.dump();
+    ASSERT_NO_FATAL_FAILURE(turn("app-small", task, {{"model", model}}));
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 5u);
+    EXPECT_EQ(sent[0].value("max_tokens", 0), 65536);
+    EXPECT_EQ(sent[0].value("reasoning_effort", 0), 8192);
+    EXPECT_FALSE(sent[1].contains("reasoning_effort"));
+    EXPECT_EQ(sent[2].value("reasoning_effort", ""), "low");
+    EXPECT_FALSE(sent[3].contains("reasoning_effort"));
+    EXPECT_EQ(sent[4].value("reasoning_effort", 0), 4096);
+}
+
+TEST_F(GaiacppSidecar, AutomaticLoomEffortIsOnlyForAppWorkOnTheTestedModel) {
+    fs::create_directories(root_ / "home");
+    const std::string model = "Qwen4-35B-A3B-UD-Q4_K_XL-Loom";
+    for (int i = 0; i < 14; ++i) mock().pushResponse(answerReply("ok"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const auto ask = [&](const std::string& id, const std::string& task, json args) {
+        args["session_id"] = id;
+        args["ctx_size"] = 262144;
+        Turn t(port_, queryBody(id, task, args));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    };
+    const std::string task = "Build an interactive grocery list web app.";
+    ASSERT_NO_FATAL_FAILURE(ask("loom-build", task, {{"model", model}}));
+    ASSERT_NO_FATAL_FAILURE(ask("loom-chat", "Hello", {{"model", model}}));
+    ASSERT_NO_FATAL_FAILURE(ask("loom-plan", "Only explain how to build an interactive web app. Do not build it.",
+                                {{"model", model}}));
+    ASSERT_NO_FATAL_FAILURE(ask("loom-other", task, {{"model", "Qwen4-35B-A3B-Other-Loom"}}));
+    ASSERT_NO_FATAL_FAILURE(ask("loom-remote", task, {{"model", "fireworks." + model}}));
+    ASSERT_NO_FATAL_FAILURE(ask("loom-choose", task, {{"model", model}, {"reasoning_effort", "low"}}));
+    ASSERT_NO_FATAL_FAILURE(ask("loom-user", task, {{"model", "user." + model}}));
+    ASSERT_NO_FATAL_FAILURE(ask("loom-docs", "Write a README for this app.", {{"model", model}}));
+    ASSERT_NO_FATAL_FAILURE(ask("loom-letter", "Write a job application.", {{"model", model}}));
+    ASSERT_NO_FATAL_FAILURE(ask("loom-static", "Generate a static visualization.", {{"model", model}}));
+    ASSERT_NO_FATAL_FAILURE(ask("loom-code", "What does this app's code do?", {{"model", model}}));
+    ASSERT_NO_FATAL_FAILURE(ask("loom-review", "Review the app's code for readability.", {{"model", model}}));
+    ASSERT_NO_FATAL_FAILURE(ask("loom-follow", "Explain how to build a web app, then implement it.", {{"model", model}}));
+    std::ofstream(root_ / "home" / "config.json")
+        << json{{"thinking_levels", {{model, "xhigh"}}}}.dump();
+    ASSERT_NO_FATAL_FAILURE(ask("loom-saved", task, {{"model", model}}));
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 14u);
+    EXPECT_EQ(sent[0].value("reasoning_effort", ""), "high");
+    EXPECT_FALSE(sent[0].contains("chat_template_kwargs"));
+    EXPECT_EQ(sent[0].value("temperature", -1.), sent[1].value("temperature", -2.));
+    EXPECT_EQ(sent[0].value("max_tokens", 0), sent[1].value("max_tokens", -1));
+    for (int i : {1, 2, 3, 4}) EXPECT_FALSE(sent[i].contains("reasoning_effort")) << i;
+    EXPECT_EQ(sent[5].value("reasoning_effort", ""), "low");
+    EXPECT_EQ(sent[6].value("reasoning_effort", ""), "high");
+    for (int i = 7; i <= 11; ++i) EXPECT_FALSE(sent[i].contains("reasoning_effort")) << i;
+    EXPECT_EQ(sent[12].value("reasoning_effort", ""), "high");
+    EXPECT_EQ(sent[13].value("reasoning_effort", ""), "xhigh");
+}
+
+TEST_F(GaiacppSidecar, QuantizedLoomThinkingUsesExactSavedChoiceAndKeepsSampling) {
+    fs::create_directories(root_ / "home");
+    const std::string model = "Qwen4-35B-A3B-UD-Q4_K_XL-Loom";
+    std::ofstream(root_ / "home" / "config.json") << json{{"thinking_levels", {{model, "xhigh"}}}}.dump();
+    for (int i = 0; i < 2; ++i) mock().pushResponse(answerReply("ok"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    for (const auto& id : {model, std::string("Qwen4-35B-A3B-Other-Loom")}) {
+        Turn t(port_, queryBody("request-" + id, "hi", {{"model", id}, {"ctx_size", 32768}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    }
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 2u);
+    EXPECT_EQ(sent[0].value("model", ""), model);
+    EXPECT_EQ(sent[0].value("reasoning_effort", ""), "xhigh");
+    EXPECT_FALSE(sent[0].contains("chat_template_kwargs"));
+    EXPECT_EQ(sent[0].value("temperature", -1.), sent[1].value("temperature", -2.));
+    EXPECT_FALSE(sent[1].contains("reasoning_effort"));
+}
+
+TEST_F(GaiacppSidecar, SavedReplyLimitAndExplicitThinkingOffStayWithTheFireworksModel) {
+    const std::string model = "fireworks.deepseek-v4p1-flash-1214";
+    fs::create_directories(root_ / "home");
+    const auto select = [&](const std::string& level) {
+        json levels = json::object();
+        if (!level.empty()) levels["user." + model] = level;
+        std::ofstream(root_ / "home" / "config.json")
+            << json{{"thinking_levels", levels}, {"cloud_reasoning_effort", "off"},
+                    {"reply_token_limits", {{model, 6000}}}}.dump();
+    };
+    select("none");
+    for (int i = 0; i < 5; ++i) mock().pushResponse(answerReply("ok"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const auto turn = [&](const std::string& id, json extra) {
+        extra["session_id"] = "chat-effort";
+        Turn t(port_, queryBody(id, "hi", extra));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    };
+    ASSERT_NO_FATAL_FAILURE(turn("flash-one", {{"model", model}}));
+    ASSERT_NO_FATAL_FAILURE(turn("flash-two", {{"model", model}, {"reasoning_effort", "high"}}));
+    ASSERT_NO_FATAL_FAILURE(turn("flash-other", {{"model", "fireworks.unrelated"}}));
+    select("low");
+    ASSERT_NO_FATAL_FAILURE(turn("flash-low", {{"model", model}}));
+    select("");
+    ASSERT_NO_FATAL_FAILURE(turn("flash-auto", {{"model", model}}));
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 5u);
+    EXPECT_EQ(sent[0].value("reasoning_effort", ""), "none");
+    EXPECT_EQ(sent[0].value("max_tokens", 0), 6000);
+    EXPECT_FALSE(sent[0].contains("chat_template_kwargs"));
+    EXPECT_EQ(sent[1].value("reasoning_effort", ""), "high");
+    EXPECT_FALSE(sent[2].contains("reasoning_effort"));
+    EXPECT_NE(sent[2].value("max_tokens", 0), 6000);
+    EXPECT_EQ(sent[3].value("reasoning_effort", ""), "low");
+    EXPECT_FALSE(sent[4].contains("reasoning_effort"));
+    EXPECT_EQ(sent[4].value("max_tokens", 0), 6000);
 }
 
 TEST_F(GaiacppSidecar, ATurnThatNamesNoWindowUsesTheContextSizeAndCloudEffortChosenInGaia) {

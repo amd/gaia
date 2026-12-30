@@ -87,9 +87,11 @@ GAIA_API bool knownThinkFirstReply(const std::string& modelId);
 GAIA_API std::optional<bool> knownThinking(const std::string& modelId,
                                            const std::string& reasoningEffort);
 
-/// The thinking levels ``modelId`` takes as a request's ``reasoning_effort``, or
-/// none for a model that offers no choice. Mirrors ``thinking_levels`` in Python's
-/// ``MODELS``.
+/// True for the specific Fireworks deployments with known output and reasoning options.
+GAIA_API bool qualifiedFlashRoute(const std::string& modelId);
+
+/// Tested choices for a model's reasoning_effort, or empty for no choice.
+/// Mirrors gaia.llm.thinking_choice.thinking_levels.
 GAIA_API const std::vector<std::string>& knownThinkingLevels(const std::string& modelId);
 
 /// The sampling ``modelId``'s card publishes for the mode it runs in (temperature,

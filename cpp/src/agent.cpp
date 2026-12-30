@@ -1544,7 +1544,13 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         requestBody["max_tokens"] = std::min(cfg.replyTokenLimit(), std::max(1, window / 2));
     }
     requestBody["temperature"] = cfg.temperature;
-    if (!cfg.reasoningEffort.empty()) requestBody["reasoning_effort"] = cfg.reasoningEffort;
+    if (!cfg.reasoningEffort.empty()) {
+        requestBody["reasoning_effort"] = cfg.reasoningEffort;
+    } else if (allowTools && !thinkingOverride.has_value() && !cfg.reasoningEffortOptional &&
+               sideCallTimeoutSec_ == 0) {
+        const auto effort = automaticReasoningEffort(cfg, requestBody.at("max_tokens").get<int>());
+        if (!effort.is_null()) requestBody["reasoning_effort"] = effort;
+    }
     const std::optional<bool> thinking =
         thinkingOverride.has_value() ? thinkingOverride : knownThinking(cfg.modelId, cfg.reasoningEffort);
     if (cfg.cardSampling) {
@@ -5456,7 +5462,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         } else if (loaded && h.contextSize > cfg.contextSize) {
             cfg.loadedContextSize = cappedLoadedWindow(cfg, h.contextSize, console_.get());
         }
-        if (cfg.maxTokensFromWindow) cfg.maxTokens = localMaxOutputTokens(cfg.servedWindow());
+        if (cfg.maxTokensFromWindow) cfg.maxTokens = automaticReplyTokens(cfg);
     }
 
     applyContextEvictionEnv(cfg);

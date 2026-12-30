@@ -7776,6 +7776,31 @@ TEST(GaiaAgentTest, ADeclinedWriteReportedHonestlyIsNotSentBack) {
     }
 }
 
+TEST(GaiaAgentTest, AppGuidanceFollowsTheRequestedAction) {
+    for (const auto* text : {"Write a job application.", "Write a README for this app.",
+                             "What does this app's code do?", "Review this app's code for readability.",
+                             "Generate a static visualization.", "How do I build an app?",
+                             "Update the app's README.", "Write the app documentation.",
+                             "Explain how to code an app. No code changes.",
+                             "How can I build an app, then make it responsive?"}) {
+        EXPECT_FALSE(GaiaAgent::appRequest(text)) << text;
+    }
+    for (const auto* text : {"Code a drawing app.", "Implement an interactive map.",
+                             "Please fix the app's controls.", "Build a web app for job applications.",
+                             "Build a Three.js interactive simulation.", "Build a D3.js dashboard.",
+                             "Build a loan app.", "Create a test runner app.",
+                             "Could you make a budget dashboard?", "Explain how to build an app, then implement it.",
+                             "Review the issue. Then build an interactive timeline."}) {
+        EXPECT_TRUE(GaiaAgent::appRequest(text)) << text;
+    }
+    const auto* existing = "No code changes. Run verify_app on index.html and check Save.";
+    EXPECT_FALSE(GaiaAgent::previewForbidden(existing));
+    EXPECT_TRUE(GaiaAgent::appBuildForbidden(existing));
+    EXPECT_FALSE(GaiaAgent::appRequest(existing));
+    EXPECT_TRUE(GaiaAgent::previewForbidden("Analysis only. Should I run verify_app on index.html?"));
+    EXPECT_TRUE(GaiaAgent::previewForbidden("No code changes. Do not run the app."));
+}
+
 TEST(GaiaAgentTest, RequestsNotToActAreRecognised) {
     for (const char* request :
          {"I want net revenue by region for a sales CSV I will attach later. Do NOT run anything in this "

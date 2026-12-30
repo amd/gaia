@@ -12,14 +12,15 @@ import type { ThinkingChoice } from '../../types';
 const AUTOMATIC = 'auto';
 
 const LEVEL_LABEL: Record<string, MessageKey> = {
+    none: 'settings.think.level.none',
     low: 'settings.think.level.low',
     medium: 'settings.think.level.medium',
     high: 'settings.think.level.high',
     xhigh: 'settings.think.level.xhigh',
 };
 
-/** How hard one local model thinks before it answers. Renders nothing for a model with no levels. */
-export function ModelThinkingLevel({ model }: { model: string }) {
+/** How hard one model thinks before it answers. Renders nothing for a model with no levels. */
+export function ModelThinkingLevel({ model, cloud = false }: { model: string; cloud?: boolean }) {
     const t = useT();
     const [view, setView] = useState<ThinkingChoice | null>(null);
     const [error, setError] = useState<string | null>(null);
@@ -83,7 +84,7 @@ export function ModelThinkingLevel({ model }: { model: string }) {
             </div>
             <details className="settings-more">
                 <summary><ChevronDown size={13} className="settings-disclosure-chevron" aria-hidden="true" /> {t('settings.think.about')}</summary>
-                <span className="settings-hint">{t('settings.think.explain', { name: view.display_name })}</span>
+                <span className="settings-hint">{cloud ? t('settings.think.hosted') : t('settings.think.explain', { name: view.display_name })}</span>
             </details>
             </>)}
             {busy && <span className="settings-hint"><Loader2 size={13} className="spin" /> {t('settings.ctx.applying')}</span>}

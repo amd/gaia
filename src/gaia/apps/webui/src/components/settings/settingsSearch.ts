@@ -76,6 +76,7 @@ const SETTINGS: SearchEntry[] = [
     { label: 'settings.model.inUseTitle', section: 'agent', target: '.model-in-use' },
     { label: 'settings.ctx.label', section: 'agent', target: '#ctx-size', words: 'settings.search.words.context' },
     { label: 'settings.cap.label', section: 'agent', target: '#ctx-cap', also: ['settings.cap.hint'], words: 'settings.search.words.context' },
+    { label: 'settings.reply.label', section: 'agent', target: '#reply-limit', also: ['settings.reply.hint'], words: 'settings.search.words.context' },
     { label: 'settings.think.label', section: 'agent', target: '#thinking-level', words: 'settings.search.words.thinking' },
     { label: 'runMode.settings.title', section: 'model', target: '.run-mode-settings', also: ['runMode.local', 'runMode.gateway', 'runMode.cloud'], words: 'settings.search.words.switchModel' },
     { label: 'settings.key.title', section: 'model', target: pick('cloud-key'), provider: 'fireworks', also: ['settings.setup.cloudKeys'], words: 'settings.search.words.apiKey' },

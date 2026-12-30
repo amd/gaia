@@ -58,6 +58,9 @@ public:
     };
 
     struct Options {
+        bool useSavedReplyLimits = false;
+        std::string routedPick;  // Original ID on an automatic Fireworks handoff only.
+        bool useAutomaticEffort = false;
         /// Documents, Desktop and the like, for tests. Empty: where the system says they are.
         std::vector<std::pair<std::string, std::filesystem::path>> userFolders;
         bool browser = true;
@@ -426,6 +429,8 @@ protected:
     bool optionalSuite(const std::string& command) const override;
     std::optional<std::string> optionalSuiteFolder(const std::string& command, const std::string& cwd) const;
     void recordPytestRun(const json& args, json& result);
+    int automaticReplyTokens(const AgentConfig& cfg) const override;
+    json automaticReasoningEffort(const AgentConfig& cfg, int replyTokens) const override;
     bool turnMayHaveChangedFiles() const override;
     bool changedFilesSince(size_t firstCall) const override;
     bool verificationRefused() const override;
@@ -499,6 +504,11 @@ public:
 
     /// Whether the user's own words this turn forbid acting ("use no tools", "plan only").
     static bool asksForNoAction(const std::string& request);
+    static std::string appBrief(const std::string& request);
+    static bool previewForbidden(const std::string& request);
+    static bool appBuildForbidden(const std::string& request);
+    static bool appRequest(const std::string& request);
+    bool appBuildRequested() const;
     /// Linux under WSL, with Windows drives under /mnt: a Microsoft kernel alone is not enough, since
     /// a Docker Desktop container runs on one too, with no Windows drives in reach.
     /// The Environment section's Python line: the command when there is one; with none, an

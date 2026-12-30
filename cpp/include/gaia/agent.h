@@ -693,6 +693,16 @@ protected:
     /// A broader test run after focused checks passed may use at most the usual shell timeout.
     virtual bool optionalSuite(const std::string& /*command*/) const { return false; }
 
+    /// Only for window-sized requests. A harness can read per-model preferences
+    /// once the serving model and its actual window are known for this turn.
+    virtual int automaticReplyTokens(const AgentConfig& cfg) const {
+        return localMaxOutputTokens(cfg.servedWindow());
+    }
+
+    /// Provider-specific reasoning_effort (a named level or integer token allowance)
+    /// for automatic tool requests. Null leaves the field unset. Explicit choices win.
+    virtual json automaticReasoningEffort(const AgentConfig&, int /*replyTokens*/) const { return nullptr; }
+
     /// For a subclass acting on the turn's answer: run a tool as the loop would, recorded in the turn.
     json runToolForTurn(const std::string& name, const json& args) { return executeTool(name, args); }
     /// One plain reply from the model with no tools offered and thinking off: a short side answer.

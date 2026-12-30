@@ -206,6 +206,59 @@ def client(monkeypatch):
     return TestClient(app, headers={"X-Gaia-UI": "1"})
 
 
+@pytest.mark.parametrize(
+    "model",
+    (
+        "fireworks.deepseek-v4p1-flash-1214",
+        "fireworks.accounts/fireworks/models/deepseek-v4p1-flash-1214",
+        "fireworks.accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast",
+    ),
+)
+def test_cloud_thinking_is_scoped_and_none_is_an_explicit_level(
+    client, model, monkeypatch
+):
+    monkeypatch.setattr(providers, "_is_cloud", lambda _: True)
+    route = "/api/providers/local/thinking"
+    assert client.get(route, params={"model": model}).json()["options"] == [
+        "none",
+        "low",
+        "high",
+    ]
+    for level in ("low", "high", "none"):
+        r = client.put(route, json={"model": model, "level": level})
+        assert r.status_code == 200 and r.json()["chosen"] == level
+        assert saved_thinking_level("user." + model.upper()) == level
+    assert client.put(route, json={"model": model, "level": "off"}).status_code == 422
+    assert (
+        client.put(route, json={"model": model + "-other", "level": "low"}).status_code
+        == 422
+    )
+    assert saved_thinking_level(model) == "none"
+    assert saved_thinking_level("fireworks.unrelated") is None
+    assert client.put(route, json={"model": model, "level": None}).status_code == 200
+    assert saved_thinking_level(model) is None
+
+
+def test_quantized_loom_offers_explicit_levels_without_changing_its_defaults(client):
+    model = "Qwen4-35B-A3B-UD-Q4_K_XL-Loom"
+    route = "/api/providers/local/thinking"
+    seen = client.get(route, params={"model": model})
+    assert seen.status_code == 200
+    assert seen.json()["options"] == ["low", "high", "xhigh"]
+    assert seen.json()["chosen"] is None
+    for level in ("low", "high", "xhigh"):
+        assert (
+            client.put(route, json={"model": model, "level": level}).status_code == 200
+        )
+        assert saved_thinking_level("user." + model.upper()) == level
+    assert saved_thinking_level("Qwen4-35B-A3B-Loom") is None
+    assert client.put(route, json={"model": model, "level": "none"}).status_code == 422
+    other = model.replace("UD-Q4_K_XL", "Other")
+    assert client.put(route, json={"model": other, "level": "low"}).status_code == 422
+    assert client.put(route, json={"model": model, "level": None}).status_code == 200
+    assert saved_thinking_level(model) is None
+
+
 def test_the_endpoint_lists_levels_and_saves_a_choice(client):
     seen = client.get("/api/providers/local/thinking", params={"model": GRADED})
     assert seen.status_code == 200

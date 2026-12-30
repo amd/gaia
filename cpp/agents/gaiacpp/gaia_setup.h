@@ -71,6 +71,13 @@ std::filesystem::path gaiaLemonadeDir();
 /// GAIA's config.json: GAIA_CONFIG_FILE, then GAIA_CONFIG_DIR, then GAIA_HOME, then ~/.gaia.
 std::filesystem::path gaiaConfigFile();
 
+/// Per-model reply preference from config.json, or zero for automatic.
+int savedReplyLimit(const std::string& modelId);
+
+/// Only an automatic Fireworks handoff may use the original pick's key.
+std::string modelSettingsKey(const std::string& model, const std::string& routedPick);
+int automaticReplyLimit(const AgentConfig& cfg, bool readSaved, const std::string& routedPick);
+
 /// Whether a long chat's older turns are summarized instead of dropped, as the Python
 /// agent decides it: GAIA_HISTORY_COMPACTION (on or off) wins, else `history_compaction`
 /// in GAIA's config.json, on by default. Throws on any other value, naming its source.
@@ -170,7 +177,9 @@ std::string fireworksModelId(const std::string& model);
 
 /// The model a Fireworks run uses when nothing named one: GAIA's chosen model
 /// (resolveGaiaModel) when it is a Fireworks one, else kFireworksDefaultModel.
-std::string resolveFireworksModel(ModelOrder order = ModelOrder::LastPickFirst);
+/// A matching pick keeps its original key for settings, even when the wire ID changes.
+std::string resolveFireworksModel(ModelOrder order = ModelOrder::LastPickFirst,
+                                  std::string* routedPick = nullptr);
 
 /// The Fireworks key saved in GAIA's TUI or Agent UI, or "" when none is
 /// saved. Throws, naming FIREWORKS_API_KEY as the way around it, when GAIA's

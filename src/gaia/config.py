@@ -358,11 +358,10 @@ class GaiaConfig:
             keeps loading.
         flagship_agent: the native GAIA engine, ``gaiacpp``. The former
             ``gaiapy`` setting resolves to the same engine on load.
-        cloud_reasoning_effort: ``off`` (the default) sends cloud models no
-            ``reasoning_effort``, leaving each at its provider's default.
-            ``low``, ``medium`` or ``high`` turns on a one-time probe per cloud
-            model and sends that effort to each one seen reasoning, at the cost
-            of more tokens and slower replies.
+        cloud_reasoning_effort: ``off`` (the default) disables the global effort
+            preference. A provider can still enable reasoning by default.
+            ``low``, ``medium`` or ``high`` asks the gateway to probe each cloud
+            model once and request that effort on supported models.
         context_sizes: Context window, in tokens, the user chose per local
             model in the Agent UI (model id -> tokens). Every load of that
             model uses it; a model not listed gets GAIA's automatic size.
@@ -372,7 +371,9 @@ class GaiaConfig:
             model gets its full window where memory allows. Never takes a
             local model below its smallest window; a size chosen for one model
             in ``context_sizes`` and ``GAIA_CTX_SIZE`` win over it.
-        thinking_levels: How hard a local model thinks before it answers, as
+        reply_token_limits: Maximum output tokens per native model request,
+            including reasoning and tool arguments. Missing means automatic.
+        thinking_levels: How hard a supported model thinks before it answers, as
             the user chose per model in the Agent UI (model id -> level). A
             model not listed thinks as it does by default.
         undo_retention_days: Keep the copies that let a turn's file changes be
@@ -489,6 +490,7 @@ class GaiaConfig:
     cloud_reasoning_effort: str = "off"
     context_sizes: Dict[str, int] = field(default_factory=dict)
     max_context_tokens: int = 0
+    reply_token_limits: Dict[str, int] = field(default_factory=dict)
     thinking_levels: Dict[str, str] = field(default_factory=dict)
     undo_retention_days: int = 7
     undo_max_mb: int = 500
@@ -888,16 +890,17 @@ class GaiaConfig:
             ) from e
 
     @staticmethod
-    def _check_context_sizes(value: Any, config_file: Path) -> None:
+    def _check_token_sizes(key: str, value: Any, config_file: Path) -> None:
         if not isinstance(value, dict) or not all(
             isinstance(k, str)
             and isinstance(v, int)
             and not isinstance(v, bool)
             and v > 0
+            and (key != "reply_token_limits" or (k.strip() and v <= 2_147_483_647))
             for k, v in value.items()
         ):
             raise GaiaConfigError(
-                f"GAIA config at {config_file}: 'context_sizes' must map model ids "
+                f"GAIA config at {config_file}: '{key}' must map model ids "
                 f"to a positive number of tokens, but it is {value!r}. Fix it by "
                 "hand, or delete the key to go back to automatic sizes."
             )
@@ -1023,8 +1026,9 @@ class GaiaConfig:
                 f'or "external", but it is {mode!r}. Fix or delete that key in '
                 "the file, then retry."
             )
-        if "context_sizes" in data:
-            cls._check_context_sizes(data["context_sizes"], config_file)
+        for key in ("context_sizes", "reply_token_limits"):
+            if key in data:
+                cls._check_token_sizes(key, data[key], config_file)
         if "thinking_levels" in data:
             cls._check_thinking_levels(data["thinking_levels"], config_file)
         if "skipped_models" in data:
@@ -1371,6 +1375,10 @@ class GaiaConfig:
             raise GaiaConfigError(
                 "context_sizes is set per model: choose a context size in the "
                 "Agent UI under Settings › Models, or edit config.json by hand."
+            )
+        if key == "reply_token_limits":
+            raise GaiaConfigError(
+                "reply_token_limits is set per model. Choose Reply limit in Settings > Models > Agent."
             )
         if key == "thinking_levels":
             raise GaiaConfigError(

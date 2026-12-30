@@ -335,6 +335,59 @@ def test_ui_says_when_an_unregistered_model_keeps_32k(ui):
     assert body["note"] is None
 
 
+def test_reply_limit_independent_per_model_and_persistent(ui, monkeypatch):
+    monkeypatch.delenv("GAIA_MAX_TOKENS", raising=False)
+    url = "/api/providers/reply-limit"
+    read = "/api/providers/context-cap"
+    _cap(262144)
+    before = ui.get(read, params={"model": CLOUD}).json()
+    assert before["reply_limit"] is None and not before["reply_limit_locked"]
+    saved = ui.put(url, json={"model": CLOUD, "reply_limit": 65536})
+    assert saved.status_code == 200
+    assert saved.json()["reply_limit"] == 65536
+    assert GaiaConfig.load().reply_token_limits == {CLOUD: 65536}
+    assert ui.get(read, params={"model": CLOUD.upper()}).json()["reply_limit"] == 65536
+    assert ui.get(read, params={"model": "other"}).json()["reply_limit"] is None
+    ui.put(url, json={"model": "other", "reply_limit": 8192}).raise_for_status()
+    clear = ui.put(url, json={"model": CLOUD, "reply_limit": None})
+    assert clear.json()["reply_limit"] is None
+    assert GaiaConfig.load().reply_token_limits == {"other": 8192}
+    assert GaiaConfig.load().max_context_tokens == 262144
+
+
+def test_hybrid_uses_the_limit_of_each_serving_model(ui):
+    model = " Hybrid "
+    view = ui.get("/api/providers/context-cap", params={"model": model}).json()
+    assert "max_context_tokens" in view
+    assert "reply_limit" not in view and "reply_limit_locked" not in view
+    result = ui.put(
+        "/api/providers/reply-limit", json={"model": model, "reply_limit": 32768}
+    )
+    assert result.status_code == 422
+    assert "each model" in result.json()["detail"]
+    assert not GaiaConfig.load().reply_token_limits
+
+
+def test_locked_reply_limit_is_visible_and_cannot_be_overwritten(ui, monkeypatch):
+    monkeypatch.setenv("GAIA_MAX_TOKENS", "5000")
+    view = ui.get("/api/providers/context-cap", params={"model": CLOUD}).json()
+    assert view["reply_limit_locked"] and view["reply_limit"] == 5000
+    result = ui.put(
+        "/api/providers/reply-limit", json={"model": CLOUD, "reply_limit": 8192}
+    )
+    assert result.status_code == 409
+    assert not GaiaConfig.load().reply_token_limits
+
+
+@pytest.mark.parametrize("value", [-1, 0, 1.2, True, "8192", 2**31])
+def test_reply_limit_rejects_invalid_values(ui, value):
+    url = "/api/providers/reply-limit"
+    assert ui.put(url, json={"model": CLOUD, "reply_limit": value}).status_code == 422
+    assert ui.put(url, json={"model": CLOUD}).status_code == 422
+    assert ui.put(url, json={"model": " ", "reply_limit": None}).status_code == 422
+    assert not GaiaConfig.load().reply_token_limits
+
+
 @pytest.mark.parametrize("value", [-5, 100, MAX_CONTEXT_TOKENS_MAX + 1])
 def test_ui_refuses_an_invalid_cap(ui, value):
     resp = ui.put("/api/providers/context-cap", json={"max_context_tokens": value})

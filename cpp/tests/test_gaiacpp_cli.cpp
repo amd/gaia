@@ -30,6 +30,7 @@
 #endif
 
 #include "../agents/gaiacpp/bash_tools.h"
+#include "../agents/gaiacpp/gaia_setup.h"
 #include "gaia/process.h"
 #include "gaia/types.h"
 #include "support/mock_llm_server.h"
@@ -2096,6 +2097,28 @@ TEST_F(GaiacppCli, AnAnswerThatMeetsTheSchemaComesBackAsStructuredResult) {
     EXPECT_EQ(text.stdout_output.substr(0, text.stdout_output.find_last_not_of("\r\n") + 1), R"({"todos":[]})");
 }
 
+TEST_F(GaiacppCli, SchemaRepairKeepsTheSavedReplyLimit) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(finalAnswer("fix the parser"), 50, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer(R"({"todos": ["fix the parser"]})"), 30, 0, 7));
+    const fs::path schema = dir_ / "todos.schema.json";
+    std::ofstream(schema) << kTodoSchema.dump();
+    const fs::path settings = dir_ / "gaia-config.json";
+    std::ofstream(settings) << json{{"last_model", "mock-model"}, {"reply_token_limits", {{"mock-model", 8192}}}}.dump();
+    auto env = isolated();
+    env["GAIA_CONFIG_FILE"] = settings.string();
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const auto r = gaia::ProcessRunner::run(
+        bin + " -p hi --base-url " + mock.baseUrl() +
+            " --ctx-size 131072 --native-tools always --no-memory --no-skills --no-web --json-schema \"" +
+            schema.string() + "\"", 60000, (dir_ / "work").string(), env);
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 2u);
+    for (const auto& body : bodies) EXPECT_EQ(json::parse(body).at("max_tokens"), 8192);
+}
+
 TEST_F(GaiacppCli, AnAnswerThatMissesTheSchemaGetsOneRepairWithoutTools) {
     bench::MockLlmServer mock;
     mock.pushResponse(withUsage(finalAnswer("The TODOs are: fix the parser."), 50, 0, 5));
@@ -2952,6 +2975,57 @@ TEST_F(GaiacppCli, AFireworksPickGoesThroughTheLemonadeTheUserNamed) {
     ASSERT_EQ(b.exitCode, 0) << b.stderr_output;
     ASSERT_EQ(mock.receivedBodies().size(), 2u);
     EXPECT_EQ(json::parse(mock.receivedBodies()[1])["model"], "fireworks.some-model");
+}
+
+TEST_F(GaiacppCli, ProviderOnlyFireworksKeepsJustTheSelectedModelsSettings) {
+    bench::MockLlmServer mock;
+    const auto home = dir_ / "gaia-home";
+    fs::create_directories(home);
+    auto env = isolated();
+    env["FIREWORKS_API_KEY"] = "loopback-test-only";
+    env["GAIA_MAX_TOKENS"] = "";
+    env["GAIA_REASONING_EFFORT"] = "";
+    const std::string alias = "fireworks.deepseek-v4p1-flash-1214";
+    const std::string native = "accounts/fireworks/models/deepseek-v4p1-flash-1214";
+    const std::string local = "Qwen4-35B-A3B-UD-Q4_K_XL-Loom";
+    // The CLI checks availability on the named server before sending any chat.
+    mock.setModelsList(json{{"data", json::array({
+        json{{"id", native}, {"downloaded", true}},
+        json{{"id", gaia::kFireworksDefaultModel}, {"downloaded", true}},
+    })}}.dump());
+    const auto saved = [&](const std::string& picked) {
+        std::ofstream(home / "config.json")
+            << json{{"last_model", picked}, {"thinking_levels", {{alias, "none"}, {local, "xhigh"}}},
+                    {"reply_token_limits", {{alias, 8192}, {local, 6144}}}}.dump();
+    };
+    const auto invoke = [&](const std::string& extra) {
+        mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+        std::string bin = GAIACPP_BIN;
+        if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+        const auto cmd = bin + " -p hi --no-memory --no-skills --no-web --provider fireworks --base-url " +
+                         mock.baseUrl() + " --ctx-size 262144" + extra;
+        const auto done = gaia::ProcessRunner::run(cmd, 60000, (dir_ / "work").string(), env);
+        ASSERT_EQ(done.exitCode, 0) << done.stderr_output;
+    };
+    saved(alias);
+    ASSERT_NO_FATAL_FAILURE(invoke(""));
+    ASSERT_NO_FATAL_FAILURE(invoke(" --model " + native));
+    saved(local);
+    ASSERT_NO_FATAL_FAILURE(invoke(""));
+    const auto sent = mock.receivedBodies();
+    ASSERT_EQ(sent.size(), 3u);
+    const auto picked = json::parse(sent[0]);
+    EXPECT_EQ(picked.at("model"), native);
+    EXPECT_EQ(picked.at("max_tokens"), 8192);
+    EXPECT_EQ(picked.at("reasoning_effort"), "none");
+    const auto named = json::parse(sent[1]);
+    EXPECT_EQ(named.at("model"), native);
+    EXPECT_NE(named.at("max_tokens"), 8192);
+    EXPECT_FALSE(named.contains("reasoning_effort"));
+    const auto fallback = json::parse(sent[2]);
+    EXPECT_EQ(fallback.at("model"), gaia::kFireworksDefaultModel);
+    EXPECT_NE(fallback.at("max_tokens"), 6144);
+    EXPECT_FALSE(fallback.contains("reasoning_effort"));
 }
 
 // The Fireworks key saved in GAIA goes only to Fireworks; FIREWORKS_API_KEY goes where the user points it.

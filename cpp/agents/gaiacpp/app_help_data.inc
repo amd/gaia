@@ -831,6 +831,16 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"agent_ui",
+     "What you can do \342\200\272 Stay in control \342\200\272 Choose a reply limit",
+     "Set **Reply limit** for the model in use. Try a higher limit if long file writes stop mid-step or a lower one to bound the cost of a single response. The model in use",
+     "",
+     ""},
+    {"agent_ui",
+     "What you can do \342\200\272 Stay in control \342\200\272 Check a web app",
+     "With browser and vision support, GAIA can run a local HTML app, inspect two screen sizes, try a control and review the result after a repair. While GAIA works",
+     "",
+     ""},
+    {"agent_ui",
      "What you can do \342\200\272 Stay in control \342\200\272 It asks first",
      "New chats start in **Auto**: routine work runs, and before a risky step GAIA shows you what it wants to do and why. Allow it once, always, or not at all. Want a question before every change\? Pick **Ask before acting**. **Workspace** lets edits and commands run freely inside the chat's folders.\n"
          "\n"
@@ -2471,7 +2481,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Models, control and privacy \342\200\272 Choose a model \342\200\272 The model in use",
-     "**Settings \342\206\222 Models \342\206\222 Agent** shows the model in use: what it runs on, and **Context size**. Pick another model in the composer's menu or under **Settings \342\206\222 Models \342\206\222 Model provider**.",
+     "**Settings \342\206\222 Models \342\206\222 Agent** shows the model in use, where it runs and how much text it can handle. Change **Reply limit** there if the model cuts off a long answer. Pick another model in the composer's menu or under **Settings \342\206\222 Models \342\206\222 Model provider**.",
      "",
      "settings.agent|settings.model"},
     {"agent_ui",
@@ -2511,11 +2521,44 @@ constexpr SectionEntry kSections[] = {
          "keeps that smallest window. A **Context size** you pick for one model wins over\n"
          "the cap. `gaia config set max_context_tokens <tokens>` sets it too, and `0` removes it.\n"
          "\n"
-         "Some models can think more or less before they answer. For those the card also\n"
-         "has **Thinking level**: a lower level answers sooner, a higher one takes longer\n"
-         "and can help on hard problems, and **Automatic** is the model's own level. The\n"
-         "choice is kept for that model and applies from your next message, in the\n"
-         "terminal UI too. Only levels GAIA has tested on that model are listed.",
+         "**Reply limit** sets the most tokens the native agent asks for in one model\n"
+         "response. One message from you can lead to several responses. Reasoning,\n"
+         "tool calls and code all count. A higher limit can give a file write room to\n"
+         "finish. It can also make a step slower or more expensive.",
+     "",
+     ""},
+    {"agent_ui",
+     "Models, control and privacy \342\200\272 Choose a model \342\200\272 The model in use \342\200\272 The model in use, in full",
+     "The choice applies to this model from your next message. In **Hybrid**, set\n"
+         "the limit on each model the router uses. **Automatic** removes the choice.\n"
+         "GAIA keeps at least half the context window for input, and compact\n"
+         "models have a 4K reply ceiling. The provider can limit replies further.\n"
+         "This setting leaves **Context cap** and separate image checks alone. If the\n"
+         "control is locked, `GAIA_MAX_TOKENS` sets the limit.\n"
+         "\n"
+         "For supported models, **Thinking level** controls how much the model reasons\n"
+         "before it answers. Choose **Automatic** to remove your preference. The setting\n"
+         "applies to that model from your next message, including in the terminal UI.\n"
+         "\n"
+         "On Fireworks DeepSeek V4.1 Flash 1214 (Standard and Ultra-fast), **Off**\n"
+         "explicitly disables thinking for the main requests. **Low** still allows it.\n"
+         "**Automatic** leaves the choice to GAIA and the provider. A global\n"
+         "`cloud_reasoning_effort` of `off` only\n"
+         "disables the global preference. Image reviews have their own settings.\n"
+         "\n"
+         "For app work on these Fireworks models, **Automatic** can ask for a\n"
+         "65,536-token reply with up to about 8,192 tokens for thinking. Choosing a\n"
+         "thinking level replaces this automatic thinking budget. A shorter reply\n"
+         "limit leaves less space for both thinking and the answer.",
+     "",
+     ""},
+    {"agent_ui",
+     "Models, control and privacy \342\200\272 Choose a model \342\200\272 The model in use \342\200\272 The model in use, in full",
+     "The local `Qwen4-35B-A3B-UD-Q4_K_XL-Loom` model offers **Low**, **High**\n"
+         "and **Extra high**. Setting one of these leaves the model name and its\n"
+         "sampling settings unchanged. For this model, **Automatic** uses **High**\n"
+         "when the native agent builds an interactive web app with tools. Ordinary\n"
+         "chat keeps the server's default. Choosing a level yourself takes priority.",
      "",
      ""},
     {"agent_ui",
@@ -4064,7 +4107,7 @@ constexpr SectionEntry kSections[] = {
          "|---|---|---|---|\n"
          "| **General** | **General** | Language, appearance, colors, chat icons, resource stats, shortcuts; in the desktop app the tray switches and updates | The tray, updates |\n"
          "|  | **About** | The version with **Copy version**; links to what's new, the documentation, the issue tracker and the license | Below |\n"
-         "| **Models** | **Agent** | The agent program, the model in use, context size and thinking level | The model in use |\n"
+         "| **Models** | **Agent** | The agent program, model in use, context size, reply limit and thinking level | The model in use |\n"
          "|  | **Model provider** | Where chat runs (Local, AMD LLM Gateway, Cloud), models on this PC, cloud providers and keys, this month's cloud spend | Choose where GAIA runs, Choose a model |\n"
          "|  | **Image creation** | The model, size and steps GAIA uses to make pictures | Below |\n"
          "|  | **Read aloud** | The voice, the speed, and whether every reply is read | Read aloud |\n"

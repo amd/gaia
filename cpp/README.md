@@ -247,7 +247,7 @@ whose sidecar mode runs under the GAIA daemon.
 | `GAIA_MAIL_PYTHON` | gaiacpp | - | Absolute Python interpreter with the installed GAIA read-only mailbox service |
 | `GAIA_MAX_HELPERS` | gaiacpp | Sized to the model | Helpers `delegate_task` may run, as `--max-helpers` |
 | `GAIA_MAX_STEPS` | library, gaiacpp | gaiacpp `1000`, library `50` | Steps per request, as `--max-steps`; 0 = no limit |
-| `GAIA_MAX_TOKENS` | library, gaiacpp | gaiacpp sized from the window, library `4096` | Reply limit in tokens, as `--max-tokens` |
+| `GAIA_MAX_TOKENS` | library, gaiacpp | gaiacpp uses the saved model limit or automatic sizing, library `4096` | Reply limit in tokens, as `--max-tokens` |
 | `GAIA_MCP_IDLE_SECONDS` | gaiacpp | `900` | Seconds an idle sidecar chat keeps its local MCP servers running. The next call restarts the server |
 | `GAIA_MEDIA_PYTHON` | gaiacpp | - | Absolute Python interpreter with the installed GAIA audio decoder for long recordings and videos |
 | `GAIA_MEMORY_DB` | library | `$GAIA_HOME/memory.db` | Memory database path |

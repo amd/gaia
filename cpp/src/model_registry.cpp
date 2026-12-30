@@ -229,10 +229,24 @@ std::optional<bool> knownThinking(const std::string& modelId, const std::string&
     return effort != "off";
 }
 
+bool qualifiedFlashRoute(const std::string& modelId) {
+    const auto id = normalizedModelId(modelId);
+    return id == "fireworks.deepseek-v4p1-flash-1214" ||
+           id == "fireworks.accounts/fireworks/models/deepseek-v4p1-flash-1214" ||
+           id == "fireworks.accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast";
+}
+
 const std::vector<std::string>& knownThinkingLevels(const std::string& modelId) {
+    // Provider effort and a local chat template's enable_thinking are
+    // independent. Never send that template switch to a cloud model.
+    static const std::vector<std::string> flash = {"none", "low", "high"};
+    if (qualifiedFlashRoute(modelId)) return flash;
     static const std::vector<std::pair<std::string, std::vector<std::string>>> kThinkingLevels = {
         {"Qwen4-35B-A3B-GGUF", {"low", "high", "xhigh"}},
         {"Qwen4-35B-A3B-Loom", {"low", "high", "xhigh"}},
+        // The quantized Loom preset is served under its full ID. Only
+        // opt-in effort levels are shared. Keep its sampling defaults.
+        {"Qwen4-35B-A3B-UD-Q4_K_XL-Loom", {"low", "high", "xhigh"}},
     };
     static const std::vector<std::string> kNoChoice;
     const std::string wanted = normalizedModelId(visionOriginal(modelId));

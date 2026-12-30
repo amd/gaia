@@ -85,7 +85,7 @@ Smaller models can mix up tools. Check important answers against the source docu
 
 ### The model in use
 
-**Settings → Models → Agent** shows the model in use: what it runs on, and **Context size**. Pick another model in the composer's menu or under **Settings → Models → Model provider**.
+**Settings → Models → Agent** shows the model in use, where it runs and how much text it can handle. Change **Reply limit** there if the model cuts off a long answer. Pick another model in the composer's menu or under **Settings → Models → Model provider**.
 
 <Accordion title="The model in use, in full">
 
@@ -121,11 +121,38 @@ a local model supports, the card tells you and the model
 keeps that smallest window. A **Context size** you pick for one model wins over
 the cap. `gaia config set max_context_tokens <tokens>` sets it too, and `0` removes it.
 
-Some models can think more or less before they answer. For those the card also
-has **Thinking level**: a lower level answers sooner, a higher one takes longer
-and can help on hard problems, and **Automatic** is the model's own level. The
-choice is kept for that model and applies from your next message, in the
-terminal UI too. Only levels GAIA has tested on that model are listed.
+**Reply limit** sets the most tokens the native agent asks for in one model
+response. One message from you can lead to several responses. Reasoning,
+tool calls and code all count. A higher limit can give a file write room to
+finish. It can also make a step slower or more expensive.
+
+The choice applies to this model from your next message. In **Hybrid**, set
+the limit on each model the router uses. **Automatic** removes the choice.
+GAIA keeps at least half the context window for input, and compact
+models have a 4K reply ceiling. The provider can limit replies further.
+This setting leaves **Context cap** and separate image checks alone. If the
+control is locked, `GAIA_MAX_TOKENS` sets the limit.
+
+For supported models, **Thinking level** controls how much the model reasons
+before it answers. Choose **Automatic** to remove your preference. The setting
+applies to that model from your next message, including in the terminal UI.
+
+On Fireworks DeepSeek V4.1 Flash 1214 (Standard and Ultra-fast), **Off**
+explicitly disables thinking for the main requests. **Low** still allows it.
+**Automatic** leaves the choice to GAIA and the provider. A global
+[`cloud_reasoning_effort`](/guides/llm-gateway#reasoning) of `off` only
+disables the global preference. Image reviews have their own settings.
+
+For app work on these Fireworks models, **Automatic** can ask for a
+65,536-token reply with up to about 8,192 tokens for thinking. Choosing a
+thinking level replaces this automatic thinking budget. A shorter reply
+limit leaves less space for both thinking and the answer.
+
+The local `Qwen4-35B-A3B-UD-Q4_K_XL-Loom` model offers **Low**, **High**
+and **Extra high**. Setting one of these leaves the model name and its
+sampling settings unchanged. For this model, **Automatic** uses **High**
+when the native agent builds an interactive web app with tools. Ordinary
+chat keeps the server's default. Choosing a level yourself takes priority.
 
 </Accordion>
 
