@@ -4761,6 +4761,12 @@ class InitCommand:
 
         self._native_problem = None
         self._no_agent_build_for_machine = False
+        own_problem = fetch.own_build_problem()
+        if own_problem:
+            self._agent_kept = False
+            self._agent_problem = self._native_problem = own_problem
+            self._print_error(own_problem)
+            return
         try:
             installed = fetch.verified_native_flagship()
             if installed is not None:

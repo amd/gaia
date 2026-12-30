@@ -283,7 +283,8 @@ The fetcher preserves newer versions, even with `--force`, and refreshes
 the record for pinned bytes. An unreadable or mismatched record causes
 replacement. With no record it checks `--version` and preserves unrecognized
 builds. Older versions are upgraded. An equal version can be replaced with
-`--force`. A valid `GAIA_GAIACPP_PATH` overrides engine downloads.
+`--force`. A set `GAIA_GAIACPP_PATH` overrides engine downloads; if it names no
+executable file, the fetch raises `BinaryNotFoundError`.
 
 `--platform` for another host stages `gaiacpp` in the TUI's cache directory, with no
 record.
@@ -566,7 +567,7 @@ All extend `GaiaError`, so `instanceof GaiaError` catches any of ours.
 | `PlatformError`        | Unsupported platform, missing/incomplete entry, placeholder hash, malformed lock |
 | `HealthTimeoutError`   | The sidecar did not report healthy within the timeout          |
 | `VersionMismatchError` | `apiVersion` major differs from this package's                 |
-| `BinaryNotFoundError`  | A binary is absent from disk when spawning                     |
+| `BinaryNotFoundError`  | A binary is absent from disk when spawning, or `GAIA_GAIACPP_PATH` names no executable file |
 | `PortInUseError`       | The bind port was already taken; nothing was spawned            |
 | `SidecarExitedError`   | The spawned sidecar died while the port answered — something else owns it |
 | `HttpError`            | A non-2xx from a sidecar probe                                 |
