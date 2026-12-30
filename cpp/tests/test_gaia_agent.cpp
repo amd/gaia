@@ -7700,6 +7700,116 @@ TEST(GaiaAgentTest, ASeparateTestOrReportDoesNotMoveAnEdit) {
         const auto& paths = places[0].allowed;
         EXPECT_EQ(std::set<std::string>(paths.begin(), paths.end()), expected) << request;
     };
+    check("Read src/a.py. Fix the bug. Save the fixed function to src/b.py.",
+          "src/", {"src/b.py"});
+    check("Look at src/a.py and fix the bug. Save the fixed class to src/b.py.",
+          "src/", {"src/b.py"});
+    check("Read src/a.py. Fix the bug. Save the patched parser as src/b.py.",
+          "src/", {"src/b.py"});
+    check("Look at src/a.py and fix the bug. Store the refactored reader as src/b.py.",
+          "src/", {"src/b.py"});
+    check("Read src/a.py. Fix the bug. Save the newly fixed checkout routine as src/b.py.",
+          "src/", {"src/b.py"});
+    check("Read src/a.py. Fix the bug. Save this revised loop to src/b.py.",
+          "src/", {"src/b.py"});
+    check("Read src/a.py. Convert it to TypeScript. Save the TypeScript to src/a.ts.",
+          "src/", {"src/a.ts"});
+    check("Read src/a.py. Port the code to Go. Write the Go to src/a.go.",
+          "src/", {"src/a.go"});
+    check("Read src/a.py. Translate it into Rust and save the Rust in src/a.rs.",
+          "src/", {"src/a.rs"});
+    check("Read src/a.py. Convert it to C++. Store the C++ in src/b.cpp.",
+          "src/", {"src/b.cpp"});
+    check("Look at src/a.py and fix the bug. Run the tests and save the output to results.txt.",
+          "src/", {"src/a.py", "results.txt"});
+    check("Look at src/a.py and fix the bug. Save the pytest output to results.txt.",
+          "src/", {"src/a.py", "results.txt"});
+    check("Look at src/a.py and fix the bug. Run the test suite and write the results to results.txt.",
+          "src/", {"src/a.py", "results.txt"});
+    check("Look at src/a.py and fix the bug. Save the ctest results to results.txt.",
+          "src/", {"src/a.py", "results.txt"});
+    check("Look at src/a.py and fix the bug. Save the unit test output to results.txt.",
+          "src/", {"src/a.py", "results.txt"});
+    check("Look at src/a.py and fix the bug. Save the output of pytest to results.txt.",
+          "src/", {"src/a.py", "results.txt"});
+    check("Look at src/a.py and fix the bug. Run the tests and then save the output to results.txt.",
+          "src/", {"src/a.py", "results.txt"});
+    check("Look at src/a.py and fix the bug. Write a test for the crash in src/test_a.py.",
+          "src/", {"src/a.py", "src/test_a.py"});
+    check("Look at src/a.py and fix the bug. Write a unit test for division by zero in src/test_a.py.",
+          "src/", {"src/a.py", "src/test_a.py"});
+    check("Look at src/a.py and fix the bug. Write a test for get_value() in src/test_a.py.",
+          "src/", {"src/a.py", "src/test_a.py"});
+    check("Read src/a.py. Fix the bug. Store the corrected test results in src/b.py.",
+          "src/", {"src/b.py"});
+    check("Read src/a.py. Fix the bug. Run the tests. Fix the bug. Save the output to src/b.py.",
+          "src/", {"src/b.py"});
+    check("Read src/a.py. Fix the bug. Run the tests. Save the patched function to src/b.py.",
+          "src/", {"src/b.py"});
+    check("Look at src/a.py and fix the bug. Write a test for the crash in src/b.py.",
+          "src/", {"src/a.py"});
+    check("Read src/a.py. Fix the bug in place. Save the fixed function as src/b.py.",
+          "src/", {"src/a.py", "src/b.py"});
+    check("Look at src/a.py and fix the bug. Write a test for the fixed parser in src/test_a.py.",
+          "src/", {"src/a.py", "src/test_a.py"});
+    check("Look at src/a.py and fix the bug. Write a summary of the patched code to results.txt.",
+          "src/", {"src/a.py", "results.txt"});
+    check("Read src/a.py. Run the tests and save the output to results.txt.",
+          "src/", {"results.txt"});
+    check("Read src/a.py. Fix the bug. Do not run the tests. Save the output to src/b.py.",
+          "src/", {"src/b.py"});
+    check("Read src/a.py. Fix the bug. Don't execute the tests. Store the output in src/b.py.",
+          "src/", {"src/b.py"});
+    check("Read src/a.py. Fix the broken run mode. Save the output to src/b.py.",
+          "src/", {"src/b.py"});
+    check("Read src/a.py. Execute the tests and save the output to results.txt.",
+          "src/", {"results.txt"});
+    check("Write a test for the crash documented in tests/README.md.",
+          "tests/", {});
+    check("Write a test for the helper defined in tests/conftest.py.",
+          "tests/", {});
+    check("Write a test for the handler implemented in src/test_utils.py.",
+          "src/", {});
+    check("Write a test for the defect mentioned in tests/issues.md.",
+          "tests/", {});
+    check("Write a test for the problem shown in tests/sample.py.",
+          "tests/", {});
+    check("Write a test for the failure found in tests/common.py.",
+          "tests/", {});
+    check("Look at src/a.py and fix the bug. Write a test for get_value() in src/b.py.",
+          "src/", {"src/a.py"});
+    check("Write a test for get_value() in src/b.py.",
+          "src/", {});
+    check("Write a test for get_value() in src/test_b.py.",
+          "src/", {"src/test_b.py"});
+    check("Read src/a.py. Fix the bug. Write a test for the crash documented in src/test_a.py.",
+          "src/", {"src/a.py"});
+    check("Read src/a.py. Fix the bug and run the tests. Save the output to results.txt.",
+          "src/", {"src/a.py", "results.txt"});
+    check("Read src/a.py. Fix the bug. Write updated documentation to docs/README.md.",
+          "src/", {"src/a.py", "docs/README.md"});
+    check("Read src/a.py. Fix the bug. Save the revised release notes to docs/NEWS.md.",
+          "src/", {"src/a.py", "docs/NEWS.md"});
+    check("Read src/a.py. Fix the bug. Write revised docs to docs/README.md.",
+          "src/", {"src/a.py", "docs/README.md"});
+    check("Read src/a.py. Fix the bug. Write an updated test to tests/test_a.py.",
+          "src/", {"src/a.py", "tests/test_a.py"});
+    check("Read src/test_a.py. Fix the bug. Write an updated test to tests/test_a.py.",
+          "src/", {"tests/test_a.py"});
+    check("Read src/a.py. Fix the bug. Save the patched report generator to src/b.py.",
+          "src/", {"src/b.py"});
+    check("Read src/a.py. Fix the bug. Save the patched log parser to docs/b.txt.",
+          "src/", {"docs/b.txt"});
+    check("Read docs/guide.md. Fix the typos. Write updated documentation to docs/README.md.",
+          "docs/", {"docs/README.md"});
+    check("Read src/a.py. Fix the bug. Write an updated summary of the changes to docs/changes.md.",
+          "src/", {"src/a.py", "docs/changes.md"});
+    check("Read src/a.py. Fix the bug. Write revised notes about the edits to docs/changes.md.",
+          "src/", {"src/a.py", "docs/changes.md"});
+    check("Read src/a.py. Fix the bug. Write an updated report on the fixes to docs/fixes.md.",
+          "src/", {"src/a.py", "docs/fixes.md"});
+    check("Read docs/summary.md. Fix the typos. Write the updated summary of sales to docs/new.md.",
+          "docs/", {"docs/new.md"});
     check("Look at src/a.py and fix the bug. Write a test case in tests/test_a.py.",
           "src/", {"src/a.py", "tests/test_a.py"});
     check("Look at src/a.py and fix the bug. Write some unit tests in tests/test_a.py.",
