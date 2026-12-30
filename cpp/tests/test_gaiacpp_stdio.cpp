@@ -3170,6 +3170,33 @@ TEST_F(GaiacppStdio, ClearingOneConversationLeavesAnotherSessionsGrants) {
         << "the other session's grant is untouched";
 }
 
+TEST_F(GaiacppStdio, ALongChatKeepsBothMessagesAtTheAnswerTimeForDeletion) {
+    Start s;
+    s.memory = true;
+    start(s);
+    ASSERT_TRUE(waitFor("status").is_object());
+    const auto asked = std::chrono::system_clock::now() - std::chrono::minutes(3);
+    agent_->rememberTurn("slow", "Find the astrolabe", "The astrolabe is here.", asked);
+
+    const auto path = (work_ / "memory.db").string();
+    Database raw(path);
+    auto rows = raw.prepare("SELECT role, timestamp, asked_at, (julianday(timestamp) - julianday(asked_at)) * 86400 "
+                            "FROM conversations WHERE session_id = 'slow' ORDER BY id");
+    std::string ended;
+    for (const char* role : {"user", "assistant"}) {
+        ASSERT_TRUE(rows.step());
+        EXPECT_EQ(rows.columnText(0), role);
+        if (ended.empty()) ended = rows.columnText(1);
+        EXPECT_EQ(rows.columnText(1), ended);
+        ASSERT_FALSE(rows.isNull(2));
+        EXPECT_GT(rows.columnDouble(3), 179.0);
+    }
+    ASSERT_FALSE(rows.step());
+    const auto found = MemoryStore(path).searchConversations("astrolabe", 0, 10, ended, ended);
+    ASSERT_EQ(found.size(), 2u);
+    for (const auto& turn : found) EXPECT_EQ(turn.timestamp, ended);
+}
+
 TEST_F(GaiacppStdio, MemoryDumpSentinelAnswersWithTheStoredMemories) {
     {
         MemoryStore store((work_ / "memory.db").string());

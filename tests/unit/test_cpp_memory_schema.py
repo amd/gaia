@@ -9,6 +9,7 @@ doesn't expect, would break the other agent's next read.
 
 import re
 import sqlite3
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -159,6 +160,7 @@ def _cpp_added_columns() -> list:
 
 #: What each schema version added, newest first: (version, statements undoing it).
 _UNDO = [
+    (10, ["ALTER TABLE conversations DROP COLUMN asked_at"]),
     (9, ["DROP INDEX idx_knowledge_fact", "ALTER TABLE knowledge DROP COLUMN fact_id"]),
     (8, ["ALTER TABLE tool_history DROP COLUMN executed"]),
     (7, ["ALTER TABLE knowledge DROP COLUMN decayed_at"]),
@@ -217,7 +219,37 @@ def test_gaiacpp_adds_every_column_an_older_file_lacks(tmp_path):
         python.close()
 
 
-@pytest.mark.parametrize("version", [2, 5, 7, 8, memory_store._SCHEMA_VERSION])
+@pytest.mark.parametrize("native_first", [False, True])
+def test_v9_preserves_end_times_for_deleting_long_turns(tmp_path, native_first):
+    db = tmp_path / "memory.db"
+    _old_store(db, 9)
+    if native_first:
+        _open_as_gaiacpp(db)
+    store = MemoryStore(db_path=db)
+    try:
+        con = store._conn
+        assert con.execute("SELECT asked_at FROM conversations").fetchall() == [(None,)]
+        assert store.search_conversations("Astoria")[0]["session_id"] == "old-chat"
+        ended = "2026-03-01T10:03:00+00:00"
+        later = "2026-03-01T10:03:08+00:00"
+        with con:
+            con.executemany(
+                "INSERT INTO conversations (session_id, role, content, timestamp, asked_at) "
+                "VALUES ('slow', 'user', 'find the astrolabe', ?, ?)",
+                [
+                    (ended, "2026-03-01T10:00:00+00:00"),
+                    (later, "2026-03-01T10:03:05+00:00"),
+                ],
+            )
+        turn = ("user", ["find the astrolabe"], datetime.fromisoformat(ended))
+        assert store.delete_turns("slow", [turn]) == 1
+        remaining = store.search_conversations("astrolabe")
+        assert [r["timestamp"] for r in remaining] == [later]
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("version", [2, 5, 7, 8, 9, memory_store._SCHEMA_VERSION])
 def test_python_still_upgrades_an_older_file_gaiacpp_used(tmp_path, version):
     db = tmp_path / "memory.db"
     _old_store(db, version)

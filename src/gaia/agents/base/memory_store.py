@@ -437,6 +437,13 @@ _INNER_MARKS_RE = re.compile(
 )
 
 
+# Match the letter variants in gaiacpp's searchFold and gaia.rag.normalize
+# without loading the document SDK when reading a memory.
+_SCRIPT_LETTERS = str.maketrans(
+    {"\u0671": "\u0627", "\u06a9": "\u0643", "\u06aa": "\u0643", "\u06cc": "\u064a"}
+)
+
+
 def _script_stems(text: str) -> set:
     """The stems ``content_stems`` leaves out: words with a letter outside a-z.
 
@@ -446,7 +453,8 @@ def _script_stems(text: str) -> set:
     if text.isascii():
         return set()
     # Composed before the marks go, so a separately typed accent stays on its letter.
-    folded = _INNER_MARKS_RE.sub("", unicodedata.normalize("NFKC", text)).casefold()
+    text = unicodedata.normalize("NFKC", text).translate(_SCRIPT_LETTERS)
+    folded = _INNER_MARKS_RE.sub("", text).casefold()
     folded = "".join(str(int(c)) if c.isdecimal() else c for c in folded)
     stems = content_stems(folded)
     for pairs, word in _SCRIPT_RUN_RE.findall(folded):
@@ -462,9 +470,25 @@ def _all_stems(text: str) -> set:
     return content_stems(text) | _script_stems(text)
 
 
+# Only fold the Latin range handled by gaiacpp's withoutAccents. Decomposing
+# an entire string would also separate letters of other scripts, such as Hangul.
+_LATIN_BASE = {
+    cp: _INNER_MARKS_RE.sub("", unicodedata.normalize("NFD", chr(cp)))
+    for cp in range(0xC0, 0x180)
+}
+
+
+def _comparison_stems(stems: set) -> set:
+    """Compare Latin accents as gaiacpp does. Leave stored private stems intact."""
+    return {s.translate(_LATIN_BASE) if not s.isascii() else s for s in stems}
+
+
 def _forgotten_stems(kept: str, sensitive: bool) -> set:
     """Stems of a ``forgotten`` row; a sensitive one holds nothing else."""
-    return set(kept.split()) if sensitive else _all_stems(kept)
+    if sensitive:
+        # A private row can predate the common spelling. Never stem it twice.
+        return _comparison_stems(set(kept.translate(_SCRIPT_LETTERS).split()))
+    return _comparison_stems(_all_stems(kept))
 
 
 def _as_datetime(iso: str) -> datetime:
@@ -507,6 +531,20 @@ def _same_memory(a: set, b: set) -> bool:
         bool(shared)
         and len(shared) >= min(2, len(a), len(b))
         and len(shared) / larger >= FORGOTTEN_OVERLAP_THRESHOLD
+    )
+
+
+def _same_forgotten_fact(stems: set, forgotten: set, *, restoring=False) -> bool:
+    """A different number can leave nearly all the surrounding words unchanged."""
+    if not _same_memory(stems, forgotten):
+        return False
+    # A summary may omit the number. Only an explicit restatement with the
+    # original number may clear the marker. A replacement number is a new fact.
+    missing = any(c.isdigit() for word in forgotten - stems for c in word)
+    if not missing:
+        return True
+    return not restoring and not any(
+        c.isdigit() for word in stems - forgotten for c in word
     )
 
 
@@ -1324,7 +1362,8 @@ CREATE TABLE IF NOT EXISTS conversations (
     content     TEXT NOT NULL,
     context     TEXT DEFAULT 'global',
     timestamp   TEXT NOT NULL,
-    consolidated_at TEXT
+    consolidated_at TEXT,
+    asked_at    TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_conv_session ON conversations(session_id);
 CREATE INDEX IF NOT EXISTS idx_conv_ts ON conversations(timestamp DESC);
@@ -1553,7 +1592,7 @@ _V2_INDEX_SQL = [
     "ON knowledge(fact_id) WHERE fact_id IS NOT NULL",
 ]
 
-_SCHEMA_VERSION = 9
+_SCHEMA_VERSION = 10
 
 # Every table, index and trigger the schema creates, to tell a complete database
 # from one that still needs creating or migrating.
@@ -1713,9 +1752,8 @@ class MemoryStore:
     def _init_schema(self):
         """Create tables, indexes, triggers, and set WAL mode.
 
-        Fresh installs get the full v9 schema. Existing databases at v1–v8 are
-        migrated automatically; v9 adds ``knowledge.fact_id`` without
-        discarding existing rows.
+        Existing databases migrate automatically. Version 10 adds the optional
+        request time for the forget filter while keeping the stored end time.
         """
         with self._locked():
             enable_wal(self._conn)
@@ -1938,6 +1976,16 @@ class MemoryStore:
             )
             current_version = 9
 
+        if current_version < 10:
+            # gaiacpp may already have added the column without changing the stamp.
+            columns = self._conn.execute("PRAGMA table_info(conversations)")
+            if not any(row[1] == "asked_at" for row in columns):
+                self._conn.execute("ALTER TABLE conversations ADD COLUMN asked_at TEXT")
+            self._conn.execute(
+                "UPDATE schema_version SET version = 10, migrated_at = ?", (_now_iso(),)
+            )
+            logger.info("[MemoryStore] schema migration to v10 complete")
+
     # ------------------------------------------------------------------
     # Low-level helpers
     # ------------------------------------------------------------------
@@ -2142,6 +2190,21 @@ class MemoryStore:
 
         return results
 
+    @staticmethod
+    def _turn_with_timing(row) -> Dict:
+        """Keep the public end time. A native turn can start before a forget."""
+        turn = {
+            "id": row[0],
+            "session_id": row[1],
+            "role": row[2],
+            "content": row[3],
+            "context": row[4],
+            "timestamp": row[5],
+        }
+        if row[6]:
+            turn["asked_at"] = row[6]
+        return turn
+
     def _fts5_search_conversations_locked(
         self, fts_query: str, context: Optional[str], limit: int
     ) -> List[Dict]:
@@ -2150,7 +2213,7 @@ class MemoryStore:
             if context is not None:
                 cursor = self._conn.execute(
                     """
-                    SELECT c.id, c.session_id, c.role, c.content, c.context, c.timestamp
+                    SELECT c.id, c.session_id, c.role, c.content, c.context, c.timestamp, c.asked_at
                     FROM conversations c
                     JOIN conversations_fts f ON c.id = f.rowid
                     WHERE conversations_fts MATCH ? AND c.context = ?
@@ -2162,7 +2225,7 @@ class MemoryStore:
             else:
                 cursor = self._conn.execute(
                     """
-                    SELECT c.id, c.session_id, c.role, c.content, c.context, c.timestamp
+                    SELECT c.id, c.session_id, c.role, c.content, c.context, c.timestamp, c.asked_at
                     FROM conversations c
                     JOIN conversations_fts f ON c.id = f.rowid
                     WHERE conversations_fts MATCH ?
@@ -2171,17 +2234,7 @@ class MemoryStore:
                     """,
                     (fts_query, limit),
                 )
-            return [
-                {
-                    "id": r[0],
-                    "session_id": r[1],
-                    "role": r[2],
-                    "content": r[3],
-                    "context": r[4],
-                    "timestamp": r[5],
-                }
-                for r in cursor.fetchall()
-            ]
+            return [self._turn_with_timing(r) for r in cursor.fetchall()]
         except sqlite3.OperationalError as e:
             logger.debug("[MemoryStore] FTS5 conversation search error: %s", e)
             return []
@@ -2209,7 +2262,7 @@ class MemoryStore:
         params.append(limit)
 
         sql = f"""
-            SELECT id, session_id, role, content, context, timestamp
+            SELECT id, session_id, role, content, context, timestamp, asked_at
             FROM conversations
             {where}
             ORDER BY id ASC
@@ -2220,17 +2273,7 @@ class MemoryStore:
             cursor = self._conn.execute(sql, tuple(params))
             rows = cursor.fetchall()
 
-        return [
-            {
-                "id": r[0],
-                "session_id": r[1],
-                "role": r[2],
-                "content": r[3],
-                "context": r[4],
-                "timestamp": r[5],
-            }
-            for r in rows
-        ]
+        return [self._turn_with_timing(r) for r in rows]
 
     def count_conversation_turns(self, exclude_session: str | None = None) -> int:
         """Number of stored turns, optionally leaving out one session's."""
@@ -3630,7 +3673,7 @@ class MemoryStore:
                 for kept, when in self._conn.execute(
                     "SELECT content, forgotten_at FROM forgotten WHERE sensitive = 1"
                 ).fetchall()
-                if (words := set(kept.split()) - _PLAIN_STEMS)
+                if (words := _forgotten_stems(kept, True) - _PLAIN_STEMS)
             ]
 
         def names(text: str, since: Optional[str] = None) -> bool:
@@ -3638,7 +3681,7 @@ class MemoryStore:
                 return True
             if not since:
                 return False
-            after, stems = _as_datetime(since), _all_stems(text)
+            after, stems = _as_datetime(since), _comparison_stems(_all_stems(text))
             return any(
                 when >= after and 2 * len(words & stems) >= len(words)
                 for words, when in forgotten
@@ -3936,15 +3979,15 @@ class MemoryStore:
         Matches on content words, so a reworded copy can slip past it; the
         consolidation prompt is told what was forgotten for that reason.
         """
-        stems = _all_stems(content)
+        stems = _comparison_stems(_all_stems(content))
         return bool(stems) and any(
-            _same_memory(stems, _forgotten_stems(c, sensitive))
+            _same_forgotten_fact(stems, _forgotten_stems(c, sensitive))
             for c, sensitive in self._forgotten_rows(said_before)
         )
 
     def mentions_forgotten(self, text: str, said_before: Optional[str] = None) -> bool:
         """Whether a longer *text*, such as a session summary, repeats a forgotten memory."""
-        stems = _all_stems(text)
+        stems = _comparison_stems(_all_stems(text))
         return bool(stems) and any(
             _mentions(stems, _forgotten_stems(c, sensitive))
             for c, sensitive in self._forgotten_rows(said_before)
@@ -4019,14 +4062,15 @@ class MemoryStore:
 
     def _unforget_locked(self, content: str) -> None:
         """Drop forgotten rows *content* matches. Must hold the lock."""
-        stems = _all_stems(content)
+        stems = _comparison_stems(_all_stems(content))
         if not stems:
             return
         rows = self._conn.execute(
             "SELECT id, content, sensitive FROM forgotten"
         ).fetchall()
         for row_id, kept, sensitive in rows:
-            if _same_memory(stems, _forgotten_stems(kept, bool(sensitive))):
+            forgotten = _forgotten_stems(kept, bool(sensitive))
+            if _same_forgotten_fact(stems, forgotten, restoring=True):
                 self._conn.execute("DELETE FROM forgotten WHERE id = ?", (row_id,))
 
     # ==================================================================
@@ -4494,7 +4538,7 @@ class MemoryStore:
             fully consolidated.
         """
         sql = """
-            SELECT id, session_id, role, content, context, timestamp
+            SELECT id, session_id, role, content, context, timestamp, asked_at
             FROM conversations
             WHERE session_id = ? AND consolidated_at IS NULL
             ORDER BY id ASC
@@ -4503,17 +4547,7 @@ class MemoryStore:
         with self._locked():
             rows = self._conn.execute(sql, (session_id, limit)).fetchall()
 
-        return [
-            {
-                "id": r[0],
-                "session_id": r[1],
-                "role": r[2],
-                "content": r[3],
-                "context": r[4],
-                "timestamp": r[5],
-            }
-            for r in rows
-        ]
+        return [self._turn_with_timing(r) for r in rows]
 
     def mark_turns_consolidated(self, turn_ids: List[int]) -> int:
         """Set ``consolidated_at`` to now on the specified conversation turn IDs.

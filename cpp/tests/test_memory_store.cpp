@@ -2272,7 +2272,7 @@ TEST(MemoryStoreTest, AFactIsWrittenAsThePythonStoreWritesOne) {
     Database raw(db.string());
     auto v = raw.prepare("SELECT MAX(version) FROM schema_version");
     ASSERT_TRUE(v.step());
-    EXPECT_EQ(v.columnInt(0), 9) << "a new store is stamped with the Python schema version";
+    EXPECT_EQ(v.columnInt(0), 10) << "a new store is stamped with the Python schema version";
     auto s = raw.prepare(
         "SELECT k.id, k.source, k.confidence, k.context, k.due_at, k.created_at FROM knowledge k "
         "JOIN knowledge_fts f ON k.rowid = f.rowid WHERE knowledge_fts MATCH 'vet'");
@@ -2522,6 +2522,54 @@ TEST(ForgottenTurns, RewordingsAndShortAnswersAreLeftOut) {
     EXPECT_TRUE(has(found, "gym cabinet")) << found;
 }
 
+TEST(ForgottenTurns, AShortReplyWithTheExactNumberIsNotSearchable) {
+    for (const bool sensitive : {false, true}) {
+        ForgetCase c;
+        c.before("original", "user", "Remember my locker number is 48213.");
+        c.before("original", "assistant", "Noted: 48213.");
+        c.before("other", "assistant", "Noted: 73184.");
+        c.forget("My locker number is 48213", sensitive);
+        c.after("forget", "user", "Forget my locker number 48213.");
+        c.after("forget", "assistant", "Erased 48213.");
+        EXPECT_EQ(c.find("48213"), "");
+        EXPECT_EQ(c.all(), "Noted: 73184.\n");
+
+        ToolRegistry reg;
+        c.m->registerTools(reg);
+        const auto hidden = reg.executeTool("search_past_conversations", json{{"query", "48213"}});
+        EXPECT_EQ(hidden["status"], "empty");
+        EXPECT_EQ(hidden["forgotten_hidden"], 4);
+        EXPECT_FALSE(has(hidden.dump(), "48213"));
+        EXPECT_TRUE(has(hidden["message"].get<std::string>(), "forget"));
+    }
+}
+
+TEST(ForgottenTurns, AdjacentYearsAndCountsStayFindable) {
+    ForgetCase c;
+    c.before("year", "user", "My trip to Lima was in 2024.");
+    c.before("year", "assistant", "Paris hosted the Olympics in 2024.");
+    c.before("count", "user", "My locker number is 92.");
+    c.before("count", "assistant", "Total seats: 92.");
+    c.forget("My trip to Lima was in 2024.");
+    c.forget("My locker number is 92.");
+    EXPECT_TRUE(has(c.all(), "Paris hosted"));
+    EXPECT_TRUE(has(c.all(), "Total seats"));
+}
+
+TEST(ForgottenTurns, PersianTextMatchesBothSpellingsOfPrivateStems) {
+    for (const char* kept : {"كيف قرمز", "کیف قرمز"}) {
+        ForgetCase c;
+        c.before("bag", "user", "کیف قرمز");
+        c.before("other", "user", "پاسخ دیگر");
+        Database db(c.db);
+        db.prepare("INSERT INTO forgotten (content, category, sensitive, forgotten_at) "
+                   "VALUES (?, 'fact', 1, '2999-01-01T00:00:00+00:00')")
+            .bindText(1, kept)
+            .execute();
+        EXPECT_EQ(c.all(), "پاسخ دیگر\n");
+    }
+}
+
 TEST(ForgottenTurns, TurnsLeftOutDoNotUseUpTheLimit) {
     ForgetCase c;
     c.before("old", "user", "The kayak trip to Astoria starts on the north dock");
@@ -2679,11 +2727,39 @@ TEST(ForgottenTurns, TheToolSaysMessagesWereLeftOutWithoutSayingWhat) {
 // The user's words are kept when the turn ends, after the forget it asked for; no verb list knows every language.
 TEST(ForgottenTurns, TheMessageThatAskedToForgetIsNotTheFactToldAgain) {
     ForgetCase c;
-    const auto asked = Clock::now() - std::chrono::seconds(2);
+    const auto asked = Clock::now() - std::chrono::minutes(3);
     c.forget("El codigo de la taquilla es violeta-nutria-92");
-    c.m->storeTurn("es", "user", "Olvida que el codigo de la taquilla es violeta-nutria-92", asked);
-    c.m->storeTurn("es", "assistant", "Hecho: el codigo de la taquilla era violeta-nutria-92.");
+    const auto ended = Clock::now() + std::chrono::seconds(1);
+    c.m->storeTurn("es", "user", "Olvida que el codigo de la taquilla es violeta-nutria-92", ended, asked);
+    c.m->storeTurn("es", "assistant", "Hecho: el codigo de la taquilla era violeta-nutria-92.", ended, asked);
+    c.after("later", "assistant", "El codigo de la taquilla es violeta-nutria-92.");
     EXPECT_EQ(c.all(), "");
+}
+
+TEST(ForgottenTurns, ASlowChatDoesNotInheritAnotherChatsLaterTeaching) {
+    ForgetCase c;
+    const auto asked = Clock::now() - std::chrono::minutes(3);
+    const std::string fact = "My locker code word is violet-otter-92";
+    c.forget(fact);
+    c.after("new", "user", fact + " again.");
+    const auto ended = Clock::now() + std::chrono::seconds(10);
+    c.m->storeTurn("slow", "user", fact + " in the old chat.", ended, asked);
+    c.m->storeTurn("slow", "assistant", "Your locker code word is violet-otter-92.", ended, asked);
+    EXPECT_EQ(c.find("otter"), fact + " again.\n");
+}
+
+TEST(ForgottenTurns, ALaterTeachingDoesNotApplyToAnEarlierQuestionStillBeingAnswered) {
+    ForgetCase c;
+    const std::string fact = "My locker code word is violet-otter-92";
+    c.forget(fact);
+    const auto asked = Clock::now() + std::chrono::seconds(1);
+    const auto ended = asked + std::chrono::minutes(3);
+    // The second chat finishes first. The old question cannot inherit the later answer.
+    c.after("new", "user", fact + " again.");
+    c.m->storeTurn("slow", "user", "What is my locker code word?", ended, asked);
+    c.m->storeTurn("slow", "assistant", "Your locker code word is violet-otter-92.", ended, asked);
+    EXPECT_EQ(c.find("otter"), fact + " again.\n");
+    EXPECT_EQ(c.all().find("Your locker"), std::string::npos);
 }
 
 // Undo on the Memory page stores the text again, which drops its forgotten row (_unforget_locked).
@@ -2939,7 +3015,7 @@ TEST(MemoryStoreTest, AStoreTooOldToShareSaysHowToUpdateIt) {
 
 namespace {
 
-// A memory file as GAIA wrote it at schema `version` (2 to 8), with one fact, one turn and one tool call.
+// A memory file as GAIA wrote it at schema `version` (2 to 9), with one fact, one turn and one tool call.
 void writeOldStore(const fs::path& db, int version) {
     Database raw(db.string());
     raw.execute(
@@ -2978,6 +3054,7 @@ void writeOldStore(const fs::path& db, int version) {
     }
     if (version >= 7) raw.execute("ALTER TABLE knowledge ADD COLUMN decayed_at TEXT");
     if (version >= 8) raw.execute("ALTER TABLE tool_history ADD COLUMN executed INTEGER NOT NULL DEFAULT 1");
+    if (version >= 9) raw.execute("ALTER TABLE knowledge ADD COLUMN fact_id TEXT");
     raw.prepare("INSERT INTO schema_version VALUES (?, '2026-01-01T00:00:00-08:00')").bindAll(version).execute();
     raw.execute(
         "INSERT INTO knowledge (rowid, id, category, content, created_at, updated_at) VALUES "
@@ -3000,7 +3077,7 @@ int stampOf(Database& raw) {
 }  // namespace
 
 TEST(MemoryStoreTest, AnOlderMemoryFileRecordsToolCallsAndKeepsItsRows) {
-    for (const int version : {2, 5, 7, 8}) {
+    for (const int version : {2, 5, 7, 8, 9}) {
         SCOPED_TRACE("schema v" + std::to_string(version));
         const fs::path dir = freshDir();
         const fs::path db = dir / "memory.db";
@@ -3017,6 +3094,10 @@ TEST(MemoryStoreTest, AnOlderMemoryFileRecordsToolCallsAndKeepsItsRows) {
             Database raw(db.string());
             EXPECT_TRUE(raw.columnExists("knowledge", "decayed_at"));
             EXPECT_TRUE(raw.columnExists("knowledge", "fact_id"));
+            ASSERT_TRUE(raw.columnExists("conversations", "asked_at"));
+            auto old = raw.prepare("SELECT asked_at FROM conversations WHERE session_id = 'old-chat'");
+            ASSERT_TRUE(old.step());
+            EXPECT_TRUE(old.isNull(0));
             // The rest of each upgrade rewrites rows and is the Python store's, so its stamp stays.
             EXPECT_EQ(stampOf(raw), version);
             ASSERT_TRUE(raw.columnExists("tool_history", "executed"));
@@ -3043,7 +3124,7 @@ TEST(MemoryStoreTest, ACurrentMemoryFileOpensWhileAnotherProcessIsWriting) {
         EXPECT_NO_THROW(MemoryStore(db.string()));
     }
     Database raw(db.string());
-    EXPECT_EQ(stampOf(raw), 9);
+    EXPECT_EQ(stampOf(raw), 10);
     std::error_code ec;
     fs::remove_all(dir, ec);
 }

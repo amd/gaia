@@ -23,7 +23,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from gaia.agents.base.memory import MemoryMixin
-from gaia.agents.base.memory_store import MemoryStore
+from gaia.agents.base.memory_store import _SCHEMA_VERSION, MemoryStore
 
 FACT = "User's favourite colour is teal"
 
@@ -182,7 +182,7 @@ class TestStoreLevel:
         db = MemoryStore(db_path=path)
         try:
             version = db._conn.execute("SELECT version FROM schema_version").fetchone()
-            assert version[0] == 9
+            assert version[0] == _SCHEMA_VERSION
             db.forget(db.store(category="fact", content="User has a cat named Miso"))
             assert db.is_forgotten("User has a cat named Miso")
         finally:
@@ -396,6 +396,7 @@ class TestForgetInTheSameChat:
         ("Zoe\u0308 Pen\u0303a", "pen peña zoe zoë"),
         ("暗号は紫罗兰", "号は 暗号 紫罗 罗兰 は紫"),
         ("كلمةُ سرّ", "كلمة"),
+        ("کیف قرمز", "كيف قرمز"),
         ("My PIN is ٤٨٢١٣", "pin 48213"),
     ],
 )
@@ -425,6 +426,96 @@ def test_a_fact_in_any_script_stays_forgotten_until_it_is_taught_again(
     # The Memory page's Undo stores it from the "user" source.
     store.store(category="fact", content=fact, source="user", sensitive=sensitive)
     assert not store.is_forgotten(fact)
+    assert store._conn.execute("SELECT COUNT(*) FROM forgotten").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("sensitive", [False, True])
+def test_teaching_a_different_number_keeps_the_previous_one_forgotten(store, sensitive):
+    # All the character pairs match. The locker number itself does not.
+    old, new = "我的储物柜号码是48213", "我的储物柜号码是79356"
+    store.forget(store.store(category="fact", content=old, sensitive=sensitive))
+    store.store(category="fact", content=new, source="user", sensitive=sensitive)
+    assert store.is_forgotten(old)
+    assert not store.is_forgotten(new)
+    store.store(category="fact", content=old, source="user", sensitive=sensitive)
+    assert not store.is_forgotten(old)
+
+
+@pytest.mark.parametrize("kept", ["كيف قرمز", "کیف قرمز"])
+def test_private_stems_from_either_writer_match_persian_text(store, kept):
+    # gaiacpp folds Persian kaf and yeh. Earlier Python rows kept both as written.
+    store._conn.execute(
+        "INSERT INTO forgotten (content, category, sensitive, forgotten_at) "
+        "VALUES (?, 'fact', 1, '2026-03-01T00:00:00+00:00')",
+        (kept,),
+    )
+    store._conn.commit()
+    assert store.is_forgotten("کیف قرمز")
+    assert store.mentions_forgotten("كيف قرمز")
+    store.store(category="fact", content="کیف قرمز", source="user", sensitive=True)
+    assert store._conn.execute("SELECT COUNT(*) FROM forgotten").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("options", [{"query": "teal"}, {"days": 7}])
+def test_native_chat_forgotten_before_reply_stays_out_of_search(store, options):
+    _Host(store, [])
+    store.store_turn("slow", "user", FACT)
+    ended = _iso(1)
+    with store._conn:
+        store._conn.execute(
+            "UPDATE conversations SET asked_at = ?, timestamp = ?",
+            (_iso(1 + 3 / 1440), ended),
+        )
+    _forget_fact(store, days_ago=1 + 2 / 1440)
+    assert _tool("search_past_conversations")(**options)["results"] == []
+    # An intentionally repeated fact is visible, with its public completion time.
+    with store._conn:
+        store._conn.execute(
+            "UPDATE conversations SET asked_at = ?", (_iso(1 + 1 / 1440),)
+        )
+    result = _tool("search_past_conversations")(**options)["results"][0]
+    assert result["timestamp"] == ended
+    assert "asked_at" not in result
+
+
+def test_slow_native_chat_forgotten_before_reply_is_not_relearned(store):
+    _old_session(store, "slow", days_ago=30)
+    with store._conn:
+        store._conn.execute(
+            "UPDATE conversations SET asked_at = ? WHERE id = 1",
+            (_iso(30 + 3 / 1440),),
+        )
+    _forget_fact(store, days_ago=30 + 2 / 1440)
+    host = _Host(store, [CONSOLIDATED])
+    result = host.consolidate_old_sessions()
+    assert result["windows"] == 1
+    assert result["extracted_items"] == 0
+    assert FACT in host.prompts[0]
+    assert FACT not in _contents(store)
+
+
+@pytest.mark.parametrize("sensitive", [False, True])
+def test_a_summary_omitting_the_year_does_not_restore_the_fact(store, sensitive):
+    old = "User owns blue kayak purchased in 2021"
+    shorter = "User owns blue kayak purchased"
+    store.forget(store.store(category="fact", content=old, sensitive=sensitive))
+    assert store.is_forgotten(shorter)
+    store.store(category="fact", content=shorter, source="user", sensitive=sensitive)
+    assert store.is_forgotten(old)
+
+
+@pytest.mark.parametrize("kept", ["pen pena zoe", "pen peña zoe zoë"])
+def test_decomposed_accents_match_private_stems_from_both_writers(store, kept):
+    secret = "Zoe\u0308 Pen\u0303a"
+    store._conn.execute(
+        "INSERT INTO forgotten (content, category, sensitive, forgotten_at) "
+        "VALUES (?, 'fact', 1, '2026-03-01T00:00:00+00:00')",
+        (kept,),
+    )
+    store._conn.commit()
+    assert store.is_forgotten(secret)
+    assert store.mentions_forgotten(secret)
+    store.store(category="fact", content=secret, source="user", sensitive=True)
     assert store._conn.execute("SELECT COUNT(*) FROM forgotten").fetchone()[0] == 0
 
 

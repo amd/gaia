@@ -464,8 +464,9 @@ std::optional<json> GaiaAgent::maskedMemoryCall(const json& event) const {
 void GaiaAgent::rememberTurn(const std::string& sessionId, const std::string& request, const std::string& answer,
                              std::chrono::system_clock::time_point askedAt) {
     if (!memory_ || memoryOff() || memoryPrivate()) return;
-    memory_->storeTurn(sessionId, "user", request, askedAt);
-    memory_->storeTurn(sessionId, "assistant", answer);
+    const auto endedAt = std::chrono::system_clock::now();
+    memory_->storeTurn(sessionId, "user", request, endedAt, askedAt);
+    memory_->storeTurn(sessionId, "assistant", answer, endedAt, askedAt);
 }
 
 const std::vector<std::string>& GaiaAgent::learnedSkillScopes() {

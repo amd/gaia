@@ -116,10 +116,11 @@ public:
     size_t count();
 
     /// Keeps one turn of a chat for search_past_conversations. Empty text, and
-    /// a chat the user has deleted, keep nothing. `saidAt` is when it was said: a user's message is
-    /// kept once its turn ends, and a forget during that turn came after it.
+    /// a chat the user has deleted, keep nothing. Chat deletion matches both messages by end time.
+    /// Only the forget filter needs the time the request began.
     void storeTurn(const std::string& sessionId, const std::string& role, const std::string& content,
-                   std::chrono::system_clock::time_point saidAt = std::chrono::system_clock::now());
+                   std::chrono::system_clock::time_point endedAt = std::chrono::system_clock::now(),
+                   std::optional<std::chrono::system_clock::time_point> askedAt = std::nullopt);
 
     /// Records one non-memory tool call in the shared `tool_history` table for
     /// Memory › Advanced stats. Skips deleted sessions and drops writes if all
