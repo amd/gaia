@@ -2881,6 +2881,14 @@ TEST(ForgottenTurns, ACompleteQuotedRepeatCanTeachAPrivateFactAgain) {
         {"My marker is 'blue sky'", "Actually, my marker is 'blue sky'.", "Your marker is blue sky."},
         {"My marker is 'blue sky'", "Actually my marker is 'blue sky'.", "Your marker is blue sky."},
         {"My marker is 'blue sky'", "Okay, my marker is 'blue sky'.", "Your marker is blue sky."},
+        {"My marker is 'blue sky'", "Yes, my marker is 'blue sky'.", "Your marker is blue sky."},
+        {"My marker is 'blue sky'", "Yes, my marker is 'blue sky', please remember it.", "Your marker is blue sky."},
+        {"My dog is named 'Blue Sky'", "Well, my dog is named 'Blue Sky'.", "Your dog is named Blue Sky."},
+        {"My marker is 'blue sky'", "Well, my marker is 'blue sky'.", "Your marker is blue sky."},
+        {"My marker is 'blue sky'", "Well, my marker is blue sky.", "Your marker is blue sky."},
+        {"My marker is 'blue sky'", "Again, my marker is 'blue sky'.", "Your marker is blue sky."},
+        {"My marker is 'blue sky'", "Please store this: my marker is 'blue sky'.", "Your marker is blue sky."},
+        {"My marker is 'blue sky'", "Save this, my marker is 'blue sky'.", "Your marker is blue sky."},
         {"My marker is 'blue sky'", "Please save that my marker is 'blue sky'.", "Your marker is blue sky."},
         {"My marker is 'blue sky'", "Actually, please remember that my marker is 'blue sky'.",
          "Your marker is blue sky."},
@@ -2905,6 +2913,48 @@ TEST(ForgottenTurns, ACompleteQuotedRepeatCanTeachAPrivateFactAgain) {
             EXPECT_TRUE(has(found, repeat)) << found;
             EXPECT_TRUE(has("\n" + found, "\n" + reply + "\n")) << found;
         }
+    }
+}
+
+TEST(ForgottenTurns, AConfirmationNeedsTheUsersOwnStatement) {
+    for (const std::string repeat : {"Yes.",
+                                     "Yes, my friend's marker is 'blue sky'.",
+                                     "Well, my marker is not 'blue sky'.",
+                                     "Again, my marker could be 'blue sky'.",
+                                     "Yes, if my marker is 'blue sky'.",
+                                     "Well, my marker is 'blue sky' if I do.",
+                                     "Yes, my marker is 'blue sky' if I do, please remember it.",
+                                     "Yes, my marker is probably 'blue sky'.",
+                                     "Please store this: \"My marker is 'blue sky'.\"",
+                                     "Save this, their marker is 'blue sky'.",
+                                     "Save this, my marker badge is 'blue sky'.",
+                                     "Please store this: my marker is 'blue sky'?",
+                                     "Yes, my marker is 'blue sky'. Forget it."}) {
+        SCOPED_TRACE(repeat);
+        ForgetCase c;
+        c.forget("My marker is 'blue sky'", true);
+        c.after("guess", "assistant", "Is your marker 'blue sky'?");
+        c.after("guess", "user", repeat);
+        c.after("later", "assistant", "Your marker is blue sky.");
+        for (const auto& found : {c.find("blue"), c.all()})
+            EXPECT_FALSE(has(found, "Your marker is blue sky.")) << found;
+    }
+}
+
+TEST(ForgottenTurns, AGuessAboutAPrivateNameDoesNotTeachItAgain) {
+    for (const std::string repeat : {"Well, my dog could be named 'Blue Sky'.",
+                                     "Yes, my dog might be named 'Blue Sky'.",
+                                     "Again, my dog is possibly named 'Blue Sky'.",
+                                     "Yes, my dog is named 'Blue Sky' only in the story, please remember that.",
+                                     "Well, my dog is named 'Blue Sky', please remember it is fictional.",
+                                     "Save this, my dog is named 'Blue Sky' if I do."}) {
+        SCOPED_TRACE(repeat);
+        ForgetCase c;
+        c.forget("My dog is named 'Blue Sky'", true);
+        c.after("guess", "user", repeat);
+        c.after("later", "assistant", "Your dog is named Blue Sky.");
+        for (const auto& found : {c.find("Blue"), c.all()})
+            EXPECT_FALSE(has(found, "Your dog is named Blue Sky.")) << found;
     }
 }
 

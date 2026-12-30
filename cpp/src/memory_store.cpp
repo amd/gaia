@@ -2032,17 +2032,39 @@ private:
         static const std::regex lead(
             R"(^\s*(?:(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?(?:remember|save|store|note)\s+(that\s+))"
             R"(|(?:please\s+)?remember\s+))", std::regex::icase);
+        static const std::regex confirmation(
+            R"(^\s*(?:(?:yes|well|again)\s*,|(?:please\s+)?(?:save|store)\s+this\s*[:,])\s*)"
+            R"((?=my\s+(?:[\w'-]+\s+){1,6}(?:is|are)\s+))", std::regex::icase);
         auto statement = withoutIntro(sentence);
         std::smatch prefix;
         bool suppliesFact = false;
+        bool confirming = false;
         if (std::regex_search(statement, prefix, lead)) {
             suppliesFact = prefix[1].matched;
+            statement.erase(0, prefix.length());
+        } else if (std::regex_search(statement, prefix, confirmation)) {
+            // A guess such as "my dog could be named ..." must not count as
+            // a new statement. Stemming can discard the words "could be".
+            confirming = true;
             statement.erase(0, prefix.length());
         }
         const auto quote = statement.find(" '");
         const auto end = statement.rfind('\'');
+        if (confirming) {
+            // "Only in the story, please remember it" qualifies the statement.
+            // Accept only a direct request to save the value after a closing quote.
+            static const std::regex suffix(
+                R"(\s*(?:,?\s*(?:please\s+)?(?:save|store|remember|note)\s+(?:it|this|that))?\s*[.!]?\s*)",
+                std::regex::icase);
+            static const std::regex conditional(
+                R"(\b(?:if|unless|could|would|should|might|may|maybe|perhaps|possibly|probably)\b)", std::regex::icase);
+            if (quote != std::string::npos &&
+                (end <= quote + 1 || !std::regex_match(statement.substr(end + 1), suffix))) return {};
+            if (std::regex_search(statement.substr(0, quote), conditional)) return {};
+        }
         if (quote != std::string::npos && end > quote + 1 && MemoryStore::asksToStore(statement.substr(end + 1)))
             statement.resize(end + 1);
+        if (confirming && !statesFact(fact, statement)) return {};
         // "Can you remember that ..." supplies a fact. "Can you remember if ..." asks for it.
         if (questionMark(statement) && !suppliesFact) return {};
         const auto original = comparedStems(statement, true);
