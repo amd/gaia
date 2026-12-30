@@ -210,6 +210,45 @@ def save_desk(desk: WorkDesk, db: ChatDatabase = Depends(get_db)) -> WorkDesk:
     return new
 
 
+def forget_private_chat(
+    db: ChatDatabase, session: dict, document_ids: List[str]
+) -> None:
+    """Take a deleted private chat's words out of the follows.
+
+    Its follow goes. A file no chat holds any more becomes an ordinary library
+    file, so a follow on it stays without the note written while it was private.
+    """
+    if not session.get("private") and session.get("kind") in (None, "chat"):
+        return
+    freed = {
+        doc
+        for doc in document_ids
+        if not (db.get_document(doc) or {}).get("sessions_using")
+    }
+    while True:
+        old = db.get_setting(_KEY)
+        if old is None:
+            return
+        desk = _read(old)
+        watches = [
+            (
+                w.model_copy(update={"note": ""})
+                if w.kind == "document" and w.id in freed
+                else w
+            )
+            for w in desk.watches
+            if (w.kind, w.id) != ("chat", session["id"])
+        ]
+        if watches == desk.watches:
+            return
+        new = desk.model_copy(
+            update={"watches": watches, "revision": desk.revision + 1}
+        )
+        # Another window saved in between: apply this to its version.
+        if db.compare_and_set_setting(_KEY, old, new.model_dump_json()):
+            return
+
+
 class WorkExchangeRequest(_Record):
     chat: Optional[str] = Field(min_length=1, max_length=256)
     selected: List[int] = Field(max_length=500)

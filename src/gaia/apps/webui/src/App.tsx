@@ -28,7 +28,7 @@ import { FlagshipAgentNotice } from './components/FlagshipAgentNotice';
 import { HarnessNotice } from './components/HarnessNotice';
 import { WhatsNew } from './components/WhatsNew';
 import { UnsavedNotice } from './workspace/UnsavedNotice';
-import { leaveWork, useWorkStore } from './stores/workStore';
+import { leaveWork, rereadFollows, useWorkStore } from './stores/workStore';
 import { collectNewChat, takeDraftProject } from './workspace/projectLink';
 import { useWorkAccess } from './workspace/useWork';
 import { BrowserPane } from './components/browser-pane/BrowserPane';
@@ -786,6 +786,7 @@ function App() {
                 if (handleDeviceEvent(data)) return;
                 if (data.type === 'session_deleted' && data.session_id) {
                     useChatStore.getState().closeDeletedSession(data.session_id);
+                    void rereadFollows();
                     return;
                 }
                 if (data.type === 'set_active_session' && data.session_id

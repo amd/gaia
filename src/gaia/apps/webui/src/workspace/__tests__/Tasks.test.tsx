@@ -315,6 +315,20 @@ describe('task list inside My work', () => {
         expect(document.body.textContent).not.toContain('Call lawyer');
     });
 
+    it('puts the cursor back in the note after a click on blank space', () => {
+        setState({ request: { watch: { kind: 'project', id: project.id } } });
+        const { container } = show();
+        const note = screen.getByLabelText('Note to myself');
+        note.focus();
+        change('Note to myself', 'Ask Sam');
+        (container.ownerDocument.querySelector('.work-body') as HTMLElement).focus();
+        fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+        const keep = screen.getByRole('button', { name: 'Keep editing' });
+        keep.focus();
+        fireEvent.click(keep);
+        expect(note).toHaveFocus();
+    });
+
     it('puts the cursor back in the note after leaving by the close button', () => {
         setState({ request: { watch: { kind: 'project', id: project.id } } });
         show();

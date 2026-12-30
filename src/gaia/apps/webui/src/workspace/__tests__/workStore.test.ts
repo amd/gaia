@@ -186,6 +186,16 @@ describe('edits shared by windows', () => {
         await vi.waitFor(() => expect(getState()).toMatchObject({ problem: null, desk: { revision: 2 } }));
     });
 
+    it('reads the newer copy when a card is used before a late conflict', async () => {
+        setState({ request: { tab: 'projects' } });
+        api.mockRejectedValueOnce(reject(409)).mockResolvedValue({ ...blank(), revision: 2 });
+        const saving = getState().save(add('code'));
+        getState().close();
+        const card = getState().save(d => ({ ...d, dismissed: ['a'] }), 'feedback');
+        await Promise.all([saving, card]);
+        await vi.waitFor(() => expect(getState()).toMatchObject({ problem: null, desk: { revision: 2 } }));
+    });
+
     it('puts one task change on top of what another window saved', async () => {
         const latest = { ...blank(), projects: [original], revision: 2 };
         api.mockRejectedValueOnce(reject(409)).mockResolvedValueOnce(latest)
@@ -196,6 +206,7 @@ describe('edits shared by windows', () => {
     });
 
     it('stops after one more try and asks for a reload when the other window keeps saving', async () => {
+        setState({ request: { tab: 'tasks' } });
         api.mockRejectedValueOnce(reject(409)).mockResolvedValueOnce({ ...blank(), revision: 2 }).mockRejectedValueOnce(reject(409));
         expect(await getState().save(add('invoice'), 'task')).toBe(false);
         expect(getState().problem).toBe('conflict');

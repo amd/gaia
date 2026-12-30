@@ -87,6 +87,8 @@ function content(page: Page) {
     }
 }
 
+const FIELD = ':is(input, textarea, select)';
+
 export function MyWork({ onOpen, onPrepare, onDraft }: {
     onOpen: (id: string) => void;
     onPrepare: (text: string, docs: string[], project?: string) => boolean;
@@ -142,12 +144,14 @@ export function MyWork({ onOpen, onPrepare, onDraft }: {
     const ask = (go: () => void) => {
         if (!editing) return go();
         const at = document.activeElement as HTMLElement | null;
-        if (!confirm) place.current = at && body.current?.contains(at) ? at : field.current?.isConnected ? field.current
-            : body.current?.querySelector<HTMLElement>('form :is(input, textarea):enabled') ?? null;
+        if (!confirm) place.current = at && at !== body.current && body.current?.contains(at) ? at : field.current;
         setConfirm({ go });
     };
     useLayoutEffect(() => {
-        if (!confirm && place.current?.isConnected && document.activeElement === document.body) place.current.focus({ preventScroll: true });
+        if (confirm || !place.current || document.activeElement !== document.body) return;
+        const usable = [place.current, field.current].find(el => el?.isConnected && el.matches(':enabled'))
+            ?? body.current?.querySelector<HTMLElement>(`form ${FIELD}:enabled`);
+        usable?.focus({ preventScroll: true });
     }, [confirm]);
     const guard = (go: () => void) => { if (!saving) ask(go); };
     const leaving = useRef(ask);
@@ -335,7 +339,7 @@ export function MyWork({ onOpen, onPrepare, onDraft }: {
                         confirm.go();
                     }}>{t('work.discard')}</button>
                 </div>}
-                <div className="work-body" ref={body} tabIndex={-1} onFocusCapture={e => { field.current = e.target; }}>
+                <div className="work-body" ref={body} tabIndex={-1} onFocusCapture={e => { if (e.target.matches(FIELD)) field.current = e.target; }}>
                     {gateGroup && checking && <p role="status">{t('work.loading')}</p>}
                     {gateGroup && !checking && <div className="work-status" role="alert">
                         <span>{t(memory === 'unknown' ? 'work.memoryFailed' : 'work.noMemory')}</span>

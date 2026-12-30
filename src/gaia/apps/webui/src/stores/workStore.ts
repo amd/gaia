@@ -181,17 +181,25 @@ export const useWorkStore = create<WorkState>((set, get) => {
                     return false;
                 }
             };
-            const leftOpen = !!get().request;
             const pending = writes.then(run);
             writes = pending;
             return pending.finally(() => {
                 pendingWrites--;
                 if (!background && --pendingEdits === 0) set({ saving: false });
-                if (leftOpen && !pendingWrites && !get().request && get().problem === 'conflict') void get().load();
+                if (!pendingWrites && !get().request && get().problem === 'conflict') void get().load();
             });
         },
     };
 });
+
+/** The server edits the follows when a private chat goes. Read that before the next save. */
+export async function rereadFollows() {
+    const { desk, loading, load, problem, request } = useWorkStore.getState();
+    // An open page keeps its conflict until the person has dealt with it.
+    if (!desk?.watches.length || (problem === 'conflict' && request)) return;
+    if (loading) await load();
+    await useWorkStore.getState().load();
+}
 
 const LEAVE = 'gaia:leave-work';
 /** Go somewhere My work would cover. An open edit is asked about first. */

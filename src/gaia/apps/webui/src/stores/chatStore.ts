@@ -567,10 +567,10 @@ interface ChatState {
     setPendingPrompt: (prompt: PendingPrompt | null) => void;
 }
 
-const removedListeners = new Set<(id: string, chat?: Session) => void>();
+const removedListeners = new Set<(id: string) => void>();
 
-/** Run `listener` with each chat's id, and what the list last said of it, when the user deletes it. Returns its unsubscribe. */
-export function onSessionRemoved(listener: (id: string, chat?: Session) => void): () => void {
+/** Run `listener` with each chat's id when the user deletes it. Returns its unsubscribe. */
+export function onSessionRemoved(listener: (id: string) => void): () => void {
     removedListeners.add(listener);
     return () => removedListeners.delete(listener);
 }
@@ -739,7 +739,6 @@ export const useChatStore = create<ChatState>((set, get) => ({
     // Queued messages go with the chat when its pending delete commits; Undo keeps them queued.
     removeSession: (id) => {
         memoryOnlyQueues.delete(id);
-        const chat = get().sessions.find((s) => s.id === id);
         set((state) => {
             const next: Partial<ChatState> = {
                 sessions: state.sessions.filter((s) => s.id !== id),
@@ -763,7 +762,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
             }
             return next;
         });
-        for (const listener of removedListeners) listener(id, chat);
+        for (const listener of removedListeners) listener(id);
     },
     // A chat this window is deleting itself is left to that code and its Undo.
     closeDeletedSession: (id) => {
