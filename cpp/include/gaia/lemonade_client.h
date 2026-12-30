@@ -143,6 +143,14 @@ struct GAIA_API ToolCallFlood : std::runtime_error {
     size_t limit;  // the cap that was passed
 };
 
+/// A cancelled request can already have a provider count. This remains
+/// a cancellation so callers never retry it as a broken connection.
+struct GAIA_API CancelledChatStream : HttpCancelledError {
+    CancelledChatStream(const std::string& what, const std::string& url, const UsageStats& reported)
+        : HttpCancelledError(what, url), usage(reported) {}
+    UsageStats usage;
+};
+
 /// A broken chat stream may include a billable usage event before it breaks.
 /// Keep the counts with the failure. Partial calls must never be returned.
 struct GAIA_API IncompleteChatStream : HttpError {

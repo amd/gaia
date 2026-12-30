@@ -163,7 +163,9 @@ Only these event types are written, one JSON object per line:
 
 On both stdio and the desktop sidecar, a counted request can have zero output tokens and billable input. A zero cache count can also be explicit. Missing counts do not mean zero cost.
 
-If any call lacks complete counts, including a helper or a retry, `final.usage.estimated` is true. The optional `final.usage.reported` object holds `input_tokens`, `cached_tokens` and `output_tokens` from fully measured calls. The flat token fields repeat this subtotal for older clients, with `tokens` for output. Count it once as a minimum. Without a measured subtotal, the cost is unknown. Step counts remain available.
+If any call lacks complete counts, including a helper or a retry, `final.usage.estimated` is true. The optional `final.usage.reported` object holds `input_tokens`, `cached_tokens` and `output_tokens` for calls where the provider sent both input and output counts. If a stream stops early, the highest counts received so far give a minimum. The flat token fields repeat this subtotal for older clients, with `tokens` for output. Count it once as a minimum. Without a measured subtotal, the cost is unknown. Step counts remain available.
+
+Stopping a desktop turn clears its answer. The final event can still include usage from earlier requests and from the interrupted reply. A request cancelled before it was sent adds no usage.
 
 A provider refusal during streaming ends in a `final` with `failed: true`. On
 both stdio and HTTP, `provider_error.model` names the exact model including its

@@ -5116,6 +5116,54 @@ TEST(AgentReasoningBudget, AThinkPastTheBudgetIsStoppedAndTheModelAskedToAct) {
     EXPECT_LT(nudge.size(), 250u) << "the ask rides along with every later step: " << nudge;
 }
 
+TEST(AgentReasoningBudget, TheCountBeforeAStopAndTheAnswerAreBothInTheMinimum) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    const auto tally = [](int input, int output) {
+        const json counted = {{"choices", json::array()},
+                              {"usage", {{"prompt_tokens", input}, {"completion_tokens", output}}}};
+        return "data: " + counted.dump() + "\n\n";
+    };
+    // More than one network read, so the budget interrupts the first stream before [DONE].
+    mock.pushSseStream(tally(73, 1100) + reasoningThen(400 * 1024, "LEAKED"));
+    std::string acted = reasoningThen(0, "Acted.");
+    acted.insert(acted.rfind("data: [DONE]"), tally(58, 2));
+    mock.pushSseStream(acted);
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.reasoningBudget = 1000;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const auto result = agent.processQuery("go");
+    ASSERT_EQ(result.at("result"), "Acted.") << result.dump();
+    ASSERT_EQ(mock.requestCount(), 2);
+    const auto& usage = result.at("usage");
+    ASSERT_TRUE(usage.value("estimated", false)) << usage.dump();
+    EXPECT_EQ(usage.at("reported").at("input_tokens"), 131);
+    EXPECT_EQ(usage.at("reported").at("output_tokens"), 1102);
+}
+
+TEST(AgentReasoningBudget, AnEarlyZeroDoesNotBuyAnotherRequestPastTheTurnLimit) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream("data: {\"choices\":[],\"usage\":{\"prompt_tokens\":73,\"completion_tokens\":0}}\n\n" +
+                       reasoningThen(400 * 1024, "LEAKED"));
+    mock.pushSseStream(reasoningThen(0, "Unexpected retry."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.reasoningBudget = 1000;
+    cfg.maxTurnTokens = 900;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const auto result = agent.processQuery("go");
+    ASSERT_EQ(mock.requestCount(), 1) << result.dump();
+    EXPECT_EQ(result.at("stop_reason"), "token_limit_reached");
+    const auto& usage = result.at("usage");
+    EXPECT_GE(usage.at("completion_tokens").get<int>(), 1000);
+    EXPECT_EQ(usage.at("reported").at("input_tokens"), 73);
+    EXPECT_EQ(usage.at("reported").at("output_tokens"), 0);
+}
+
 TEST(AgentReasoningBudget, AStoppedThinkWithNoCountIsNotReportedAsTheProvidersCount) {
     bench::MockLlmServer mock;
     mock.setModelsList(R"({"data":[{"id":"venice.deep","recipe":"cloud","max_context_window":200000}]})");
@@ -5999,13 +6047,14 @@ TEST(AgentHeadlessChecks, AModelCallEndsWithTheTimeLimit) {
 TEST(AgentHeadlessChecks, AReplyThatKeepsStreamingStopsAtTheTimeLimit) {
     bench::MockLlmServer mock;
     mock.enableSseStreaming(true);
-    std::vector<json> slow;
+    std::vector<json> slow{{{"choices", json::array()}, {"usage", {{"prompt_tokens", 41}, {"completion_tokens", 2}}}}};
     for (int i = 0; i < 60; ++i) slow.push_back(delta({{"reasoning_content", "thinking more "}}));
     std::string raw;
     for (const json& e : slow) raw += "data: " + e.dump() + "\n\n";
     raw += "data: [DONE]\n\n";
     mock.pushPacedSseStream(raw, 200);  // 12 s of steady streaming
-    mock.pushSseStream(sse({delta({{"content", "Stopped for time."}}, "stop")}));
+    const json counted = {{"choices", json::array()}, {"usage", {{"prompt_tokens", 24}, {"completion_tokens", 5}}}};
+    mock.pushSseStream(sse({delta({{"content", "Stopped for time."}}, "stop"), counted}));
     AgentConfig cfg = cfgFor(mock);
     cfg.headless = true;
     cfg.streaming = true;
@@ -6020,6 +6069,12 @@ TEST(AgentHeadlessChecks, AReplyThatKeepsStreamingStopsAtTheTimeLimit) {
     EXPECT_LT(took, 6.0) << "the stream ran past the 4 s limit: " << r.dump();
     EXPECT_EQ(r.value("stop_reason", ""), "time") << r.dump();
     EXPECT_EQ(r["result"], "Stopped for time.") << r.dump();
+    EXPECT_EQ(mock.requestCount(), 2);
+    EXPECT_TRUE(agent.executed.empty());
+    const auto& usage = r.at("usage");
+    ASSERT_TRUE(usage.value("estimated", false)) << usage.dump();
+    EXPECT_EQ(usage.at("reported").at("input_tokens"), 65);
+    EXPECT_EQ(usage.at("reported").at("output_tokens"), 7);
 }
 
 TEST(AgentHeadlessChecks, ATruncatedReviewKeepsTheCompleteAnswerInTheResultAndHistory) {

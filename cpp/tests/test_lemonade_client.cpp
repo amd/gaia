@@ -1323,6 +1323,40 @@ TEST(LemonadeClientReplyEnd, AReplyTheCallerStoppedIsCancelledNotCutOff) {
     EXPECT_NE(out.error.find("was cancelled"), std::string::npos) << out.error;
 }
 
+TEST(LemonadeClientReplyEnd, CancelBeforeSendingDoesNotCreateAnUnpricedCall) {
+    PiecewiseServer server("text/event-stream", [](int) { return Piece{10, tokenEvent("t")}; });
+    LemonadeClient client(server.baseUrl());
+    client.setAbortCheck([] { return true; });
+    EXPECT_THROW(client.chatCompletionsStreaming(kRequest, [](const std::string&) {}, 30), HttpCancelledBeforeSend);
+}
+
+TEST(LemonadeClientReplyEnd, CancelKeepsTheCountSentBeforeTheLastVisibleToken) {
+    for (int pause : {10, 500}) {
+        SCOPED_TRACE(pause);
+        const std::string usage = "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":41,\"completion_tokens\":0}}\n\n";
+        PiecewiseServer server("text/event-stream", [&](int step) {
+            return step == 0 ? Piece{10, usage + tokenEvent("t")} : Piece{pause, tokenEvent("more")};
+        });
+        LemonadeClient client(server.baseUrl());
+        std::atomic<bool> stop{false};
+        client.setAbortCheck([&] { return stop.load(); });
+        UsageStats received;
+        const Outcome out = runFor(server, 60000, [&] {
+            try {
+                client.chatCompletionsStreaming(kRequest, [&](const std::string&) { stop = true; }, 30);
+            } catch (const CancelledChatStream& e) {
+                received = e.usage;
+                throw;
+            }
+        });
+        ASSERT_TRUE(out.ended);
+        EXPECT_NE(out.error.find("was cancelled"), std::string::npos) << out.error;
+        EXPECT_TRUE(received.incomplete);
+        EXPECT_EQ(received.reported().input, 41);
+        EXPECT_EQ(received.reported().output, 0);
+    }
+}
+
 TEST(LemonadeClientReplyLimits, ASizeLimitOfZeroIsRefused) {
     LemonadeClient client("http://127.0.0.1:1");
     EXPECT_THROW(client.setMaxReplyBytes(0), std::invalid_argument);

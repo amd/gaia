@@ -3013,6 +3013,10 @@ TEST_F(GaiacppSidecar, CancelWhileWaitingForApprovalEndsTheTurnAndTheChatGoesOn)
         auto events = t.events();
         ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
         EXPECT_EQ(events.back()["answer"], "") << "a stopped turn ends with an empty final";
+        const auto& usage = events.back().at("usage");
+        EXPECT_EQ(usage.at("input_tokens"), 120);
+        EXPECT_EQ(usage.at("tokens"), 8);
+        EXPECT_FALSE(usage.value("estimated", false));
     }
     EXPECT_FALSE(fs::exists(target));
     EXPECT_EQ(mock().requestCount(), 1) << "Stop must not spend another model call";
@@ -3022,6 +3026,47 @@ TEST_F(GaiacppSidecar, CancelWhileWaitingForApprovalEndsTheTurnAndTheChatGoesOn)
     ASSERT_EQ(next.status(), 200) << next.describe();
     ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(next.events(), "final")) << next.describe();
     EXPECT_EQ(next.events().back()["answer"], "Back again.");
+}
+
+TEST_F(GaiacppSidecar, CancelAfterApprovalKeepsBothCallsOnceEvenBeforeDone) {
+    const auto target = work_ / "approved.txt";
+    json call = json::parse(nativeToolReply("file_write", writeArgs(target, "x")))["choices"][0]["message"]["tool_calls"][0];
+    call["index"] = 0;
+    mock().enableSseStreaming(true);
+    mock().pushSseStream(sseDelta({{"tool_calls", json::array({call})}}, "tool_calls") +
+                         "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":120,\"completion_tokens\":8}}\n\n"
+                         "data: [DONE]\n\n");
+    std::string slow = "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":61,\"completion_tokens\":4}}\n\n";
+    for (int i = 0; i < 100; ++i) slow += sseDelta({{"reasoning_content", " thinking"}});
+    mock().pushPacedSseStream(slow + "data: [DONE]\n\n", 50);
+    ASSERT_NO_FATAL_FAILURE(startSidecar({}, "", {"--native-tools", "always"}));
+
+    const std::string run = "run-approved";
+    Turn t(port_, queryBody(run, "write approved.txt", {{"session_id", "chat-approved"}, {"reasoning", true},
+                                                      {"allowed_paths", json::array({work_.string()})}}));
+    auto card = t.waitEvent([&](const json& e) { return isConfirmFor(e, target); });
+    ASSERT_TRUE(card) << t.describe();
+    auto allow = decide(run, "allow", card->at("confirm_id").get<std::string>());
+    ASSERT_TRUE(allow);
+    ASSERT_EQ(allow->status, 200) << allow->body;
+    ASSERT_TRUE(t.waitType("reasoning")) << t.describe();
+    auto stop = send("POST", "/v1/gaia/query/" + run + "/cancel", bearer());
+    ASSERT_TRUE(stop);
+    ASSERT_EQ(stop->status, 200);
+    ASSERT_EQ(json::parse(stop->body)["cancelled"], true);
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    const auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final"));
+    EXPECT_EQ(events.back().at("answer"), "");
+    const auto& usage = events.back().at("usage");
+    ASSERT_TRUE(usage.value("estimated", false)) << usage.dump();
+    EXPECT_EQ(usage.at("reported").at("input_tokens"), 181);
+    EXPECT_EQ(usage.at("reported").at("output_tokens"), 12);
+    EXPECT_EQ(usage.at("input_tokens"), 181);
+    EXPECT_EQ(usage.at("tokens"), 12);
+    EXPECT_EQ(usage.at("tools_used"), 1);
+    EXPECT_EQ(readFile(target), "x");
+    EXPECT_EQ(mock().requestCount(), 2);
 }
 
 TEST_F(GaiacppSidecar, CancelDuringTheModelCallEndsTheTurnEmpty) {

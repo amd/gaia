@@ -843,9 +843,10 @@ struct ReplyLimitReached : std::runtime_error {
 /// A model call kept failing and the time limit leaves no room for another try: the turn stops
 /// for time, as it would had the call succeeded, not as an error.
 struct TimeLimitReached : std::runtime_error {
-    explicit TimeLimitReached(const std::string& what, std::string partial = "")
-        : std::runtime_error(what), partial(std::move(partial)) {}
+    explicit TimeLimitReached(const std::string& what, std::string partial = "", UsageStats usage = {})
+        : std::runtime_error(what), partial(std::move(partial)), usage(usage) {}
     std::string partial;  // the text of a reply still streaming when the time came
+    UsageStats usage;
 };
 
 /// A streamed reply stopped because its reasoning passed cfg.reasoningBudget before any answer.
@@ -1780,14 +1781,16 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         // A stopped reply still cost its whole prompt and what it reasoned: the server's count when the
         // stream sent one, else about four bytes a token of each.
         const auto stoppedUsage = [&](UsageStats sent) {
-            if (sent.totalTokens > 0 || sent.promptTokens > 0) return sent;
-            UsageStats about;
-            about.estimated = true;
-            about.promptTokens = static_cast<int>(requestBody.dump().size() / 4);
-            about.completionTokens = static_cast<int>(reasonedBytes / 4);
-            about.totalTokens = about.promptAndCompletion();
-            about.peakContextTokens = about.totalTokens;
-            return about;
+            if (!sent.incomplete && (sent.totalTokens > 0 || sent.promptTokens > 0)) return sent;
+            // A running tally can precede most of the reasoning. The turn budget
+            // still covers that work. Only the provider's part counts as measured.
+            sent.measuredPart = sent.reported();
+            sent.estimated = true;
+            if (sent.promptTokens == 0) sent.promptTokens = static_cast<int>(requestBody.dump().size() / 4);
+            sent.completionTokens = (std::max)(sent.completionTokens, static_cast<int>(reasonedBytes / 4));
+            sent.totalTokens = (std::max)(sent.totalTokens, sent.promptAndCompletion());
+            sent.peakContextTokens = (std::max)(sent.peakContextTokens, sent.totalTokens);
+            return sent;
         };
         lemonade_.setMaxToolCallsPerReply(nativeTools ? kMaxStreamedToolCallsPerReply : 0);
         StreamSummary toolSummary;
@@ -1831,15 +1834,18 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             auto shown = stripReasoning(accumulated);
             const bool visible = draftShown || !shown.empty();
             replyBegan_ = acted || visible;
+            const auto* stopped = dynamic_cast<const CancelledChatStream*>(&e);
+            const auto* broken = dynamic_cast<const IncompleteChatStream*>(&e);
+            const auto usage = stopped ? stopped->usage : broken ? broken->usage : UsageStats{};
             if (pastCallCutoff() && !cancelRequested()) {
                 if (!accumulated.empty()) console_->printStreamEnd();
-                throw TimeLimitReached("the model was still replying when the time limit came", accumulated);
+                throw TimeLimitReached("the model was still replying when the time limit came", accumulated, usage);
             }
             if (reasoningStopped_.exchange(false) && !cancelRequested() && accumulated.empty() && !acted) {
                 throw ReasoningBudgetSpent("stopped after about " + std::to_string(reasonedBytes / 4) +
                                                " tokens of reasoning with no answer or tool call",
                                            static_cast<int>(reasonedBytes / 4), reasoningTail(reasonedText, kTailBytes),
-                                           stoppedUsage(UsageStats{}));
+                                           stoppedUsage(usage));
             }
             // A flood of tool calls is a discarded reply, whatever text came with it.
             if (dynamic_cast<const ToolCallFlood*>(&e)) {
@@ -1855,8 +1861,6 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             const std::string dropped = providerDropCause(e, cfg);
             // Only thinking had arrived: no answer text would repeat, so it can be sent again.
             if (!dropped.empty() ? !visible : !replyBegan_ && localEngineDied(e, cfg)) throw;
-            const auto* broken = dynamic_cast<const IncompleteChatStream*>(&e);
-            const auto usage = broken ? broken->usage : UsageStats{};
             throw PartialStreamError(
                 // Unattended, nobody saw the text, and the request is sent again.
                 cfg.headless ? std::string("The model's reply was cut off before it was finished (") + e.what() + ")"
@@ -2597,7 +2601,17 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
             }
             return r;
         } catch (const std::exception& e) {
-            if (cancelRequested() || dynamic_cast<const TimeLimitReached*>(&e)) throw;
+            // Neither a deadline nor a user stop retries the request. Include
+            // any counts received before the stop exactly once in the turn.
+            if (const auto* timed = dynamic_cast<const TimeLimitReached*>(&e)) {
+                countDiscarded(timed->usage);
+                throw;
+            }
+            if (const auto* stopped = dynamic_cast<const CancelledChatStream*>(&e)) {
+                countDiscarded(stopped->usage);
+                throw;
+            }
+            if (cancelRequested()) throw;
             // The loop asks again with a note; sent as it is, the reply would loop the same way.
             if (dynamic_cast<const ToolCallFlood*>(&e) || dynamic_cast<const InvalidToolBatch*>(&e)) throw;
             if (const auto* spent = dynamic_cast<const ReasoningBudgetSpent*>(&e)) {

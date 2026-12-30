@@ -1325,9 +1325,7 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody, St
     bool tooLarge = false;
     bool flooded = false;
 
-    const auto response = http_.postStreaming(
-        "/chat/completions",
-        body.dump(-1, ' ', false, json::error_handler_t::replace),
+    const auto receive =
         [&](const char* data, size_t len) -> bool {
             if (abortCheck_ && abortCheck_()) return false;
             if (len > maxReplyBytes_ - rawBytes.size()) {
@@ -1350,14 +1348,27 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody, St
                 return false;
             }
             return more;
-        },
-        {}, silenceSec > 0 ? (std::min)(silenceSec, effectiveTimeout(timeoutSec)) : timeoutSec
-    );
-
-    if (abortCheck_ && abortCheck_() && !parser.done()) {
-        throw std::runtime_error("Stream stopped: the request was cancelled.");
-    }
+        };
     const std::string url = displayUrl() + "/chat/completions";
+    const auto cancelled = [&](const std::string& message) {
+        auto usage = parser.reportedUsage();
+        // A later event could have raised the count. Keep only the known minimum.
+        if (!parser.done()) usage.markIncomplete();
+        return CancelledChatStream(message, url, usage);
+    };
+    HttpResponse response;
+    try {
+        response = http_.postStreaming(
+            "/chat/completions", body.dump(-1, ' ', false, json::error_handler_t::replace),
+            receive, {}, silenceSec > 0 ? (std::min)(silenceSec, effectiveTimeout(timeoutSec)) : timeoutSec);
+    } catch (const HttpCancelledBeforeSend&) {
+        throw;
+    } catch (const HttpCancelledError& e) {
+        throw cancelled(e.what());
+    }
+    if (abortCheck_ && abortCheck_() && !parser.done()) {
+        throw cancelled("Stream stopped: the request was cancelled.");
+    }
     rejectWebPage(response, rawBytes, url);
     if (stalled) {
         throw HttpError("POST " + url + " streaming failed: the model server sent no new output for " +

@@ -918,7 +918,7 @@ HttpResponse HttpClient::Impl::cancellable(const std::shared_ptr<Impl>& impl, co
     // cancellation was already requested while assembling the body.
     if (check()) {
         const auto url = impl->resolve(path).url;
-        throw HttpCancelledError(std::string(method) + " " + url + " was cancelled before sending.", url);
+        throw HttpCancelledBeforeSend(std::string(method) + " " + url + " was cancelled before sending.", url);
     }
 
     auto state = std::make_shared<CancelState>();
