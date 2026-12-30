@@ -161,15 +161,17 @@ Only these event types are written, one JSON object per line:
 
 **Every query ends with exactly one `final` or `error`,** and nothing else is written for it after that. A turn the model server couldn't answer ends in `error`. A cancelled turn ends in a `final` with an empty answer, and answer text not yet sent as `token` events is dropped with it. Any other ending, `incomplete` included, is a `final` whose answer says what happened; native runs include `status` and, when available, `stop_reason`. Older engines omit both.
 
-On both stdio and the desktop sidecar, a counted request can have zero output tokens and billable input. A zero cache count can also be explicit. Missing counts do not mean zero cost.
-
-If any call lacks complete counts, including a helper or a retry, `final.usage.estimated` is true. The optional `final.usage.reported` object holds `input_tokens`, `cached_tokens` and `output_tokens` from fully measured calls. The flat token fields repeat this subtotal for older clients, with `tokens` for output. Count it once as a minimum. Without a measured subtotal, the cost is unknown. Step counts remain available.
-
 A provider refusal during streaming ends in a `final` with `failed: true`. On
 both stdio and HTTP, `provider_error.model` names the exact model including its
 provider, and `provider_error.status_code` is 404 (model unavailable), 403
 (access denied or message filtered) or 429 (rate limit). Show the explanation in
 `answer` even when a client doesn't recognize the optional object.
+
+A visual review is a separate model request. Its input still counts when the
+reviewer returns zero output tokens. If a helper or retry omits a count,
+`final.usage.estimated` is true. Use the optional `final.usage.reported` subtotal
+as a minimum. It repeats the measured input, cache and output counts in the flat
+fields. Count them once. Without a subtotal the cost is unknown.
 
 ### The approval round trip
 
