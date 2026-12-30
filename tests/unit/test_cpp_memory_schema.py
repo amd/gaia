@@ -146,10 +146,19 @@ def test_gaiacpp_stamps_the_schema_version_python_writes():
 
 
 def test_gaiacpp_and_python_call_the_same_words_common():
-    match = re.search(r'kPlainWords = R"\((.*?)\)"', _cpp_source(), re.S)
-    assert match, f"no kPlainWords in {CPP}"
-    python = memory_store._FRAME_WORDS | memory_store._RELATION_WORDS
-    assert set(match.group(1).split()) == python
+    source = _cpp_source()
+
+    def words(name):
+        match = re.search(rf'{name} = R"\((.*?)\)"', source, re.S)
+        assert match, f"no {name} in {CPP}"
+        return set(match.group(1).split())
+
+    # Both kinds of relationship are common words, but only a person or
+    # a single pet can be the subject of a short answer about a name.
+    people, pets = words("kPeople"), words("kPets")
+    assert words("kPlainWords") == memory_store._FRAME_WORDS
+    assert people.isdisjoint(pets)
+    assert people | pets == memory_store._RELATION_WORDS
 
 
 def _cpp_added_columns() -> list:

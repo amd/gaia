@@ -1513,7 +1513,7 @@ constexpr const char* kPlainWords = R"(
     thing something anything everything nothing someone anyone everyone person
     people way kind sort part new old good bad big small little long short own
     same other another different current main sure able because out off down
-    near between through within myself mine yes dog cat pet
+    near between through within myself mine yes
 )";
 constexpr const char* kPeople = R"(
     mother mom mum father dad parent sister brother sibling wife husband spouse
@@ -1521,12 +1521,14 @@ constexpr const char* kPeople = R"(
     baby grandmother grandma grandfather grandpa aunt uncle cousin niece nephew
     friend roommate neighbor neighbour boss manager coworker colleague
 )";
+constexpr const char* kPets = R"(dog cat pet)";
 
 // Whether a stem says nothing on its own: a common word, a short number or a year.
 bool plainStem(const std::string& stem) {
     static const std::set<std::string> plain = [] {
         std::set<std::string> words = contentStems(kPlainWords);
         words.merge(contentStems(kPeople));
+        words.merge(contentStems(kPets));
         words.insert("like");
         return words;
     }();
@@ -1663,7 +1665,8 @@ private:
     }
 
     static bool petWord(const std::string& word) {
-        return word == "dog" || word == "cat" || word == "pet";
+        static const Stems pets = contentStems(kPets, true);
+        return pets.count(word) != 0;
     }
 
     // "Your sister's name" and "your sister is called" identify the same
