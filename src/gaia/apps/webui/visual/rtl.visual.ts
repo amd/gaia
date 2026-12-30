@@ -3723,6 +3723,8 @@ function holdOnReading(): void {
         const body = new ReadableStream<Uint8Array>({
             start(controller) {
                 controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`));
+                // As the backend does. After 30 s of silence the app would reconnect.
+                setInterval(() => controller.enqueue(new TextEncoder().encode(': keepalive\n\n')), 5000);
             },
         });
         return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
