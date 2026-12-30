@@ -154,6 +154,48 @@ describe('Popover sideways shift', () => {
         }
     });
 
+    it.each(['ltr', 'rtl'])('fits the chat as a side pane opens and closes without resizing the window (%s)', (dir) => {
+        const natural = { value: dir === 'rtl' ? 420 : 140 };
+        place(natural, 440, dir);
+        vi.stubGlobal('innerWidth', 1000);
+        const observed = new Set<Element>();
+        let resize: () => void;
+        vi.stubGlobal('ResizeObserver', class {
+            constructor(callback: () => void) { resize = callback; }
+            observe(target: Element) { observed.add(target); }
+            disconnect() { observed.clear(); }
+        });
+        const bounds = dir === 'rtl' ? { left: 0, right: 740 } : { left: 260, right: 1000 };
+        vi.spyOn(HTMLDivElement.prototype, 'getBoundingClientRect').mockImplementation(
+            () => ({ ...bounds, top: 0, bottom: 960 }) as DOMRect,
+        );
+        // jsdom has no layout. Model a 440px menu responding to its CSS width limit.
+        vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (this: HTMLElement) {
+            return Math.min(440, parseFloat(this.style.getPropertyValue('--popover-span')) || 440);
+        });
+        const { container, unmount } = render(<div style={{ overflowX: 'hidden' }}><Harness /></div>);
+        const menu = screen.getByRole('dialog', { name: 'Menu' });
+        expect(observed.has(container.firstElementChild!)).toBe(true);
+        expect(menu.offsetWidth).toBe(440);
+        act(() => {
+            if (dir === 'rtl') bounds.left = 360;
+            else bounds.right = 640;
+            resize();
+        });
+        const left = natural.value + parseFloat(menu.style.translate || '0');
+        expect(left).toBe(bounds.left + 14);
+        expect(left + menu.offsetWidth).toBe(bounds.right - 14);
+
+        act(() => {
+            if (dir === 'rtl') bounds.left = 0;
+            else bounds.right = 1000;
+            resize();
+        });
+        expect(menu.offsetWidth).toBe(440);
+        unmount();
+        expect(observed.size).toBe(0);
+    });
+
     it('measures from the shift on screen when it re-places before React commits one', () => {
         const natural = { value: 64 };
         place(natural);
