@@ -78,7 +78,7 @@ SECTIONS = (
     (
         "agent_ui",
         "GAIA desktop app › Good to know",
-        "A model on your PC is private and costs nothing to run, but it is smaller than the largest cloud models: answers can take longer, and hard tasks may need a second try. The run-mode chip in the message box always says whether chat runs **Local** or in the **Cloud**, and Compare shows two models' answers side by side.\n\nThe smaller models GAIA picks for most PCs (Gemma 4 E4B and Qwen3.5) leave out a few heavier features: mail and calendar tools, image creation and data tables. They need the large local model or a cloud model.\n\nGAIA is only reachable by the desktop app and the browser you opened it in. See Security.",
+        "A model on your PC is private and costs nothing to run, but it is smaller than the largest cloud models: answers can take longer, and hard tasks may need a second try. The run-mode chip in the message box always says whether chat runs **Local** or in the **Cloud**, and Compare shows two models' answers side by side.\n\nThe smaller models GAIA picks for most PCs (Gemma 4 E4B and Qwen3.5) leave out a few heavier features, such as helper agents, music and image creation. They can use mail, calendar and data tables, but the large local model or a cloud model does those more reliably. See which models get what.\n\nGAIA is only reachable by the desktop app and the browser you opened it in. See Security.",
     ),
     (
         "agent_ui",
@@ -453,7 +453,7 @@ SECTIONS = (
     (
         "agent_ui",
         "What you can do › Connect and extend › Connectors",
-        "Give GAIA your mail, calendar, files, GitHub or web search. It still asks before it acts for you. Mail and calendar need the large local model or a cloud model.\n\n**Good for:** asking about your inbox without opening it. · Connectors",
+        "Give GAIA your mail, calendar, files, GitHub or web search. It still asks before it acts for you. Mail and calendar work best with the large local model or a cloud model.\n\n**Good for:** asking about your inbox without opening it. · Connectors",
     ),
     (
         "agent_ui",
@@ -1068,7 +1068,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Models, control and privacy › Choose a model › What each model can do",
-        "GAIA offers fewer tools to smaller models such as Gemma 4 E4B and Qwen3.5 4B or 2B. If a tool is missing, check the model list and the settings for that feature.\n\n| Task | What to check |\n|---|---|\n| Create pictures | On a smaller model, select an image model to enable image creation. |\n| Generate music or sound effects | Choose a larger chat model and set up audio generation. |\n| Read mail | Connect a mailbox and give GAIA read access. |\n| Install a skill | Use an interactive chat with web access and the skill service available. |\n| Save skill corrections | Choose a larger model and enable learning in a saved chat. |\n\nSmaller models can mix up tools. Check important answers against the source documents. For account and permission options, see Settings.",
+        "GAIA offers fewer tools to smaller models such as Gemma 4 E4B and Qwen3.5 4B or 2B. If a tool is missing, check the model list and the settings for that feature.\n\n| Task | What to check |\n|---|---|\n| Create pictures | Choose a larger chat model. |\n| Generate music or sound effects | Choose a larger chat model and set up audio generation. |\n| Read mail | Connect a mailbox and give GAIA read access. |\n| Install a skill | Use an interactive chat with web access and the skill service available. |\n| Save skill corrections | Choose a larger model and enable learning in a saved chat. |\n\nSmaller models can mix up tools. Check important answers against the source documents. For account and permission options, see Settings.",
     ),
     (
         "agent_ui",
@@ -1358,7 +1358,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Connect and extend › Connectors",
-        "A connector gives GAIA access to an account or service, such as Google, Microsoft, GitHub or web search. Open **More tools → Connectors** in the sidebar (**Settings → Connectors**) to set one up. GAIA still asks before it acts for you.\n\nFor mail and calendar, the chat card offers **Connect Google** and **Connect Microsoft Personal**. You can manage **Microsoft Work or School** in **Settings → Connectors**, but chat can’t use that account’s mail or calendar. A work or school account alone won’t show **Triage my inbox** in a new chat.\n\nWhat you've connected is under **Connected**. Other accounts are under **Accounts**; GitHub, Slack, Notion and the rest are under **Tools and services**. To stop using one, open its card and choose **Disconnect**. GAIA asks first, because any saved sign-in or key is deleted and can't be brought back. To pause a tool or service and keep its key, choose **Disable** in the **⋯** menu on its closed card. To pause an account, open its card and switch GAIA off there.\n\nMail and calendar tools need a model that offers them. The smaller models GAIA picks for most PCs (Gemma 4 E4B and Qwen3.5) don't, so on those GAIA can't read your mail or calendar until you pick the large model or a cloud model.\n\nFor Google, the sign-in guide covers both personal Gmail (**External**, with a test user) and Google Workspace accounts in your organization only (**Internal**). See Connectors for each service's setup.",
+        "A connector gives GAIA access to an account or service, such as Google, Microsoft, GitHub or web search. Open **More tools → Connectors** in the sidebar (**Settings → Connectors**) to set one up. GAIA still asks before it acts for you.\n\nFor mail and calendar, the chat card offers **Connect Google** and **Connect Microsoft Personal**. You can manage **Microsoft Work or School** in **Settings → Connectors**, but chat can’t use that account’s mail or calendar. A work or school account alone won’t show **Triage my inbox** in a new chat.\n\nWhat you've connected is under **Connected**. Other accounts are under **Accounts**; GitHub, Slack, Notion and the rest are under **Tools and services**. To stop using one, open its card and choose **Disconnect**. GAIA asks first, because any saved sign-in or key is deleted and can't be brought back. To pause a tool or service and keep its key, choose **Disable** in the **⋯** menu on its closed card. To pause an account, open its card and switch GAIA off there.\n\nMail and calendar work best with the large local model or a cloud model. The smaller models GAIA picks for most PCs (Gemma 4 E4B and Qwen3.5) can use them too, but make more mistakes, so check what they tell you.\n\nFor Google, the sign-in guide covers both personal Gmail (**External**, with a test user) and Google Workspace accounts in your organization only (**Internal**). See Connectors for each service's setup.",
     ),
     (
         "agent_ui",
