@@ -50,6 +50,7 @@ from gaia.agents.base.claims import (
     reports_test_failure,
 )
 from gaia.agents.base.tools import bare_tool_name
+from gaia.canonical_path import is_off_this_pc
 
 #: How the note opens. Fixed, so a model's echo of it can be found and removed.
 VERIFICATION_NOTE_OPENER = "I haven't confirmed this works"
@@ -699,6 +700,8 @@ def feeds_tests(path: str, root: Optional[str] = None) -> bool:
         return True
     path = path.strip()
     full = os.path.join(root, path) if root and not os.path.isabs(path) else path
+    if is_off_this_pc(full):
+        return False
     folder = os.path.dirname(os.path.abspath(full))
     while True:
         if os.path.isfile(os.path.join(folder, "__init__.py")):

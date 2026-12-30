@@ -31,6 +31,7 @@
 #include "utf8_encode.h"
 #include "path_utils.h"
 #include "pdf_text.h"
+#include "search_fold.h"
 #include "text_util.h"
 #include "shell_quote.h"
 
@@ -2520,6 +2521,12 @@ std::string searchForm(const std::string& input) {
 std::string searchLower(const std::string& input) {
     return foldText(searchForm(input), kLowerRanges, kLowerExpansions, true);
 }
+
+}  // namespace
+
+std::string detail::searchFold(const std::string& text) { return searchLower(text); }
+
+namespace {
 
 // Match RAGToolsMixin's search keys. Only the original question contributes
 // keyword matches: "definition" and "guide" are hints for semantic retrieval.

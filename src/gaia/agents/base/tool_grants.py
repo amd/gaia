@@ -67,7 +67,7 @@ from gaia.agents.base.write_safety import (
     lands_where_code_runs,
     lists_mcp_servers,
 )
-from gaia.canonical_path import canonical_path
+from gaia.canonical_path import canonical_path, stays_on_drive
 from gaia.utils.paths import UnsafePathSegment, safe_path_segment
 
 #: Binaries whose name bounds nothing: they run whatever they are handed, so
@@ -594,9 +594,8 @@ def _is_network_path(path: str) -> bool:
     if os.name != "nt":
         return False
     path = path.replace("/", "\\")
-    if path.startswith(("\\\\?\\", "\\\\.\\")):
-        rest = path[4:]
-        return rest[:4].upper() == "UNC\\" or not (len(rest) > 1 and rest[1] == ":")
+    if path.startswith(("\\\\?\\", "\\\\.\\", "\\??\\")):
+        return not stays_on_drive(path[4:])
     return path.startswith("\\\\")
 
 
@@ -1040,6 +1039,8 @@ def _folder_grant_is_safe(target: str, parent: str) -> bool:
     folder, or that shares its content with another name, is asked about on
     its own: a grant names one folder and covers nothing outside it.
     """
+    if _is_network_path(target) or _is_network_path(parent):
+        return False
     try:
         real_target = os.path.realpath(target)
         real_parent = os.path.realpath(parent)

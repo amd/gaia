@@ -24,6 +24,8 @@ import sys
 from pathlib import Path
 from typing import Iterable, List, Optional, Sequence
 
+from gaia.canonical_path import is_off_this_pc
+
 #: Subcommands that add, change or remove packages.
 _MUTATING = frozenset(
     {"install", "uninstall", "remove", "rm", "un", "update", "upgrade", "up", "add"}
@@ -113,6 +115,8 @@ def _environment_root(executable: Path) -> Path:
 
 def _python_target(program: str, cwd: str) -> Optional[str]:
     """What installing through *program* changes, or None for a virtual env."""
+    if is_off_this_pc(program.strip().strip("'\"")):
+        return f"the Python installation '{program}', on a network share"
     executable = _locate(program, cwd)
     if executable is None:
         # Not on PATH: it cannot run, so there is nothing to change.
