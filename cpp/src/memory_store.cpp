@@ -133,7 +133,8 @@ CREATE TABLE IF NOT EXISTS forgotten (
     content      TEXT NOT NULL,
     category     TEXT,
     sensitive    INTEGER NOT NULL DEFAULT 0,
-    forgotten_at TEXT NOT NULL
+    forgotten_at TEXT NOT NULL,
+    origin_session TEXT
 );
 CREATE TABLE IF NOT EXISTS deleted_sessions (
     session_id  TEXT PRIMARY KEY,
@@ -150,7 +151,7 @@ END;
 
 // The version a fresh database is stamped with: the Python store's _SCHEMA_VERSION when
 // kSharedSchema was copied. Below kOldestShared the knowledge table lacks superseded_by.
-constexpr int kSchemaVersion = 10;
+constexpr int kSchemaVersion = 11;
 constexpr int kOldestShared = 2;
 
 // Columns Python's migrations after kOldestShared add to tables an older file already has.
@@ -164,6 +165,7 @@ constexpr AddedColumn kAddedColumns[] = {
     {"tool_history", "executed", "INTEGER NOT NULL DEFAULT 1"},
     {"knowledge", "fact_id", "TEXT"},
     {"conversations", "asked_at", "TEXT"},
+    {"forgotten", "origin_session", "TEXT"},
 };
 
 constexpr size_t kMaxFact = 2000;  // MAX_CONTENT_LENGTH
@@ -1095,7 +1097,7 @@ bool MemoryStore::update(const std::string& id, const std::string& rawContent) {
     return true;
 }
 
-std::optional<MemoryEntry> MemoryStore::forget(const std::string& id) {
+std::optional<MemoryEntry> MemoryStore::forget(const std::string& id, const std::string& sessionId) {
     std::lock_guard<std::mutex> lock(mutex_);
     Transaction txn(*db_, Transaction::Behavior::Immediate);
     if (!chatWritableCategory(*db_, id, "forget")) return std::nullopt;
@@ -1226,8 +1228,9 @@ std::optional<MemoryEntry> MemoryStore::forget(const std::string& id) {
             }
         }
         db_->prepare(
-               "INSERT INTO forgotten (content, category, sensitive, forgotten_at) VALUES (?, ?, ?, ?)")
-            .bindAll(tombstone, m.category, groupSensitive ? 1 : 0, now)
+               "INSERT INTO forgotten (content, category, sensitive, forgotten_at, origin_session) "
+               "VALUES (?, ?, ?, ?, NULLIF(?, ''))")
+            .bindAll(tombstone, m.category, groupSensitive ? 1 : 0, now, sessionId)
             .execute();
         db_->prepare("DELETE FROM knowledge_fts WHERE rowid = (SELECT rowid FROM knowledge WHERE id = ?)")
             .bindAll(m.id)
@@ -1519,7 +1522,7 @@ bool plainStem(const std::string& stem) {
 class ForgottenFacts {
 public:
     explicit ForgottenFacts(Database& db) : db_(db) {
-        auto s = db_.prepare("SELECT content, sensitive, forgotten_at FROM forgotten");
+        auto s = db_.prepare("SELECT content, sensitive, forgotten_at, origin_session FROM forgotten");
         while (s.step()) {
             Fact fact;
             const std::string kept = s.columnText(0);
@@ -1538,6 +1541,7 @@ public:
             fact.core.erase("call");
             fact.core.erase("name");
             fact.at = instantOf(s.columnText(2));
+            if (!s.isNull(3)) fact.origin = s.columnText(3);
             facts_.push_back(std::move(fact));
         }
     }
@@ -1552,7 +1556,7 @@ public:
             const Stems own = shared(fact, text->all);
             if (own.empty()) continue;
             if (!says(fact, *text) && !saysWith(fact, *text, neighbour(turn, false).get()) &&
-                !saysWith(fact, *text, neighbour(turn, true).get()) && !ranForget(fact, turn, askedAt)) {
+                !saysWith(fact, *text, neighbour(turn, true).get()) && !ranForget(fact, turn, said)) {
                 continue;
             }
             if (!said || !fact.at || *said <= *fact.at) return true;
@@ -1571,6 +1575,7 @@ private:
         Stems core;                      // without "called" and "named": "my dog Biscuit" says it too
         bool plain = false;              // nothing but common words
         std::optional<std::int64_t> at;  // when it was forgotten
+        std::string origin;             // empty for older entries and deletions outside a chat
         // The turns since in which the user told GAIA again, and the stems each one gave; unset until needed.
         std::optional<std::vector<std::pair<Position, Stems>>> told;
     };
@@ -1581,20 +1586,13 @@ private:
     };
     using Text = std::shared_ptr<const TurnText>;
 
-    // Whether the forget ran while this turn was being answered. Of several open chats, the last one asked ran it.
-    bool ranForget(const Fact& fact, const ConversationTurn& turn, const std::string& askedAt) {
-        const auto open = [&](const std::string& from, const std::string& to) {
-            const auto asked = instantOf(from), ended = instantOf(to);
-            return asked && ended && fact.at && *asked <= *fact.at && *fact.at <= *ended;
-        };
-        if (!open(askedAt, turn.timestamp)) return false;
-        auto s = db_.prepare(
-            "SELECT asked_at, timestamp FROM conversations WHERE role = 'user' AND session_id <> ? AND asked_at > ?");
-        s.bindAll(turn.sessionId, askedAt);
-        while (s.step()) {
-            if (open(s.columnText(0), s.columnText(1))) return false;
-        }
-        return true;
+    // Other chats may be answering at the same instant. Only the chat that actually
+    // invoked forget can identify the request and reply by their shared interval.
+    static bool ranForget(const Fact& fact, const ConversationTurn& turn,
+                          const std::optional<std::int64_t>& asked) {
+        if (fact.origin.empty() || fact.origin != turn.sessionId || !asked || !fact.at) return false;
+        const auto ended = instantOf(turn.timestamp);
+        return ended && *asked <= *fact.at && *fact.at <= *ended;
     }
 
     static Stems shared(const Fact& fact, const Stems& stems) {
@@ -2859,7 +2857,8 @@ bool mayQuote(const MemoryEntry& entry) { return !entry.sensitive && !MemoryStor
 }  // namespace
 
 void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::string()> userText,
-                                 std::function<std::string()> material, std::function<bool()> writesAllowed) {
+                                 std::function<std::string()> material, std::function<bool()> writesAllowed,
+                                 std::function<std::string()> sessionId) {
     ToolInfo remember;
     remember.name = "remember";
     remember.description =
@@ -3078,9 +3077,9 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
     forget.policy = ToolPolicy::CONFIRM;
     if (userText) forget.needsConfirm = [userText](const json&) { return !asksToForget(userText()); };
     forget.usesWorkingFolder = false;
-    forget.callback = [this](const json& a) -> json {
+    forget.callback = [this, sessionId](const json& a) -> json {
         try {
-            const auto gone = this->forget(a.value("id", ""));
+            const auto gone = this->forget(a.value("id", ""), sessionId ? sessionId() : std::string{});
             if (!gone) return {{"status", "error"}, {"error", "No memory with id " + a.value("id", "")}};
             // The Agent UI names what went; a private or credential-like memory's text stays out of the result and its logs.
             if (!mayQuote(*gone)) return {{"status", "success"}, {"sensitive", true}};

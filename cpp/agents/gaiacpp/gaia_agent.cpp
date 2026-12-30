@@ -1584,7 +1584,7 @@ void GaiaAgent::registerTools() {
                 for (const auto& m : toolMaterial_) all += m + "\n";
                 return all;
             },
-            [this] { return !memoryOff() && !memoryPrivate(); });
+            [this] { return !memoryOff() && !memoryPrivate(); }, [this] { return memorySessionId_; });
     }
     if (options_.learning && skills_ && memory_) registerLearningTools();
     toolRegistry().registerTool(appHelpTool([this] { return appSurface(); }));

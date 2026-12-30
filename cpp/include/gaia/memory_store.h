@@ -105,7 +105,8 @@ public:
     /// credential, model tool-call markup, or a memory the user set up under Memory › Profile setup.
     bool update(const std::string& id, const std::string& content);
     /// The memory as it was before it was deleted; nullopt when there is no such memory.
-    std::optional<MemoryEntry> forget(const std::string& id);
+    /// Supply the chat that ran the tool, or leave it empty for a deletion outside a chat.
+    std::optional<MemoryEntry> forget(const std::string& id, const std::string& sessionId = {});
     /// Erases all of memory as Python's clear_all does: every knowledge row
     /// (sensitive and profile included), tool history and conversations, the
     /// forgotten list, staged skill deltas and synthesis goals; approved
@@ -181,10 +182,12 @@ public:
     /// recall lists entries marked sensitive only when `userText` asks for them, and shows a
     /// notice in place of an entry that looks like a credential. Without `userText` nothing
     /// sensitive is listed. When `writesAllowed` returns false (e.g. a private chat), `recall`
-    /// still reads memories without incrementing their retrieval counters.
+    /// still reads memories without incrementing their retrieval counters. Resolve
+    /// `sessionId` at tool invocation, since the active chat may have changed.
     void registerTools(ToolRegistry& registry, std::function<std::string()> userText = {},
                        std::function<std::string()> material = {},
-                       std::function<bool()> writesAllowed = {});
+                       std::function<bool()> writesAllowed = {},
+                       std::function<std::string()> sessionId = {});
 
     /// Whether the user's message asks to keep something ("remember that...", "note this down").
     static bool asksToStore(const std::string& userText);

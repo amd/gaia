@@ -1598,7 +1598,8 @@ CREATE TABLE IF NOT EXISTS forgotten (
     content      TEXT NOT NULL,
     category     TEXT,
     sensitive    INTEGER NOT NULL DEFAULT 0,
-    forgotten_at TEXT NOT NULL
+    forgotten_at TEXT NOT NULL,
+    origin_session TEXT
 );
 
 -- Agent UI chats the user deleted (#5931). A stopped turn can finish after its
@@ -1656,7 +1657,7 @@ _V2_INDEX_SQL = [
     "ON knowledge(fact_id) WHERE fact_id IS NOT NULL",
 ]
 
-_SCHEMA_VERSION = 10
+_SCHEMA_VERSION = 11
 
 # Every table, index and trigger the schema creates, to tell a complete database
 # from one that still needs creating or migrating.
@@ -1818,6 +1819,7 @@ class MemoryStore:
 
         Existing databases migrate automatically. Version 10 adds the optional
         request time for the forget filter while keeping the stored end time.
+        Version 11 records which native chat requested a deletion, when known.
         """
         with self._locked():
             enable_wal(self._conn)
@@ -2049,6 +2051,19 @@ class MemoryStore:
                 "UPDATE schema_version SET version = 10, migrated_at = ?", (_now_iso(),)
             )
             logger.info("[MemoryStore] schema migration to v10 complete")
+            current_version = 10
+
+        if current_version < 11:
+            # Older rows and deletions outside a native chat have no known origin.
+            columns = self._conn.execute("PRAGMA table_info(forgotten)")
+            if not any(row[1] == "origin_session" for row in columns):
+                self._conn.execute(
+                    "ALTER TABLE forgotten ADD COLUMN origin_session TEXT"
+                )
+            self._conn.execute(
+                "UPDATE schema_version SET version = 11, migrated_at = ?", (_now_iso(),)
+            )
+            logger.info("[MemoryStore] schema migration to v11 complete")
 
     # ------------------------------------------------------------------
     # Low-level helpers

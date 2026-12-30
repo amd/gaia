@@ -2272,7 +2272,7 @@ TEST(MemoryStoreTest, AFactIsWrittenAsThePythonStoreWritesOne) {
     Database raw(db.string());
     auto v = raw.prepare("SELECT MAX(version) FROM schema_version");
     ASSERT_TRUE(v.step());
-    EXPECT_EQ(v.columnInt(0), 10) << "a new store is stamped with the Python schema version";
+    EXPECT_EQ(v.columnInt(0), 11) << "a new store is stamped with the Python schema version";
     auto s = raw.prepare(
         "SELECT k.id, k.source, k.confidence, k.context, k.due_at, k.created_at FROM knowledge k "
         "JOIN knowledge_fts f ON k.rowid = f.rowid WHERE knowledge_fts MATCH 'vet'");
@@ -2641,7 +2641,14 @@ TEST(ForgottenTurns, TheExchangeThatRanTheForgetIsHiddenWhateverItSays) {
             ForgetCase c;
             c.before("garden", "user", "Plant marigold seeds in April");
             const auto asked = Clock::now() - std::chrono::seconds(10);
-            c.forget("User's locker code word is marigold", sensitive);
+            std::string chat = "garden";
+            ToolRegistry reg;
+            reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+            c.m->registerTools(reg, {}, {}, {}, [&] { return chat; });
+            chat = "forget";
+            const auto id = c.m->remember("User's locker code word is marigold", "fact", "", "", sensitive);
+            const auto result = reg.executeTool("forget", json{{"id", id}});
+            ASSERT_EQ(result.at("status"), "success") << result.dump();
             const auto ended = Clock::now() + std::chrono::seconds(1);
             c.m->storeTurn("forget", "user", request, ended, asked);
             c.m->storeTurn("forget", "assistant", reply, ended, asked);
@@ -2654,6 +2661,43 @@ TEST(ForgottenTurns, TheExchangeThatRanTheForgetIsHiddenWhateverItSays) {
             }
             const std::string found = c.find("marigold");
             for (const char* kept : {"Plant marigold", "marigold field", "marigold petals"}) EXPECT_TRUE(has(found, kept)) << found;
+        }
+    }
+}
+
+TEST(ForgottenTurns, ConcurrentChatsCannotClaimAnotherChatsForget) {
+    for (const bool sensitive : {false, true}) {
+        for (int offset : {0, 3}) {
+            ForgetCase c;
+            const auto asked = Clock::now() - std::chrono::seconds(10);
+            const auto id = c.m->remember("My locker code word is marigold", "fact", "", "", sensitive);
+            ASSERT_TRUE(c.m->forget(id, "forget"));
+            const auto ended = Clock::now() + std::chrono::seconds(1);
+            c.m->storeTurn("forget", "user", "Olvida marigold, por favor.", ended, asked);
+            c.m->storeTurn("forget", "assistant", "Done, I've erased marigold.", ended, asked);
+            c.m->storeTurn("garden", "user", "Are marigold petals edible?", ended + std::chrono::seconds(2),
+                            asked + std::chrono::seconds(offset));
+            c.after("forget", "user", "Plant marigold seeds in April");
+            for (const std::string& found : {c.all(), c.find("marigold")}) {
+                EXPECT_FALSE(has(found, "Olvida")) << found;
+                EXPECT_FALSE(has(found, "I've erased")) << found;
+                EXPECT_TRUE(has(found, "marigold petals")) << found;
+                EXPECT_TRUE(has(found, "Plant marigold")) << found;
+            }
+        }
+    }
+}
+
+TEST(ForgottenTurns, ForgetOutsideAChatLeavesConcurrentQuestionsAlone) {
+    for (const bool sensitive : {false, true}) {
+        ForgetCase c;
+        const auto asked = Clock::now() - std::chrono::seconds(10);
+        c.before("old", "user", "My locker code word is marigold");
+        c.forget("My locker code word is marigold", sensitive);
+        c.m->storeTurn("garden", "user", "Are marigold petals edible?", Clock::now() + std::chrono::seconds(1), asked);
+        for (const std::string& found : {c.all(), c.find("marigold")}) {
+            EXPECT_FALSE(has(found, "locker")) << found;
+            EXPECT_TRUE(has(found, "marigold petals")) << found;
         }
     }
 }
@@ -3302,6 +3346,7 @@ TEST(MemoryStoreTest, AnOlderMemoryFileRecordsToolCallsAndKeepsItsRows) {
             EXPECT_TRUE(raw.columnExists("knowledge", "decayed_at"));
             EXPECT_TRUE(raw.columnExists("knowledge", "fact_id"));
             ASSERT_TRUE(raw.columnExists("conversations", "asked_at"));
+            ASSERT_TRUE(raw.columnExists("forgotten", "origin_session"));
             auto old = raw.prepare("SELECT asked_at FROM conversations WHERE session_id = 'old-chat'");
             ASSERT_TRUE(old.step());
             EXPECT_TRUE(old.isNull(0));
@@ -3331,7 +3376,7 @@ TEST(MemoryStoreTest, ACurrentMemoryFileOpensWhileAnotherProcessIsWriting) {
         EXPECT_NO_THROW(MemoryStore(db.string()));
     }
     Database raw(db.string());
-    EXPECT_EQ(stampOf(raw), 10);
+    EXPECT_EQ(stampOf(raw), 11);
     std::error_code ec;
     fs::remove_all(dir, ec);
 }

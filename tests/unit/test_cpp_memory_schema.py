@@ -160,6 +160,7 @@ def _cpp_added_columns() -> list:
 
 #: What each schema version added, newest first: (version, statements undoing it).
 _UNDO = [
+    (11, ["ALTER TABLE forgotten DROP COLUMN origin_session"]),
     (10, ["ALTER TABLE conversations DROP COLUMN asked_at"]),
     (9, ["DROP INDEX idx_knowledge_fact", "ALTER TABLE knowledge DROP COLUMN fact_id"]),
     (8, ["ALTER TABLE tool_history DROP COLUMN executed"]),
@@ -249,7 +250,36 @@ def test_v9_preserves_end_times_for_deleting_long_turns(tmp_path, native_first):
         store.close()
 
 
-@pytest.mark.parametrize("version", [2, 4, 5, 6, 7, 8, 9, memory_store._SCHEMA_VERSION])
+@pytest.mark.parametrize("native_first", [False, True])
+def test_old_forgets_gain_no_invented_chat(tmp_path, native_first):
+    db = tmp_path / "memory.db"
+    _old_store(db, 10)
+    con = sqlite3.connect(db)
+    try:
+        with con:
+            con.execute(
+                "INSERT INTO forgotten (content, forgotten_at) "
+                "VALUES ('My locker code word is marigold', '2026-03-01T10:03:00+00:00')"
+            )
+    finally:
+        con.close()
+    if native_first:
+        _open_as_gaiacpp(db)
+    store = MemoryStore(db_path=db)
+    try:
+        assert store._conn.execute(
+            "SELECT content, origin_session FROM forgotten"
+        ).fetchall() == [("My locker code word is marigold", None)]
+        assert store._conn.execute("SELECT version FROM schema_version").fetchone() == (
+            memory_store._SCHEMA_VERSION,
+        )
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize(
+    "version", [2, 4, 5, 6, 7, 8, 9, 10, memory_store._SCHEMA_VERSION]
+)
 def test_python_still_upgrades_an_older_file_gaiacpp_used(tmp_path, version):
     db = tmp_path / "memory.db"
     _old_store(db, version)
