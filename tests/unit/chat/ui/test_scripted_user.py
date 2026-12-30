@@ -67,6 +67,10 @@ def test_a_limited_script_declines_once_then_auto_approve_answers():
     assert handler.insists_on_asking("run_shell_command", call)
     assert handler.insists_on_asking("run_shell_command", call)
     assert handler.confirm_tool_execution("run_shell_command", call) is False
+    # Spent commands leave the relayed list, so a native sidecar stops
+    # forcing the prompt and pre-approval answers the re-ask (#8851 review).
+    assert scripted_user.active()
+    assert scripted_user.declined_commands() == []
     assert not handler.insists_on_asking("run_shell_command", call)
     assert handler.confirm_tool_execution("run_shell_command", call) is True
     assert handler.confirm_tool_execution("run_shell_command", call) is True
@@ -500,7 +504,10 @@ class TestTheRelay:
         assert _relayed_scripted_declines(native) == ["pytest"]
         assert _relayed_scripted_declines(_Proxy({})) is None
 
-        # With no script set the capability is not even consulted.
+        # Clearing an active script sends one empty list so the sidecar drops
+        # the old commands, then stops consulting the capability.
         scripted_user.set_declined_commands([])
+        assert _relayed_scripted_declines(native) == []
+        assert native.asked == 2
         assert _relayed_scripted_declines(native) is None
-        assert native.asked == 1
+        assert native.asked == 2

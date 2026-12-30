@@ -3812,12 +3812,23 @@ def _relayed_scripted_declines(proxy) -> list | None:
     commands to the relay despite pre-approval (#8851), or ``None`` when no
     script is set or the sidecar lacks the capability (the field is then
     left out, as older peers require). Checking the script first keeps the
-    capability lookup off every ordinary turn.
+    capability lookup off every ordinary turn. After a script is cleared,
+    one empty list is sent so a sidecar that still holds the old list clears
+    it.
     """
     from gaia.ui import scripted_user
 
     if not scripted_user.active():
-        return None
+        if not scripted_user.pending_clear():
+            return None
+        capabilities = getattr(proxy, "capabilities", None)
+        if (
+            not callable(capabilities)
+            or capabilities().get("scripted_declines") is not True
+        ):
+            return None
+        scripted_user.consume_pending_clear()
+        return []
     capabilities = getattr(proxy, "capabilities", None)
     if (
         not callable(capabilities)
