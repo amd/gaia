@@ -8,6 +8,7 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <exception>
 
 #include <thread>
 
@@ -8023,6 +8024,72 @@ TEST(AgentOddReply, ArgumentsOfTheWrongTypeInAWholeReplyGoBackToTheModel) {
     EXPECT_TRUE(agent.executed.empty());
     ASSERT_EQ(mock.requestCount(), 2);
     expectSendableHistory(mock.receivedBodies()[1]);
+}
+
+TEST(AgentOddReply, ACountedErrorCanExhaustTheBudgetBeforeAClosingRequest) {
+    const json rejected = {{"type", "loom_output_error"}, {"code", "INVALID_ARGUMENT"},
+                           {"message", "tool call 0 at byte 77: generated tool call expected '</function>'"}};
+    for (const auto& error : {rejected, unavailableBackend()}) {
+        SCOPED_TRACE(error.dump());
+        bench::MockLlmServer mock;
+        auto cfg = replyCfg(mock, false);
+        cfg.stepBudgetNotices = true;
+        cfg.maxTurnTokens = 38;
+        cfg.timeLimitSec = 120;
+        const json body = {{"error", error}, {"usage", {{"prompt_tokens", 31}, {"completion_tokens", 7}}}};
+        mock.pushResponse(body.dump());
+        mock.pushResponse(answer("Unexpected closing request."));
+        JumpAgent agent(cfg);
+        agent.initForTest();
+        bool advanced = false;
+        agent.setCancelCheck([&] {
+            if (!advanced && std::current_exception() && mock.requestCount() != 0) {
+                advanced = true;
+                agent.jump(95);  // only the closing reserve remains
+            }
+            return false;
+        });
+        int charged = 0;
+        agent.setStepLogger([&](const json& line) {
+            if (line.value("kind", "") == "discarded_reply") ++charged;
+        });
+        const auto result = agent.processQuery("go");
+        EXPECT_TRUE(advanced);
+        EXPECT_TRUE(agent.executed.empty());
+        EXPECT_EQ(mock.requestCount(), 1) << result;
+        EXPECT_EQ(charged, 1);
+        ASSERT_TRUE(result.contains("usage")) << result;
+        EXPECT_EQ(result.at("usage").at("total_tokens"), 38);
+        EXPECT_FALSE(result.at("usage").value("estimated", false));
+    }
+}
+
+TEST(AgentOddReply, AStopDuringANonStreamingErrorKeepsTheReportedTokens) {
+    for (const int status : {200, 500}) {
+        SCOPED_TRACE(status);
+        bench::MockLlmServer mock;
+        auto cfg = replyCfg(mock, false);
+        cfg.llmRetries = 0;
+        const json error = {{"type", "loom_output_error"}, {"code", "INVALID_ARGUMENT"},
+                            {"message", "tool call 0 at byte 77: generated tool call expected '</function>'"}};
+        const json body = {{"error", error}, {"usage", {{"prompt_tokens", 31}, {"completion_tokens", 7}}}};
+        mock.pushResponse(body.dump(), status);
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        // Stop in the catch after the response arrives, never during the HTTP transfer.
+        std::atomic<bool> stop{false};
+        agent.setCancelCheck([&] {
+            if (std::current_exception() && mock.requestCount() != 0) stop = true;
+            return stop.load();
+        });
+        const auto result = agent.processQuery("go");
+        ASSERT_EQ(mock.requestCount(), 1) << result;
+        EXPECT_EQ(result.at("status"), "cancelled");
+        EXPECT_TRUE(agent.executed.empty());
+        ASSERT_TRUE(result.contains("usage")) << result;
+        EXPECT_EQ(result.at("usage").at("total_tokens"), 38);
+        EXPECT_FALSE(result.at("usage").value("estimated", false));
+    }
 }
 
 TEST(AgentOddReply, AProxysErrorPageIsStillRetriedAndNeverShownAsHtml) {

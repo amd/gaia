@@ -1937,8 +1937,9 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     } catch (const std::exception& e) {
         const bool cancelled = cancelRequested();
         if (cancelled || pastCallCutoff()) {
-            // A non-streaming call has no counters until its response arrives.
-            if (!dynamic_cast<const HttpCancelledBeforeSend*>(&e)) discardedUsage_.markIncomplete();
+            // Stop can arrive while decoding an error that has already been billed.
+            if (const auto usage = detail::chatErrorUsage(e)) countDiscarded(*usage);
+            else if (!dynamic_cast<const HttpCancelledBeforeSend*>(&e)) discardedUsage_.markIncomplete();
             if (cancelled) throw;
             throw TimeLimitReached("the model had not replied when the time limit came");
         }
@@ -2472,6 +2473,15 @@ std::string stripToolCallMarkup(const std::string& text) {
     return kept.substr(first, kept.find_last_not_of(" \t\r\n") + 1 - first);
 }
 
+void Agent::countDiscarded(const UsageStats& usage) {
+    const auto spent = chargedTokens(usage);
+    budget_.addTokens(spent);
+    if (paidBy_) paidBy_->addTokens(spent);
+    if (usage.promptTokens <= 0) discardedUsage_.markIncomplete();
+    discardedUsage_ += usage;
+    if (spent) logStep({{"kind", "discarded_reply"}, {"usage", usage.toJson()}});
+}
+
 Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                                          std::map<std::string, std::string>& originals,
                                          detail::VisibleFileReads& fileReads, const std::string& sysPrompt,
@@ -2522,14 +2532,6 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
     // A hosted model is measured against its provider's window.
     const auto windowFull = [&](const UsageStats& usage) {
         return filledTheWindow(usage, cfg, turnWindow(cfg, runsOnHostedProvider(cfg)));
-    };
-    const auto countDiscarded = [&](const UsageStats& usage) {
-        const auto spent = chargedTokens(usage);
-        budget_.addTokens(spent);
-        if (paidBy_) paidBy_->addTokens(spent);
-        if (usage.promptTokens <= 0) discardedUsage_.markIncomplete();
-        discardedUsage_ += usage;
-        if (spent) logStep({{"kind", "discarded_reply"}, {"usage", usage.toJson()}});
     };
     bool sendLonger = false;  // a longer copy goes out from here on; the conversation keeps the original
     bool reloaded = false;

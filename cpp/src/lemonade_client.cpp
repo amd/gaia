@@ -132,12 +132,25 @@ bool backendLossEvent(const json& body) {
     return code == "backend_unavailable" || code == "backend_watchdog_reset";
 }
 
-struct BackendLoss : std::runtime_error {
-    using std::runtime_error::runtime_error;
+UsageStats errorUsage(const json& body) {
+    detail::ReplyUsage usage;
+    if (body.contains("usage")) usage.observe(body.at("usage"));
+    return usage.counts();
+}
+
+struct ReportedChatError : std::runtime_error {
+    ReportedChatError(const std::string& message, const UsageStats& counts)
+        : std::runtime_error(message), usage(counts) {}
+    UsageStats usage;
+};
+
+struct BackendLoss : ReportedChatError {
+    using ReportedChatError::ReportedChatError;
 };
 
 [[noreturn]] void throwServerError(const json& body, bool chat) {
-    if (chat && backendLossEvent(body)) throw BackendLoss(describeServerError(body));
+    if (chat && backendLossEvent(body)) throw BackendLoss(describeServerError(body), errorUsage(body));
+    if (chat && body.contains("usage")) throw ReportedChatError(describeServerError(body), errorUsage(body));
     throw std::runtime_error(describeServerError(body));
 }
 
@@ -339,6 +352,16 @@ const json* findCatalogEntry(const json& catalog, const std::string& modelName) 
 }
 
 } // namespace
+
+std::optional<UsageStats> detail::chatErrorUsage(const std::exception& failure) {
+    if (const auto* reported = dynamic_cast<const ReportedChatError*>(&failure)) return reported->usage;
+    const auto* http = dynamic_cast<const HttpError*>(&failure);
+    if (http && http->status() >= 400 && detail::endsWith(http->url(), "/chat/completions")) {
+        const auto body = parseBoundedJsonOrDiscarded(http->body());
+        if (body.contains("error") && body.contains("usage")) return errorUsage(body);
+    }
+    return std::nullopt;
+}
 
 bool detail::retryableBackendLoss(const std::exception& failure) {
     if (dynamic_cast<const BackendLoss*>(&failure)) return true;
