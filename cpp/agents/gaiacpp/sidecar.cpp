@@ -541,6 +541,13 @@ struct Session {
     std::mutex startMu;  // held to start a turn, and while an idle chat's MCP servers are stopped
     std::shared_ptr<Run> holder;  // the run that last took `busy`, under currentMu
     std::atomic<bool> bypass{false};
+    std::mutex scriptedMu;
+    std::vector<std::string> scriptedDeclines;  // the eval scripted user's commands, sent per turn (#8851)
+
+    bool scriptedMatch(const json& args) {
+        std::lock_guard<std::mutex> lock(scriptedMu);
+        return ToolRegistry::scriptedDeclineMatch(args, scriptedDeclines);
+    }
     std::mutex workspaceMu;
     std::vector<std::string> workspaceFolders;  // trusted edits and sandboxed commands, independent of readable roots
 
@@ -1301,6 +1308,9 @@ private:
                 return !(raw->current && raw->current->skipPermissions);
             });
         }
+        // The eval scripted user's commands still reach the host: the relay
+        // answers them, so pre-approval must not run them unasked (#8851).
+        agent->setForceAsk([raw](const ToolInfo&, const json& args) { return raw->scriptedMatch(args); });
         // Stop holds even when it lands before the run resets its own flag.
         agent->setCancelCheck([raw] {
             std::lock_guard<std::mutex> lock(raw->currentMu);
@@ -1444,7 +1454,10 @@ private:
         const std::string shownTool = visible(shownCall.tool, Shown::Name);
         const bool standalone = s.agent && s.agent->standaloneBrowserTool(tool);
         const bool personal = (s.agent && s.agent->browserNeedsPerson(tool, args)) || needsPersonToApprove(tool, args);
-        if (s.bypass.load() && !personal) {
+        // A scripted decline (#8851) is answered by the host relay, so neither
+        // full access nor this run's skip-permissions may answer it here.
+        const bool scripted = s.scriptedMatch(args);
+        if (s.bypass.load() && !personal && !scripted) {
             // As on the Python agent, the step says no one was asked; the UI words the action.
             if (run) {
                 run->push({{"type", "status"},
@@ -1468,7 +1481,7 @@ private:
         // The card's own risk line: this command was not checked, and can reach outside the chat's folders.
         const std::string unchecked = shell && s.agent ? s.agent->shellApprovalNote(args.value("command", "")) : "";
         // The caller's yes covers a command GAIA can't check too; a folder outside is still asked for.
-        if (run->skipPermissions && tool != kPathAccessPrompt && !card.outside && !personal) {
+        if (run->skipPermissions && tool != kPathAccessPrompt && !card.outside && !personal && !scripted) {
             return ToolConfirmResult::ALLOW_ONCE;
         }
         if (run->unattended) {
@@ -2160,7 +2173,7 @@ private:
                                          {"reasoning_effort", true}, {"ctx_size", true},
                                          {"workspace_folders", true}, {"workspace_commands_ask", workspaceCommandsAsk()},
                                          {"document_status", true}, {"unlisted_documents", true},
-                                         {"browser_pane_file", true},
+                                         {"browser_pane_file", true}, {"scripted_declines", true},
                                          {"turns_complete", true}, {"end_session", true}}; }
 
     // What every chat's agent is built with, so a launcher can check its flags took.
@@ -2505,6 +2518,19 @@ private:
             }
             maxSteps = m.get<int>();
         }
+        // The eval scripted user's commands for this turn (#8851): matching
+        // shell calls go to the host despite pre-approval. Absent leaves the
+        // session's list; an empty list clears it, as the relay sends both.
+        std::optional<std::vector<std::string>> scriptedDeclines;
+        if (body.contains("scripted_declines") && !body["scripted_declines"].is_null()) {
+            const json& list = body["scripted_declines"];
+            if (!list.is_array()) throw BadRequest(422, "scripted_declines must be a list of commands");
+            scriptedDeclines = std::vector<std::string>{};
+            for (const auto& entry : list) {
+                if (!entry.is_string()) throw BadRequest(422, "scripted_declines must be a list of commands");
+                scriptedDeclines->push_back(entry.get<std::string>());
+            }
+        }
 
         // The gaia -p flags: one run only, so a chat can never inherit them.
         int timeLimit = 0;
@@ -2644,6 +2670,10 @@ private:
         }
         if (body.contains("internet_off") && body["internet_off"].is_boolean()) {
             s->internetOff->store(body["internet_off"].get<bool>());
+        }
+        if (scriptedDeclines) {
+            std::lock_guard<std::mutex> lock(s->scriptedMu);
+            s->scriptedDeclines = std::move(*scriptedDeclines);
         }
         {
             json folders = json::array();

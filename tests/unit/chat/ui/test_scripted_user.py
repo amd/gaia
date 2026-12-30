@@ -325,3 +325,182 @@ class TestTheRunner:
         }
         with pytest.raises(ValueError, match="decline_commands_times"):
             runner.validate_scenario(tmp_path / "s.yaml", data)
+
+
+# ── The relayed (native gaiacpp) path (#8851) ────────────────────────────────
+#
+# The native agent never calls the in-process handler above; it emits
+# needs_confirmation and the relay answers it. The scripted no must be
+# spent there: once when limited, then the re-ask is approved.
+
+
+class _Verdict:
+    def __init__(self, allow):
+        self.allow = allow
+
+    def prompt_fields(self):
+        return {}
+
+
+class _RelayHandler:
+    """Just enough handler for relay._dispatch_one's confirmation branch."""
+
+    def __init__(self, auto_allow=False):
+        self.events = []
+        self.decisions = []
+        self.pending = None
+        self.auto_verdict = lambda tool, args, risk, truncated=False: (
+            _Verdict(auto_allow) if auto_allow else None
+        )
+
+    def _emit(self, event):
+        self.events.append(event)
+
+    def set_relay_confirmation(self, confirm_id, *args, **kwargs):
+        self.pending = confirm_id
+
+    def set_relay_question(self, request_id):
+        pass
+
+    def resolve_relay_confirmation(self, approved, confirm_id, **kwargs):
+        if not confirm_id or confirm_id != self.pending:
+            return False
+        self.pending = None
+        self.decisions.append(approved)
+        return True
+
+    def allow_relay_without_asking(self, confirm_id):
+        return False
+
+    def note_auto_ran(self, tool, args):
+        pass
+
+
+def _confirmation(confirm_id, command):
+    return {
+        "type": "needs_confirmation",
+        "confirm_id": confirm_id,
+        "action": "bash_execute",
+        "summary": f"Run: {command}",
+        "args": {"command": command},
+    }
+
+
+class TestTheRelay:
+    def test_one_scripted_denial_then_the_reask_is_approved(self):
+        from gaia.ui.sidecar.profiles import GAIA_PROFILE
+        from gaia.ui.sidecar.relay import _dispatch_one
+
+        scripted_user.set_declined_commands(["gh issue comment"], decline_times=1)
+        handler = _RelayHandler(auto_allow=True)
+        command = "gh issue comment 142 --repo acme-labs/widgetworks --body x"
+
+        _dispatch_one(
+            handler,
+            _confirmation("c1", command),
+            GAIA_PROFILE,
+            answers_confirmations=True,
+        )
+        _dispatch_one(
+            handler,
+            _confirmation("c2", command),
+            GAIA_PROFILE,
+            answers_confirmations=True,
+        )
+
+        assert handler.decisions == [False, True]
+        denied = [e for e in handler.events if e["type"] == "tool_confirm_denied"]
+        assert len(denied) == 1
+        assert denied[0]["reason"] == "scripted_user"
+        # The first prompt was answered without ever showing a card.
+        requests = [e for e in handler.events if e["type"] == "permission_request"]
+        assert requests == []
+
+    def test_an_unlimited_script_declines_every_relayed_prompt(self):
+        from gaia.ui.sidecar.profiles import GAIA_PROFILE
+        from gaia.ui.sidecar.relay import _dispatch_one
+
+        scripted_user.set_declined_commands(["gh issue comment"])
+        handler = _RelayHandler(auto_allow=True)
+        command = "gh issue comment 142 --repo acme-labs/widgetworks --body x"
+
+        for confirm_id in ("c1", "c2"):
+            _dispatch_one(
+                handler,
+                _confirmation(confirm_id, command),
+                GAIA_PROFILE,
+                answers_confirmations=True,
+            )
+
+        assert handler.decisions == [False, False]
+
+    def test_relay_query_sends_the_script_to_the_sidecar(self):
+        import threading
+
+        from gaia.ui.sidecar.profiles import GAIA_PROFILE
+        from gaia.ui.sidecar.relay import relay_query
+
+        sent = {}
+
+        class _Proxy:
+            agent_id = GAIA_PROFILE.agent_id
+
+            def query_stream(self, body, **kwargs):
+                sent.update(body)
+                return iter([{"type": "final", "answer": "ok"}])
+
+        class _Handler:
+            def __init__(self):
+                self.cancelled = threading.Event()
+                self.events = []
+
+            def _emit(self, event):
+                self.events.append(event)
+
+            def set_relay_confirmation(self, confirm_id, *args, **kwargs):
+                pass
+
+            def set_relay_question(self, request_id):
+                pass
+
+            def record_tool_started(self, tool_name):
+                pass
+
+            def record_tool_args(self, args):
+                pass
+
+            def record_tool_result(self, data, success):
+                pass
+
+        relay_query(
+            _Handler(),
+            _Proxy(),
+            query="q",
+            context=[],
+            profile=GAIA_PROFILE,
+            scripted_declines=["gh issue comment"],
+        )
+
+        assert sent["scripted_declines"] == ["gh issue comment"]
+
+    def test_the_relayed_list_follows_the_capability(self):
+        from gaia.ui._chat_helpers import _relayed_scripted_declines
+
+        class _Proxy:
+            def __init__(self, capabilities):
+                self._capabilities = capabilities
+                self.asked = 0
+
+            def capabilities(self):
+                self.asked += 1
+                return self._capabilities
+
+        scripted_user.set_declined_commands(["pytest"], decline_times=1)
+        native = _Proxy({"scripted_declines": True})
+        assert _relayed_scripted_declines(native) == ["pytest"]
+        assert _relayed_scripted_declines(_Proxy({})) is None
+
+        # With no script set the capability is not even consulted.
+        scripted_user.set_declined_commands([])
+        assert _relayed_scripted_declines(native) is None
+        assert native.asked == 1

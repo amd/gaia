@@ -568,6 +568,38 @@ def _dispatch_one(
             )
             asked_args = event.get("args")
             command = asked_args.get("command") if isinstance(asked_args, dict) else ""
+            # The eval's scripted user (#8851): its no beats a saved grant and
+            # auto-approval alike, as on the in-process path. Spending happens
+            # only once the deny is delivered, so a prompt that falls through
+            # to the card below does not burn a limited script's decline.
+            from gaia.ui import scripted_user
+
+            if isinstance(asked_args, dict) and scripted_user.declines(
+                tool, asked_args
+            ):
+                handler.set_relay_confirmation(
+                    confirm_id,
+                    None,
+                    [],
+                    grant_tool(tool),
+                    None,
+                    None,
+                    _has_risk_note(event),
+                )
+                if handler.resolve_relay_confirmation(False, confirm_id):
+                    scripted_user.take_decline(tool, asked_args)
+                    shown_tool, _ = as_flagship_call(tool, None)
+                    from gaia.agents.base.console import user_denial_message
+
+                    handler._emit(
+                        {
+                            "type": "tool_confirm_denied",
+                            "tool": shown_tool,
+                            "reason": "scripted_user",
+                            "message": user_denial_message(shown_tool),
+                        }
+                    )
+                    return False
             # Covered by an "always allow" the person kept for every chat: this
             # scope, or this very command from before its programs had a name.
             if grantable and any(
@@ -1300,6 +1332,7 @@ def relay_query(
     reasoning_effort: Optional[str] = None,
     ctx_size: Optional[int] = None,
     browser_pane_file: Optional[str] = None,
+    scripted_declines: Optional[List[str]] = None,
     on_followup_taken: Optional[Callable[[str], None]] = None,
 ) -> None:
     """Drive one ``/query`` run and relay it as UI-vocabulary SSE events.
@@ -1314,6 +1347,10 @@ def relay_query(
 
     *browser_pane_file* — where this window's browser pane says how to reach it,
     for a sidecar that lists ``capabilities.browser_pane_file``.
+
+    *scripted_declines*: the eval scripted user's commands for this turn, for
+    a sidecar that lists ``capabilities.scripted_declines``; ``None`` (the
+    caller could not establish support) leaves the sidecar's list as launched.
 
     *working_directory* — the chat workspace for relative file paths; sent only
     when the sidecar contract advertises support.
@@ -1465,6 +1502,11 @@ def relay_query(
         body["reasoning_effort"] = reasoning_effort
     if ctx_size is not None:
         body["ctx_size"] = ctx_size
+    if scripted_declines is not None:
+        # Sent (even empty) on every turn of a sidecar that takes it, so a
+        # cleared script clears the sidecar's list too. Such a sidecar puts
+        # matching commands to this relay despite pre-approval (#8851).
+        body["scripted_declines"] = list(scripted_declines)
 
     syncs_mode = full_access is not None and bool(session_id)
     enable_after_start = False

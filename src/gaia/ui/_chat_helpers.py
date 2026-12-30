@@ -3807,6 +3807,26 @@ def _relayed_ctx_size(proxy, agent_type: str, model_id: str | None) -> int | Non
     return resolve_ctx_size(model_id)
 
 
+def _relayed_scripted_declines(proxy) -> list | None:
+    """The eval scripted user's commands for a sidecar that puts matching
+    commands to the relay despite pre-approval (#8851), or ``None`` when no
+    script is set or the sidecar lacks the capability (the field is then
+    left out, as older peers require). Checking the script first keeps the
+    capability lookup off every ordinary turn.
+    """
+    from gaia.ui import scripted_user
+
+    if not scripted_user.active():
+        return None
+    capabilities = getattr(proxy, "capabilities", None)
+    if (
+        not callable(capabilities)
+        or capabilities().get("scripted_declines") is not True
+    ):
+        return None
+    return scripted_user.declined_commands()
+
+
 def _dispatch_sidecar_query(
     sse_handler,
     request: ChatRequest,
@@ -4279,6 +4299,22 @@ def _dispatch_sidecar_query(
         )
         return
 
+    try:
+        scripted_declines = _relayed_scripted_declines(proxy)
+    except (SidecarError, requests.exceptions.RequestException) as exc:
+        sse_handler._emit(
+            {
+                "type": "agent_error",
+                "content": (
+                    f"Couldn't ask the {profile.display_name} agent whether it "
+                    f"takes scripted declines, so this turn was stopped: "
+                    f"{plain_error(exc)}. Send the message again; if it keeps "
+                    "failing, restart the agent from its card."
+                ),
+            }
+        )
+        return
+
     # /query is a strict contract. Older peers get no extra field and no
     # filenames in the request, even for a background turn.
     if document_status:
@@ -4444,6 +4480,7 @@ def _dispatch_sidecar_query(
             vision_unavailable=vision_unavailable,
             reasoning_effort=thinking_level,
             ctx_size=ctx_size,
+            scripted_declines=scripted_declines,
             browser_pane_file=browser_pane_file,
             max_steps=max_steps,
             turns=relayed_turns,

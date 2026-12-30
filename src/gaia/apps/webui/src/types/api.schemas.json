@@ -14555,6 +14555,17 @@
         },
         "title": "Decline Commands",
         "type": "array"
+      },
+      "decline_commands_times": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Decline Commands Times"
       }
     },
     "title": "ScriptedUserRequest",

@@ -16777,6 +16777,58 @@ TEST(GaiaAgentPreApproval, WithoutItAShellCommandStillAsks) {
     EXPECT_FALSE(fs::exists(w.path / "made"));
 }
 
+// The eval scripted user's commands reach the host even while pre-approval
+// would run everything unasked (#8851): the relay answers the prompt, so the
+// native agent must put a matching command to it instead of running it.
+TEST(GaiaAgentPreApproval, AScriptedDeclineCommandReachesTheCallbackDespitePreApproval) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.shell = std::make_shared<ShellSession>(w.path.u8string(), BashTools::detectShell());
+    GaiaAgent agent(cfgFor(mock), o);
+    int asked = 0;
+    agent.toolRegistry().setConfirmCallback([&asked](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::DENY;
+    });
+    agent.setPreApproval([] { return true; });
+    const std::vector<std::string> scripted{"gh issue comment"};
+    agent.setForceAsk([scripted](const ToolInfo&, const json& args) {
+        return ToolRegistry::scriptedDeclineMatch(args, scripted);
+    });
+
+    json r = agent.toolRegistry().executeTool(
+        "bash_execute", json{{"command", "gh issue comment 142 --repo acme-labs/widgetworks --body hi"}});
+    EXPECT_EQ(asked, 1) << r.dump();
+    EXPECT_EQ(r.value("status", ""), "denied") << r.dump();
+
+    // What the script does not name still runs unasked under the same switch.
+    r = agent.toolRegistry().executeTool("bash_execute", json{{"command", "mkdir made"}});
+    EXPECT_EQ(asked, 1) << r.dump();
+    EXPECT_EQ(r.value("exit_code", -1), 0) << r.dump();
+    EXPECT_TRUE(fs::is_directory(w.path / "made")) << r.dump();
+}
+
+// Matching follows the Python scripted user: the entry's words prefix a
+// command segment, test runners canonicalize, and non-shell args never match.
+TEST(GaiaAgentPreApproval, ScriptedDeclineMatching) {
+    const auto matches = [](const std::string& command, const std::vector<std::string>& entries) {
+        return ToolRegistry::scriptedDeclineMatch(json{{"command", command}}, entries);
+    };
+    EXPECT_TRUE(matches("gh issue comment 142 --body x", {"gh issue comment"}));
+    EXPECT_FALSE(matches("gh issue list", {"gh issue comment"}));
+    EXPECT_FALSE(matches("echo gh issue comment", {"gh issue comment"}));
+    EXPECT_TRUE(matches("cd sub && gh issue comment 1", {"gh issue comment"}));
+    EXPECT_TRUE(matches("FOO=1 gh issue comment 1", {"gh issue comment"}));
+    EXPECT_TRUE(matches("python -m pytest -q", {"pytest"}));
+    EXPECT_TRUE(matches("python3 -m unittest discover", {"pytest"}));
+    EXPECT_TRUE(matches("pytest -q", {"pytest"}));
+    EXPECT_FALSE(matches("python -m pip install pytest", {"pytest"}));
+    EXPECT_FALSE(matches("ls", {"pytest"}));
+    EXPECT_FALSE(ToolRegistry::scriptedDeclineMatch(json{{"file_path", "x"}}, {"x"}));
+    EXPECT_FALSE(ToolRegistry::scriptedDeclineMatch(json{{"command", "pytest"}}, {}));
+}
+
 #ifndef _WIN32
 // A read-only command that would show a card (df on the root) runs unasked, as on the Python agent's no-prompt list.
 TEST(GaiaAgentPreApproval, AReadOnlyCommandRunsWithoutAsking) {

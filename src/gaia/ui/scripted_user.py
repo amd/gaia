@@ -25,6 +25,7 @@ ENV_VAR = "GAIA_EVAL_SCRIPTED_USER"
 
 _lock = threading.Lock()
 _ledger: Optional[DeniedEffects] = None
+_commands: List[str] = []
 #: Declines left per ledger entry, parallel to ``_ledger.denials``; ``None`` is unlimited.
 _remaining: List[Optional[int]] = []
 
@@ -38,7 +39,7 @@ def set_declined_commands(
     declined. A scenario that denies a command and later changes its mind
     sets it to 1, so the re-asked call reaches the normal approval path.
     """
-    global _ledger, _remaining  # pylint: disable=global-statement
+    global _ledger, _remaining, _commands  # pylint: disable=global-statement
     if decline_times is not None and (
         isinstance(decline_times, bool)
         or not isinstance(decline_times, int)
@@ -63,6 +64,7 @@ def set_declined_commands(
             )
     with _lock:
         _ledger = ledger if cleaned else None
+        _commands = list(cleaned)
         _remaining = [decline_times] * len(ledger.denials)
     return cleaned
 
@@ -71,6 +73,17 @@ def active() -> bool:
     """True while a script is set."""
     with _lock:
         return _ledger is not None
+
+
+def declined_commands() -> List[str]:
+    """The commands the current script names, in script order (``[]`` when off).
+
+    The relay sends these to a native sidecar that asks before running them,
+    so its prompts reach this script instead of pre-approval running them
+    unasked. Empty is still sent, so a cleared script clears the sidecar too.
+    """
+    with _lock:
+        return list(_commands)
 
 
 def _matched_entry(
