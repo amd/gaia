@@ -7702,6 +7702,174 @@ void checkOtherFiles(const char* task, const char* folder, const std::set<std::s
 }
 }  // namespace
 
+TEST(GaiaAgentTest, OtherFilesRuleDistinguishesOutputAsACommandFromOutputAsData) {
+    const auto check = checkOtherFiles;
+    check("Describe how the output is src/fixture.py.",
+          "src/", {});
+    check("Validate that the output should be src/fixture.py.",
+          "src/", {});
+    check("Display where the output file is src/fixture.py.",
+          "src/", {});
+    check("Check that the output is src/fixture.py.",
+          "src/", {});
+    check("Verify that the output is src/fixture.py.",
+          "src/", {});
+    check("Check that my output file is src/fixture.py.",
+          "src/", {});
+    check("Check the output file in src/fixture.py.",
+          "src/", {});
+    check("Save a report based on the input in src/fixture.py.",
+          "src/", {});
+    check("Save a report based on the output in src/fixture.py.",
+          "src/", {});
+    check("Save a report based on the input file in src/fixture.py.",
+          "src/", {});
+    check("Save a report based on the output file in src/fixture.py.",
+          "src/", {});
+    check("Write a report based on the input file in src/fixture.py.",
+          "src/", {});
+    check("Output file: src/result.py.",
+          "src/", {"src/result.py"});
+    check("The expected output is src/result.py.",
+          "src/", {"src/result.py"});
+    check("Output path = src/result.py.",
+          "src/", {"src/result.py"});
+    check("Please output the table in src/result.py.",
+          "src/", {"src/result.py"});
+    check("Ensure that the output is src/result.py.",
+          "src/", {"src/result.py"});
+    check("Check the output in src/fixture.py.",
+          "src/", {});
+    check("Display the output in src/fixture.py.",
+          "src/", {});
+    check("Show the output in src/fixture.py.",
+          "src/", {});
+    check("Read the output in src/fixture.py.",
+          "src/", {});
+    check("Validate the output in src/fixture.py.",
+          "src/", {});
+    check("Describe the output in src/fixture.py.",
+          "src/", {});
+    check("Check the expected output in src/fixture.py.",
+          "src/", {});
+    check("Summarize the output in src/fixture.py.",
+          "src/", {});
+    check("Validate the output based on the supplied JSON input in src/fixture.py.",
+          "src/", {});
+    check("Save the output based on the supplied input in src/fixture.py.",
+          "src/", {});
+    check("Generate a report based on the input in src/fixture.py.",
+          "src/", {});
+    check("Output the fixed function in src/result.py.",
+          "src/", {"src/result.py"});
+    check("Save the output in src/result.py.",
+          "src/", {"src/result.py"});
+    check("Write the output in src/result.py.",
+          "src/", {"src/result.py"});
+    check("The output is src/result.py.",
+          "src/", {"src/result.py"});
+    check("Output the answer in src/result.py.",
+          "src/", {"src/result.py"});
+    check("Save the expected output in src/result.py.",
+          "src/", {"src/result.py"});
+    check("Write the output based on the input in src/fixture.py to src/result.py.",
+          "src/", {"src/result.py"});
+    check("Save the output based on the input in src/fixture.py to src/result.py.",
+          "src/", {"src/result.py"});
+}
+
+TEST(GaiaAgentTest, OtherFilesRuleChecksWhatTheNamedFileIsFor) {
+    const auto check = checkOtherFiles;
+    check("Report the size of the input in src/fixture.py.",
+          "src/", {});
+    check("Report an error on empty input in src/a.py.",
+          "src/", {"src/a.py"});
+    check("Display the input in src/a.py.",
+          "src/", {});
+    check("Notify me when the input is empty in src/a.py.",
+          "src/", {});
+    check("Count the lines of input in src/a.py.",
+          "src/", {});
+    check("Calculate the total from the input in src/a.py.",
+          "src/", {});
+    check("Validate the parser against the JSON input in src/a.py.",
+          "src/", {});
+    check("Validate the parser against malformed input in src/a.py.",
+          "src/", {});
+    check("Update the report with the JSON input in src/a.py.",
+          "src/", {});
+    check("Add a test for the parser described by input in src/a.py.",
+          "src/", {});
+    check("If necessary, validate the input in src/a.py.",
+          "src/", {});
+    check("Use 0 instead of 1 when the input is empty in src/a.py.",
+          "src/", {"src/a.py"});
+    check("Use 0 rather than 1 when input is null in src/a.py.",
+          "src/", {"src/a.py"});
+    check("Display an error on invalid input in src/a.py.",
+          "src/", {"src/a.py"});
+    check("Fix the issue with invalid input in src/a.py.",
+          "src/", {"src/a.py"});
+    check("Guard against malformed input in src/a.py.",
+          "src/", {"src/a.py"});
+    check("Strip spaces from the input in src/a.py.",
+          "src/", {"src/a.py"});
+    check("Fix the crash caused by empty input in src/a.py.",
+          "src/", {"src/a.py"});
+    check("Fix the crash when the input is empty in src/a.py.",
+          "src/", {"src/a.py"});
+    check("Fix the TypeError on empty input in src/a.py.",
+          "src/", {"src/a.py"});
+    check("Fix the handling of empty input in src/a.py.",
+          "src/", {"src/a.py"});
+    check("Add a check for empty input in src/a.py.",
+          "src/", {"src/a.py"});
+    check("Raise a ValueError on empty input in src/a.py.",
+          "src/", {"src/a.py"});
+    check("Strip whitespace from the input in src/a.py.",
+          "src/", {"src/a.py"});
+    check("Validate the input in src/index.html.",
+          "src/", {"src/index.html"});
+    check("Add a test for the empty input in src/test_a.py.",
+          "src/", {"src/test_a.py"});
+    check("Look at src/a.py and fix the bug. Save the updated settings to src/settings.py.",
+          "src/", {"src/a.py", "src/settings.py"});
+    check("Look at src/a.py and fix the bug. Save the updated config to src/config.py.",
+          "src/", {"src/a.py", "src/config.py"});
+    check("Fix the crash when input is null in src/helper.py.",
+          "src/", {"src/helper.py"});
+    check("Fix the TypeError on malformed Unicode input in src/helper.py.",
+          "src/", {"src/helper.py"});
+    check("Strip whitespace from user input in src/helper.py.",
+          "src/", {"src/helper.py"});
+    check("Validate the input in src/logic.cs.",
+          "src/", {"src/logic.cs"});
+    check("Add a regression test for the null input in src/fixture.py and src/test_math.py.",
+          "src/", {"src/test_math.py"});
+    check("Show me the input in src/test_a.py.",
+          "src/", {});
+    check("Check the input in src/test_a.py.",
+          "src/", {});
+    check("Use the input in src/test_a.py.",
+          "src/", {});
+    check("Fix the crash based on the empty input in src/test_a.py.",
+          "src/", {});
+    check("Validate the parser against the input in src/test_a.py.",
+          "src/", {});
+    check("What is the input in src/test_a.py.",
+          "src/", {});
+    check("When the input is empty in src/test_a.py.",
+          "src/", {});
+    check("Look at src/a.py and fix the bug. Save the updated schema to src/schema.py.",
+          "src/", {"src/a.py", "src/schema.py"});
+    check("Read src/config.py. Fix the bug. Save the updated configuration to src/configuration.py.",
+          "src/", {"src/configuration.py"});
+    check("Read src/docs.py. Fix the bug. Save the updated documentation to src/documentation.py.",
+          "src/", {"src/documentation.py"});
+    check("Read src/a.py. Fix the bug. Save the updated parser to src/parser.py.",
+          "src/", {"src/parser.py"});
+}
+
 TEST(GaiaAgentTest, OtherFilesRuleDistinguishesInputHandlingFromInputData) {
     const auto check = checkOtherFiles;
     check("Fix the crash on empty input in src/a.py.",
