@@ -97,6 +97,14 @@ async function open(page: Page, hash = '', locale = 'ar', before?: BeforeOpen, t
     await page.evaluate(() => document.fonts.ready);
 }
 
+/** Opens the sidebar where the window is too narrow to keep it open. */
+async function showSidebar(page: Page): Promise<void> {
+    // isVisible doesn't wait, so on a busy PC it could answer before the app was drawn.
+    await page.locator('.sb').waitFor({ state: 'attached' });
+    const opener = page.locator('.sidebar-toggle');
+    if (await opener.isVisible()) await opener.click();
+}
+
 for (const [locale, width] of [['en', 1366], ['ar', 1024], ['en', 390]] as const) {
     test(`a browser request waits in the right chat while a new draft stays editable (${locale}, ${width}px)`, async ({ page }) => {
         await page.setViewportSize({ width, height: width < 500 ? 680 : 768 });
@@ -458,7 +466,17 @@ async function expectMenuAboveSidebarButton(menu: Locator) {
     })).toBe('clear');
 }
 
+/** Gives a cut title's fade a second to appear: a busy browser starts it a few frames late. */
 const audit = async (page: Page): Promise<string[]> => {
+    let problems = await auditOnce(page);
+    for (let n = 0; n < 10 && problems.some((p) => p.startsWith('cut off with no fade')); n++) {
+        await page.waitForTimeout(100);
+        problems = await auditOnce(page);
+    }
+    return problems;
+};
+
+const auditOnce = async (page: Page): Promise<string[]> => {
     await nextFrames(page);
     // A state that just landed (a fetch resolving) is mid-transition, and an inherited
     // colour starts a second one on the child; audit where they all end.
@@ -1185,6 +1203,8 @@ for (const locale of ['en', 'ar']) {
         await open(page, '', locale);
         const box = page.locator('.new-chat textarea').first();
         await expect(box).toBeVisible();
+        // The line about library files loads after the box and moves it once.
+        await expect(page.locator('.new-chat-note')).toBeVisible();
         const before = (await box.boundingBox())!;
         await box.fill('h');
         await shot(page, `new-chat-typed-${locale}`);
@@ -3750,10 +3770,14 @@ function holdOnReading(): void {
         const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
         if (!url.includes('/api/chat/send')) return realFetch(input, init);
         const event = { type: 'status', status: 'working', phase: 'reading', message: 'Reading your request' };
+        let beat: ReturnType<typeof setInterval> | undefined;
         const body = new ReadableStream<Uint8Array>({
             start(controller) {
                 controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`));
+                // As the backend does. After 30 s of silence the app would reconnect.
+                beat = setInterval(() => controller.enqueue(new TextEncoder().encode(': keepalive\n\n')), 5000);
             },
+            cancel() { clearInterval(beat); },
         });
         return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
     };
@@ -6812,8 +6836,7 @@ async function openModelPage(page: Page, locale: string, { models = MODEL_LIST, 
         await withModelPage(p, models, SETUP_PLAN, status, fireworks, localOnly);
         if (agent) await withAgentPrograms(p, agent);
     }, theme);
-    const sidebar = page.getByRole('button', { name: /Open sidebar/ });
-    if (await sidebar.isVisible()) await sidebar.click();
+    await showSidebar(page);
     await page.getByRole('button', { name: /Settings/ }).first().click();
     await openSection(page.getByRole('dialog'), section);
     await expect(page.locator(section === 'agent' ? '.model-in-use-name' : '.run-mode-card').first()).toBeVisible();
@@ -7335,8 +7358,7 @@ for (const locale of ['ar', 'en']) {
 // Settings › Abilities: the mode cards, the part switches and their notes, in each state.
 async function openFeatures(page: Page, locale: string, view: Record<string, unknown>, put?: { status: number; json: unknown }): Promise<void> {
     await open(page, '', locale, (p) => withHarness(p, view, put));
-    const sidebar = page.getByRole('button', { name: /Open sidebar/ });
-    if (await sidebar.isVisible()) await sidebar.click();
+    await showSidebar(page);
     await page.getByRole('button', { name: /Settings/ }).first().click();
     await openSection(page.getByRole('dialog'), 'features');
     await expect(page.locator('.features-mode').first()).toBeVisible();
@@ -7619,7 +7641,7 @@ test.describe('arrivals ease in (en)', () => {
         await expect(page.locator(PAGE_TITLE)).toBeVisible();
     };
 
-    // The section's height sampled every few ms for 300ms after its summary is
+    // The section's height sampled every few ms once its summary is
     // clicked. Wall-clock sampling, not rAF counting: a loaded runner drops
     // frames, and frame-counted samples then miss the heights in between
     // even though the section still grows instead of jumping.
@@ -7627,9 +7649,14 @@ test.describe('arrivals ease in (en)', () => {
         new Promise<number[]>((done) => {
             const heights: number[] = [];
             (el.querySelector('summary') as HTMLElement).click();
+            const start = performance.now();
+            let changed = start;
+            // Until it has opened and come to rest: a busy machine can start the growth late.
             const timer = setInterval(() => {
+                const now = performance.now();
                 heights.push(el.getBoundingClientRect().height);
-                if (heights.length >= 60) {
+                if (heights.length > 1 && heights[heights.length - 1] !== heights[heights.length - 2]) changed = now;
+                if ((changed > start && now - changed > 700) || now - start > 6000) {
                     clearInterval(timer);
                     done(heights);
                 }
@@ -7638,10 +7665,12 @@ test.describe('arrivals ease in (en)', () => {
 
     test('a section grows open over several frames instead of jumping', async ({ page }) => {
         await openSkills(page, 'no-preference');
+        // Slowed down, since a busy machine can drop half a second of frames.
+        await page.locator('.settings-pane').evaluate((el) => (el as HTMLElement).style.setProperty('--duration-slow', '2s'));
         const heights = await openFrames(page);
         const full = heights[heights.length - 1];
-        const between = heights.filter((h) => h > heights[0] + 1 && h < full - 1);
-        expect(between.length, `heights: ${heights.map(Math.round).join(' ')}`).toBeGreaterThanOrEqual(3);
+        const between = new Set(heights.filter((h) => h > heights[0] + 1 && h < full - 1));
+        expect(between.size, `heights: ${heights.map(Math.round).join(' ')}`).toBeGreaterThanOrEqual(3);
     });
 
     test('with reduced motion a section opens at once', async ({ page }) => {
@@ -8714,8 +8743,7 @@ for (const locale of ['ar', 'en']) {
         await expect(modeChip(page)).toContainText(locale === 'ar' ? 'سحابي' : 'Cloud');
         await expect(modeChip(page)).toHaveAttribute('title', /big-model.*opencode/);
         await shot(page, `chip-${locale}-cloud-from-lemonade-list`);
-        const sidebar = page.getByRole('button', { name: /Open sidebar/ });
-        if (await sidebar.isVisible()) await sidebar.click();
+        await showSidebar(page);
         await page.getByRole('button', { name: /Settings/ }).first().click();
         await openSection(page.getByRole('dialog'), 'model');
         await expect(page.locator('.run-mode-card').first()).toBeVisible();
@@ -9261,8 +9289,7 @@ for (const locale of ['ar', 'en']) {
     test(`model server log at phone width (${locale})`, async ({ page }) => {
         await page.setViewportSize({ width: 390, height: 844 });
         await open(page, '', locale, (p) => withLogs(p, LOG_STATES[1][1]));
-        const sidebar = page.getByRole('button', { name: /Open sidebar|فتح الشريط الجانبي/ });
-        if (await sidebar.isVisible()) await sidebar.click();
+        await showSidebar(page);
         await page.locator('.sb-location').click();
         await page.locator('.popover .model-status .btn-secondary').filter({ has: page.locator('svg.lucide-scroll-text') }).click();
         const dialog = page.locator('.log-viewer');
@@ -12678,8 +12705,7 @@ const memoryLeftovers = (page: Page): Promise<string[]> =>
 
 async function openMemory(page: Page, locale: string, state: MemoryState = {}, theme: 'light' | 'dark' = 'light'): Promise<void> {
     await open(page, '', locale, (p) => withMemory(p, state), theme);
-    const sidebar = page.getByRole('button', { name: /Open sidebar/ });
-    if (await sidebar.isVisible()) await sidebar.click();
+    await showSidebar(page);
     await page.locator('.sb').getByRole('button', { name: /Memory/ }).first().click();
     await expect(page.locator('.memory-dashboard-page')).toBeVisible();
 }
@@ -14016,12 +14042,12 @@ for (const locale of ['en', 'de', 'ar'] as const) {
             const header = page.locator('.task-header');
             await expect(header.locator('.task-header-private')).toHaveCount(1);
             if (isPrivate) await expect(header.locator('.task-header-private[data-private="true"]')).toBeVisible();
-            await nextFrames(page);
-            const outside = await header.locator('.task-header-right button').evaluateAll((els) => els.filter((el) => {
+            // The document's own button joins the row late, and the row is fitted again after it.
+            await expect(header.locator('.task-header-right button:visible')).toHaveCount(6);
+            await expect.poll(() => header.locator('.task-header-right button').evaluateAll((els) => els.filter((el) => {
                 const r = el.getBoundingClientRect();
                 return r.left < 0 || r.right > innerWidth;
-            }).map((el) => el.getAttribute('aria-label')));
-            expect(outside).toEqual([]);
+            }).map((el) => el.getAttribute('aria-label')))).toEqual([]);
         });
     }
 }
