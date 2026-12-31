@@ -4,10 +4,11 @@
 """Tests for voice-session command handling."""
 
 import asyncio
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from gaia.audio.audio_client import AudioClient
 from gaia.talk.sdk import TalkConfig, TalkSDK
 
 # asyncio uses a local socketpair for its Windows event-loop wakeup.
@@ -113,3 +114,49 @@ def test_process_voice_input_skips_speech_when_tts_is_unavailable(
 
     assert response.text == "Still answered."
     talk.audio_client.speak_text.assert_not_called()
+
+
+def _talk_sdk_with_recorded_speech(reply):
+    """TalkSDK over a real AudioClient whose TTS records the text it is given."""
+    talk = _talk_sdk_with_captured_voice_processor(enable_tts=True)
+    talk.chat_sdk.send.return_value = MagicMock(text=reply, stats=None)
+    spoken = []
+
+    def record(text_queue, **_):
+        spoken.extend(iter(lambda: text_queue.get(timeout=5), "__END__"))
+
+    with patch("gaia.audio.audio_client.create_client"):
+        client = AudioClient(enable_tts=True)
+    client.tts = MagicMock(generate_speech_streaming=record)
+    client.initialize_tts = MagicMock()
+    client.start_voice_chat = AsyncMock()
+    talk.audio_client = client
+    return talk, spoken
+
+
+@pytest.mark.parametrize(
+    "reply, speech",
+    [
+        (
+            "## Setup\n\nRun **this** from [the docs](https://x.test/a):\n\n"
+            "```bash\npip install gaia\n```\n\n- then `restart`",
+            "Heading: Setup\nRun this from the docs:\nthen restart",
+        ),
+        (
+            "```python\nprint('hi')\n```",
+            "There's nothing to read aloud in this reply.",
+        ),
+    ],
+    ids=["mixed", "only code"],
+)
+def test_voice_reads_words_while_the_screen_keeps_the_markdown(reply, speech, capsys):
+    talk, spoken = _talk_sdk_with_recorded_speech(reply)
+
+    _run(talk.start_voice_session())
+    _run(talk.audio_client.start_voice_chat.call_args.args[0]("how do I set it up"))
+
+    assert spoken == [speech]
+    assert f"Gaia: {reply}\n" in capsys.readouterr().out
+
+    assert _run(talk.process_voice_input("again")).text == reply
+    assert spoken == [speech, speech]

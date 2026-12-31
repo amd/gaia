@@ -1,5 +1,5 @@
 {
- "_comment": "Shared by tui/internal/speech (Go) and src/gaia/apps/webui/src/utils/speechText.ts: both must read each reply aloud as the same text and cut it into the same pieces. The piece cases stay inside the BMP, where Go's rune counts and JavaScript's string lengths agree.",
+ "_comment": "Shared by tui/internal/speech (Go), src/gaia/apps/webui/src/utils/speechText.ts and src/gaia/audio/speech_text.py: all must read each reply aloud as the same text, and the first two must cut it into the same pieces. The piece cases stay inside the BMP, where Go's rune counts and JavaScript's string lengths agree.",
  "cases": [
   {
    "id": "mixed reply",

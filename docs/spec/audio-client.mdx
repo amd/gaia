@@ -123,6 +123,11 @@ class AudioClient:
     async def speak_text(self, text: str):
         """Speak text using TTS.
 
+        Markdown is read as plain words: headings, images and tables are
+        announced, links are read as their text, and code blocks and web
+        addresses are skipped. For a reply with nothing else in it, the voice
+        says there's nothing to read aloud.
+
         Returns once playback has finished. The microphone is paused for the
         whole utterance and anything transcribed meanwhile is discarded, so
         the assistant never hears its own reply as the next user turn.

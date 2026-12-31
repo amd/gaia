@@ -6,10 +6,14 @@ import queue
 import threading
 import time
 
+from gaia.audio.speech_text import spoken_reply
 from gaia.llm import create_client
 from gaia.llm.providers.claude import DEFAULT_CLAUDE_MODEL
 from gaia.logger import get_logger
 from gaia.utils.terminal import stdin_is_interactive
+
+#: Said instead of a reply that is only code, so the voice doesn't go silent.
+NOTHING_TO_READ = "There's nothing to read aloud in this reply."
 
 
 class AudioClient:
@@ -277,6 +281,8 @@ class AudioClient:
     async def speak_text(self, text: str) -> None:
         """Speak text using initialized TTS, if available.
 
+        Headings, images and tables are announced, and code blocks are skipped.
+
         Returns only once playback has finished. The microphone stays paused
         for the whole utterance and anything transcribed meanwhile is dropped
         -- otherwise the assistant hears itself and answers its own reply.
@@ -286,6 +292,9 @@ class AudioClient:
         if not getattr(self, "tts", None):
             self.log.debug("TTS is not initialized; skipping speak_text")
             return
+
+        if text.strip():
+            text = spoken_reply(text) or NOTHING_TO_READ
 
         text_queue = queue.Queue(maxsize=100)
         interrupt_event = self._playback_interrupt
