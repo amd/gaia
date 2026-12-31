@@ -169,11 +169,7 @@ public:
     void setBundleVerifier(BundleVerifier verify) { verifyBundle_ = std::move(verify); }
     void setCatalogEnabled(bool enabled) { catalogEnabled_ = enabled; }
     /// Give each listed skill one sentence when the prompt must stay short.
-    /// `combining` keeps the long header, which tells a larger model to load every skill that fits.
-    void setBriefCatalog(bool brief, bool combining = false) {
-        briefCatalog_ = brief;
-        combiningHeader_ = combining;
-    }
+    void setBriefCatalog(bool brief) { briefCatalog_ = brief; }
     bool offered(const Skill& skill) const;
     std::set<std::string> activeNames() const;
 
@@ -304,7 +300,6 @@ private:
     std::optional<Skill> checkedMatch(const std::string& name, bool fullAccess) const;
     bool catalogEnabled_ = true;
     bool briefCatalog_ = false;
-    bool combiningHeader_ = false;
     std::map<std::string, int> autoLoaded_;  // turns left including the current turn
     std::set<std::string> userPins_;  // explicit session or slash-command activations
     std::set<std::string> deferred_;  // loaded but omitted from this turn's prompt

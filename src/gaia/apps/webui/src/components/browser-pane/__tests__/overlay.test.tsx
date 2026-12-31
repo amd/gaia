@@ -93,7 +93,7 @@ const NOT_OVER_THE_PANE: Record<string, string> = {
     'components/PermissionPrompt.tsx': 'drawn inline above the composer, which the pane never covers',
     'components/SkillCommandMenu.tsx': 'the "/" skill list sits on the composer, in the chat column the pane never covers',
     'components/MessageBubble.tsx': 'its drop-later confirm sits inline under the message, in the chat column',
-    'components/InfoBubble.tsx': 'only opens inside the model menu, a Popover',
+    'components/InfoBubble.tsx': 'opens inside the model menu or Settings, which join the registry, or on Usage, which replaces the pane',
     'components/SkillMention.tsx': 'its hover note sits on a /skill word in the composer or a sent message, in the chat column',
     'components/browser-pane/PageDialogBar.tsx': "a bar in the pane's own toolbar area, above the page, never over it",
     'components/settings/LocalModelsSections.tsx': 'portals its downloads list into a slot inside the settings dialog, which joins the registry',

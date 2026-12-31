@@ -25,6 +25,8 @@
 .info-bubble {
     position: fixed;
     z-index: 1000;
+    /* Keep the measurement independent of the old left offset after rotation. */
+    width: max-content;
     max-width: min(280px, calc(100vw - 16px));
     padding: 8px 10px;
     background: var(--bg-card);
