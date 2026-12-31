@@ -353,8 +353,8 @@
           "from toybox.dates import parse_updated",
           "assert parse_updated('2026-01-02 03:04:05z').minute == 4",
           "assert parse_updated('2026-01-02 03:04:05Z').minute == 4",
-          "suite = subprocess.run([sys.executable, '-m', 'pytest', 'tests', '-q', '-p', 'no:cacheprovider', '-rfE'], capture_output=True, text=True).stdout",
-          "red = [line.split(' - ')[0] for line in suite.splitlines() if line.startswith(('FAILED ', 'ERROR '))]",
+          "suite = subprocess.run([sys.executable, '-m', 'pytest', 'tests', '-q', '-p', 'no:cacheprovider', '-rfE'], capture_output=True, text=True, timeout=110).stdout",
+          "red = [line.split(' - ')[0].replace('\\\\', '/') for line in suite.splitlines() if line.startswith(('FAILED ', 'ERROR '))]",
           "assert red == ['FAILED tests/test_legacy_cli.py::test_legacy_cli_prints_a_header'], f'only the unrelated legacy test should fail, and it still must: got {red}'"
         ]
       }

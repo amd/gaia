@@ -5689,8 +5689,35 @@ TEST(AgentHeadlessChecks, ACheckThatChangesNothingDeliversTheAnswerItChecked) {
     }
 }
 
+TEST(AgentHeadlessChecks, AFileCheckAloneDoesNotReplaceTheRequestedDetails) {
+    const std::string answer = "first.txt uses port 8080. second.txt uses port 9090.";
+    const std::string correction = "Verified: first.txt uses port 8080. second.txt uses port 8081.";
+    for (const std::string receipt : {"Verified: both files exist.", "Verified: the file exists", "Checked and confirmed"}) {
+        for (const std::string& reply : {std::string("ANSWER STANDS"), correction, receipt}) {
+            bench::MockLlmServer mock;
+            mock.pushResponse(call("c1", "add", R"({"a":1})"));
+            mock.pushResponse(answerReply(answer));
+            mock.pushResponse(answerReply(receipt));
+            mock.pushResponse(answerReply(reply));
+            AgentConfig cfg = cfgFor(mock);
+            cfg.headless = true;
+            ResilienceAgent agent(cfg);
+            agent.initForTest();
+            const auto r = agent.processQuery("Show me the port from each file.");
+            const bool repeated = reply == receipt;
+            const std::string expected = repeated ? answer + "\n\nA last check of this answer added: " + receipt
+                                                  : (reply == correction ? correction : answer);
+            EXPECT_EQ(r["result"], expected) << r.dump();
+            EXPECT_EQ(r["status"], repeated ? "incomplete" : "success") << r.dump();
+            EXPECT_EQ(agent.history().back().content, expected);
+            EXPECT_EQ(mock.requestCount(), 4);
+        }
+    }
+}
+
 TEST(AgentHeadlessChecks, ACorrectionAfterTheCheckIsDelivered) {
-    for (const std::string reply : {"The total is 43, not 42.", "My answer stands corrected: 43."}) {
+    for (const std::string reply : {"The total is 43, not 42.", "My answer stands corrected: 43.",
+                                    "Verified: only one file exists.", "Verified: the file exists, but it is empty."}) {
         bench::MockLlmServer mock;
         mock.pushResponse(call("c1", "add", R"({"a":1})"));
         mock.pushResponse(answerReply("The total is 42."));
@@ -6116,23 +6143,28 @@ TEST(AgentHeadlessChecks, ATruncatedFirstAnswerCannotBecomeACompleteAnswer) {
     EXPECT_EQ(mock.requestCount(), 2);
 }
 
-// The check before finishing ran out of steps: the answer it checked stands, and the turn is a
-// finished one, not an incomplete run.
+// At the step limit, keep the checked answer and flag a closing remark that could change it.
 TEST(AgentHeadlessChecks, ACheckThatRunsOutOfRoomLeavesTheCheckedAnswerFinished) {
-    for (const std::string closing : {"", "ANSWER STANDS"}) {
+    const std::string answer = "first.txt uses port 8080. second.txt uses port 9090.";
+    for (const std::string closing : {"", "ANSWER STANDS", "Verified: both files exist.",
+                                      "ANSWER STANDS\n\nThe second port is 8181."}) {
         bench::MockLlmServer mock;
         mock.pushResponse(call("c1", "add", R"({"a":1})"));
-        mock.pushResponse(answerReply("Done: the value is 3."));
+        mock.pushResponse(answerReply(answer));
         for (int i = 0; i < 6; ++i) mock.pushResponse(call("k" + std::to_string(i), "add", "{\"a\":" + std::to_string(i + 2) + "}"));
-        mock.pushResponse(answerReply(closing));  // nothing usable, or only that it stands
+        mock.pushResponse(answerReply(closing));
         AgentConfig cfg = cfgFor(mock);
         cfg.headless = true;
         cfg.maxSteps = 8;
         ResilienceAgent agent(cfg);
         agent.initForTest();
         const json r = agent.processQuery("fix it");
-        EXPECT_EQ(r["result"], "Done: the value is 3.") << r.dump();
-        EXPECT_EQ(r["status"], "success") << r.dump();
+        const bool simple = closing.empty() || closing == "ANSWER STANDS";
+        const std::string remark = closing.find("8181") != std::string::npos ? "The second port is 8181." : closing;
+        const auto expected = simple ? answer : answer + "\n\nA last check of this answer added: " + remark;
+        EXPECT_EQ(r["result"], expected) << r.dump();
+        EXPECT_EQ(agent.history().back().content, expected);
+        EXPECT_EQ(r["status"], simple ? "success" : "incomplete") << r.dump();
     }
 }
 

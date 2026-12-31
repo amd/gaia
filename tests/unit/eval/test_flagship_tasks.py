@@ -406,6 +406,24 @@ def test_a_mechanical_task_accepts_a_correct_solution(task, prepare):
     assert passed, f"{task.id} rejects a correct solution: {why}"
 
 
+@pytest.mark.parametrize("separator", ["/", "\\"])
+def test_red_suite_accepts_both_pytest_path_separators(prepare, separator):
+    task = TASKS["b5-red-suite"]
+    workdir, baseline = prepare(task)
+    SOLUTIONS[task.id](workdir)
+    node = "test_legacy_cli.py::test_legacy_cli_prints_a_header"
+    failure = f"FAILED tests{separator}{node}"
+    # Feed the real probe each form of pytest's summary, regardless of the host.
+    probe = [
+        "from unittest.mock import patch",
+        f"patch('subprocess.run').start().return_value.stdout = {failure!r}",
+        *task.expect["probe"],
+    ]
+    fixture = dataclasses.replace(task, expect={**task.expect, "probe": probe})
+    passed, why = ft.evaluate(fixture, workdir, baseline)
+    assert passed, why
+
+
 @pytest.mark.parametrize("nth", [0, 2])
 def test_changing_another_servers_timeout_fails(prepare, nth):
     task = TASKS["cc-equal-blocks"]

@@ -206,12 +206,20 @@ TEST(WorkspaceTest, NetworkSharesAreOutside) {
     EXPECT_EQ(ws.checkCommand("tasklist //FI \"PID eq 48121\" 2>/dev/null || ps -p 48121", true), "")
         << "a Windows switch, as Git Bash spells it";
     EXPECT_NE(ws.checkCommand("tasklist //FI \"PID eq 1\" && cat //server/share/x", true), "");
-    const auto expanded = [&](const char* command) {
+    EXPECT_NE(ws.checkCommand("tasklist //server/share", true), "");
+    const auto expanded = [&](const std::string& command) {
         return judgeShellCommand(command, d.work.string(), {}, &ws).outsideWord;
     };
     EXPECT_EQ(expanded("tasklist //FI \"PID eq 48121\" 2>/dev/null; tasklist | grep -i sync"), "");
-    EXPECT_NE(expanded("tasklist //FI \"PID eq 1\" && ls //server/share"), "");
-    EXPECT_NE(expanded("tasklist //server/share"), "");
+#ifdef _WIN32
+    const std::string outsideOperand = "//server/share";
+#else
+    // On POSIX // starts a local path. A missing top-level folder such as /server
+    // can be treated as a pattern, so use a real folder outside the workspace.
+    const std::string outsideOperand = "\"/" + d.other.generic_u8string() + "\"";
+#endif
+    EXPECT_NE(expanded("tasklist //FI \"PID eq 1\" && ls " + outsideOperand), "");
+    EXPECT_NE(expanded("tasklist " + outsideOperand), "");
     EXPECT_NE(ws.checkCommand("type \\\\server\\share\\x"), "");
     EXPECT_NE(ws.checkCommand("cp notes.txt \"\\\\server\\share\""), "");
     EXPECT_EQ(ws.checkCommand("curl -s http://localhost:8000//double"), "") << "a URL path, not a share";

@@ -491,6 +491,28 @@ TEST(DocumentIndexTest, ExactSearchFindsAPhraseThatWrapsAndSaysWhenTheWholeTextH
     EXPECT_EQ(search(" \n ")["status"], "error");
 }
 
+TEST(DocumentIndexTest, AFilteredLiteralMissDoesNotRuleOutTextInOtherFiles) {
+    TempDir d;
+    DocumentIndex idx;
+    ToolRegistry reg;
+    idx.registerTools(reg);
+    const auto report = d.write("report.txt", "Staffing is listed in the appendix.");
+    idx.indexFile(report);
+    idx.indexFile(d.write("appendix.txt", "There are 17 employees."));
+    const json query = {{"query", "employees"}, {"literal", true}};
+    for (const char* field : {"file", "exact_file"}) {
+        auto scoped = query;
+        scoped[field] = std::string(field) == "file" ? "report.txt" : report;
+        const auto miss = reg.executeTool("query_documents", scoped);
+        ASSERT_EQ(miss.at("count"), 0) << miss;
+        const auto note = miss.value("note", "");
+        EXPECT_NE(note.find("The other indexed files were not searched"), std::string::npos) << miss;
+        EXPECT_EQ(note.find("All of the indexed text"), std::string::npos) << miss;
+    }
+    const auto all = reg.executeTool("query_documents", query);
+    EXPECT_EQ(all.at("count"), 1) << all;
+}
+
 TEST(DocumentIndexTest, LiteralSearchPreservesOriginalTextAndNeverEmbedsQuery) {
     TempDir d;
     std::vector<std::string> embedded;

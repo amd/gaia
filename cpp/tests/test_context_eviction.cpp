@@ -124,9 +124,9 @@ TEST(ContextEviction, InstructionsAloneDoNotFillASmallWindow) {
 TEST(ContextEviction, ARequestThatFitsDoesNotBreakTheCacheForAFewTokens) {
     ContextEvictor evictor(3, 0, 0);
     // About 280 tokens each: clearing every one frees some 600.
-    const std::vector<Message> small = agedResults(evictor, 8, 1000);
-    EXPECT_TRUE(evictor.selectToFit(small, 10, 14800, 14336, 16384).empty());
-    EXPECT_FALSE(evictor.selectToFit(small, 10, 16500, 14336, 16384).empty()) << "past the window, anything helps";
+    const auto shortResults = agedResults(evictor, 8, 1000);
+    EXPECT_TRUE(evictor.selectToFit(shortResults, 10, 14800, 14336, 16384).empty());
+    EXPECT_FALSE(evictor.selectToFit(shortResults, 10, 16500, 14336, 16384).empty()) << "past the window, anything helps";
     ContextEvictor other(3, 0, 0);
     EXPECT_FALSE(other.selectToFit(agedResults(other, 8, 3600), 10, 14800, 14336, 16384).empty());
 }

@@ -2883,7 +2883,7 @@ namespace {
 // What the model replies when a check found nothing to change, instead of writing its answer again.
 constexpr const char* kAnswerStands = "ANSWER STANDS";
 
-enum class CheckVerdict { None, Stands, Mixed };
+enum class CheckVerdict { None, Stands, Mixed, Confirmation };
 
 // Stands: the words are the whole reply, whatever punctuation, markdown or symbols surround them.
 // Mixed: they come with other text, which may be a remark or a correction.
@@ -2902,6 +2902,14 @@ CheckVerdict readCheckVerdict(const std::string& reply) {
         return words;
     };
     if (wordsOf(reply) == kAnswerStands) return CheckVerdict::Stands;
+    // Some models answer the private check with just a receipt. It could be a correction,
+    // so ask once instead of dropping either message. Never match a named file or new value.
+    if (reply.size() <= 96) {
+        static const std::regex confirmation(
+            R"(^\s*(?:(?:verified|checked|confirmed)\s*:\s*(?:the file exists|(?:the|both|all) files exist)|checked and confirmed)[.!]?\s*$)",
+            std::regex::icase);
+        if (std::regex_match(reply, confirmation)) return CheckVerdict::Confirmation;
+    }
     if (reply.find(kAnswerStands) != std::string::npos) return CheckVerdict::Mixed;
     std::istringstream lines(reply);
     for (std::string line; std::getline(lines, line);) {
@@ -6716,16 +6724,31 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     // A check that found nothing to change: the answer it checked is the turn's, whole, here and in the
     // history. Asked once more when the reply also says something else, or files changed after that answer.
     bool verdictQueried = false;
+    // With no retry left, keep the complete answer and any possible correction together.
+    const auto checkedWithRemark = [&](CheckVerdict verdict, const std::string& reply) {
+        std::string answer = answerBeforeCheck;
+        std::string remark;
+        if (verdict == CheckVerdict::Mixed) remark = besideTheVerdict(reply);
+        if (verdict == CheckVerdict::Confirmation) remark = reply;
+        if (!remark.empty()) {
+            answer += "\n\nA last check of this answer added: " + remark;
+            incomplete = true;
+            caveated = true;
+        }
+        return answer;
+    };
     const auto settleCheck = [&](std::string& answer, size_t messageIndex) -> std::optional<Message> {
         if (answerBeforeCheck.empty()) return std::nullopt;
         const CheckVerdict verdict = readCheckVerdict(answer);
         if (verdict == CheckVerdict::None) return std::nullopt;
         const bool mixed = verdict == CheckVerdict::Mixed;
+        const bool confirmation = verdict == CheckVerdict::Confirmation;
         const bool changed = checked("changedFilesSince", [&] { return changedFilesSince(callsBeforeCheck); });
-        if ((mixed || changed) && !verdictQueried && stepsTaken + 1 < stepsLimit) {
+        if ((mixed || confirmation || changed) && !verdictQueried && stepsTaken + 1 < stepsLimit) {
             verdictQueried = true;
-            const std::string why = mixed ? "The reply mixed " + std::string(kAnswerStands) + " with other text."
-                                          : "Files changed after the answer was written.";
+            std::string why = "Files changed after the answer was written.";
+            if (mixed) why = "The reply mixed " + std::string(kAnswerStands) + " with other text.";
+            if (confirmation) why = "The reply only confirmed the check.";
             if (stepLogger_) stepLogger_({{"kind", "review"}, {"step", stepsTaken}, {"note", why}});
             console_->printAnswerRetracted("Reply sent back: " + why);
             Message m;
@@ -6735,14 +6758,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                         "the whole answer again as the user should read it, without those words.";
             return m;
         }
-        const std::string remark = mixed ? besideTheVerdict(answer) : "";
-        answer = answerBeforeCheck;
-        if (!remark.empty()) {
-            // It may correct the answer, so the user sees both.
-            answer += "\n\nA last check of this answer added: " + remark;
-            incomplete = true;
-            caveated = true;
-        }
+        answer = checkedWithRemark(verdict, answer);
         messages[messageIndex].content = answer;
         return std::nullopt;
     };
@@ -8022,7 +8038,13 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                     text.clear();  // a tool call written as text is not an answer
                 }
                 // The answer it agrees with is kept below, with the notes that go with it.
-                if (!answerBeforeCheck.empty() && readCheckVerdict(text) == CheckVerdict::Stands) text.clear();
+                if (!answerBeforeCheck.empty() && closingResult.finishReason != "length") {
+                    const auto verdict = readCheckVerdict(text);
+                    if (verdict != CheckVerdict::None) {
+                        answerBeforeCheck = checkedWithRemark(verdict, text);
+                        text.clear();
+                    }
+                }
                 if (!text.empty() && (closingResult.finishReason != "length" || answerBeforeCheck.empty())) {
                     Message reply;
                     reply.role = MessageRole::ASSISTANT;
