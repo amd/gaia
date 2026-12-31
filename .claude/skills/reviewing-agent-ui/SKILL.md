@@ -47,6 +47,10 @@ raise it only for text that stays English in every language, and say why in the 
 can't see strings built in variables or helpers, or sent by the backend, so those still
 need the screenshot.
 
+**No screen may send or share anything without a clear yes.** Check that no is as easy as
+yes, that closing means no, and that the screen says what is sent. See
+[Privacy First, Always](../../../CLAUDE.md#important-privacy-first-always).
+
 **Every option on a screen must be one GAIA has proven.** A backend, device, model or
 setting the user can pick is a promise; list only what passed evals on that hardware
 and the setup journey, never what the server merely reports it can run. See

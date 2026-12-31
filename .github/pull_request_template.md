@@ -52,6 +52,7 @@ only for pure internal/docs/CI changes.
 
 - [ ] I have linked a GitHub issue above (`Closes #N` / `Fixes #N` / `Refs #N`).
 - [ ] I have described **why** this change is being made, not just what changed.
+- [ ] Nothing new leaves the user's PC without their yes ([Privacy First, Always](../CLAUDE.md#important-privacy-first-always)).
 - [ ] I have run linting and tests locally (`python util/lint.py --all`, `pytest tests/unit/`).
 - [ ] I have attached **real-world evidence matched to the surface I changed** (see Evidence above), or marked each surface N/A.
 - [ ] I have updated documentation if user-visible behavior changed (see [CONTRIBUTING.md](../CONTRIBUTING.md)).

@@ -11,6 +11,10 @@ You are the Lemonade Server + SDK specialist. Lemonade is GAIA's default LLM bac
 
 Follow [`CLAUDE.md`](../../CLAUDE.md) → "How You Communicate".
 
+## Hard rule: privacy first
+
+Nothing leaves the PC or identifies the user without their yes. Follow [Privacy First, Always](../../CLAUDE.md#important-privacy-first-always).
+
 ## When to use
 
 - Configuring or debugging Lemonade Server (start/stop, model downloads, context size)

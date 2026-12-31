@@ -34,6 +34,7 @@ Follow [`CLAUDE.md`](../../CLAUDE.md) → "How You Communicate".
 
 ## Compliance checklist
 
+- **Privacy** — nothing new leaves the PC or identifies the user without their yes: [Privacy First, Always](../../CLAUDE.md#important-privacy-first-always). A break is always 🔴
 - **AMD copyright header** at the top of every new file:
   ```python
   # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.

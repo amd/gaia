@@ -8,7 +8,7 @@ description: "Build a new GAIA agent with the SDK end-to-end: scaffold the packa
 How to take an idea to a working, testable GAIA agent — a Python class that runs
 locally on AI PCs. The full prose walkthrough is [`docs/guides/custom-agent.mdx`](../../../docs/guides/custom-agent.mdx).
 
-> Read [`CLAUDE.md`](../../../CLAUDE.md) first — the "No Silent Fallbacks", code-reuse,
+> Read [`CLAUDE.md`](../../../CLAUDE.md) first — the "Privacy First, Always" hard rule, "No Silent Fallbacks", code-reuse,
 > testing, and eval rules all apply to a new agent.
 
 ## The mental model
