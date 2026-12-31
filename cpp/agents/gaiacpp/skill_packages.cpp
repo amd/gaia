@@ -232,6 +232,13 @@ std::function<void()> registerSkillPackages(ToolRegistry& registry, SkillLibrary
                 skills.refresh();
             } else if (name == "install_skill" || name == "capture_skill") {
                 skills.refresh();  // load_skill can be the next call
+                const auto installed = result.at("name").get<std::string>();
+                const auto active = skills.skills().find(installed);
+                if (active != skills.skills().end() && active->second.root == "agent-bundled") {
+                    result["next_step"] = "Saved in your library. GAIA has a built-in skill with the same name. "
+                                          "load_skill opens the built-in instructions. Tell the user which copy "
+                                          "will run. Python tools still require trusted code and approval on each call.";
+                }
             } else if (name == "search_skill_hub") {
                 for (auto& item : result.at("results")) {
                     item["installed"] = skills.skills().count(item.at("name").get<std::string>()) != 0;
@@ -246,11 +253,13 @@ std::function<void()> registerSkillPackages(ToolRegistry& registry, SkillLibrary
         registry.registerTool(skillTool(python, skills, context, std::move(cancelled)));
         add("search_skill_hub", "Search published GAIA skills. An empty query lists them all.",
             {{"query", ToolParamType::STRING, false, "Words in the name, description or tools."}});
-        add("install_skill", "Install a verified skill in the user library. load_skill can open it right away.",
+        add("install_skill", "Install a verified skill. load_skill can open it now. "
+                             "A built-in skill with the same name takes precedence.",
             {name, {"version", ToolParamType::STRING, false, "Version constraint. Default *."}});
     }
     add("capture_skill", "Save a skill from pasted SKILL.md text, a local folder, ZIP or URL after audit. "
-                         "Code is not activated. load_skill can open it right away.",
+                         "Code is not activated. load_skill can open it now. "
+                         "A built-in skill with the same name takes precedence.",
         {{"source", ToolParamType::STRING, true, "Exact text, folder, ZIP or URL supplied by the user."},
          {"name", ToolParamType::STRING, false, "Optional local skill name."}});
     add("remove_skill", "Delete an installed skill from the user's library, including its files.", {name});
