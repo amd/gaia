@@ -76,7 +76,14 @@ def _agent_models(models: dict) -> dict:
     setups = set()
     for name, cards in models.items():
         identities = [baseline_identity(path, card) for path, card in cards.values()]
-        agents = sorted({i["agent_model"] for i in identities if i["agent_model"]})
+        # A run that measured nothing records no model and adds nothing to pool.
+        agents = sorted(
+            {
+                identity["agent_model"] or "unknown"
+                for identity, (_path, card) in zip(identities, cards.values())
+                if any(_measure(_attempts(r))["judged"] for r in card["scenarios"])
+            }
+        )
         if len(agents) > 1:
             raise ScorecardMismatchError(
                 f"The {name} scorecards come from different agent models "
@@ -268,6 +275,18 @@ def render(health: dict) -> str:
             f"{few} of {len(health['scenarios'])} scenarios have fewer than "
             f"{MIN_JUDGED} judged attempts on the strongest model, too few to call "
             "them saturated or always-fail. Add runs, or run with `--iterations`.",
+        ]
+    held_back = sum(
+        s["models"][strongest]["judged"] >= MIN_JUDGED
+        and all(m["passed"] == m["judged"] for m in s["models"].values())
+        and any(m["judged"] < MIN_JUDGED for m in s["models"].values())
+        for s in health["scenarios"]
+    )
+    if held_back:
+        out += [
+            "",
+            f"{held_back} scenario(s) never failed but have fewer than {MIN_JUDGED} "
+            "judged attempts on another model, too few to call them saturated.",
         ]
 
     saturated = {}

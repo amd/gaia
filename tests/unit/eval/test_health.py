@@ -224,6 +224,39 @@ def test_runs_that_cannot_be_pooled_are_refused(run):
         build_health([one, other_model])
     with pytest.raises(runner.ScorecardMismatchError, match="different eval models"):
         build_health([one], weak=other_judge)
+    no_model = run("n4", _result("PASS"), agent_model=None)
+    with pytest.raises(runner.ScorecardMismatchError, match="local, unknown"):
+        build_health([one, no_model])
+
+
+def test_runs_that_all_lack_a_model_are_pooled(run):
+    runs = [run(n, _result("PASS"), agent_model=None) for n in ("n1", "n2")]
+    health = build_health(runs)
+    assert health["models"]["runs"]["agent_model"] == "unknown"
+    assert health["scenarios"][0]["flags"] == ["saturated"]
+
+
+def test_a_run_that_measured_nothing_needs_no_model(run):
+    runs = [run(n, _result("PASS")) for n in ("n1", "n2")]
+    empty = run("n3", _result("INFRA_ERROR"), agent_model=None)
+    health = build_health([*runs, empty])
+    assert health["models"]["runs"]["agent_model"] == "local"
+    assert health["scenarios"][0]["flags"] == ["saturated"]
+
+
+def test_too_few_attempts_on_another_model_are_named(run):
+    passes = [_result("PASS", sid=sid) for sid in ("one", "two", "bad")]
+    nightly = [run(n, *passes) for n in ("n1", "n2")]
+    assert "on another model" not in render(build_health(nightly))
+
+    # One attempt on "one", none on "two"; "bad" failed, so it isn't saturated.
+    weak = run("w", _result("PASS"), _result("FAIL", sid="bad"), agent_model="small")
+    report = render(build_health(nightly, weak=weak))
+    assert "0 saturated" in report
+    assert (
+        "2 scenario(s) never failed but have fewer than 2 judged attempts on "
+        "another model, too few to call them saturated." in report
+    )
 
 
 def test_cli_prints_the_table_and_writes_health_json(

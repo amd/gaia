@@ -61,7 +61,7 @@ Two harnesses, one CI pipeline.
 2. **The scenario judge is unvalidated.** No labelled transcripts, no re-grade consistency check, no agreement number. The simulator and judge are the same model in the same process, and CI pins a different judge model (`claude-sonnet-4-6`) from the local default (`claude-opus-5`).
 3. **Gates treat one run as a measurement.** CI scenario lanes run once; `compare_scorecards` calls a single PASS→FAIL a regression, and a 2.0 score drop too. Neither uses `stability`. The quality floor (0.60 pass rate) came from one Haiku reading. There is no committed baseline, so regression detection is off.
 4. **Scenarios come from one source: hand authoring.** 2 of 202 came from `--capture-session`. The ~128 in-flight tier scenarios are also hand-written and haven't been run yet. Nothing records where a scenario came from or why it's hard.
-5. **Nobody checks scenario health.** No report flags scenarios that every model passes (saturated, no headroom), that every model fails (usually ambiguous or grader-misaligned), or where a weaker model beats a stronger one (noise or a broken rubric).
+5. **Scenario health is only checked by hand.** `gaia eval agent health` flags scenarios that every model passes (saturated, no headroom), that the strongest model always fails (usually ambiguous or grader-misaligned), or where a weaker model beats a stronger one (noise or a broken rubric). No scheduled job runs it yet.
 
 ---
 
@@ -76,7 +76,7 @@ Two harnesses, one CI pipeline.
 | Grader re-run on identical output | ❌ | ❌ |
 | Blind judging vs reference | Judge sees ground truth (fine) — no pairwise mode | Judge sees `genuine_answer` |
 | Noise floor known before gating | ❌ n=1 | Fixed slack (1 task, +35% tokens), worst-of-N in #4470 ✅ |
-| Headroom / saturation check | ❌ | ❌ |
+| Headroom / saturation check | `gaia eval agent health`, run by hand | ❌ |
 | Train / held-out split | ❌ | n/a (no fix loop) |
 | One change per round, keep only if both splits improve | ❌ free-form edits, 3 rounds, stop at 90% judged pass | n/a |
 | Stall → root-cause analysis | Judge writes `root_cause` per scenario; no cross-scenario grouping in the loop | n/a |
@@ -157,6 +157,7 @@ Items 6–9 are **later**.
 
 **Impact:** medium-high. It retires scenarios that no longer measure anything, and exposes the ones that are broken.
 **Effort:** S.
+**Status:** the [report](/reference/eval#scenario-health) is in. The weekly job is still open.
 
 - Add `gaia eval agent health RUN_DIR...`. Over the last N nightly scorecards, plus optional runs on a stronger and a weaker model, it flags each scenario as:
   - **Saturated**: `stable-pass` on every model, so there's no headroom.

@@ -505,10 +505,11 @@ baseline directory such as `tests/fixtures/eval_baselines/gaia-flagship`.
 | `flaky` | One model both passed and failed it | Repeat it before trusting one result |
 
 Only `PASS`, `FAIL` and `BLOCKED_BY_ARCHITECTURE` count as attempts. A timeout, an
-infrastructure error or a skipped scenario is left out, so it never reads as a failure, and
-a run that lacks a scenario doesn't count against it. Each `--iterations` repeat counts as
-one attempt. `saturated` and `always-fail` need at least two attempts per model, because one
-can't tell a stable scenario from a flaky one. `inverted` only compares the mean
+infrastructure error or a skipped scenario is left out, so it never reads as a failure. Each
+`--iterations` repeat counts as one attempt. One attempt can't tell a stable scenario from a
+flaky one, so `always-fail` needs two on the strongest model and `saturated` needs two on
+every model given. The committed `gaia-flagship` baseline has one attempt per scenario, so
+with it as `--weak` nothing is flagged `saturated`. `inverted` only compares the mean
 scores, so with few attempts or a small gap it can be noise. The mean is of the scores as
 judged: unlike in the scorecard's averages, a `FAIL` isn't capped at 5.99. The same run given
 twice counts once.
@@ -520,7 +521,7 @@ For each category the report shows the strongest model's judged pass rate and wa
 95%, where there is no headroom left. It prints markdown to stdout, with the
 saturated scenarios folded at the end, and writes every scenario to
 `eval/results/health.json`. It exits 3 when the `RUN_DIR` runs come from different agent
-models, or when any runs differ in eval model or harness.
+models or only some of them record one, or when any runs differ in eval model or harness.
 
 ### One eval at a time
 
