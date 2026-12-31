@@ -2002,11 +2002,88 @@ private:
         return assignment;
     }
 
+    static const std::regex& setPrivateValue() {
+        static const std::regex setValue = detail::longTextRegex(
+            R"(^\s*(?:please\s+)?set\s+(?:my|our)\s+([^,;:!?=]{1,96}?)\s+to\s+)", std::regex::icase);
+        return setValue;
+    }
+
+    static Stems privateSubject(const Fact& fact, const std::string& name) {
+        std::smatch m;
+        auto words = comparedStems(name);
+        // "My new marker" changes when the fact holds. Retain words
+        // that change whose marker it is or which one is meant.
+        static const std::regex recent(R"(^(?:new|current|updated|latest)\s+)", std::regex::icase);
+        if (shared(fact, words) != words && std::regex_search(name, m, recent)) {
+            words = comparedStems(m.suffix().str());
+        }
+        return shared(fact, words) == words ? words : Stems{};
+    }
+
+    static bool privateStatement(std::string::const_iterator first, std::string::const_iterator last, std::smatch& m) {
+        constexpr auto atStart = std::regex_constants::match_continuous;
+        return std::regex_search(first, last, m, privateAssignment(), atStart) ||
+               std::regex_search(first, last, m, setPrivateValue(), atStart);
+    }
+
+    struct PrivateMentions {
+        bool named = false;
+        bool endsOnAnotherSubject = false;
+        std::string lastValue;
+    };
+
+    // A later sentence can replace the marker even in "My pen is black and
+    // my marker is green." Use the same clause boundaries as rememberValue.
+    static PrivateMentions privateMentions(const Fact& fact, const std::string& line) {
+        static const std::regex prefix(R"(^\s*(?:correction|actually|sorry|no|wait)[,;:]?\s+)", std::regex::icase);
+        std::smatch m;
+        auto first = std::regex_search(line, m, prefix) ? m[0].second : line.cbegin();
+        PrivateMentions result;
+        while (first != line.cend()) {
+            const bool direct = privateStatement(first, line.cend(), m);
+            const auto start = direct ? m[0].second : first;
+            const auto next = nextStatement(start, line.cend());
+            if (direct) {
+                result.endsOnAnotherSubject = privateSubject(fact, m.str(1)).empty();
+                if (!result.endsOnAnotherSubject) {
+                    result.named = true;
+                    result.lastValue.assign(start, next.empty() ? line.cend() : next[0].first);
+                }
+            }
+            first = next.empty() ? line.cend() : next[0].second;
+        }
+        return result;
+    }
+
+    // "My marker is blue sky. Actually it's green." is not permission to show
+    // blue sky again. A correction about a different item ("My pen is red.
+    // I meant green.") should leave the marker alone.
+    static bool correctsPrevious(const Fact& fact, const std::string& previous, const std::string& line) {
+        static const std::regex correction = detail::longTextRegex(
+            R"(^\s*(?:(?:sorry|no|actually|wait|correction)[,;:]?\s+(?:it|that)(?:(?:'|’)s|\s+is)\s+|)"
+            R"((?:it|that)(?:(?:'|’)s|\s+is)\s+actually\s+|)"
+            R"((?:(?:sorry|no|actually|wait|correction)[,;:]?\s+)?(?:I\s+(?:mean|meant)\s+|)"
+            R"((?:never\s*mind|I\s+(?:was|am)\s+(?:wrong|mistaken|kidding|joking))\b[.!]*\s*$)))",
+            std::regex::icase);
+        std::smatch fix;
+        if (!std::regex_search(line, fix, correction)) return false;
+        const auto original = privateMentions(fact, previous);
+        if (original.endsOnAnotherSubject) return false;
+        if (!original.named) return true;
+        // Repeating the same spelling is confirmation, not a change.
+        const auto literal = [](std::string value) {
+            static const char* trim = " \t\r\n'\"*.!";
+            const auto end = value.find_last_not_of(trim);
+            if (end == std::string::npos) return std::string{};
+            value.erase(end + 1);
+            return detail::lowerAscii(value.erase(0, value.find_first_not_of(trim)));
+        };
+        return literal(original.lastValue) != literal(fix.suffix().str());
+    }
+
     // A direct statement restores only its exact value. "Blush sky" and
     // "blue sky" can have the same saved stems. Keep their wording apart.
     bool rememberValue(Fact& fact, const ConversationTurn& turn, const std::string& line, Position when) {
-        static const std::regex setValue = detail::longTextRegex(
-            R"(^\s*(?:please\s+)?set\s+(?:my|our)\s+([^,;:!?=]{1,96}?)\s+to\s+)", std::regex::icase);
         static const std::regex suffix = detail::longTextRegex(
             R"((?:\s+(?:now|again)|[,;]?\s+(?:please\s+)?(?:remember|save|store)\s+(?:it|that|this)|)"
             R"([,;]\s*(?:thank(?:s|\s+you)(?:\s+(?:very\s+)?much)?|please|as\s+agreed|keep\s+that\s+in\s+mind)))"
@@ -2018,10 +2095,8 @@ private:
         std::string literal;
         Stems subject;
         auto first = line.cbegin();
-        constexpr auto atStart = std::regex_constants::match_continuous;
         while (first != line.cend()) {
-            const bool direct = std::regex_search(first, line.cend(), m, privateAssignment(), atStart) ||
-                                std::regex_search(first, line.cend(), m, setValue, atStart);
+            const bool direct = privateStatement(first, line.cend(), m);
             const auto start = direct ? m[0].second : first;
             const auto next = nextStatement(start, line.cend());
             // A location can introduce another fact. After an unknown
@@ -2044,14 +2119,8 @@ private:
             if (!direct) continue;
             stated = true;
             const auto name = m.str(1);
-            auto words = comparedStems(name);
-            // "My new marker" changes when the fact holds. Retain words
-            // that change whose marker it is or which one is meant.
-            static const std::regex recent(R"(^(?:new|current|updated|latest)\s+)", std::regex::icase);
-            if (shared(fact, words) != words && std::regex_search(name, m, recent)) {
-                words = comparedStems(m.suffix().str());
-            }
-            if (words.empty() || shared(fact, words) != words) continue;
+            auto words = privateSubject(fact, name);
+            if (words.empty()) continue;
             if (!subject.empty()) return false;  // Two assignments could contradict each other.
             subject = std::move(words);
             literal = detail::lowerAscii(std::string(start, next.empty() ? line.cend() : next[0].first));
@@ -2255,6 +2324,18 @@ private:
                             std::any_of(commands.begin(), commands.end(), cancels)) {
                             first = i;
                             break;
+                        }
+                        if (i > 1 && !asks(part)) {
+                            // Only the last statement about this subject counts.
+                            // A correction may withdraw a value, never grant one.
+                            if (privateMentions(fact, part).named) {
+                                first = i - 1;
+                                break;
+                            }
+                            if (correctsPrevious(fact, parts[i - 2], part)) {
+                                first = i;
+                                break;
+                            }
                         }
                     }
                 }
