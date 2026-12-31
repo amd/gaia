@@ -1723,20 +1723,26 @@ private:
         }
     }
 
-    // Whether code[at] is in a string, reading the quotes on its own line or from the start of the code.
-    static bool insideQuotes(const std::string& code, size_t at) {
-        const auto open = [&](size_t from) {
+    // Which characters are in a string, reading the quotes from the start of the code or of the line.
+    static std::vector<bool> quotedAt(const std::string& code) {
+        std::vector<bool> quoted(code.size());
+        struct Reader {
             char quote = '\0';
-            for (size_t i = from; i < at; ++i) {
-                const char c = code[i];
-                if (c == '\\') ++i;
+            bool escaped = false;
+            void next(char c) {
+                if (escaped) escaped = false;
+                else if (c == '\\') escaped = true;
                 else if (quote != '\0') quote = c == quote ? '\0' : quote;
                 else if (c == '\'' || c == '"' || c == '`') quote = c;
             }
-            return quote != '\0';
-        };
-        const size_t line = at == 0 ? std::string::npos : code.rfind('\n', at - 1);
-        return open(0) || open(line == std::string::npos ? 0 : line + 1);
+        } whole, line;
+        for (size_t i = 0; i < code.size(); ++i) {
+            quoted[i] = whole.quote != '\0' || line.quote != '\0';
+            whole.next(code[i]);
+            line.next(code[i]);
+            if (code[i] == '\n') line = Reader{};
+        }
+        return quoted;
     }
 
     // </b>, </c:chart>, </\1> in a regex. Anything else, as in `cat </secret>out`, can be a file.
@@ -1754,7 +1760,7 @@ private:
 
     // The slashes at code[at] divide, start a comment, close a markup tag or belong to a web address,
     // so `token` names no place.
-    static bool slashIsCodeSyntax(const std::string& code, size_t at, const std::string& token) {
+    static bool slashIsCodeSyntax(const std::string& code, size_t at, const std::string& token, const std::vector<bool>& quoted) {
         if (token[0] != '/') return false;
         const char before = at > 0 ? code[at - 1] : '\0';
         const char after = at + token.size() < code.size() ? code[at + token.size()] : '\0';
@@ -1774,7 +1780,7 @@ private:
             }
         }
         // a // b, x //4 and a comment: `ls //` ends there, so a slash pair with more after it is no folder.
-        if (token.rfind("//", 0) != 0 || insideQuotes(code, at)) return false;
+        if (token.rfind("//", 0) != 0 || quoted[at]) return false;
         if (name != std::string::npos) return token.find_first_not_of("0123456789", name) == std::string::npos;
         const size_t next = code.find_first_not_of(" \t", at + token.size());
         return next != std::string::npos && (std::isalnum(static_cast<unsigned char>(code[next])) || code[next] == '_' || code[next] == '(');
@@ -1783,13 +1789,14 @@ private:
     // Path-shaped text inside a script given on the command line.
     void pathsInCode(const std::string& code, const State& st, PathUse use = PathUse::File) {
         static const std::string kBreaks = " \t\r\n'\"`;|&()<>=,[]{}+:";
+        const std::vector<bool> quoted = quotedAt(code);
         size_t checked = 0;
         for (size_t start = code.find_first_not_of(kBreaks); start != std::string::npos && checked < 256;) {
             const size_t end = code.find_first_of(kBreaks, start);
             const std::string token = code.substr(start, end == std::string::npos ? end : end - start);
             const size_t at = start;
             start = end == std::string::npos ? end : code.find_first_not_of(kBreaks, end);
-            if (slashIsCodeSyntax(code, at, token)) continue;
+            if (slashIsCodeSyntax(code, at, token, quoted)) continue;
             // `..` alone is a range in several languages, so only a path that climbs counts.
             const bool climbs = token.rfind("../", 0) == 0 || token.find("/../") != std::string::npos ||
                                 (token.size() > 3 && token.compare(token.size() - 3, 3, "/..") == 0);
@@ -2378,7 +2385,7 @@ private:
             if (language == "powershell") powershellSubstitutions(t, st);
         }
         if (language == "powershell" && call.stdinText) powershellSubstitutions(*call.stdinText, st);
-        if (codeGiven || fileGiven || language == "powershell") return;
+        if (codeGiven || (fileGiven && !fromStdin) || language == "powershell") return;
         if (call.stdinText) {
             pathsInCode(*call.stdinText, st);
             if (language == "applescript") shellInAppleScript(*call.stdinText, st);

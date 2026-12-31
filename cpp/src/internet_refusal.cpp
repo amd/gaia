@@ -1299,7 +1299,7 @@ bool readScript(const std::string& path, std::string& text) {
 // (another file, an unquoted marker, a command between) could change what runs, so it doesn't match.
 bool writesAndRunsOne(const std::string& command, std::string& text) {
     static const std::regex head(R"(^cat > ([A-Za-z0-9_][A-Za-z0-9_./-]*) <<'([A-Za-z_]+)'\n)");
-    static const std::regex tail(R"(^(?:python3?|bash|sh|node) ([A-Za-z0-9_./-]+)((?: [A-Za-z0-9_][A-Za-z0-9_./-]*)*)\s*$)");
+    static const std::regex tail(R"(^(?:python3?|py(?: -3)?|bash|sh|node) ([A-Za-z0-9_./-]+)((?: [A-Za-z0-9_][A-Za-z0-9_./-]*)*)\s*$)");
     if (command.find('\r') != std::string::npos) return false;
     std::smatch start, run;
     if (!std::regex_search(command, start, head, std::regex_constants::match_continuous)) return false;
@@ -1336,7 +1336,7 @@ std::string guardedRouteOnline(const std::string& asked, const std::map<std::str
         std::string text;
         const bool written = std::find(judged.written.begin(), judged.written.end(), path) != judged.written.end();
         if (written && (depth > 0 || !writesAndRunsOne(asked, text))) {
-            return "which writes " + path + " and then runs it, so GAIA can't read what will run";
+            return "which writes " + path + " and then runs it, so GAIA can't read what will run. Write it in one command and run it in the next";
         }
         if (detail::offLimitsShare(path, cwd, outsideShare)) {
             return "which runs " + path + ", a script on another computer, so GAIA can't read what will run";

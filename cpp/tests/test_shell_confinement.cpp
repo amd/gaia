@@ -795,7 +795,6 @@ TEST(ShellConfinement, CdBesideAnAttachedFileReadsOnlyThatFile) {
     fs::remove_all(base, ec);
 }
 
-// The check reads hostile text in time that grows with its length.
 // A slash that divides or closes a tag names no folder. One in a string handed to a shell does.
 TEST(ShellConfinement, ASlashInAStringIsStillAFolder) {
     const std::string ws = fs::canonical(fs::temp_directory_path()).string();
@@ -808,6 +807,7 @@ TEST(ShellConfinement, ASlashInAStringIsStillAFolder) {
     EXPECT_NE(outside("import os\nos.system('cat </secret>out')"), "");
 }
 
+// The check reads hostile text in time that grows with its length.
 TEST(ShellConfinement, JudgingHostileTextIsQuick) {
     const gaia::Workspace workspace({fs::current_path().string()});
     const std::string cwd = fs::current_path().string();
@@ -815,7 +815,8 @@ TEST(ShellConfinement, JudgingHostileTextIsQuick) {
          {std::string(60000, 'A'), "cat " + repeated("../", 20000), "echo " + repeated("{a,b}", 4000),
           "echo " + repeated("$(echo ", 3000) + repeated(")", 3000), repeated("a=$a$a; ", 5000), repeated("true; ", 9000),
           "ls " + repeated("*/", 20000), "echo " + repeated("\"", 30001), "cat " + repeated("$HOME", 12000),
-          repeated("(", 30000), "x=" + repeated("{a,b,c}", 5000) + "; echo $x", "cat <<EOF\n" + repeated("$(", 20000)}) {
+          repeated("(", 30000), "x=" + repeated("{a,b,c}", 5000) + "; echo $x", "cat <<EOF\n" + repeated("$(", 20000),
+          "python - <<'EOF'\n" + repeated("a // a\n", 9000) + "EOF", "python - <<'EOF'\n" + repeated("a // a ", 9000) + "\nEOF"}) {
         const auto start = Clock::now();
         gaia::judgeShellCommand(command, cwd, {}, &workspace);
         EXPECT_LT(std::chrono::duration<double>(Clock::now() - start).count(), 1.0) << command.substr(0, 40);
