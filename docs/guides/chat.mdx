@@ -285,10 +285,10 @@ with GaiaAgent(config) as agent:
 `gaia config set dynamic_tools false`. Either applies to new chats.
 </Note>
 
-GAIA keeps common tools such as `index_document` and `query_documents` in
-the prompt. For less common tasks, it can find an enabled tool with
-`search_tools` and run it through `call_tool`. Turning off dynamic loading
-lists every eligible tool up front. It does not enable tools excluded by
+GAIA lists common tools such as `query_documents` in both prompt sizes
+when enabled. The full prompt also lists `index_document`. With the short
+prompt, GAIA can find it with `search_tools` and run it through `call_tool`.
+Turning off dynamic loading lists every eligible tool up front. It does not enable tools excluded by
 your settings or the [model tier](/guides/gaia#smaller-models).
 
 The [Python client](/reference/harnesses#stateful-sdk) uses the same

@@ -572,7 +572,7 @@ bool isValidOpenAiFunctionName(const std::string& name) {
     return true;
 }
 
-json schemaFor(const ToolInfo& tool, bool compact) {
+json schemaFor(const ToolInfo& tool, bool compact, bool brief = false) {
     const auto& name = tool.name;
     if (!isValidOpenAiFunctionName(name)) {
         throw std::invalid_argument(
@@ -606,7 +606,8 @@ json schemaFor(const ToolInfo& tool, bool compact) {
         {"type", "function"},
         {"function",
          {{"name", name},
-          {"description", promptDescription(tool.description, compact, 512)},
+          {"description", brief && !tool.shortDescription.empty() ? tool.shortDescription
+                                                                   : promptDescription(tool.description, compact, 512)},
           {"parameters",
            {{"type", "object"},
             {"properties", properties},
@@ -615,10 +616,14 @@ json schemaFor(const ToolInfo& tool, bool compact) {
 } // namespace
 
 json ToolRegistry::buildOpenAiToolSchemas() const {
+    return buildOpenAiToolSchemas(false);
+}
+
+json ToolRegistry::buildOpenAiToolSchemas(bool brief) const {
     json schemas = json::array();
     for (const auto& [name, tool] : tools_) {
         if (!tool.enabled || !tool.listed) continue;
-        schemas.push_back(schemaFor(tool, compactMcp_ && tool.mcpServer));
+        schemas.push_back(schemaFor(tool, compactMcp_ && tool.mcpServer, brief));
     }
     return schemas;
 }

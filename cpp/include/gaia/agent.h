@@ -271,6 +271,7 @@ public:
         {
             std::lock_guard<std::mutex> lock(toolOutputsMutex_);
             toolOutputs_.clear();
+            toolOutputUses_.clear();
             toolOutputSources_.clear();
             documentSources_.clear();
             callStamps_.clear();
@@ -629,6 +630,9 @@ protected:
     /// after the tool list, so a model server can reuse everything before it.
     virtual std::string getSystemPromptTail() const { return ""; }
 
+    /// Whether the prompt also lists the tools' names when their definitions are sent beside it.
+    virtual bool listsToolNames(const AgentConfig& cfg) const { return !cfg.compactFeatures(); }
+
     /// Selector hook: which skill set fits this launch's runtime state?
     ///
     /// Called only when no explicit set was requested — an explicit choice must
@@ -822,8 +826,9 @@ protected:
     /// Whether the query in progress came with setTurnMaterial() text.
     bool hasTurnMaterial() const { return hasTurnMaterial_; }
 
-    /// Keep text for read_tool_output and return its output_id.
-    int storeToolOutput(const std::string& text, const std::set<std::string>& files = {});
+    /// Keep text for read_tool_output and return its output_id. The same result of the same call keeps its id.
+    int storeToolOutput(const std::string& text, const std::set<std::string>& files = {}, const std::string& callId = "");
+    void dropToolOutput(int id);  // toolOutputsMutex_ held
 
     /// Between turns, invalidate every cached page derived from one of the named sources.
     std::set<int> discardDocumentOutputs(const std::function<bool(const std::string&)>& stale);
@@ -901,7 +906,7 @@ private:
     /// callLlm with cfg.llmRetries extra attempts on transient failures, and
     /// a single attempt to restore a shrunken window before trimming the request in stages.
     /// Each elided result's whole text goes into `originals`, keyed by its stub.
-    LlmResult callLlmResilient(std::vector<Message>& messages, std::map<std::string, std::string>& originals,
+    LlmResult callLlmResilient(std::vector<Message>& messages, std::multimap<std::string, std::string>& originals,
                                detail::VisibleFileReads& fileReads, const std::string& systemPrompt,
                                const AgentConfig& cfg, bool allowTools = true,
                                std::optional<bool> thinkingOverride = std::nullopt);
@@ -962,7 +967,7 @@ private:
     /// Replace older tool outputs in `messages` with a pointer to the store,
     /// keeping the newest `keepRecent`, recording each whole one in `originals`. Returns the characters freed.
     size_t elideOldToolOutputs(std::vector<Message>& messages, size_t keepRecent,
-                               std::map<std::string, std::string>& originals, detail::VisibleFileReads& fileReads);
+                               std::multimap<std::string, std::string>& originals, detail::VisibleFileReads& fileReads);
 
     /// Drop the oldest outputs of earlier turns past the cap. Caller holds toolOutputsMutex_.
     void trimToolOutputs();
@@ -971,7 +976,7 @@ private:
     /// that returns them whole, recording each stub's whole result in `originals`.
     /// Returns the tokens freed (estimated).
     long evictToolOutputs(std::vector<Message>& messages, const std::vector<size_t>& indices,
-                          std::map<std::string, std::string>& originals);
+                          std::multimap<std::string, std::string>& originals);
 
     /// Whether `cfg.modelId` runs on a hosted provider rather than a local server.
     bool runsOnHostedProvider(const AgentConfig& cfg) const;
@@ -1176,6 +1181,12 @@ private:
     // Full text of recent tool outputs, by id, for read_tool_output.
     mutable std::mutex toolOutputsMutex_;
     std::map<int, std::string> toolOutputs_;
+    struct ToolOutputUse {
+        std::string callId;
+        int turn = 0;  // the last turn that named it
+        bool shortened = false;  // the model sees a stub in its place
+    };
+    std::map<int, ToolOutputUse> toolOutputUses_;  // one per entry of toolOutputs_
     std::map<int, std::set<std::string>> documentSources_;
     /// A file as it was when a tool last ran on it: a stored output of it is stale once it differs.
     struct FileStamp {
@@ -1190,7 +1201,10 @@ private:
     /// "changed", "gone" or "" for a stored output's source file. Caller holds toolOutputsMutex_.
     std::string staleOutputReason(int id) const;
     int nextToolOutputId_ = 1;
-    int turnFirstOutputId_ = 1;  // outputs from here on belong to the running turn
+    int toolOutputTurn_ = 0;
+    int shortenedAtWindow_ = 0;
+    /// Which of the first `end` messages hold a result an earlier turn shortened in the same window.
+    std::vector<size_t> resultsShortenedBefore(const std::vector<Message>& messages, size_t end, int window);
     std::atomic<int> readPageChars_{1 << 30};  // a read_tool_output page's most JSON characters
     // Said once per conversation: the oldest turns no longer reach the model.
     bool toldHistoryDropped_ = false;
