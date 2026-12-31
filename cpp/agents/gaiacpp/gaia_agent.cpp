@@ -175,7 +175,7 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
         skills_->setBundleVerifier(isEmbeddedSkill);
         skills_->setToolRunnerCheck([off = options_.internetOff] { return !off || !off->load(); });
         skills_->setCatalogEnabled(skillSuggester_->settings.discovery);
-        skills_->setBriefCatalog(true, !config.shortPrompt());
+        skills_->setBriefCatalog(config.shortPrompt());
         setSkillLoader(skills_.get());
         // Read per call: the model, and with it the feature tier, can change between turns.
         skills_->setAvailabilityCheck([this](const Skill& skill) {
@@ -2453,7 +2453,7 @@ void GaiaAgent::registerTools() {
 
 void GaiaAgent::fitToolListToPromptSize() {
     const bool isShort = !fastMode() && config().shortPrompt();
-    if (skills_) skills_->setBriefCatalog(true, !isShort);
+    if (skills_) skills_->setBriefCatalog(isShort);
     if (!dynamicTools_) return;
     if (isShort == promptIsShort_) return;
     promptIsShort_ = isShort;

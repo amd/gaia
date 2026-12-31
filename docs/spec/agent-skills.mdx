@@ -628,9 +628,10 @@ with, rundown).
 </Note>
 
 GAIA keeps the list stable across turns so the model can reuse the start of
-the prompt. With both prompt sizes, `gaiacpp` shows only the first sentence
-of each description, shortened to about 160 UTF-8 bytes. Put what the skill
-does and when to use it at the start of that sentence. The model must check
+the prompt. With its full prompt, `gaiacpp` shows each description up to 480
+UTF-8 bytes. With the short prompt that small models and small context windows
+get, it shows only the first sentence, shortened to about 160 bytes, so put what
+the skill does and when to use it at the start of that sentence. The model must check
 live facts with a tool. A skill already under LOADED SKILLS stays listed,
 and the model is told to skip reloading it. The project's own
 `.claude/skills` (`claude-project`) are listed, as Claude Code lists them, for a

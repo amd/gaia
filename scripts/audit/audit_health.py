@@ -26,7 +26,12 @@ from typing import Any, Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # pylint: disable=wrong-import-position
-from audit_history import fetch_history, parse_time  # noqa: E402
+from audit_history import (  # noqa: E402
+    fetch_history,
+    jobs_fetcher,
+    parse_time,
+    preloaded_jobs,
+)
 from audit_rotation import ROTATION  # noqa: E402
 
 #: The rotation checks once a day, so a run newer than this was not seen by the
@@ -34,6 +39,7 @@ from audit_rotation import ROTATION  # noqa: E402
 NEW_WITHIN = timedelta(hours=36)
 
 History = Callable[[str], list[dict[str, Any]]]
+JobsOf = Callable[[dict[str, Any]], list[dict[str, Any]]]
 
 
 def newest_runs(history_of: History) -> list[tuple[str, str, dict[str, Any] | None]]:
@@ -60,23 +66,43 @@ def failures(
     ]
 
 
+def synthesized(run: dict[str, Any], jobs_of: JobsOf) -> bool:
+    """Synthesis succeeded, so findings from completed lenses were filed."""
+    return any(
+        j.get("name") == "synthesize" and j.get("conclusion") == "success"
+        for j in jobs_of(run)
+    )
+
+
 def is_new(run: dict[str, Any], now: datetime) -> bool:
     return now - parse_time(run["created_at"]) <= NEW_WITHIN
 
 
-def issue_body(failed: list[tuple[str, str, dict[str, Any]]], runs_url: str) -> str:
-    lines = [
-        "The last rotation run of these Claude audits did not finish, so the "
-        "findings for those nights were never filed:",
-        "",
-    ]
+def issue_body(
+    failed: list[tuple[str, str, dict[str, Any]]],
+    runs_url: str,
+    jobs_of: JobsOf = preloaded_jobs,
+) -> str:
+    filed = []
+    unfiled = []
     for workflow, description, run in failed:
-        lines.append(
+        line = (
             f"- **{description}** (`{workflow}`), {run['displayTitle']}: "
             f"{run['conclusion']} - {runs_url}/{run['id']}"
         )
+        (filed if synthesized(run, jobs_of) else unfiled).append(line)
+
+    lines = ["The last rotation run of these Claude audits did not finish:", ""]
+    if unfiled:
+        lines += ["Findings for these nights were not filed:", "", *unfiled, ""]
+    if filed:
+        lines += [
+            "Synthesis filed findings for these nights, but one or more reviewers were cut off before finishing their sweep (their windows roll back next turn):",
+            "",
+            *filed,
+            "",
+        ]
     lines += [
-        "",
         "**Action required:** open the failed run, fix the cause, and dispatch the "
         "audit again if a night matters. Each audit's next turn covers what a failed "
         "night missed (`scripts/audit/audit_history.py`). This issue closes itself "
@@ -91,6 +117,7 @@ def main(
     argv: list[str] | None = None,
     history_of: History | None = None,
     now: datetime | None = None,
+    jobs_of: JobsOf | None = None,
 ) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--repo", required=True, help="owner/name")
@@ -100,13 +127,17 @@ def main(
     parser.add_argument("--body-file", required=True, help="Write the issue body here")
     args = parser.parse_args(argv)
 
-    history_of = history_of or (lambda wf: fetch_history(args.repo, wf))
+    default_jobs = preloaded_jobs
+    if history_of is None:
+        history_of = lambda wf: fetch_history(args.repo, wf)
+        default_jobs = jobs_fetcher(args.repo)
+    jobs_of = jobs_of or default_jobs
     now = now or datetime.now(timezone.utc)
 
     failed = failures(newest_runs(history_of))
     if failed:
         Path(args.body_file).write_text(
-            issue_body(failed, f"{args.server}/{args.repo}/actions/runs"),
+            issue_body(failed, f"{args.server}/{args.repo}/actions/runs", jobs_of),
             encoding="utf-8",
         )
     print(f"failed={'true' if failed else 'false'}")

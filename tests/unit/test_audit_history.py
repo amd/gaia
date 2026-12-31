@@ -123,6 +123,490 @@ def test_without_a_deep_interval_history_alone_decides(hist):
     assert out["mode"] == "normal"
 
 
+def audit_run(
+    day: int,
+    *,
+    month: int = 10,
+    hour: int = 10,
+    minute: int = 20,
+    conclusions=None,
+    synthesize="success",
+    display="Claude Code Audit - rotation night 1",
+    head_sha="",
+    event="workflow_dispatch",
+):
+    conclusions = conclusions or {}
+    jobs = [
+        {"name": f"audit ({dim}, {mode})", "conclusion": conclusion}
+        for dim, (conclusion, mode) in conclusions.items()
+    ]
+    if synthesize is not None:
+        jobs.append({"name": "synthesize", "conclusion": synthesize})
+    return {
+        "created_at": f"2026-{month:02d}-{day:02d}T{hour:02d}:{minute:02d}:00Z",
+        "conclusion": (
+            "failure"
+            if any(c == "failure" for c, _ in conclusions.values())
+            else "success"
+        ),
+        "event": event,
+        "displayTitle": display,
+        "head_sha": head_sha or f"sha-{month:02d}-{day:02d}",
+        "jobs": jobs,
+    }
+
+
+def test_per_reviewer_window_rolls_back_only_the_cutoff_lens(hist):
+    history = [
+        audit_run(
+            16,
+            conclusions={
+                "correctness": ("success", "normal"),
+                "docs": ("failure", "normal"),
+                "tests": ("success", "normal"),
+                "features": ("success", "normal"),
+            },
+        ),
+        audit_run(
+            13,
+            conclusions={
+                "correctness": ("success", "normal"),
+                "docs": ("success", "normal"),
+                "tests": ("success", "normal"),
+                "features": ("success", "normal"),
+            },
+        ),
+        audit_run(
+            10,
+            conclusions={
+                "correctness": ("success", "deep"),
+                "docs": ("success", "deep"),
+                "tests": ("success", "deep"),
+                "features": ("success", "deep"),
+            },
+        ),
+    ]
+    out = hist.resolve_windows(
+        datetime(2026, 10, 17, 10, 47, tzinfo=timezone.utc),
+        "auto",
+        "",
+        history,
+        ["correctness", "docs", "tests", "features"],
+        DEEP_EVERY,
+    )
+    assert out["correctness"]["mode"] == "normal"
+    assert out["correctness"]["since"].startswith("2026-10-16")
+    assert out["tests"]["since"].startswith("2026-10-16")
+    assert out["features"]["since"].startswith("2026-10-16")
+    assert out["docs"]["mode"] == "normal"
+    assert out["docs"]["since"].startswith("2026-10-13")
+
+
+def test_per_reviewer_deep_due_only_for_stale_reviewer(hist):
+    history = [
+        audit_run(
+            18,
+            conclusions={
+                "correctness": ("success", "deep"),
+                "docs": ("failure", "deep"),
+                "tests": ("success", "deep"),
+                "features": ("success", "deep"),
+            },
+        ),
+        audit_run(
+            10,
+            conclusions={
+                "correctness": ("success", "deep"),
+                "docs": ("success", "deep"),
+                "tests": ("success", "deep"),
+                "features": ("success", "deep"),
+            },
+        ),
+    ]
+    out = hist.resolve_windows(
+        MONDAY,
+        "auto",
+        "",
+        history,
+        ["correctness", "docs", "tests", "features"],
+        DEEP_EVERY,
+    )
+    assert out["docs"]["mode"] == "deep"
+    assert out["correctness"]["mode"] == "normal"
+    assert out["tests"]["mode"] == "normal"
+    assert out["features"]["mode"] == "normal"
+
+
+def test_synthesis_failure_does_not_advance_any_reviewer(hist):
+    history = [
+        audit_run(
+            16,
+            conclusions={
+                "correctness": ("success", "normal"),
+                "docs": ("success", "normal"),
+                "tests": ("success", "normal"),
+                "features": ("success", "normal"),
+            },
+            synthesize="failure",
+        ),
+        audit_run(
+            13,
+            conclusions={
+                "correctness": ("success", "normal"),
+                "docs": ("success", "normal"),
+                "tests": ("success", "normal"),
+                "features": ("success", "normal"),
+            },
+        ),
+        audit_run(
+            10,
+            conclusions={
+                "correctness": ("success", "deep"),
+                "docs": ("success", "deep"),
+                "tests": ("success", "deep"),
+                "features": ("success", "deep"),
+            },
+        ),
+    ]
+    out = hist.resolve_windows(
+        datetime(2026, 10, 17, 10, 47, tzinfo=timezone.utc),
+        "auto",
+        "",
+        history,
+        ["correctness", "docs"],
+        DEEP_EVERY,
+    )
+    assert out["correctness"]["since"].startswith("2026-10-13")
+    assert out["docs"]["since"].startswith("2026-10-13")
+
+
+def test_unknown_reviewer_goes_deep_under_auto(hist):
+    history = [
+        audit_run(
+            16,
+            conclusions={
+                "correctness": ("success", "normal"),
+                "newlens": ("success", "deep"),
+            },
+        ),
+        audit_run(
+            10,
+            conclusions={
+                "correctness": ("success", "deep"),
+            },
+        ),
+    ]
+    out = hist.resolve_windows(
+        datetime(2026, 10, 17, 10, 47, tzinfo=timezone.utc),
+        "auto",
+        "",
+        history,
+        ["correctness", "newlens"],
+        DEEP_EVERY,
+    )
+    assert out["correctness"]["mode"] == "normal"
+    assert out["newlens"]["mode"] == "normal"
+
+    out = hist.resolve_windows(
+        datetime(2026, 10, 17, 10, 47, tzinfo=timezone.utc),
+        "auto",
+        "",
+        history,
+        ["correctness", "brandnew"],
+        DEEP_EVERY,
+    )
+    assert out["brandnew"]["mode"] == "deep"
+    assert "no successful deep sweep for brandnew" in out["brandnew"]["reason"]
+
+
+def test_repeated_cutoff_backs_off_deep_to_capped_normal(hist):
+    history = [
+        audit_run(
+            16,
+            conclusions={
+                "docs": ("failure", "deep"),
+                "correctness": ("success", "deep"),
+            },
+        ),
+        audit_run(
+            15,
+            conclusions={
+                "docs": ("failure", "deep"),
+                "correctness": ("success", "normal"),
+            },
+        ),
+        audit_run(
+            14,
+            conclusions={
+                "docs": ("failure", "deep"),
+                "correctness": ("success", "normal"),
+            },
+        ),
+        audit_run(
+            1,
+            conclusions={
+                "docs": ("success", "deep"),
+                "correctness": ("success", "deep"),
+            },
+        ),
+    ]
+    out = hist.resolve_windows(
+        datetime(2026, 10, 17, 10, 47, tzinfo=timezone.utc),
+        "auto",
+        "",
+        history,
+        ["docs", "correctness"],
+        DEEP_EVERY,
+    )
+    assert out["docs"]["mode"] == "normal"
+    assert "backing off" in out["docs"]["reason"]
+    assert out["docs"]["since"].startswith("2026-10-10")
+    assert out["correctness"]["mode"] == "normal"
+
+
+def test_backed_off_deep_retries_after_backoff_window(hist):
+    history = [
+        audit_run(
+            5,
+            conclusions={
+                "docs": ("failure", "deep"),
+                "correctness": ("success", "deep"),
+            },
+        ),
+        audit_run(
+            4,
+            conclusions={
+                "docs": ("failure", "deep"),
+                "correctness": ("success", "normal"),
+            },
+        ),
+        audit_run(
+            3,
+            conclusions={
+                "docs": ("failure", "deep"),
+                "correctness": ("success", "normal"),
+            },
+        ),
+        audit_run(
+            1,
+            conclusions={
+                "docs": ("success", "deep"),
+                "correctness": ("success", "deep"),
+            },
+        ),
+    ]
+    out = hist.resolve_windows(
+        datetime(2026, 10, 17, 10, 47, tzinfo=timezone.utc),
+        "auto",
+        "",
+        history,
+        ["docs", "correctness"],
+        DEEP_EVERY,
+    )
+    assert out["docs"]["mode"] == "deep"
+    assert "last successful deep sweep for docs" in out["docs"]["reason"]
+
+
+def test_deep_backoff_holds_across_normal_successes_then_retries(hist):
+    history = [
+        audit_run(
+            16,
+            conclusions={
+                "docs": ("success", "normal"),
+                "correctness": ("success", "normal"),
+            },
+        ),
+        audit_run(
+            15,
+            conclusions={
+                "docs": ("success", "normal"),
+                "correctness": ("success", "normal"),
+            },
+        ),
+        audit_run(
+            14,
+            conclusions={
+                "docs": ("success", "normal"),
+                "correctness": ("success", "normal"),
+            },
+        ),
+        audit_run(
+            13,
+            conclusions={
+                "docs": ("failure", "deep"),
+                "correctness": ("success", "normal"),
+            },
+        ),
+        audit_run(
+            12,
+            conclusions={
+                "docs": ("failure", "deep"),
+                "correctness": ("success", "normal"),
+            },
+        ),
+        audit_run(
+            11,
+            conclusions={
+                "docs": ("failure", "deep"),
+                "correctness": ("success", "normal"),
+            },
+        ),
+        audit_run(
+            1,
+            conclusions={
+                "docs": ("success", "deep"),
+                "correctness": ("success", "deep"),
+            },
+        ),
+    ]
+    backed_off = hist.resolve_windows(
+        datetime(2026, 10, 17, 10, 47, tzinfo=timezone.utc),
+        "auto",
+        "",
+        history,
+        ["docs", "correctness"],
+        DEEP_EVERY,
+    )
+    assert backed_off["docs"]["mode"] == "normal"
+    assert "backing off" in backed_off["docs"]["reason"]
+
+    retried = hist.resolve_windows(
+        datetime(2026, 10, 23, 10, 47, tzinfo=timezone.utc),
+        "auto",
+        "",
+        history,
+        ["docs", "correctness"],
+        DEEP_EVERY,
+    )
+    assert retried["docs"]["mode"] == "deep"
+
+
+def test_deep_backoff_not_reset_by_normal_failures(hist):
+    history = [
+        audit_run(
+            16,
+            conclusions={
+                "docs": ("failure", "normal"),
+                "correctness": ("success", "normal"),
+            },
+        ),
+        audit_run(
+            15,
+            conclusions={
+                "docs": ("failure", "normal"),
+                "correctness": ("success", "normal"),
+            },
+        ),
+        audit_run(
+            14,
+            conclusions={
+                "docs": ("failure", "normal"),
+                "correctness": ("success", "normal"),
+            },
+        ),
+        audit_run(
+            13,
+            conclusions={
+                "docs": ("failure", "deep"),
+                "correctness": ("success", "normal"),
+            },
+        ),
+        audit_run(
+            12,
+            conclusions={
+                "docs": ("failure", "deep"),
+                "correctness": ("success", "normal"),
+            },
+        ),
+        audit_run(
+            11,
+            conclusions={
+                "docs": ("failure", "deep"),
+                "correctness": ("success", "normal"),
+            },
+        ),
+        audit_run(
+            1,
+            conclusions={
+                "docs": ("success", "deep"),
+                "correctness": ("success", "deep"),
+            },
+        ),
+    ]
+    backed_off = hist.resolve_windows(
+        datetime(2026, 10, 17, 10, 47, tzinfo=timezone.utc),
+        "auto",
+        "",
+        history,
+        ["docs", "correctness"],
+        DEEP_EVERY,
+    )
+    assert backed_off["docs"]["mode"] == "normal"
+    assert "backing off" in backed_off["docs"]["reason"]
+
+    retried = hist.resolve_windows(
+        datetime(2026, 10, 23, 10, 47, tzinfo=timezone.utc),
+        "auto",
+        "",
+        history,
+        ["docs", "correctness"],
+        DEEP_EVERY,
+    )
+    assert retried["docs"]["mode"] == "deep"
+
+
+def test_window_cli_supports_dimensions(hist, tmp_path):
+    history = [
+        audit_run(
+            16,
+            conclusions={
+                "docs": ("success", "normal"),
+                "tests": ("success", "normal"),
+            },
+        ),
+        audit_run(
+            10,
+            conclusions={
+                "docs": ("success", "deep"),
+                "tests": ("success", "deep"),
+            },
+        ),
+    ]
+    history_file = tmp_path / "history.json"
+    history_file.write_text(json.dumps(history), encoding="utf-8")
+    import subprocess
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "window",
+            "--repo",
+            "amd/gaia",
+            "--workflow",
+            "claude-nightly-audit.yml",
+            "--history-file",
+            str(history_file),
+            "--now",
+            "2026-10-19T10:47:00Z",
+            "--mode",
+            "auto",
+            "--deep-every-days",
+            "8",
+            "--dimensions",
+            "docs,tests",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    lines = result.stdout.splitlines()
+    assert any(line.startswith("mode=") for line in lines)
+    assert any(line.startswith("mode_docs=") for line in lines)
+    assert any(line.startswith("since_tests=") for line in lines)
+
+
 def test_a_long_outage_becomes_a_deep_sweep(hist):
     out = hist.resolve_window(MONDAY, "auto", "", [rot_run(9)], None)
     assert out["mode"] == "deep"

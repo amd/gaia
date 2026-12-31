@@ -185,11 +185,9 @@ class TestProcessQueryRecoversOnParseError:
             e.get("type") == "tool_call_parse_error" for e in agent.error_history
         )
         # Final answer reached the user (not the raw envelope error)
-        assert (
-            "Agent error" not in result.get("response", "")
-            if isinstance(result, dict)
-            else True
-        )
+        assert result["status"] == "success"
+        assert "Acme Corp had $14.2M revenue in Q3 2025." in result["result"]
+        assert "Agent error" not in result["result"]
 
     def test_fenced_only_tool_calls_then_plain_answer(self, agent):
         """Issue #3596: a response that is nothing but fenced tool calls used to
@@ -209,8 +207,9 @@ class TestProcessQueryRecoversOnParseError:
         assert any(
             e.get("type") == "tool_call_parse_error" for e in agent.error_history
         )
-        text = result.get("response") if isinstance(result, dict) else str(result)
-        assert "```json" not in (text or "")
+        assert result["status"] == "success"
+        assert "All set." in result["result"]
+        assert "```json" not in result["result"]
 
     def test_retry_prompt_carries_the_parser_reason(self, agent):
         """The recovery turn must quote the parser's own message.
@@ -266,8 +265,9 @@ class TestProcessQueryRecoversOnParseError:
         assert any(
             e.get("type") == "tool_call_parse_error" for e in agent.error_history
         )
-        text = result.get("response") if isinstance(result, dict) else str(result)
-        assert "Agent error" not in (text or "")
+        assert result["status"] == "success"
+        assert "All set." in result["result"]
+        assert "Agent error" not in result["result"]
 
     def test_three_consecutive_parse_errors_give_up_gracefully(self, agent):
         """After 3 parse errors the loop bails with a friendly message."""
@@ -278,11 +278,10 @@ class TestProcessQueryRecoversOnParseError:
         result = agent.process_query("test", max_steps=10)
 
         # Final answer is the friendly fallback, NOT a leaked envelope error.
-        # The result shape varies per agent — accept either dict or string.
-        text = result.get("response") if isinstance(result, dict) else str(result)
-        if text:
-            assert "Malformed" not in text
-            assert "Agent error" not in text
+        assert result["result"]
+        assert "I had trouble formatting my tool call" in result["result"]
+        assert "Malformed" not in result["result"]
+        assert "Agent error" not in result["result"]
 
 
 def _with_an_old_tool_result(agent):
@@ -353,10 +352,9 @@ class TestProcessQueryRecoversOnContextOverflow:
         assert any(
             e.get("type") == "llm_context_overflow_trimmed" for e in agent.error_history
         )
-        text = result.get("response") if isinstance(result, dict) else str(result)
-        if text:
-            assert "exceed_context_size" not in text
-            assert "Sorry, I ran into" not in text
+        assert "Here you go." in result["result"]
+        assert "exceed_context_size" not in result["result"]
+        assert "Sorry, I ran into" not in result["result"]
 
     def test_context_overflow_after_retry_gives_friendly_fallback(self, agent):
         """When trim+retry STILL fails, final message is friendly."""
@@ -376,11 +374,11 @@ class TestProcessQueryRecoversOnContextOverflow:
         chat.send_messages = MagicMock(side_effect=_send)
         agent.chat = chat
         result = agent.process_query("x", max_steps=5)
-        text = result.get("response") if isinstance(result, dict) else str(result)
-        if text:
-            # No raw exception leaked
-            assert "exceeds the available context size" not in text
-            assert "Traceback" not in text
+        assert result["result"]
+        assert "context window" in result["result"].lower()
+        # No raw exception leaked
+        assert "exceeds the available context size" not in result["result"]
+        assert "Traceback" not in result["result"]
 
     def test_flm_context_overflow_after_retry_gives_friendly_fallback(self, agent):
         """#2513 work item 3: once the FastFlowLM 400 is reachable, an
