@@ -36,6 +36,42 @@ describe('InfoBubble', () => {
         expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
     });
 
+    // A browser can deliver a click without ever focusing the button.
+    const clickWithoutFocus = (icon: HTMLElement) => {
+        fireEvent.pointerDown(icon);
+        fireEvent.mouseEnter(icon);
+        fireEvent.click(icon, { detail: 1 });
+        fireEvent.mouseLeave(icon);
+        expect(icon).not.toHaveFocus();
+    };
+
+    it('closes on an outside tap even if the icon never focused', () => {
+        const icon = show();
+        clickWithoutFocus(icon);
+        expect(screen.getByRole('tooltip')).toBeVisible();
+        fireEvent.pointerDown(document.body);
+        expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+    });
+
+    it('keeps only the newly tapped tip and lets a second tap close it without focus', () => {
+        const first = show();
+        render(<InfoBubble label="Savings">Estimated cost</InfoBubble>);
+        const second = screen.getByRole('button', { name: 'Savings' });
+        clickWithoutFocus(first);
+        clickWithoutFocus(second);
+        expect(screen.getByRole('tooltip')).toHaveTextContent('Estimated cost');
+        clickWithoutFocus(second);
+        expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+    });
+
+    it('dismisses a tip opened without focus when the keyboard moves to another icon', () => {
+        const first = show();
+        render(<InfoBubble label="Savings">Estimated cost</InfoBubble>);
+        clickWithoutFocus(first);
+        act(() => screen.getByRole('button', { name: 'Savings' }).focus());
+        expect(screen.getByRole('tooltip')).toHaveTextContent('Estimated cost');
+    });
+
     it('keeps open help beside a visible icon when a phone turns sideways', () => {
         const icon = show();
         const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect');
