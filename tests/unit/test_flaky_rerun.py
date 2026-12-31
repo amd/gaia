@@ -292,6 +292,23 @@ def test_self_hosted_and_mass_failures_are_not_rerun():
     assert any("a real break" in r for r in reasons)
 
 
+def test_a_failure_on_another_python_is_not_rerun():
+    # Re-runs use Python 3.12, so a break only 3.13 shows would pass as flaky.
+    api = FakeApi(
+        {
+            UNIT_RUNS: {"workflow_runs": [_run(run_attempt=1)]},
+            "repos/amd/gaia/actions/runs/900/attempts/1/jobs": {
+                "jobs": [_job(1, "failure", name="Unit Tests (Linux, py3.13)")]
+            },
+            "repos/amd/gaia/actions/jobs/1/logs": FAIL_LOG,
+        }
+    )
+    plan = fr.collect("amd/gaia", SINCE, api, max_groups=5)
+    assert plan["groups"] == []
+    [rec] = plan["records"]
+    assert rec["group"] == "" and "Python 3.13" in rec["reason"]
+
+
 def test_budget_caps_groups_and_build_errors_are_ignored():
     api = FakeApi(
         {
