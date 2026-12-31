@@ -138,6 +138,22 @@ func TestBannerCompactsOnANarrowTerminal(t *testing.T) {
 	}
 }
 
+func TestBannerFitsTheDrawingAndCaption(t *testing.T) {
+	setProfile(t, termenv.TrueColor)
+	captionWidth := ansi.StringWidth(Wordmark() + "  " + Tagline())
+	for width := ArtWidth + 2; width <= captionWidth; width++ {
+		banner := Banner(width, CompactHeightRows)
+		if full := strings.Contains(banner, "\n"); full != (width == captionWidth) {
+			t.Errorf("at %d columns got full banner = %t, caption needs %d", width, full, captionWidth)
+		}
+		for _, line := range strings.Split(banner, "\n") {
+			if got := ansi.StringWidth(line); got > width {
+				t.Errorf("at %d columns a banner line takes %d", width, got)
+			}
+		}
+	}
+}
+
 // Bubble Tea renders once BEFORE the first WindowSizeMsg, against an assumed
 // 80x24. A 19-row banner there overflows, scrolls the terminal, and misaligns
 // the cursor-relative repaint for the whole session — the chat view then draws

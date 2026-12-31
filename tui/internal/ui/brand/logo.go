@@ -157,16 +157,13 @@ const TaglineText = "Your local AI agent — by AMD"
 // every later frame, chat included, then draws in the wrong place. The banner
 // growing on the first resize costs far less than that.
 func Banner(width, height int) string {
-	if compact(width, height) {
-		return truncate(Wordmark()+Tagline(), width)
+	wordmark, tagline := Wordmark(), Tagline()
+	caption := wordmark + "  " + tagline
+	// The caption can be wider than the drawing. A wrap costs a row.
+	if height < CompactHeightRows || width < ArtWidth+2 || width < ansi.StringWidth(caption) {
+		return truncate(wordmark+tagline, width)
 	}
-	return Logo() + "\n" + Wordmark() + "  " + Tagline() + "\n"
-}
-
-// compact reports whether the logo fits. An unknown dimension counts as not
-// fitting — see Banner.
-func compact(width, height int) bool {
-	return height < CompactHeightRows || width < ArtWidth+2
+	return Logo() + "\n" + caption + "\n"
 }
 
 func truncate(s string, width int) string {
