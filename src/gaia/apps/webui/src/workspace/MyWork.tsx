@@ -359,7 +359,7 @@ export function MyWork({ onOpen, onPrepare, onDraft }: {
                     {(!gateGroup || checked.current === page) && (actions ? <DeskContext.Provider value={actions}>
                         <div className="work-page" key={page.view === 'list' ? page.tab : page.view}
                             // The second press of a double-click on the last page is not meant for this one.
-                            onClickCapture={e => { if (e.detail > 1 && performance.now() - turned.current < 600) e.stopPropagation(); }}
+                            onClickCapture={e => { if (e.detail > 1 && performance.now() - turned.current < 600) { e.preventDefault(); e.stopPropagation(); } }}
                             inert={page.view === 'project' && saving || undefined} aria-busy={saving}>
                             {page.view === 'list' && actions.query && !ready
                                 ? <p className="work-hint" role="status">{t('work.chatRefresh')}</p>

@@ -1438,6 +1438,14 @@ describe('task list inside My work', () => {
         expect(screen.getByRole('button', { name: 'Mark complete' })).toBeEnabled();
     });
 
+    it('ignores the second press of a double-click that has landed on Save', async () => {
+        await failTick();
+        const save = screen.getByRole('button', { name: 'Save' });
+        // fireEvent answers false when the browser's own action, here sending the form, was stopped.
+        expect(fireEvent.click(save, { detail: 2 })).toBe(false);
+        expect(fireEvent.click(save, { detail: 1 })).toBe(true);
+    });
+
     it('ignores the second press of a double-click that has landed on the list', async () => {
         await failTick();
         click('Mark complete');
