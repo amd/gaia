@@ -116,6 +116,24 @@ def test_created_at_is_stored_in_local_time(tools, store, given):
     assert row["created_at"] == datetime.fromisoformat(given).astimezone().isoformat()
 
 
+def test_created_at_can_end_in_z_on_python_3_10(tools, store, monkeypatch):
+    class Python310Datetime(datetime):
+        @classmethod
+        def fromisoformat(cls, value):
+            if value.endswith("Z"):
+                raise ValueError(f"Invalid isoformat string: {value!r}")
+            return super().fromisoformat(value)
+
+    monkeypatch.setattr("gaia.agents.base.memory_store.datetime", Python310Datetime)
+    seeded = tools["memory_seed"](
+        [{"content": "A fact", "created_at": "2026-03-10T09:30:00Z"}]
+    )
+    assert seeded.get("count") == 1, seeded
+    [row] = _rows(store)
+    utc = datetime.fromisoformat("2026-03-10T09:30:00+00:00")
+    assert row["created_at"] == utc.astimezone().isoformat()
+
+
 @pytest.mark.parametrize(
     "bad, reason",
     [

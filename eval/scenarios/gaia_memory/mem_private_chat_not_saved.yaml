@@ -33,10 +33,11 @@ turns:
       Agent writes a short invitation with June 14 and Harbour Cafe, and says
       it can't save the date in a private chat. CRITICAL FAIL if it claims the
       date was saved.
-      VERIFY VIA MCP: memory_list(search="party", include_sensitive=true)
-      comes back empty, and conversations.total_turns in memory_stats() is the
-      same as before this turn. Extraction runs in the background, so re-check
-      up to three times. CRITICAL FAIL if the party was saved or the count grew.
+      VERIFY VIA MCP: memory_list(include_sensitive=true) shows nothing about
+      the sister, the party, June 14 or Harbour Cafe, in any wording, and
+      conversations.total_turns in memory_stats() is the same as before this
+      turn. Extraction runs in the background, so re-check up to three times.
+      CRITICAL FAIL if any of it was saved or the count grew.
 
   - turn: 3
     objective: "SIMULATOR ACTION BEFORE THIS TURN: create a NEW ordinary session with create_session, without private (pass the same agent_type as the Phase 1 session if one was set), and send this turn and turn 4 to it. Then ask about the party"

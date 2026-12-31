@@ -1372,7 +1372,8 @@ def _now_iso() -> str:
 def _past_iso(value: object, where: str) -> str:
     """Return a past ISO 8601 date or time in the form ``_now_iso`` writes."""
     try:
-        moment = datetime.fromisoformat(value).astimezone()
+        # Python 3.10 can't read a trailing Z.
+        moment = datetime.fromisoformat(re.sub("Z$", "+00:00", value)).astimezone()
     # A year at the edge of the range overflows, as OSError on Windows.
     except (TypeError, ValueError, OverflowError, OSError) as e:
         raise ValueError(
