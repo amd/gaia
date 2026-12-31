@@ -74,25 +74,29 @@ The dispatch waits out a GitHub API rate limit (up to about an hour), then confi
 run actually started; if it can't, the rotation job fails and opens an issue.
 
 Each audit then scopes itself from its own last **successful** rotation run, so a night lost to
-the usage limit is covered on that audit's next turn: the code audit reviews everything merged
-since then, the walkthrough walks the guides that waited longest. Before any lens starts, each
-audit probes Claude once and stops with the account and reset time in its summary if the probe
-is refused, and writes `recent-changes.md` (what merged since its last run, with PR titles) for
-the lenses to read. All three also read `scripts/audit/missed_bug_classes.md`, the bug classes
-audits keep missing; refresh it monthly with `python scripts/audit/miss_analysis.py`.
+the usage limit is covered on that audit's next turn. The code audit resolves that window per
+reviewer lens (each lens uses its own last completed run and deep sweep); the walkthrough walks
+the guides that waited longest. Before any lens starts, each audit probes Claude once and stops
+with the account and reset time in its summary if the probe is refused, and writes
+`recent-changes.md` (what merged since its last run, with PR titles) for the lenses to read. All
+three also read `scripts/audit/missed_bug_classes.md`, the bug classes audits keep missing;
+refresh it monthly with `python scripts/audit/miss_analysis.py`.
 
 Run any audit on demand with `gh workflow run <file>`; see what tonight would run with
 `gh workflow run claude-audit-rotation.yml -f dry_run=true`.
 
 ## 4. `claude-nightly-audit.yml` — proactive static code review ("Claude Code Audit")
 
-Every third night, reviewing everything merged since its last successful run, plus a
-whole-codebase sweep when the last successful one is over 8 days old (every third turn). Fans
-out one **read-only** Claude job per dimension — **correctness (the "fail loudly" rule), docs,
-tests, features** — then files **one issue per defect**, labelled `weekly-audit`, deduplicated
-against the whole open backlog. The run summary goes to the job summary, not an issue.
-New issues marked auto-fixable go straight to the auto-fix job, up to 5 a run, and a human
-reviews the PR it opens. Others wait for a maintainer to add the `bug` label.
+Every third night. Each reviewer lens reviews everything merged since that reviewer last
+completed a run, plus a whole-codebase sweep when that reviewer's last successful deep sweep is
+over 8 days old (every third turn). A lens cut off by its turn ceiling fails its job after
+uploading findings, so only that reviewer rolls back next turn; synthesis still files partial
+findings. Repeated deep-sweep cutoffs back off to a capped normal window and retry deep after the
+backoff window. Fans out one **read-only** Claude job per dimension: **correctness (the "fail
+loudly" rule), docs, tests, features**. Then files **one issue per defect**, labelled
+`weekly-audit`, deduplicated against the whole open backlog. The run summary goes to the job
+summary, not an issue. New issues marked auto-fixable go straight to the auto-fix job, up to 5 a
+run, and a human reviews the PR it opens. Others wait for a maintainer to add the `bug` label.
 
 ## 5. `claude-security-audit.yml` — proactive security review
 
