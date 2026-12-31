@@ -3,6 +3,7 @@
 
 #include <gaia/claude_compat.h>
 #include "gaia/agent.h"
+#include "gaia/sse_parser.h"
 #include "gaia/context_eviction.h"
 #include "gaia/context_load.h"
 #include "gaia/file_changes.h"
@@ -53,6 +54,8 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
+#include <tuple>
 #include <utility>
 
 namespace gaia {
@@ -843,9 +846,10 @@ struct ReplyLimitReached : std::runtime_error {
 /// A model call kept failing and the time limit leaves no room for another try: the turn stops
 /// for time, as it would had the call succeeded, not as an error.
 struct TimeLimitReached : std::runtime_error {
-    explicit TimeLimitReached(const std::string& what, std::string partial = "")
-        : std::runtime_error(what), partial(std::move(partial)) {}
+    explicit TimeLimitReached(const std::string& what, std::string partial = "", UsageStats usage = {})
+        : std::runtime_error(what), partial(std::move(partial)), usage(usage) {}
     std::string partial;  // the text of a reply still streaming when the time came
+    UsageStats usage;
 };
 
 /// A streamed reply stopped because its reasoning passed cfg.reasoningBudget before any answer.
@@ -1208,42 +1212,55 @@ std::string assignedToolCallId() {
     return "call_gaia_" + std::to_string(++next);
 }
 
-struct MissingToolName : std::runtime_error {
-    explicit MissingToolName(UsageStats usage, std::string preamble = {})
-        : std::runtime_error("A call is missing a tool name in 'function.name'. No calls from this reply ran."),
-          usage(std::move(usage)), preamble(std::move(preamble)) {}
+struct InvalidToolBatch : std::runtime_error {
+    explicit InvalidToolBatch(UsageStats usage, const char* problem =
+                                 "A call is missing a tool name in 'function.name'. No calls from this reply ran.",
+                              std::string preamble = {}, bool draftShown = false)
+        : std::runtime_error(problem), usage(std::move(usage)), preamble(std::move(preamble)), draftShown(draftShown) {}
     UsageStats usage;
     std::string preamble;
+    bool draftShown;
 };
 
-void validateStreamedToolCalls(std::vector<ToolCall>& calls, const UsageStats& usage) {
+void validateToolBatch(std::vector<ToolCall>& calls, const UsageStats& usage) {
+    // A tool result refers to an ID. Two calls sharing one ID cannot be
+    // reconciled safely. Validate the entire reply before any write runs.
+    std::set<std::string> ids;
     for (auto& call : calls) {
-        if (call.name.find_first_not_of(" \t\r\n") == std::string::npos) throw MissingToolName(usage);
+        if (call.name.find_first_not_of(" \t\r\n") == std::string::npos) throw InvalidToolBatch(usage);
         if (call.id.empty()) call.id = assignedToolCallId();
+        if (!ids.insert(call.id).second) {
+            throw InvalidToolBatch(usage, "Two tool calls share an ID. Give every call in the reply a different ID. "
+                                          "No calls from this reply ran.");
+        }
     }
+}
+
+// Null and an empty list mean no calls. Other containers must be validated,
+// even an empty object accompanying text that looks like a final answer.
+bool hasToolBatch(const json& message) {
+    const auto calls = message.find("tool_calls");
+    return calls != message.end() && !calls->is_null() && (!calls->is_array() || !calls->empty());
 }
 
 /// Never echo a nameless call into history. A strict server will reject the next request.
 std::vector<ToolCall> parseToolCallsArray(const json& arr, const UsageStats& usage) {
     std::vector<ToolCall> calls;
     if (!arr.is_array()) {
-        throw std::runtime_error(
-            "Malformed LLM response: 'tool_calls' is a JSON " +
-            std::string(arr.type_name()) + ", expected an array.");
+        throw InvalidToolBatch(usage, "Expected an array in 'tool_calls'. No calls from this reply ran.");
     }
     calls.reserve(arr.size());
     for (const auto& entry : arr) {
-        if (entry.is_object()) {
-            const auto fn = entry.find("function");
-            if (fn == entry.end() || !fn->contains("name") || !(*fn)["name"].is_string() ||
-                (*fn)["name"].get_ref<const std::string&>().find_first_not_of(" \t\r\n") == std::string::npos) {
-                throw MissingToolName(usage);
-            }
+        if (!entry.is_object()) {
+            throw InvalidToolBatch(usage, "Each entry in 'tool_calls' must be an object. No calls from this reply ran.");
         }
-        const auto id = entry.is_object() ? entry.find("id") : entry.end();
-        const bool hasId = entry.is_object() && id != entry.end() && id->is_string() &&
-                           !id->get_ref<const std::string&>().empty();
-        if (entry.is_object() && !hasId) {
+        const auto fn = entry.find("function");
+        if (fn == entry.end() || !fn->contains("name") || !(*fn)["name"].is_string() ||
+            (*fn)["name"].get_ref<const std::string&>().find_first_not_of(" \t\r\n") == std::string::npos) {
+            throw InvalidToolBatch(usage);
+        }
+        const auto id = entry.find("id");
+        if (id == entry.end() || !id->is_string() || id->get_ref<const std::string&>().empty()) {
             json withId = entry;
             withId["id"] = assignedToolCallId();
             calls.push_back(ToolCall::fromJson(withId));
@@ -1251,6 +1268,7 @@ std::vector<ToolCall> parseToolCallsArray(const json& arr, const UsageStats& usa
             calls.push_back(ToolCall::fromJson(entry));
         }
     }
+    validateToolBatch(calls, usage);
     return calls;
 }
 
@@ -1274,8 +1292,21 @@ bool hasReasoningText(const json& message) {
     return false;
 }
 
-StreamSummary summarizeStream(const std::string& raw) {
+// A missing breakdown is different from zero. No reasoning text is logged.
+void observeReasoningCount(const json& response, std::optional<int>& count) {
+    const auto usage = response.find("usage");
+    if (usage == response.end() || !usage->is_object()) return;
+    const auto details = usage->find("completion_tokens_details");
+    if (details == usage->end() || !details->is_object()) return;
+    const auto value = details->find("reasoning_tokens");
+    if (value == details->end() || !value->is_number_integer() || *value < 0 ||
+        *value > (std::numeric_limits<int>::max)()) return;
+    count = (std::max)(count.value_or(0), value->get<int>());
+}
+
+StreamSummary summarizeStream(const std::string& raw, std::optional<int>& reasoningTokens) {
     StreamSummary summary;
+    detail::ReplyUsage counters;
     json serverContext;  // on the final choice event, ahead of the usage one
     for (size_t pos = 0; pos < raw.size();) {
         size_t end = raw.find('\n', pos);
@@ -1285,40 +1316,30 @@ StreamSummary summarizeStream(const std::string& raw) {
         if (line.rfind("data:", 0) != 0) continue;
         const json event = parseBoundedJsonOrDiscarded(line.substr(5));
         if (!event.is_object()) continue;
-        if (event.contains("usage") && event["usage"].is_object()) summary.usage = extractUsage(event);
+        if (event.contains("usage")) counters.observe(event["usage"]);
         if (const auto context = event.find("x_lemonade_context"); context != event.end()) serverContext = *context;
+        observeReasoningCount(event, reasoningTokens);
         const auto choices = event.find("choices");
         if (choices == event.end() || !choices->is_array() || choices->empty()) continue;
         const json& choice = (*choices)[0];
         if (!choice.is_object()) continue;
         const auto finish = choice.find("finish_reason");
-        if (finish != choice.end() && finish->is_string()) summary.finishReason = finish->get<std::string>();
+        if (finish != choice.end() && finish->is_string() && !finish->get_ref<const std::string&>().empty()) {
+            summary.finishReason = finish->get<std::string>();
+        }
         const auto delta = choice.find("delta");
         if (delta == choice.end() || !delta->is_object()) continue;
         if (hasReasoningText(*delta)) summary.reasoned = true;
     }
+    summary.usage = counters.counts();
     readServerContext(serverContext, summary.usage);
     return summary;
 }
 
 UsageStats extractUsage(const json& responseJson) {
-    UsageStats usage;
-    if (responseJson.contains("usage") && responseJson["usage"].is_object()) {
-        const auto& u = responseJson["usage"];
-        // Some servers send null for a count they don't keep.
-        const auto count = [](const json& from, const char* key) {
-            const auto it = from.find(key);
-            return it != from.end() && it->is_number() ? it->get<int>() : 0;
-        };
-        usage.promptTokens = count(u, "prompt_tokens");
-        usage.completionTokens = count(u, "completion_tokens");
-        usage.totalTokens = count(u, "total_tokens");
-        const auto details = u.find("prompt_tokens_details");
-        if (details != u.end() && details->is_object()) {
-            usage.cachedTokens = count(*details, "cached_tokens");
-        }
-        usage.peakContextTokens = usage.promptTokens + usage.completionTokens;
-    }
+    detail::ReplyUsage counters;
+    if (responseJson.contains("usage")) counters.observe(responseJson["usage"]);
+    auto usage = counters.counts();
     if (const auto context = responseJson.find("x_lemonade_context"); context != responseJson.end()) {
         readServerContext(*context, usage);
     }
@@ -1455,6 +1476,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                                 const std::vector<std::string>& newFiles, const ChatSampling* sampling) {
     lastReasoning_.clear();
     lastReasoningField_.clear();
+    replyTrace_ = {};
     lastToolSchemaBytes_ = 0;
     // The tool's own deadline also covers waiting for a model and loading it.
     struct ClearCutoff {
@@ -1549,6 +1571,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         const int window = size > 0 ? size : turnWindowRetry_.size;
         requestBody["max_tokens"] = std::min(cfg.replyTokenLimit(), std::max(1, window / 2));
     }
+    replyTrace_.limit = requestBody["max_tokens"].get<int>();
     requestBody["temperature"] = cfg.temperature;
     if (!cfg.reasoningEffort.empty()) requestBody["reasoning_effort"] = cfg.reasoningEffort;
     if (!thinkingOverride && sampling) thinkingOverride = sampling->enableThinking;
@@ -1572,6 +1595,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         requestBody["chat_template_kwargs"] = {{"enable_thinking", sideCallTimeoutSec_ > 0 ? false : *thinking}};
     }
 
+    if (requestBody.contains("reasoning_effort")) replyTrace_.effort = requestBody["reasoning_effort"];
     json msgArray = json::array();
 
     // Add system message
@@ -1582,6 +1606,9 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     // Add conversation messages
     for (const auto& msg : messages) {
         msgArray.push_back(msg.toJson());
+        if (msg.role == MessageRole::ASSISTANT && msg.reasoning) {
+            replyTrace_.priorReasoningBytes += msg.reasoning->size();
+        }
     }
 
     if (cfg.showPrompts) {
@@ -1637,6 +1664,15 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                   << ", native_tools=" << (requestBody.contains("tools") ? "yes" : "no")
                   << std::endl;
     }
+
+    // Use the same bounded correction as a malformed batch decoded here.
+    // The server diagnostic can quote a command. Never echo it into the prompt.
+    const auto rejectedCall = [&](const std::exception& failure) -> std::optional<UsageStats> {
+        if (!nativeTools || cfg.toolChoice == "none" || !requestBody.contains("tools")) return std::nullopt;
+        return detail::rejectedToolCall(failure);
+    };
+    constexpr auto kRejectedCall = "The server could not parse the tool calls. None ran. "
+                                   "Use one call for the next unfinished step. Do not repeat successful work.";
 
     int timeoutSec =
         requestTimeout_ ? std::clamp(requestTimeout_(), 1, LEMONADE_REQUEST_TIMEOUT) : LEMONADE_REQUEST_TIMEOUT;
@@ -1705,6 +1741,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         std::string reasonedText;
         bool acted = false;
         const size_t budgetBytes = cfg.reasoningBudget > 0 ? static_cast<size_t>(cfg.reasoningBudget) * 4 : 0;
+        replyTrace_.budget = cfg.reasoningBudget;
         reasoningStopped_ = false;
         auto nextReport = std::chrono::steady_clock::now();  // the first piece says reasoning began
         auto countReasoning = [&](const std::string& piece) {
@@ -1721,6 +1758,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         lemonade_.setReasoningCallback([&](const std::string& piece) {
             if (!firstPieceAt_) firstPieceAt_ = std::chrono::steady_clock::now();
             reasonedBytes += piece.size();
+            replyTrace_.reasoningBytes = reasonedBytes;
             // Kept to send back with the reply; past 256 KB (a runaway), the latest part.
             if (cfg.resendReasoning) {
                 lastReasoning_ += piece;
@@ -1756,6 +1794,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         lemonade_.setToolCallCallback([this, &drafts, nativeTools, &acted](const ToolCall& call) {
             acted = true;
             reasoningStopped_ = false;  // a tool call has begun: never stopped now
+            if (!replyTrace_.firstTool) replyTrace_.firstTool = std::chrono::steady_clock::now();
             if (!firstPieceAt_) firstPieceAt_ = std::chrono::steady_clock::now();
             if (nativeTools) drafts.onToolCall(call);
         });
@@ -1773,17 +1812,20 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         // A stopped reply still cost its whole prompt and what it reasoned: the server's count when the
         // stream sent one, else about four bytes a token of each.
         const auto stoppedUsage = [&](UsageStats sent) {
-            if (sent.totalTokens > 0 || sent.promptTokens > 0) return sent;
-            UsageStats about;
-            about.estimated = true;
-            about.promptTokens = static_cast<int>(requestBody.dump().size() / 4);
-            about.completionTokens = static_cast<int>(reasonedBytes / 4);
-            about.totalTokens = about.promptTokens + about.completionTokens;
-            about.peakContextTokens = about.totalTokens;
-            return about;
+            if (!sent.incomplete && (sent.totalTokens > 0 || sent.promptTokens > 0)) return sent;
+            // A running tally can precede most of the reasoning. The turn budget
+            // still covers that work. Only the provider's part counts as measured.
+            sent.measuredPart = sent.reported();
+            sent.estimated = true;
+            if (sent.promptTokens == 0) sent.promptTokens = static_cast<int>(requestBody.dump().size() / 4);
+            sent.completionTokens = (std::max)(sent.completionTokens, static_cast<int>(reasonedBytes / 4));
+            sent.totalTokens = (std::max)(sent.totalTokens, sent.promptAndCompletion());
+            sent.peakContextTokens = (std::max)(sent.peakContextTokens, sent.totalTokens);
+            return sent;
         };
         lemonade_.setMaxToolCallsPerReply(nativeTools ? kMaxStreamedToolCallsPerReply : 0);
         StreamSummary toolSummary;
+        bool invalidToolList = false;
         try {
             rawResponse = lemonade_.chatCompletionsStreaming(
                 requestBody,
@@ -1799,25 +1841,54 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                 },
                 streamedToolCalls,
                 timeoutSec,
-                silenceSec
+                silenceSec,
+                invalidToolList
             );
-            if (nativeTools && !streamedToolCalls.empty()) {
-                toolSummary = summarizeStream(rawResponse);
-                validateStreamedToolCalls(streamedToolCalls, toolSummary.usage);
+            if (nativeTools && (invalidToolList || !streamedToolCalls.empty())) {
+                toolSummary = summarizeStream(rawResponse, replyTrace_.reasoningTokens);
+                if (invalidToolList) {
+                    throw InvalidToolBatch(toolSummary.usage,
+                        "Expected a list of objects in 'tool_calls'. No calls from this reply ran.");
+                }
+                validateToolBatch(streamedToolCalls, toolSummary.usage);
             }
+        } catch (const InvalidToolBatch& invalid) {
+            // Validation happens after the whole reply arrives. A stop during
+            // its final chunk must not replace the provider's counts with an
+            // estimate or make the client retry a completed request.
+            auto shown = stripReasoning(accumulated);
+            replyBegan_ = acted || draftShown || !shown.empty();
+            if (!accumulated.empty() && !cancelRequested()) console_->printStreamEnd();
+            if (cfg.headless || (shown.empty() && !draftShown)) throw;
+            throw InvalidToolBatch(invalid.usage, invalid.what(), std::move(shown), draftShown);
         } catch (const std::exception& e) {
             auto shown = stripReasoning(accumulated);
             const bool visible = draftShown || !shown.empty();
+            const auto rejected = rejectedCall(e);
+            // Keep terminal counts even if Stop arrived in the same network read.
+            // Only an interactive answer already on screen takes the partial-reply path.
+            if (rejected && (cfg.headless || draftShown || !visible || cancelRequested() || pastCallCutoff())) {
+                if (!accumulated.empty() && !cancelRequested()) console_->printStreamEnd();
+                if (cfg.headless) throw InvalidToolBatch(*rejected, kRejectedCall);
+                throw InvalidToolBatch(*rejected, kRejectedCall, std::move(shown), draftShown);
+            }
             replyBegan_ = acted || visible;
+            const auto* stopped = dynamic_cast<const CancelledChatStream*>(&e);
+            const auto* cut = dynamic_cast<const IncompleteChatStream*>(&e);
+            auto streamUsage = stopped ? stopped->usage : cut ? cut->usage : UsageStats{};
             if (pastCallCutoff() && !cancelRequested()) {
                 if (!accumulated.empty()) console_->printStreamEnd();
-                throw TimeLimitReached("the model was still replying when the time limit came", accumulated);
+                // A deadline before dispatch leaves the previous total exact.
+                if (!stopped && !cut && !dynamic_cast<const HttpCancelledBeforeSend*>(&e)) {
+                    streamUsage.markIncomplete();
+                }
+                throw TimeLimitReached("the model was still replying when the time limit came", accumulated, streamUsage);
             }
             if (reasoningStopped_.exchange(false) && !cancelRequested() && accumulated.empty() && !acted) {
                 throw ReasoningBudgetSpent("stopped after about " + std::to_string(reasonedBytes / 4) +
                                                " tokens of reasoning with no answer or tool call",
                                            static_cast<int>(reasonedBytes / 4), reasoningTail(reasonedText, kTailBytes),
-                                           stoppedUsage(UsageStats{}));
+                                           stoppedUsage(streamUsage));
             }
             // A flood of tool calls is a discarded reply, whatever text came with it.
             if (dynamic_cast<const ToolCallFlood*>(&e)) {
@@ -1826,13 +1897,6 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             }
             if (cancelRequested()) throw;
             if (!accumulated.empty()) console_->printStreamEnd();
-            const auto* missing = dynamic_cast<const MissingToolName*>(&e);
-            // A complete reply can be corrected after its preamble. A file draft
-            // would be shown twice if the model sent the batch again.
-            if (missing && (cfg.headless || !draftShown)) {
-                if (cfg.headless || shown.empty()) throw;
-                throw MissingToolName(missing->usage, std::move(shown));
-            }
             if (!visible) {
                 const auto* http = dynamic_cast<const HttpError*>(&e);
                 if (accumulated.empty() || (http && http->transport() == TransportFailure::EndedEarly)) throw;
@@ -1840,15 +1904,14 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             const std::string dropped = providerDropCause(e, cfg);
             // Only thinking had arrived: no answer text would repeat, so it can be sent again.
             if (!dropped.empty() ? !visible : !replyBegan_ && localEngineDied(e, cfg)) throw;
-            const auto* broken = dynamic_cast<const IncompleteChatStream*>(&e);
-            const auto usage = broken ? broken->usage : missing ? missing->usage : UsageStats{};
             throw PartialStreamError(
                 // Unattended, nobody saw the text, and the request is sent again.
                 cfg.headless ? std::string("The model's reply was cut off before it was finished (") + e.what() + ")"
                              : std::string("The model's reply was cut off after part of it was already shown (") + e.what() +
                                    "). The request was not sent again, because the text already shown would repeat. "
                                    "Check the connection to the model server, then send your message again.",
-                accumulated, dropped.empty() ? replyCutCause(e, cfg.baseUrl) : dropped, !dropped.empty(), usage);
+                accumulated, dropped.empty() ? replyCutCause(e, cfg.baseUrl) : dropped, !dropped.empty(),
+                rejected.value_or(streamUsage));
         }
 
         // The whole stream may arrive before the stop is seen. Past the budget with no answer and no
@@ -1857,7 +1920,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             throw ReasoningBudgetSpent("stopped after about " + std::to_string(reasonedBytes / 4) +
                                            " tokens of reasoning with no answer or tool call",
                                        static_cast<int>(reasonedBytes / 4), reasoningTail(reasonedText, kTailBytes),
-                                       stoppedUsage(summarizeStream(rawResponse).usage));
+                                       stoppedUsage(summarizeStream(rawResponse, replyTrace_.reasoningTokens).usage));
         }
 
         if (!lastReasoning_.empty()) {
@@ -1885,7 +1948,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
 
         if (!accumulated.empty()) {
             console_->printStreamEnd();
-            const StreamSummary summary = summarizeStream(rawResponse);
+            const StreamSummary summary = summarizeStream(rawResponse, replyTrace_.reasoningTokens);
             return {accumulated, summary.usage, {}, summary.finishReason};
         }
 
@@ -1895,6 +1958,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         if (!rawResponse.empty()) {
             try {
                 const json responseJson = parseBoundedJson(rawResponse);
+                observeReasoningCount(responseJson, replyTrace_.reasoningTokens);
                 if (responseJson.contains("choices") && !responseJson["choices"].empty()) {
                     const auto& choice = responseJson["choices"][0];
                     if (choice.contains("message") && choice["message"].is_object()) {
@@ -1902,9 +1966,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                         const auto reason = choice.find("finish_reason");
                         const auto finish = reason != choice.end() && reason->is_string()
                                                 ? reason->get<std::string>() : std::string();
-                        if (nativeTools && message.contains("tool_calls")
-                            && !message["tool_calls"].is_null()
-                            && !message["tool_calls"].empty()) {
+                        if (nativeTools && hasToolBatch(message)) {
                             return nativeReply(responseJson, message, finish);
                         }
                         if (message.contains("content") && message["content"].is_string() &&
@@ -1920,7 +1982,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             } catch (const std::runtime_error&) {
                 throw; // malformed tool_calls — surface it, don't fall through
             } catch (const json::exception&) {
-                summary = summarizeStream(rawResponse);
+                summary = summarizeStream(rawResponse, replyTrace_.reasoningTokens);
             }
         }
 
@@ -1944,10 +2006,16 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     std::string responseBody;
     try {
         responseBody = lemonade_.chatCompletions(requestBody, timeoutSec);
-    } catch (const std::exception&) {
-        if (pastCallCutoff() && !cancelRequested()) {
+    } catch (const std::exception& e) {
+        const bool cancelled = cancelRequested();
+        if (cancelled || pastCallCutoff()) {
+            // Stop can arrive while decoding an error that has already been billed.
+            if (const auto usage = detail::chatErrorUsage(e)) countDiscarded(*usage);
+            else if (!dynamic_cast<const HttpCancelledBeforeSend*>(&e)) discardedUsage_.markIncomplete();
+            if (cancelled) throw;
             throw TimeLimitReached("the model had not replied when the time limit came");
         }
+        if (const auto rejected = rejectedCall(e)) throw InvalidToolBatch(*rejected, kRejectedCall);
         throw;
     }
 
@@ -1961,13 +2029,16 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                                  " | body: " + preview);
     }
 
+    observeReasoningCount(responseJson, replyTrace_.reasoningTokens);
     if (responseJson.contains("choices") && !responseJson["choices"].empty()) {
         const auto& choice = responseJson["choices"][0];
-        if (cfg.resendReasoning && choice.is_object() && choice.contains("message") &&
+        if ((cfg.resendReasoning || stepLogger_) && choice.is_object() && choice.contains("message") &&
             choice["message"].is_object()) {
             for (const char* key : {"reasoning_content", "reasoning"}) {
                 const auto r = choice["message"].find(key);
                 if (r != choice["message"].end() && r->is_string() && !r->get_ref<const std::string&>().empty()) {
+                    replyTrace_.reasoningBytes = r->get_ref<const std::string&>().size();
+                    if (!cfg.resendReasoning) break;
                     lastReasoning_ = r->get<std::string>();
                     lastReasoningField_ = key;
                     break;
@@ -1986,9 +2057,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             // Gated on nativeTools — a server that volunteers tool_calls we did
             // not request must not knock an opted-out agent off the prompt-JSON
             // path (its `content` is still the answer we want).
-            if (nativeTools && message.contains("tool_calls")
-                && !message["tool_calls"].is_null()
-                && !message["tool_calls"].empty()) {
+            if (nativeTools && hasToolBatch(message)) {
                 return nativeReply(responseJson, message, finish);
             }
             const bool reasoned = hasReasoningText(message);
@@ -2215,18 +2284,6 @@ bool namesReasoningEffort(const HttpError& e) {
     return false;
 }
 
-// Many lines of comma- or tab-separated values: rows copied out of a data file.
-bool looksLikePastedRows(const std::string& text) {
-    std::string t = text;
-    for (size_t at; (at = t.find("\\n")) != std::string::npos;) t.replace(at, 2, "\n");
-    size_t rows = 0, start = 0;
-    for (size_t end; (end = t.find('\n', start)) != std::string::npos; start = end + 1) {
-        const std::string line = t.substr(start, end - start);
-        if (std::count(line.begin(), line.end(), ',') + std::count(line.begin(), line.end(), '\t') >= 2) ++rows;
-    }
-    return rows >= 10;
-}
-
 // A reply made of a model's unused special tokens (`<unused49><unused49>...`) is noise from a
 // server whose copy of the model went bad, never an answer.
 bool isPlaceholderRun(const std::string& text) {
@@ -2315,7 +2372,7 @@ size_t shedReasoning(std::vector<Message>& messages, size_t need) {
 
 // True when a reply cut off for length stopped because the window was full, not at its own limit.
 bool filledTheWindow(const UsageStats& usage, const AgentConfig& cfg, long window) {
-    const long used = static_cast<long>(usage.promptTokens) + usage.completionTokens;
+    const auto used = usage.promptAndCompletion();
     return window > 0 && usage.promptTokens > 0 && usage.completionTokens < cfg.replyTokenLimit() &&
            used >= window - window / 50;
 }
@@ -2528,6 +2585,15 @@ std::string stripToolCallMarkup(const std::string& text) {
     return kept.substr(first, kept.find_last_not_of(" \t\r\n") + 1 - first);
 }
 
+void Agent::countDiscarded(const UsageStats& usage) {
+    const auto spent = chargedTokens(usage);
+    budget_.addTokens(spent);
+    if (paidBy_) paidBy_->addTokens(spent);
+    if (usage.promptTokens <= 0) discardedUsage_.markIncomplete();
+    discardedUsage_ += usage;
+    if (spent) logStep({{"kind", "discarded_reply"}, {"usage", usage.toJson()}});
+}
+
 Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                                          std::multimap<std::string, std::string>& originals,
                                          detail::VisibleFileReads& fileReads, const std::string& sysPrompt,
@@ -2579,16 +2645,13 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
     const auto windowFull = [&](const UsageStats& usage) {
         return filledTheWindow(usage, cfg, turnWindow(cfg, runsOnHostedProvider(cfg)));
     };
-    const auto countDiscarded = [&](const UsageStats& usage) {
-        const auto spent = chargedTokens(usage);
-        budget_.addTokens(spent);
-        if (paidBy_) paidBy_->addTokens(spent);
-        discardedUsage_ += usage;
-    };
     bool sendLonger = false;  // a longer copy goes out from here on; the conversation keeps the original
     bool reloaded = false;
     bool creditChecked = false;
     for (;;) {
+        // A sliced-off reply can fill the turn budget even when freeing
+        // context would make another attempt possible. Check every resend.
+        if (turnTokenBudgetSpent()) throw std::runtime_error("Turn token limit reached before the next model request.");
         const auto attemptStarted = std::chrono::steady_clock::now();
         try {
             // Keep the ordinary request by reference. Only a crash retry needs a copy.
@@ -2641,9 +2704,21 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
             }
             return r;
         } catch (const std::exception& e) {
-            if (cancelRequested() || dynamic_cast<const TimeLimitReached*>(&e)) throw;
+            // Neither a deadline nor a user stop retries the request. Include
+            // any counts received before the stop exactly once in the turn.
+            if (const auto* timed = dynamic_cast<const TimeLimitReached*>(&e)) {
+                if (timed->usage.incomplete || timed->usage.promptTokens > 0 || timed->usage.totalTokens > 0) {
+                    countDiscarded(timed->usage);
+                }
+                throw;
+            }
+            if (const auto* stopped = dynamic_cast<const CancelledChatStream*>(&e)) {
+                countDiscarded(stopped->usage);
+                throw;
+            }
+            if (cancelRequested()) throw;
             // The loop asks again with a note; sent as it is, the reply would loop the same way.
-            if (dynamic_cast<const ToolCallFlood*>(&e) || dynamic_cast<const MissingToolName*>(&e)) throw;
+            if (dynamic_cast<const ToolCallFlood*>(&e) || dynamic_cast<const InvalidToolBatch*>(&e)) throw;
             if (const auto* spent = dynamic_cast<const ReasoningBudgetSpent*>(&e)) {
                 LlmResult cut;
                 cut.finishReason = "length";
@@ -3316,7 +3391,7 @@ std::string Agent::clippedOutput(const std::string& full, int maxChars, int id) 
 }
 
 std::string Agent::toolResultForModel(const std::string& tool, const json& toolArgs, const json& toolResult,
-                                      const AgentConfig& cfg) {
+                                      const AgentConfig& cfg, const std::shared_ptr<const detail::ToolFileStamp>& source) {
     namespace trs = tool_result_summary;
     const int maxChars = resultCharLimit(tool, cfg);
     const std::string full = resultText(toolResult);
@@ -3324,7 +3399,7 @@ std::string Agent::toolResultForModel(const std::string& tool, const json& toolA
     const std::string resolved = tools_.resolveName(tool);
     const std::string name = resolved.empty() ? tool : resolved;
     const auto files = document_sources::sources(name, toolResult);
-    const int id = storeToolOutput(full, files);
+    const int id = storeToolOutput(full, files, {}, source);
     const auto clip = [&] {
         return clippedOutput(full, maxChars, id) + document_sources::trailer(files);
     };
@@ -3439,20 +3514,24 @@ std::set<int> Agent::discardDocumentOutputs(const std::function<bool(const std::
     return removed;
 }
 
-int Agent::storeToolOutput(const std::string& text, const std::set<std::string>& files, const std::string& callId) {
+int Agent::storeToolOutput(const std::string& text, const std::set<std::string>& files, const std::string& callId,
+                           const std::shared_ptr<const detail::ToolFileStamp>& source, bool shortened) {
     std::lock_guard<std::mutex> lock(toolOutputsMutex_);
     // Every turn shortens the same old results again. A new id each time would change the start of the
     // conversation, and a local model would read all of it again before answering.
     for (auto& [id, use] : toolOutputUses_) {
-        if (use.callId != callId || toolOutputs_.at(id) != text) continue;
+        // Copies of a result share its stamp. A separate read gets a fresh one, even if the
+        // provider repeats a call id and the two files happen to contain identical text.
+        if (use.source != source || use.callId != callId || toolOutputs_.at(id) != text) continue;
         const auto sources = documentSources_.find(id);
         if (files != (sources == documentSources_.end() ? std::set<std::string>() : sources->second)) continue;
         use.turn = toolOutputTurn_;
+        if (shortened) use.shortened = true;
         return id;
     }
     const int id = nextToolOutputId_++;
     toolOutputs_[id] = text;
-    toolOutputUses_[id] = {callId, toolOutputTurn_};
+    toolOutputUses_[id] = {callId, toolOutputTurn_, shortened, source};
     if (!files.empty()) documentSources_[id] = files;
     trimToolOutputs();
     return id;
@@ -3497,7 +3576,6 @@ void Agent::trimToolOutputs() {
 void Agent::dropToolOutput(int id) {
     toolOutputs_.erase(id);
     toolOutputUses_.erase(id);
-    toolOutputSources_.erase(id);
     documentSources_.erase(id);
 }
 
@@ -3538,40 +3616,28 @@ std::vector<json> closingWrites(const std::vector<ToolCall>& calls, const std::s
 }
 }  // namespace
 
-std::filesystem::path Agent::stampFileSource(const json& toolArgs, const std::string& callId) {
+std::shared_ptr<const detail::ToolFileStamp> Agent::stampFileSource(const json& toolArgs) {
     const std::string path = paths::expandUser(pathArgument(toolArgs));
     if (path.empty()) return {};
     std::error_code ec;
     const auto p = std::filesystem::absolute(std::filesystem::u8path(path), ec);
     if (ec || !std::filesystem::is_regular_file(p, ec)) return {};
-    if (callId.empty()) return p;
-    FileStamp stamp{p.u8string(), std::filesystem::last_write_time(p, ec), 0};
+    detail::ToolFileStamp stamp{p.u8string(), std::filesystem::last_write_time(p, ec), 0};
     if (ec) return {};
     stamp.size = std::filesystem::file_size(p, ec);
     if (ec) return {};
-    std::lock_guard<std::mutex> lock(toolOutputsMutex_);
-    callStamps_[callId] = stamp;
-    return p;
+    return std::make_shared<const detail::ToolFileStamp>(std::move(stamp));
 }
 
-void Agent::rememberOutputSource(int id, const std::string& callId) {
-    std::lock_guard<std::mutex> lock(toolOutputsMutex_);
-    // The file as the call that produced this output left it, not as a later call did.
-    const auto it = callStamps_.find(callId);
-    if (it != callStamps_.end()) toolOutputSources_[id] = it->second;
-}
-
-std::string Agent::staleOutputReason(int id) const {
-    const auto it = toolOutputSources_.find(id);
-    if (it == toolOutputSources_.end()) return "";
+std::string detail::ToolFileStamp::staleReason() const {
     std::error_code ec;
-    const auto p = std::filesystem::u8path(it->second.path);
+    const auto p = std::filesystem::u8path(path);
     if (!std::filesystem::is_regular_file(p, ec) || ec) return "gone";
     const auto when = std::filesystem::last_write_time(p, ec);
     if (ec) return "";
-    const auto size = std::filesystem::file_size(p, ec);
+    const auto bytes = std::filesystem::file_size(p, ec);
     if (ec) return "";
-    return when != it->second.modified || size != it->second.size ? "changed" : "";
+    return when != modified || bytes != size ? "changed" : "";
 }
 
 size_t Agent::elideOldToolOutputs(std::vector<Message>& messages, size_t keepRecent,
@@ -3589,7 +3655,7 @@ size_t Agent::elideOldToolOutputs(std::vector<Message>& messages, size_t keepRec
     for (const auto index : toolIdx) {
         Message& m = messages[index];
         const auto files = document_sources::fromText(m.name.value_or(""), m.content);
-        const int id = storeToolOutput(m.content, files, m.toolCallId.value_or(""));
+        const int id = storeToolOutput(m.content, files, m.toolCallId.value_or(""), m.toolSource);
         const std::string stub = "[earlier output of " + m.name.value_or("tool") + " (" +
                                  std::to_string(m.content.size()) +
                                  " chars) removed to fit the context window; read_tool_output "
@@ -3616,7 +3682,7 @@ std::vector<size_t> Agent::resultsShortenedBefore(const std::vector<Message>& me
         const std::string callId = m.toolCallId.value_or("");
         const std::string body = m.content.substr(resultBodyOffset(m));
         for (const auto& [id, use] : toolOutputUses_) {
-            if (!use.shortened || use.callId != callId || toolOutputs_.at(id) != body) continue;
+            if (!use.shortened || use.source != m.toolSource || use.callId != callId || toolOutputs_.at(id) != body) continue;
             found.push_back(i);
             break;
         }
@@ -3624,12 +3690,94 @@ std::vector<size_t> Agent::resultsShortenedBefore(const std::vector<Message>& me
     return found;
 }
 
+namespace {
+std::vector<const ToolCall*> callsForResults(const std::vector<Message>& messages) {
+    // A provider may reuse an id in its next reply. Match only within the batch
+    // that produced each result, without copying large arguments into the map.
+    std::vector<const ToolCall*> calls(messages.size(), nullptr);
+    std::map<std::string_view, const ToolCall*> pending;
+    for (size_t i = 0; i < messages.size(); ++i) {
+        const auto& m = messages[i];
+        if (!isToolResultMessage(m)) {
+            pending.clear();
+            if (m.role != MessageRole::ASSISTANT) continue;
+            for (const auto& call : m.toolCalls) {
+                auto [it, added] = pending.emplace(call.id, &call);
+                if (!added) it->second = nullptr;  // an ambiguous id cannot label a result
+            }
+        } else if (m.toolCallId && !m.toolCallId->empty()) {
+            const auto it = pending.find(*m.toolCallId);
+            if (it == pending.end()) continue;
+            calls[i] = it->second;
+            pending.erase(it);
+        }
+    }
+    return calls;
+}
+
+// Views into a single transcript. Never copy a large result or save this index across turns.
+using ResultKey = std::tuple<std::string_view, std::string_view, std::string_view, std::string_view, std::string_view>;
+
+struct SavedRead {
+    std::string_view callId;
+    std::string_view body;
+};
+using SavedReads = std::map<const detail::ToolFileStamp*, SavedRead>;
+
+std::map<ResultKey, size_t> uniqueToolResults(const std::vector<Message>& messages, const SavedReads& saved = {}) {
+    std::map<ResultKey, size_t> index;
+    const auto calls = callsForResults(messages);
+    for (size_t i = 1; i < messages.size(); ++i) {
+        const auto& m = messages[i];
+        if (!isToolResultMessage(m)) continue;
+        const auto offset = resultBodyOffset(m);
+        const std::string_view text = m.content;
+        auto body = text.substr(offset);
+        // The agent may have kept only a stub to fit its history. The desktop kept the
+        // full result. Follow the local stamp, never an output id supplied in chat text.
+        if (const auto it = saved.find(m.toolSource.get()); it != saved.end()) {
+            const auto& read = it->second;
+            if (!read.body.empty() && read.callId == m.toolCallId.value_or("") &&
+                body != read.body && isEvictedStub(m.content.substr(offset))) {
+                body = read.body;
+            }
+        }
+        ResultKey key;
+        if (const auto* call = calls[i]; call && m.role == MessageRole::TOOL) {
+            const std::string_view name = m.name ? std::string_view(*m.name) : std::string_view{};
+            key = {call->id, call->name, call->arguments, name, body};
+        } else if (offset && messages[i - 1].role == MessageRole::ASSISTANT &&
+                   messages[i - 1].toolCalls.empty()) {
+            // Prompt-JSON calls have no id. Their assistant text carries the request.
+            key = {"", "", messages[i - 1].content, text.substr(0, offset), body};
+        } else {
+            continue;
+        }
+        auto [it, added] = index.emplace(key, i);
+        if (!added) it->second = messages.size();
+    }
+    return index;
+}
+
+void restoreToolSources(const std::vector<Message>& previous, std::vector<Message>& incoming, const SavedReads& saved) {
+    // The desktop returns the transcript as JSON. Only this chat knows which file version
+    // produced a result. Stamping it again now would bless old text after an edit.
+    if (incoming.empty() || std::none_of(previous.begin(), previous.end(),
+                                         [](const Message& m) { return m.toolSource != nullptr; })) return;
+    const auto old = uniqueToolResults(previous, saved);
+    for (const auto& [key, i] : uniqueToolResults(incoming)) {
+        if (i == incoming.size() || incoming[i].toolSource) continue;
+        const auto it = old.find(key);
+        if (it != old.end() && it->second != previous.size()) {
+            incoming[i].toolSource = previous[it->second].toolSource;
+        }
+    }
+}
+}  // namespace
+
 long Agent::evictToolOutputs(std::vector<Message>& messages, const std::vector<size_t>& indices,
                              std::multimap<std::string, std::string>& originals) {
-    std::map<std::string, std::string> argsById;
-    for (const auto& m : messages) {
-        for (const auto& call : m.toolCalls) argsById[call.id] = call.arguments;
-    }
+    const auto calls = callsForResults(messages);
     long freed = 0;
     for (const size_t i : indices) {
         Message& m = messages.at(i);
@@ -3639,21 +3787,14 @@ long Agent::evictToolOutputs(std::vector<Message>& messages, const std::vector<s
         if (what.empty() && at > 0) what = m.content.substr(13, at - 16);  // "[Result from X]: "
         if (what.empty()) what = "tool";
         const auto files = document_sources::fromText(what, body);
-        const int id = storeToolOutput(body, files, m.toolCallId.value_or(""));
-        {
-            std::lock_guard<std::mutex> lock(toolOutputsMutex_);
-            toolOutputUses_[id].shortened = true;
-        }
-        if (m.toolCallId) {
-            const auto it = argsById.find(*m.toolCallId);
-            rememberOutputSource(id, *m.toolCallId);
-            if (it != argsById.end() && !it->second.empty()) {
-                std::string args = it->second;
-                for (char& c : args) {
-                    if (c == '\n' || c == '\r') c = ' ';
-                }
-                what += " " + (args.size() > 100 ? utf8Clip(args, 99) + "..." : args);
+        const int id = storeToolOutput(body, files, m.toolCallId.value_or(""), m.toolSource, /*shortened=*/true);
+        if (const auto* call = calls[i]; call && !call->arguments.empty()) {
+            const auto& value = call->arguments;
+            std::string args = value.size() > 100 ? utf8Clip(value, 99) + "..." : value;
+            for (char& c : args) {
+                if (c == '\n' || c == '\r') c = ' ';
             }
+            what += " " + args;
         }
         // Say outright the text is absent: a small model otherwise answers from the stub.
         // Do not copy any part of the result into the stub. Even a short digest can contain
@@ -3760,11 +3901,12 @@ void Agent::registerBuiltinTools() {
                                       std::to_string(kMaxStoredToolOutputs) +
                                       ", and none from before a restart. Re-run the tool instead."}};
         }
-        const std::string stale = staleOutputReason(id);
+        const auto& stamp = toolOutputUses_.at(id).source;
+        const std::string stale = stamp ? stamp->staleReason() : "";
         if (stale == "changed") {
             return json{{"status", "error"},
                         {"error", "Stored output " + std::to_string(id) + " is out of date: " +
-                                      toolOutputSources_.at(id).path +
+                                      stamp->path +
                                       " changed after it was read. Run the tool again to read the file as it is now."}};
         }
         const std::string& full = it->second;
@@ -3791,7 +3933,7 @@ void Agent::registerBuiltinTools() {
         const auto source = documentSources_.find(id);
         if (source != documentSources_.end()) page[document_sources::kTag] = source->second;
         if (stale == "gone") {
-            page["note"] = toolOutputSources_.at(id).path + " no longer exists; this is the text it held when read.";
+            page["note"] = stamp->path + " no longer exists; this is the text it held when read.";
         }
         return page;
     };
@@ -4060,7 +4202,7 @@ Agent::CallOutcome Agent::callOutcome(const json& result, bool brokeOff) {
     return brokeOff ? CallOutcome::MayHaveActed : CallOutcome::DidNothing;
 }
 
-json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, const std::string& callId) {
+json Agent::executeTool(const std::string& toolName, const json& rawToolArgs) {
     // Too deep to copy or print: the registry refuses the call, and the record keeps no arguments.
     const bool deepArgs = !jsonDepthWithin(rawToolArgs);
     const ToolInfo* tool = nullptr;
@@ -4115,6 +4257,7 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, co
     const json& toolArgs = deepArgs ? rawToolArgs : limited;
     const json& recordedArgs = unwrapped ? limited["arguments"] : toolArgs;
     std::filesystem::path readPath;
+    std::shared_ptr<const detail::ToolFileStamp> source;
 
     auto startedOnDisk = std::filesystem::file_time_type::clock::now();
     double wall = 0.0;
@@ -4149,10 +4292,8 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, co
             auto output = tools_.executeTool(toolName, toolArgs);
             brokeOff = ToolRegistry::lastCallBrokeOff();
             // The host can switch to another chat's folder as soon as run() returns.
-            if (recordedName == "file_read" || !callId.empty()) {
-                auto path = stampFileSource(recordedArgs, callId);
-                if (recordedName == "file_read") readPath = std::move(path);
-            }
+            source = stampFileSource(recordedArgs);
+            if (recordedName == "file_read" && source) readPath = std::filesystem::u8path(source->path);
             return output;
         };
         result = toolRunner_ ? toolRunner_(tool, run) : run();
@@ -4184,7 +4325,7 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, co
                               std::move(output), std::min(toolApprovalWait_, wall),
                               executed, failure.value_or(""),
                               failure ? "" : shellCommandFailure(recordedName, result).value_or(""),
-                              std::move(readPath), callOutcome(result, brokeOff)});
+                              std::move(readPath), callOutcome(result, brokeOff), std::move(source)});
     onToolCallRecorded(turnToolCalls_.back());
     if (stepLogger_) {
         const ToolCallRecord& call = turnToolCalls_.back();
@@ -4841,12 +4982,10 @@ int loopPeriod(const ToolCallWindow& history,
         const json& argsJ = j == n - 1 ? toolArgs : history[static_cast<size_t>(j)].second;
         return argsI == argsJ;
     };
+    // Compare complete blocks, shortest first. A repeated element inside
+    // a batch (A B A C) doesn't make the whole batch a shorter cycle.
     for (int period = 1; period <= maxPeriod && period <= n; ++period) {
-        bool shorter = false;  // a repeat inside the block is a shorter period
-        for (int i = n - period; i < n && !shorter; ++i) {
-            for (int j = i + 1; j < n && !shorter; ++j) shorter = same(i, j);
-        }
-        if (shorter) continue;
+        if (n / period < maxConsecutiveRepeats) break;
         int repeats = 1;
         while (n - (repeats + 1) * period >= 0) {
             bool equal = true;
@@ -5220,11 +5359,15 @@ void Agent::setHistory(std::vector<Message> history) {
             }
         }
     }
-    {
-        std::lock_guard<std::mutex> lock(toolOutputsMutex_);
-        if (named >= nextToolOutputId_) nextToolOutputId_ = static_cast<int>(named) + 1;
+    std::scoped_lock lock(configMutex_, toolOutputsMutex_);
+    if (named >= nextToolOutputId_) nextToolOutputId_ = static_cast<int>(named) + 1;
+    SavedReads saved;
+    for (const auto& [id, use] : toolOutputUses_) {
+        if (!use.shortened || !use.source) continue;
+        auto [it, added] = saved.emplace(use.source.get(), SavedRead{use.callId, toolOutputs_.at(id)});
+        if (!added) it->second = {};  // Never guess between two versions.
     }
-    std::lock_guard<std::mutex> lock(configMutex_);
+    restoreToolSources(conversationHistory_, history, saved);
     priorReasoning_.clear();
     conversationHistory_ = std::move(history);
 }
@@ -5688,7 +5831,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         msg.role = MessageRole::TOOL;
         msg.name = document ? call.name : name;
         msg.toolCallId = std::move(id);
-        msg.content = toolResultForModel(*msg.name, document ? call.args : args, result, cfg);
+        msg.toolSource = call.source;
+        msg.content = toolResultForModel(*msg.name, document ? call.args : args, result, cfg, msg.toolSource);
         const bool readLines = call.executed && call.ok() && (call.name == "file_read" || call.name == "bash_execute") &&
                                fileReads.record(call.name, call.args, result, call.readPath, messages.size(), msg,
                                                 resultCharLimit(*msg.name, cfg));
@@ -5750,7 +5894,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         console_->printToolUsage(tc.name);
         console_->prettyPrintJson(toolArgs, "Tool Args");
         console_->startProgress("Executing " + tc.name);
-        json result = executeTool(tc.name, toolArgs, tc.id);
+        json result = executeTool(tc.name, toolArgs);
         console_->stopProgress();
         console_->printToolComplete();
         console_->prettyPrintJson(result, "Tool Result");
@@ -5908,7 +6052,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     long lastPromptTokens = 0;
     long lastContextTokens = 0;
     auto logLlmCall = [&](int step, std::chrono::steady_clock::time_point started, const LlmResult& r,
-                          int retries, int rateLimited) {
+                          int retries, int rateLimited, bool rejectedBatch = false) {
         const UsageStats& u = r.usage;
         // Lemonade counts the whole prompt, while usage can omit the cached prefix.
         lastPromptTokens = u.serverPromptTokens > 0 ? u.serverPromptTokens : (std::max)(u.promptTokens, 0);
@@ -5936,10 +6080,31 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (stepLogger_) {
             json line = llmCallLog.back();
             line["kind"] = "llm";
-            // A tool line after a reply with no native calls means the model wrote the call as text.
-            line["finish_reason"] = r.finishReason;
-            line["native_tool_calls"] = r.toolCalls.size();
-            line["reply_chars"] = r.content.size();
+            // Rejected calls never produced a complete result. Their sizes are unknown.
+            if (rejectedBatch) {
+                line["batch_rejected"] = true;
+            } else {
+                line["finish_reason"] = r.finishReason;
+                line["native_tool_calls"] = r.toolCalls.size();
+                line["reply_chars"] = r.content.size();
+                size_t argumentBytes = 0;
+                for (const auto& call : r.toolCalls) argumentBytes += call.arguments.size();
+                line["tool_argument_bytes"] = argumentBytes;
+            }
+            line["usage_estimated"] = u.estimated || u.incomplete;
+            line["reasoning_stopped"] = r.reasoningCapped;
+            if (replyTrace_.limit > 0) {
+                line["max_tokens"] = replyTrace_.limit;
+                line["reasoning_budget"] = replyTrace_.budget;
+                if (!replyTrace_.effort.is_null()) line["reasoning_effort"] = replyTrace_.effort;
+                if (replyTrace_.reasoningTokens) line["reasoning_tokens"] = *replyTrace_.reasoningTokens;
+                line["reasoning_bytes"] = replyTrace_.reasoningBytes;
+                line["prior_reasoning_bytes"] = replyTrace_.priorReasoningBytes;
+                if (requestSentAt_ && replyTrace_.firstTool && *replyTrace_.firstTool >= *requestSentAt_) {
+                    const auto elapsed = *replyTrace_.firstTool - *requestSentAt_;
+                    line["first_tool_s"] = std::round(std::chrono::duration<double>(elapsed).count() * 1000) / 1000;
+                }
+            }
             stepLogger_(line);
         }
     };
@@ -6439,6 +6604,19 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         }
         return false;
     };
+    const auto timeForStep = [&] {
+        const auto left = turnTimeLeft(true);
+        return !left || *left > std::chrono::steady_clock::duration::zero();
+    };
+    // A rejected batch still consumed a model call, including during the last save.
+    auto logRejectedBatch = [&](const InvalidToolBatch& invalid, std::chrono::steady_clock::time_point started,
+                                int retries, int rateLimited) {
+        LlmResult rejected;
+        rejected.content = invalid.preamble;
+        rejected.usage = invalid.usage;
+        totalUsage += rejected.usage;
+        logLlmCall(stepsTaken, started, rejected, retries, rateLimited, true);
+    };
     auto askForCorrectedCall = [&](const std::string& problem) {
         console_->printWarning("Malformed tool call: " + problem);
         if (++malformedStreak > 2) {
@@ -6662,6 +6840,16 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (stepLogger_) stepLogger_({{"kind", "review"}, {"step", stepsTaken}, {"unresolved", notes}});
         // Streamed text is already on screen; otherwise the note prints with the answer.
         if (cfg.streaming && !cfg.structuredEvents) console_->printWarning(notes);
+        if (unconfirmed && unconfirmed->leadWithEvidence) {
+            // Preserve the actual instructions and file paths without presenting
+            // an unsupported completion headline as the status of this turn.
+            const auto qualified = notes + "\n\nUnverified model summary\n\n" + answer;
+            if (!recheck && !messages.empty() && messages.back().role == MessageRole::ASSISTANT &&
+                messages.back().toolCalls.empty() && !messages.back().parts.has_value()) {
+                messages.back().content = qualified;
+            }
+            return qualified;
+        }
         return answer + "\n\n" + notes;
     };
     auto keepCheckedAnswer = [&] {
@@ -6999,6 +7187,12 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             if (thinkFirst && llmResult.finishReason == "length") thinkingCutOff = true;
         } catch (const std::exception& e) {
             if (!cfg.streaming) console_->stopProgress();
+            totalUsage += std::exchange(discardedUsage_, {});
+            const auto* invalid = dynamic_cast<const InvalidToolBatch*>(&e);
+            if (invalid) {
+                logRejectedBatch(*invalid, llmStarted, turnLlmRetries_ - retriesBefore,
+                                 turnRateLimited_ - rateLimitedBefore);
+            }
             if (cancelRequested()) {
                 halt(true);
                 break;
@@ -7041,19 +7235,25 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 messages.push_back(note);
                 continue;
             }
-            totalUsage += std::exchange(discardedUsage_, {});
-            if (const auto* missing = dynamic_cast<const MissingToolName*>(&e)) {
-                LlmResult rejected;
-                rejected.content = missing->preamble;
-                rejected.usage = missing->usage;
-                totalUsage += rejected.usage;
-                logLlmCall(stepsTaken, llmStarted, rejected, turnLlmRetries_ - retriesBefore,
-                           turnRateLimited_ - rateLimitedBefore);
-                if (!rejected.content.empty()) {
+            if (invalid) {
+                if (invalid->draftShown) {
+                    // Even a successful read would otherwise invite a closing summary
+                    // that could tell the user this rejected draft was saved.
+                    failureLog = "GAIA could not save the displayed draft.";
+                    finalAnswer = failureLog + " " + invalid->what() +
+                                  " The request was not repeated because the draft was already visible.";
+                    failed = true;
+                    break;
+                }
+                if (!invalid->preamble.empty()) {
                     Message kept;
                     kept.role = MessageRole::ASSISTANT;
-                    kept.content = std::move(rejected.content);
+                    kept.content = invalid->preamble;
                     messages.push_back(std::move(kept));
+                }
+                if (!timeForStep()) {
+                    stopReason = "time";
+                    break;
                 }
                 if (askForCorrectedCall(e.what())) continue;
                 break;
@@ -7147,15 +7347,18 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         std::string batchNote;
         if (!llmResult.toolCalls.empty() && llmResult.finishReason == "length") {
             const size_t sent = llmResult.toolCalls.size();
-            bool pastingRows = false;
+            bool runningCommand = false;
             bool writingFile = false;
             while (!llmResult.toolCalls.empty()) {
                 try {
                     llmResult.toolCalls.back().parsedArgs();
                     break;
                 } catch (const std::exception&) {
-                    pastingRows = pastingRows || looksLikePastedRows(llmResult.toolCalls.back().arguments);
-                    writingFile = writingFile || llmResult.toolCalls.back().name == "file_write";
+                    // The tool name survives a truncated JSON argument. Punctuation
+                    // in a partial file cannot tell us whether it was code or data.
+                    const auto& tool = llmResult.toolCalls.back().name;
+                    runningCommand = runningCommand || tool == "bash_execute";
+                    writingFile = writingFile || tool == "file_write";
                     llmResult.toolCalls.pop_back();
                 }
             }
@@ -7173,11 +7376,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                                  "parts: file_write its first part (a few hundred lines at most), then add each "
                                  "next part with file_write and append set to true.]";
                 }
-                if (pastingRows) {
-                    batchNote += " [The cut-off call was pasting rows of data. Don't copy a file's rows into a "
-                                 "command: a short script that opens the file is enough, for example python -c "
-                                 "\"import pandas as pd; df = pd.read_csv('data.csv'); "
-                                 "print(df.groupby('region')['revenue'].sum())\" with your file and column names.]";
+                if (runningCommand) {
+                    batchNote += " [Shorten the shell command. If it embeds input data, open the original file by "
+                                 "path instead of pasting rows of data. For a long program, write a script in "
+                                 "parts, then run it.]";
                 }
             }
             if (llmResult.toolCalls.empty()) {
@@ -7727,12 +7929,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
     // A final batch still spends a step. No extra work after a deadline, step cap, cancellation or review.
     std::vector<std::string> unsaved;
-    const auto timeToSave = [&] {
-        const auto left = turnTimeLeft(true);
-        return !left || *left > std::chrono::steady_clock::duration::zero();
-    };
     if (finalAnswer.empty() && (stopReason == "empty" || emptyStream || stopReason == "loop") &&
-        stepsTaken < stepsLimit && cfg.useNativeToolCalls() && !stopRequested() && timeToSave()) {
+        stepsTaken < stepsLimit && cfg.useNativeToolCalls() && !stopRequested() && timeForStep()) {
         unsaved = writableOutputs();
     }
     const bool triedSave = !unsaved.empty();
@@ -7751,8 +7949,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             ". Give each a simple valid result. Skip any you cannot complete. Never invent missing data.";
         budgetNotices.push_back(notice.content);
         messages.push_back(std::move(notice));
+        const auto started = std::chrono::steady_clock::now();
         try {
-            const auto started = std::chrono::steady_clock::now();
             AgentConfig saveCfg = cfg;
             saveCfg.streaming = false;  // a proposal is never the answer
             saveCfg.maxTokens = (std::min)(saveCfg.maxTokens, 4096);
@@ -7773,7 +7971,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             if (evictor) measuredBytes = historyBytes(messages) + prompt.size() + lastToolSchemaBytes_;
             reportContext(proposal.usage, messages, prompt, cfg);
             logLlmCall(stepsTaken, started, proposal, 0, 0);
-            if (!stopRequested() && timeToSave()) {
+            if (!stopRequested() && timeForStep()) {
                 // A length stop can interrupt the last call. Only an ensuing call confirms
                 // the previous one is finished. Validate the entire surviving batch before
                 // asking for approval, and never put the unfinished call in the history.
@@ -7790,7 +7988,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 for (size_t i = 0; i < args.size(); ++i) {
                     step_.at = i;
                     const auto& tc = proposal.toolCalls[i];
-                    if (stopRequested() || !timeToSave()) {
+                    if (stopRequested() || !timeForStep()) {
                         Message skipped;
                         skipped.role = MessageRole::TOOL;
                         skipped.name = tc.name;
@@ -7809,6 +8007,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                     }
                 }
             }
+        } catch (const InvalidToolBatch& e) {
+            logRejectedBatch(e, started, 0, 0);
+            console_->printWarning(std::string("Could not finish saving files: ") + e.what());
         } catch (const std::exception& e) {
             console_->printWarning(std::string("Could not finish saving files: ") + e.what());
         }
@@ -8267,7 +8468,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                            {"tool_calls", std::move(toolCallLog)}};
     totalUsage += std::exchange(discardedUsage_, {});
     totalUsage += sideUsage();
-    if (totalUsage.totalTokens > 0) {
+    if (totalUsage.totalTokens > 0 || totalUsage.estimated || totalUsage.incomplete) {
         result["usage"] = totalUsage.toJson();
     }
     // Any other ending (cancelled, error, a stop) never answered the events this turn took.

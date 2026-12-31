@@ -8,6 +8,7 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <exception>
 
 #include <thread>
 
@@ -700,6 +701,55 @@ TEST(AgentStreaming, ANamelessCallCountsAgainstTheTurnBudgetBeforeAskingAgain) {
     EXPECT_EQ(r["llm_calls"], 1);
 }
 
+TEST(AgentStreaming, AnEarlyZeroBeforeAnUnfinishedReplyAndItsRetryIsAMinimum) {
+    bench::MockLlmServer mock;
+    AgentConfig cfg = streamingCfgFor(mock);
+    cfg.headless = true;
+    cfg.llmRetries = 1;
+    const std::string initial =
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":73,\"completion_tokens\":0}}\n\n";
+    mock.pushSseStream(initial + streamedDelta({{"reasoning_content", "Thinking past the first count"}}));
+    const std::string finalCount =
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":30,\"completion_tokens\":3}}\n\n";
+    mock.pushSseStream(streamedDelta({{"content", "Done"}}, "stop") + finalCount + "data: [DONE]\n\n");
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const auto r = agent.processQuery("go");
+    ASSERT_EQ(mock.requestCount(), 2) << r.dump();
+    EXPECT_EQ(r.at("result"), "Done");
+    const auto& usage = r.at("usage");
+    ASSERT_TRUE(usage.value("estimated", false)) << usage;
+    EXPECT_EQ(usage.at("reported").at("input_tokens"), 103);
+    EXPECT_EQ(usage.at("reported").at("output_tokens"), 3);
+}
+
+TEST(AgentStreaming, LostTerminatorCountsCachedTokensOnceAlongsideTheSuccessfulRetry) {
+    bench::MockLlmServer mock;
+    AgentConfig cfg = streamingCfgFor(mock);
+    cfg.headless = true;
+    cfg.llmRetries = 1;
+    const auto callBody = json::parse(call("c1", "add", R"({"a":1,"b":2})"));
+    const std::string first =
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":20,\"prompt_tokens_details\":{\"cached_tokens\":8}}}\n\n";
+    const std::string emitted = "data: {\"choices\":[],\"usage\":{\"completion_tokens\":3}}\n\n";
+    mock.pushSseStream(streamedDelta(callBody["choices"][0]["message"], "tool_calls") + first + emitted + first);
+    const std::string second =
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":30,\"prompt_tokens_details\":{\"cached_tokens\":9}}}\n\n";
+    mock.pushSseStream(streamedDelta({{"content", "Done"}}, "stop") + second + emitted + emitted + "data: [DONE]\n\n");
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const auto r = agent.processQuery("go");
+    EXPECT_TRUE(agent.executed.empty());
+    ASSERT_EQ(mock.requestCount(), 2) << r.dump();
+    EXPECT_EQ(r.at("result"), "Done");
+    const auto& usage = r.at("usage");
+    EXPECT_EQ(usage.at("prompt_tokens"), 50);
+    EXPECT_EQ(usage.at("completion_tokens"), 6);
+    EXPECT_EQ(usage.at("total_tokens"), 56);
+    EXPECT_EQ(usage.at("cached_tokens"), 17);
+    EXPECT_FALSE(usage.value("estimated", false));
+}
+
 TEST(AgentStreaming, AnInterruptedCallCountsOnceAgainstTheBudgetBeforeARetry) {
     for (const bool malformed : {false, true}) {
         SCOPED_TRACE(malformed);
@@ -1248,20 +1298,47 @@ TEST(AgentResilience, ContextOverflowElidesOldOutputAndRetries) {
     EXPECT_EQ(stubs, 1) << "all but the two newest outputs are elided";
 }
 
+TEST(AgentResilience, AFullWindowCannotSpendPastTheTurnBudgetOnARetry) {
+    bench::MockLlmServer mock;
+    for (const char* id : {"c1", "c2", "c3"}) mock.pushResponse(call(id, "big", "{}"));
+    json partial = json::parse(answer("Cut short"));
+    partial["choices"][0]["finish_reason"] = "length";
+    partial["usage"] = {{"prompt_tokens", 31000}, {"completion_tokens", 1768}, {"total_tokens", 32768}};
+    mock.pushResponse(partial.dump());
+    mock.pushResponse(answer("Unexpected retry"));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.maxToolResultChars = 3000;
+    cfg.contextSize = 32768;
+    cfg.maxTokens = 4096;
+    cfg.maxTurnTokens = 20000;
+    cfg.headless = true;
+    cfg.contextEviction = "off";
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const auto result = agent.processQuery("go");
+    EXPECT_EQ(mock.requestCount(), 4);
+    EXPECT_EQ(result.at("status"), "incomplete") << result.dump();
+    EXPECT_EQ(result.at("stop_reason"), "token_limit_reached");
+    EXPECT_GE(result.at("usage").at("total_tokens").get<int>(), 32768);
+}
+
 // A reply that stopped because the window was full is asked for again with older output out of the
 // way; one that used its own limit is not the window's doing, so the history stays as it is.
 TEST(AgentResilience, AReplyCutOffByAFullWindowIsAskedAgainWithRoomMade) {
-    const auto cutOff = [](int prompt, int completion) {
+    const auto cutOff = [](long long prompt, int completion) {
         json r = json::parse(answer("Half of the ans"));
         r["choices"][0]["finish_reason"] = "length";
         r["usage"] = {{"prompt_tokens", prompt}, {"completion_tokens", completion},
                       {"total_tokens", prompt + completion}};
         return r.dump();
     };
-    for (const bool full : {true, false}) {
+    // A bad counter must never wrap to a negative sum, including on Windows.
+    for (const long long prompt : {31000LL, 9000LL, 3'000'000'000LL}) {
+        SCOPED_TRACE(prompt);
+        const bool full = prompt >= 31000;
         bench::MockLlmServer mock;
         for (const char* id : {"c1", "c2", "c3"}) mock.pushResponse(call(id, "big", "{}"));
-        mock.pushResponse(full ? cutOff(31000, 1768) : cutOff(9000, 4096));
+        mock.pushResponse(cutOff(prompt, full ? 1768 : 4096));
         for (int i = 0; i < 3; ++i) mock.pushResponse(answer("The whole answer."));  // checks may ask again
         AgentConfig cfg = cfgFor(mock);
         cfg.maxToolResultChars = 3000;
@@ -2939,6 +3016,59 @@ TEST(AgentResilience, StepLoggerSeesEachModelAndToolCallAsItHappens) {
     EXPECT_EQ(toolLine["args_bytes"], 13);
 }
 
+TEST(AgentResilience, StepLoggerCountsPrivateFieldsWithoutRetainingTheirText) {
+    bench::MockLlmServer mock;
+    json first = json::parse(answer("Done."));
+    first["usage"] = {{"prompt_tokens", 18}, {"completion_tokens", 7}, {"total_tokens", 25},
+                       {"completion_tokens_details", {{"reasoning_tokens", 5}}}};
+    first["choices"][0]["message"]["reasoning_content"] = "unlogged-123";
+    mock.pushResponse(first.dump());
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = false;
+    cfg.resendReasoning = false;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    std::vector<json> llm;
+    agent.setStepLogger([&](const json& step) {
+        if (step.value("kind", "") == "llm") llm.push_back(step);
+    });
+    EXPECT_EQ(agent.processQuery("go")["result"], "Done.");
+    ASSERT_EQ(llm.size(), 1u);
+    EXPECT_EQ(llm[0]["max_tokens"], json::parse(mock.receivedBodies()[0])["max_tokens"]);
+    EXPECT_EQ(llm[0]["reasoning_bytes"], 12);
+    EXPECT_EQ(llm[0]["reasoning_tokens"], 5);
+    EXPECT_EQ(llm[0]["prior_reasoning_bytes"], 0);
+    EXPECT_EQ(llm[0]["tool_argument_bytes"], 0);
+    EXPECT_FALSE(llm[0].contains("first_tool_s"));
+    EXPECT_EQ(llm[0].dump().find("unlogged-123"), std::string::npos);
+}
+
+TEST(AgentResilience, StepLoggerKeepsSplitCountsAndTheLastNonemptyStop) {
+    bench::MockLlmServer mock;
+    auto cfg = streamingCfgFor(mock);
+    cfg.reasoningEffort = "low";
+    auto first = delta({{"content", "Done."}}, "stop");
+    first["usage"] = {{"prompt_tokens", 120}, {"prompt_tokens_details", {{"cached_tokens", 100}}}};
+    auto second = delta(json::object(), "");
+    second["usage"] = {{"completion_tokens", 14}, {"completion_tokens_details", {{"reasoning_tokens", 0}}}};
+    mock.pushSseStream(sse({first, second, second, {{"usage", json::object()}}}));
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    std::vector<json> calls;
+    agent.setStepLogger([&](const json& item) {
+        if (item.value("kind", "") == "llm") calls.push_back(item);
+    });
+    const auto result = agent.processQuery("go");
+    EXPECT_EQ(result["result"], "Done.") << result;
+    ASSERT_EQ(calls.size(), 1u);
+    EXPECT_EQ(calls[0]["input_tokens"], 120);
+    EXPECT_EQ(calls[0]["cached_tokens"], 100);
+    EXPECT_EQ(calls[0]["output_tokens"], 14);
+    EXPECT_EQ(calls[0]["reasoning_tokens"], 0);
+    EXPECT_EQ(calls[0]["reasoning_effort"], "low");
+    EXPECT_EQ(calls[0]["finish_reason"], "stop");
+}
+
 TEST(AgentResilience, StepLoggerSaysWhatEachReplyAskedForAndWhyAToolFailed) {
     bench::MockLlmServer mock;
     mock.pushResponse(call("c1", "add", "{}"));
@@ -3105,11 +3235,11 @@ TEST(AgentResilience, AReplyOfPlaceholderTokensStopsTheTurnWithoutRetrying) {
     EXPECT_EQ(mock.requestCount(), 1) << "the same server would return the same noise";
 }
 
-TEST(AgentResilience, ACallCutOffWhilePastingRowsGetsAScriptExample) {
+TEST(AgentResilience, ACommandCutOffWhilePastingRowsGetsAFileBasedAlternative) {
     bench::MockLlmServer mock;
     std::string rows = "python -c \\\"import io\\ndata='''region,product,revenue\\n";
     for (int i = 0; i < 40; ++i) rows += "North,P" + std::to_string(i) + "," + std::to_string(i * 10) + "\\n";
-    const json fn = {{"name", "add"}, {"arguments", "{\"command\": \"" + rows}};
+    const json fn = {{"name", "bash_execute"}, {"arguments", "{\"command\": \"" + rows}};
     const json call = {{"id", "c1"}, {"type", "function"}, {"function", fn}};
     const json msg = {{"role", "assistant"}, {"content", nullptr}, {"tool_calls", json::array({call})}};
     const json cut = {{"choices", json::array({{{"message", msg}, {"finish_reason", "length"}}})}};
@@ -3120,12 +3250,17 @@ TEST(AgentResilience, ACallCutOffWhilePastingRowsGetsAScriptExample) {
     agent.processQuery("total the revenue");
     ASSERT_EQ(mock.receivedBodies().size(), 2u);
     EXPECT_NE(mock.receivedBodies()[1].find("pasting rows of data"), std::string::npos);
-    EXPECT_NE(mock.receivedBodies()[1].find("pd.read_csv"), std::string::npos);
+    EXPECT_NE(mock.receivedBodies()[1].find("open the original file by path"), std::string::npos);
+    EXPECT_NE(mock.receivedBodies()[1].find("write a script in parts"), std::string::npos);
+    EXPECT_EQ(mock.receivedBodies()[1].find("append set to true"), std::string::npos);
 }
 
 TEST(AgentResilience, AFileWriteCutOffIsToldToWriteInParts) {
     bench::MockLlmServer mock;
-    const json fn = {{"name", "file_write"}, {"arguments", "{\"path\": \"tests/test_big.py\", \"content\": \"import pytest\n"}};
+    // Repeated commas in source code used to trigger an unrelated spreadsheet hint.
+    std::string source = R"({"path":"renderer.js","content":")";
+    for (int i = 0; i < 20; ++i) source += "draw(x, y, z);\\n";
+    const json fn = {{"name", "file_write"}, {"arguments", source}};
     const json call = {{"id", "c1"}, {"type", "function"}, {"function", fn}};
     const json msg = {{"role", "assistant"}, {"content", nullptr}, {"tool_calls", json::array({call})}};
     const json cut = {{"choices", json::array({{{"message", msg}, {"finish_reason", "length"}}})}};
@@ -3137,6 +3272,7 @@ TEST(AgentResilience, AFileWriteCutOffIsToldToWriteInParts) {
     ASSERT_EQ(mock.receivedBodies().size(), 2u);
     EXPECT_NE(mock.receivedBodies()[1].find("append set to true"), std::string::npos);
     EXPECT_EQ(mock.receivedBodies()[1].find("pasting rows of data"), std::string::npos);
+    EXPECT_EQ(mock.receivedBodies()[1].find("pd.read_csv"), std::string::npos);
 }
 
 namespace {
@@ -3834,6 +3970,41 @@ std::string addCallSse() {
     return sse({delta(fields, "tool_calls")});
 }
 }  // namespace
+
+TEST(AgentStreaming, DuplicateIdsRejectTheBatchBeforeDispatchAndAllowACorrection) {
+    for (const bool stream : {false, true}) {
+        SCOPED_TRACE(stream);
+        bench::MockLlmServer mock;
+        auto cfg = stream ? streamingCfgFor(mock) : cfgFor(mock);
+        cfg.llmRetries = 0;
+        auto batch = json::parse(call("c1", "add", R"({"a":1,"b":2})"));
+        auto& message = batch["choices"][0]["message"];
+        auto& calls = message["tool_calls"];
+        calls[0]["index"] = 0;
+        auto other = calls[0];
+        other["index"] = 1;
+        other["function"]["arguments"] = R"({"a":3,"b":4})";
+        calls.push_back(other);
+        if (stream) {
+            mock.pushSseStream(streamedDelta(message, "tool_calls") + "data: [DONE]\n\n");
+            mock.pushSseStream(addCallSse());
+            mock.pushSseStream(streamedAnswer("The sum is 3."));
+        } else {
+            mock.pushResponse(batch.dump());
+            mock.pushResponse(call("c1", "add", R"({"a":1,"b":2})"));
+            mock.pushResponse(answer("The sum is 3."));
+        }
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        const auto result = agent.processQuery("add 1 and 2");
+        EXPECT_EQ(result["status"], "success") << result.dump();
+        EXPECT_EQ(agent.executed, std::vector<std::string>{"add"});
+        ASSERT_EQ(mock.requestCount(), 3);
+        EXPECT_NE(lastSent(mock, 1).find("share an ID"), std::string::npos);
+        const auto retry = json::parse(mock.receivedBodies().at(1))["messages"].dump();
+        EXPECT_EQ(retry.find(R"("id":"c1")"), std::string::npos);
+    }
+}
 
 TEST(AgentStreaming, ACompleteNamelessCallKeepsItsPreambleAndAsksForACorrection) {
     bench::MockLlmServer mock;
@@ -5004,14 +5175,73 @@ TEST(AgentReasoningBudget, AThinkPastTheBudgetIsStoppedAndTheModelAskedToAct) {
     cfg.reasoningBudget = 1000;  // about 4000 bytes
     ResilienceAgent agent(cfg);
     agent.initForTest();
+    std::vector<json> lines;
+    agent.setStepLogger([&](const json& step) {
+        if (step.value("kind", "") == "llm") lines.push_back(step);
+    });
     json r = agent.processQuery("go");
     EXPECT_EQ(r["result"], "Acted.") << r.dump();
+    ASSERT_EQ(lines.size(), 2u);
+    EXPECT_EQ(lines[0]["reasoning_budget"], 1000);
+    EXPECT_EQ(lines[0]["reasoning_stopped"], true);
+    EXPECT_EQ(lines[0]["usage_estimated"], true);
+    EXPECT_GT(lines[0]["reasoning_bytes"].get<size_t>(), 4000u);
+    EXPECT_EQ(lines[1]["reasoning_stopped"], false);
+    EXPECT_EQ(lines[1]["reasoning_bytes"], 2000);
     EXPECT_EQ(r["status"], "success");
     ASSERT_EQ(mock.requestCount(), 2);
     const std::string nudge = lastUserText(mock.receivedBodies()[1]);
     EXPECT_NE(nudge.find("Your reasoning ran past 1000 tokens"), std::string::npos) << nudge;
     EXPECT_NE(nudge.find("one tool call"), std::string::npos) << nudge;
     EXPECT_LT(nudge.size(), 250u) << "the ask rides along with every later step: " << nudge;
+}
+
+TEST(AgentReasoningBudget, TheCountBeforeAStopAndTheAnswerAreBothInTheMinimum) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    const auto tally = [](int input, int output) {
+        const json counted = {{"choices", json::array()},
+                              {"usage", {{"prompt_tokens", input}, {"completion_tokens", output}}}};
+        return "data: " + counted.dump() + "\n\n";
+    };
+    // More than one network read, so the budget interrupts the first stream before [DONE].
+    mock.pushSseStream(tally(73, 1100) + reasoningThen(400 * 1024, "LEAKED"));
+    std::string acted = reasoningThen(0, "Acted.");
+    acted.insert(acted.rfind("data: [DONE]"), tally(58, 2));
+    mock.pushSseStream(acted);
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.reasoningBudget = 1000;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const auto result = agent.processQuery("go");
+    ASSERT_EQ(result.at("result"), "Acted.") << result.dump();
+    ASSERT_EQ(mock.requestCount(), 2);
+    const auto& usage = result.at("usage");
+    ASSERT_TRUE(usage.value("estimated", false)) << usage.dump();
+    EXPECT_EQ(usage.at("reported").at("input_tokens"), 131);
+    EXPECT_EQ(usage.at("reported").at("output_tokens"), 1102);
+}
+
+TEST(AgentReasoningBudget, AnEarlyZeroDoesNotBuyAnotherRequestPastTheTurnLimit) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream("data: {\"choices\":[],\"usage\":{\"prompt_tokens\":73,\"completion_tokens\":0}}\n\n" +
+                       reasoningThen(400 * 1024, "LEAKED"));
+    mock.pushSseStream(reasoningThen(0, "Unexpected retry."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.reasoningBudget = 1000;
+    cfg.maxTurnTokens = 900;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const auto result = agent.processQuery("go");
+    ASSERT_EQ(mock.requestCount(), 1) << result.dump();
+    EXPECT_EQ(result.at("stop_reason"), "token_limit_reached");
+    const auto& usage = result.at("usage");
+    EXPECT_GE(usage.at("completion_tokens").get<int>(), 1000);
+    EXPECT_EQ(usage.at("reported").at("input_tokens"), 73);
+    EXPECT_EQ(usage.at("reported").at("output_tokens"), 0);
 }
 
 TEST(AgentReasoningBudget, AStoppedThinkWithNoCountIsNotReportedAsTheProvidersCount) {
@@ -5099,11 +5329,22 @@ TEST(AgentReasoningBudget, AReplyThatHasBegunToActIsNotStopped) {
     AgentConfig cfg = cfgFor(mock);
     cfg.streaming = true;
     cfg.reasoningBudget = 1000;
+    cfg.resendReasoning = true;
     ResilienceAgent agent(cfg);
     agent.initForTest();
+    std::vector<json> lines;
+    agent.setStepLogger([&](const json& step) {
+        if (step.value("kind", "") == "llm") lines.push_back(step);
+    });
     json r = agent.processQuery("go");
     EXPECT_EQ(r["result"], "Done.") << r.dump();
     EXPECT_EQ(mock.requestCount(), 2);
+    ASSERT_EQ(lines.size(), 2u);
+    EXPECT_TRUE(lines[0].contains("first_tool_s"));
+    EXPECT_EQ(lines[0]["tool_argument_bytes"], 7);
+    EXPECT_EQ(lines[0]["reasoning_bytes"], 20000);
+    EXPECT_FALSE(lines[1].contains("first_tool_s"));
+    EXPECT_EQ(lines[1]["prior_reasoning_bytes"], 20000);
     EXPECT_EQ(lastUserText(mock.receivedBodies()[1]).find("reasoning ran past"), std::string::npos);
 }
 
@@ -5872,13 +6113,19 @@ TEST(AgentHeadlessChecks, AModelCallEndsWithTheTimeLimit) {
     mock.pushDelayedResponse(answerReply("Too late."), 200, 9000);
     AgentConfig cfg = cfgFor(mock);
     cfg.headless = true;
+    cfg.stepBudgetNotices = false;  // Isolate the timed-out request from a separate closing answer.
     cfg.timeLimitSec = 3;
     ResilienceAgent agent(cfg);
     agent.initForTest();
     const auto started = std::chrono::steady_clock::now();
-    agent.processQuery("fix it");
+    const auto result = agent.processQuery("fix it");
     const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
     EXPECT_LT(took, 7.0) << "the call waited past the 3 s limit";
+    ASSERT_EQ(mock.requestCount(), 1);
+    EXPECT_EQ(result.value("stop_reason", ""), "time") << result.dump();
+    ASSERT_TRUE(result.contains("usage")) << result.dump();
+    EXPECT_TRUE(result.at("usage").value("estimated", false));
+    EXPECT_FALSE(result.at("usage").contains("reported"));
 }
 
 // A reply that keeps streaming never trips the read timeout: it is stopped at the time limit by
@@ -5886,13 +6133,14 @@ TEST(AgentHeadlessChecks, AModelCallEndsWithTheTimeLimit) {
 TEST(AgentHeadlessChecks, AReplyThatKeepsStreamingStopsAtTheTimeLimit) {
     bench::MockLlmServer mock;
     mock.enableSseStreaming(true);
-    std::vector<json> slow;
+    std::vector<json> slow{{{"choices", json::array()}, {"usage", {{"prompt_tokens", 41}, {"completion_tokens", 2}}}}};
     for (int i = 0; i < 60; ++i) slow.push_back(delta({{"reasoning_content", "thinking more "}}));
     std::string raw;
     for (const json& e : slow) raw += "data: " + e.dump() + "\n\n";
     raw += "data: [DONE]\n\n";
     mock.pushPacedSseStream(raw, 200);  // 12 s of steady streaming
-    mock.pushSseStream(sse({delta({{"content", "Stopped for time."}}, "stop")}));
+    const json counted = {{"choices", json::array()}, {"usage", {{"prompt_tokens", 24}, {"completion_tokens", 5}}}};
+    mock.pushSseStream(sse({delta({{"content", "Stopped for time."}}, "stop"), counted}));
     AgentConfig cfg = cfgFor(mock);
     cfg.headless = true;
     cfg.streaming = true;
@@ -5907,6 +6155,12 @@ TEST(AgentHeadlessChecks, AReplyThatKeepsStreamingStopsAtTheTimeLimit) {
     EXPECT_LT(took, 6.0) << "the stream ran past the 4 s limit: " << r.dump();
     EXPECT_EQ(r.value("stop_reason", ""), "time") << r.dump();
     EXPECT_EQ(r["result"], "Stopped for time.") << r.dump();
+    EXPECT_EQ(mock.requestCount(), 2);
+    EXPECT_TRUE(agent.executed.empty());
+    const auto& usage = r.at("usage");
+    ASSERT_TRUE(usage.value("estimated", false)) << usage.dump();
+    EXPECT_EQ(usage.at("reported").at("input_tokens"), 65);
+    EXPECT_EQ(usage.at("reported").at("output_tokens"), 7);
 }
 
 TEST(AgentHeadlessChecks, ATruncatedReviewKeepsTheCompleteAnswerInTheResultAndHistory) {
@@ -7752,6 +8006,248 @@ void expectSendableHistory(const std::string& body) {
 }
 }  // namespace
 
+TEST(AgentOddReply, AnInvalidBatchDoesNotRunAValidPrefix) {
+    for (const bool streaming : {false, true}) {
+        const auto valid = callPiece(R"({"a":1})")["tool_calls"][0];
+        for (const auto& calls : {valid, json::object(), json::array({nullptr}), json::array({valid, nullptr})}) {
+            SCOPED_TRACE(calls.dump());
+            SCOPED_TRACE(streaming);
+            bench::MockLlmServer mock;
+            auto cfg = replyCfg(mock, streaming);
+            cfg.llmRetries = 0;
+            pushCalls(mock, streaming, calls);
+            pushText(mock, streaming, "Corrected.");
+            std::vector<json> rejected;
+            ResilienceAgent agent(cfg);
+            agent.setStepLogger([&](const json& step) {
+                if (step.value("batch_rejected", false)) rejected.push_back(step);
+            });
+            agent.initForTest();
+            const auto result = agent.processQuery("go");
+            EXPECT_TRUE(agent.executed.empty()) << result;
+            ASSERT_EQ(mock.requestCount(), 2);
+            EXPECT_EQ(result.at("result"), "Corrected.") << result;
+            EXPECT_EQ(result["llm_calls"], 2);
+            EXPECT_EQ(rejected.size(), 1u);
+            const auto retry = mock.receivedBodies()[1];
+            expectSendableHistory(retry);
+            EXPECT_NE(retry.find("[Your tool call was not run]"), std::string::npos);
+        }
+    }
+}
+
+namespace {
+json loomGeneratedCallError() {
+    return {{"type", "loom_output_error"}, {"code", "INVALID_ARGUMENT"},
+            {"message", "tool call 0 at byte 356: generated tool call expected '</function>'; got '<function=bad>...'"}};
+}
+}  // namespace
+
+TEST(AgentOddReply, LoomCanCorrectARejectedCallWithoutRepeatingEarlierWork) {
+    for (bool streaming : {true, false}) {
+        SCOPED_TRACE(streaming);
+        bench::MockLlmServer mock;
+        auto cfg = replyCfg(mock, streaming);
+        cfg.llmRetries = 0;
+        auto calls = callPiece(R"({"a":1})")["tool_calls"];
+        pushCalls(mock, streaming, calls);
+        const auto error = loomGeneratedCallError();
+        if (streaming) {
+            mock.pushSseStream(streamedError(error));
+        } else {
+            auto wrapped = error;
+            wrapped["status_code"] = 500;
+            wrapped["details"]["response"]["error"] = error;
+            mock.pushResponse(json{{"error", wrapped}}.dump(), 500);
+        }
+        calls[0]["id"] = "c2";
+        calls[0]["function"] = {{"name", "big"}, {"arguments", "{}"}};
+        pushCalls(mock, streaming, calls);
+        pushText(mock, streaming, "Checked.");
+        std::vector<json> rejected;
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        agent.setStepLogger([&](const json& line) {
+            if (line.value("batch_rejected", false)) rejected.push_back(line);
+        });
+        const auto result = agent.processQuery("go");
+        EXPECT_EQ(agent.executed, (std::vector<std::string>{"add", "big"}));
+        ASSERT_EQ(mock.requestCount(), 4) << result;
+        EXPECT_EQ(result.at("result"), "Checked.");
+        EXPECT_EQ(result.at("llm_calls"), 4);
+        ASSERT_EQ(rejected.size(), 1u);
+        EXPECT_TRUE(rejected[0].at("usage_estimated"));
+        const auto retry = mock.receivedBodies()[2];
+        expectSendableHistory(retry);
+        EXPECT_NE(retry.find("[Your tool call was not run]"), std::string::npos);
+        EXPECT_EQ(retry.find("function=bad"), std::string::npos);
+        expectSendableHistory(mock.receivedBodies()[3]);
+    }
+}
+
+TEST(AgentOddReply, LoomRejectsTheEntireBatchAndKeepsPartialCounts) {
+    bench::MockLlmServer mock;
+    const auto cfg = replyCfg(mock);
+    mock.pushSseStream(sse({delta(callPiece(R"({"a":1})")), {{"usage", {{"prompt_tokens", 37}, {"completion_tokens", 2}}}},
+                            {{"error", loomGeneratedCallError()}}}));
+    mock.pushSseStream(sse({delta({{"content", "Corrected."}}, "stop"),
+                            {{"usage", {{"prompt_tokens", 50}, {"completion_tokens", 7}}}}}));
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const auto result = agent.processQuery("go");
+    EXPECT_TRUE(agent.executed.empty());
+    ASSERT_EQ(mock.requestCount(), 2) << result;
+    EXPECT_EQ(result.at("result"), "Corrected.");
+    const auto& usage = result.at("usage");
+    ASSERT_TRUE(usage.value("estimated", false)) << usage;
+    EXPECT_EQ(usage.at("prompt_tokens"), 87);
+    EXPECT_EQ(usage.at("completion_tokens"), 9);
+    EXPECT_EQ(usage.at("reported").at("input_tokens"), 87);
+    EXPECT_EQ(usage.at("reported").at("output_tokens"), 9);
+    expectSendableHistory(mock.receivedBodies()[1]);
+}
+
+TEST(AgentOddReply, CountsOnALoomErrorStillEnforceTheTurnBudget) {
+    bench::MockLlmServer mock;
+    auto cfg = replyCfg(mock);
+    cfg.maxTurnTokens = 10;
+    mock.pushSseStream(sse({{{"error", loomGeneratedCallError()},
+                             {"usage", {{"prompt_tokens", 9}, {"completion_tokens", 2}}}}}));
+    pushText(mock, true, "Unexpected retry.");
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const auto result = agent.processQuery("go");
+    ASSERT_EQ(mock.requestCount(), 1) << result;
+    EXPECT_EQ(result.at("stop_reason"), "token_limit_reached");
+    EXPECT_EQ(result.at("usage").at("total_tokens"), 11);
+    EXPECT_FALSE(result.at("usage").value("estimated", false));
+}
+
+TEST(AgentOddReply, StopOnVisibleTextKeepsCountsOnALoomErrorInTheSameChunk) {
+    struct StopOnText : SilentConsole {
+        StopOnText(JumpAgent& agent, bool cancel) : agent(agent), cancel(cancel) {}
+        JumpAgent& agent;
+        bool cancel;
+        void printStreamToken(const std::string&) override {
+            if (cancel) agent.requestCancel();
+            else agent.jump(125);
+        }
+    };
+    for (bool cancel : {true, false}) {
+        SCOPED_TRACE(cancel);
+        bench::MockLlmServer mock;
+        auto cfg = replyCfg(mock);
+        cfg.timeLimitSec = 120;
+        const json error = {{"error", loomGeneratedCallError()},
+                            {"usage", {{"prompt_tokens", 31}, {"completion_tokens", 7}}}};
+        mock.pushSseStream(sse({delta({{"content", "Starting."}}), error}));
+        JumpAgent agent(cfg);
+        agent.initForTest();
+        agent.setOutputHandler(std::make_unique<StopOnText>(agent, cancel));
+        const auto result = agent.processQuery("go");
+        EXPECT_TRUE(agent.executed.empty());
+        EXPECT_EQ(mock.requestCount(), 1);
+        if (cancel) EXPECT_EQ(result.at("status"), "cancelled");
+        else EXPECT_EQ(result.value("stop_reason", ""), "time");
+        ASSERT_TRUE(result.contains("usage")) << result;
+        EXPECT_EQ(result.at("usage").at("total_tokens"), 38);
+        EXPECT_FALSE(result.at("usage").value("estimated", false));
+    }
+}
+
+TEST(AgentOddReply, LoomCannotKeepRequestingCorrections) {
+    bench::MockLlmServer mock;
+    const auto cfg = replyCfg(mock);
+    for (int i = 0; i < 4; ++i) mock.pushSseStream(streamedError(loomGeneratedCallError()));
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const auto result = agent.processQuery("go");
+    EXPECT_TRUE(agent.executed.empty());
+    EXPECT_EQ(mock.requestCount(), 3) << result;
+    EXPECT_NE(result.at("result").get<std::string>().find("three times"), std::string::npos);
+}
+
+TEST(AgentOddReply, LoomDoesNotRetryRequestsOrVisibleAnswersAsBrokenCalls) {
+    for (const std::string mode : {"request", "other_output", "other_code", "refusal", "disabled", "none", "visible"}) {
+        SCOPED_TRACE(mode);
+        bench::MockLlmServer mock;
+        auto cfg = replyCfg(mock);
+        cfg.llmRetries = 0;
+        auto error = loomGeneratedCallError();
+        if (mode == "request") error["type"] = "loom_request_error";
+        if (mode == "other_output") error["message"] = "output is not valid";
+        if (mode == "other_code") error["code"] = "UNAVAILABLE";
+        if (mode == "refusal") error["status_code"] = 403;
+        if (mode == "disabled") cfg.nativeToolCalls = NativeToolCalls::Never;
+        if (mode == "none") cfg.toolChoice = "none";
+        std::string prefix;
+        if (mode == "visible") prefix = streamedDelta({{"content", "Already shown."}});
+        mock.pushSseStream(prefix + streamedError(error));
+        pushText(mock, true, "Unexpected retry.");
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        const auto result = agent.processQuery("go");
+        EXPECT_TRUE(agent.executed.empty());
+        EXPECT_EQ(mock.requestCount(), 1) << result;
+    }
+}
+
+TEST(AgentOddReply, AnInvalidBatchAtAStopKeepsTheCompletedUsage) {
+    enum class Stop { Reasoning, Deadline, Cancel };
+    struct StopOnReasoning : SilentConsole {
+        StopOnReasoning(JumpAgent& agent, Stop stop) : agent(agent), stop(stop) {}
+        JumpAgent& agent;
+        Stop stop;
+        void printReasoningDelta(const std::string&) override {
+            if (stop == Stop::Deadline) agent.jump(95);  // only the closing reserve remains
+            if (stop == Stop::Cancel) agent.requestCancel();
+        }
+    };
+    for (const auto stop : {Stop::Reasoning, Stop::Deadline, Stop::Cancel}) {
+        SCOPED_TRACE(static_cast<int>(stop));
+        bench::MockLlmServer mock;
+        auto cfg = replyCfg(mock);
+        cfg.headless = true;
+        cfg.finalCheck = false;
+        cfg.timeLimitSec = 120;
+        cfg.llmRetries = 0;
+        cfg.reasoningBudget = stop == Stop::Reasoning ? 2 : 0;
+        // All three events arrive in the same read. The stop was requested
+        // during reasoning, but the provider's final counts are already here.
+        mock.pushSseStream(streamedDelta({{"reasoning_content", "considering the next step"},
+                                          {"tool_calls", json::array({nullptr})}}, "tool_calls") +
+                           "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":123,\"completion_tokens\":11}}\n\n"
+                           "data: [DONE]\n\n");
+        mock.pushSseStream(streamedDelta({{"content", "Finished."}}, "stop") +
+                           "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":50,\"completion_tokens\":7}}\n\n"
+                           "data: [DONE]\n\n");
+        std::vector<json> rejected;
+        JumpAgent agent(cfg);
+        agent.setStepLogger([&](const json& step) {
+            if (step.value("batch_rejected", false)) rejected.push_back(step);
+        });
+        agent.initForTest();
+        agent.setOutputHandler(std::make_unique<StopOnReasoning>(agent, stop));
+        const auto result = agent.processQuery("go");
+        EXPECT_TRUE(agent.executed.empty());
+        EXPECT_EQ(rejected.size(), 1u) << result;
+        const bool cancelled = stop == Stop::Cancel;
+        EXPECT_EQ(result.at("llm_calls"), cancelled ? 1 : 2);
+        const auto& usage = result.at("usage");
+        EXPECT_EQ(usage.at("prompt_tokens"), cancelled ? 123 : 173);
+        EXPECT_EQ(usage.at("completion_tokens"), cancelled ? 11 : 18);
+        EXPECT_FALSE(usage.value("estimated", false)) << usage;
+        ASSERT_EQ(mock.requestCount(), cancelled ? 1 : 2);
+        if (cancelled) {
+            EXPECT_EQ(result.at("status"), "cancelled");
+        } else {
+            const auto next = mock.receivedBodies()[1];
+            EXPECT_EQ(next.find("[Your tool call was not run]") != std::string::npos, stop == Stop::Reasoning);
+            if (stop == Stop::Deadline) EXPECT_EQ(result.value("stop_reason", ""), "time");
+        }
+    }
+}
+
 TEST(AgentOddReply, AnEmptyArgumentArrayRunsANoArgumentToolOnce) {
     for (const bool streaming : {false, true}) {
         SCOPED_TRACE(streaming);
@@ -7786,6 +8282,72 @@ TEST(AgentOddReply, ArgumentsOfTheWrongTypeInAWholeReplyGoBackToTheModel) {
     EXPECT_TRUE(agent.executed.empty());
     ASSERT_EQ(mock.requestCount(), 2);
     expectSendableHistory(mock.receivedBodies()[1]);
+}
+
+TEST(AgentOddReply, ACountedErrorCanExhaustTheBudgetBeforeAClosingRequest) {
+    const json rejected = {{"type", "loom_output_error"}, {"code", "INVALID_ARGUMENT"},
+                           {"message", "tool call 0 at byte 77: generated tool call expected '</function>'"}};
+    for (const auto& error : {rejected, unavailableBackend()}) {
+        SCOPED_TRACE(error.dump());
+        bench::MockLlmServer mock;
+        auto cfg = replyCfg(mock, false);
+        cfg.stepBudgetNotices = true;
+        cfg.maxTurnTokens = 38;
+        cfg.timeLimitSec = 120;
+        const json body = {{"error", error}, {"usage", {{"prompt_tokens", 31}, {"completion_tokens", 7}}}};
+        mock.pushResponse(body.dump());
+        mock.pushResponse(answer("Unexpected closing request."));
+        JumpAgent agent(cfg);
+        agent.initForTest();
+        bool advanced = false;
+        agent.setCancelCheck([&] {
+            if (!advanced && std::current_exception() && mock.requestCount() != 0) {
+                advanced = true;
+                agent.jump(95);  // only the closing reserve remains
+            }
+            return false;
+        });
+        int charged = 0;
+        agent.setStepLogger([&](const json& line) {
+            if (line.value("kind", "") == "discarded_reply") ++charged;
+        });
+        const auto result = agent.processQuery("go");
+        EXPECT_TRUE(advanced);
+        EXPECT_TRUE(agent.executed.empty());
+        EXPECT_EQ(mock.requestCount(), 1) << result;
+        EXPECT_EQ(charged, 1);
+        ASSERT_TRUE(result.contains("usage")) << result;
+        EXPECT_EQ(result.at("usage").at("total_tokens"), 38);
+        EXPECT_FALSE(result.at("usage").value("estimated", false));
+    }
+}
+
+TEST(AgentOddReply, AStopDuringANonStreamingErrorKeepsTheReportedTokens) {
+    for (const int status : {200, 500}) {
+        SCOPED_TRACE(status);
+        bench::MockLlmServer mock;
+        auto cfg = replyCfg(mock, false);
+        cfg.llmRetries = 0;
+        const json error = {{"type", "loom_output_error"}, {"code", "INVALID_ARGUMENT"},
+                            {"message", "tool call 0 at byte 77: generated tool call expected '</function>'"}};
+        const json body = {{"error", error}, {"usage", {{"prompt_tokens", 31}, {"completion_tokens", 7}}}};
+        mock.pushResponse(body.dump(), status);
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        // Stop in the catch after the response arrives, never during the HTTP transfer.
+        std::atomic<bool> stop{false};
+        agent.setCancelCheck([&] {
+            if (std::current_exception() && mock.requestCount() != 0) stop = true;
+            return stop.load();
+        });
+        const auto result = agent.processQuery("go");
+        ASSERT_EQ(mock.requestCount(), 1) << result;
+        EXPECT_EQ(result.at("status"), "cancelled");
+        EXPECT_TRUE(agent.executed.empty());
+        ASSERT_TRUE(result.contains("usage")) << result;
+        EXPECT_EQ(result.at("usage").at("total_tokens"), 38);
+        EXPECT_FALSE(result.at("usage").value("estimated", false));
+    }
 }
 
 TEST(AgentOddReply, AProxysErrorPageIsStillRetriedAndNeverShownAsHtml) {

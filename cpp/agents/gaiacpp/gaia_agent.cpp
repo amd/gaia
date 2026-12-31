@@ -5440,9 +5440,14 @@ std::string dropReportedSpeech(const std::string& text) {
     return out;
 }
 
+// "notes.md—old.txt" is one name. Do not treat its dash as a
+// clause break or take the part before it as an output.
+const std::string kNoJoinedExtension = R"((?![^\s"'<>]{0,160}\.\w))";
+
 // `The file held "I saved the report to a.md"`: a quoted sentence is someone's words. A quoted
 // file name stays, and so does an answer that is one quotation.
 std::string dropQuotedSentences(const std::string& text) {
+    static const std::regex dash(u8"(?:\u2013|\u2014)" + kNoJoinedExtension);
     static const std::regex sentence(R"(^\s*(?:I|we|it)\b[\s\S]*\b)" + kWriteVerbs +
                                          R"(\b|\b(?:is|are|was|were|has\s+been|have\s+been)\s+(?:\w+\s+)?)" + kWriteVerbs +
                                          R"(\b|^\s*)" + kWriteVerbs + R"(\s+(?:\S+\s+)*to\s)",
@@ -5460,13 +5465,17 @@ std::string dropQuotedSentences(const std::string& text) {
         if (close == std::string::npos || text[close] != q) continue;
         const bool whole = text.find_first_not_of(" \t\r\n") == i && text.find_last_not_of(" \t\r\n.") == close;
         constexpr size_t kLongestQuote = 400;  // the regex recurses once per character
-        if (!whole && close - i <= kLongestQuote && std::regex_search(text.substr(i + 1, close - i - 1), sentence)) {
-            out.append(text, pos, i - pos);
+        const bool reported = !whole && close - i <= kLongestQuote &&
+                              std::regex_search(text.substr(i + 1, close - i - 1), sentence);
+        if (reported || (close - i <= 221 && validDelimitedPath(text.substr(i + 1, close - i - 1)))) {
+            // A dash separates clauses in prose but belongs to the name inside quotes.
+            out += std::regex_replace(text.substr(pos, i - pos), dash, ";");
+            if (!reported) out.append(text, i, close + 1 - i);
             pos = close + 1;
         }
         i = close;
     }
-    out.append(text, pos, std::string::npos);
+    out += std::regex_replace(text.substr(pos), dash, ";");
     return out;
 }
 
@@ -5551,6 +5560,17 @@ const std::string kCodeKinds =
 
 const std::string kFileExts =
     "(?:md|mdx|csv|tsv|xlsx|xls|docx|pptx|epub|txt|json|html|py|pdf|png|jpg|svg|yaml|yml|sh|ics|xml|" + kCodeKinds + ")";
+
+// A word boundary can still be inside a filename. "audit.txt" is
+// neither the requested output nor a claimed edit in "audit.txt.bak".
+// Keep the full stop that ends a sentence separate from an extension.
+// Match complete punctuation marks. Cutting at any non-ASCII byte
+// would turn a name such as notes.mdé into notes.md.
+const std::string kFileEnd =
+    R"(\b(?=\.*(?:$|[\s,;:!?`'"\])}*>])"
+    u8"|\u201d|\u2019|\u00bb|\u203a|\u300d|\u300f|\uff09|\u3011|\u00a0|\u202f|\u3000"
+    u8"|(?:\u2013|\u2014|\u2026|\u3002|\u3001|\uff0c|\uff01|\uff1f|\uff1a|\uff1b|\u061f|\u060c|\u061b)" +
+    kNoJoinedExtension + "))";
 
 // Node.js, Vue.js: a library with a file's ending, not a file the answer says it made.
 bool isLibraryName(const std::string& name) {
@@ -5778,13 +5798,17 @@ ExtractedPath findNextClaimedPath(const std::string& prose, size_t from) {
     // 2. Bare/unquoted filename or path token.
     static const std::regex bare(
         R"(([A-Za-z]:[\\/][^\s`'"*<>|]+?|(?:[A-Za-z0-9_~./\\$&-][A-Za-z0-9_~./\\$&+@#%()-]*)?[A-Za-z0-9_~)&-])\.)" +
-            kFileExts + R"(\b)",
+            kFileExts + kFileEnd,
         std::regex::icase);
     for (auto it = std::sregex_iterator(window.begin(), window.end(), bare); it != std::sregex_iterator(); ++it) {
         const size_t start = static_cast<size_t>(it->position(0));
         if (start >= best.start) break;
         // The tail of a glob (`*_notes.md`, `[ab]_log.txt`) names files read, not one written.
         if (start > 0 && std::string("*?[]").find(window[start - 1]) != std::string::npos) continue;
+        // Starting again just after the Unicode separator would claim "old.txt" instead.
+        static const std::regex joined(R"(\.\w+[^\s"'<>.]+$)");
+        if (start > 0 && static_cast<unsigned char>(window[start - 1]) >= 0x80 &&
+            std::regex_search(window.cbegin(), (*it)[0].first, joined)) continue;
         std::string p = it->str();
         while (!p.empty() && (p.back() == '.' || p.back() == ',')) p.pop_back();
         best = {start, start + static_cast<size_t>(it->length(0)), std::move(p)};
@@ -5854,7 +5878,7 @@ std::optional<std::string> extractPrecedingPath(const std::string& prose, size_t
 std::vector<std::string> GaiaAgent::claimedFiles(const std::string& answer) {
     static const std::regex verbRe(R"(\b)" + kWriteVerbs + R"(\b)", std::regex::icase);
     const std::string prose = dropCounterfactual(
-        dropReportedSpeech(dropQuotedSentences(normalizeQuotes(plainPunctuation(dropFencedCode(answer), ";")))));
+        dropReportedSpeech(dropQuotedSentences(normalizeQuotes(dropFencedCode(answer)))));
     // What the sentence says before the path that ends at `end`.
     const auto leadOf = [&prose](const std::string& path, size_t end) {
         const size_t at = prose.rfind(path, end);
@@ -6861,7 +6885,7 @@ static std::vector<std::string> outputNames(const std::string& request, OutputUs
     if (std::regex_search(request, advice, std::regex_constants::match_continuous)) return out;
     static const std::string name =
         R"([`'"]?((?:[\w.~-]+[\\/])*[\w~-][\w.~-]*\.(?:md|mdx|txt|csv|tsv|json|ya?ml|toml|ini|html?|xml|xlsx|docx|pptx|pdf|epub)"
-        R"(|py|js|ts|sh|ps1|bat|c|cpp|h|go|rs|java|rb|sql|log))\b)";
+        R"(|py|js|ts|sh|ps1|bat|c|cpp|h|go|rs|java|rb|sql|log)))" + kFileEnd;
     // "write the summary to notes.md", "save it as out.csv": the file after to/into/as.
     static const std::string destination =
         R"(\b(?:write|save|put|export|output|store|dump|record)\b[^?!\n]{0,100}?\b(?:to|into|as|in)\s+)";
@@ -6876,7 +6900,7 @@ static std::vector<std::string> outputNames(const std::string& request, OutputUs
         R"((?:(?:file|script|program|document|spreadsheet|csv|report)\s+(?:called|named)?\s*)?)" + name,
         std::regex::icase);
     // A narrow closing save must not hide ordinary delivery checks on a longer brief.
-    const std::string text = plainPunctuation(request, "-");
+    const std::string text = normalizeQuotes(request);
     static const std::regex directive(
         R"(^\s*(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?(?![\s\S]))",
         std::regex::icase);
@@ -6920,6 +6944,16 @@ static std::vector<std::string> outputNames(const std::string& request, OutputUs
                 for (;;) {
                     const std::string file = match[1].str();
                     const auto after = match[1].second;
+                    // A quoted destination must match up to its closing quote.
+                    // Never ask the model to create just the prefix of a longer name.
+                    if (match[1].first != clause.cbegin()) {
+                        const char quote = match[1].first[-1];
+                        if ((quote == '`' || quote == '"' || quote == '\'') &&
+                            (after == clause.cend() || *after != quote)) {
+                            out.resize(before);
+                            break;
+                        }
+                    }
                     if (std::find(out.begin(), out.end(), file) == out.end()) out.push_back(file);
                     // A reminder needs a named target, even if the folder after it is unresolved.
                     if (use == OutputUse::Reminder) return false;
@@ -6971,7 +7005,7 @@ bool GaiaAgent::canSuggestFileWrites() {
         std::regex::icase);
     const auto request = plainPunctuation(turnRequest(), "-");
     return request.size() <= 16384u && !std::regex_search(request, forbidden) &&
-           !outputNames(request, OutputUse::Reminder).empty();
+           !outputNames(turnRequest(), OutputUse::Reminder).empty();
 }
 
 std::vector<std::string> GaiaAgent::pendingOutputFiles() {
@@ -12387,7 +12421,71 @@ bool GaiaAgent::wantsCodeEdit() const {
            (namesCodeTarget(request) || task_checks::asksForTestRepair(request));
 }
 
+// An existing file can make an unsupported "appended" claim look plausible.
+// Check only encoding refusals on explicit user targets. A later safe edit or
+// a program that changed the target can resolve one, unlike an unrelated write.
+std::optional<std::string> GaiaAgent::unresolvedEncodingRefusal() const {
+    const auto& calls = turnToolCalls();
+    bool laterProgram = false;
+    std::set<std::string> laterWrites;
+    for (auto it = calls.rbegin(); it != calls.rend(); ++it) {
+        if (!it->executed) continue;
+        if (it->name == "bash_execute" && it->ok()) laterProgram = true;
+        if (!it->source || (it->name != "file_write" && it->name != "file_edit")) continue;
+        const auto path = fs::u8path(it->source->path).lexically_normal();
+        const auto key = comparablePath(path.u8string());
+        if (it->succeeded) {
+            laterWrites.insert(key);
+            continue;
+        }
+        const auto failure = parseBoundedJsonOrDiscarded(it->output);
+        if (!failure.is_object() || strArg(failure, "error_type") != "encoding") continue;
+        const auto targets = namedTaskFiles();
+        const bool known = std::any_of(targets.begin(), targets.end(), [&](const auto& name) {
+            return comparablePath(name) == key;
+        });
+        if (!known) {
+            // A later relative destination may follow another file, as in
+            // "Append the contents of notes.txt to audit.log". Match the actual
+            // path, including its directory, without expanding closing-write eligibility.
+            const auto relative = path.lexically_relative(fs::u8path(workingFolder()).lexically_normal());
+            const std::string name = comparablePath(relative.u8string());
+            if (name.empty()) continue;
+            const std::string request = comparablePath(turnRequest());
+            const std::string before = " \t\r\n(`'\"[";
+            const std::string after = " \t\r\n)`'\"]!?;,:";
+            bool mentioned = false;
+            for (size_t at = request.find(name); at != std::string::npos; at = request.find(name, at + 1)) {
+                const size_t start = at >= 2 && request.compare(at - 2, 2, "./") == 0 ? at - 2 : at;
+                if (start && before.find(request[start - 1]) == std::string::npos) continue;
+                size_t end = at + name.size();
+                if (end < request.size() && request[end] == '.') ++end;
+                if (end == request.size() || after.find(request[end]) != std::string::npos) {
+                    mentioned = true;
+                    break;
+                }
+            }
+            if (!mentioned) continue;
+        }
+        // Touching a file or replacing text with itself can also update its timestamp.
+        // Compare bytes only after an action that could have fixed the failed write.
+        const auto before = strArg(failure, "content_hash");
+        if (!before.empty() && (laterProgram || laterWrites.count(key))) {
+            std::error_code ec;
+            if ((!workspace_ || workspace_->checkPath(path.u8string()).empty()) &&
+                fs::is_regular_file(fs::symlink_status(path, ec))) {
+                const auto after = FileStateTracker::hashFile(path.u8string());
+                if (!after.empty() && after.substr(0, before.size()) != before) continue;
+            }
+        }
+        return "the edit to " + json(path.filename().u8string()).dump() +
+               " was refused to protect its encoding and no later change was confirmed";
+    }
+    return std::nullopt;
+}
+
 std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) {
+    bool leadWithEvidence = false;
     std::vector<CallSeen> seen;
     for (const auto& c : turnToolCalls()) {
         // A redirected helper never started, so it cannot have run a command or changed a file.
@@ -12403,7 +12501,14 @@ std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) 
     } else if (auto run = unbackedRunClaim(turnRequest(), reviewed, seen)) {
         gaps.push_back(*run);
     }
-    if (auto change = unbackedChangeClaim(turnRequest(), reviewed, seen)) gaps.push_back(*change);
+    if (auto refusal = unresolvedEncodingRefusal()) {
+        gaps.push_back(*refusal);
+        // The requested write failed. A caller must also see a nonzero exit.
+        kind = ClaimGap::Kind::Contradicted;
+        leadWithEvidence = true;
+    } else if (auto change = unbackedChangeClaim(turnRequest(), reviewed, seen)) {
+        gaps.push_back(*change);
+    }
     if (auto merge = unbackedMergeClaim(turnRequest(), reviewed, seen)) gaps.push_back(*merge);
     if (auto memory = unbackedMemoryClaim(turnRequest(), reviewed, seen)) gaps.push_back(*memory);
     if (auto reminder = unbackedReminderClaim(turnRequest(), reviewed, seen)) gaps.push_back(*reminder);
@@ -12464,7 +12569,7 @@ std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) 
         why[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(why[0])));
         out += "\n- " + why + ".";
     }
-    return ClaimGap{out, kind};
+    return ClaimGap{out, kind, leadWithEvidence};
 }
 
 std::optional<std::string> GaiaAgent::announcedStepNote(const std::string& answer) {

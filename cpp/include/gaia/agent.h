@@ -45,6 +45,13 @@ namespace gaia {
 
 namespace detail {
 class VisibleFileReads;
+/// A file version belongs to one result. A provider may reuse or omit a call ID.
+struct ToolFileStamp {
+    std::string path;
+    std::filesystem::file_time_type modified;
+    std::uintmax_t size;
+    std::string staleReason() const;
+};
 struct McpConnection;
 class McpStartup;
 }
@@ -107,6 +114,9 @@ struct ClaimGap {
     };
     std::string text;  // for the user: "I couldn't confirm all of this: ..."
     Kind kind = Kind::Unconfirmed;
+    // When the evidence undermines the whole handoff, show it ahead of the
+    // model's report and keep that ordering in conversation history.
+    bool leadWithEvidence = false;
 };
 
 class GAIA_API Agent {
@@ -272,9 +282,7 @@ public:
             std::lock_guard<std::mutex> lock(toolOutputsMutex_);
             toolOutputs_.clear();
             toolOutputUses_.clear();
-            toolOutputSources_.clear();
             documentSources_.clear();
-            callStamps_.clear();
         }
         tokensPerByte_ = 0;
         toldHistoryDropped_ = false;
@@ -799,6 +807,7 @@ protected:
         /// Absolute requested file, before resolving symlinks, captured in the tool runner's folder.
         std::filesystem::path readPath;
         CallOutcome outcome = CallOutcome::Acted;
+        std::shared_ptr<const detail::ToolFileStamp> source;
         /// Whether the call worked, as the step log, the telemetry and the apps count it.
         bool ok() const { return succeeded && commandFailure.empty(); }
     };
@@ -827,7 +836,9 @@ protected:
     bool hasTurnMaterial() const { return hasTurnMaterial_; }
 
     /// Keep text for read_tool_output and return its output_id. The same result of the same call keeps its id.
-    int storeToolOutput(const std::string& text, const std::set<std::string>& files = {}, const std::string& callId = "");
+    int storeToolOutput(const std::string& text, const std::set<std::string>& files = {},
+                        const std::string& callId = "",
+                        const std::shared_ptr<const detail::ToolFileStamp>& source = {}, bool shortened = false);
     void dropToolOutput(int id);  // toolOutputsMutex_ held
 
     /// Between turns, invalidate every cached page derived from one of the named sources.
@@ -955,7 +966,7 @@ private:
     /// window, a summary or a saved-file notice (tool_result_summary.h). A tier that fails is
     /// logged, shown as a warning, and sent clipped with a notice naming why.
     std::string toolResultForModel(const std::string& tool, const json& toolArgs, const json& toolResult,
-                                   const AgentConfig& cfg);
+                                   const AgentConfig& cfg, const std::shared_ptr<const detail::ToolFileStamp>& source);
 
     /// One side call, thinking off and off the conversation's slot: a short summary of `text`.
     std::string summarizeToolText(const std::string& tool, const json& toolArgs, const std::string& text,
@@ -991,7 +1002,7 @@ private:
 
     /// Execute a single tool call. @p callId, when set, keeps the named file's state as
     /// this call left it, so a stored output of the call can tell when it is out of date.
-    json executeTool(const std::string& toolName, const json& toolArgs, const std::string& callId = "");
+    json executeTool(const std::string& toolName, const json& toolArgs);
 
     /// Compose the full system prompt from parts, using a live config snapshot.
     std::string composeSystemPrompt() const;
@@ -1073,6 +1084,7 @@ private:
     RunBudget* paidBy_ = nullptr;  // countTokensToward()
     UsageStats discardedUsage_;    // replies paid for and thrown away, until the turn's total takes them
     void nameBudgetStop(json& toolResult) const;
+    void countDiscarded(const UsageStats& usage);
     bool userCancelRequested() const {
         // A stopped turn's flag stays set until the next turn starts; between turns it must not
         // cancel a model-list or load request made outside one.
@@ -1171,6 +1183,16 @@ private:
     double toolApprovalWait_ = 0.0;
     // The latest streamed request: when it went out and when its first piece arrived.
     std::optional<std::chrono::steady_clock::time_point> requestSentAt_, firstPieceAt_;
+    // Metadata for the last request. Never put reasoning or tool payloads in this record.
+    struct ReplyTrace {
+        int limit = 0;
+        int budget = 0;
+        size_t reasoningBytes = 0;
+        size_t priorReasoningBytes = 0;
+        std::optional<int> reasoningTokens;  // Only when counted by the provider
+        json effort;  // Omitted, a named level or a provider-side limit
+        std::optional<std::chrono::steady_clock::time_point> firstTool;
+    } replyTrace_;
     // Whether the latest streamed request, which failed, had begun its answer or a tool call: thinking doesn't count.
     bool replyBegan_ = false;
     std::vector<Message> conversationHistory_;
@@ -1185,21 +1207,11 @@ private:
         std::string callId;
         int turn = 0;  // the last turn that named it
         bool shortened = false;  // the model sees a stub in its place
+        std::shared_ptr<const detail::ToolFileStamp> source;
     };
     std::map<int, ToolOutputUse> toolOutputUses_;  // one per entry of toolOutputs_
     std::map<int, std::set<std::string>> documentSources_;
-    /// A file as it was when a tool last ran on it: a stored output of it is stale once it differs.
-    struct FileStamp {
-        std::string path;
-        std::filesystem::file_time_type modified;
-        std::uintmax_t size = 0;
-    };
-    std::map<std::string, FileStamp> callStamps_;  // tool-call id -> its file as that call left it
-    std::map<int, FileStamp> toolOutputSources_;
-    std::filesystem::path stampFileSource(const json& toolArgs, const std::string& callId);
-    void rememberOutputSource(int id, const std::string& callId);
-    /// "changed", "gone" or "" for a stored output's source file. Caller holds toolOutputsMutex_.
-    std::string staleOutputReason(int id) const;
+    static std::shared_ptr<const detail::ToolFileStamp> stampFileSource(const json& toolArgs);
     int nextToolOutputId_ = 1;
     int toolOutputTurn_ = 0;
     int shortenedAtWindow_ = 0;

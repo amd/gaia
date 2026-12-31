@@ -369,7 +369,10 @@ TEST_F(FileWriteDraft, ADamagedBatchDoesNotRepeatAShownDraftOrWriteTheFile) {
     auto missing = callStart("", "{}");
     missing["tool_calls"][0]["index"] = 1;
     missing["tool_calls"][0]["id"] = "c2";
-    for (const auto& reply : {broken, sse({callStart("file_write", args), missing})}) {
+    auto duplicate = callStart("note", R"({"content":"same id"})");
+    duplicate["tool_calls"][0]["index"] = 1;
+    const auto repeatedId = sse({callStart("file_write", args), duplicate});
+    for (const auto& reply : {broken, sse({callStart("file_write", args), missing}), repeatedId}) {
         SCOPED_TRACE(reply);
         bench::MockLlmServer mock;
         mock.enableSseStreaming(true);
@@ -387,7 +390,127 @@ TEST_F(FileWriteDraft, ADamagedBatchDoesNotRepeatAShownDraftOrWriteTheFile) {
         EXPECT_FALSE(fs::exists(work_ / "plan.md"));
         EXPECT_EQ(mock.requestCount(), 1);
         EXPECT_EQ(r["status"], "error") << r.dump();
+        if (reply == repeatedId) {
+            EXPECT_FALSE(r.contains("reply_cut"));
+            EXPECT_NE(r.value("result", "").find("share an ID"), std::string::npos);
+            EXPECT_NE(r.value("result", "").find("displayed draft"), std::string::npos);
+            EXPECT_EQ(r.value("result", "").find("connection"), std::string::npos);
+            EXPECT_EQ(r["llm_calls"], 1);
+        }
     }
+}
+
+TEST_F(FileWriteDraft, AnInvalidLaterListRejectsTheDraftAndCountsTheWholeReply) {
+    const auto path = work_ / "plan.md";
+    const auto args = json{{"path", path.u8string()}, {"content", "Visible draft"}}.dump();
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    auto stream = sse({callStart("file_write", args), json{{"tool_calls", json::array({nullptr})}}});
+    stream.insert(stream.find("data: [DONE]"),
+                  "data: {\"usage\":{\"prompt_tokens\":23,\"completion_tokens\":7}}\n\n");
+    mock.pushSseStream(stream);
+    auto cfg = streamingCfg(mock);
+    cfg.llmRetries = 0;
+    std::vector<Emitted> drafts;
+    std::vector<json> rejected;
+    WritingAgent agent(cfg);
+    agent.setOutputHandler(std::make_unique<DraftConsole>(drafts));
+    agent.setStepLogger([&](const json& step) {
+        if (step.value("batch_rejected", false)) rejected.push_back(step);
+    });
+    agent.initForTest();
+    const auto r = agent.processQuery("write the plan");
+    EXPECT_EQ(r["status"], "error") << r;
+    EXPECT_EQ(mock.requestCount(), 1);
+    EXPECT_EQ(r["tool_calls"], 0);
+    EXPECT_EQ(r["llm_calls"], 1);
+    EXPECT_EQ(drafts.size(), 1u);
+    EXPECT_FALSE(fs::exists(path));
+    EXPECT_NE(r.value("result", "").find("could not save the displayed draft"), std::string::npos);
+    ASSERT_EQ(rejected.size(), 1u);
+    EXPECT_EQ(rejected[0]["input_tokens"], 23);
+    EXPECT_EQ(rejected[0]["output_tokens"], 7);
+}
+
+TEST_F(FileWriteDraft, ARejectedDraftAfterASuccessfulCallStopsBeforeAClosingSummary) {
+    const auto path = work_ / "plan.md";
+    const auto args = json{{"path", path.u8string()}, {"content", "Visible draft"}}.dump();
+    auto duplicate = callStart("note", R"({"content":"duplicate"})");
+    duplicate["tool_calls"][0]["index"] = 1;
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream(sse({callStart("note", R"({"content":"first"})")}));
+    mock.pushSseStream(sse({callStart("file_write", args), duplicate}));
+    mock.pushSseStream(sse({json{{"content", "Everything was saved."}}}));
+    std::vector<Emitted> drafts;
+    std::vector<json> rejected;
+    WritingAgent agent(streamingCfg(mock));
+    agent.setOutputHandler(std::make_unique<DraftConsole>(drafts));
+    agent.setStepLogger([&](const json& step) {
+        if (step.value("batch_rejected", false)) rejected.push_back(step);
+    });
+    agent.initForTest();
+    const auto r = agent.processQuery("take a note and write the plan");
+    EXPECT_EQ(r["status"], "error") << r;
+    EXPECT_EQ(r["tool_calls"], 1);
+    EXPECT_EQ(r["llm_calls"], 2);
+    EXPECT_EQ(mock.requestCount(), 2);
+    EXPECT_EQ(drafts.size(), 1u);
+    EXPECT_FALSE(fs::exists(path));
+    EXPECT_NE(r.value("result", "").find("could not save the displayed draft"), std::string::npos);
+    ASSERT_EQ(rejected.size(), 1u);
+    EXPECT_FALSE(rejected[0].contains("native_tool_calls"));
+    EXPECT_FALSE(rejected[0].contains("tool_argument_bytes"));
+}
+
+std::string rejectedLoomDraft(const fs::path& path) {
+    const auto args = json{{"path", path.u8string()}, {"content", "Rejected draft"}}.dump();
+    auto response = sse({json{{"content", "Writing."}}, callStart("file_write", args)});
+    const json error = {{"type", "loom_output_error"}, {"code", "INVALID_ARGUMENT"},
+                        {"message", "tool call 1 at byte 17: generated tool call expected '</function>'"}};
+    response.insert(response.rfind("data: [DONE]"), "data: " + json{{"error", error}}.dump() + "\n\n");
+    return response;
+}
+
+TEST_F(FileWriteDraft, AHeadlessLoomDraftCanBeCorrectedBeforeWriting) {
+    const auto path = work_ / "plan.md";
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream(rejectedLoomDraft(path));
+    const auto args = json{{"path", path.u8string()}, {"content", "Corrected draft"}}.dump();
+    mock.pushSseStream(sse({callStart("file_write", args)}));
+    mock.pushSseStream(sse({json{{"content", "Saved."}}}));
+    auto cfg = streamingCfg(mock);
+    cfg.headless = true;
+    cfg.finalCheck = false;
+    WritingAgent agent(cfg);
+    agent.initForTest();
+    const auto result = agent.processQuery("write the plan");
+    ASSERT_EQ(mock.requestCount(), 3) << result;
+    EXPECT_EQ(result.at("tool_calls"), 1);
+    EXPECT_NE(mock.receivedBodies()[1].find("[Your tool call was not run]"), std::string::npos);
+    std::ifstream in(path, std::ios::binary);
+    const std::string saved((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    EXPECT_EQ(saved, "Corrected draft");
+}
+
+TEST_F(FileWriteDraft, LoomRejectingADisplayedDraftDoesNotRetryOrClaimASave) {
+    const auto path = work_ / "plan.md";
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream(sse({callStart("note", R"({"content":"first"})")}));
+    mock.pushSseStream(rejectedLoomDraft(path));
+    mock.pushSseStream(sse({json{{"content", "Everything was saved."}}}));
+    std::vector<Emitted> drafts;
+    WritingAgent agent(streamingCfg(mock));
+    agent.setOutputHandler(std::make_unique<DraftConsole>(drafts));
+    agent.initForTest();
+    const auto result = agent.processQuery("take a note and write the plan");
+    EXPECT_EQ(mock.requestCount(), 2);
+    EXPECT_EQ(result.at("status"), "error");
+    EXPECT_EQ(drafts.size(), 1u);
+    EXPECT_FALSE(fs::exists(path));
+    EXPECT_NE(result.value("result", "").find("could not save the displayed draft"), std::string::npos);
 }
 
 TEST_F(FileWriteDraft, AStreamedCallToAToolWithNoDraftArgumentShowsNothing) {

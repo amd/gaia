@@ -289,6 +289,33 @@ TEST(ContextEviction, ASixteenKWindowNeverOverflowsAndAnEvictedFactReadsBack) {
     }
 }
 
+TEST(ContextEviction, AReusedCallIdKeepsTheOriginalArgumentsOnEachEvictionNotice) {
+    CleanEvictionEnv clean;
+    bench::MockLlmServer mock;
+    for (int n = 1; n <= 12; ++n) mock.pushResponse(callTool("reused", "read_file", {{"n", n}}));
+    mock.pushResponse(answerWith("done"));
+    AgentConfig cfg;
+    cfg.baseUrl = mock.baseUrl();
+    cfg.modelId = "Gemma-4-E4B-it-GGUF";
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    cfg.contextSize = 16384;
+    cfg.silentMode = true;
+    cfg.streaming = false;
+    cfg.llmRetries = 0;
+    cfg.maxToolResultChars = 20000;
+    FileAgent agent(cfg);
+    agent.initForTest();
+    agent.processQuery("read twelve files");
+    const auto texts = toolTexts(json::parse(mock.receivedBodies().back()).at("messages"));
+    ASSERT_EQ(texts.size(), 12u);
+    ASSERT_EQ(texts.front().find("[evicted: "), 0u);
+    for (size_t i = 0; i < texts.size(); ++i) {
+        if (texts[i].find("[evicted: ") != 0) continue;
+        const std::string args = json{{"n", i + 1}}.dump();
+        EXPECT_NE(texts[i].find("read_file " + args + ";"), std::string::npos) << texts[i];
+    }
+}
+
 TEST(ContextEviction, TheTurnResultCountsTheClearedResultsOfThatTurnOnly) {
     CleanEvictionEnv clean;
     constexpr int kReads = 12;
@@ -835,9 +862,12 @@ protected:
     std::string getSystemPrompt() const override { return "test"; }
 };
 
+enum class ReadProtocol { Native, ReusedId, Prompt };
+
 // Reads eight real files on a 16K window, lets `between` change the first one, then reads output 1 back.
 // With `appendFirst`, the agent itself edits the first file right after reading it, before any eviction.
-json recallAfter(const std::function<void(const std::filesystem::path&)>& between, bool appendFirst = false) {
+json recallAfter(const std::function<void(const std::filesystem::path&)>& between, bool appendFirst = false,
+                 int resultLimit = 20000, ReadProtocol protocol = ReadProtocol::Native, bool copyFirst = false) {
     CleanEvictionEnv clean;
     const auto dir = std::filesystem::temp_directory_path() /
                      ("gaia_evict_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -845,18 +875,25 @@ json recallAfter(const std::function<void(const std::filesystem::path&)>& betwee
     std::vector<std::string> paths;
     for (int n = 1; n <= 8; ++n) {
         paths.push_back((dir / ("f" + std::to_string(n) + ".txt")).u8string());
-        std::ofstream(std::filesystem::u8path(paths.back()), std::ios::binary) << fileText(n);
+        std::ofstream(std::filesystem::u8path(paths.back()), std::ios::binary)
+            << fileText(copyFirst && n == 2 ? 1 : n);
     }
     bench::MockLlmServer mock;
     int step = 0;
     mock.setResponder([&](const std::string&) {
         ++step;
-        if (appendFirst && step == 2) return callTool("w1", "append_path", {{"path", paths[0]}});
+        auto call = [&](const std::string& id, const std::string& name, const json& args) {
+            if (protocol == ReadProtocol::Prompt) {
+                return answerWith(json{{"tool", name}, {"tool_args", args}}.dump());
+            }
+            return callTool(protocol == ReadProtocol::ReusedId ? "reused" : id, name, args);
+        };
+        if (appendFirst && step == 2) return call("w1", "append_path", {{"path", paths[0]}});
         const int read = appendFirst && step > 2 ? step - 1 : step;
-        if (read <= 8) return callTool("r" + std::to_string(read), "read_path", {{"path", paths[read - 1]}});
+        if (read <= 8) return call("r" + std::to_string(read), "read_path", {{"path", paths[read - 1]}});
         if (read == 9) {
             between(std::filesystem::u8path(paths[0]));
-            return callTool("recall", "read_tool_output", {{"output_id", 1}});
+            return call("recall", "read_tool_output", {{"output_id", 1}});
         }
         return answerWith("done");
     });
@@ -867,14 +904,22 @@ json recallAfter(const std::function<void(const std::filesystem::path&)>& betwee
     cfg.silentMode = true;
     cfg.streaming = false;
     cfg.llmRetries = 0;
-    cfg.maxToolResultChars = 20000;
+    cfg.maxToolResultChars = resultLimit;
+    if (protocol == ReadProtocol::Prompt) cfg.nativeToolCalls = NativeToolCalls::Never;
     PathAgent agent(cfg);
     agent.initForTest();
     agent.processQuery("read eight files, then the first again");
-    const auto texts = toolTexts(json::parse(mock.receivedBodies().back())["messages"]);
+    const auto messages = json::parse(mock.receivedBodies().back())["messages"];
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
-    return json::parse(texts.back());
+    const std::string prefix = "[Result from read_tool_output]: ";
+    for (auto it = messages.rbegin(); it != messages.rend(); ++it) {
+        if (!it->contains("content") || !it->at("content").is_string()) continue;
+        const auto body = it->at("content").get<std::string>();
+        if (it->value("role", "") == "tool") return json::parse(body);
+        if (body.rfind(prefix, 0) == 0) return json::parse(body.substr(prefix.size()));
+    }
+    throw std::runtime_error("No read_tool_output result");
 }
 
 }  // namespace
@@ -884,6 +929,114 @@ TEST(ContextEviction, AStoredOutputOfAnUnchangedFileReadsBack) {
     EXPECT_EQ(page.value("status", ""), "success") << page.dump().substr(0, 300);
     EXPECT_NE(page.value("text", "").find(secretOf(1)), std::string::npos);
     EXPECT_FALSE(page.contains("note"));
+}
+
+TEST(ContextEviction, ReusingAProviderIdCannotChangeTheSourceOfAnEarlierRead) {
+    const auto page = recallAfter([](const std::filesystem::path& first) {
+        std::ofstream(first, std::ios::binary | std::ios::app) << "changed\n";
+    }, false, 20000, ReadProtocol::ReusedId);
+    EXPECT_NE(page.value("error", "").find("out of date"), std::string::npos);
+    EXPECT_NE(page.value("error", "").find("f1.txt"), std::string::npos);
+    EXPECT_EQ(page.dump().find(secretOf(1)), std::string::npos);
+}
+
+TEST(ContextEviction, IdenticalFileContentsDoNotShareAStoredReadAfterOneFileChanges) {
+    for (const auto protocol : {ReadProtocol::ReusedId, ReadProtocol::Prompt}) {
+        for (int limit : {1500, 20000}) {
+            SCOPED_TRACE(limit);
+            SCOPED_TRACE(static_cast<int>(protocol));
+            // One result is clipped on arrival or shortened later to make room. In both
+            // cases reading the identical second file must not retarget the first page.
+            const auto page = recallAfter([](const std::filesystem::path& first) {
+                std::ofstream(first, std::ios::binary | std::ios::app) << "changed\n";
+            }, false, limit, protocol, true);
+            EXPECT_NE(page.value("error", "").find("out of date"), std::string::npos);
+            EXPECT_NE(page.value("error", "").find("f1.txt"), std::string::npos);
+            EXPECT_EQ(page.dump().find(secretOf(1)), std::string::npos);
+        }
+    }
+}
+
+TEST(ContextEviction, ClippedPromptToolReadsKeepTheirSourceWithoutACallId) {
+    const auto page = recallAfter([](const std::filesystem::path&) {}, true, 1500, ReadProtocol::Prompt);
+    EXPECT_NE(page.value("error", "").find("out of date"), std::string::npos);
+    EXPECT_NE(page.value("error", "").find("f1.txt"), std::string::npos);
+    EXPECT_EQ(page.dump().find(secretOf(1)), std::string::npos);
+}
+
+TEST(ContextEviction, ReplayedFileReadsMatchTheCallAndResultEvenWhenIdsRepeatOrAreAbsent) {
+    for (bool native : {false, true}) {
+        SCOPED_TRACE(native);
+        PathAgent agent;
+        std::vector<Message> prior;
+        for (const char* file : {"alpha.txt", "beta.txt"}) {
+            const json args = {{"path", file}};
+            Message request;
+            request.role = MessageRole::ASSISTANT;
+            Message result;
+            if (native) {
+                request.toolCalls.push_back({"reused", "read_path", args.dump()});
+                result.role = MessageRole::TOOL;
+                result.name = "read_path";
+                result.toolCallId = "reused";
+                result.content = "same";
+            } else {
+                request.content = json{{"tool", "read_path"}, {"tool_args", args}}.dump();
+                result.role = MessageRole::USER;
+                result.content = "[Result from read_path]: same";
+            }
+            auto stamp = std::make_shared<gaia::detail::ToolFileStamp>();
+            stamp->path = std::string("private/") + file;
+            result.toolSource = stamp;
+            EXPECT_EQ(result.toJson().dump().find("private/"), std::string::npos);
+            prior.push_back(request);
+            prior.push_back(result);
+        }
+        agent.setHistory(prior);
+        // The UI can return only the tail of the conversation. The result alone is ambiguous.
+        std::vector<Message> tail{prior[2], prior[3]};
+        tail.back().toolSource.reset();
+        agent.setHistory(tail);
+        auto restored = agent.history();
+        ASSERT_EQ(restored.size(), 2u);
+        EXPECT_EQ(restored.back().toolSource, prior[3].toolSource);
+        EXPECT_NE(restored.back().toolSource, prior[1].toolSource);
+        agent.clearHistory();
+        agent.setHistory(tail);
+        EXPECT_FALSE(agent.history().back().toolSource);
+    }
+}
+
+TEST(ContextEviction, ChangedOrAmbiguousReplayNeverInheritsAFileVersion) {
+    Message call;
+    call.role = MessageRole::ASSISTANT;
+    call.toolCalls.push_back({"r", "file_read", R"({"path":"a.txt"})"});
+    Message result;
+    result.role = MessageRole::TOOL;
+    result.name = "file_read";
+    result.toolCallId = "r";
+    result.content = "contents";
+    Message original = result;
+    original.toolSource = std::make_shared<gaia::detail::ToolFileStamp>();
+    PathAgent agent;
+    for (const std::string mode : {"changed text", "changed path", "changed id", "duplicate before", "duplicate after"}) {
+        SCOPED_TRACE(mode);
+        std::vector<Message> prior{call, original}, replay{call, result};
+        if (mode == "changed text") replay.back().content += "!";
+        if (mode == "changed path") replay.front().toolCalls[0].arguments = R"({"path":"b.txt"})";
+        if (mode == "changed id") {
+            replay.front().toolCalls[0].id = "different";
+            replay.back().toolCallId = "different";
+        }
+        if (mode == "duplicate before") prior.insert(prior.end(), {call, original});
+        if (mode == "duplicate after") replay.insert(replay.end(), {call, result});
+        agent.clearHistory();
+        agent.setHistory(prior);
+        agent.setHistory(replay);
+        const auto saved = agent.history();
+        ASSERT_EQ(saved.size(), replay.size());
+        for (const auto& m : saved) EXPECT_FALSE(m.toolSource);
+    }
 }
 
 TEST(ContextEviction, AStoredOutputOfAChangedFileIsRefusedAsOutOfDate) {
@@ -899,6 +1052,13 @@ TEST(ContextEviction, AStoredOutputOfAChangedFileIsRefusedAsOutOfDate) {
 TEST(ContextEviction, AReadThenEditedByTheAgentIsRefusedAsOutOfDate) {
     // The edit lands before the read is evicted: the read's own stamp, not the edit's, is the reference.
     const json page = recallAfter([](const std::filesystem::path&) {}, true);
+    EXPECT_EQ(page.value("status", ""), "error") << page.dump().substr(0, 300);
+    EXPECT_NE(page.value("error", "").find("out of date"), std::string::npos) << page.dump();
+    EXPECT_EQ(page.dump().find(secretOf(1)), std::string::npos);
+}
+
+TEST(ContextEviction, AClippedOutputIsStaleAfterTheAgentEditedTheFile) {
+    const json page = recallAfter([](const std::filesystem::path&) {}, true, 1500);
     EXPECT_EQ(page.value("status", ""), "error") << page.dump().substr(0, 300);
     EXPECT_NE(page.value("error", "").find("out of date"), std::string::npos) << page.dump();
     EXPECT_EQ(page.dump().find(secretOf(1)), std::string::npos);

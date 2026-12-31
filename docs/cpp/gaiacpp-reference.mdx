@@ -86,7 +86,7 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 | `--output-format FMT` | `text` (default), `json`, `stream-json` | `-p` | `json` prints one [result record](/spec/gaiacpp-wire-protocol#headless-p). `stream-json` prints numbered model and tool calls, any unnumbered `status` lines, then the result record |
 | `--verbose` | | `-p --output-format json` | Adds the conversation, including potentially sensitive tool inputs and outputs, to the result |
 | `--stats`, `--show-stats` | | Interactive, `-p` | Prints elapsed time and token counts per model call |
-| `--trace` | | Interactive, `-p` | Saves step timings to `GAIA_STEP_LOG` or a new file under `$GAIA_HOME/traces` |
+| `--trace` | | Interactive, `-p` | Saves [step timings](#trace-a-long-reply) to `GAIA_STEP_LOG` or a new file under `$GAIA_HOME/traces` |
 | `--show-prompts` | | Interactive, `-p` | Displays model messages, which may contain private data |
 | `--quiet` | | `-p` | No progress trace on stderr; stdout still carries the answer or record. A failed run still prints one line on stderr saying why |
 | `--append-system-prompt TEXT` | Text | `-p` | Adds standing instructions at the end of the system prompt. See [Adding instructions](/cpp/gaia-agent#adding-instructions-with-append-system-prompt) |
@@ -395,6 +395,51 @@ Every variable the shipped code names. **Read by** says where: `library` is `gai
 {/* END cpp-env-vars */}
 
 A flag beats the variable. The library's `Agent` constructor applies `GAIA_BASE_URL`, `GAIA_MODEL_ID`, `GAIA_MAX_STEPS`, `GAIA_CONTEXT_SIZE`, `GAIA_MAX_TOKENS` and `GAIA_REASONING_EFFORT` over an embedder's `AgentConfig` too.
+
+## Trace a long reply
+
+Use `--trace` to see where long model calls spend time. In each model record,
+`max_tokens` is the requested reply limit. `reasoning_budget` is the separate
+pre-action guard on a stream (zero disables that guard). `reasoning_stopped`
+distinguishes a local budget stop from a server length stop. Check
+`usage_estimated` before treating a count as provider-reported. It also flags
+incomplete counts. If GAIA discards a reply before retrying, its token counts
+appear under `usage` in a `discarded_reply` record when available. If GAIA
+rejects an invalid set of calls, `batch_rejected` is true. That record omits
+the call and byte counts because validation stopped before they were recorded.
+
+The streaming guard estimates one reasoning token per four bytes until
+the model starts answering or calling a tool. With shorter tokens the
+server can reach the reply limit first. A large context window does not
+raise that per-reply limit. Check `finish_reason` and `tool_argument_bytes`
+to see whether the model had started sending a command when it stopped.
+
+`ttft_s` includes the first reasoning piece. `first_tool_s` measures elapsed
+time to the first streamed tool call when present. `reasoning_bytes` counts
+separate reasoning fields, `prior_reasoning_bytes` counts what was sent back
+with earlier messages, and `tool_argument_bytes` counts the returned native
+arguments. Byte counts cannot establish an exact token split. These counters
+do not include the text itself. An explicit `GAIA_STEP_LOG` can include raw
+tool arguments, so handle it as private. An automatic trace includes only
+standard stop reasons such as `length`, `tool_calls` and `stop`.
+
+## Reading a saved tool result
+
+When GAIA shortens a tool result, it can keep the original in memory and give the model
+an output ID. The model can ask `read_tool_output` for just the part it needs. While
+the original remains in memory, shortening the same result again reuses its ID.
+
+The desktop sends earlier turns back with each message. The running agent recognizes
+a file read when its call and result match exactly once in both histories. This keeps
+the file version and the shortened result together even if a model reuses a call ID.
+An edited or ambiguous entry cannot inherit another read's file version.
+
+For reads with a recorded file path, GAIA compares the file's size and modification time
+before returning the text. If either changed, GAIA asks the model to read the file again.
+If the file is gone, GAIA labels the saved text as an old copy. Each read keeps its own
+file information, even if two files had the same contents.
+
+These IDs last only in the running agent. Older results can expire as new ones arrive.
 
 ## MCP config file
 

@@ -2120,6 +2120,29 @@ TEST_F(GaiacppSidecar, ABadResendReasoningValueStopsTheSidecar) {
 
 // ---- 4. a tool turn ----
 
+TEST_F(GaiacppSidecar, MissingFirstCallPreservesTheMeasuredMinimumSeparately) {
+    auto first = json::parse(toolReply("file_read", {{"path", (work_ / "note.txt").string()}}));
+    first.erase("usage");
+    mock().pushResponse(first.dump());
+    auto second = json::parse(answerReply("Hello."));
+    second["usage"] = {{"prompt_tokens", 1000}, {"completion_tokens", 10}, {"total_tokens", 1010}};
+    second["x_lemonade_context"] = {{"last_prompt_tokens", 1000}, {"capacity_tokens", 65536}};
+    mock().pushResponse(second.dump());
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    Turn t(port_, queryBody("run-cost", "What does note.txt say?",
+                             {{"session_id", "chat-cost"}, {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+    const auto& final = events.back();
+    EXPECT_EQ(final.at("context").at("used"), 1010);
+    const auto& usage = final.at("usage");
+    EXPECT_TRUE(usage.value("estimated", false)) << final.dump();
+    EXPECT_EQ(usage.at("tokens"), 10);
+    EXPECT_EQ(usage.at("input_tokens"), 1000);
+    EXPECT_EQ(usage.at("reported"), (json{{"input_tokens", 1000}, {"output_tokens", 10}, {"cached_tokens", 0}}));
+}
+
 TEST_F(GaiacppSidecar, EachCallLemonadeCountedMovesTheContextMeter) {
     // Lemonade's own count of each request: streamed as it comes, and the last one is final.context.
     const fs::path note = work_ / "note.txt";
@@ -3063,6 +3086,10 @@ TEST_F(GaiacppSidecar, CancelWhileWaitingForApprovalEndsTheTurnAndTheChatGoesOn)
         auto events = t.events();
         ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
         EXPECT_EQ(events.back()["answer"], "") << "a stopped turn ends with an empty final";
+        const auto& usage = events.back().at("usage");
+        EXPECT_EQ(usage.at("input_tokens"), 120);
+        EXPECT_EQ(usage.at("tokens"), 8);
+        EXPECT_FALSE(usage.value("estimated", false));
     }
     EXPECT_FALSE(fs::exists(target));
     EXPECT_EQ(mock().requestCount(), 1) << "Stop must not spend another model call";
@@ -3072,6 +3099,47 @@ TEST_F(GaiacppSidecar, CancelWhileWaitingForApprovalEndsTheTurnAndTheChatGoesOn)
     ASSERT_EQ(next.status(), 200) << next.describe();
     ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(next.events(), "final")) << next.describe();
     EXPECT_EQ(next.events().back()["answer"], "Back again.");
+}
+
+TEST_F(GaiacppSidecar, CancelAfterApprovalKeepsBothCallsOnceEvenBeforeDone) {
+    const auto target = work_ / "approved.txt";
+    json call = json::parse(nativeToolReply("file_write", writeArgs(target, "x")))["choices"][0]["message"]["tool_calls"][0];
+    call["index"] = 0;
+    mock().enableSseStreaming(true);
+    mock().pushSseStream(sseDelta({{"tool_calls", json::array({call})}}, "tool_calls") +
+                         "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":120,\"completion_tokens\":8}}\n\n"
+                         "data: [DONE]\n\n");
+    std::string slow = "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":61,\"completion_tokens\":4}}\n\n";
+    for (int i = 0; i < 100; ++i) slow += sseDelta({{"reasoning_content", " thinking"}});
+    mock().pushPacedSseStream(slow + "data: [DONE]\n\n", 50);
+    ASSERT_NO_FATAL_FAILURE(startSidecar({}, "", {"--native-tools", "always"}));
+
+    const std::string run = "run-approved";
+    Turn t(port_, queryBody(run, "write approved.txt", {{"session_id", "chat-approved"}, {"reasoning", true},
+                                                      {"allowed_paths", json::array({work_.string()})}}));
+    auto card = t.waitEvent([&](const json& e) { return isConfirmFor(e, target); });
+    ASSERT_TRUE(card) << t.describe();
+    auto allow = decide(run, "allow", card->at("confirm_id").get<std::string>());
+    ASSERT_TRUE(allow);
+    ASSERT_EQ(allow->status, 200) << allow->body;
+    ASSERT_TRUE(t.waitType("reasoning")) << t.describe();
+    auto stop = send("POST", "/v1/gaia/query/" + run + "/cancel", bearer());
+    ASSERT_TRUE(stop);
+    ASSERT_EQ(stop->status, 200);
+    ASSERT_EQ(json::parse(stop->body)["cancelled"], true);
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    const auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final"));
+    EXPECT_EQ(events.back().at("answer"), "");
+    const auto& usage = events.back().at("usage");
+    ASSERT_TRUE(usage.value("estimated", false)) << usage.dump();
+    EXPECT_EQ(usage.at("reported").at("input_tokens"), 181);
+    EXPECT_EQ(usage.at("reported").at("output_tokens"), 12);
+    EXPECT_EQ(usage.at("input_tokens"), 181);
+    EXPECT_EQ(usage.at("tokens"), 12);
+    EXPECT_EQ(usage.at("tools_used"), 1);
+    EXPECT_EQ(readFile(target), "x");
+    EXPECT_EQ(mock().requestCount(), 2);
 }
 
 TEST_F(GaiacppSidecar, CancelDuringTheModelCallEndsTheTurnEmpty) {
@@ -8438,6 +8506,94 @@ TEST_F(GaiacppSidecar, ACommandRedirectedToFileReadIsASkippedStepNotAFailure) {
         << data.dump();
     EXPECT_EQ(data.value("status", ""), "denied") << data.dump();
     EXPECT_EQ(data.value("declined_by", ""), "agent") << data.dump();
+}
+
+// The desktop returns model_messages as JSON. A file may change before that result is first shortened.
+TEST_F(GaiacppSidecar, AFileChangedBeforeTheNextTurnCannotBeRecalledAsCurrent) {
+    const fs::path file = work_ / "notice.txt";
+    std::ofstream(file) << "original-notice-593\n" << std::string(1200, 'x');
+    mock().pushResponse(toolReply("file_read", {{"path", file.string()}}));
+    mock().pushResponse(answerReply("Read the notice."));
+    mock().pushResponse(toolReply("read_tool_output", {{"output_id", 1}}));
+    mock().pushResponse(answerReply("The file changed."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_CONTEXT_EVICTION", "on"}, {"GAIA_EVICT_THRESHOLD", "1"},
+                                          {"GAIA_EVICT_MIN_BATCH", "1"}, {"GAIA_EVICT_KEEP", "1"}}));
+    json chat = {{"session_id", "changed-read"}, {"allowed_paths", json::array({work_.string()})},
+                 {"turns", json::array()}};
+    Turn first(port_, queryBody("changed-1", "Read notice.txt.", chat));
+    ASSERT_TRUE(first.waitDone()) << first.describe();
+    const auto history = first.events().back().at("model_messages");
+    ASSERT_NE(history.dump().find("original-notice-593"), std::string::npos);
+    const auto before = modelRequests();
+    ASSERT_EQ(before.size(), 2u);
+    ASSERT_NE(before.back().at("messages").dump().find("original-notice-593"), std::string::npos);
+
+    std::ofstream(file) << "new notice\n";
+    chat["turns"].push_back(history);
+    Turn second(port_, queryBody("changed-2", "Check the earlier output.", chat));
+    ASSERT_TRUE(second.waitDone()) << second.describe();
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 4u) << second.describe();
+    ASSERT_NE(sent[2].at("messages").dump().find("read_tool_output(output_id=1)"), std::string::npos);
+    const auto last = sent.back().at("messages").back().dump();
+    EXPECT_NE(last.find("out of date"), std::string::npos) << last.substr(0, 300);
+    EXPECT_NE(last.find("notice.txt"), std::string::npos);
+    EXPECT_EQ(last.find("original-notice-593"), std::string::npos);
+}
+
+TEST_F(GaiacppSidecar, AShortenedFileReadKeepsItsIdWhenTheDesktopReturnsTheTurn) {
+    const fs::path file = work_ / "first.txt";
+    const fs::path other = work_ / "second.txt";
+    std::ofstream(file) << "retained-result-704\n" << std::string(1200, 'y');
+    std::ofstream(other) << "another";
+    // The provider repeats its call id in the next assistant reply.
+    mock().pushResponse(nativeToolReply("file_read", {{"path", file.string()}}));
+    mock().pushResponse(nativeToolReply("file_read", {{"path", other.string()}}));
+    mock().pushResponse(reply("Read both files."));
+    // Above the retained history budget for this 32K chat. The agent keeps a short
+    // reference for the first turn while the desktop still has the original text.
+    auto full = json::parse(reply("Understood."));
+    full["usage"] = {{"prompt_tokens", 23000}, {"completion_tokens", 8}, {"total_tokens", 23008}};
+    mock().pushResponse(full.dump());
+    mock().pushResponse(nativeToolReply("read_tool_output", {{"output_id", 1}}));
+    mock().pushResponse(reply("The file changed."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_CONTEXT_EVICTION", "on"}, {"GAIA_EVICT_THRESHOLD", "1"},
+                                          {"GAIA_EVICT_MIN_BATCH", "1"}, {"GAIA_EVICT_KEEP", "1"}},
+                                         "", {"--native-tools", "always"}));
+    json chat = {{"session_id", "shortened-read"}, {"allowed_paths", json::array({work_.string()})},
+                 {"turns", json::array()}};
+    Turn first(port_, queryBody("short-1", "Read first.txt and second.txt.", chat));
+    ASSERT_TRUE(first.waitDone()) << first.describe();
+    const auto history = first.events().back().at("model_messages");
+    ASSERT_NE(history.dump().find("retained-result-704"), std::string::npos);
+    const auto before = modelRequests();
+    ASSERT_EQ(before.size(), 3u) << first.describe();
+    ASSERT_NE(before.back().at("messages").dump().find("read_tool_output(output_id=1)"), std::string::npos);
+    ASSERT_EQ(before.back().at("messages").dump().find("retained-result-704"), std::string::npos);
+
+    chat["turns"].push_back(history);
+    Turn second(port_, queryBody("short-2", "Thanks.", chat));
+    ASSERT_TRUE(second.waitDone()) << second.describe();
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 4u) << second.describe();
+    const auto next = sent.back().at("messages").dump();
+    EXPECT_NE(next.find("read_tool_output(output_id=1)"), std::string::npos);
+    EXPECT_EQ(next.find("retained-result-704"), std::string::npos);
+    EXPECT_EQ(next.find("read_tool_output(output_id=2)"), std::string::npos);
+
+    std::ofstream(file) << "changed since the first turn\n";
+    chat["turns"].push_back(second.events().back().at("model_messages"));
+    Turn third(port_, queryBody("short-3", "Check the earlier output.", chat));
+    ASSERT_TRUE(third.waitDone()) << third.describe();
+    const auto after = modelRequests();
+    ASSERT_EQ(after.size(), 6u) << third.describe();
+    const auto replayed = after[4].at("messages").dump();
+    EXPECT_NE(replayed.find("read_tool_output(output_id=1)"), std::string::npos);
+    EXPECT_EQ(replayed.find("read_tool_output(output_id=2)"), std::string::npos);
+    EXPECT_EQ(replayed.find("retained-result-704"), std::string::npos);
+    const auto page = after.back().at("messages").back().dump();
+    EXPECT_NE(page.find("out of date"), std::string::npos) << page.substr(0, 300);
+    EXPECT_EQ(page.find("retained-result-704"), std::string::npos);
 }
 
 TEST_F(GaiacppSidecar, DocumentSummaryRunsUnaskedAndDropsDetachedEvidence) {

@@ -1948,6 +1948,32 @@ TEST(NativeToolCallsTest, NeverPolicyIgnoresVolunteeredToolCalls) {
     }
 }
 
+TEST(NativeToolCallsTest, NeverPolicyKeepsTextAlongsideAnInvalidToolList) {
+    for (const bool streaming : {false, true}) {
+        SCOPED_TRACE(streaming);
+        bench::MockLlmServer mock;
+        mock.enableSseStreaming(streaming);
+        const std::string text = R"({"thought":"t","goal":"g","answer":"prose wins"})";
+        if (streaming) {
+            const json fields = {{"content", text}, {"tool_calls", json::object()}};
+            const json event = {{"choices", json::array({{{"delta", fields}, {"finish_reason", "stop"}}})}};
+            mock.pushSseStream("data: " + event.dump() + "\n\ndata: [DONE]\n\n");
+        } else {
+            mock.pushResponse(toolCallsResponse("{}", json(text).dump()));
+        }
+        auto cfg = makeCfg(mock.baseUrl(), kNonToolCallingModel);
+        cfg.nativeToolCalls = NativeToolCalls::Never;
+        cfg.streaming = streaming;
+        cfg.llmRetries = 0;
+        ToolAgent agent(cfg);
+        agent.initForTest();
+        EXPECT_EQ(agent.processQuery("hi", 2)["result"], "prose wins");
+        EXPECT_EQ(mock.requestCount(), 1);
+        EXPECT_TRUE(agent.executed.empty());
+        for (const auto& m : agent.history()) EXPECT_TRUE(m.toolCalls.empty());
+    }
+}
+
 TEST(NativeToolCallsTest, NeverPolicySurvivesMalformedVolunteeredToolCalls) {
     // A malformed tool_calls field must not kill a turn whose `content` is a
     // perfectly good prompt-JSON answer.
@@ -2433,6 +2459,32 @@ TEST(LoopDetectionTest, TheSameBatchOfCallsSentAgainAndAgainIsALoop) {
         nudged = nudged || body.find("repeating cycle of 5 calls") != std::string::npos;
     }
     EXPECT_TRUE(nudged);
+}
+
+TEST(LoopDetectionTest, ABatchCanContainTheSameCallTwiceWithoutBeingAShorterCycle) {
+    for (const bool changeLast : {false, true}) {
+        bench::MockLlmServer mock;
+        int id = 0;
+        for (int step = 0; step < 3; ++step) {
+            json batch = json::array();
+            for (const char* value : {"a", "b", "a", changeLast && step == 2 ? "d" : "c"}) {
+                const json args = {{"message", value}};
+                batch.push_back({{"id", "id_" + std::to_string(++id)}, {"type", "function"},
+                                 {"function", {{"name", "echo"}, {"arguments", args.dump()}}}});
+            }
+            mock.pushResponse(toolCallsResponse(batch.dump()));
+        }
+        mock.pushResponse(kPlainAnswer);
+        AgentConfig cfg = makeCfg(mock.baseUrl(), kToolCallingModel);
+        cfg.maxConsecutiveRepeats = 3;
+        ToolAgent agent(cfg);
+        agent.initForTest();
+        const json result = agent.processQuery("go", 10);
+        EXPECT_EQ(result.at("result"), "All done.");
+        EXPECT_EQ(agent.executed.size(), changeLast ? 12u : 11u);
+        const auto last = mock.receivedBodies().back();
+        EXPECT_EQ(last.find("repeating cycle of 4 calls") != std::string::npos, !changeLast);
+    }
 }
 
 // Steady work that revisits a call is not a loop: no cycle of up to three calls repeats.

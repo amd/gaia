@@ -882,6 +882,7 @@ private:
     /// Files that differ from before the turn, relative to the working folder where they can be.
     std::vector<std::string> turnChangedFiles(bool offLimitsOnly) const;
     std::vector<std::string> namedTaskFiles() const;
+    std::optional<std::string> unresolvedEncodingRefusal() const;
     Options options_;
     std::set<std::string> timedOutSuiteFolders_;  // optional broad checks stopped this turn, by shell folder
     struct PartialSummary {

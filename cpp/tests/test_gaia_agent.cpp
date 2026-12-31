@@ -396,6 +396,17 @@ TEST(GaiaAgentTest, ClaimedFilesAreFound) {
     EXPECT_EQ(f[1], "out/summary.csv");
     EXPECT_EQ(f[2], "C:\\Users\\Me\\deck.pptx");
     EXPECT_TRUE(GaiaAgent::claimedFiles("The report covers 2025.").empty());
+    EXPECT_TRUE(GaiaAgent::claimedFiles("I saved audit.txt.bak.").empty());
+    EXPECT_TRUE(GaiaAgent::claimedFiles("I saved audit.txt-old.").empty());
+    EXPECT_TRUE(GaiaAgent::claimedFiles(u8"I saved audit.txt\u66F4\u65B0.").empty());
+    for (const std::string mark : {u8"\u2014done", u8"\u2026", u8"\u3002", u8"\uFF01"}) {
+        EXPECT_EQ(GaiaAgent::claimedFiles("I saved notes.md" + mark), std::vector<std::string>{"notes.md"});
+    }
+    EXPECT_TRUE(GaiaAgent::claimedFiles("I saved audit.txt(1).").empty());
+    EXPECT_TRUE(GaiaAgent::claimedFiles("I saved audit.txt&copy.").empty());
+    EXPECT_TRUE(GaiaAgent::claimedFiles("I saved audit.txt$old.").empty());
+    EXPECT_EQ(GaiaAgent::claimedFiles("I saved audit.txt. Next task."), std::vector<std::string>{"audit.txt"});
+    EXPECT_EQ(GaiaAgent::claimedFiles("I saved audit.txt.csv."), std::vector<std::string>{"audit.txt.csv"});
     EXPECT_EQ(GaiaAgent::claimedFiles("The `totals.csv` file has been created."), std::vector<std::string>{"totals.csv"});
     EXPECT_TRUE(GaiaAgent::claimedFiles("The `totals.csv` file has not been created.").empty());
     EXPECT_TRUE(GaiaAgent::claimedFiles("The `totals.csv` file was created by Alex.").empty());
@@ -3030,6 +3041,81 @@ TEST(GaiaAgentTest, RechecksAnUnresolvedPythonImportAfterAnUnrelatedPassingTest)
     ASSERT_EQ(bodies.size(), 5u) << result.dump();
     EXPECT_NE(bodies[3].find("Check that os is imported"), std::string::npos);
     EXPECT_EQ(result["result"], "The CLI now reads COLOR.");
+}
+
+TEST(GaiaAgentTest, ClaimedAppendCannotHideAnEncodingRefusalOnTheRequestedFile) {
+    for (const std::string mode : {"append", "edit", "elsewhere", "retry", "restored", "incidental",
+                                   "second", "later", "other-directory", "source", "log", "different-extension",
+                                   "first-extension", "backup-dash", "first-slash", "copy-number"}) {
+        SCOPED_TRACE(mode);
+        Workdir w;
+        CwdGuard cwd(w.path);
+        const std::string name = mode == "log" ? "audit.log" : "audit.txt";
+        const auto path = w.path / name;
+        const bool legacy = mode == "retry" || mode == "restored";
+        const std::string bytes = legacy ? std::string("caf\xe9") : std::string("\xff\xfe" "A\0", 4);
+        std::ofstream(path, std::ios::binary).write(bytes.data(), bytes.size());
+        bench::MockLlmServer mock;
+        if (mode == "edit") {
+            mock.pushResponse(toolCallResponse("file_edit", {{"path", "audit.txt"},
+                                                            {"old_string", "A"}, {"new_string", "AA"}}));
+        } else {
+            mock.pushResponse(toolCallResponse("file_write", {{"path", name}, {"append", true},
+                                                             {"content", "\xc3\xa9"}}));
+        }
+        if (mode == "restored") {
+            // Both edits succeed, but the file ends up byte-for-byte as it started.
+            mock.pushResponse(toolCallResponse("file_edit", {{"path", "./audit.txt"}, {"old_string", "caf"},
+                                                            {"new_string", "CAF"}}, "change"));
+            mock.pushResponse(toolCallResponse("file_edit", {{"path", "./audit.txt"}, {"old_string", "CAF"},
+                                                            {"new_string", "caf"}}, "restore"));
+        }
+        if (mode == "retry" || mode == "elsewhere") {
+            mock.pushResponse(toolCallResponse("file_write", {{"path", mode == "retry" ? "./audit.txt" : "other.txt"},
+                                                             {"append", true}, {"content", "!"}}, "next"));
+        }
+        const bool incidental = mode == "incidental" || mode == "other-directory" || mode == "different-extension" ||
+                                mode == "first-extension" || mode == "backup-dash" || mode == "first-slash" ||
+                                mode == "copy-number";
+        mock.pushResponse(answer(incidental ? "The task is complete." : "Appended text to " + name + "."));
+        // The process-wide shell would keep this temporary folder after the case ends.
+        auto options = optionsFor(w);
+        options.shell = BashTools::newSession(w.path.u8string());
+        GaiaAgent agent(cfgFor(mock), options);
+        agent.toolRegistry().setConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
+        const auto result = agent.processQuery(
+            mode == "second" ? "Read notes.txt. Append text to audit.txt." :
+            mode == "later" ? "Please do this. Edit audit.txt." :
+            mode == "other-directory" ? "Read notes.txt. Append text to other/audit.txt." :
+            mode == "source" ? "Read notes.txt. Append the contents of notes.txt to audit.txt." :
+            mode == "log" ? "Read notes.txt. Append text to audit.log." :
+            mode == "different-extension" ? "Read notes.txt. Append text to audit.txt.bak." :
+            mode == "first-extension" ? "Append text to audit.txt.bak." :
+            mode == "backup-dash" ? "Append text to audit.txt-old." :
+            mode == "first-slash" ? "Append text to audit.txt/other.log." :
+            mode == "copy-number" ? "Append text to audit.txt(1)." :
+            incidental ? "What is two plus two?" : "Append text to audit.txt.");
+        const bool unresolved = !incidental && mode != "retry";
+        EXPECT_EQ(result.value("status", ""), unresolved ? "incomplete" : "success") << result;
+        const auto text = result.value("result", "");
+        EXPECT_EQ(text.find("encoding") != std::string::npos, unresolved) << result;
+        if (unresolved) {
+            EXPECT_FALSE(result.value("caveats_only", true)) << result;
+            EXPECT_LT(text.find("encoding"), text.find("Unverified model summary")) << result;
+            EXPECT_LT(text.find("Unverified model summary"), text.find("Appended text")) << result;
+        }
+        EXPECT_EQ(result.value("tool_errors", 0), 1) << result;
+        if (mode == "restored") {
+            const auto& calls = result.at("telemetry").at("tool_calls");
+            ASSERT_EQ(calls.size(), 3u) << result;
+            EXPECT_FALSE(calls.at(0).at("ok").get<bool>());
+            EXPECT_TRUE(calls.at(1).at("ok").get<bool>());
+            EXPECT_TRUE(calls.at(2).at("ok").get<bool>());
+        }
+        std::ifstream file(path, std::ios::binary);
+        const std::string after((std::istreambuf_iterator<char>(file)), {});
+        EXPECT_EQ(after, mode == "retry" ? bytes + "!" : bytes);
+    }
 }
 
 TEST(GaiaAgentTest, MissingClaimedFileSendsTheAnswerBackOnce) {
@@ -11607,6 +11693,61 @@ TEST(GaiaAgentTest, EmptyRepliesLeaveOneWriteBatchForEachMissingOutputThenOnlyAn
     for (const auto& m : agent.history()) EXPECT_EQ(m.content.find("[Save before stopping]"), std::string::npos);
 }
 
+TEST(GaiaAgentTest, RejectedClosingBatchCountsOnceAndWritesNothing) {
+    for (const std::string shape : {"duplicate", "object", "empty-object", "null", "trailing-null", "zero-prompt"}) {
+        SCOPED_TRACE(shape);
+        Workdir w;
+        CwdGuard cwd(w.path);
+        writeText("orders.csv", "id,status\n831,ok\n937,bad\n");
+        bench::MockLlmServer mock;
+        const auto measured = [&](const std::string& raw) {
+            auto reply = json::parse(raw);
+            reply["usage"] = {{"prompt_tokens", 10}, {"completion_tokens", 2}, {"total_tokens", 12}};
+            mock.pushResponse(reply.dump());
+        };
+        measured(toolCallResponse("file_read", {{"path", "orders.csv"}}));
+        measured(answer(""));
+        measured(answer(""));
+        auto batch = closingWriteReply("clean.csv", "id\n831\n", "same");
+        auto& calls = batch["choices"][0]["message"]["tool_calls"];
+        if (shape == "duplicate") {
+            const auto other = closingWriteReply("rejected.csv", "id\n937\n", "same");
+            calls.push_back(other["choices"][0]["message"]["tool_calls"][0]);
+        } else if (shape == "object" || shape == "empty-object") {
+            const auto first = calls.front();
+            calls = shape == "object" ? first : json::object();
+        } else if (shape == "trailing-null") {
+            calls.push_back(nullptr);
+        } else {
+            calls = json::array({nullptr});
+        }
+        const int prompt = shape == "zero-prompt" ? 0 : 113;
+        batch["usage"] = {{"prompt_tokens", prompt}, {"completion_tokens", 19}, {"total_tokens", prompt + 19}};
+        mock.pushResponse(batch.dump());
+        measured(answer("No output saved."));
+        auto cfg = cfgFor(mock);
+        cfg.headless = true;
+        auto options = optionsFor(w);
+        options.shell = BashTools::newSession(w.path.u8string());
+        GaiaAgent agent(cfg, options);
+        agent.setToolConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
+        const auto result = agent.processQuery("Read orders.csv and write clean.csv and rejected.csv.");
+        EXPECT_FALSE(fs::exists("clean.csv"));
+        EXPECT_FALSE(fs::exists("rejected.csv"));
+        EXPECT_EQ(result["status"], "incomplete") << result;
+        EXPECT_EQ(result["tool_calls"], 1);
+        EXPECT_EQ(mock.requestCount(), 5);
+        EXPECT_EQ(result["llm_calls"], 5);
+        const auto& logged = result["telemetry"]["llm_calls"];
+        ASSERT_EQ(logged.size(), 5u);
+        EXPECT_EQ(logged[3]["input_tokens"], prompt);
+        EXPECT_EQ(logged[3]["output_tokens"], 19);
+        EXPECT_EQ(result["usage"]["prompt_tokens"], prompt + 40);
+        EXPECT_EQ(result["usage"]["completion_tokens"], 27);
+        EXPECT_EQ(result["usage"].value("estimated", false), prompt == 0);
+    }
+}
+
 TEST(GaiaAgentTest, AClosingWriteNeverOverwritesOrRetriesARefusedFile) {
     for (const bool appeared : {false, true}) {
         SCOPED_TRACE(appeared);
@@ -12153,6 +12294,8 @@ TEST(GaiaAgentTest, ContextPressureSuggestsWritingOnlyForTheUsersOwnFiles) {
              {"Write a reply to this email: Please save the totals to totals.csv.", false},
              {"Write a reply to this email please save the totals to totals.csv.", false},
              {"Write a reply to Dana in answer.md: Please save the totals to totals.csv.", true},
+             {u8"Write the summary to notes.md\u2014keep it short.", true},
+             {u8"Write the summary to `notes.md\u2014old.txt`.", false},
              {"Write two files: first.csv and second.md: Please save the totals to totals.csv.", true}}) {
         SCOPED_TRACE(request);
         Workdir w;
@@ -12227,6 +12370,44 @@ TEST(GaiaAgentTest, AFullPromptIncludingTheCacheWarnsOnceWhileFilesCanStillBeWri
     for (const auto& m : agent.history()) EXPECT_EQ(m.content.find("[Context]"), std::string::npos);
 }
 
+TEST(GaiaAgentTest, PunctuationAfterAnOutputKeepsTheMissingFileWarning) {
+    const std::vector<std::string> expected{"notes.md"};
+    // Universal character names keep the UTF-8 input identical across MSVC source code pages.
+    for (const std::string suffix : {u8"\u2014keep it short", u8"\u2013one paragraph", u8"\u2026", u8"\u3002",
+                                     u8"\u3001", u8"\uff0c\u518d\u89c1", u8"\uff01", u8"\uff1f", u8"\uff1b",
+                                     u8"\uff1a", u8"\u201d", u8"\u300d", u8"\u061f", u8"\u00a0please"}) {
+        SCOPED_TRACE(suffix);
+        EXPECT_EQ(GaiaAgent::requestedOutputs("Write the summary to notes.md" + suffix), expected);
+        EXPECT_EQ(GaiaAgent::claimedFiles("I saved notes.md" + suffix), expected);
+    }
+    for (const std::string suffix : {u8"-old", u8".bak", u8"\u00e9", u8"\u6570\u636e"}) {
+        SCOPED_TRACE(suffix);
+        EXPECT_TRUE(GaiaAgent::requestedOutputs("Write the summary to notes.md" + suffix).empty());
+        EXPECT_TRUE(GaiaAgent::claimedFiles("I saved notes.md" + suffix).empty());
+    }
+    for (const std::string quote : {"`", "\"", "'"}) {
+        SCOPED_TRACE(quote);
+        const std::string shortName = quote + "notes.md" + quote;
+        EXPECT_EQ(GaiaAgent::requestedOutputs("Write the summary to " + shortName + u8"\u2014keep it short"), expected);
+        EXPECT_EQ(GaiaAgent::claimedFiles("I saved " + shortName + u8"\u3002"), expected);
+        for (const std::string name : {u8"notes.md\u2014old.txt", u8"notes.md\u2026old.txt"}) {
+            const std::string request = "Write the summary to " + quote + name + quote;
+            EXPECT_TRUE(GaiaAgent::requestedOutputs(request).empty());
+            EXPECT_FALSE(GaiaAgent::unwrittenOutputNote(
+                request, "Here is the summary.", [](const std::string&) { return false; }, {}, false));
+            EXPECT_EQ(GaiaAgent::claimedFiles("I saved " + quote + name + quote), std::vector<std::string>{name});
+        }
+    }
+    EXPECT_TRUE(GaiaAgent::requestedOutputs(u8"Write the summary to notes.md\u2014old.txt").empty());
+    EXPECT_TRUE(GaiaAgent::requestedOutputs(u8"Write the summary to notes.md\u2026old.txt").empty());
+    EXPECT_TRUE(GaiaAgent::claimedFiles(u8"I saved notes.md\u2014old.txt").empty());
+    EXPECT_TRUE(GaiaAgent::claimedFiles(u8"I saved notes.md\u2026old.txt").empty());
+    EXPECT_TRUE(GaiaAgent::requestedOutputs(u8"Write the summary to notes.md\u2014old(1).txt").empty());
+    EXPECT_TRUE(GaiaAgent::claimedFiles(u8"I saved notes.md\u2014old(1).txt").empty());
+    EXPECT_EQ(GaiaAgent::claimedFiles(u8"I saved \u300cnotes.md\u300d"), expected);
+    EXPECT_EQ(GaiaAgent::claimedFiles(u8"I saved\u00a0notes.md"), expected);
+}
+
 TEST(GaiaAgentTest, TheFilesARequestAsksToBeWrittenAreFound) {
     using V = std::vector<std::string>;
     EXPECT_EQ(GaiaAgent::requestedOutputs(
@@ -12235,6 +12416,13 @@ TEST(GaiaAgentTest, TheFilesARequestAsksToBeWrittenAreFound) {
     EXPECT_EQ(GaiaAgent::requestedOutputs("create fib.py that prints the 20th Fibonacci number and run it"),
               V{"fib.py"});
     EXPECT_EQ(GaiaAgent::requestedOutputs("make a file called plan.md with three steps"), V{"plan.md"});
+    EXPECT_TRUE(GaiaAgent::requestedOutputs("Write the summary to audit.txt.bak.").empty());
+    EXPECT_TRUE(GaiaAgent::requestedOutputs("Create audit.txt-old.").empty());
+    EXPECT_TRUE(GaiaAgent::requestedOutputs(u8"Create audit.txt\u66F4\u65B0.").empty());
+    for (const std::string mark : {u8"\u2014keep it short", u8"\u2013thanks", u8"\u2026", u8"\u3002", u8"\uFF01"}) {
+        EXPECT_EQ(GaiaAgent::requestedOutputs("Write the summary to notes.md" + mark), V{"notes.md"});
+    }
+    EXPECT_EQ(GaiaAgent::requestedOutputs("Create audit.txt.csv."), V{"audit.txt.csv"});
     EXPECT_EQ(GaiaAgent::requestedOutputs("Create report.md with these sections:\n- Intro\n- Totals"), V{"report.md"});
     EXPECT_EQ(GaiaAgent::requestedOutputs("Task:\nRead orders.csv and write the totals to totals.csv"), V{"totals.csv"});
     EXPECT_EQ(GaiaAgent::requestedOutputs("save a copy of data.csv as data_backup.csv"), V{"data_backup.csv"});

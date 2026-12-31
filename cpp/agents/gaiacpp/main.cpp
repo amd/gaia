@@ -1968,8 +1968,27 @@ std::function<void(const gaia::json&)> writeStepLog(gaia::GaiaAgent& agent, cons
         if (automatic) {
             for (const auto* key : {"kind", "step", "name", "ok", "wall_s", "ttft_s", "input_tokens",
                                     "output_tokens", "cached_tokens", "llm_retries", "rate_limited",
-                                    "native_tool_calls", "reply_chars", "result_chars", "phase"}) {
+                                    "native_tool_calls", "reply_chars", "result_chars", "phase", "max_tokens",
+                                    "reasoning_budget", "reasoning_bytes", "prior_reasoning_bytes", "first_tool_s",
+                                    "tool_argument_bytes", "usage_estimated", "reasoning_stopped", "batch_rejected"}) {
                 if (step.contains(key)) line[key] = step[key];
+            }
+            // A server can put arbitrary text in its stop reason. Only standard
+            // labels and token counts belong in an automatically created trace.
+            if (const auto reason = step.find("finish_reason"); reason != step.end() && reason->is_string()) {
+                for (const auto* known : {"stop", "length", "tool_calls", "function_call", "content_filter"}) {
+                    if (*reason == known) line["finish_reason"] = known;
+                }
+            }
+            if (step.value("kind", "") == "discarded_reply" && step.contains("usage")) {
+                const auto& usage = step["usage"];
+                for (const auto* key : {"prompt_tokens", "completion_tokens", "total_tokens", "cached_tokens",
+                                        "peak_context_tokens"}) {
+                    if (usage.contains(key) && usage[key].is_number_integer()) line["usage"][key] = usage[key];
+                }
+                if (usage.contains("estimated") && usage["estimated"].is_boolean()) {
+                    line["usage"]["estimated"] = usage["estimated"];
+                }
             }
         } else {
             line = step;
@@ -2671,7 +2690,12 @@ int runPrint(const Cli& cli) {
             out["session_error"] = sessionSaveError;
         }
     }
-    if (result.contains("usage")) out["usage"] = usage;
+    // A turn can carry an internal "estimated" flag without any counts.
+    // In print mode an absent usage object means the server sent none.
+    if (usage.value("total_tokens", 0) > 0 || usage.value("prompt_tokens", 0) > 0 ||
+        usage.value("completion_tokens", 0) > 0 || usage.contains("reported")) {
+        out["usage"] = usage;
+    }
     if (helpers.value("runs", 0) > 0) out["helpers"] = helpers;
     if (result.value("caveats_only", false)) out["caveats_only"] = true;
     if (!schemaErrors.empty()) out["schema_errors"] = schemaErrors;

@@ -1300,8 +1300,8 @@ json FileIOTools::doFileRead(const json& args, const std::function<std::string(c
                           "ASCII text.";
         }
         if (decodedUtf16) {
-            out["note"] = "This file is UTF-16; the content shown is decoded. A program that opens it must name "
-                          "the encoding (Python: encoding='utf-16'), and file_edit cannot change it.";
+            out["note"] = "This file is UTF-16. The content shown is decoded. Use a program that preserves "
+                          "the original encoding. file_edit and file_write append cannot change it.";
         }
         if (legacyBytes) {
             out["note"] = std::to_string(legacyBytes) + " byte" + (legacyBytes == 1 ? " is" : "s are") +
@@ -2076,6 +2076,25 @@ std::string FileIOTools::breakBeforeAppend(const std::string& existing, const st
     return lineBreaksOf(existing).crlfFile() ? "\r\n" : "\n";
 }
 
+// Both tools splice UTF-8 into existing bytes. A single ASCII character can
+// corrupt UTF-16. Keep the original intact if we cannot preserve its encoding.
+static std::string spliceEncodingError(const std::string& current, const std::string& added) {
+    if (current.empty()) return {};
+    const auto kind = textKind(current.substr(0, 8192));
+    if (kind == TextKind::Utf16 || current.find('\0') != std::string::npos) {
+        return "The file contains UTF-16 or binary data. Use a program that preserves its encoding and byte order. "
+               "Nothing was written.";
+    }
+    if (std::any_of(added.begin(), added.end(), [](unsigned char c) { return c >= 0x80; })) {
+        std::string probe = current;
+        if (repairLegacyBytes(probe) > 0) {
+            return "The file contains text in a legacy encoding. Use a program that preserves the original "
+                   "encoding to add non-ASCII text. Nothing was written.";
+        }
+    }
+    return {};
+}
+
 FileIOTools::AppendLanding FileIOTools::appendLanding(const std::string& path, const std::string& content,
                                                       bool newLine) {
     AppendLanding landing;
@@ -2163,8 +2182,16 @@ json FileIOTools::doFileWrite(const json& args, bool createOnly) {
 
         std::string whole;
         std::error_code readEc;
-        if (append && fs::exists(filePath, readEc) && !readEc && !readWholeFile(path, whole)) {
-            return json{{"error", "Cannot read " + path + " to add to its end. Nothing was written."}};
+        if (append) {
+            const bool exists = fs::exists(filePath, readEc);
+            if (readEc || (exists && !readWholeFile(path, whole))) {
+                return json{{"error", "Cannot read " + path + " to add to its end. Nothing was written."}};
+            }
+            const auto issue = spliceEncodingError(whole, content);
+            if (!issue.empty()) {
+                return json{{"error", issue}, {"error_type", "encoding"}, {"path", path},
+                            {"content_hash", shortHash(FileStateTracker::hashContent(whole))}};
+            }
         }
         const bool newLine = append && args.value("new_line", false);
         const std::string lineBreak = newLine ? breakBeforeAppend(whole, content) : std::string();
@@ -2258,13 +2285,10 @@ json FileIOTools::doFileEdit(const json& args) {
         if (!readWholeFile(path, content)) {
             return json{{"error", "Cannot open file: " + path}};
         }
-        // Non-ASCII text would land as UTF-8 inside a legacy-encoded file, leaving it in two encodings.
-        const bool nonAsciiEdit = std::any_of(newStr.begin(), newStr.end(), [](char c) { return c & 0x80; });
-        std::string probe = nonAsciiEdit ? content : std::string();
-        if (nonAsciiEdit && repairLegacyBytes(probe) > 0) {
-            return json{{"error", path + " is text in a legacy encoding (for example Windows-1252), not UTF-8, so "
-                                      "file_edit can't add non-ASCII text to it. Edit it with a program that names "
-                                      "the encoding, for example Python's open(path, encoding='cp1252')."}};
+        const auto issue = spliceEncodingError(content, newStr);
+        if (!issue.empty()) {
+            return json{{"error", issue}, {"error_type", "encoding"}, {"path", path},
+                        {"content_hash", shortHash(FileStateTracker::hashContent(content))}};
         }
 
         const LineBreaks breaks = lineBreaksOf(content);

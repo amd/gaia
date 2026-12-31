@@ -376,6 +376,30 @@ bool JsonEventOutputHandler::applyControl(const json& message, std::string* why)
 
 void JsonEventOutputHandler::cancelConfirmations() { state_->cancel(); }
 
+json JsonEventOutputHandler::finalUsage(const json& result) {
+    json usage = json::object();
+    const auto totals = result.find("usage");
+    if (totals == result.end() || !totals->is_object()) return usage;
+    const bool partial = totals->value("estimated", false);
+    if (partial) {
+        usage["estimated"] = true;
+        if (!totals->contains("reported") || !totals->at("reported").is_object()) return usage;
+        usage["reported"] = totals->at("reported");
+    }
+    // Older consumers understand only the flat keys. Give them the same
+    // measured minimum, never the outer estimates. Do not add the two.
+    const auto& measured = partial ? totals->at("reported") : *totals;
+    const int input = measured.value(partial ? "input_tokens" : "prompt_tokens", 0);
+    const int output = measured.value(partial ? "output_tokens" : "completion_tokens", 0);
+    if (input > 0) {
+        usage["input_tokens"] = input;
+        usage["cached_tokens"] = measured.value("cached_tokens", 0);
+    }
+    if (output > 0 || (input > 0 && measured.contains(partial ? "output_tokens" : "completion_tokens")))
+        usage["tokens"] = output;
+    return usage;
+}
+
 void JsonEventOutputHandler::emitRunResult(const json& result) {
     requireStdio(options_.schema, "emitRunResult()");
     if (!result.is_object()) {
@@ -387,6 +411,8 @@ void JsonEventOutputHandler::emitRunResult(const json& result) {
     if (status == "cancelled") {
         resetStream();  // text of a stopped answer not sent yet is dropped with it
         json cancelled = {{"type", "final"}, {"answer", ""}};
+        const auto measured = finalUsage(result);
+        if (!measured.empty()) cancelled["usage"] = measured;
         if (options_.includeRunStatus) cancelled["status"] = status;
         emit(cancelled);
         return;
@@ -417,16 +443,8 @@ void JsonEventOutputHandler::emitRunResult(const json& result) {
             terminal["stop_reason"] = result["stop_reason"];
         }
     }
-    json usage = json::object();
+    json usage = finalUsage(result);
     if (result.value("steps_taken", 0) > 0) usage["steps"] = result["steps_taken"];
-    if (result.contains("usage") && result["usage"].is_object()) {
-        const json& u = result["usage"];
-        if (u.value("prompt_tokens", 0) > 0) {
-            usage["input_tokens"] = u["prompt_tokens"];
-            usage["cached_tokens"] = u.value("cached_tokens", 0);
-        }
-        if (u.value("completion_tokens", 0) > 0) usage["tokens"] = u["completion_tokens"];
-    }
     // The step list's own calls are bookkeeping, not tools the turn used.
     long toolsUsed = result.value("tool_calls", 0L);
     if (result.contains("telemetry") && result["telemetry"].is_object() &&
