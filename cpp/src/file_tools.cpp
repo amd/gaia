@@ -184,6 +184,12 @@ bool isSettingsFile(const std::string& path) {
     return extensions.count(gaia::detail::lowerAscii(fs::u8path(path).extension().u8string())) > 0;
 }
 
+/// A file whose text is values, so a saved marker is a lost one. In code or prose it can be meant.
+bool holdsSettingValues(const std::string& path) {
+    static const std::set<std::string> data = {".json", ".jsonc", ".json5", ".xml", ".plist"};
+    return isSettingsFile(path) || data.count(gaia::detail::lowerAscii(fs::u8path(path).extension().u8string())) > 0;
+}
+
 /// Consume one line including its terminator, without copying the file.
 std::pair<std::string_view, std::string_view> takeLine(std::string_view& text) {
     const size_t end = std::min(text.find_first_of("\r\n"), text.size());
@@ -2298,7 +2304,7 @@ json FileIOTools::doFileWrite(const json& args, bool createOnly) {
         std::error_code existsEc;
         const bool exists = fs::exists(fs::u8path(path), existsEc);
         const bool settingsFile = settings || isSettingsFile(path);
-        const bool marked = settingsFile && standsInForHidden(given);
+        const bool marked = (settings || holdsSettingValues(path)) && standsInForHidden(given);
         const auto rejectMarker = [&] {
             return json{{"error", "Not written. A marker such as [redacted] or [hidden] stands in for a hidden value. "
                                   "Provide the actual value, leave it empty, or use file_edit to keep unchanged lines."},
@@ -2569,17 +2575,17 @@ json editHiddenSettings(const std::string& path, const std::string& content, con
         while (continues[end]) ++end;
         if (end <= at) continue;
         const size_t from = std::max(head, at), to = std::min(end, until);
-        size_t stays = 0;
+        size_t stays = 0, blanks = 0;  // a new value's blank row may match the old one's
         bool together = true;
         for (size_t line = from; line < to; ++line) {
             const size_t n = placeOf[line - at];
             if (n == std::string::npos) continue;
-            ++stays;
+            ++(shown[line].first.find_first_not_of(" \t") == std::string::npos ? blanks : stays);
             if (line > from && placeOf[line - 1 - at] + 1 != n) together = false;
             if (line == from && head < at && n != 0) together = false;
             if (line + 1 == until && end > until && n + 1 != given.size()) together = false;
         }
-        const bool all = stays == to - from && together;
+        const bool all = stays + blanks == to - from && together;
         const bool none = stays == 0 && from == head && to == end;
         if (!all && !none) {
             return refuse("A value in " + path + " runs over several lines (each further line shows as " +
@@ -2659,7 +2665,10 @@ json FileIOTools::doFileEdit(const json& args) {
         if (isSettingsFile(path) && (standsInForHidden(oldStr) || standsInForHidden(newStr))) {
             return editHiddenSettings(path, content, redactConfigSecrets(content, true), oldStr, newStr);
         }
-        const std::string masked = maskedSecretReason(path, content, oldStr, newStr);
+        const std::string masked = holdsSettingValues(path) && standsInForHidden(newStr) && !standsInForHidden(oldStr)
+            ? "The new text has a marker such as [redacted], which stands in for a value hidden from you. Give the real "
+              "value, or ask the user to fill it in."
+            : maskedSecretReason(path, content, oldStr, newStr);
         if (!masked.empty()) {
             return json{{"error", masked}, {"error_type", "redacted_secret"}, {"path", path}};
         }

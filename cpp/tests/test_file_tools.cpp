@@ -2995,6 +2995,36 @@ TEST_F(FileToolsTest, FileWrite_NeverSavesTheLabelShownForAKeyOnOneLine) {
     EXPECT_NE(readFile(path).find("sampleonly\\n-----END PRIVATE KEY-----\"\n  port: 81"), std::string::npos);
 }
 
+TEST_F(FileToolsTest, AHiddenValueIsNotLostOnItsWayIntoAnotherFile) {
+    const auto write = FileIOTools::fileWrite().callback;
+    const std::string made = (tempDir_ / "config.json").string();
+    const auto created = write({{"path", made}, {"content", "{\"password\": \"[redacted]\"}\n"}});
+    EXPECT_EQ(created.value("error_type", ""), "redacted_secret") << created.dump();
+    EXPECT_FALSE(fs::exists(made));
+    const auto old = writeFile("old.json", "{\"password\": \"\"}\n");
+    const auto edited = FileIOTools::fileEdit().callback(
+        {{"path", old}, {"old_string", "\"password\": \"\""}, {"new_string", "\"password\": \"[redacted]\""}});
+    EXPECT_EQ(edited.value("error_type", ""), "redacted_secret") << edited.dump();
+    EXPECT_EQ(readFile(old), "{\"password\": \"\"}\n");
+    // In prose or code the marker can be what the user wants to say.
+    for (const char* name : {"notes.md", "mask.py"}) {
+        EXPECT_FALSE(write({{"path", (tempDir_ / name).string()}, {"content", "prints [redacted]\n"}}).contains("error"));
+    }
+}
+
+TEST_F(FileToolsTest, FileEdit_ANewKeyWithABlankLineReplacesAHiddenOne) {
+    const auto body = [](const std::string& text) {
+        return "tls: |\n  -----BEGIN RSA PRIVATE KEY-----\n  Proc-Type: 4,ENCRYPTED\n\n  " + text + "\n  -----END RSA PRIVATE KEY-----\n";
+    };
+    const auto path = writeFile("app.yaml", body("sampleold") + "port: 80\n");
+    const std::string shown = FileIOTools::fileRead().callback({{"path", path}}).value("content", "");
+    ASSERT_EQ(shown.find("sampleold"), std::string::npos) << shown;
+    const std::string block = shown.substr(0, shown.find("port: 80"));
+    const auto done = FileIOTools::fileEdit().callback({{"path", path}, {"old_string", block}, {"new_string", body("samplenew")}});
+    ASSERT_FALSE(done.contains("error")) << done.dump() << "\n" << shown;
+    EXPECT_EQ(readFile(path), body("samplenew") + "port: 80\n");
+}
+
 TEST_F(FileToolsTest, SettingsWritesRespectTheOriginalEncoding) {
     const auto write = FileIOTools::fileWrite().callback;
     const auto edit = FileIOTools::fileEdit().callback;
