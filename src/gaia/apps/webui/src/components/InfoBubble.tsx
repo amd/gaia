@@ -31,7 +31,7 @@ export function InfoBubble({ label, warning, children, id: givenId, pinned = fal
     const icon = useRef<HTMLButtonElement>(null);
     const bubble = useRef<HTMLDivElement>(null);
     const [hovered, setOpen] = useState(false);
-    // A click keeps it open. On touch, the tap has already opened it by focus.
+    // A tap may click the button with or without focusing it.
     const [kept, keep] = useState(false);
     const own = hovered || kept;
     const open = own || pinned;
@@ -64,9 +64,29 @@ export function InfoBubble({ label, warning, children, id: givenId, pinned = fal
         setPos({ left, top: Math.min(Math.max(EDGE, top), vh - EDGE - b.height) });
     };
     useLayoutEffect(() => {
-        if (open) place();
-        else setPos(null);
+        if (!open) {
+            setPos(null);
+            return;
+        }
+        place();
+        window.addEventListener('resize', place);
+        return () => window.removeEventListener('resize', place);
     }, [open]);
+
+    // A tap that never focused the button cannot produce a blur. Listen
+    // in capture so another control can still handle its own interaction.
+    useEffect(() => {
+        if (!kept) return;
+        const outside = (event: Event) => {
+            if (event.target instanceof Node && !icon.current?.contains(event.target)) dismiss();
+        };
+        document.addEventListener('pointerdown', outside, true);
+        document.addEventListener('focusin', outside, true);
+        return () => {
+            document.removeEventListener('pointerdown', outside, true);
+            document.removeEventListener('focusin', outside, true);
+        };
+    }, [kept]);
 
     useEffect(() => {
         if (!open) return;
