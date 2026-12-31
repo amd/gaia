@@ -48,6 +48,7 @@ setup:
   # memory_seed:
   #   - content: "The user prefers metric units"
   #     category: preference
+  #     created_at: "{{eval_today_minus_7_days}}"
   # mailbox_fixture: attached
   # skills_absent: [unit-convert]
   # approve_prompts: [write_file]
@@ -98,7 +99,7 @@ expected_outcome: |
 | `tags` | Optional | List of labels that `--tag` and `--exclude-tag` filter on. Any label works, but some change how the runner treats the scenario: `requires_asr`, `requires_vlm`, `requires_sd` and `requires_music` skip it when that model isn't downloaded, and `requires_full_tier` / `requires_compact_tier` skip it when the agent model has the other feature tier. |
 | `setup.index_documents` | Yes | Can be empty (`[]`) for scenarios that test discovery. Every entry needs a `path`. |
 | `setup.memory_clear` | Optional | `true` or `false`. The runner clears long-term memory before every memory and `gaia_*` scenario so facts from an earlier scenario cannot leak in; set `false` only for a scenario that reads what an earlier one left behind. Needs `GAIA_MEMORY_ADMIN=1` on the backend. |
-| `setup.memory_seed` | Optional | Facts planted in long-term memory before the first turn: a list of items, each with `content` and optionally `category`, `context`, `domain`, `entity`, `sensitive` or `confidence`. The simulated user plants them, not the runner. Needs `GAIA_MEMORY_ADMIN=1` on the backend. |
+| `setup.memory_seed` | Optional | Facts planted in long-term memory before the first turn: a list of items, each with `content` and optionally `category`, `context`, `domain`, `entity`, `sensitive`, `confidence` or `created_at`. `created_at` makes a fact look old: a past ISO 8601 date or time, or `"{{eval_today_minus_7_days}}"`, which the runner fills in. The simulated user plants them, not the runner. Needs `GAIA_MEMORY_ADMIN=1` on the backend. |
 | `setup.mailbox_fixture` | Optional | `attached` or `detached`. The runner connects or disconnects the offline fixture mailbox before the scenario. The setting carries over to later scenarios, so set it in every scenario that depends on it. Needs `GAIA_EVAL_MAILBOX` on the backend. |
 | `setup.decline_commands` | Optional | Shell commands a scripted user declines, e.g. `["pytest"]`; that user also answers no questions. Needs `GAIA_EVAL_SCRIPTED_USER=1` on the backend. |
 | `setup.decline_commands_times` | Optional | Positive integer capping how many times each command in `setup.decline_commands` is declined, e.g. `1` to deny a call once and let a later "actually, go ahead" re-ask reach the normal approval path. |
@@ -108,7 +109,7 @@ expected_outcome: |
 | `setup.expect_last_run_status` | Optional | `done`, `failed` or `stopped`: how the last turn must be recorded as ending. Any other recorded status fails the scenario, whatever the reply said. |
 | `setup.notes` | Optional | Free text for maintainers. The runner does not act on it. |
 | `turns` | Yes | At least one turn required. Numbers must be sequential starting from 1. |
-| `objective` | Yes, per turn | What the user wants from this turn. Required even when `user_message` is set. |
+| `objective` | Yes, per turn | What the user wants from this turn. Required even when `user_message` is set. To continue in another chat, start it with "SIMULATOR ACTION BEFORE THIS TURN: create a NEW session with create_session (pass the same agent_type as the Phase 1 session if one was set). Keep reporting the Phase 1 session_id as the scenario's session_id.", and add `private=true` for a private chat. |
 | `ground_truth` or `success_criteria` | One required per turn | Providing both gives maximum judging precision. |
 | `expected_answer` | Optional | When non-null, strict automatic-zero rules apply. When `null`, agent must say it doesn't know. |
 | `user_message` | Optional | If omitted, the eval agent generates a natural message from `objective` + `persona`. |

@@ -20,7 +20,7 @@ Conversations initiated via MCP appear in the browser UI in real time, so you ca
 |------|-------------|
 | `system_status` | Check GAIA system status (LLM server, model, memory) |
 | `list_sessions` | List all chat sessions with titles and message counts |
-| `create_session` | Create a new chat session |
+| `create_session` | Create a new chat session; `private=true` makes it a private chat |
 | `get_session` | Get details of a specific session |
 | `delete_session` | Delete a session and all its messages |
 | `get_messages` | Get all messages in a session (with agent steps) |
@@ -50,7 +50,7 @@ Conversations initiated via MCP appear in the browser UI in real time, so you ca
 | `memory_get` | Fetch one knowledge row by ID |
 | `memory_get_by_entity` | All rows tagged to an entity (e.g. `person:alice`) |
 | `memory_get_conversation_turns` | Raw turn history for a session |
-| `memory_seed` | Seed knowledge rows directly (for tests/setup) |
+| `memory_seed` | Seed knowledge rows directly (for tests/setup); `created_at` backdates a row |
 | `memory_clear` | Clear memory rows |
 | `open_session_in_browser` | Open a session in the default browser, signed in through a single-use launch link |
 

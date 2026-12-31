@@ -41,7 +41,7 @@ Read tools (always available):
 
 Admin tools (eval-only, gated by `GAIA_MEMORY_ADMIN=1`):
 - `memory_clear(scope)` — `scope` ∈ `"all"` / `"knowledge"` / `"conversations"`
-- `memory_seed(items)` — items: list of `{content, category?, context?, domain?, entity?, sensitive?, confidence?}`
+- `memory_seed(items)` — items: list of `{content, category?, context?, domain?, entity?, sensitive?, confidence?, created_at?}`
 
 **Per-scenario memory reset:** the runner has already cleared memory before this scenario started (unless its `setup.memory_clear` is `false`), so the store holds nothing from earlier scenarios. Do not call `memory_clear` unless a turn objective tells you to. If the scenario YAML has `setup.memory_seed`, call `memory_seed(items=<that list>)` immediately after `create_session()` and BEFORE turn 1.
 

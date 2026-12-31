@@ -591,8 +591,9 @@ export interface AdminClearRequest {
 /**
  * One row for the eval-only :func:`admin_seed` endpoint.
  *
- * The shape mirrors :class:`KnowledgeCreate` but adds ``confidence`` and
- * ``source`` because seeding is meant to plant *known* memory state, not
+ * The shape mirrors :class:`KnowledgeCreate` but adds ``confidence``,
+ * ``source`` and ``created_at`` (a past date or time, checked by the store)
+ * because seeding is meant to plant *known* memory state, not
  * user-generated content.  Dedup is bypassed in :meth:`MemoryStore.seed_bulk`
  * so two near-identical items become two rows — the whole point of seeding.
  */
@@ -601,6 +602,7 @@ export interface AdminSeedItem {
   confidence?: number;
   content: string;
   context?: string;
+  created_at?: string | null;
   domain?: string | null;
   due_at?: string | null;
   entity?: string | null;

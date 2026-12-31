@@ -1306,15 +1306,18 @@ def build_scenario_prompt(
     """
     scenario_yaml = yaml.dump(scenario_data, default_flow_style=False)
     # One local calendar date per prompt. The deadline is fourteen calendar
-    # days later, and both tokens are filled from that single sample so a
+    # days later, and every token is filled from that single sample so a
     # midnight boundary cannot give the simulator and the judge different
-    # dates. Exact str.replace of these two literals only — not format() and
+    # dates. Exact str.replace of these three literals only — not format() and
     # not a template engine — so unrelated braces stay as written. The agent
     # clock is left alone; only the scenario text carries the reference date.
     eval_today = date.today()
     eval_deadline = eval_today + timedelta(days=14)
     scenario_yaml = scenario_yaml.replace(
         "{{eval_today_plus_14_days}}", eval_deadline.isoformat()
+    )
+    scenario_yaml = scenario_yaml.replace(
+        "{{eval_today_minus_7_days}}", (eval_today - timedelta(days=7)).isoformat()
     )
     scenario_yaml = scenario_yaml.replace("{{eval_today}}", eval_today.isoformat())
     manifest_json = json.dumps(manifest_data, indent=2)

@@ -447,7 +447,9 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
 
     @mcp.tool()
     def create_session(
-        title: str = "New Chat", agent_type: Optional[str] = None
+        title: str = "New Chat",
+        agent_type: Optional[str] = None,
+        private: bool = False,
     ) -> Dict[str, Any]:
         """Create a new chat session. Returns the session object with its ID.
 
@@ -457,10 +459,14 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
                 When omitted, the backend's default agent is used. Pass the
                 desired agent ID here to route this session through a specific
                 registered agent (matches the IDs returned by GET /api/agents).
+            private: Make it a private chat, which isn't saved to memory and
+                can't change what is already there.
         """
         payload: Dict[str, Any] = {"title": title}
         if agent_type:
             payload["agent_type"] = agent_type
+        if private:
+            payload["private"] = True
         return _api(backend_url, "post", "/sessions", json=payload)
 
     @mcp.tool()
@@ -1166,8 +1172,9 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
                 items: List of dicts.  Each must have ``content`` (non-empty
                     string) and may include ``category``, ``context``,
                     ``domain``, ``entity``, ``sensitive``, ``confidence``,
-                    ``source``, ``due_at``.  Validation is whole-batch — a
-                    malformed item rejects all of them.
+                    ``source``, ``due_at``, ``created_at`` (a past ISO 8601
+                    date or time, default now).  Validation is whole-batch —
+                    a malformed item rejects all of them.
 
             Returns ``{"count": N, "ids": [...]}`` on success or
             ``{"error": "..."}`` on validation failure.
