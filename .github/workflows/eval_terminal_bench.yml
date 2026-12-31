@@ -636,6 +636,7 @@ jobs:
         run: |
           tail -n 60 out/jobs/*.harbor.log || true
           tail -n 40 out/jobs/*/*/agent/gaiacpp.stderr.txt || true
+          tail -n 40 out/jobs/*/*/agent/network.log || true
           tail -n 40 requests.jsonl || true
 
       # Not named like a real result: a stand-in model answered it.
