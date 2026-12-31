@@ -276,7 +276,10 @@ TEST(RememberGuardTest, ReadsAStorageRequestTheWayGaiapyDoes) {
     for (const char* asks : {"Remember that I like tea.", "please remember my IBAN", "Can you save this to memory?",
                              "ok, note this down", "Don't forget my dentist is on Friday", "keep it in mind",
                              "Remember that my files live in C:\\Users\\Dana\\work", "Save 12/25/2026 as our anniversary",
-                             "store that I like red/green/blue"}) {
+                             "store that I like red/green/blue",
+                             "Read ~/docs/report.pdf. Remember the project code.", "Open C:\\work\\plan.docx, remember the deadline",
+                             "Look at \"/srv/data/a.csv\"; please remember the total", "Is it in /srv/data/out? Remember that it is.",
+                             "Save C:\\Users\\Dana\\work to memory", "store /srv/data/out as my usual output place"}) {
         EXPECT_TRUE(MemoryStore::asksToStore(asks)) << asks;
     }
     for (const char* not_ : {"Summarize this file.", "what do you remember?", "save it as notes.md",
@@ -284,7 +287,8 @@ TEST(RememberGuardTest, ReadsAStorageRequestTheWayGaiapyDoes) {
                              // The file name is past 60 characters, or a dot in a folder name comes first.
                              "Save the issues table as C:\\Users\\Dana\\Documents\\contracts\\2026\\vendor-review\\contract_review.xlsx",
                              "Read it. Save the summary to /home/dana.w/projects/quarterly-review/out/summary.xlsx please",
-                             "Save this in \"~/work/reports\"",
+                             "Save this in \"~/work/reports\"", "Save it to C:\\Users\\dana.w\\out\\review.xlsx.",
+                             "Save the invoices as C:\\Users\\Dana\\out/invoices/<order number>.docx",
                              "Proofread this text\nRemember the wifi code is in the lobby"}) {
         EXPECT_FALSE(MemoryStore::asksToStore(not_)) << not_;
     }
