@@ -123,7 +123,7 @@ export const WHY = {
   items: [
     {
       title: 'Private by default',
-      body: 'With a local model, your chats and documents stay on your PC. There is no usage tracking, and one setting blocks cloud models. Once set up, everything but the web, mail and calendar works offline.',
+      body: 'With a local model, your chats and documents stay on your PC. There is no usage tracking, and one setting blocks cloud models. After setup, local chat works offline. Web searches, downloads and connected services need internet access.',
     },
     {
       title: 'No meter running',
@@ -131,7 +131,7 @@ export const WHY = {
     },
     {
       title: 'Runs on the PC you have',
-      body: 'Windows, Linux or an Apple Silicon Mac, from 8 GB of RAM. You do not need an AMD processor or an NPU. If you have a Ryzen™ AI PC, GAIA can use its NPU too.',
+      body: 'Windows, Linux or an Apple Silicon Mac, from 8 GB of RAM. You do not need an AMD processor or an NPU. GAIA can use the XDNA2 NPU in Ryzen™ AI 300, 400 and Max series PCs.',
     },
     {
       title: 'Sets itself up',

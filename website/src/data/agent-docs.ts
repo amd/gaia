@@ -200,7 +200,7 @@ export function renderLlmsTxt(input: { release: AgentDocsRelease; skills: { id: 
 - Native agent: \`gaiacpp\` is the GAIA agent as one binary with no Python runtime: under 35 MB on every platform (about 8 to 12 MB compressed); under 50 ms to start; peak memory of 17 MB at the median and 47 MB at most over 388 multi-step coding tasks; 0.08 s of its own time for a task that reads a file and answers. It builds for Windows x64, Linux x64 and macOS on Apple Silicon. The embedding guide starts with it, and it is the GAIA MCP server for coding agents.
 - Platforms: Windows 10/11 on x64; macOS 14 or later on Apple Silicon; Linux with glibc 2.38 or newer and OpenSSL 3 (Ubuntu 24.04+, Fedora 39 to 45, a current Arch). Fedora 45 needs the \`openssl3-libs\` compatibility package. The desktop app has no build for Intel Macs or Windows on Arm.
 - Hardware: 8 GB of RAM or more to run a model on the PC. About 1 GB of disk for the app, plus about 2.5 GB to 44 GB for models, which GAIA picks to fit the PC. The largest default model, Qwen4 35B, runs on PCs such as a Ryzen AI Max+ 395 mini PC with 64 GB or more.
-- Models run on the PC by default, on the GPU, or on the NPU of an AMD Ryzen AI PC when the person chooses it. GAIA installs and starts its own model server (Lemonade). Cloud models (Fireworks AI, AMD LLM Gateway) are used only when the person chooses one.
+- Models run on the PC by default, on the GPU, or on the XDNA2 NPU of a Ryzen AI 300, 400 or Max series PC when the person chooses it. GAIA installs and starts its own model server (Lemonade). Cloud models (Fireworks AI, AMD LLM Gateway) are used only when the person chooses one.
 - Python SDK: Python 3.10 or newer.`,
 
     `### Official sources
