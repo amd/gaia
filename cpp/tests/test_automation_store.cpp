@@ -612,6 +612,40 @@ TEST(AutomationStoreTest, AReminderIsSavedAsAskedOrRefusedWithTheOneThingToChang
     EXPECT_EQ(store.list().at(0).say, "Water the roses");
 }
 
+TEST(AutomationStoreTest, NamedDayCanMeanOneDateInsteadOfAWeeklyRepeat) {
+    TempDir dir;
+    AutomationStore store((dir.path / "automations" / "automations.json").u8string());
+    ToolRegistry reg;
+    store.registerTools(reg);
+    int cards = 0;
+    reg.setConfirmCallback([&](const std::string&, const json&) { ++cards; return ToolConfirmResult::ALLOW_ONCE; });
+
+    const json friday = {{"name", "Timesheet"}, {"at", "5pm"}, {"days", "fri"}, {"say", "Send your timesheet."}};
+    const auto invalid = reg.executeTool("create_automation", friday);
+    ASSERT_EQ(invalid.value("status", ""), "error") << invalid;
+    const auto advice = invalid.value("error", "");
+    EXPECT_NE(advice.find("one-time reminder"), std::string::npos) << invalid;
+    EXPECT_NE(advice.find("omit 'days' and 'every'"), std::string::npos) << invalid;
+    EXPECT_NE(advice.find("'at' (YYYY-MM-DDTHH:MM)"), std::string::npos) << invalid;
+    EXPECT_NE(advice.find("message in 'say'"), std::string::npos) << invalid;
+    EXPECT_NE(advice.find("For a repeat"), std::string::npos) << invalid;
+    EXPECT_EQ(cards, 0);
+    EXPECT_TRUE(store.list().empty());
+
+    // At 2pm on Thursday, a clock time alone would fire a day early.
+    AutomationStore::CreateRequest once;
+    once.name = "Timesheet";
+    once.at = "2026-11-13T17:00";
+    once.say = "Send your timesheet.";
+    const auto saved = store.create(once, localEpoch(2026, 11, 12, 14, 0));
+    EXPECT_EQ(saved.kind, "reminder");
+    EXPECT_EQ(saved.say, once.say);
+    EXPECT_EQ(saved.everySeconds, 0);
+    EXPECT_TRUE(saved.days.empty());
+    EXPECT_DOUBLE_EQ(saved.nextAt, localEpoch(2026, 11, 13, 17, 0));
+    EXPECT_EQ(store.list().size(), 1u);
+}
+
 TEST(AutomationStoreTest, WeekdayReminderGuidanceMatchesAnApprovedRepeat) {
     TempDir dir;
     AutomationStore store((dir.path / "automations" / "automations.json").u8string());

@@ -1522,13 +1522,18 @@ Automation proposedAutomation(const AutomationStore::CreateRequest& req, double 
     if (name.empty()) {
         throw std::invalid_argument("name is empty; give it a short name.");
     }
-    // Guide a retry without discarding the requested days or repeat interval.
+    // A day name can mean a specific date or a recurring schedule.
+    // Dropping the day but keeping a bare clock time can fire too early.
+    constexpr const char* oneTimeText =
+        "For a one-time reminder, omit 'days' and 'every'. Put the requested local date and time "
+        "in 'at' (YYYY-MM-DDTHH:MM) and the message in 'say'. ";
     constexpr const char* repeatText =
         "Leave out 'say' and pass 'prompt'. For a reminder, use 'Reply only: ' followed by the message.";
     if (every.empty() && !days.empty()) {
         throw std::invalid_argument(
-            std::string("'days' requires 'every'. Keep the days and time. To run once on each selected day, "
-                        "add every='1d'. For other intervals use the requested interval. ") + repeatText);
+            std::string("'days' requires 'every'. ") + oneTimeText +
+            "For a repeat, keep the days and time. To run once on each selected day, add every='1d'. "
+            "For other intervals use the requested interval. " + repeatText);
     }
     if (every.empty() && at.empty()) {
         throw std::invalid_argument(
