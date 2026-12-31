@@ -373,7 +373,7 @@ SECTIONS = (
     (
         "agent_ui",
         "What you can do › Work with your files › See what is filling your disk",
-        'GAIA adds up the largest folders and files in about 20 seconds, by name and size only.\n\n**Try:** *"What\'s using the most space on this PC?"* · See what is filling your disk',
+        'GAIA adds up the largest folders and files in about 20 seconds, by name and size only.\n\n**Try:** *"What\'s using the most space in my home folder?"* · See what is filling your disk',
     ),
     (
         "agent_ui",
@@ -833,7 +833,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Documents, files and history › Find anything on your PC › See what is filling your disk",
-        "> *\"What's using the most space on this PC?\"*\n\nGAIA adds up the largest folders and files in one step that takes at most about 20 seconds. It only reads names and sizes: it opens, moves and deletes nothing, and never downloads a file kept in the cloud. If the drive is outside the folders this chat may use, it asks you once first. On a very full drive the time can run out; GAIA then says which folders it didn't finish, and you can ask about one of those.",
+        "> *\"What's using the most space in my home folder?\"*\n\nGAIA adds up the largest folders and files in one step that takes at most about 20 seconds. It only reads names and sizes: it opens, moves and deletes nothing, and never downloads a file kept in the cloud. If the folder is outside the folders this chat may use, it asks you once first. In a very full folder the time can run out; GAIA then says which folders it didn't finish, and you can ask about one of those.",
     ),
     (
         "agent_ui",
