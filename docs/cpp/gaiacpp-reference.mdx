@@ -124,7 +124,7 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 | Flag | Modes | What it does |
 |---|---|---|
 | `--no-web` | All, daemon | Leaves out `web_search`, `web_fetch` and `open_url`, and refuses shell commands that go online |
-| `--no-browser` | All, daemon | Removes interactive browser tools. Web search and fetch remain available unless disabled separately. |
+| `--no-browser` | All, daemon | Removes interactive browser tools and offline app previews. Web search and fetch remain available unless disabled separately. |
 | `--no-file-tools` | All, daemon | Removes file reads, edits, writes, directory listings, search and bookmarks. Shell commands and document tools have separate controls. |
 | `--no-scratchpad` | All, daemon | Removes scratchpad table tools. |
 | `--no-step-list` | All, daemon | Removes `update_plan` from the tools available to the model. |
@@ -135,7 +135,7 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 | `--no-skills` | All, daemon | Leaves out the skills the model picks for itself (the catalog, `list_skills`, `skill_status`, `load_skill`, `unload_skill`). A skill set named by `--skill-manifest` or `--skill-set` still loads |
 | `--no-memory` | All, daemon | No memory tools, nothing remembered or recalled. Env `GAIA_MEMORY_DISABLED=1` |
 | `--no-documents` | All, daemon | No document or code search tools, and the embedding model is never loaded |
-| `--no-vision` | All, daemon | No `analyze_image`; image attachments are refused |
+| `--no-vision` | All, daemon | Removes `analyze_image` and `verify_app` and refuses image attachments |
 | `--no-full-model-server` | All, daemon | Loads a llama.cpp chat model with one slot and a smaller cache instead of three slots, about 1 GB less. GAIA passes it in Light and Balanced mode. A config of `harness_mode` `light` or `balanced` does the same |
 | `--bare` | All | No web tools, plus `--no-vision --no-memory --no-documents --no-skills` (a configured skill set still loads). Shell commands keep the network; add `--no-web` to refuse that too |
 | `--browser-timeout SECONDS` | All, daemon | Time limit for a direct web fetch or download, including redirects. Accepts 1 to 30 seconds |
@@ -150,7 +150,7 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 | `--skill-set NAME` | All, daemon | Experimental. Which of the manifest's `skill_sets:` to load (default: its `default_skill_set`) |
 | `--learning` | Daemon only | When the chat is idle, suggests [skill corrections](/cpp/gaia-agent#learning-off-by-default) for your review. Off by default. Env `GAIA_LEARNING=1` |
 | `--no-learned-skills` | All, daemon | Runs skills as written, without the corrections saved in the shared memory (see [Skills](/cpp/gaia-agent#skills)) |
-| `--vision-model ID` | All | The model `analyze_image` uses (the main model) |
+| `--vision-model ID` | All | The image reader for `analyze_image` and `verify_app` (the main model by default) |
 | `--transcribe-model ID` | All | Adds `transcribe_audio` and `transcribe_media` with this model, such as `Whisper-Base` |
 | `--no-media` | All | Disable image and audio generation, model listings, image history and transcription. Image reading is controlled separately by `--no-vision`. |
 | `--image-model ID` | All | Configures `generate_image` with this model, such as `SDXL-Turbo` |
@@ -362,6 +362,7 @@ Every variable the shipped code names. **Read by** says where: `library` is `gai
 | `GAIA_NO_DOTENV` | gaiacpp | - | Set internally to `1` for isolated Python helpers so they do not load a local .env file |
 | `GAIA_NO_LEARNED_SKILLS` | gaiacpp | - | `1`, `true`, `yes` or `on` keeps learned skills out of the prompt |
 | `GAIA_POLICY_FILE` | library | `$GAIA_HOME/policy.json` | The network policy file that holds Local only |
+| `GAIA_PREVIEW_PYTHON` | gaiacpp | - | Host for offline app checks only. The desktop core supplies its executable. Takes precedence over `GAIA_BROWSER_PYTHON` for this tool. |
 | `GAIA_PROJECT_CONTEXT` | gaiacpp | auto | Include trusted repository guidance for hosted Claude (`auto`), for any model (`full`), or for none (`off`). Folder trust and read access still apply. |
 | `GAIA_PROJECT_MAP_AUTO_INDEX` | gaiacpp | 0 | Set `1` to start a local code index on the first turn in a trusted repository. The default waits for `search_code`. |
 | `GAIA_PROJECT_ROOT` | library | - | Project folder for guidance and imported skills. Defaults to the nearest repository or the chat's working folder. |
@@ -484,6 +485,7 @@ The tools a model can use depend on its tier, the session, flags, installed skil
 | Skills | `list_skills`, `skill_status`, `load_skill`, `unload_skill` | Free | When a skill is installed; not with `--no-skills`, `--bare` |
 | Skills | `run_skill_tool` (runs a loaded skill's own tool) | Ask, unless a built-in skill's tool only reads | Interactive chat with `GAIA_SKILL_PYTHON` |
 | Images | `analyze_image` | Free | Not with `--no-vision`, `--bare` |
+| Apps | `verify_app` | Ask each time | Full and compact tiers with a browser helper, file tools, commands, vision and permission to run previews. Works with `--no-web`. Unavailable in fast mode, with `--no-browser` or `--no-vision`, or when an unattended run cannot approve it. |
 | Desktop | `read_clipboard`, `write_clipboard`, `list_windows`, `notify_desktop` | Ask, with "always" | Interactive, non-API stdio and persistent Agent UI sessions, subject to desktop support |
 | Images | `take_screenshot` | Ask | Only with `--screenshots` |
 | Images | `generate_image` (uses [GAIA's saved `image_model`](/cpp/gaia-agent#audio-and-image-generation) or `SDXL-Turbo` unless overridden) | Ask only when `output_path` is set | Full tier without `--no-media`. On compact models, also use `--image-model` or set `imageModel` in the settings file |
@@ -525,3 +527,33 @@ the search ignores case and marks any matches with `other_case`.
 `--disallowed-tools` can take any of these away, MCP tools included. A tool the compact tier leaves out is still registered but switched off, so `--feature-tier full` brings it back. A helper started by `delegate_task` gets only `file_read`, `file_search` and `read_tool_output`, and loses whatever `--disallowed-tools` withheld from the agent.
 
 The apps use `tests/fixtures/gaiacpp_tools.json` to check their labels for tools and approval prompts.
+
+## Checking an app
+
+When GAIA builds an interactive app, it should run the result, exercise a main action and inspect the result at desktop and phone widths. After a repair it should repeat the check on the final build. An explicit request to skip execution takes priority. If the check cannot run, GAIA should say what it could verify.
+
+The full agent can check a built HTML app with `verify_app`. The desktop core includes the Playwright driver for offline checks. It uses an installed Chrome, Edge or Chromium. It does not download a browser or enable live web access. A desktop chat can also run a project in the browser pane and inspect screenshots with `analyze_image`.
+
+For a source install, add the `browser` extra. The Python host supplies its own interpreter. If you launch the native binary directly, set `GAIA_PREVIEW_PYTHON` to the absolute path of a trusted interpreter with GAIA and Playwright 1.48 or newer. `GAIA_BROWSER_PYTHON` also works when you want both standalone browsing and offline previews.
+
+The tool takes the built HTML entry in `path`, an optional list of up to three visible labels or CSS selectors in `clicks`, and a short description of the intended experience in `focus`. Build a bundled project first. Only supported static files under the entry's folder can load. Remote scripts, live APIs, sign-ins and WebSockets are unavailable. Each viewport gets a fresh browser context. The tool runs the same clicks at 1280 × 800 and 390 × 844, records console and layout issues, and sends both final views as one image to the configured vision model. The page runs offline. **A cloud vision model receives the rendered pixels and focus text.** Use a local image reader for private work.
+
+For a testable interaction, pass the exact new result label in `expect` along with `clicks`. All clicks run in order. Only the last click is checked for a new visible match. A reset can restore the starting label if it disappeared before the last click. A label already present on a button needs an additional visible occurrence, such as a title in a newly opened panel. Test independent actions separately. Use HTML controls or selectors. An object drawn on a canvas has no HTML label.
+
+If a phone hides the controls in a menu, set `mobile_open` to the menu button label or selector. The phone opens that menu before trying the same action as the desktop. For example, pass `"mobile_open": "Menu", "clicks": ["Save"], "expect": "Saved"`. A menu can add one click to at most two shared clicks. Both views must show the new label after the last click.
+
+Include the complete label and punctuation. If the expected text was only part of a new label, compare the reported change with the code and retry the same control with the full result. The checker samples visible points on the new text to catch covered results. It also flags some clipped controls and conflicts between a clicked item and the item shown as selected. These checks cannot establish that every pixel or every possible state is correct.
+
+If both layouts keep showing the same failure for the same action, GAIA warns the model even when it edits a different line between attempts. A changed target, expected result or measured behavior starts a new count. If the failure continues beyond the configured repeat allowance, GAIA stops the repeated work and reports an incomplete attempt.
+
+For WebGL, the disposable preview samples up to 65,536 values per document from typed arrays sent to matrix uniforms. It reports non-finite values that might make an object disappear even if the console stays clear. It does not retain the matrices or inspect worker contexts. This check cannot establish that all requested objects are present.
+
+If a claim still needs qualification after review, the final app response leads with the unresolved evidence. It keeps the model's launch instructions in a separate, unverified summary. In a plain terminal that has already streamed the draft, the warning follows the stream.
+
+A measured issue such as a missing resource, a failed click or horizontal overflow overrides a favorable visual review. An incomplete check reports `passed: false`. A changed image alone cannot prove that an interaction worked. Check the resulting state against the request. A still image cannot verify animation, numerical accuracy or server behavior. A failed image request leaves the visual check unverified.
+
+For data-driven apps, GAIA also asks the model to check units against a known value in the running code and to compare simulation state over a known interval. For real subjects, it asks for a close-up and clear labels on approximations. These are instructions to the model. The browser helper cannot independently certify data or scene accuracy.
+
+The reviewer receives the size of the last identified control and its font in CSS pixels along with the scaled screenshots. When the same action produces the expected text on both layouts again with no measured issues, the tool distinguishes a remaining visual concern from a broken interaction. It asks the agent to report the concern and finish the styling pass. The result stays incomplete. A blocking visual defect or a failed behavior still requires attention.
+
+The explicit `GAIA_STEP_LOG` records render and critique time, verdict and available model usage. App checks use `app_review`. A standalone `analyze_image` request records `image_review` for each response with its own token counts. Tool arguments can contain private content. The two views stay out of the step log and conversation. Same-model review usage counts once toward the reported token total. When the reader uses a different model, price its usage separately.

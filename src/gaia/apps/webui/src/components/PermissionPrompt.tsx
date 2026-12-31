@@ -711,7 +711,21 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                     {calendar && hasArgs && <CalendarApproval tool={notification.tool!} args={args} />}
                     {calendar && !hasArgs && notification.summary && <pre dir="ltr" className="perm-card-pre perm-card-exact" data-testid="perm-exact-summary">{notification.summary}</pre>}
                     {showAutomationFacts && <AutomationFacts tool={notification.tool!} args={args} />}
-                    {!detail && !asked && !paths.length && !code && !exactText && !calendar && !showAutomationFacts && notification.summary && !relayed && <p className="perm-card-detail"><bdi>{visibleText(notification.summary, true)}</bdi></p>}
+                    {notification.tool === 'verify_app' && (
+                        <div className="perm-card-risk" role="note" data-testid="perm-preview-consent">
+                            <bdi>{t('prompt.appPreview')}</bdi>
+                            {typeof args.mobile_open === 'string' && args.mobile_open && (
+                                <pre className="perm-card-pre perm-card-exact">{t('prompt.previewMenu')}<br /><bdi>{visibleStrict(args.mobile_open)}</bdi></pre>
+                            )}
+                            {Array.isArray(args.clicks) && args.clicks.length > 0 && (
+                                <pre className="perm-card-pre perm-card-exact">{t('prompt.previewActions')}<br /><bdi>{args.clicks.filter((s): s is string => typeof s === 'string').map(s => visibleStrict(s)).join(' → ')}</bdi></pre>
+                            )}
+                            {typeof args.focus === 'string' && args.focus && (
+                                <pre className="perm-card-pre perm-card-exact"><bdi>{visibleStrict(args.focus)}</bdi></pre>
+                            )}
+                        </div>
+                    )}
+                    {!detail && !asked && !paths.length && !code && !exactText && !calendar && !showAutomationFacts && notification.tool !== 'verify_app' && notification.summary && !relayed && <p className="perm-card-detail"><bdi>{visibleText(notification.summary, true)}</bdi></p>}
                     {freshConsent && <p className="perm-card-detail perm-card-question"><MarkedText text={question} /></p>}
                     {paths.length > 0 && <PathList paths={paths} />}
                     {asked ? (

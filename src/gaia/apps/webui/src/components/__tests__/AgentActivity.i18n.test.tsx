@@ -25,6 +25,15 @@ function tool(id: number, name: string, opts: Partial<AgentStep> = {}): Activity
 afterEach(() => act(() => useChatStore.getState().setLocale('en')));
 
 describe("GAIA's own steps", () => {
+    it('names each app review and counts rechecks of the same app', () => {
+        const narration = 'Checking desktop and phone layouts';
+        const checking = tool(1, 'verify_app', { narration, active: true, success: undefined });
+        expect(toolRowText(checking)).toBe(narration);
+        const checked = tool(1, 'verify_app', { narration });
+        expect(toolRowText(checked)).toBe('Checked desktop and phone layouts');
+        expect(stepsSummary([checked, tool(2, 'verify_app')])).toBe('Ran 2 app checks');
+    });
+
     it('names the attach step in the UI language, not by its English narration', () => {
         const step = tool(1, 'index_documents', { narration: 'Indexing documents', active: true, success: undefined, result: undefined });
         expect(toolRowText(step)).toBe('Adding documents');

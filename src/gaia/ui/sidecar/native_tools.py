@@ -86,6 +86,7 @@ NATIVE_TOOL_LABELS: Dict[str, str] = {
     "git_log": "Reading git history",
     "git_show": "Reading a commit",
     "env_inspect": "Checking this machine",
+    "verify_app": "Checking desktop and phone layouts",
     "delegate_task": "Handing work to helpers",
     "tasks": "Tracking progress",
     "list_mcp_prompts": "Listing a connector's prompts",
@@ -296,6 +297,17 @@ def native_result_summary(tool: str, data: Any) -> Optional[str]:
         return err
     if data.get("error"):
         return None
+    if tool == "verify_app":
+        if data.get("appearance_pending") and data.get("action_confirmed"):
+            return "Action confirmed on both layouts. Visual concern remains"
+        verdict = data.get("verdict")
+        if not isinstance(verdict, str):
+            return None
+        return {
+            "pass": "No issues found in the two views",
+            "fix": "The app check found issues to review",
+            "inspect": "The visual review was inconclusive",
+        }.get(verdict)
     path = data.get("path")
     name = str(path).replace("\\", "/").rsplit("/", 1)[-1] if path else "the file"
     if tool == "file_edit" and isinstance(data.get("replacements"), int):

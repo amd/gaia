@@ -40,6 +40,7 @@ def dispatch(argv: Sequence[str]) -> Optional[int]:
             "gaia.data_service",
             "gaia.media_service",
             "gaia.mail_service",
+            "gaia.preview_service",
             "gaia.skill_service",
         }:
             print("gaia: unsupported native service", file=sys.stderr)

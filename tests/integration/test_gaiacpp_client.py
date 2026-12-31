@@ -2636,7 +2636,9 @@ def test_sdk_document_and_vision_controls_reach_the_native_registry(
     with gaiapy.GaiaAgent(
         binary=common["binary"],
         model_id=MODEL,
-        env=dict(common["env"], GAIA_FEATURE_TIER="full"),
+        env=dict(
+            common["env"], GAIA_FEATURE_TIER="full", GAIA_PREVIEW_PYTHON=sys.executable
+        ),
         working_directory=work,
         enable_documents=documents,
         enable_vision=vision,
@@ -2646,6 +2648,7 @@ def test_sdk_document_and_vision_controls_reach_the_native_registry(
         for name in ("index_document", "query_documents"):
             assert (name in tools) is documents, name
         assert ("analyze_image" in tools) is vision
+        assert ("verify_app" in tools) is vision
 
 
 @pytest.mark.parametrize(
@@ -2662,6 +2665,7 @@ def test_sdk_document_and_vision_controls_reach_the_native_registry(
                 "browser_login",
                 "browser_snapshot",
                 "browser_type",
+                "verify_app",
             },
         ),
         (
@@ -2673,6 +2677,7 @@ def test_sdk_document_and_vision_controls_reach_the_native_registry(
                 "file_search",
                 "list_files",
                 "bookmark",
+                "verify_app",
             },
         ),
         (

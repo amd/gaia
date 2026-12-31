@@ -700,6 +700,55 @@ TEST(AgentStreaming, ANamelessCallCountsAgainstTheTurnBudgetBeforeAskingAgain) {
     EXPECT_EQ(r["llm_calls"], 1);
 }
 
+TEST(AgentStreaming, AnEarlyZeroBeforeAnUnfinishedReplyAndItsRetryIsAMinimum) {
+    bench::MockLlmServer mock;
+    AgentConfig cfg = streamingCfgFor(mock);
+    cfg.headless = true;
+    cfg.llmRetries = 1;
+    const std::string initial =
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":73,\"completion_tokens\":0}}\n\n";
+    mock.pushSseStream(initial + streamedDelta({{"reasoning_content", "Thinking past the first count"}}));
+    const std::string finalCount =
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":30,\"completion_tokens\":3}}\n\n";
+    mock.pushSseStream(streamedDelta({{"content", "Done"}}, "stop") + finalCount + "data: [DONE]\n\n");
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const auto r = agent.processQuery("go");
+    ASSERT_EQ(mock.requestCount(), 2) << r.dump();
+    EXPECT_EQ(r.at("result"), "Done");
+    const auto& usage = r.at("usage");
+    ASSERT_TRUE(usage.value("estimated", false)) << usage;
+    EXPECT_EQ(usage.at("reported").at("input_tokens"), 103);
+    EXPECT_EQ(usage.at("reported").at("output_tokens"), 3);
+}
+
+TEST(AgentStreaming, LostTerminatorCountsCachedTokensOnceAlongsideTheSuccessfulRetry) {
+    bench::MockLlmServer mock;
+    AgentConfig cfg = streamingCfgFor(mock);
+    cfg.headless = true;
+    cfg.llmRetries = 1;
+    const auto callBody = json::parse(call("c1", "add", R"({"a":1,"b":2})"));
+    const std::string first =
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":20,\"prompt_tokens_details\":{\"cached_tokens\":8}}}\n\n";
+    const std::string emitted = "data: {\"choices\":[],\"usage\":{\"completion_tokens\":3}}\n\n";
+    mock.pushSseStream(streamedDelta(callBody["choices"][0]["message"], "tool_calls") + first + emitted + first);
+    const std::string second =
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":30,\"prompt_tokens_details\":{\"cached_tokens\":9}}}\n\n";
+    mock.pushSseStream(streamedDelta({{"content", "Done"}}, "stop") + second + emitted + emitted + "data: [DONE]\n\n");
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const auto r = agent.processQuery("go");
+    EXPECT_TRUE(agent.executed.empty());
+    ASSERT_EQ(mock.requestCount(), 2) << r.dump();
+    EXPECT_EQ(r.at("result"), "Done");
+    const auto& usage = r.at("usage");
+    EXPECT_EQ(usage.at("prompt_tokens"), 50);
+    EXPECT_EQ(usage.at("completion_tokens"), 6);
+    EXPECT_EQ(usage.at("total_tokens"), 56);
+    EXPECT_EQ(usage.at("cached_tokens"), 17);
+    EXPECT_FALSE(usage.value("estimated", false));
+}
+
 TEST(AgentStreaming, AnInterruptedCallCountsOnceAgainstTheBudgetBeforeARetry) {
     for (const bool malformed : {false, true}) {
         SCOPED_TRACE(malformed);
@@ -5036,6 +5085,88 @@ TEST(AgentReasoningBudget, AStoppedThinkWithNoCountIsNotReportedAsTheProvidersCo
     ASSERT_EQ(r["result"], "Acted.") << r.dump();
     ASSERT_EQ(reports.size(), 1u) << "only the counted reply is reported";
     EXPECT_EQ(reports[0]["measured"]["prompt_tokens"], 58) << reports[0].dump();
+}
+
+TEST(AgentContextReport, ReviewUsageIsAvailableDuringTheTurnAndHasItsOwnWindow) {
+    class ReviewAgent final : public ResilienceAgent {
+    public:
+        using ResilienceAgent::ResilienceAgent;
+        using Agent::sideUsage;
+
+    protected:
+        void registerTools() override {
+            toolRegistry().registerTool(
+                "check_view", "Review a view",
+                [this](const json&) -> json {
+                    UsageStats review;
+                    review.promptTokens = 4000;
+                    review.cachedTokens = 1200;
+                    review.completionTokens = 450;
+                    review.serverPromptTokens = 4000;
+                    review.serverWindow = 8192;
+                    recordAuxiliaryUsage(review, nullptr);
+                    return {{"result", "The button works."}};
+                },
+                {});
+        }
+    };
+
+    bench::MockLlmServer mock;
+    const auto push = [&](const std::string& response, int input, int output) {
+        auto reply = json::parse(response);
+        reply["usage"] = {{"prompt_tokens", input}, {"completion_tokens", output}};
+        reply["x_lemonade_context"] = {{"last_prompt_tokens", input}, {"capacity_tokens", 65536}};
+        mock.pushResponse(reply.dump());
+    };
+    push(call("check", "check_view", "{}"), 12000, 600);
+    push(answer("Checked."), 16000, 800);
+    auto cfg = cfgFor(mock);
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    ReviewAgent agent(cfg);
+    agent.initForTest();
+    struct AnswerCounter final : SilentConsole {
+        std::vector<UsageStats> answers;
+        void printFinalAnswer(const std::string&, const UsageStats& usage) override {
+            answers.push_back(usage);
+        }
+    };
+    auto recorder = std::make_unique<AnswerCounter>();
+    auto* observed = recorder.get();
+    agent.setOutputHandler(std::move(recorder));
+    std::vector<json> frames;
+    std::vector<UsageStats> reviews;
+    agent.setContextCallback([&](const json& frame) {
+        frames.push_back(frame);
+        reviews.push_back(agent.sideUsage());
+    });
+    const auto result = agent.processQuery("Check the button.");
+    ASSERT_EQ(frames.size(), 2u) << result.dump();
+    EXPECT_EQ(reviews.front().totalTokens, 0);
+    EXPECT_EQ(reviews.back().totalTokens, 4450);
+    EXPECT_EQ(reviews.back().peakContextTokens, 0);
+    EXPECT_EQ(reviews.back().serverWindow, 0);
+    EXPECT_EQ(reviews.back().toJson().at("cached_tokens"), 1200);
+    EXPECT_EQ(frames.back().at("measured").at("prompt_tokens"), 16000);
+    ASSERT_EQ(observed->answers.size(), 1u);
+    EXPECT_EQ(observed->answers.front().toJson(), result.at("usage"));
+    EXPECT_EQ(result.at("usage").at("total_tokens"), 33850);
+    EXPECT_EQ(result.at("usage").at("cached_tokens"), 1200);
+    EXPECT_EQ(result.at("usage").at("peak_context_tokens"), 16800);
+}
+
+TEST(AgentContextReport, AggregationRetainsEstimatesAndCannotWrapCharges) {
+    UsageStats sum;
+    UsageStats charge;
+    charge.promptTokens = charge.completionTokens = charge.totalTokens = (std::numeric_limits<int>::max)();
+    charge.estimated = true;
+    sum += charge;
+    charge.estimated = false;
+    sum += charge;
+    EXPECT_EQ(sum.totalTokens, charge.totalTokens);
+    EXPECT_EQ(sum.promptTokens, charge.promptTokens);
+    EXPECT_EQ(sum.completionTokens, charge.completionTokens);
+    EXPECT_TRUE(sum.estimated);
+    EXPECT_TRUE(sum.toJson().value("estimated", false));
 }
 
 TEST(AgentContextReport, ToolDefinitionsAreTheSchemasTheRequestCarried) {

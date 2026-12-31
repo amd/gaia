@@ -2120,6 +2120,29 @@ TEST_F(GaiacppSidecar, ABadResendReasoningValueStopsTheSidecar) {
 
 // ---- 4. a tool turn ----
 
+TEST_F(GaiacppSidecar, MissingFirstCallPreservesTheMeasuredMinimumSeparately) {
+    auto first = json::parse(toolReply("file_read", {{"path", (work_ / "note.txt").string()}}));
+    first.erase("usage");
+    mock().pushResponse(first.dump());
+    auto second = json::parse(answerReply("Hello."));
+    second["usage"] = {{"prompt_tokens", 1000}, {"completion_tokens", 10}, {"total_tokens", 1010}};
+    second["x_lemonade_context"] = {{"last_prompt_tokens", 1000}, {"capacity_tokens", 65536}};
+    mock().pushResponse(second.dump());
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    Turn t(port_, queryBody("run-cost", "What does note.txt say?",
+                             {{"session_id", "chat-cost"}, {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+    const auto& final = events.back();
+    EXPECT_EQ(final.at("context").at("used"), 1010);
+    const auto& usage = final.at("usage");
+    EXPECT_TRUE(usage.value("estimated", false)) << final.dump();
+    EXPECT_EQ(usage.at("tokens"), 10);
+    EXPECT_EQ(usage.at("input_tokens"), 1000);
+    EXPECT_EQ(usage.at("reported"), (json{{"input_tokens", 1000}, {"output_tokens", 10}, {"cached_tokens", 0}}));
+}
+
 TEST_F(GaiacppSidecar, EachCallLemonadeCountedMovesTheContextMeter) {
     // Lemonade's own count of each request: streamed as it comes, and the last one is final.context.
     const fs::path note = work_ / "note.txt";

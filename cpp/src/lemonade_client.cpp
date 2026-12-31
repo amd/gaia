@@ -1444,7 +1444,11 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
         throwServerError(event, /*chat=*/true);
     }
     const auto incomplete = [&](const std::string& problem) {
-        return IncompleteChatStream("POST " + url + " streaming failed: " + problem, url, parser.reportedUsage());
+        auto usage = parser.reportedUsage();
+        // A running count may precede more output. A finish reason can
+        // establish the final count even if the [DONE] marker was lost.
+        if (!parser.finished()) usage.markIncomplete();
+        return IncompleteChatStream("POST " + url + " streaming failed: " + problem, url, usage);
     };
     if (parser.malformedEventCount() > 0) {
         throw incomplete(std::to_string(parser.malformedEventCount()) +

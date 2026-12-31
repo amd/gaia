@@ -261,8 +261,9 @@ public:
     /// with {"error": ..., "ambiguous": true, "match_lines": [int]} — picking
     /// one of them would edit a region the caller never named, and it would
     /// look like a success. Matching nothing is likewise an error rather than
-    /// a reported no-op. Rejected with {"error": ..., "stale": true} when the
-    /// file changed since it was read. Every rejection carries
+    /// a reported no-op. An identical replacement returns "unchanged": true
+    /// and an error without writing. Rejected with {"error": ..., "stale": true}
+    /// when the file changed since it was read. A stale rejection carries
     /// "current_content" and its line range so the retry needs no extra read.
     /// On error: {"error": string}
     static ToolInfo fileEdit();

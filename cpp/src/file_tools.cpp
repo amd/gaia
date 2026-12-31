@@ -2370,15 +2370,21 @@ json FileIOTools::doFileEdit(const json& args) {
             return result;
         }
 
-        if (matchedLf) {
-            const size_t from = rawOffset(content, offsets[0]);
-            const size_t to = rawOffset(content, offsets[0] + oldLf.size());
-            content.replace(from, to - from, crlfFile ? lfToCrlf(newLf) : newLf);
-        } else if (breaks.mixed()) {
-            content.replace(offsets[0], oldStr.size(), newStr);
-        } else {
-            content.replace(offsets[0], oldLf.size(), newLf);
+        // Compare the bytes we would actually write. Line ending normalization can
+        // make different arguments identical. Don't create a checkpoint, invalidate
+        // a verified build or tell a model an edit succeeded when no bytes changed.
+        const size_t from = matchedLf ? rawOffset(content, offsets[0]) : offsets[0];
+        const size_t length = matchedLf ? rawOffset(content, offsets[0] + oldLf.size()) - from
+                                        : (breaks.mixed() ? oldStr.size() : oldLf.size());
+        const std::string replacement = matchedLf && crlfFile ? lfToCrlf(newLf)
+                                                              : (!matchedLf && breaks.mixed() ? newStr : newLf);
+        if (content.compare(from, length, replacement) == 0) {
+            return json{{"error", "Nothing changed. The replacement matches the file. Do not repeat this "
+                                  "edit. If a fix is still needed, change only "
+                                  "the relevant lines."},
+                        {"path", path}, {"unchanged", true}, {"replacements", 0}};
         }
+        content.replace(from, length, replacement);
         const int replacements = 1;
 
         const auto writeError =

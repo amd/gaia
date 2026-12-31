@@ -393,7 +393,7 @@ void printUsage() {
         "                            (env GAIA_MEMORY_DISABLED=1)\n"
         "  --no-documents            No document search: leave out index_document, query_documents\n"
         "                            and code search, and never load the embedding model\n"
-        "  --no-browser              Omit interactive browser tools. Use --no-web to block web access.\n"
+        "  --no-browser              Omit browser tools including offline app previews.\n"
         "  --browser-timeout SECONDS  Deadline for a direct fetch or download, including redirects (1-30)\n"
         "  --browser-max-download-size BYTES  Limit a saved download to 1-104857600 bytes\n"
         "  --browser-rate-limit-ms MS  Minimum interval per host for fetch and download (1-30000, default 1000)\n"
@@ -1742,6 +1742,7 @@ gaia::GaiaAgent::Options agentOptions(const Cli& cli, const Settings& settings) 
     o.maxChunks = cli.maxChunks;
     o.embeddingModel = settings.embeddingModel;
     o.browser = !cli.noBrowser && !cli.noWeb;
+    o.appPreview = !cli.noBrowser;
     o.webLimits = cli.webLimits;
     o.fileTools = !cli.noFileTools;
     o.scratchpad = !cli.noScratchpad;
@@ -2671,7 +2672,12 @@ int runPrint(const Cli& cli) {
             out["session_error"] = sessionSaveError;
         }
     }
-    if (result.contains("usage")) out["usage"] = usage;
+    // A turn can carry an internal "estimated" flag without any counts.
+    // In print mode an absent usage object means the server sent none.
+    if (usage.value("total_tokens", 0) > 0 || usage.value("prompt_tokens", 0) > 0 ||
+        usage.value("completion_tokens", 0) > 0 || usage.contains("reported")) {
+        out["usage"] = usage;
+    }
     if (helpers.value("runs", 0) > 0) out["helpers"] = helpers;
     if (result.value("caveats_only", false)) out["caveats_only"] = true;
     if (!schemaErrors.empty()) out["schema_errors"] = schemaErrors;

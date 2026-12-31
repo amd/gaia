@@ -515,6 +515,62 @@ TEST(HistoryFolding, AFailedSummaryThatStillFitsDropsNothingAndTriesAgainOnceItD
     EXPECT_NE(rig.agent->history().front().content.find("\"My locker code is 4719.\""), std::string::npos);
 }
 
+TEST(HistoryFolding, ChargedSummariesCountOnceWithoutReplacingTheCurrentWindow) {
+    Rig rig;
+    rig.turn("Retain the invoice.");
+    json notes = json::parse(answer("- Retain the invoice."));
+    notes["usage"] = {{"prompt_tokens", 9820}, {"completion_tokens", 20}, {"total_tokens", 9840}};
+    rig.mock.pushResponse(notes.dump());
+    json reply = json::parse(answer("done"));
+    reply["usage"] = {{"prompt_tokens", 120}, {"completion_tokens", 3}, {"total_tokens", 123}};
+    rig.mock.pushResponse(reply.dump());
+    const auto result = rig.agent->processQuery(rig.sized(0.95));
+    ASSERT_EQ(summaryCalls(rig.mock), 1u);
+    ASSERT_TRUE(result.contains("usage")) << result.dump();
+    EXPECT_EQ(result.at("usage").at("total_tokens"), 9963);
+    EXPECT_EQ(result.at("usage").at("prompt_tokens"), 9940);
+    EXPECT_EQ(result.at("usage").at("peak_context_tokens"), 123);
+    rig.mock.pushResponse(reply.dump());
+    const auto next = rig.agent->processQuery("another request");
+    EXPECT_EQ(next.at("usage").at("total_tokens"), 123);
+}
+
+TEST(HistoryFolding, OneSummaryCanExhaustTheTurnWithoutSpendingOnTheNextChunk) {
+    Rig rig([](AgentConfig& cfg) { cfg.maxTurnTokens = 1500; });
+    std::vector<Message> history;
+    for (int i = 0; i < 100; ++i) {
+        history.push_back({MessageRole::USER, filler(i, 2600)});
+        history.push_back({MessageRole::ASSISTANT, filler(i, 2500)});
+    }
+    rig.agent->setHistory(history);
+    json notes = json::parse(answer("- First group summarized."));
+    notes["usage"] = {{"prompt_tokens", 1800}, {"completion_tokens", 10}, {"total_tokens", 1810}};
+    rig.mock.pushResponse(notes.dump());
+    rig.mock.pushResponse(answer("Unexpected second call"));
+    const auto r = rig.agent->processQuery("What should we do next?");
+    EXPECT_EQ(rig.mock.requestCount(), 1);
+    EXPECT_EQ(summaryCalls(rig.mock), 1u);
+    EXPECT_EQ(r.at("status"), "incomplete") << r.dump();
+    EXPECT_EQ(r.at("stop_reason"), "token_limit_reached");
+    EXPECT_EQ(r.at("usage").at("total_tokens"), 1810);
+}
+
+TEST(HistoryFolding, CutOffNotesNeverReplaceTurnsThatStillFit) {
+    Rig rig;
+    rig.turn("Retain the original agreement.");
+    json partial = json::parse(answer("- The approved amount was"));
+    partial["choices"][0]["finish_reason"] = "length";
+    rig.mock.pushResponse(partial.dump());
+    rig.turn(rig.sized(0.95));
+    ASSERT_EQ(summaryCalls(rig.mock), 1u);
+    ASSERT_FALSE(rig.agent->history().empty());
+    EXPECT_EQ(rig.agent->history().front().content, "Retain the original agreement.");
+    rig.turn("check again");
+    EXPECT_EQ(summaryCalls(rig.mock), 1u);
+    EXPECT_EQ(rig.mock.receivedBodies().back().find("The approved amount was"), std::string::npos);
+    EXPECT_NE(rig.mock.receivedBodies().back().find("Retain the original agreement."), std::string::npos);
+}
+
 TEST(HistoryFolding, ATimedOutSummaryIsAFailureNotAHang) {
     Rig rig;
     rig.agent->setRequestTimeout([] { return 1; });

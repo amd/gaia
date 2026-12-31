@@ -80,6 +80,8 @@ BUNDLED_MODULES = [
     "uvicorn",
     "tiktoken_ext.openai_public",
     "gaia.ui.server",
+    "gaia.preview_service",
+    "playwright.sync_api",
     "gaia.daemon.server",
     "gaia.mcp.servers.agent_ui_mcp",
     # The `gaia mcp` servers, `gaia talk` and the scheduler's notification sink.
@@ -490,6 +492,23 @@ class Smoke:
         self.check(
             "gaia talk's audio I/O is bundled",
             result.returncode == 0,
+            result.stderr[-1500:],
+        )
+
+    def preview_driver(self) -> None:
+        """Start the bundled driver, without downloading or launching Chromium."""
+        result = self.run(
+            "-c",
+            "from playwright.sync_api import sync_playwright\n"
+            "from gaia.daemon.sidecars.native_launch import helper_env\n"
+            "import sys\n"
+            "assert helper_env(use_saved=False).get('GAIA_PREVIEW_PYTHON') == sys.executable\n"
+            "with sync_playwright() as pw:\n"
+            "    print(pw.chromium.name)\n",
+        )
+        self.check(
+            "the offline preview driver is bundled",
+            result.returncode == 0 and "chromium" in result.stdout,
             result.stderr[-1500:],
         )
 
@@ -914,6 +933,7 @@ def main(argv=None) -> int:
         smoke.static_server()
         smoke.discord_agent_gaia()
         smoke.native_services()
+        smoke.preview_driver()
         smoke.mcp_servers()
         smoke.talk_audio()
         smoke.init_check()

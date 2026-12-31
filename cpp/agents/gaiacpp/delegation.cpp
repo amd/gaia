@@ -36,6 +36,41 @@ constexpr size_t kTaskEchoChars = 200;
 constexpr size_t kRequestEchoChars = 2000;  // most of the user's request each helper sees as background
 constexpr std::uintmax_t kWorthSpreadingBytes = 40000;  // about 10,000 tokens of reading
 
+UsageStats helperUsage(const json& result) {
+    UsageStats usage;
+    const auto it = result.find("usage");
+    if (it != result.end() && it->is_object()) {
+        usage.promptTokens = it->value("prompt_tokens", 0);
+        usage.completionTokens = it->value("completion_tokens", 0);
+        usage.totalTokens = it->value("total_tokens", 0);
+        usage.cachedTokens = it->value("cached_tokens", 0);
+        usage.estimated = it->value("estimated", false);
+        const auto known = it->find("reported");
+        if (usage.estimated && known != it->end() && known->is_object()) {
+            usage.measuredPart = UsageStats::Reported{known->value("input_tokens", 0),
+                                                       known->value("output_tokens", 0),
+                                                       known->value("cached_tokens", 0)};
+        }
+    }
+    if (usage.promptTokens <= 0) usage.estimated = true;
+    return usage;
+}
+
+// The parent's budget still includes estimates. Only publish the
+// provider's subtotal as confirmed usage in helper records and logs.
+json helperCounts(const UsageStats& usage) {
+    const auto known = usage.reported();
+    json counts = {{"input_tokens", known.input}, {"cached_tokens", known.cached}, {"output_tokens", known.output}};
+    if (usage.estimated || usage.incomplete) {
+        if (known.input > 0) {
+            const json subtotal = counts;
+            counts["reported"] = subtotal;
+        }
+        counts["estimated"] = true;
+    }
+    return counts;
+}
+
 json refusal(const std::string& why) {
     return json{{"status", "error"}, {"error", why}, {"executed", false}};
 }
@@ -526,17 +561,16 @@ ToolInfo GaiaAgent::delegateTaskTool() {
 
 json GaiaAgent::helperStats() const {
     std::lock_guard<std::mutex> lock(helperMu_);
-    return json{{"runs", helperTotals_.runs},
-                {"ok", helperTotals_.ok},
-                {"partial", helperTotals_.partial},
-                {"failed", helperTotals_.failed},
-                {"width", helperTotals_.width},
-                {"llm_retries", helperTotals_.llmRetries},
-                {"rate_limited", helperTotals_.rateLimited},
-                {"input_tokens", helperTotals_.usage.promptTokens},
-                {"cached_tokens", helperTotals_.usage.cachedTokens},
-                {"output_tokens", helperTotals_.usage.completionTokens},
-                {"wall_s", rounded(helperTotals_.wallSeconds)}};
+    json stats = helperCounts(helperTotals_.usage);
+    stats.update({{"runs", helperTotals_.runs},
+                  {"ok", helperTotals_.ok},
+                  {"partial", helperTotals_.partial},
+                  {"failed", helperTotals_.failed},
+                  {"width", helperTotals_.width},
+                  {"llm_retries", helperTotals_.llmRetries},
+                  {"rate_limited", helperTotals_.rateLimited},
+                  {"wall_s", rounded(helperTotals_.wallSeconds)}});
+    return stats;
 }
 
 json GaiaAgent::delegateTasks(const json& args) {
@@ -879,12 +913,9 @@ json GaiaAgent::delegateTasks(const json& args) {
                         for (const char* k : {"steps_taken", "tool_calls", "llm_retries", "rate_limited"}) {
                             merged[k] = r.value(k, 0) + again.value(k, 0);
                         }
-                        const auto usageOf = [](const json& x, const char* k) {
-                            return x.contains("usage") && x["usage"].is_object() ? x["usage"].value(k, 0) : 0;
-                        };
-                        for (const char* k : {"prompt_tokens", "completion_tokens", "total_tokens", "cached_tokens"}) {
-                            merged["usage"][k] = usageOf(r, k) + usageOf(again, k);
-                        }
+                        auto combined = helperUsage(r);
+                        combined += helperUsage(again);
+                        merged["usage"] = combined.toJson();
                         r = std::move(merged);
                         if (answered) {
                             evidence = checkHelperEvidence(detail::trim(stripReasoning(r.value("result", ""))),
@@ -901,14 +932,7 @@ json GaiaAgent::delegateTasks(const json& args) {
                 rec["tool_calls"] = r.value("tool_calls", 0);
                 rec["llm_retries"] = r.value("llm_retries", 0);
                 rec["rate_limited"] = r.value("rate_limited", 0);
-                if (r.contains("usage") && r["usage"].is_object()) {
-                    UsageStats u;
-                    u.promptTokens = r["usage"].value("prompt_tokens", 0);
-                    u.completionTokens = r["usage"].value("completion_tokens", 0);
-                    u.totalTokens = r["usage"].value("total_tokens", 0);
-                    u.cachedTokens = r["usage"].value("cached_tokens", 0);
-                    usages[i] = u;
-                }
+                usages[i] = helperUsage(r);
                 // A clock that ran out during the second ask keeps the first answer.
                 if (!answeredFirst && (timedOut.load() || std::chrono::steady_clock::now() >= deadline)) {
                     fail("timeout", "No answer within " + std::to_string(options_.helperTimeoutSeconds) + " s.");
@@ -933,9 +957,7 @@ json GaiaAgent::delegateTasks(const json& args) {
             fail("error", "The helper stopped on an error it did not describe.");
         }
         const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-        rec["input_tokens"] = usages[i].promptTokens;
-        rec["cached_tokens"] = usages[i].cachedTokens;
-        rec["output_tokens"] = usages[i].completionTokens;
+        rec.update(helperCounts(usages[i]));
         rec["wall_s"] = rounded(wall);
         const std::string status = rec.value("status", "failed");
         records[i] = std::move(rec);
@@ -947,14 +969,12 @@ json GaiaAgent::delegateTasks(const json& args) {
                          {"reason", records[i].value("reason", "")},
                          {"steps", records[i].value("steps", 0)},
                          {"wall_s", records[i]["wall_s"]},
-                         {"input_tokens", usages[i].promptTokens},
-                         {"cached_tokens", usages[i].cachedTokens},
-                         {"output_tokens", usages[i].completionTokens},
                          {"llm_retries", records[i].value("llm_retries", 0)},
                          {"rate_limited", records[i].value("rate_limited", 0)},
                          {"task", utf8Clip(detail::trim(tasks[i].label()), 120)},
                          {"conclusion", utf8Clip(answers[i], 300)},
                          {"conclusion_chars", answers[i].size()}};
+            line.update(helperCounts(usages[i]));
             if (records[i].contains("evidence")) line["evidence"] = records[i]["evidence"];
             logStep(line);
             ++finished;
@@ -1052,10 +1072,7 @@ json GaiaAgent::delegateTasks(const json& args) {
                 {"summary", summary},
                 {"width", atOnce},
                 {"width_source", width.source},
-                {"usage",
-                 {{"input_tokens", total.promptTokens},
-                  {"cached_tokens", total.cachedTokens},
-                  {"output_tokens", total.completionTokens}}}};
+                {"usage", helperCounts(total)}};
     if (!width.note.empty()) {
         out["width_note"] = width.source == "unknown" ? "Ran one helper at a time: " + width.note
                                                       : "Ran " + std::to_string(width.width) + " at once: " + width.note;
@@ -1099,8 +1116,10 @@ json GaiaAgent::delegateTasks(const json& args) {
 }
 
 UsageStats GaiaAgent::sideUsage() const {
+    auto usage = Agent::sideUsage();
     std::lock_guard<std::mutex> lock(helperMu_);
-    return helperTotals_.usage;
+    usage += helperTotals_.usage;
+    return usage;
 }
 
 }  // namespace gaia

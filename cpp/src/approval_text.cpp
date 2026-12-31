@@ -231,6 +231,23 @@ std::string promptSummary(const std::string& tool, const json& args, bool inspec
         return "Sign in to GitHub CLI on this PC with repository and organization read access? "
                "The repo scope also allows writing to repositories.\n" + visible(argOf(args, "command"), Shown::Command);
     if (isShellTool(tool)) return visible(argOf(args, "command"), Shown::Command);
+    if (tool == "verify_app") {
+        const auto focus = one("focus");
+        const auto menu = one("mobile_open");
+        std::string actions;
+        if (args.contains("clicks") && args.at("clicks").is_array()) {
+            for (const auto& step : args.at("clicks")) {
+                if (!step.is_string()) continue;
+                if (!actions.empty()) actions += " → ";
+                actions += visible(step.get<std::string>(), Shown::Name);
+            }
+        }
+        return "Run " + one("path") + " offline with assets from its folder and send desktop and phone "
+               "screenshots and review instructions to the configured vision model, which may be in the cloud?" +
+               (menu.empty() ? "" : "\nOpen on phone first: " + menu) +
+               (actions.empty() ? "" : "\nClick on both layouts: " + actions) +
+               (focus.empty() ? "" : "\nReview instructions: " + focus);
+    }
     if (tool == "add_watch_directory")
         return "Index " + one("directory") + " and its subfolders now and before each turn in this chat? "
                "New and changed documents can be sent to the configured models.";
@@ -458,7 +475,7 @@ std::string forwardingNote(const std::string& url) {
 }
 
 std::string toolRisk(const std::string& tool) {
-    if (isShellTool(tool) || tool.rfind("git_", 0) == 0) return "execute";
+    if (tool == "verify_app" || isShellTool(tool) || tool.rfind("git_", 0) == 0) return "execute";
     return readsOnly(tool) ? "read" : "write";
 }
 
@@ -519,6 +536,7 @@ std::string grantLabel(const std::string& key) {
 std::string toolNarration(const std::string& tool, const json& args) {
     if (tool == "analyze_data_file") return "Analyzing " + argOf(args, "path");
     if (tool == "file_read") return "Reading " + argOf(args, "path");
+    if (tool == "verify_app") return "Checking desktop and phone views of " + argOf(args, "path");
     if (tool == "file_write") return "Writing " + argOf(args, "path");
     if (tool == "file_edit") return "Editing " + argOf(args, "path");
     if (tool == "file_search") {

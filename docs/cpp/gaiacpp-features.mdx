@@ -35,6 +35,7 @@ gaiacpp is the agent behind the GAIA desktop app, the terminal app and `gaiacpp 
 | Search and read the web | Searches, reads pages and opens links | Yes | Yes | Yes | All |
 | Download files | Saves a file from a link | Yes | Yes | No | All |
 | Use a browser | Opens pages, clicks and types | In a pane beside the chat | In a separate browser, with setup | Fresh browser, no saved sign-in, with setup | All |
+| Check a web app | Opens the built HTML offline, checks a control and reviews desktop and phone views | With approval | With setup and approval | With setup and approval | All |
 | Browser pane extras | Works across tabs, scrolls, uploads files and waits while you sign in | Yes | No | No | All |
 | Saved browser sign-ins | Reuses a sign-in you made yourself, in the separate browser | In chats without the pane, with setup | With setup | No | All |
 | Read mail | Reads and searches a connected Gmail or Outlook mailbox | Yes | Yes | Yes | All |
@@ -107,6 +108,7 @@ In the desktop and terminal apps, GAIA picks one of three settings from the PC's
 |---|---|
 | Mail and calendar | A [connected account](/connectors/index) that you let GAIA use |
 | Separate browser | Python with GAIA, Playwright and Chromium. [Setup](/reference/harnesses#browser-sessions) |
+| Check a web app | A [preview helper](/cpp/gaiacpp-reference#checking-an-app), Chrome, Edge or Chromium, and a model that can read images. The desktop app includes the helper. |
 | Images, music, speech and transcription | The model for that job, downloaded |
 | Skills that run code, spreadsheets, mail and adding skills | The rest of GAIA. The `gaiacpp` program on its own doesn't have them |
 | Searching the web, mail and downloads | Web access. `--no-web` turns it off |
@@ -173,6 +175,7 @@ The names to use with `--allowed-tools` and `--disallowed-tools`. The [reference
 | Search and read the web | `web_search`, `web_fetch`, `open_url` |
 | Download files | `download_file` |
 | Use a browser | `browser_open`, `browser_snapshot`, `browser_find`, `browser_click`, `browser_type`, `browser_back` |
+| Check a web app | `verify_app` |
 | Browser pane extras | `browser_browse`, `browser_batch`, `browser_scroll`, `browser_tabs`, `browser_upload`, `browser_wait_for_login` |
 | Saved browser sign-ins | `browser_login`, `browser_sessions` |
 | Read mail | `check_mailbox_access`, `list_connected_mailboxes`, `list_inbox`, `search_email`, `read_email`, `get_thread`, `list_mail_folders`, `list_waiting_on_you` |

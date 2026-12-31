@@ -16,7 +16,9 @@
 
 #pragma once
 
+#include <algorithm>
 #include <functional>
+#include <limits>
 #include <map>
 #include <set>
 #include <string>
@@ -30,6 +32,55 @@
 namespace gaia {
 
 using json = nlohmann::json;
+
+namespace detail {
+
+/// One provider request may report cumulative counters in several separate events.
+/// Keep missing fields distinct from zero so a partial bill never looks complete.
+class ReplyUsage {
+public:
+    bool observe(const json& usage) {
+        if (!usage.is_object()) return false;
+        bool progress = update(usage, "prompt_tokens", prompt_);
+        progress |= update(usage, "completion_tokens", completion_);
+        progress |= update(usage, "total_tokens", total_);
+        const auto details = usage.find("prompt_tokens_details");
+        if (details != usage.end() && details->is_object()) update(*details, "cached_tokens", cached_);
+        return progress;
+    }
+
+    UsageStats counts() const {
+        UsageStats out;
+        out.promptTokens = count(prompt_);
+        out.completionTokens = count(completion_);
+        out.cachedTokens = (std::min)(out.promptTokens, count(cached_));
+        out.peakContextTokens = out.promptAndCompletion();
+        out.totalTokens = (std::max)(count(total_), out.peakContextTokens);
+        // A chat request always has input. Some servers report zero until the
+        // final tally. A zero completion count, on the other hand, can be final.
+        out.incomplete = out.promptTokens == 0 || completion_ < 0 || cached_ > prompt_;
+        return out;
+    }
+
+private:
+    static bool update(const json& from, const char* field, double& highest) {
+        const auto it = from.find(field);
+        if (it == from.end() || !it->is_number()) return false;
+        const double value = it->get<double>();
+        if (!(value >= 0 && value > highest)) return false;
+        highest = value;
+        return true;
+    }
+
+    static int count(double value) {
+        constexpr double maxCount = (std::numeric_limits<int>::max)();
+        return static_cast<int>(std::clamp(value, 0.0, maxCount));
+    }
+
+    double prompt_ = -1, completion_ = -1, total_ = -1, cached_ = -1;
+};
+
+}  // namespace detail
 
 /// Stateful SSE parser for OpenAI-compatible streaming chat completions.
 ///
@@ -152,7 +203,7 @@ private:
     size_t        malformedEvents_ = 0;
     std::string   firstMalformed_;
     size_t        progress_ = 0;
-    double        highestUsage_[3] = {-1, -1, -1};  // prompt, completion, total
+    detail::ReplyUsage usage_;
 
     // Keyed by the delta's ``index`` so parallel calls stay separate and
     // out-of-order chunks land in the right slot. std::map keeps index order.

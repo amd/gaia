@@ -154,7 +154,7 @@ Only these event types are written, one JSON object per line:
 | `tool_call` | `tool`, `args`, and `narration` when there is one |
 | `tool_result` | `tool`, `data` (over 20,000 bytes it becomes `{"truncated": true, "text": …}`), `preview`. A `web_fetch` result's `data.contacted_urls` lists, in order, every URL whose request began; an address refused before its request is not listed. |
 | `needs_confirmation` | `run_id` (`run-1`, `run-2`, …, counting only queries whose turn started), `action` (the tool; hidden, reordering and control characters written as `[U+XXXX]`, as in `summary`), `summary`, `confirm_id`, `risk` (`read`, `write`, `execute`; absent on a folder prompt), and `always_scope` only when "always" is on offer. Several new files written in one step to a folder outside the allowed ones are one event with `action` `write_files`, whose `summary` lists them all |
-| `final` | `answer`, and `usage` with `steps`, `input_tokens`, `cached_tokens`, `tokens` (output), `tools_used` (not counting `update_plan`), and `cleared_tool_results` / `cleared_tool_tokens` when old tool results were cleared; a zero count is left out |
+| `final` | `answer`, and `usage` with `steps`, `input_tokens`, `cached_tokens`, `tokens` (output), `tools_used` (not counting `update_plan`), and `cleared_tool_results` / `cleared_tool_tokens` when old tool results were cleared. See the rules below for zero and partial counts |
 | `needs_input` | With `--stdio-questions` only. Includes `request_id`, `question`, `options`, `allow_free_text`, `sensitive` (false) and `timeout_seconds`. Reply with `question_answer` |
 | `context_usage` | After a counted model call. Includes `used`, `window`, `reply_reserve`, and `measured` with the `source` (`provider` or `lemonade`), `model`, `prompt_tokens` and `completion_tokens` |
 | `error` | `detail` |
@@ -166,6 +166,12 @@ both stdio and HTTP, `provider_error.model` names the exact model including its
 provider, and `provider_error.status_code` is 404 (model unavailable), 403
 (access denied or message filtered) or 429 (rate limit). Show the explanation in
 `answer` even when a client doesn't recognize the optional object.
+
+A visual review is a separate model request. Its input still counts when the
+reviewer returns zero output tokens. If a helper or retry omits a count,
+`final.usage.estimated` is true. Use the optional `final.usage.reported` subtotal
+as a minimum. It repeats the measured input, cache and output counts in the flat
+fields. Count them once. Without a subtotal the cost is unknown.
 
 ### The approval round trip
 
@@ -315,7 +321,7 @@ hash before restoring, including after a restart.
 
 In a messaging session, the call names the resolved media tool in `args.name`. The bridge requires `chat_attachment: true` on the matching result and a successful output before sending the generated file.
 
-When a `final` carries `usage`, `usage.elapsed` is the sidecar's wall time in seconds, including the time spent saving the answer and finishing undo history. The terminal app measures from submission to the final event and subtracts time spent waiting for the user.
+When a `final` carries `usage`, the same rules for zero and partial counts apply as on stdio. `usage.elapsed` is the sidecar's wall time in seconds, including the time spent saving the answer and finishing undo history. The terminal app measures from submission to the final event and subtracts time spent waiting for the user.
 
 A turn nobody can answer for (no `session_id`, or `can_answer_questions: false`) never waits on an approval: it ends at the first gated tool with a failed `final` that names it.
 

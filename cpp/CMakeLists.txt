@@ -579,6 +579,7 @@ if(GAIA_BUILD_GAIA_AGENT)
     add_executable(gaiacpp
         agents/gaiacpp/main.cpp
         agents/gaiacpp/gaia_agent.cpp
+        agents/gaiacpp/app_review.cpp
         agents/gaiacpp/file_answers.cpp
         agents/gaiacpp/project_context.cpp
         agents/gaiacpp/project_index.cpp
@@ -784,6 +785,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_settings.cpp
         tests/test_narrowed_catches.cpp
         agents/gaiacpp/gaia_agent.cpp
+        agents/gaiacpp/app_review.cpp
         agents/gaiacpp/file_answers.cpp
         agents/gaiacpp/project_context.cpp
         agents/gaiacpp/project_index.cpp

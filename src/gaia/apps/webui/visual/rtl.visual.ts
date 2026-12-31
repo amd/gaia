@@ -11056,6 +11056,29 @@ const SCRIPT_PROMPTS = {
 };
 
 for (const locale of ['ar', 'en']) {
+    test(`app preview discloses offline execution and the vision destination (${locale})`, async ({ page }) => {
+        const focus = 'Check whether the phone toolbar covers the selected item.';
+        await page.addInitScript(streamThenWait, [{
+            type: 'permission_request', tool: 'verify_app', tool_label: 'review app', confirm_id: 'c-preview',
+            args: { path: 'index.html', clicks: ['Notes'], mobile_open: 'Menu', expect: 'New note', focus },
+        }]);
+        await open(page, `#${ANSWER_SESSION}`, locale);
+        await page.locator('textarea').first().fill('Build a notes app');
+        await page.keyboard.press('Enter');
+        const consent = page.getByTestId('perm-preview-consent');
+        await expect(consent).toContainText(focus);
+        await expect(consent).toContainText('Menu');
+        await expect(consent).toContainText('Notes');
+        if (locale === 'en') {
+            await expect(page.getByText('Check the desktop and phone layouts?')).toBeVisible();
+            await expect(consent).toContainText('cloud');
+        }
+        await expect(consent).toBeInViewport({ ratio: 1 });
+        await expect(page.locator('.perm-card-actions')).toBeInViewport();
+        expect(await audit(page)).toEqual([]);
+        await shot(page, `permission-preview-${locale}`);
+    });
+
     for (const [state, script] of Object.entries(SCRIPT_PROMPTS)) {
         test(`a prompt to run a Python file shows the script or says why not (${state}, ${locale})`, async ({ page }) => {
             await page.addInitScript(streamThenWait, [{
