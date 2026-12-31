@@ -253,6 +253,30 @@
     .g-hero-red { animation: none; }
   }
 
+  /* The intro typing in (typewriter.ts): the untyped rest keeps its place. */
+  .g-type-rest {
+    opacity: 0;
+  }
+  .g-type-cursor {
+    position: relative;
+  }
+  .g-type-cursor::after {
+    content: '';
+    position: absolute;
+    left: 0.12em;
+    bottom: -0.12em;
+    width: 0.6em;
+    height: 1.15em;
+    background: rgb(var(--g-brand));
+    animation: g-type-blink 1.06s step-end infinite;
+  }
+  html[data-motion='paused'] .g-type-cursor::after {
+    animation: none;
+  }
+  @keyframes g-type-blink {
+    50% { opacity: 0; }
+  }
+
   /* The headline scramble (scramble.ts): a glyph sits over each letter, which keeps its place. */
   .g-scr-word {
     white-space: nowrap;

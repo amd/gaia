@@ -96,7 +96,8 @@ const LABELS = [
         <span aria-hidden="true" data-decode class="g-hero-red block whitespace-nowrap text-g-brand">{HEADLINE.accent.toUpperCase()}</span>
       </h1>
 
-      <p class="g-lede animate-g-rise mt-6 max-w-[680px] text-center" style="animation-delay:0.3s">
+      <!-- Types itself in once the headline settles (typewriter.ts). -->
+      <p data-type class="mt-6 max-w-[660px] text-center font-mono text-[14.5px] leading-[1.75] text-g-muted sm:text-[16px]">
         {LEDE}
         <a href="#download" class="prose-link whitespace-nowrap">Install it</a>, or <a href="#build" class="prose-link whitespace-nowrap">build your own</a> with a{' '}
         <a href="#agent-prompt" class="prose-link whitespace-nowrap">ready-to-copy prompt</a>.
@@ -341,11 +342,15 @@ const LABELS = [
 
 <script>
   import { mountScramble } from '../scripts/scramble';
+  import { mountTypewriter } from '../scripts/typewriter';
   import { STARFIELD_READY, starFieldMounted } from '../scripts/starfield';
 
   // The headline runs on the starfield's warp clock, and page scripts can run
   // before the layout's, so wait for the field if it is not up yet.
-  const run = () => mountScramble([...document.querySelectorAll<HTMLElement>('[data-decode]')]);
+  const run = () => {
+    mountScramble([...document.querySelectorAll<HTMLElement>('[data-decode]')]);
+    document.querySelectorAll<HTMLElement>('[data-type]').forEach((el) => mountTypewriter(el));
+  };
   if (starFieldMounted()) run();
   else document.addEventListener(STARFIELD_READY, run, { once: true });
 </script>
