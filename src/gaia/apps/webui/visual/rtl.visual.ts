@@ -9488,6 +9488,8 @@ for (const locale of ['ar', 'en']) {
         await expect(notice.getByRole('button', { name: locale === 'ar' ? /تشغيل خادم النماذج/ : /Start the model server/ })).toBeVisible();
         await expect(notice).not.toContainText('gaia ');
         const reply = page.locator('.msg-assistant').last();
+        // A row that hasn't scrolled into view yet reads as empty.
+        await expect.poll(() => reply.innerText()).not.toBe('');
         const replyRaw = await reply.innerText();
         const replyText = stripIsolates(replyRaw);
         if (locale === 'en') {
