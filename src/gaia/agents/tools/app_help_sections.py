@@ -787,6 +787,11 @@ SECTIONS = (
     ),
     (
         "agent_ui",
+        "Documents, files and history › Ask about a document › Files that hold passwords and keys",
+        "When GAIA recognizes a settings file such as `.env`, `.env.staging`, `secrets.yaml`\nor `terraform.tfstate`, its file reader shows the model the setting names and\nhides the values and comments.\n\nYou can still ask it to check which settings a file has, change one, add one or\nremove one. Settings it doesn't touch keep their values. If a task needs a hidden\nvalue, GAIA tells you which setting it is and you can fill it in yourself.\n\nGAIA doesn't open files that are a secret on their own, such as SSH keys, certificates\nand token files.",
+    ),
+    (
+        "agent_ui",
         "Documents, files and history › Ask about a document › The library, and which chat a document goes to",
         "A chat searches only the documents attached to it, never the whole Document\nlibrary, so one chat's files don't leak into another's answers. A new chat\nlists the library's documents and offers to attach them. Picking **Ask about\nyour documents** attaches them all. Ask about a library document\nthat isn't attached and GAIA says so and how to attach it, instead of looking\nfor it on your disk.\n\nA document you ask the agent to index (\"add this file to my documents\") goes\ninto the library and is attached to the chat you asked in. If GAIA says the file\nis still indexing in the background, it appears in **Documents** with your\nnext message in that chat after indexing finishes.\n\nA file outside the folders the library reads from goes in\nas a copy, and the chat says so: edits to the original don't reach the copy.\n\nA document you attach in the message box (**+**, or dropped on it) goes into the\nlibrary too, attached to that chat, once you send the message. It shows in the\nbar above the chat and in the session panel's **Documents**. Remove it there\n(or in the library) and the chat can no longer read it; ask about it and GAIA\nsays to attach it again. Images and recordings you attach are read with the\nmessage but aren't listed.",
     ),
@@ -2263,7 +2268,7 @@ SECTIONS = (
     (
         "tui",
         "Terminal UI › The boot sequence › When the agent asks first",
-        "In `ask`, GAIA asks before running a command to delete a file in your\nworking folder. Check the file name, then press `y` to run the command\nonce or `n` to deny it. If you choose `a` for a plain `rm` command, later\n`rm` commands in the same scope can delete other files without asking again\nin this session. A line combining a delete with another command has no `a`\noption.\n\nGAIA refuses to read credential files\nsuch as `.env`. It gives you no approval card for these reads.",
+        "In `ask`, GAIA asks before running a command to delete a file in your\nworking folder. Check the file name, then press `y` to run the command\nonce or `n` to deny it. If you choose `a` for a plain `rm` command, later\n`rm` commands in the same scope can delete other files without asking again\nin this session. A line combining a delete with another command has no `a`\noption.\n\nGAIA handles sensitive files differently.\nIt keeps key and token files closed. In a recognized settings file such as `.env`,\nGAIA can list the setting names without showing the values. Listing names does\nnot require an approval card. You can still ask GAIA to change or add a setting.",
     ),
     (
         "tui",

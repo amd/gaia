@@ -1752,7 +1752,7 @@ Deleting a chat deletes its copies.
     (index it with `index-folder`); 400 for a file type GAIA doesn't index; 404
     for a missing file inside an allowed root; 403 for any path outside the
     allowed roots, whether or not it exists, and for files that hold
-    credentials or keys (the same files the agent's read tools refuse).
+    credentials or keys (the same files whose values the agent's read tools never show).
   </Accordion>
 
   <Accordion title="DELETE /api/documents/{doc_id}">
@@ -1892,7 +1892,7 @@ Deleting a chat deletes its copies.
     Return a preview (first N bytes / first N lines) of a text file. **403**
     for files that hold credentials or keys (`.env`, `id_rsa`, `*.pem` and
     `*.key` files, the Agent UI token, files in `~/.ssh` or `~/.aws`, and so
-    on), the same files the agent's read tools refuse.
+    on), the same files whose values the agent's read tools never show.
   </Accordion>
 
   <Accordion title="GET /api/media/{kind}/{name}">

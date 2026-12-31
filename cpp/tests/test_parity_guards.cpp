@@ -1015,11 +1015,16 @@ TEST(ShellTierTest, AShellSharedWithAFullAccessAgentLosesTheMarker) {
 TEST(ShellTierTest, ADotFileAsksAndNothingElseDoes) {
     if (noBash()) GTEST_SKIP() << "no bash on this machine";
     TierRig rig;
-    for (const char* command : {"cat .env.staging", "cat .git-credentials", "ls .config", "cat .config/app.txt",
-                                "head -3 ./.env.staging", "cd .config"}) {
+    for (const char* command : {"ls .config", "cat .config/app.txt", "head -3 ./.config/app.txt", "cd .config"}) {
         const json denied = rig.run(command);
         EXPECT_EQ(rig.asked, 1) << command << ": " << denied.dump();
-        EXPECT_EQ(denied.dump().find("KEY=2"), std::string::npos) << command;
+    }
+    for (const char* command : {"cat .env.staging", "cat .git-credentials"}) {
+        const json refused = rig.run(command);
+        EXPECT_EQ(rig.asked, 0) << command;
+        EXPECT_TRUE(refused.contains("error")) << command;
+        EXPECT_EQ(refused.dump().find("KEY=2"), std::string::npos) << command;
+        EXPECT_EQ(refused.dump().find("user:token"), std::string::npos) << command;
     }
     for (const char* command : {"cat ./notes.txt", "ls .", "ls ./sub", "ls sub/.", "ls -a"}) {
         const json ran = rig.run(command);
@@ -1031,8 +1036,9 @@ TEST(ShellTierTest, ADotFileAsksAndNothingElseDoes) {
 TEST(ShellTierTest, FullAccessReadsADotFile) {
     if (noBash()) GTEST_SKIP() << "no bash on this machine";
     TierRig rig(Mode::FullAccess);
-    const json ran = rig.run("cat .env.staging");
-    EXPECT_NE(ran.value("stdout", "").find("KEY=2"), std::string::npos) << ran.dump();
+    const json ran = rig.run("ls .config");
+    EXPECT_NE(ran.value("stdout", "").find("app.txt"), std::string::npos) << ran.dump();
+    EXPECT_TRUE(rig.run("cat .env.staging").contains("error"));
 }
 
 TEST(ShellTierTest, OnlyTheUsersGaiaCommandsAreNamed) {
