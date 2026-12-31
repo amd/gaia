@@ -483,6 +483,45 @@ discards, as `INFRA_ERROR`, any scenario that ran something else. The committed
 `gaia-flagship/` baseline is Gemma-4-E4B, so on a 64 GB+ Strix Halo whose default is
 Qwen4, comparing against it exits 3 until you pin Gemma.
 
+### Scenario health
+
+`gaia eval agent health` reads finished runs and flags the scenarios that always pass,
+always fail, flip between attempts, or score higher on a weaker model. It runs no scenarios.
+
+```bash
+gaia eval agent health RUN_DIR... [--strong RUN_DIR] [--weak RUN_DIR]
+```
+
+`RUN_DIR` is one or more runs of one agent model. `--strong` and `--weak` add a run on a
+stronger and a weaker model. Without `--strong`, the `RUN_DIR` runs count as the strongest
+model. Each can be a run directory, a folder of downloaded CI artifacts, or a committed
+baseline directory such as `tests/fixtures/eval_baselines/gaia-flagship`.
+
+| Flag | Meaning | What to do |
+|---|---|---|
+| `saturated` | Every attempt passed, on every model given | Move it to a cheaper smoke lane |
+| `always-fail` | Every attempt on the strongest model failed | Read the judge's `root_cause`: the task or the rubric may be wrong, or the agent can't do it yet |
+| `inverted` | The weak model's mean score is above the strongest model's | Check the task and the rubric |
+| `flaky` | One model both passed and failed it | Repeat it before trusting one result |
+
+Only `PASS`, `FAIL` and `BLOCKED_BY_ARCHITECTURE` count as attempts. A timeout, an
+infrastructure error or a skipped scenario is left out, so it never reads as a failure, and
+a run that lacks a scenario doesn't count against it. Each `--iterations` repeat counts as
+one attempt. `saturated` and `always-fail` need at least two attempts per model, because one
+can't tell a stable scenario from a flaky one. `inverted` only compares the mean
+scores, so with few attempts or a small gap it can be noise. The mean is of the scores as
+judged: unlike in the scorecard's averages, a `FAIL` isn't capped at 5.99. The same run given
+twice counts once.
+
+An `always-fail` scenario can have a high mean score, because one turn with correctness
+below 4 fails the whole scenario.
+
+For each category the report shows the strongest model's judged pass rate and warns above
+95%, where there is no headroom left. It prints markdown to stdout, with the
+saturated scenarios folded at the end, and writes every scenario to
+`eval/results/health.json`. It exits 3 when the `RUN_DIR` runs come from different agent
+models, or when any runs differ in eval model or harness.
+
 ### One eval at a time
 
 `gaia eval agent` and `gaia eval tasks run` refuse to start while another of them is
