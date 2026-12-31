@@ -61,13 +61,8 @@ const STATS = [
 // the cadence. The full list is one link away.
 const RECENT_RELEASES = releaseStats.releases.slice(0, 6);
 
-// The strip over the headline. Each pair has to stay true for every install.
-const TELEMETRY = [
-  { key: 'Built by', value: 'AMD' },
-  { key: 'Source', value: 'Open, MIT' },
-  { key: 'Price', value: 'Free' },
-  { key: 'Usage tracking', value: 'None' },
-];
+// The strip over the headline. Each one has to stay true for every install.
+const LABELS = ['Free', 'Open Source (MIT)', 'Local', 'Private by design'];
 
 ---
 
@@ -84,10 +79,8 @@ const TELEMETRY = [
   <main id="main-content">
     <!-- 1. Hero — what GAIA is, then the one install. -->
     <section id="install" class="g-shell flex scroll-mt-[66px] flex-col items-center pb-16 pt-[104px] text-center sm:pb-20 sm:pt-[120px]">
-      <ul class="animate-g-rise flex flex-wrap justify-center gap-x-7 gap-y-2 font-mono text-[12.5px] uppercase tracking-[0.12em] text-g-faint">
-        {TELEMETRY.map((t) => (
-          <li>{t.key} <span class="text-g-text">{t.value}</span></li>
-        ))}
+      <ul class="animate-g-rise flex flex-wrap justify-center gap-x-7 gap-y-2 font-mono text-[12.5px] uppercase tracking-[0.12em] text-g-text">
+        {LABELS.map((label) => <li>{label}</li>)}
       </ul>
 
       <!-- The headline types itself in; the label is what a screen reader hears. -->
@@ -98,11 +91,13 @@ const TELEMETRY = [
 
       <p class="g-lede animate-g-rise mt-6 max-w-[680px] text-center" style="animation-delay:0.3s">
         {LEDE}
-        Install it, or <a href="#build" class="prose-link whitespace-nowrap">build your own</a> with a{' '}
+        <a href="#download" class="prose-link whitespace-nowrap">Install it</a>, or <a href="#build" class="prose-link whitespace-nowrap">build your own</a> with a{' '}
         <a href="#agent-prompt" class="prose-link whitespace-nowrap">ready-to-copy prompt</a>.
       </p>
 
-      <Downloads class="animate-g-rise mt-8 [animation-delay:0.45s]" />
+      <div id="download" class="w-full min-w-0 scroll-mt-[96px]">
+        <Downloads class="animate-g-rise mt-8 [animation-delay:0.45s]" />
+      </div>
 
       <!-- The next release, for testers: one line under the stable download. -->
       {releaseCandidate && <ReleaseCandidate candidate={releaseCandidate} class="animate-g-rise mt-6 [animation-delay:0.6s]" />}
