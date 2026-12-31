@@ -2680,6 +2680,92 @@ TEST(ForgottenTurns, PrivateValuesCanBeStatedWithATrailingRequestOrSetDirectly) 
     }
 }
 
+TEST(ForgottenTurns, APrivateValueCanBeStatedInOneOfSeveralClauses) {
+    for (const std::string request : {
+             "My marker is 'blue sky' and my dog is Rex.",
+             "My name is Sam, my marker is 'blue sky'.",
+             "My marker is still 'blue sky'.",
+             "My dog is named Rex and my marker is 'blue sky'.",
+             "My marker is 'blue sky' and I live in Austin.",
+             "I live in Austin, my marker is 'blue sky'.",
+             "I live in New York and my marker is 'blue sky'.",
+             "My marker is 'blue sky' and I live in Austin, and my dog is Rex.",
+             "My marker is 'blue sky' again.",
+             "My dog is Rex, my cat is Snow, and my marker is 'blue sky'.",
+             "My name is Sam; my current marker is still blue sky.",
+             "My dog's name is Rex and my marker is 'blue sky'."}) {
+        SCOPED_TRACE(request);
+        ForgetCase c;
+        c.before("old", "assistant", "Earlier, your marker was blue sky.");
+        c.forget("My marker is 'blue sky'", true);
+        c.after("new", "user", request);
+        c.after("later", "assistant", "Now your marker is blue sky.");
+        for (const auto& found : {c.find("blue"), c.all()}) {
+            EXPECT_FALSE(has(found, "Earlier,")) << found;
+            EXPECT_TRUE(has(found, request)) << found;
+            EXPECT_TRUE(has(found, "Now your marker")) << found;
+        }
+    }
+}
+
+TEST(ForgottenTurns, AdverbsCanBelongToThePrivateValue) {
+    for (const std::string value : {"still life", "try again", "still blue again"}) {
+        SCOPED_TRACE(value);
+        ForgetCase c;
+        c.before("old", "assistant", "Previously, your marker was " + value + ".");
+        c.forget("My marker is '" + value + "'", true);
+        const std::string request = "My marker is " + value + ".";
+        c.after("new", "user", request);
+        c.after("later", "assistant", "Now your marker is " + value + ".");
+        for (const auto& found : {c.find(value), c.all()}) {
+            EXPECT_FALSE(has(found, "Previously,")) << found;
+            EXPECT_TRUE(has(found, request)) << found;
+            EXPECT_TRUE(has(found, "Now your marker")) << found;
+        }
+    }
+}
+
+TEST(ForgottenTurns, ASecondClauseCannotSupplyOrContradictAPrivateValue) {
+    for (const std::string request : {
+             "My marker is red, and my dog is 'blue sky'.",
+             "My name is Sam, their marker is 'blue sky'.",
+             "My dog is Rex and my marker is not 'blue sky'.",
+             "If my dog is Rex, my marker is 'blue sky'.",
+             "My dog is Rex and my marker is 'blue sky' or red.",
+             "My marker is 'blue sky' and red.",
+             "My marker is 'blue sky' and my marker is now green.",
+             "My marker is 'blue sky' and my dog is Rex, but my marker is now green.",
+             "My marker is 'blue sky' but I heard from Sam it is red.",
+             "My marker is 'blue sky' and I live in Austin, and my marker is now green.",
+             "If I live in Austin, my marker is 'blue sky'.",
+             "I heard from Sam, my marker is 'blue sky'.",
+             "I live in Austin, Sam said, my marker is 'blue sky'.",
+             "My dog is Rex and I heard from Sam, my marker is 'blue sky'.",
+             "My dog is Rex and I live in Austin, and if my marker is 'blue sky', call Sam.",
+             "My dog is Rex and I live in Austin, and Sam said “My marker is 'blue sky'.”",
+             "My marker is 'blue sky' and I take that back.",
+             "My marker is 'blue sky' and my dog is Rex. Forget it.",
+             "My marker is 'blue sky' and my dog is Rex, please forget that.",
+             "My marker is 'blue sky, red sun' and my dog is Rex.",
+             "My marker is 'blue sky and my dog is Rex'.",
+             "My marker is 'blue sky again' and my dog is Rex.",
+             "My marker is 'still blue sky'.",
+             "My marker is still 'blue sky thinking'.",
+             "My name is Sam, my marker is 'blue sky' thinking.",
+             "My friend said, “My dog is Rex and my marker is 'blue sky'.”",
+             "My friend said: my marker is 'blue sky'.",
+             "My dog is Rex, is my marker 'blue sky'?"}) {
+        SCOPED_TRACE(request);
+        ForgetCase c;
+        c.forget("My marker is 'blue sky'", true);
+        c.after("new", "user", request);
+        c.after("later", "assistant", "Again, your marker is blue sky.");
+        for (const auto& found : {c.find("blue"), c.all()}) {
+            EXPECT_FALSE(has(found, "Again,")) << found;
+        }
+    }
+}
+
 TEST(ForgottenTurns, AShortAnswerRestoresOnlyThePrivateValueAskedForInTheSameChat) {
     for (const std::string answer : {"'blue sky'", "blue sky", "It's 'blue sky'.", "It is blue sky.",
                                      "That's **blue sky**.", "It's blue sky, thank you."}) {

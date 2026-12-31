@@ -1803,43 +1803,90 @@ private:
                         match = PrivateValue{raw, *subject.begin()};
                     }
                 }
+                // Stop words in the next clause ("and I ...") can otherwise
+                // extend the matched literal without adding a single stem.
+                if (match && start && stop < low.size() && low[start - 1] == low[stop] &&
+                    (low[stop] == '\'' || low[stop] == '"') &&
+                    (stop + 1 == low.size() || breaks.find(low[stop + 1]) != std::string::npos)) break;
             }
             if (match) matches.insert(std::move(*match));
         }
         return matches;
     }
 
+    // Split only at a new assertion outside the value. "And red" could
+    // extend a value, and "and my dog is Rex" could be part of a quote.
+    static std::smatch nextStatement(std::string::const_iterator first, std::string::const_iterator last) {
+        static const std::regex token = detail::longTextRegex(
+            R"((\B'|'\B|["\x60]|“|”)|(?:[,;]\s*(?:and\s+)?|\band\s+|\bbut\s+(?=(?:my|our)\s+)))"
+            R"((?=(?:(?:my|our)\s+[^,;:!?=]{1,96}?\s+(?:is|are)|I\s+[\w-]+\s+(?:in|at|from))\s+\S))",
+            std::regex::icase);
+        std::string quote;
+        for (std::sregex_iterator i(first, last, token), end; i != end; ++i) {
+            if ((*i)[1].matched) {
+                const auto mark = i->str(1);
+                if (quote.empty()) quote = mark == "“" ? "”" : mark;
+                else if (mark == quote) quote.clear();
+            } else if (quote.empty()) {
+                return *i;
+            }
+        }
+        return {};
+    }
+
     // A direct statement restores only its exact value. "Blush sky" and
     // "blue sky" can have the same saved stems. Keep their wording apart.
     void rememberValue(Fact& fact, const ConversationTurn& turn, const std::string& line, Position when) {
         static const std::regex assignment = detail::longTextRegex(
-            R"((?:^|[,;:])\s*(?:(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?)"
-            R"((?:remember|store|save|memori[sz]e)(?:\s+privately)?(?:\s+that)?\s+)?)"
-            R"((?:my|our)\s+([^,;:!?=]+?)\s+(?:is|are)\s+(?:(?:named|called)\s+)?(.+)$)",
+            R"(^\s*(?:(?:by\s+the\s+way|actually|yes|well|again)[,;:]\s*)?)"
+            R"((?:(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?)"
+            R"((?:remember|store|save|memori[sz]e)(?:\s+privately)?(?:\s+that)?(?::\s*|\s+))?)"
+            R"((?:my|our)\s+([^,;:!?=]{1,96}?)\s+(?:is|are)\s+(?:(?:named|called)\s+)?)",
             std::regex::icase);
         static const std::regex setValue = detail::longTextRegex(
-            R"(^\s*(?:please\s+)?set\s+(?:my|our)\s+([^,;:!?=]+?)\s+to\s+(.+)$)", std::regex::icase);
+            R"(^\s*(?:please\s+)?set\s+(?:my|our)\s+([^,;:!?=]{1,96}?)\s+to\s+)", std::regex::icase);
         static const std::regex suffix = detail::longTextRegex(
-            R"((?:\s+now|[,;]?\s+(?:please\s+)?(?:remember|save|store)\s+(?:it|that|this)|)"
+            R"((?:\s+(?:now|again)|[,;]?\s+(?:please\s+)?(?:remember|save|store)\s+(?:it|that|this)|)"
             R"([,;]\s*(?:thank(?:s|\s+you)(?:\s+(?:very\s+)?much)?|please|as\s+agreed|keep\s+that\s+in\s+mind)))"
             R"([.!?]*\s*$)",
             std::regex::icase);
         if (negatedText(line)) return;
         std::smatch m;
-        const bool stated = std::regex_search(line, m, assignment) || std::regex_search(line, m, setValue);
-        auto literal = detail::lowerAscii(stated ? m.str(2) : line);
+        bool stated = false;
+        std::string literal;
         Stems subject;
-        if (stated) {
+        auto first = line.cbegin();
+        constexpr auto atStart = std::regex_constants::match_continuous;
+        while (first != line.cend()) {
+            const bool direct = std::regex_search(first, line.cend(), m, assignment, atStart) ||
+                                std::regex_search(first, line.cend(), m, setValue, atStart);
+            const auto start = direct ? m[0].second : first;
+            const auto next = nextStatement(start, line.cend());
+            // A location can introduce another fact. After an unknown
+            // clause, look only for contradictions to a prior assertion.
+            static const std::regex location(
+                R"(\s*I\s+(?:live|work)\s+in\s+[\w-]{1,48}(?:\s+(?!(?:if|when|unless|and|but|or)\b)[\w-]{1,48}){0,2}\s*)",
+                std::regex::icase);
+            if (!direct && subject.empty() && (next.empty() || !std::regex_match(first, next[0].first, location))) break;
+            first = next.empty() ? line.cend() : next[0].second;
+            if (!direct) continue;
+            stated = true;
             const auto name = m.str(1);
-            subject = comparedStems(name);
+            auto words = comparedStems(name);
             // "My new marker" changes when the fact holds. Retain words
             // that change whose marker it is or which one is meant.
             static const std::regex recent(R"(^(?:new|current|updated|latest)\s+)", std::regex::icase);
-            if (shared(fact, subject) != subject && std::regex_search(name, m, recent)) {
-                subject = comparedStems(m.suffix().str());
+            if (shared(fact, words) != words && std::regex_search(name, m, recent)) {
+                words = comparedStems(m.suffix().str());
             }
-            if (subject.empty() || shared(fact, subject) != subject) return;
-        } else {
+            if (words.empty() || shared(fact, words) != words) continue;
+            if (!subject.empty()) return;  // Two assignments could contradict each other.
+            subject = std::move(words);
+            literal = detail::lowerAscii(std::string(start, next.empty() ? line.cend() : next[0].first));
+        }
+        if (stated && subject.empty()) return;
+        if (!stated) {
+            literal = detail::lowerAscii(line);
             // An answer has to belong to the last question in this chat.
             // Strip a pronoun only after checking its actual spelling:
             // stemming drops "his" as well as "it".
@@ -1877,7 +1924,14 @@ private:
             if (!added && when < it->second) it->second = when;
             return true;
         };
-        if (!accept(literal) && std::regex_search(literal, m, suffix)) accept(m.prefix().str());
+        // "Still life" and "try again" may be the entire literal.
+        const auto acceptLiteral = [&](const std::string& raw) {
+            std::smatch tail;
+            return accept(raw) || (std::regex_search(raw, tail, suffix) && accept(tail.prefix().str()));
+        };
+        if (acceptLiteral(literal) || !stated) return;
+        static const std::regex still(R"(^still\s+(?:(?:named|called)\s+)?)", std::regex::icase);
+        if (std::regex_search(literal, m, still)) acceptLiteral(m.suffix().str());
     }
 
     // A reply can state both a new value and the old one. All matches
