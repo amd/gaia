@@ -243,7 +243,18 @@ def _workflow_dir_names(
         )
         rate_limited = bool(getattr(exc, "rate_limited", False))
         if status == 404:
-            return None
+            # Distinguish "workflows dir missing on an existing branch"
+            # from "branch/ref cannot be read" (which must preserve failures).
+            try:
+                _ci_get_json(
+                    client,
+                    f"{API}/repos/{repo}/branches/{branch}",
+                    {},
+                    headers,
+                )
+            except Exception:
+                return None
+            return set()
         if status == 403 and not rate_limited:
             return None
         raise

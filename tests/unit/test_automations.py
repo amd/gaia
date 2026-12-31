@@ -1628,7 +1628,7 @@ def test_ci_status_reports_read_errors_to_stderr(monkeypatch, capsys):
     assert captured.out == ""
 
 
-def test_workflow_dir_names_returns_none_when_listing_cannot_be_read():
+def test_workflow_dir_names_handles_missing_dir_and_unreadable_branch():
     class _Resp:
         def __init__(self, status_code, payload=None, headers=None, text=""):
             self.status_code = status_code
@@ -1646,21 +1646,45 @@ def test_workflow_dir_names_returns_none_when_listing_cannot_be_read():
                 raise err
 
     class _Client:
-        def __init__(self, response):
-            self._response = response
+        def __init__(self, responses):
+            self._responses = responses
 
-        def get(self, *_args, **_kwargs):
-            return self._response
+        def get(self, url, *_args, **_kwargs):
+            for key, response in self._responses.items():
+                if key in url:
+                    return response
+            raise AssertionError(url)
 
     denied = _Resp(
         403,
         payload={"message": "Resource not accessible by integration"},
         headers={"x-ratelimit-remaining": "4999"},
     )
-    assert github._workflow_dir_names(_Client(denied), "amd/gaia", "main", {}) is None
+    assert (
+        github._workflow_dir_names(
+            _Client({"/contents/.github/workflows": denied}), "amd/gaia", "main", {}
+        )
+        is None
+    )
 
-    missing = _Resp(404, payload={"message": "Not Found"})
-    assert github._workflow_dir_names(_Client(missing), "amd/gaia", "main", {}) is None
+    missing_dir_branch_exists = _Client(
+        {
+            "/contents/.github/workflows": _Resp(404, payload={"message": "Not Found"}),
+            "/branches/main": _Resp(200, payload={"name": "main"}),
+        }
+    )
+    assert (
+        github._workflow_dir_names(missing_dir_branch_exists, "amd/gaia", "main", {})
+        == set()
+    )
+
+    missing_branch = _Client(
+        {
+            "/contents/.github/workflows": _Resp(404, payload={"message": "Not Found"}),
+            "/branches/main": _Resp(404, payload={"message": "Branch not found"}),
+        }
+    )
+    assert github._workflow_dir_names(missing_branch, "amd/gaia", "main", {}) is None
 
 
 def test_ci_failures_preserves_failures_when_workflow_listing_unreadable(monkeypatch):
@@ -1703,7 +1727,9 @@ def test_ci_failures_preserves_failures_when_workflow_listing_unreadable(monkeyp
     assert github.ci_failures("amd/gaia", "main", None) == ["Lint"]
 
 
-def test_ci_failures_preserves_failures_when_workflows_dir_missing(monkeypatch):
+def test_ci_failures_drops_removed_workflow_when_workflows_dir_missing_on_existing_branch(
+    monkeypatch,
+):
     def fake_get(url, params=None, **_kwargs):
         if url.endswith("/actions/runs") and "/actions/workflows/" not in url:
             return _Response(_filler_runs(1), total_count=2)
@@ -1721,6 +1747,47 @@ def test_ci_failures_preserves_failures_when_workflows_dir_missing(monkeypatch):
             )
         if "/contents/.github/workflows" in url:
             return _Response(contents={"message": "Not Found"}, status_code=404)
+        if url.endswith("/branches/main"):
+            return _Response(contents={"name": "main"})
+        if "/actions/workflows/1/runs" in url:
+            return _Response(
+                [
+                    _run(
+                        1,
+                        "Lint",
+                        "failure",
+                        "2026-11-05T10:00Z",
+                        path=".github/workflows/lint.yml",
+                    )
+                ],
+                total_count=1,
+            )
+        raise AssertionError(url)
+
+    _patch_http(monkeypatch, fake_get)
+    assert github.ci_failures("amd/gaia", "main", None) == []
+
+
+def test_ci_failures_preserves_failures_when_branch_cannot_be_read(monkeypatch):
+    def fake_get(url, params=None, **_kwargs):
+        if url.endswith("/actions/runs") and "/actions/workflows/" not in url:
+            return _Response(_filler_runs(1), total_count=2)
+        if url.endswith("/actions/workflows"):
+            return _Response(
+                [],
+                workflows=[
+                    {
+                        "id": 1,
+                        "name": "Lint",
+                        "path": ".github/workflows/lint.yml",
+                        "state": "active",
+                    }
+                ],
+            )
+        if "/contents/.github/workflows" in url:
+            return _Response(contents={"message": "Not Found"}, status_code=404)
+        if url.endswith("/branches/main"):
+            return _Response(contents={"message": "Branch not found"}, status_code=404)
         if "/actions/workflows/1/runs" in url:
             return _Response(
                 [
