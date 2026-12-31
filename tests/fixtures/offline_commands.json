@@ -13,6 +13,12 @@
     "NPM.CMD install --help"
   ],
   "refused": [
+    "gaia feedback --yes x",
+    "gaia.exe feedback -y x",
+    "\"C:\\Tools\\gaia.exe\" feedback x",
+    "python -m gaia.cli feedback --yes x",
+    "gaia --harness gaiapy feedback x",
+    "echo x | gaia feedback --yes",
     "c''onda install x",
     "co\"n\"da install x",
     "c\\onda install x",
@@ -75,6 +81,9 @@
     "npm ci --offline 2>/dev/udp/203.0.113.5/53"
   ],
   "allowed": [
+    "gaia config show",
+    "cat docs/feedback.md",
+    "gaia --version",
     "mvn -o package",
     "mvn --offline -q verify",
     "mvn -v",

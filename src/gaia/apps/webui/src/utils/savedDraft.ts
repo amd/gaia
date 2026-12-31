@@ -238,6 +238,7 @@ export function writeSavedDraft(key: string, value: string, privateChat = false)
     try {
         if (value && !privateChat) localStorage.setItem(PREFIX + key, value);
         else localStorage.removeItem(PREFIX + key);
+        window.gaiaWindow?.draftsChanged?.();
     } catch (err) {
         log.ui.warn(`Couldn't save the draft for ${key}`, err);
         if (privateChat && value) notifyDraft(key, true);

@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiFetch } from '../../services/api';
 import { ApiError } from '../../services/apiErrors';
 import { useChatStore } from '../../stores/chatStore';
-import { useWorkStore } from '../../stores/workStore';
+import { leaveWork, useWorkStore } from '../../stores/workStore';
 import type { Document, Session } from '../../types';
 import type { WorkDesk, WorkProject, WorkTask } from '../../types/api.gen';
 import { MyWork } from '../MyWork';
@@ -242,6 +242,182 @@ describe('task list inside My work', () => {
         click('Add with details');
         expect(screen.queryByText('Private project')).toBeNull();
         expect(within(screen.getByLabelText('Project')).getByText('Launch')).toBeTruthy();
+    });
+
+    it('says why a task is missing instead of claiming there are none', () => {
+        const hidden = { ...project, links: [{ kind: 'chat' as const, id: 'p', message_id: null }] };
+        useChatStore.setState({ sessions: [{ id: 'p', private: true, document_ids: [] } as unknown as Session] });
+        setState({ desk: { ...fixture(), projects: [hidden] } });
+        show();
+        expect(screen.getByText(/Some tasks aren’t listed here/)).toBeVisible();
+        expect(screen.queryByText('Write down the first thing on your mind')).toBeNull();
+        expect(screen.queryByText('Review the brief')).toBeNull();
+    });
+
+    it('does not blame a private chat when the file check failed', () => {
+        const linked = { ...project, links: [{ kind: 'document' as const, id: 'd', message_id: null }] };
+        setState({ desk: { ...fixture(), projects: [linked] }, library: 'failed' });
+        show();
+        expect(screen.queryByText(/Some tasks aren’t listed here/)).toBeNull();
+    });
+
+    it('follows a private file without naming it', () => {
+        const doc = { id: 'tax', filename: 'Tax.pdf', filepath: 'C:/Home/Tax.pdf', indexed_at: '', indexing_status: 'complete', file_size: 1, sessions_using: 1 } as unknown as Document;
+        useChatStore.setState({ documents: [doc], sessions: [{ id: 'p', private: true, document_ids: ['tax'] } as unknown as Session] });
+        setState({ desk: { ...fixture(), watches: [{ kind: 'document', id: 'tax', note: 'Refund', seen: 'x', due: null, paused: false, shelved: false }] }, request: { tab: 'watching' } });
+        show();
+        expect(screen.getByText('A file from a private chat')).toBeVisible();
+        expect(document.body.textContent).not.toMatch(/Tax\.pdf|Refund/);
+    });
+
+    it.each([null, 1000])('opens a private file it follows without naming it (due %s)', async (due) => {
+        const doc = { id: 'tax', filename: 'Tax.pdf', filepath: 'C:/Home/Tax.pdf', indexed_at: '', indexing_status: 'complete', file_size: 1, sessions_using: 1 } as unknown as Document;
+        useChatStore.setState({ documents: [doc], sessions: [{ id: 'p', private: true, document_ids: ['tax'] } as unknown as Session] });
+        setState({ desk: { ...fixture(), watches: [{ kind: 'document', id: 'tax', note: 'Refund', seen: 'x', due, paused: false, shelved: false }] }, request: { tab: 'watching' } });
+        show();
+        click(/A file from a private chat/);
+        expect(screen.getByRole('heading', { name: 'A file from a private chat' })).toBeVisible();
+        expect(document.body.textContent).not.toMatch(/Tax\.pdf|Refund|Home/);
+        click(/^(Done|Stop following|Mark reviewed)$/);
+        await waitFor(() => expect(api).toHaveBeenCalled());
+        expect(document.body.textContent).not.toMatch(/Tax\.pdf|Refund|Home/);
+    });
+
+    it('keeps the note of a followed chat that turned private to itself', () => {
+        useChatStore.setState({ sessions: [{ id: 'p', title: 'Divorce', private: true, document_ids: [] } as unknown as Session] });
+        setState({ desk: { ...fixture(), watches: [{ kind: 'chat', id: 'p', note: 'Call lawyer', seen: '1', due: 1000, paused: false, shelved: false }] }, request: { tab: 'watching' } });
+        show();
+        expect(document.body.textContent).not.toMatch(/Call lawyer|Divorce/);
+        click(/Unavailable|no longer/i);
+        expect(document.body.textContent).not.toMatch(/Call lawyer|Divorce/);
+    });
+
+    it('keeps an open follow form while the chat list is read again', () => {
+        const doc = { id: 'plan', filename: 'Plan.pdf', filepath: 'C:/Plan.pdf', indexed_at: '', indexing_status: 'complete', file_size: 1, sessions_using: 1 } as unknown as Document;
+        useChatStore.setState({ documents: [doc], sessions: [{ id: 'c', title: 'Trip', private: false, document_ids: ['plan'] } as unknown as Session] });
+        setState({ request: { watch: { kind: 'document', id: 'plan' } } });
+        show();
+        const note = screen.getByLabelText('Note to myself');
+        note.focus();
+        change('Note to myself', 'Half a tho');
+        act(() => setState({ sessionsReady: false }));
+        expect(screen.getByLabelText('Note to myself')).toBe(note);
+        expect(note).toHaveFocus();
+    });
+
+    it.each([['chat', 'p'], ['document', 'tax']] as const)('keeps the note of a followed %s hidden until the lists say it is not private', (kind, id) => {
+        setState({ sessionsReady: false, desk: { ...fixture(), watches: [{ kind, id, note: 'Call lawyer', seen: '1', due: 1000, paused: false, shelved: false }] }, request: { tab: 'watching' } });
+        const { unmount } = show();
+        expect(document.body.textContent).not.toContain('Call lawyer');
+        unmount();
+        setState({ request: { watch: { kind, id } } });
+        show();
+        expect(document.body.textContent).not.toContain('Call lawyer');
+    });
+
+    it('puts the cursor in the form when no field was used before Keep editing', () => {
+        const linked = { ...project, links: [{ kind: 'chat' as const, id: 'c', message_id: null }] };
+        useChatStore.setState({ sessions: [{ id: 'c', title: 'Trip', private: false, document_ids: [] } as unknown as Session] });
+        setState({ desk: { ...fixture(), projects: [linked] }, request: { project: project.id } });
+        show();
+        click('Edit project');
+        fireEvent.click(document.querySelector('.work-picked')!);
+        (document.activeElement as HTMLElement).blur();
+        fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+        const keep = screen.getByRole('button', { name: 'Keep editing' });
+        keep.focus();
+        fireEvent.click(keep);
+        expect(document.activeElement).toBe(document.querySelector('.work-body form :is(input, textarea)'));
+    });
+
+    it('puts the cursor back in the note after a click on blank space', () => {
+        setState({ request: { watch: { kind: 'project', id: project.id } } });
+        const { container } = show();
+        const note = screen.getByLabelText('Note to myself');
+        note.focus();
+        change('Note to myself', 'Ask Sam');
+        (container.ownerDocument.querySelector('.work-body') as HTMLElement).focus();
+        fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+        const keep = screen.getByRole('button', { name: 'Keep editing' });
+        keep.focus();
+        fireEvent.click(keep);
+        expect(note).toHaveFocus();
+    });
+
+    it('puts the cursor back in the note after leaving by the close button', () => {
+        setState({ request: { watch: { kind: 'project', id: project.id } } });
+        show();
+        const note = screen.getByLabelText('Note to myself');
+        note.focus();
+        change('Note to myself', 'Ask Sam');
+        const close = screen.getByRole('button', { name: 'Close' });
+        close.focus();
+        fireEvent.click(close);
+        const keep = screen.getByRole('button', { name: 'Keep editing' });
+        keep.focus();
+        fireEvent.click(keep);
+        expect(note).toHaveFocus();
+    });
+
+    it('leaves a paused follow paused when only its note changes, and wakes it for a new date', async () => {
+        const watch = { kind: 'project' as const, id: project.id, note: 'Old', seen: '', due: Date.now() + 9e8, paused: true, shelved: false };
+        setState({ desk: { ...fixture(), watches: [watch] }, request: { watch: { kind: 'project', id: project.id } } });
+        const { unmount } = show();
+        change('Note to myself', 'New');
+        click('Save');
+        await waitFor(() => expect(getState().desk?.watches[0].note).toBe('New'));
+        expect(getState().desk?.watches[0].paused).toBe(true);
+        unmount();
+        setState({ request: { watch: { kind: 'project', id: project.id } } });
+        show();
+        change('Bring back on', localDay(Date.now(), 3));
+        click('Save');
+        await waitFor(() => expect(getState().desk?.watches[0].paused).toBe(false));
+    });
+
+    it.each(['Keep editing', 'Escape'])('puts the cursor back in the form after %s', how => {
+        show();
+        click(/Review the brief/);
+        const field = screen.getByLabelText('Task');
+        field.focus();
+        change('Task', 'Changed');
+        fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+        const keep = screen.getByRole('button', { name: 'Keep editing' });
+        keep.focus();
+        if (how === 'Escape') fireEvent.keyDown(keep, { key: 'Escape' });
+        else fireEvent.click(keep);
+        expect(screen.queryByRole('button', { name: 'Keep editing' })).toBeNull();
+        expect(field).toHaveFocus();
+    });
+
+    it('keeps a project on the list when its reminder moves to tomorrow', async () => {
+        const watch = { kind: 'project' as const, id: project.id, note: '', seen: '', due: 1000, paused: false, shelved: false };
+        setState({ desk: { ...fixture(), watches: [watch] }, request: { watch: { kind: 'project', id: project.id } } });
+        show();
+        click('Tomorrow');
+        await screen.findByText('Back tomorrow');
+        expect(getState().desk?.watches[0]).toMatchObject({ shelved: false });
+        expect(getState().desk!.watches[0].due).toBeGreaterThan(Date.now());
+    });
+
+    it('names the task limit when a new task does not fit', async () => {
+        setState({ desk: fixture(Array.from({ length: 5000 }, (_, i) => task('t' + i))) });
+        show();
+        change('Add a task', 'Buy milk');
+        click('Add');
+        expect(await screen.findByText(/You have 5,000 tasks/)).toBeVisible();
+        expect(api).not.toHaveBeenCalled();
+    });
+
+    it('offers a way on when the saved work cannot be read', async () => {
+        setState({ desk: null });
+        api.mockRejectedValueOnce(new ApiError('x', 500, 'x', 'unreadable'));
+        show();
+        expect(await screen.findByRole('alert')).toHaveTextContent('It is still on this PC');
+        api.mockResolvedValueOnce({ ...fixture([]), revision: 0, projects: [] });
+        click('Start fresh, keep the old copy');
+        expect(await screen.findByLabelText('Add a task')).toBeVisible();
+        expect(screen.queryByRole('alert')).toBeNull();
     });
 
     it('focuses the requested task past page one even when every title is identical', () => {
@@ -550,8 +726,9 @@ describe('task list inside My work', () => {
         fireEvent.click(screen.getByRole('checkbox', { name: 'Complete “One”' }));
         fireEvent.click(screen.getByRole('checkbox', { name: 'Complete “Two”' }));
         await waitFor(() => expect(getState().desk?.tasks?.every(item => item.status === 'done')).toBe(true));
-        const undo = await screen.findByRole('button', { name: 'Undo' });
-        fireEvent.click(undo, { detail: 1 });
+        // Both ticks have settled once their rows are gone.
+        await waitFor(() => expect(screen.queryAllByRole('checkbox')).toEqual([]));
+        fireEvent.click(screen.getByRole('button', { name: 'Undo' }), { detail: 1 });
         fireEvent.click(screen.getByRole('button', { name: 'Undo' }), { detail: 2 });
         await screen.findByRole('checkbox', { name: /^Complete/ });
         expect(getState().desk?.tasks?.filter(item => item.status === 'done')).toHaveLength(1);
@@ -808,6 +985,17 @@ describe('task list inside My work', () => {
         await act(async () => {});
         expect(getState().desk?.watches[0].note).toBe('Theirs');
         expect(screen.getByRole('alert')).toBeVisible();
+    });
+
+    it('puts away a project whose reminder has already come until a day still ahead', async () => {
+        const watch = { kind: 'project' as const, id: project.id, seen: '', due: Date.now() - 3 * 864e5, paused: false, shelved: false, note: '' };
+        setState({ request: { project: project.id }, desk: { ...fixture(), watches: [watch] } });
+        show();
+        click('More project actions');
+        click('Put away until…');
+        click('Save');
+        await waitFor(() => expect(getState().desk?.watches[0].shelved).toBe(true));
+        expect(getState().desk!.watches[0].due).toBeGreaterThan(Date.now());
     });
 
     it('gives the keyboard a place when a new task pushes its row to the next page', async () => {
@@ -1212,5 +1400,86 @@ describe('task list inside My work', () => {
         expect(screen.getByRole('checkbox', { name: /Scan receipts/ })).toBeVisible();
         quick('Ask refund');
         expect(await screen.findByRole('checkbox', { name: /Ask refund/ })).toBeVisible();
+    });
+});
+
+describe('following something', () => {
+    const chat = (count: number) => ({ id: 'c', title: 'Venue quotes', kind: 'chat', private: false, document_ids: [],
+        updated_at: new Date().toISOString(), message_count: count, unread: true } as unknown as Session);
+    const follow = (fields = {}) => ({ kind: 'chat' as const, id: 'c', note: '', seen: '2/', due: null, paused: false, shelved: false, ...fields });
+    const showFollow = (fields = {}, sessions = [chat(2)]) => {
+        useChatStore.setState({ sessions, sessionsRead: true } as never);
+        setState({ desk: { ...fixture([]), watches: [follow(fields)] }, request: { watch: { kind: 'chat', id: 'c' } } });
+        show();
+    };
+
+    it('keeps waiting for an answer that lands while the note is being written', async () => {
+        showFollow();
+        change('Note to myself', 'Ask about parking');
+        act(() => useChatStore.setState({ sessions: [chat(4)] }));
+        click('Save');
+        await waitFor(() => expect(getState().desk?.watches[0]).toMatchObject({ note: 'Ask about parking', seen: '2/' }));
+    });
+
+    it('saves a new note on a reminder whose day has come', async () => {
+        const due = new Date(new Date().setHours(0, 0, 0, 0)).valueOf();
+        showFollow({ due, note: 'Old' });
+        click('Edit');
+        change('Note to myself', 'New');
+        click('Save');
+        await waitFor(() => expect(getState().desk?.watches[0]).toMatchObject({ note: 'New', due }));
+    });
+
+    it('says why a past day cannot be saved', () => {
+        showFollow({ due: Date.now() + 3 * 86400000 });
+        change('Bring back on', '2020-01-01');
+        expect(screen.getByRole('alert')).toHaveTextContent('Choose a date after today.');
+        expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    });
+
+    it('shows the note of a reminder whose chat was deleted', () => {
+        showFollow({ due: Date.now() - 1000, note: 'Return the form' }, []);
+        expect(screen.getByText('Return the form')).toBeVisible();
+        expect(screen.getByRole('button', { name: 'Done' })).toBeEnabled();
+        expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
+    });
+});
+
+describe('leaving and deleting', () => {
+    it('opens a chat from outside, and asks first when something is being edited', () => {
+        setState({ request: null });
+        const go = vi.fn();
+        leaveWork(go);
+        expect(go).toHaveBeenCalledTimes(1);
+        setState({ desk: fixture([]), request: { project: project.id } });
+        show();
+        click('Add with details');
+        change('Task', 'Half written');
+        act(() => leaveWork(go));
+        expect(go).toHaveBeenCalledTimes(1);
+        expect(getState().request).not.toBeNull();
+        click('Discard');
+        expect(go).toHaveBeenCalledTimes(2);
+        expect(getState().request).toBeNull();
+    });
+
+    it('keeps the keyboard on the delete question and puts it back after Cancel', async () => {
+        useQuickLine.setState({ known: [project.id] });
+        show();
+        click(/^Review the brief/);
+        const remove = await screen.findByRole('button', { name: 'Delete task' });
+        fireEvent.click(remove);
+        const cancels = screen.getAllByRole('button', { name: 'Cancel' });
+        const cancel = cancels[cancels.length - 1];
+        expect(cancel).toHaveFocus();
+        fireEvent.click(cancel);
+        expect(screen.getByRole('button', { name: 'Delete task' })).toHaveFocus();
+    });
+
+    it('offers a deadline for the very first task', () => {
+        setState({ desk: { ...fixture([]), projects: [] } });
+        show();
+        click('Add with details');
+        expect(screen.getByLabelText('Due date')).toBeVisible();
     });
 });

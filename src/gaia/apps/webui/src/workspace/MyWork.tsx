@@ -11,7 +11,7 @@ import { useT } from '../i18n/useT';
 import { useMemoryStatus } from '../hooks/useMemoryStatus';
 import { useChatStore } from '../stores/chatStore';
 import { useScheduleStore } from '../stores/scheduleStore';
-import { useWorkStore, type WorkRequest, type WorkTab } from '../stores/workStore';
+import { onLeaveWork, useWorkStore, type WorkRequest, type WorkTab } from '../stores/workStore';
 import { DeskContext, useDesk, type DeskActions, type ListPlace, type Page } from './deskContext';
 import { useActivity, useSources, useWorkTime } from './useWork';
 import { isChat, searchableProject, watchState } from './workModel';
@@ -87,12 +87,16 @@ function content(page: Page) {
     }
 }
 
-export function MyWork({ onOpen, onPrepare }: {
+const FIELD = ':is(input, textarea, select)';
+
+export function MyWork({ onOpen, onPrepare, onDraft }: {
     onOpen: (id: string) => void;
     onPrepare: (text: string, docs: string[], project?: string) => boolean;
+    /** Go back to the unsent new chat. */
+    onDraft?: () => void;
 }) {
     const t = useT();
-    const { desk, request, saving, loading, problem, library, load, save, close, held, reveal } = useWorkStore();
+    const { desk, request, saving, loading, problem, library, load, startFresh, save, close, held, reveal } = useWorkStore();
     const ready = useWorkStore((s) => s.sessionsReady);
     const [trail, setTrail] = useState<Page[]>(() => [firstPage(request)]);
     const page = trail[trail.length - 1];
@@ -134,11 +138,29 @@ export function MyWork({ onOpen, onPrepare }: {
             useQuickLine.setState({ known: desk.projects.filter(p => !p.archived && searchableProject(p, index)).map(p => p.id) });
         }
     }, [desk, ready, index]);
-    const guard = (go: () => void) => {
-        if (saving) return;
-        if (editing) setConfirm({ go });
-        else go();
+    // Where the person was typing when asked about unsaved edits.
+    const place = useRef<HTMLElement | null>(null);
+    const field = useRef<HTMLElement | null>(null);
+    const kept = useRef(false);
+    const keep = () => { kept.current = true; setConfirm(null); };
+    const ask = (go: () => void) => {
+        if (!editing) return go();
+        const at = document.activeElement as HTMLElement | null;
+        if (!confirm) place.current = at && at !== body.current && body.current?.contains(at) ? at : field.current;
+        setConfirm({ go });
     };
+    useLayoutEffect(() => {
+        const back = kept.current;
+        kept.current = false;
+        if (!back || document.activeElement !== document.body) return;
+        const usable = [place.current, field.current].find(el => el?.isConnected && el.matches(':enabled'))
+            ?? body.current?.querySelector<HTMLElement>(`form ${FIELD}:enabled`);
+        usable?.focus({ preventScroll: true });
+    }, [confirm]);
+    const guard = (go: () => void) => { if (!saving) ask(go); };
+    const leaving = useRef(ask);
+    leaving.current = ask;
+    useEffect(() => onLeaveWork(go => leaving.current(go)), []);
     const navigate = useCallback((next: Page, replace = false) => {
         setEditing(false);
         setConfirm(null);
@@ -169,7 +191,7 @@ export function MyWork({ onOpen, onPrepare }: {
             setTrail(trail.slice(0, -1));
         }
     };
-    const exit = () => confirm ? setConfirm(null) : guard(back);
+    const exit = () => confirm ? keep() : guard(back);
     useFocusTrap(dialog, true);
     // Completing the last follow-up removes the shortcut that opened us.
     // Leave the cursor in the draft if that control is no longer present.
@@ -298,6 +320,7 @@ export function MyWork({ onOpen, onPrepare }: {
                 {problem && <div role="alert" className="work-status">
                     <span>{t(`work.problem.${problem}`)}</span>
                     <button type="button" className="work-secondary" onClick={() => void load()} disabled={loading}>{t('work.reload')}</button>
+                    {problem === 'unreadable' && <button type="button" className="work-secondary" onClick={() => void startFresh()} disabled={loading}>{t('work.startFresh')}</button>}
                 </div>}
                 {actions && <UnsavedTasks desk={actions.desk} index={actions.index} project={page.view === 'project' ? page.id : undefined} onSettled={() => requestAnimationFrame(() => {
                     if (document.activeElement !== document.body) return;
@@ -305,18 +328,22 @@ export function MyWork({ onOpen, onPrepare }: {
                 })} />}
                 {status && <div role="status" className="work-status">
                     <span>{status}</span>
+                    {status === t('work.occupied') && <button type="button" className="work-secondary" onClick={() => guard(() => {
+                        close();
+                        if (useChatStore.getState().currentSessionId) onDraft?.();
+                    })}>{t('work.openDraft')}</button>}
                     <button className="btn-icon-sm" onClick={() => setStatus('')} aria-label={t('work.dismiss')}><X size={15} /></button>
                 </div>}
                 {confirm && <div className="work-status" role="alert">
                     <span>{t('work.unsaved')}</span>
-                    <button type="button" className="work-secondary" onClick={() => setConfirm(null)}>{t('work.keepEditing')}</button>
+                    <button type="button" className="work-secondary" onClick={keep}>{t('work.keepEditing')}</button>
                     <button type="button" className="work-secondary" onClick={() => {
                         setEditing(false);
                         setConfirm(null);
                         confirm.go();
                     }}>{t('work.discard')}</button>
                 </div>}
-                <div className="work-body" ref={body} tabIndex={-1}>
+                <div className="work-body" ref={body} tabIndex={-1} onFocusCapture={e => { if (e.target.matches(FIELD)) field.current = e.target; }}>
                     {gateGroup && checking && <p role="status">{t('work.loading')}</p>}
                     {gateGroup && !checking && <div className="work-status" role="alert">
                         <span>{t(memory === 'unknown' ? 'work.memoryFailed' : 'work.noMemory')}</span>

@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from gaia.agents.tools.command_timeouts import terminate_process_tree
+from gaia.canonical_path import is_off_this_pc
 
 logger = logging.getLogger(__name__)
 
@@ -1054,7 +1055,7 @@ def folders_named_in(source: str) -> List[str]:
         if not text or len(text) > 400 or "\n" in text:
             continue
         path = os.path.normpath(os.path.expanduser(text))
-        if not os.path.isabs(path):
+        if not os.path.isabs(path) or is_off_this_pc(text):
             continue
         folder = path if os.path.isdir(path) else os.path.dirname(path)
         if too_wide_to_scan(folder) or not os.path.isdir(folder):

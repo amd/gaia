@@ -38,6 +38,12 @@ export interface Sources {
     publicFiles: Set<string>;
     restricted: Set<string>;
     library: 'ready' | 'checking' | 'failed';
+    /** The chat list hasn't arrived, so a missing chat may still be a private one. */
+    unchecked?: boolean;
+    /** The library hasn't answered yet, so an absent file isn't a deleted one. */
+    filesUnread?: boolean;
+    /** Public at the last check, for lists that must not empty during a routine one. */
+    lastPublic?: Set<string>;
     folders: Map<string, string>;
     repeatedTitles: Set<string>;
     chatLabels: Map<string, { file: string; text: string }>;
@@ -101,10 +107,20 @@ export function workSources(sessions: Session[], documents: Document[], schedule
         projects: new Map(projects.map((p) => [p.id, p])) };
 }
 
+/** Something only a private chat holds. It can still be let go of, but its name, folder and note stay hidden. */
+export function secret(source: Source, index: Sources): boolean {
+    if (index.restricted.has(sourceKey(source))) return true;
+    // Until the lists arrive, only what they last showed as public may be named.
+    if (source.kind === 'chat') return !!index.unchecked && !index.chats.has(source.id);
+    if (source.kind !== 'document') return false;
+    return index.unchecked ? !(index.lastPublic ?? index.publicFiles).has(source.id) : !!index.filesUnread && !index.docs.has(source.id);
+}
+
 /** A complete session list includes private and automated sessions. Keep
  * those links out of every search, even when the match is a project note.
  * A deleted source still leaves the user's project name searchable. */
 export function searchableProject(project: WorkProject, index: Sources) {
+    if (index.unchecked && project.links.length) return false;
     return project.links.every(link => {
         if (index.restricted.has(sourceKey(link))) return false;
         return link.kind === 'chat' || (index.library === 'ready' &&
@@ -194,6 +210,21 @@ export function distinguish(source: Source & { message_id?: number | null }, ind
     if (source.kind === 'chat' && source.message_id != null) return chatTag(source.id, index);
     if (source.kind === 'chat') return chatFileLabel(source.id, index) ?? chatTag(source.id, index);
     return undefined;
+}
+
+/** Deleted for good, not merely private or still being checked. */
+export function sourceGone(source: Source, index: Sources): boolean {
+    if (index.unchecked || index.restricted.has(sourceKey(source)) || titleOf(source, index)) return false;
+    return source.kind !== 'document' || (index.library === 'ready' && !index.filesUnread);
+}
+
+/** Two projects can share a name. The next step or last change tells them apart. */
+export function projectOption(p: WorkProject, all: WorkProject[], date: (at: number) => string): string {
+    const name = p.name.trim().toLowerCase();
+    const same = all.filter(other => other.name.trim().toLowerCase() === name);
+    if (same.length < 2) return p.name;
+    const step = p.next_step && same.every(other => other === p || other.next_step !== p.next_step) ? p.next_step : date(p.updated);
+    return p.name + ' · ' + step;
 }
 
 export function titleOf(source: Source, index: Sources): string | undefined {
@@ -286,9 +317,12 @@ export function observed(source: Source, index: Sources): string | null {
         }
         case 'project': {
             const p = index.projects.get(id);
-            if (!p || p.archived) return null;
+            if (!p || p.archived || pendingFiles(source, index)) return null;
+            if (index.filesUnread && p.links.some(l => l.kind === 'document' && !index.docs.has(l.id))) return null;
             const seen = p.links.map((link) => observed(link, index));
-            return seen.some((v) => v === null) ? null : JSON.stringify(seen);
+            // One deleted chat must not stop the project from following the rest.
+            if (seen.length && (index.unchecked || seen.every((v) => v === null))) return null;
+            return JSON.stringify(seen.map((v) => v ?? ''));
         }
     }
 }
@@ -299,16 +333,31 @@ export function pendingFiles(source: Source, index: Sources) {
         index.projects.get(source.id)?.links.some(link => link.kind === 'document'));
 }
 
+/** Someone who has the answer in front of them doesn't need to be told about it. */
+function alreadyRead(source: Source, index: Sources) {
+    return source.kind === 'chat' && index.chats.get(source.id)?.unread === false;
+}
+
 export function watchState(watch: WorkWatch, index: Sources, now: number) {
     if (watch.paused) return 'paused';
+    if (watch.kind === 'project' && index.projects.get(watch.id)?.archived) return 'missing';
     if (pendingFiles(watch, index)) return index.library === 'checking' ? 'checking' : 'unchecked';
-    if (!titleOf(watch, index) || (watch.kind === 'project' && index.projects.get(watch.id)?.archived)) return 'missing';
-    if (watch.due !== null) return now >= watch.due ? 'due' : 'later';
+    // A date the user chose still comes, even when the chat or file it was about is gone.
+    if (watch.due !== null) {
+        const found = !!titleOf(watch, index);
+        if (now >= watch.due && (found || !index.unchecked)) return 'due';
+        return found ? 'later' : 'missing';
+    }
+    if (!titleOf(watch, index)) return 'missing';
     const latest = observed(watch, index);
     if (latest === null) return 'missing';
     if (latest !== watch.seen) {
-        if (watch.kind === 'project' && !changedLink(watch, index)) return 'missing';
-        return 'changed';
+        if (watch.kind === 'project') {
+            const old = previousLinks(watch);
+            if (old?.length !== index.projects.get(watch.id)!.links.length) return 'missing';
+            return changedLink(watch, index) ? 'changed' : 'watching';
+        }
+        if (!alreadyRead(watch, index)) return 'changed';
     }
     if (watch.kind === 'schedule' && index.schedules.get(watch.id)?.status !== 'active') return 'inactive';
     return 'watching';
@@ -317,12 +366,12 @@ export function watchState(watch: WorkWatch, index: Sources, now: number) {
 /** A count is enough in the sidebar. Suppress private or unresolved links
  * here, just as on the home screen. No titles or notes outside My work. */
 export function readyFollowUps(desk: WorkDesk, index: Sources, now: number) {
-    const visible = (link: WorkLink) => link.kind === 'document'
-        ? index.publicFiles.has(link.id) : index.chats.has(link.id);
     let count = 0;
     for (const item of desk.watches) {
-        if (item.kind === 'document' && !index.publicFiles.has(item.id)) continue;
-        if (item.kind === 'project' && !index.projects.get(item.id)?.links.every(visible)) continue;
+        if (index.restricted.has(sourceKey(item))) continue;
+        if (item.kind === 'document' && !index.publicFiles.has(item.id) && !sourceGone(item, index)) continue;
+        const project = item.kind === 'project' && index.projects.get(item.id);
+        if (item.kind === 'project' && (!project || !searchableProject(project, index))) continue;
         const state = watchState(item, index, now);
         if (state === 'changed' || state === 'due') count++;
     }
@@ -349,8 +398,9 @@ export function projectChanges(watch: WorkWatch, index: Sources) {
     if (!old || !links || old.length !== links.length) return [];
     const changes = new Map<string, { link: WorkLink; seen: string }>();
     for (const [i, link] of links.entries()) {
+        if (index.restricted.has(sourceKey(link))) continue;
         const current = observed(link, index);
-        if (current !== null && current !== old[i]) {
+        if (current !== null && current !== old[i] && !alreadyRead(link, index)) {
             changes.set(sourceKey(link), { link: { ...link, message_id: null }, seen: old[i] });
         }
     }
@@ -464,7 +514,6 @@ export function withProject(desk: WorkDesk, project: WorkProject, index: Sources
     const watch = desk.watches.find((w) => sourceKey(w) === sourceKey(target));
     const next = { ...desk, projects };
     if (!watch) return next;
-    if (project.archived) return withWatch(next, target);
     const changed = JSON.stringify(old?.links) !== JSON.stringify(project.links);
     if (!changed || watch.due !== null) return next;
     // Editing the list of sources never acknowledges an unread change.

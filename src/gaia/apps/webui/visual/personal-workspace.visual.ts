@@ -232,7 +232,7 @@ test('a crowded project opens the chosen row and a narrow RTL agenda stays searc
         item.due_at = NOW.getTime() - 5000 + i;
         item.owner = 'صاحب العمل ' + i;
         item.title = 'مراجعة مسودة الاتفاقية ومراجعة تغييرات الجهة الأخرى';
-        if (i < 17) desk.dismissed.push('task:' + item.id + ':' + item.updated);
+        if (i < 17) desk.dismissed.push('task:' + item.id + ':' + item.updated + ':late');
     }
     await page.emulateMedia({ reducedMotion: 'reduce' });
     const app = await desktop(page, { desk, locale: 'ar', memory: true });
@@ -2123,7 +2123,7 @@ test('move a due reminder to tomorrow, undo and edit it with a keyboard', async 
 });
 
 test('review a changed chat without ending the watch, then undo', async ({ page }) => {
-    const chats = [{ ...chat(0, 'Quotes'), message_count: 12 }];
+    const chats = [{ ...chat(0, 'Quotes'), message_count: 12, unread: true }];
     const watch = { id: chats[0].id, kind: 'chat' as const, note: 'Has anyone replied?', due: null,
         seen: '10/', paused: false, shelved: true };
     const app = await desktop(page, { chats, desk: { ...empty(), watches: [watch] } });
@@ -2161,7 +2161,7 @@ test('a fast Done after opening a reminder still lets you undo when the choice s
 
 test('reviewing a project shows every changed source, holds them through save and restores both on undo', async ({ page }) => {
     const hold = gate();
-    const chats = [{ ...chat(0, 'April revenue'), message_count: 4 }, { ...chat(1, 'New hires'), message_count: 8 }];
+    const chats = [{ ...chat(0, 'April revenue'), message_count: 4, unread: true }, { ...chat(1, 'New hires'), message_count: 8, unread: true }];
     const project = { id: 'planning', name: 'Quarterly plan', notes: '', next_step: '', updated: NOW.valueOf(), archived: false,
         links: chats.map(c => ({ kind: 'chat' as const, id: c.id, message_id: null })) };
     const watch = { id: project.id, kind: 'project' as const, note: 'Update the slides', due: null,
@@ -2255,11 +2255,11 @@ test('the brief stays editable when a watched file disappears in another window'
     await panel.locator('textarea').fill(question);
     app.docs.splice(0);
     await page.evaluate(() => { window.dispatchEvent(new Event('focus')); });
-    await expect(panel.getByRole('button', { name: 'Put in composer' })).toBeDisabled();
+    await expect(panel.getByRole('button', { name: 'Continue in new chat' })).toBeDisabled();
     await expect(panel.locator('textarea')).toHaveValue(question);
     await panel.getByRole('button', { name: 'Continue without this file' }).click();
     await expect(panel).toContainText('no longer includes a file');
-    await panel.getByRole('button', { name: 'Put in composer' }).click();
+    await panel.getByRole('button', { name: 'Continue in new chat' }).click();
     await expect(composer(page)).toHaveValue(question);
     await expect(page.locator('.new-chat-doc')).toHaveCount(0);
     expect(app.issues).toEqual([]);
@@ -2271,7 +2271,7 @@ test('deleting a file elsewhere keeps a removable attachment and blocks the firs
     await face(page, report.filename).click();
     const question = 'Compare the supplier rates';
     await pane(page).locator('textarea').fill(question);
-    await pane(page).getByRole('button', { name: 'Put in composer' }).click();
+    await pane(page).getByRole('button', { name: 'Continue in new chat' }).click();
     await expect(composer(page)).toHaveValue(question);
     await expect(page.locator('.new-chat-doc')).toContainText(report.filename);
     app.docs.splice(0);
@@ -2381,7 +2381,7 @@ test('retry a failed library check without sending or losing the selected file o
     await face(page, report.filename).click();
     const draft = 'Check these monthly numbers';
     await pane(page).locator('textarea').fill(draft);
-    await pane(page).getByRole('button', { name: 'Put in composer' }).click();
+    await pane(page).getByRole('button', { name: 'Continue in new chat' }).click();
     await expect(composer(page)).toHaveValue(draft);
     let offline = true;
     await page.route(u => u.pathname === '/api/documents', r => offline
@@ -2419,7 +2419,7 @@ for (const route of ['select the project file', 'open the file directly']) {
         }
         const draft = 'Compare our wholesale and retail prices.';
         await panel.locator('textarea').fill(draft);
-        const prepare = panel.getByRole('button', { name: 'Put in composer' });
+        const prepare = panel.getByRole('button', { name: 'Continue in new chat' });
         await expect(prepare).toBeEnabled();
         app.docs.splice(0);
         await page.evaluate(() => { window.dispatchEvent(new Event('focus')); });
@@ -2478,7 +2478,7 @@ test('a denied workspace still checks the selected library file before sending',
     const app = await desktop(page, { docs: [report] });
     await face(page, report.filename).click();
     await pane(page).locator('textarea').fill('Review this quote');
-    await pane(page).getByRole('button', { name: 'Put in composer' }).click();
+    await pane(page).getByRole('button', { name: 'Continue in new chat' }).click();
     const read = gate();
     const hold = gate();
     await page.route(u => u.pathname === '/api/my-work', r =>
@@ -2506,7 +2506,7 @@ test('a changed customer folder shows both paths without sending a different inv
     await face(page, 'Fair Farm').click();
     const draft = 'Were the two payments applied?';
     await pane(page).locator('textarea').fill(draft);
-    await pane(page).getByRole('button', { name: 'Put in composer' }).click();
+    await pane(page).getByRole('button', { name: 'Continue in new chat' }).click();
     await page.setViewportSize({ width: 576, height: 585 });
     const send = page.locator('.composer-send');
     const hold = gate();
@@ -2543,7 +2543,7 @@ test('a foreground click on Send waits for the attachment and submits only once'
     await face(page, report.filename).click();
     const draft = 'Check this receipt';
     await pane(page).locator('textarea').fill(draft);
-    await pane(page).getByRole('button', { name: 'Put in composer' }).click();
+    await pane(page).getByRole('button', { name: 'Continue in new chat' }).click();
     const wait = gate();
     const reading = gate();
     let submissions = 0;
@@ -2599,7 +2599,7 @@ for (const oldFirst of [true, false]) {
         await face(page, bill.filename).click();
         const question = 'Was the sale profitable?';
         await pane(page).locator('textarea').fill(question);
-        await pane(page).getByRole('button', { name: 'Put in composer' }).click();
+        await pane(page).getByRole('button', { name: 'Continue in new chat' }).click();
         const verify = gate();
         const checking = gate();
         app.docs.splice(0);
@@ -2683,7 +2683,7 @@ test('a new project cannot save a missing selection and keeps the name after rem
 
 test('adding from a file card waits for verification and keeps earlier project updates unread', async ({ page }) => {
     const bill = file('today', 'Balance.csv', 'Finance');
-    const chatA = { ...chat(0, 'Team numbers'), message_count: 8 };
+    const chatA = { ...chat(0, 'Team numbers'), message_count: 8, unread: true };
     const project = { id: 'report', name: 'Quarterly review', notes: '', next_step: '', updated: NOW.valueOf(),
         archived: false, links: [{ kind: 'chat' as const, id: chatA.id, message_id: null }] };
     const watch = { id: project.id, kind: 'project' as const, note: '', due: null, seen: JSON.stringify(['4/']),

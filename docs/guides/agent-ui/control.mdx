@@ -101,7 +101,9 @@ whether it fits this PC. **Details** has where it runs, such as "GPU · Vulkan"
 or "NPU · FLM", and the speed measured here. You don't pick the device: each
 model is built for one. A loaded model shows the device Lemonade reports for
 it, and says so plainly if that isn't the expected one (a GPU model that fell
-back to the CPU runs slowly). **Context size** goes up to the
+back to the CPU runs slowly). On Linux, if your account can't open the GPU, the
+chat says the model is running on the CPU and how to fix it; see
+[Troubleshooting](/reference/troubleshooting). **Context size** goes up to the
 largest window that fits; **Automatic** is GAIA's choice, and a size you pick
 is kept for that model. For a model GAIA has no memory figures for, you can
 pick from 32K up to the window it was trained for. GAIA can't check those fit
@@ -346,17 +348,32 @@ it means and the details behind it.
 
 </Accordion>
 
+<Accordion title="How to show CPU temperature or change its unit">
+
+If the resource strip is hidden, open **Settings › General** and turn on
+**Show resource usage in chats**. If **Temp** is missing, open **Choose stats**
+and select **Temp**. Under **Temperature**, choose **°C** for Celsius or **°F**
+for Fahrenheit. A Mac shows a heat level instead of degrees. If GAIA can't
+find a supported sensor, selecting **Temp** won't add a reading.
+
+If **Show a stat when it becomes active** is on, **Temp** appears as soon
+as the PC reports slowing down to cool off. It also appears after two CPU
+readings in a row at 20% usage or higher if the processor reports its own
+temperature or a board sensor reports degrees without a slowdown signal.
+If you hid **Temp**, turn it back on in **Choose stats**.
+
+</Accordion>
+
 <Accordion title="Power and temperature, by operating system">
 
 **Power** and **Temp** appear only where the PC reports a real reading; nothing
 is estimated. **Temp** turns red and says **slowing** when the PC is slowing
-down to cool off, which often explains a slow answer. Temperatures are in °C;
-switch to °F where you choose stats.
+down to cool off, which often explains a slow answer.
 
 | | Windows | Linux | macOS |
 |---|---|---|---|
 | **Power** | The processor's own meter (chip power, below power at the wall) | The AMD graphics driver's sensor, or a laptop's battery draw while unplugged | A MacBook's whole-system power; none on a desktop Mac |
-| **Temp** | The system's thermal zone, a board sensor that reads below the processor's core temperature | The processor's own sensor | A heat level (Normal, Fair, Serious, Critical) rather than degrees |
+| **Temp** | The system's thermal zone, a board sensor that reads below the processor's core temperature | The processor's own sensor, or a board sensor if that's all the system provides | A heat level (Normal, Fair, Serious, Critical) rather than degrees |
 | **GPU** | Any GPU | AMD GPUs, and NVIDIA GPUs running NVIDIA's own driver | Apple GPUs |
 
 None of these need admin rights. A tile GAIA can't read without them doesn't
@@ -384,8 +401,9 @@ remembers the choice. While the strip is off or the window is hidden, GAIA
 doesn't measure (it stops about 15 seconds after the strip closes).
 
 Once the strip is on, a stat appears the first time it has activity, such as a
-GPU that gets busy or a first answer from a cloud model, and then stays. Point
-at a tile and press its **✕** to hide it until GAIA restarts; **Undo** brings it
+GPU that gets busy or a first answer from a cloud model, and then stays.
+
+Point at a tile and press its **✕** to hide it until GAIA restarts. **Undo** brings it
 back and **Keep it hidden** turns it off for good. The sliders button at the
 strip's end, or **Settings › General › Choose stats**, lists every stat, turns
 each on or off, sets the temperature unit, and turns off **Show a stat when it

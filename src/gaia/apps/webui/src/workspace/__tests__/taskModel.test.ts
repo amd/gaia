@@ -124,14 +124,18 @@ describe('project tasks on Home', () => {
         expect(home({ ...data, tasks: [statusChange(first, 'done', now), second] })[0].agenda).toBe('plan');
     });
 
-    it('respects archive, hide, set aside and private or missing sources on the next render', () => {
+    it('respects archive, hide and set aside, but not a dismissed project card or a deleted chat', () => {
         const hidden: WorkDesk[] = [
-            { ...data, mode: 'examples' }, { ...data, mode: 'hidden' }, { ...data, dismissed: ['project:launch'] },
+            { ...data, mode: 'examples' }, { ...data, mode: 'hidden' },
             { ...data, projects: [{ ...project, archived: true }] },
-            { ...data, projects: [{ ...project, links: [{ kind: 'chat', id: 'unlisted', message_id: null }] }] },
             { ...data, watches: [{ kind: 'project', id: 'launch', note: '', seen: '', due: now + 300, shelved: true, paused: false }] },
         ];
         for (const d of hidden) expect(home(d).some(s => s.reason === 'task')).toBe(false);
+        const stillDue: WorkDesk[] = [
+            { ...data, dismissed: ['project:launch', 'done:project:launch:' + project.updated] },
+            { ...data, projects: [{ ...project, links: [{ kind: 'chat', id: 'deleted', message_id: null }] }] },
+        ];
+        for (const d of stillDue) expect(home(d).some(s => s.reason === 'task')).toBe(true);
     });
 
     it('puts one next action on Home with five thousand tasks and five hundred projects', () => {

@@ -71,6 +71,7 @@
 #include "text_util.h"
 #include "user_folders.h"
 #include "settings.h"
+#include "share_lookups.h"
 #include "shell_words.h"
 
 namespace gaia {
@@ -461,10 +462,12 @@ std::optional<json> GaiaAgent::maskedMemoryCall(const json& event) const {
     return masked;
 }
 
-void GaiaAgent::rememberTurn(const std::string& sessionId, const std::string& request, const std::string& answer) {
+void GaiaAgent::rememberTurn(const std::string& sessionId, const std::string& request, const std::string& answer,
+                             std::chrono::system_clock::time_point askedAt) {
     if (!memory_ || memoryOff() || memoryPrivate()) return;
-    memory_->storeTurn(sessionId, "user", request);
-    memory_->storeTurn(sessionId, "assistant", answer);
+    const auto endedAt = std::chrono::system_clock::now();
+    memory_->storeTurn(sessionId, "user", request, endedAt, askedAt);
+    memory_->storeTurn(sessionId, "assistant", answer, endedAt, askedAt);
 }
 
 const std::vector<std::string>& GaiaAgent::learnedSkillScopes() {
@@ -1085,8 +1088,9 @@ void GaiaAgent::registerTools() {
             const auto dest = fs::u8path(paths::expandUser(args.at("path").get<std::string>()));
             const auto source = fs::path(args.at("from_document").get<std::string>());
             std::error_code ec;
+            const bool share = workspace_ && workspace_->outsideShare(dest.u8string());  // decided below by its spelling
             if ((dest.extension() != ".txt" && dest.extension() != ".md") ||
-                fs::equivalent(source, dest, ec) || fs::absolute(dest, ec).lexically_normal() == source) {
+                (!share && fs::equivalent(source, dest, ec)) || fs::absolute(dest, ec).lexically_normal() == source) {
                 throw std::invalid_argument("Choose a different .txt or .md destination for the export");
             }
         };
@@ -1487,7 +1491,8 @@ void GaiaAgent::registerTools() {
                               {"total_words", sections.words}, {"model_calls", budget.calls}};
                 const auto pages = docs_->pageCoverage(file, revision, sections.endBytes.at(result.sections - 1));
                 // Finishing every readable section is still partial when a damaged page was lost.
-                const bool partial = sections.cut || !result.failure.empty() || !pages.damaged.empty();
+                const bool partial = sections.cut || !result.failure.empty() || !pages.damaged.empty() ||
+                                     !pages.partlyRead.empty();
                 if (!partial) turnPartialSummaries_.erase(file);
                 if (partial || !pages.withoutText.empty()) {
                     std::string why;
@@ -1514,6 +1519,7 @@ void GaiaAgent::registerTools() {
                     include("pages_missing", "Skipped pages", pages.missing);
                     include("pages_without_text", "Pages with no readable text", pages.withoutText);
                     include("pages_damaged", "Damaged pages that couldn't be read", pages.damaged);
+                    include("pages_partly_read", "Damaged pages that were only partly read", pages.partlyRead);
                     // Keep only GAIA's coverage facts, before adding failure text and model instructions.
                     if (partial) turnPartialSummaries_[file] = std::move(coverage);
                     if (!result.failure.empty()) why += " " + result.failure;
@@ -1582,7 +1588,7 @@ void GaiaAgent::registerTools() {
                 for (const auto& m : toolMaterial_) all += m + "\n";
                 return all;
             },
-            [this] { return !memoryOff() && !memoryPrivate(); });
+            [this] { return !memoryOff() && !memoryPrivate(); }, [this] { return memorySessionId_; });
     }
     if (options_.learning && skills_ && memory_) registerLearningTools();
     toolRegistry().registerTool(appHelpTool([this] { return appSurface(); }));
@@ -1785,12 +1791,23 @@ void GaiaAgent::registerTools() {
                         {"hint", "Tell the user what is missing and give them that command. Do not reach the same "
                                  "result another way."}};
         }
+        // A network share outside the folders is judged by its spelling, before anything looks it up.
+        std::function<bool(const std::string&)> outsideShare;
+        if (ws) outsideShare = [readable = ws->forReading()](const std::string& p) { return readable->outsideShare(p); };
         // Refused before any card, in every mode: no approval lifts these.
         const bool writesFile = tool.name == "file_write" || tool.name == "file_edit" || tool.name == "download_file";
         if (writesFile && args.is_object() && args.contains("path") &&
             args["path"].is_string()) {
-            const std::string blocked = protectedWriteReason(args["path"].get<std::string>());
+            const std::string blocked = protectedWriteReason(args["path"].get<std::string>(), outsideShare);
             if (!blocked.empty()) return json{{"status", "error"}, {"error", blocked}, {"executed", false}};
+        }
+        if (writesFile || isShellTool(tool.name)) {
+            const std::string blocked = offLimitsRefusal(
+                tool.name, args,
+                shellFolder ? shellFolder() : (options_.shell ? *options_.shell : BashTools::defaultSession()).cwd());
+            if (!blocked.empty()) {
+                return json{{"status", "error"}, {"error", blocked}, {"executed", false}, {"reason", "user_off_limits"}};
+            }
         }
         if (isShellTool(tool.name) && args.is_object() && args.contains("command") && args["command"].is_string()) {
             const std::string asRun =
@@ -1806,7 +1823,7 @@ void GaiaAgent::registerTools() {
                                           "full suite did not finish."}};
                 }
             }
-            const std::string secret = shellCredentialReadRefusal(asRun, folder);
+            const std::string secret = shellCredentialReadRefusal(asRun, folder, outsideShare);
             if (!secret.empty()) {
                 return json{{"status", "error"},
                             {"error", secret},
@@ -1814,7 +1831,7 @@ void GaiaAgent::registerTools() {
                             {"hint", "Ask the user to open the file themselves, or name only the files you need."}};
             }
             // As on the Python agent, full access aside: no wildcard or search takes a credential file in.
-            const std::string swept = ws ? shellFolderWideCredentialRefusal(asRun, folder) : "";
+            const std::string swept = ws ? shellFolderWideCredentialRefusal(asRun, folder, outsideShare) : "";
             if (!swept.empty()) {
                 return json{{"status", "error"},
                             {"error", swept},
@@ -2062,7 +2079,7 @@ void GaiaAgent::registerTools() {
         // A full-path pattern replaces path as the place file_search looks, so that place is what is judged.
         const FileSearchScope searchScope =
             tool.name == "file_search" && args.contains("pattern") && args["pattern"].is_string()
-                ? fileSearchScope(".", args["pattern"].get<std::string>())
+                ? fileSearchScope(".", args["pattern"].get<std::string>(), outsideShare)
                 : FileSearchScope{};
         if (isShellTool(tool.name)) {
             why = ws->noFolderRefusal();
@@ -2529,7 +2546,8 @@ ShellJudgement GaiaAgent::judgeShell(const std::string& command, const Workspace
 std::string GaiaAgent::shellProtectedFolder(const std::string& command) const {
     if (!workspace_) return "";
     for (const auto& path : judgeShell(command).changed) {
-        const std::string folder = protectedFolderOf(path);
+        const std::string folder =
+            protectedFolderOf(path, [this](const std::string& p) { return workspace_->outsideShare(p); });
         if (!folder.empty()) return folder;
     }
     return "";
@@ -3003,18 +3021,22 @@ std::optional<json> GaiaAgent::switchRefusal(const ToolInfo& tool, const json& a
     // What an earlier command exported decides which program a later `$TOOL` is.
     std::map<std::string, std::string> shellEnv;
     std::string shellDir;
-    if (tool.name == "bash_execute" &&
-        ((options_.internetOff && options_.internetOff->load()) || options_.webOff)) {
+    std::function<bool(const std::string&)> outsideShare;
+    const bool offline = (options_.internetOff && options_.internetOff->load()) || options_.webOff;
+    if (offline && tool.name == "bash_execute") {
         ShellSession& session = options_.shell ? *options_.shell : BashTools::defaultSession();
         shellEnv = session.environment();
         shellDir = session.cwd();
     }
+    if (offline && workspace_ && isShellTool(tool.name)) {
+        outsideShare = [readable = workspace_->forReading()](const std::string& p) { return readable->outsideShare(p); };
+    }
     if (options_.internetOff && options_.internetOff->load()) {
-        const std::string why = internetRefusal(tool, args, shellEnv, shellDir);
+        const std::string why = internetRefusal(tool, args, shellEnv, shellDir, outsideShare);
         if (!why.empty()) return refuse(why);
     }
     if (options_.webOff) {
-        const std::string why = webFetchRefusal(tool, args, shellEnv, shellDir);
+        const std::string why = webFetchRefusal(tool, args, shellEnv, shellDir, outsideShare);
         if (!why.empty()) return refuse(why);
     }
     static const std::set<std::string> reads = {"recall", "search_past_conversations"};
@@ -3223,7 +3245,9 @@ bool GaiaAgent::looksInGaiaDocuments(const std::string& name, const json& args) 
     const std::string pattern = text("pattern");
     std::string path = text("path");
     if (path.empty()) path = workingFolder();
-    const FileSearchScope scope = fileSearchScope(path, pattern);
+    const auto outsideShare = [this](const std::string& p) { return workspace_ && workspace_->outsideShare(p); };
+    const FileSearchScope scope = fileSearchScope(path, pattern, outsideShare);
+    if (outsideShare(scope.target)) return false;
     fs::path target = fs::u8path(scope.target);
     if (target.is_relative()) target = fs::u8path(workingFolder()) / target;
     return atOrUnder(pathKey(target), folder);
@@ -3895,6 +3919,8 @@ void GaiaAgent::indexForUser(const std::string& path, bool watch) {
         for (const auto& f : result.value("indexed", json::array())) {
             const std::string damaged = f.value("pages_damaged", "");
             if (!damaged.empty()) std::cerr << "Damaged pages not read in " << f.value("file", "") << ": " << damaged << "\n";
+            const std::string partly = f.value("pages_partly_read", "");
+            if (!partly.empty()) std::cerr << "Damaged pages only partly read in " << f.value("file", "") << ": " << partly << "\n";
         }
         for (const auto& file : result.value("evicted", std::vector<std::string>{})) {
             std::cerr << "Document index at capacity. Evicted " << file << "\n";
@@ -4016,7 +4042,10 @@ void GaiaAgent::onTurnStart() {
         pendingMissingOutputs_.clear();
         createdOutputs_.clear();
         lastShellChange_ = 0;
+        turnOffLimits_.clear();
+        turnFilesBefore_.clear();
     }
+    noteOffLimits(task_checks::offLimitsPaths(turnRequest()));
     if (foldersChanged) rebuildSystemPrompt();
     // A host may have taken search_tools or call_tool away without offering the rest.
     if (!heldBackTools_.empty() && !hasToolDiscovery()) offerListedTools({});
@@ -11755,10 +11784,15 @@ void GaiaAgent::snapshotShellTargets(const std::string& command, const std::stri
     for (const auto& path : namedTaskFiles()) {
         if (taskPath(path)) check.files.push_back(path);
     }
-    const auto judged = judgeShellCommand(command, folder, {}, nullptr);
+    std::function<bool(const std::string&)> outsideShare;
+    if (workspace_) outsideShare = [readable = workspace_->forReading()](const std::string& p) { return readable->outsideShare(p); };
+    const auto mayLook = [&](const std::string& path) {
+        return taskPath(path) && !detail::offLimitsShare(path, folder, outsideShare);
+    };
+    const auto judged = judgeShellCommand(command, folder, {}, nullptr, outsideShare);
     for (const auto& path : judged.writes.paths) {
         const auto target = paths::fromShellPath(path);
-        if (needsFileCheckForPath(target) && taskPath(target)) check.files.push_back(target);
+        if (needsFileCheckForPath(target) && mayLook(target)) check.files.push_back(target);
     }
     // cp and mv into an existing directory can overwrite a child without
     // changing the directory itself. For a whole subtree there is no single
@@ -11766,10 +11800,10 @@ void GaiaAgent::snapshotShellTargets(const std::string& command, const std::stri
     for (const auto& [dest, names] : judged.writes.into) {
         const auto target = paths::fromShellPath(dest);
         std::error_code ec;
-        if (!taskPath(target) || !fs::is_directory(fs::u8path(target), ec)) continue;
+        if (!mayLook(target) || !fs::is_directory(fs::u8path(target), ec)) continue;
         for (const auto& name : names) {
             const auto child = fs::u8path(target) / fs::u8path(name);
-            if (!taskPath(child.u8string())) continue;
+            if (!mayLook(child.u8string())) continue;
             if (name.empty() || fs::is_directory(child, ec)) check.editCommand = true;
             else if (needsFileCheckForPath(name)) check.files.push_back(child.u8string());
         }
@@ -11796,6 +11830,239 @@ void GaiaAgent::snapshotShellTargets(const std::string& command, const std::stri
     check.before = fileStamps(check.files);
     std::lock_guard<std::mutex> lock(turnListingMu_);
     pendingShellCheck_ = std::move(check);
+}
+
+namespace {
+
+// The same for LF and CRLF, which the model can't tell apart when it puts a file back.
+std::string textState(std::string content) {
+    content.erase(std::remove(content.begin(), content.end(), '\r'), content.end());
+    return " text " + FileStateTracker::hashContent(content);
+}
+
+// What a file holds, so one put back as it was reads as unchanged. "" when there is no file.
+std::string fileState(const fs::path& path) {
+    if (const auto& watch = detail::beforeShellLookup()) watch(path.u8string());
+    std::error_code ec;
+    if (!fs::is_regular_file(path, ec)) return {};
+    const auto size = fs::file_size(path, ec);
+    if (ec || size > 256u * 1024) return "stamp " + fileStamps({path.u8string()});  // too large to hash each time
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return "unreadable";
+    const std::string content(std::istreambuf_iterator<char>(in), {});
+    return FileStateTracker::hashContent(content) + textState(content);
+}
+
+bool inTestCache(const fs::path& path) {
+    return std::any_of(path.begin(), path.end(), [](const fs::path& part) {
+        return part == "__pycache__" || part == ".pytest_cache";
+    });
+}
+
+// Where `path` leads once links are followed; as written when `outsideShare` is true for it.
+std::string resolvedPath(const std::string& path, const fs::path& folder,
+                         const std::function<bool(const std::string&)>& outsideShare = nullptr) {
+    std::error_code ec;
+    const std::string named = nativeOutputPath(paths::expandUser(path));
+    fs::path full = folder / fs::u8path(named);
+    fs::path real;
+    if (outsideShare && (outsideShare(named) || outsideShare(full.u8string()))) {
+        real = (outsideShare(named) ? fs::u8path(named) : full).lexically_normal();
+    } else {
+        if (const auto& watch = detail::beforeShellLookup()) watch(full.u8string());
+        real = fs::weakly_canonical(full, ec);
+        if (ec) real = full.lexically_normal();
+    }
+    std::string out = real.generic_u8string();
+    while (out.size() > 1 && out.back() == '/') out.pop_back();
+    return out;
+}
+
+bool samePlaceOrUnder(const std::string& path, const std::string& folder) {
+    return isUnder(comparablePath(path), comparablePath(folder));
+}
+
+// A path to match at any depth: "./tests/" is "tests".
+std::string pathTail(const std::string& path) {
+    return comparablePath(fs::u8path(nativeOutputPath(path)).lexically_normal().u8string());
+}
+
+bool hasTail(const std::string& path, const std::string& tail) {
+    return ("/" + path + "/").find("/" + tail + "/") != std::string::npos;
+}
+
+std::string nameSome(std::vector<std::string> names) {
+    const size_t more = names.size() > 10 ? names.size() - 10 : 0;
+    if (more) names.resize(10);
+    return joinNames(names) + (more ? " and " + std::to_string(more) + " more" : "");
+}
+
+}  // namespace
+
+void GaiaAgent::OffLimitsPlace::allow(const std::string& path, const std::string& here,
+                                      const std::function<bool(const std::string&)>& outsideShare) {
+    if (anywhere) {
+        const std::string tail = pathTail(path);
+        allowed.push_back(hasTail(tail, root) ? tail : root + "/" + tail);
+        return;
+    }
+    // "Update src/, but don't change src/a.py" still rules out src/a.py.
+    const std::string full = resolvedPath(path, fs::u8path(here), outsideShare);
+    if (samePlaceOrUnder(full, root)) allowed.push_back(full);
+    const std::string inside = resolvedPath(path, fs::u8path(root), outsideShare);
+    if (samePlaceOrUnder(inside, root) && comparablePath(inside) != comparablePath(root)) allowed.push_back(inside);
+}
+
+bool GaiaAgent::OffLimitsPlace::holds(const std::string& full, const std::string& here) const {
+    std::string path = comparablePath(full);
+    // The project may itself sit under a folder of that name.
+    if (anywhere && samePlaceOrUnder(full, here)) path.erase(0, comparablePath(here).size());
+    const auto in = [&](const std::string& place) {
+        return anywhere ? hasTail(path, place) : samePlaceOrUnder(full, place);
+    };
+    return in(root) && std::none_of(allowed.begin(), allowed.end(), in);
+}
+
+std::function<bool(const std::string&)> GaiaAgent::outsideShares(const std::string& from) const {
+    if (!workspace_) return [from](const std::string& p) { return detail::offLimitsShare(p, from); };
+    return [readable = workspace_->forReading()](const std::string& p) { return readable->outsideShare(p); };
+}
+
+void GaiaAgent::noteOffLimits(const std::vector<task_checks::OffLimits>& named) {
+    if (named.empty()) return;
+    const std::string here = resolvedPath(".", fs::u8path(workingFolder()));
+    const auto outsideShare = outsideShares(here);
+    std::vector<OffLimitsPlace> places;
+    std::map<std::string, std::string> before;
+    for (const auto& ban : named) {
+        OffLimitsPlace place;
+        place.named = ban.path;
+        place.root = resolvedPath(ban.path, fs::u8path(here), outsideShare);
+        std::error_code ec;
+        const fs::path root = fs::u8path(place.root);
+        if (outsideShare(place.root)) {
+            // Matched as written, so nothing there is looked up or recorded.
+        } else if (!fs::exists(root, ec) && !fs::u8path(ban.path).is_absolute()) {
+            place.anywhere = true;
+            place.root = pathTail(ban.path);
+        } else if (!workspace_ || workspace_->checkPath(place.root).empty()) {
+            if (fs::is_regular_file(root, ec)) before.emplace(place.root, fileState(root));
+            fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
+            for (int budget = 2000; !ec && it != end && budget > 0; it.increment(ec), --budget) {
+                if (inTestCache(it->path()) || it->path().filename() == ".git") it.disable_recursion_pending();
+                else if (it->is_regular_file(ec)) before.emplace(it->path().generic_u8string(), fileState(it->path()));
+            }
+        }
+        for (const auto& path : ban.allowed) place.allow(path, here, outsideShare);
+        places.push_back(std::move(place));
+    }
+    std::lock_guard<std::mutex> lock(turnListingMu_);
+    for (auto& place : places) {
+        // Said twice, it is one rule with the exceptions of both.
+        const auto same = std::find_if(turnOffLimits_.begin(), turnOffLimits_.end(), [&](const auto& known) {
+            return known.anywhere == place.anywhere && comparablePath(known.root) == comparablePath(place.root);
+        });
+        if (same == turnOffLimits_.end()) turnOffLimits_.push_back(std::move(place));
+        else same->allowed.insert(same->allowed.end(), place.allowed.begin(), place.allowed.end());
+    }
+    turnFilesBefore_.insert(before.begin(), before.end());
+}
+
+void GaiaAgent::onFollowupTaken(const std::string& text) {
+    const auto permitted = task_checks::permittedChanges(text);
+    const std::string here = resolvedPath(".", fs::u8path(workingFolder()));
+    const auto outsideShare = outsideShares(here);
+    const auto names = [&](const std::string& name, const OffLimitsPlace& place) {
+        const std::string tail = detail::lowerAscii(pathTail(name));
+        if (tail.find('/') != std::string::npos) {
+            return place.anywhere ? tail == detail::lowerAscii(place.root)
+                                  : comparablePath(resolvedPath(name, fs::u8path(here), outsideShare)) == comparablePath(place.root);
+        }
+        // "The tests" and "the test files" are tests/.
+        const std::string known = detail::lowerAscii(fs::u8path(comparablePath(place.root)).filename().u8string());
+        return tail == known || tail + "s" == known || tail == known + "s";
+    };
+    {
+        std::lock_guard<std::mutex> lock(turnListingMu_);
+        turnOffLimits_.erase(std::remove_if(turnOffLimits_.begin(), turnOffLimits_.end(), [&](const auto& place) {
+            const auto isPlace = [&](const auto& name) { return names(name, place); };
+            return std::none_of(permitted.kept.begin(), permitted.kept.end(), isPlace) &&
+                   (permitted.everything || std::any_of(permitted.names.begin(), permitted.names.end(), isPlace));
+        }), turnOffLimits_.end());
+        for (auto& place : turnOffLimits_) {
+            for (const auto& name : permitted.names) place.allow(name, here, outsideShare);
+        }
+    }
+    auto ruledOut = task_checks::offLimitsPaths(text);
+    for (const auto& name : permitted.kept) {
+        if (name.find_first_of("/\\.") != std::string::npos) ruledOut.push_back({name, {}});
+    }
+    noteOffLimits(ruledOut);
+}
+
+std::string GaiaAgent::offLimitsPlace(const std::string& path) const {
+    std::lock_guard<std::mutex> lock(turnListingMu_);
+    if (turnOffLimits_.empty() || inTestCache(fs::u8path(path))) return {};
+    const std::string here = resolvedPath(".", fs::u8path(workingFolder()));
+    const std::string full = resolvedPath(path, fs::u8path(here), outsideShares(here));
+    for (const auto& place : turnOffLimits_) {
+        if (place.holds(full, here)) return place.named;
+    }
+    return {};
+}
+
+std::string GaiaAgent::offLimitsRefusal(const std::string& tool, const json& args, const std::string& folder) {
+    if (!args.is_object()) return {};
+    std::vector<std::string> targets;
+    if (isShellTool(tool)) {
+        {
+            std::lock_guard<std::mutex> lock(turnListingMu_);
+            if (turnOffLimits_.empty()) return {};
+        }
+        const std::string command = tool == "wait_for_condition" ? waitCommandAsRun(args) : strArg(args, "command");
+        const auto writes = judgeShellCommand(command, folder, {}, nullptr, outsideShares(folder)).writes;
+        targets = writes.paths;
+        for (const auto& [dest, names] : writes.into) {
+            for (const auto& name : names) targets.push_back((fs::u8path(dest) / fs::u8path(name)).u8string());
+        }
+    } else if (const std::string path = strArg(args, "path"); !path.empty()) {
+        const auto outsideShare = outsideShares(workingFolder());
+        const std::string full = resolvedPath(path, fs::u8path(workingFolder()), outsideShare);
+        if (tool != "download_file" && !outsideShare(full)) {
+            const std::string state = fileState(fs::u8path(full));
+            std::lock_guard<std::mutex> lock(turnListingMu_);
+            const auto before = turnFilesBefore_.emplace(full, state).first;
+            // Putting back what the file held is the one write that keeps the user's word.
+            const std::string text = textState(strArg(args, "content"));
+            if (tool == "file_write" && before->second != state && before->second.size() > text.size() &&
+                before->second.compare(before->second.size() - text.size(), text.size(), text) == 0) return {};
+        }
+        targets.push_back(path);
+    }
+    for (const auto& target : targets) {
+        const std::string place = offLimitsPlace(target);
+        if (place.empty()) continue;
+        return "Nothing was changed. The user said not to change " + place + ", and this would write " + target +
+               ". Do the task without changing it, and don't reach it another way. If the task can't be done "
+               "that way, tell the user why, and that they can allow it by saying \"You can change " + place + "\".";
+    }
+    return {};
+}
+
+std::vector<std::string> GaiaAgent::turnChangedFiles(bool offLimitsOnly) const {
+    std::map<std::string, std::string> before;
+    {
+        std::lock_guard<std::mutex> lock(turnListingMu_);
+        before = turnFilesBefore_;
+    }
+    const std::string here = resolvedPath(".", fs::u8path(workingFolder()));
+    std::vector<std::string> out;
+    for (const auto& [path, state] : before) {
+        if (isScratchEdit(path, scratchDir_) || (offLimitsOnly && offLimitsPlace(path).empty()) ||
+            fileState(fs::u8path(path)) == state) continue;
+        out.push_back(path != here && samePlaceOrUnder(path, here) ? path.substr(here.size() + (here.back() != '/')) : path);
+    }
+    return out;
 }
 
 bool GaiaAgent::turnMayHaveChangedFiles() const {
@@ -11943,6 +12210,15 @@ std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) 
         const std::string timeout = "The full test suite did not finish before the timeout";
         if (gaps.empty()) out += (out.empty() ? "" : "\n\n") + timeout + ".";
         else gaps.push_back(timeout);
+    }
+    if (const auto broken = turnChangedFiles(true); !broken.empty()) {
+        out += (out.empty() ? "" : "\n\n") + std::string("Note from GAIA: ") + nameSome(broken) +
+               " changed during this turn, though you asked for no changes there.";
+        kind = ClaimGap::Kind::Contradicted;
+    }
+    if (const auto unlisted = task_checks::unlistedChanges(reviewed, turnChangedFiles(false)); !unlisted.empty()) {
+        out += (out.empty() ? "" : "\n\n") + std::string("Note from GAIA: this turn also changed ") +
+               nameSome(unlisted) + ", which the list of changed files leaves out.";
     }
     if (gaps.empty() && out.empty()) return std::nullopt;
     if (!gaps.empty()) {
@@ -12249,6 +12525,7 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
         if (run == calls.end()) return std::nullopt;
         for (const auto& named : requestPaths(turnRequest())) {
             const fs::path input = fs::u8path(nativeOutputPath(named));
+            if (workspace_ && workspace_->outsideShare(input.u8string())) continue;
             for (const fs::path& folder : {input, input.parent_path()}) {
                 const fs::path candidate = folder / name;
                 if (!fs::is_regular_file(candidate, ec)) continue;
@@ -12263,6 +12540,7 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
     auto locate = [&](std::string p) -> std::optional<fs::path> {
         p = nativeOutputPath(std::move(p));
         const fs::path path(p);
+        if (workspace_ && workspace_->outsideShare(p)) return std::nullopt;
         if (path.is_absolute()) return fs::exists(path, ec) ? std::optional<fs::path>(path) : std::nullopt;
         const std::string name = path.filename().string();
         for (const auto& root : roots) {
@@ -12283,6 +12561,8 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
     };
 
     auto exists = [&](const std::string& p) {
+        // Not looked up, so no claim is made about it.
+        if (workspace_ && workspace_->outsideShare(nativeOutputPath(p))) return true;
         if (createdByCommand(p) || locate(p)) return true;
         const fs::path path(nativeOutputPath(p));
         return !path.has_parent_path() && writtenBesideNamedInput(path).has_value();
@@ -12524,6 +12804,15 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
             notes.push_back("Your answer says a file was changed, but no tool edited or wrote a file in this request. "
                             "Only make the change if the user requested it. Otherwise correct the claim.");
         }
+    }
+    if (const auto broken = turnChangedFiles(true); !broken.empty()) {
+        notes.push_back("The user said not to change " + nameSome(broken) + ", but this turn changed it. If a "
+                        "command the user asked for did that, keep the result. Otherwise put back exactly what was "
+                        "there if you have it. Tell the user plainly about any change that stays.");
+    }
+    if (const auto unlisted = task_checks::unlistedChanges(answer, turnChangedFiles(false)); !unlisted.empty()) {
+        notes.push_back("Your list of changed files leaves out " + nameSome(unlisted) +
+                        ", which this turn changed. List every changed file.");
     }
     if (auto note = honourMemoryRequest(answer)) notes.push_back(*note);
     if (unbackedReminderClaim(turnRequest(), answer, seen)) {
@@ -12920,12 +13209,17 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
     };
 
     // Initial page load or snapshot.
+    const auto openedFeedback = [&](const json& res) {
+        const std::string message = res.value("message", "");
+        return "Opened " + lastUrl + (message.empty() ? "" : ". " + message);
+    };
     if (!startUrl.empty()) {
         const std::string normUrl = normalizeBrowserUrl(startUrl);
         browserPane_->checkInternetPolicy(normUrl);
         browserPane_->allowOrigin(browserOriginOf(normUrl));
-        recordSnapshot(browserPane_->openUrl(normUrl));
-        lastFeedback = "Opened " + lastUrl;
+        const json opened = browserPane_->openUrl(normUrl);
+        recordSnapshot(opened);
+        lastFeedback = openedFeedback(opened);
         appendUserInteractedNote();
     } else {
         bool blankTab = false;
@@ -13405,7 +13699,7 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
                                : toolRegistry().executeTool("browser_open", {{"url", normUrl}});
                 if (res.value("status", "") == "ok") {
                     recordSnapshot(res);
-                    lastFeedback = "Opened " + lastUrl;
+                    lastFeedback = openedFeedback(res);
                     actionSucceeded = true;
                 } else {
                     lastFeedback = "Open blocked: " + res.value("error", "denied");

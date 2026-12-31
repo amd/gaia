@@ -5,6 +5,10 @@
 
 import re
 import unicodedata
+from typing import TYPE_CHECKING, Optional
+
+if TYPE_CHECKING:
+    from gaia.rag.pdf_utils import PageDamage
 
 # Arabic Presentation Forms-A and -B: per-position glyph codes many PDF writers
 # (Word, Chrome) emit instead of base letters. Chrome also reports some kanji
@@ -34,16 +38,24 @@ _SHOW_TEXT_OPERATORS = (b"Tj", b"TJ", b"'", b'"')
 _SAME_LINE_PT = 2.0
 
 
-def extract_pdf_page_text(page) -> str:
-    """A pypdf page's text, with right-to-left lines put in reading order."""
+def extract_pdf_page_text(page, damage: Optional["PageDamage"] = None) -> str:
+    """A pypdf page's text, with right-to-left lines put in reading order.
+
+    *damage*, from ``check_page_content``, learns what the text lost on the way.
+    """
     pieces = []
     starts = []
     in_show = [False]
 
-    def before_operator(operator, _operands, cm, tm):
+    def before_operator(operator, operands, cm, tm):
+        if damage is not None:
+            damage.before_operator(operator, operands)
         in_show[0] = operator in _SHOW_TEXT_OPERATORS
         if in_show[0]:
             starts.append(_device_position(cm, tm))
+
+    def after_operator(operator, _operands, _cm, _tm):
+        damage.after_operator(operator)
 
     # pypdf's own text position lags a piece behind, so take it from the operator.
     def collect(text, _cm, _tm, _font, _size):
@@ -53,10 +65,15 @@ def extract_pdf_page_text(page) -> str:
         if text.strip() and finished:
             pieces.append((*finished[0], text))
 
+    visitors = {} if damage is None else {"visitor_operand_after": after_operator}
     text = (
-        page.extract_text(visitor_operand_before=before_operator, visitor_text=collect)
+        page.extract_text(
+            visitor_operand_before=before_operator, visitor_text=collect, **visitors
+        )
         or ""
     )
+    if damage is not None:
+        damage.check_limits()
     return _repair_visual_order_lines(text, pieces) if pieces else text
 
 

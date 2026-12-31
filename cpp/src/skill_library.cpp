@@ -1738,6 +1738,22 @@ SkillJson hubLockEntry(const Skill& skill, const HubSource& hub, const SkillSign
     return entry;
 }
 
+// Match gaia.hub.catalog.core_satisfies without converting unbounded SemVer digits to integers.
+bool meetsSkillMinimum(const std::string& minimum) {
+    std::istringstream core(GAIA_CORE_VERSION);
+    std::istringstream floor(minimum.substr(0, minimum.find_first_of("-+")));
+    std::string current, required;
+    while (std::getline(core, current, '.') && std::getline(floor, required, '.')) {
+        if (current.size() != required.size()) return current.size() > required.size();
+        if (current != required) return current > required;
+    }
+#ifdef GAIA_CORE_PRERELEASE
+    return minimum.find('-') < minimum.find('+');
+#else
+    return true;
+#endif
+}
+
 std::string installBundle(const std::string& source, const std::string& destRoot, bool allowExperimental,
                           std::string* tierOut, const HubSource* hub) {
     std::error_code ec;
@@ -1758,6 +1774,15 @@ std::string installBundle(const std::string& source, const std::string& destRoot
     }
     const SkillSignature sig =
         verifySkillBundle(src.u8string(), skill.name, skill.version.value_or(""), destRoot);
+    const auto minimum = skill.gaia.extra.value("min_gaia_version", std::string());
+    if (!minimum.empty() && !meetsSkillMinimum(minimum)) {
+        std::string running = GAIA_CORE_VERSION;
+#ifdef GAIA_CORE_PRERELEASE
+        running += " (prerelease)";
+#endif
+        throw SkillError("Skill '" + skill.name + "' requires GAIA " + minimum +
+                         " or later. You're running " + running + ". Update GAIA first, then try again.");
+    }
     const std::string tier = hub ? effectiveTier(skill.securityTier(), sig.tier()) : sig.tier();
     if (tierOut) *tierOut = tier;
     if (sig.tier() == "experimental" && !allowExperimental) {

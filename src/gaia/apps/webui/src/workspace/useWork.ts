@@ -4,10 +4,11 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
 import { listDocuments } from '../services/api';
 import { log } from '../utils/logger';
-import { startDocumentRead, useChatStore } from '../stores/chatStore';
+import { onSessionRemoved, startDocumentRead, useChatStore } from '../stores/chatStore';
 import { useScheduleStore } from '../stores/scheduleStore';
-import { useWorkStore } from '../stores/workStore';
-import { draftEditTimes, sessionDraftKeys, watchDraftKeys } from '../utils/savedDraft';
+import { rereadFollows, useWorkStore } from '../stores/workStore';
+import { draftEditTimes, NEW_CHAT_DRAFT_KEY, readDraft, sessionDraftKeys, watchDraftKeys } from '../utils/savedDraft';
+import { takeDraftProject } from './projectLink';
 import { workSources, type Activity } from './workModel';
 import type { WorkDesk, WorkProject } from '../types/api.gen';
 
@@ -30,8 +31,10 @@ export function useWorkAccess(ready: boolean, reloadSessions: RefObject<(reconne
     useEffect(() => useChatStore.subscribe((next, prev) => {
         if (next.currentSessionId === prev.currentSessionId) return;
         const work = useWorkStore.getState();
+        if (next.currentSessionId && !work.drafting && !readDraft(NEW_CHAT_DRAFT_KEY)) takeDraftProject();
         if (work.jump && work.jump.id !== next.currentSessionId) work.reveal(null);
     }), []);
+    useEffect(() => onSessionRemoved(() => void rereadFollows()), []);
     useEffect(() => {
         if (!ready || !connected) return;
         // Recheck new watches against fresh library metadata. The composer
@@ -49,7 +52,7 @@ export function useWorkAccess(ready: boolean, reloadSessions: RefObject<(reconne
             let failed = before.library !== 'ready';
             useWorkStore.setState({ library: 'checking' });
             try {
-                if (!before.request && before.problem !== 'conflict') await before.load();
+                if (!before.request) await before.load();
                 if (pending !== request) return;
                 const work = useWorkStore.getState();
                 const chat = useChatStore.getState();
@@ -98,7 +101,7 @@ export function useWorkAccess(ready: boolean, reloadSessions: RefObject<(reconne
         };
         const work = useWorkStore.getState();
         if (!document.hidden && work.library === 'failed') void resume();
-        else if (!document.hidden && !work.request && work.problem !== 'conflict') void work.load();
+        else if (!document.hidden && !work.request) void work.load();
         window.addEventListener('focus', resume);
         window.addEventListener('gaia:check-work-files', resume);
         return () => {
@@ -116,12 +119,13 @@ export function useSources(surface?: 'cards') {
     const projects = useWorkStore((s) => s.desk?.projects ?? NONE);
     const library = useWorkStore(s => s.library);
     const ready = useWorkStore(s => s.sessionsReady);
+    const filesRead = useChatStore(s => s.documentsRead);
     const verified = ready && library === 'ready';
     const sessions = useChatStore((s) => s.sessions);
     const documents = useChatStore((s) => s.documents);
     const schedules = useScheduleStore((s) => s.schedules);
-    const sources = useMemo(() => workSources(sessions, documents, schedules, projects),
-        [sessions, documents, schedules, projects]);
+    const sources = useMemo(() => ({ ...workSources(sessions, documents, schedules, projects), filesUnread: !filesRead }),
+        [sessions, documents, schedules, projects, filesRead]);
     // Only keep the exact, already visible sources for a foreground
     // refresh. A new project, owner or file must pass its own check.
     const shown = useRef<typeof sources | null>(null);
@@ -130,8 +134,8 @@ export function useSources(surface?: 'cards') {
         else if (verified) shown.current = sources;
     }, [surface, ready, verified, sources, library]);
     const keep = ready && library === 'checking' && shown.current === sources;
-    return useMemo(() => verified || keep ? sources : { ...sources, library, publicFiles: new Set<string>() },
-        [verified, keep, sources, library]);
+    return useMemo(() => verified || keep ? sources : { ...sources, library, unchecked: !ready, publicFiles: new Set<string>(), lastPublic: sources.publicFiles },
+        [verified, keep, sources, library, ready]);
 }
 
 export function useActivity(): Activity {

@@ -2,12 +2,16 @@
 # SPDX-License-Identifier: MIT
 """Exercise My work through the desktop routes against a real SQLite database."""
 
+import asyncio
+import json
+from unittest.mock import MagicMock
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from gaia.ui.database import ChatDatabase
-from gaia.ui.routers import my_work
+from gaia.ui.routers import my_work, sessions
 
 ROOT = "/api/my-work"
 UI = {"X-Gaia-UI": "1"}
@@ -186,6 +190,23 @@ def test_unknown_data_is_preserved_on_read_and_write_errors(client, db):
     assert client.get(ROOT).status_code == 500
     assert client.put(ROOT, json=first).status_code == 500
     assert db.get_setting(my_work._KEY) == "corrupt"
+    assert client.get(ROOT).json()["detail"]["status"] == "unreadable"
+
+
+def test_an_unreadable_desk_can_be_set_aside_without_losing_it(client, db):
+    first = client.get(ROOT).json()
+    saved = client.put(ROOT, json=first).json()
+    assert client.post(f"{ROOT}/set-aside").json() == saved  # readable: untouched
+    raw = json.dumps({**saved, "from_a_newer_version": 1})
+    db.set_setting(my_work._KEY, raw)
+    assert client.post(f"{ROOT}/set-aside").json() == first
+    assert client.get(ROOT).json() == first
+    kept = db._conn.execute(
+        "SELECT value FROM settings WHERE key LIKE ?", (my_work._KEY + ".unreadable.%",)
+    ).fetchall()
+    assert [row[0] for row in kept] == [raw]
+    client.headers["X-Gaia-UI"] = ""
+    assert client.post(f"{ROOT}/set-aside").status_code == 403
 
 
 def record(db, session, path, **extra):
@@ -385,3 +406,68 @@ def test_search_older_creations_and_scope_them_by_whole_or_selected_chats(client
     assert [r["message_id"] for r in rows] == [two]
     project["links"].append(project["links"][0])
     assert client.put(ROOT, json={**desk, "projects": [project]}).status_code == 422
+
+
+@pytest.fixture
+def no_memory(monkeypatch):
+    """Leave the real memory database alone."""
+    monkeypatch.setattr(sessions, "get_memory_store", MagicMock())
+    monkeypatch.setattr(sessions, "forget_chat", MagicMock())
+    monkeypatch.setattr(sessions.file_snapshots, "delete_session", MagicMock())
+
+
+def test_deleting_a_private_chat_drops_only_its_own_follow(db, client, no_memory):
+    def follow(kind, target):
+        return {
+            "kind": kind,
+            "id": target,
+            "due": 1000,
+            "seen": "1",
+            "note": "Call lawyer",
+            "paused": False,
+            "shelved": False,
+        }
+
+    private = db.create_session(title="Divorce", private=True)
+    other = db.create_session(title="Trip")
+    held = {
+        name: db.add_document(f"{name}.pdf", f"C:/{name}.pdf", name, 1, 1)["id"]
+        for name in ("tax", "shared")
+    }
+    db.attach_document(private["id"], held["tax"])
+    db.attach_document(private["id"], held["shared"])
+    db.attach_document(other["id"], held["shared"])
+    desk = client.get(ROOT).json()
+    watches = [
+        follow("chat", private["id"]),
+        follow("chat", other["id"]),
+        follow("document", held["tax"]),
+        follow("document", held["shared"]),
+    ]
+    assert client.put(ROOT, json={**desk, "watches": watches}).status_code == 200
+
+    client.app.state.session_locks = {}
+    client.app.state.document_locks = {}
+    for chat in (private, other):
+        assert asyncio.run(
+            sessions.remove_session(client.app, db, db.get_session(chat["id"]))
+        )
+
+    after = client.get(ROOT).json()
+    assert [(w["id"], w["note"]) for w in after["watches"]] == [
+        (other["id"], "Call lawyer"),
+        (held["tax"], "Call lawyer"),
+        (held["shared"], "Call lawyer"),
+    ]
+    assert after["revision"] == 2
+
+
+def test_an_unreadable_desk_never_blocks_deleting_a_chat(db, client, no_memory):
+    private = db.create_session(title="Divorce", private=True)
+    db.set_setting(my_work._KEY, "{broken")
+    client.app.state.session_locks = {}
+    client.app.state.document_locks = {}
+    assert asyncio.run(
+        sessions.remove_session(client.app, db, db.get_session(private["id"]))
+    )
+    assert db.get_setting(my_work._KEY) == "{broken"

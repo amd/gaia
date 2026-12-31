@@ -16,16 +16,22 @@ exactly.
 
 from __future__ import annotations
 
+import json
+import zlib
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import numpy as np
 import pytest
-from pypdf import PdfReader
+from pypdf import PdfReader, apply_configuration
 from pypdf.errors import LimitReachedError, PdfStreamError
+from pypdf.generic import ContentStream
 
 from gaia.llm.vlm_client import VLMExtractionError
 from gaia.rag.pdf_utils import (
     PdfPageInspectionError,
+    _inflate,
+    _whole_operators,
     count_images_in_page,
     damaged_pages_note,
     page_ranges,
@@ -396,7 +402,7 @@ def _write_objects(path, objects):
     table = ["0000000000 65535 f "] * size
     for number, body in sorted(objects.items()):
         table[number] = f"{len(data):010d} 00000 n "
-        data += f"{number} 0 obj\n{body}\nendobj\n".encode("ascii")
+        data += f"{number} 0 obj\n{body}\nendobj\n".encode("latin-1")
     xref = "\n".join(table)
     data += (
         f"xref\n0 {size}\n{xref}\ntrailer\n<< /Size {size} /Root 1 0 R >>\n"
@@ -531,9 +537,9 @@ BAD_ASCII85 = "9jqo^{BlbD-BleB1DJ+*~>"
         ("null", False, False),
         ("[99 0 R]", False, True),
         ("99 0 R", False, True),
-        ("[5 0 R 20 0 R]", False, True),
+        ("[5 0 R 20 0 R]", True, True),
         ("[20 0 R null]", False, True),
-        ("[5 0 R 22 0 R]", False, True),
+        ("[5 0 R 22 0 R]", True, True),
     ],
 )
 def test_parts_of_a_pages_content(tmp_path, contents, text_read, damaged):
@@ -554,8 +560,241 @@ def test_parts_of_a_pages_content(tmp_path, contents, text_read, damaged):
     assert result["success"], result
     text = sdk.file_metadata[str(pdf.absolute())]["full_text"]
     assert ("first text" in text) == text_read
-    assert result.get("damaged_pages", []) == ([1] if damaged else [])
+    unread = damaged and not text_read
+    assert result.get("damaged_pages", []) == ([1] if unread else [])
+    partly_read = damaged and text_read
+    assert result.get("partly_read_pages", []) == ([1] if partly_read else [])
     assert "[Page 2]\nsecond text" in text
+
+
+# The same file as TextLostInsideAFilterIsReported in cpp/tests/test_pdf_text.cpp:
+# both readers must agree.
+CONTENT_CASES = json.loads(
+    (
+        Path(__file__).parents[2] / "fixtures" / "rag" / "damaged_page_content.json"
+    ).read_text(encoding="utf-8")
+)["cases"]
+
+
+def _stream(data, filters=""):
+    """A stream object holding *data*, with one character for each byte."""
+    entry = f"/Filter {filters}" if filters else ""
+    return f"<< /Length {len(data)} {entry} >>\nstream\n{data}\nendstream"
+
+
+def _case_stream(case):
+    return _stream(bytes.fromhex(case["hex"]).decode("latin-1"), case["filter"])
+
+
+@pytest.mark.parametrize("as_form", [False, True], ids=["content", "form"])
+@pytest.mark.parametrize("case", CONTENT_CASES, ids=[c["name"] for c in CONTENT_CASES])
+def test_text_lost_inside_a_filter_is_reported(tmp_path, case, as_form):
+    content = _case_stream(case)
+    extra = {4: PAGE.format(20), 20: content}
+    if as_form:
+        # Page 2 lists the damaged form too, but does not draw it.
+        page = PAGE.replace("/Font", "/XObject << /X1 20 0 R >> /Font", 1)
+        form = "<< /Type /XObject /Subtype /Form /Resources << /Font << /F1 3 0 R >> >>"
+        extra = {
+            4: page.format(21),
+            6: page.format(7),
+            20: content.replace("<<", form, 1),
+            21: _stream("/X1 Do"),
+        }
+    pdf = _write_pdf(tmp_path / "r.pdf", ["first text", "second text"], extra=extra)
+
+    result, sdk = _index(tmp_path, pdf)
+
+    assert result["success"], result
+    text = sdk.file_metadata[str(pdf.absolute())]["full_text"]
+    page = text.split("[Page 2]")[0]
+    assert ("First" in page) == (case["text"] in ("all", "part")), page
+    if case["text"] == "all":
+        assert "Last" in page
+    unread, partly = case["text"] == "none", case["text"] == "part"
+    assert result.get("damaged_pages", []) == ([1] if unread else [])
+    assert result.get("partly_read_pages", []) == ([1] if partly else [])
+    assert ("damaged_pages_note" in result) == (unread or partly)
+    assert "second text" in text
+
+
+@pytest.mark.parametrize("page_uses_it", [True, False])
+def test_a_damaged_character_map_is_reported_on_the_pages_that_use_it(
+    tmp_path, page_uses_it
+):
+    cmap = "".join(f"<{n:04X}> <{n + 0x40:04X}>\n" for n in range(1, 27))
+    cmap = f"26 beginbfchar\n{cmap}endbfchar"
+    cut = zlib.compress(cmap.encode())
+    cut = cut[: len(cut) // 2]
+    page = PAGE.replace("/F1 3 0 R", "/F1 3 0 R /F2 21 0 R")
+    pdf = _write_pdf(
+        tmp_path / "r.pdf",
+        ["first text", "second text"],
+        extra={
+            4: page.format(20 if page_uses_it else 5),
+            6: page.format(7),
+            20: _stream("BT /F2 12 Tf 72 700 Td <000100020003> Tj ET"),
+            21: "<< /Type /Font /Subtype /Type0 /BaseFont /X /Encoding /Identity-H "
+            "/DescendantFonts [22 0 R] /ToUnicode 23 0 R >>",
+            22: "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /X /DW 600 >>",
+            23: _stream(cut.decode("latin-1"), "/FlateDecode"),
+        },
+    )
+
+    result, _ = _index(tmp_path, pdf)
+
+    named = result.get("damaged_pages", []) + result.get("partly_read_pages", [])
+    assert named == ([1] if page_uses_it else [])
+
+
+@pytest.mark.parametrize("level", [0, 1, 9])
+@pytest.mark.parametrize("strategy", [zlib.Z_DEFAULT_STRATEGY, zlib.Z_FIXED])
+def test_flate_data_cut_anywhere_keeps_the_text_before_the_cut(level, strategy):
+    content = b"".join(
+        b"(Row %d is due in week %d) Tj " % (n, n % 7) for n in range(80)
+    )
+    packer = zlib.compressobj(level, strategy=strategy)
+    data = packer.compress(content) + packer.flush()
+
+    for cut in range(len(data)):
+        kept, ending = _inflate(data[:cut])
+        assert content.startswith(kept), cut
+        assert ending == "damaged" or not cut or kept == content, cut
+
+
+@pytest.mark.parametrize("where", ["listed", "page", "nested"])
+@pytest.mark.parametrize("resource", ["form", "font"])
+def test_only_using_an_oversized_resource_reports_a_limit(tmp_path, resource, where):
+    # Keep the document small by lowering the library's limit for this read.
+    page = PAGE.replace("/F1 3 0 R", "/F1 3 0 R /F2 22 0 R")
+    page = page.replace("/Font", "/XObject << /X1 21 0 R >> /Font", 1)
+    text = "BT /F1 12 Tf 72 700 Td (Good text) Tj ET"
+    draw = "/X1 Do" if resource == "form" else "BT /F2 12 Tf (More) Tj ET"
+    if where == "page":
+        text += " " + draw
+    if where == "nested":
+        page = page.replace("/X1 21 0 R", "/X1 21 0 R /Outer 24 0 R")
+        text += " /Outer Do"
+    drawing = b"q Q " * 50 if resource == "form" else b"q Q"
+    cmap = b"% font map\n" * 20 if resource == "font" else b"% map"
+    form = _stream(zlib.compress(drawing).decode("latin-1"), "/FlateDecode")
+    pdf = _write_pdf(
+        tmp_path / "r.pdf",
+        ["first text", "second text"],
+        extra={
+            # The first page lists both resources without using them.
+            4: page.format(5),
+            6: page.format(20),
+            20: _stream(text),
+            21: form.replace("<<", "<< /Type /XObject /Subtype /Form", 1),
+            22: "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 23 0 R >>",
+            23: _stream(zlib.compress(cmap).decode("latin-1"), "/FlateDecode"),
+            24: _stream(draw).replace(
+                "<<",
+                "<< /Type /XObject /Subtype /Form /Resources << "
+                "/Font << /F2 22 0 R >> /XObject << /X1 21 0 R >> >>",
+                1,
+            ),
+        },
+    )
+    with apply_configuration(zlib_maximum_output_length=128):
+        result, sdk = _index(tmp_path, pdf)
+
+    assert "damaged_pages" not in result
+    assert "partly_read_pages" not in result
+    if where != "listed":
+        assert not result["success"], result
+        assert "too complex" in result["error"]
+        assert "128 bytes" in result["error"]
+    else:
+        assert result["success"], result
+        assert "Good text" in sdk.file_metadata[str(pdf.absolute())]["full_text"]
+
+
+def test_a_damaged_tail_preserves_the_original_text_bytes():
+    # A custom font may assign an unrelated glyph to each character code.
+    raw = b"BT /F1 12 Tf <804120FE00> Tj (Next line is cut"
+    content = ContentStream(None, None)
+    content.set_data(_whole_operators(raw))
+    commands = content.operations
+    assert commands[-1][1] == b"Tj"
+    assert commands[-1][0][0].original_bytes == bytes.fromhex("804120FE00")
+
+
+@pytest.mark.parametrize("drawn", [False, True], ids=["listed", "drawn"])
+@pytest.mark.parametrize(
+    "data, filters",
+    [
+        (b"\x09" + b"q Q " * 5, "/FlateDecode /DecodeParms << /Predictor 15 >>"),
+        (b"q Q", "/FlateDecode /DecodeParms << /Predictor /X >>"),
+    ],
+    ids=["bad predictor row", "bad parameters"],
+)
+def test_an_unreadable_form_costs_the_page_no_other_text(
+    tmp_path, data, filters, drawn
+):
+    form = _stream(zlib.compress(data).decode("latin-1"), filters)
+    pdf = _write_pdf(
+        tmp_path / "r.pdf",
+        ["first text", "second text"],
+        extra={
+            4: PAGE.replace("/Font", "/XObject << /X1 21 0 R >> /Font", 1).format(20),
+            20: _stream("BT /F1 12 Tf 72 700 Td (Good text) Tj ET" + " /X1 Do" * drawn),
+            21: form.replace("<<", "<< /Type /XObject /Subtype /Form", 1),
+        },
+    )
+
+    result, sdk = _index(tmp_path, pdf)
+
+    assert result["success"], result
+    assert "Good text" in sdk.file_metadata[str(pdf.absolute())]["full_text"]
+    assert "damaged_pages" not in result
+    assert result.get("partly_read_pages", []) == ([1] if drawn else [])
+
+
+@pytest.mark.parametrize("drawn", [False, True], ids=["listed", "drawn"])
+def test_a_damaged_font_in_a_form_is_not_the_pages_font_of_that_name(tmp_path, drawn):
+    pdf = _write_pdf(
+        tmp_path / "r.pdf",
+        ["first text", "second text"],
+        extra={
+            4: PAGE.replace("/Font", "/XObject << /X1 21 0 R >> /Font", 1).format(20),
+            20: _stream("/X1 Do " * drawn + "BT /F1 12 Tf 72 700 Td (Good text) Tj ET"),
+            21: _stream("BT /F1 12 Tf 72 600 Td (In form) Tj ET").replace(
+                "<<",
+                "<< /Type /XObject /Subtype /Form /Resources << /Font << /F1 22 0 R >> >>",
+                1,
+            ),
+            22: "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 23 0 R >>",
+            23: _stream("damaged", "/FlateDecode"),
+        },
+    )
+
+    result, _ = _index(tmp_path, pdf)
+
+    assert result.get("partly_read_pages", []) == ([1] if drawn else [])
+
+
+def test_a_saved_pdf_with_a_partly_read_page_is_read_again(tmp_path):
+    half = next(c for c in CONTENT_CASES if c["name"] == "flate cut in half")
+    pdf = _write_pdf(
+        tmp_path / "r.pdf",
+        ["first text", "second text"],
+        first_contents="20 0 R",
+        extra={20: _case_stream(half)},
+    )
+    older = ("[Page 1]\n\n\n[Page 2]\nsecond text", {"num_pages": 2})
+    with patch.object(RAGSDK, "_extract_text_from_file", return_value=older):
+        _index(tmp_path, pdf)
+
+    result, _ = _index(tmp_path, pdf)
+    cached, _ = _index(tmp_path, pdf)
+
+    assert not result.get("from_cache")
+    assert result["partly_read_pages"] == [1]
+    assert result["damaged_pages_note"] == "Page 1 is damaged and only partly read."
+    assert cached["from_cache"]
+    assert cached["partly_read_pages"] == [1]
 
 
 def test_a_file_saved_before_damaged_pages_were_named_is_read_again(tmp_path):
@@ -1010,4 +1249,8 @@ def test_page_numbers_are_named_as_ranges():
     assert page_ranges([3, 5, 6, 7]) == "3, 5-7"
     assert damaged_pages_note([3, 5, 6]) == (
         "Pages 3, 5-6 are damaged and couldn't be read."
+    )
+    assert damaged_pages_note([3], [5, 6]) == (
+        "Page 3 is damaged and couldn't be read. "
+        "Pages 5-6 are damaged and only partly read."
     )

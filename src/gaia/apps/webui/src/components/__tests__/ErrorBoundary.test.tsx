@@ -60,6 +60,19 @@ describe('ErrorBoundary', () => {
         expect(alert).not.toHaveTextContent('The rest of the app still works');
     });
 
+    it('keeps the crash screen when what is shown beside it breaks too', () => {
+        render(
+            <ErrorBoundary area="app" variant="window" beside={<ErrorBoundary area="feedback" variant="hidden"><Flaky /></ErrorBoundary>}>
+                <Flaky />
+            </ErrorBoundary>,
+        );
+        expect(screen.getAllByRole('alert')).toHaveLength(1);
+        expect(screen.getByRole('button', { name: 'Reload' })).toBeInTheDocument();
+        expect(consoleError).toHaveBeenCalledWith(
+            '[ErrorBoundary] feedback failed to render:', expect.any(Error), expect.any(String),
+        );
+    });
+
     it('says the whole app needs a reload in Arabic too', () => {
         useChatStore.setState({ locale: 'ar' });
         render(<ErrorBoundary area="app" variant="window"><Flaky /></ErrorBoundary>);

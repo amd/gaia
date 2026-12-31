@@ -9,7 +9,7 @@ import { useT } from '../i18n/useT';
 import type { WorkLink, WorkProject } from '../types/api.gen';
 import { useDesk, type Page } from './deskContext';
 import { counts, proposedGroups, shelvedProjects, sourceChoices } from './groups';
-import { Forward, LinkedRow, SourceInfo, Titled, WatchButton, WorkList, matches, when } from './WorkParts';
+import { Forward, LinkedRow, SourceInfo, Titled, WatchButton, WorkList, matches, useKeptFocus, when } from './WorkParts';
 import { Tasks, TaskProgress } from './Tasks';
 import { captureTask, newTask, tasksByProject } from './taskModel';
 import { isHidden, notSaved, useQuickLine } from './quickLine';
@@ -78,6 +78,7 @@ export function ProjectBook({ id }: { id: string }) {
     const p = index.projects.get(id);
     const { excerpts, loaded, error, retry } = useCollectedAnswers(p?.links ?? []);
     const [deleting, setDeleting] = useState(false);
+    const [kept, focusKept] = useKeptFocus();
     const [files, setFiles] = useState(!!returnTo?.creation);
     const book = useRef<HTMLDivElement>(null);
     const promoting = useRef(false);
@@ -205,11 +206,11 @@ export function ProjectBook({ id }: { id: string }) {
         </div>
         {files && <Creations scope={{ id, wholeChats, exchanges }} />}
         {p.archived && <div className="work-actions">
-            {!deleting ? <button className="work-secondary" onClick={() => setDeleting(true)}>
+            {!deleting ? <button ref={focusKept} className="work-secondary" onClick={() => setDeleting(true)}>
                 <Trash2 size={15} />{t('work.deleteProject')}
             </button> : <>
-                <p>{t('work.deleteExplain')}</p>
-                <button className="work-secondary" onClick={() => setDeleting(false)}>{t('work.cancel')}</button>
+                <p role="alert">{t('work.deleteExplain')}</p>
+                <button className="work-secondary" autoFocus onClick={() => { kept.current = true; setDeleting(false); }}>{t('work.cancel')}</button>
                 <button className="work-secondary" onClick={remove} disabled={saving}>{t('work.deleteProject')}</button>
             </>}
         </div>}

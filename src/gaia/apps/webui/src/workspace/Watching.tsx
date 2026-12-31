@@ -11,9 +11,10 @@ import { dateLocale, type Translate } from '../i18n/translator';
 import { useScheduleStore } from '../stores/scheduleStore';
 import type { WorkDesk, WorkWatch } from '../types/api.gen';
 import { useDesk } from './deskContext';
+import { offerFile } from './groups';
 import { Blank } from './ProjectStart';
 import { Forward, LinkedRow, Titled, WorkList, matches, when } from './WorkParts';
-import { changedLink, chatTag, projectChanges, completedKey, distinguish, observed, pendingFiles, searchableProject, searchableWatch, sourceKey, titleOf, watchState, withWatch, type Source, type Sources } from './workModel';
+import { changedLink, chatTag, projectChanges, completedKey, distinguish, observed, pendingFiles, searchableProject, searchableWatch, secret, sourceKey, titleOf, watchState, withWatch, type Source, type Sources } from './workModel';
 
 function localDay(time: number): string {
     const d = new Date(time);
@@ -68,6 +69,12 @@ export function activityDetail(source: Source, seen: string, index: Sources, t: 
     return '';
 }
 
+function shownTitle(source: Source, index: Sources, t: Translate): string {
+    if (!secret(source, index)) return titleOf(source, index) || t('work.unavailable');
+    if (!index.restricted.has(sourceKey(source))) return t('work.loading');
+    return t(source.kind === 'document' ? 'work.privateFile' : 'work.unavailable');
+}
+
 export function Watching() {
     const t = useT();
     const { desk, index, query, navigate, now, schedule, returnFilter } = useDesk();
@@ -76,13 +83,15 @@ export function Watching() {
         : s.kind === 'chat' && index.repeatedTitles.has(s.id)
             ? [distinguish(s, index), row ? when(index.chats.get(s.id)?.updated_at ?? null, t, true) : chatTag(s.id, index)].filter(Boolean).join(' · ')
             : undefined;
-    const watches = desk.watches.filter((w) => !query ||
+    // An archived project keeps its reminder for when it is restored.
+    const kept = desk.watches.filter((w) => w.kind !== 'project' || !index.projects.get(w.id)?.archived);
+    const watches = kept.filter((w) => !query ||
         (searchableWatch(w, index) && matches(query, titleOf(w, index), w.note, detail(w))));
     const schedules = [...index.schedules.values()].filter((s) => matches(query, s.name));
     const list: Source[] = choosing ? [
         ...desk.projects.filter((p) => !p.archived && (!query || searchableProject(p, index))).map(({ id }) => ({ kind: 'project' as const, id })),
         ...[...index.chats.keys()].map((id) => ({ kind: 'chat' as const, id })),
-        ...[...index.docs.keys()].filter(id => !query || index.publicFiles.has(id)).map((id) => ({ kind: 'document' as const, id })),
+        ...[...index.docs.values()].filter(doc => offerFile(doc, index)).map(({ id }) => ({ kind: 'document' as const, id })),
     ].filter((s) => !query || matches(query, titleOf(s, index), detail(s))) : [];
     const due = (w: WorkWatch) => ['changed', 'due'].includes(watchState(w, index, now));
     return <>
@@ -105,13 +114,14 @@ export function Watching() {
                     const activity = state !== 'changed' ? '' : updates.length > 1
                         ? t('work.sourceChanges', { count: updates.length })
                         : updates.length ? titleOf(updates[0].link, index) : activityDetail(w, w.seen, index, t);
-                    const title = titleOf(w, index);
+                    const hidden = secret(w, index);
+                    const title = shownTitle(w, index, t);
                     return <div className="work-row work-follows" key={sourceKey(w)}>
                         <button type="button" className="work-main" onClick={() => navigate({ view: 'watch', source: w })}>
                             <Eye size={17} />
                             <span className="work-row-text">
-                                <bdi>{title || t('work.unavailable')}</bdi>
-                                <small>{[distinguish(w, index), w.shelved && t('work.away'), w.note, activity, when(w.due, t)].filter(Boolean).join(' · ') || t(`work.kind.${w.kind}`)}</small>
+                                <bdi>{title}</bdi>
+                                <small>{hidden ? t(`work.kind.${w.kind}`) : [distinguish(w, index), w.shelved && t('work.away'), w.note, activity, when(w.due, t)].filter(Boolean).join(' · ') || t(`work.kind.${w.kind}`)}</small>
                             </span>
                             <span className={due(w) ? 'work-changed' : 'work-caption'}>{t(`work.state.${state}`)}</span>
                         </button>
@@ -150,8 +160,10 @@ function FollowUp({ item, receipt, act, edit }: {
 }) {
     const t = useT();
     const { index, desk, navigate, saving, openChat, schedule } = useDesk();
-    const title = titleOf(item, index);
-    const file = item.kind === 'document' && index.docs.get(item.id);
+    const hidden = secret(item, index);
+    const title = hidden ? undefined : titleOf(item, index);
+    const note = hidden ? '' : item.note;
+    const file = !hidden && item.kind === 'document' && index.docs.get(item.id);
     const updated = projectChanges(item, index);
     const old = receipt && desk.revision !== receipt.revision;
     const due = receipt?.due ?? item.due;
@@ -186,11 +198,11 @@ function FollowUp({ item, receipt, act, edit }: {
                         { weekday: 'short', day: 'numeric', month: 'long', year: 'numeric' })}</time>}
                     {!date && !receipt && (updated.length > 1 ? t('work.sourceChanges', { count: updated.length }) : t('work.state.changed'))}
                 </span>
-                <h2 tabIndex={-1} ref={focus}><bdi>{receipt ? doneLabel : title || t('work.unavailable')}</bdi></h2>
-                {receipt && <p><bdi>{title}</bdi></p>}
+                <h2 tabIndex={-1} ref={focus}><bdi>{receipt ? doneLabel : shownTitle(item, index, t)}</bdi></h2>
+                {receipt && <p><bdi>{shownTitle(item, index, t)}</bdi></p>}
                 {detail && <small><bdi>{detail}</bdi></small>}
-                {!receipt && (item.note || !updated.length) && <p dir="auto" className="work-follow-note">{item.note || reason}</p>}
-                {!receipt && item.note && !date && !updated.length && <p className="work-hint">{reason}</p>}
+                {!receipt && (note || !updated.length) && <p dir="auto" className="work-follow-note">{note || reason}</p>}
+                {!receipt && note && !date && !updated.length && <p className="work-hint">{reason}</p>}
             </div>
         </div>
         {!receipt && updated.length > 0 && <fieldset className="work-fields" disabled={saving}>
@@ -219,9 +231,9 @@ function FollowUp({ item, receipt, act, edit }: {
                 {date && <button className="work-secondary" disabled={saving} onClick={() => act('later')}>
                     <CalendarClock size={15} />{t('work.remindTomorrow')}
                 </button>}
-                <button className="work-secondary" disabled={saving} onClick={edit}>
+                {title && <button className="work-secondary" disabled={saving} onClick={edit}>
                     <Pencil size={14} />{t('work.watchEdit')}
-                </button>
+                </button>}
             </>}
         </div>
     </section>;
@@ -231,11 +243,12 @@ export function WatchEditor({ source, shelve }: { source: Source; shelve?: boole
     const t = useT();
     const { desk, index, navigate, now, save, saving, dirty, cancel, openChat, schedule } = useDesk();
     const existing = desk.watches.find((w) => sourceKey(w) === sourceKey(source));
-    const title = titleOf(source, index);
+    const hidden = secret(source, index);
+    const title = hidden ? undefined : titleOf(source, index);
     const scheduled = source.kind === 'schedule' ? index.schedules.get(source.id) : undefined;
     const [note, setNote] = useState(existing?.note ?? '');
     const [away, setAway] = useState(shelve || !!existing?.shelved);
-    const [day, setDay] = useState(() => existing?.due ? localDay(existing.due) : tomorrow());
+    const [day, setDay] = useState(() => existing?.due && !(shelve && existing.due <= Date.now()) ? localDay(existing.due) : tomorrow());
     const empty = source.kind === 'project' && !index.projects.get(source.id)?.links.length;
     const [dated, setDated] = useState(!!existing?.due || empty || !!shelve);
     const [edited, setEdited] = useState(false);
@@ -249,9 +262,16 @@ export function WatchEditor({ source, shelve }: { source: Source; shelve?: boole
     const state = existing && watchState(existing, index, now);
     const ready = state === 'due' || state === 'changed';
     const seen = observed(source, index);
+    // What the follow was already comparing with, or what was on screen when this one was started.
+    const [opened] = useState(source.kind === 'project' ? null : seen);
+    const baseline = existing && existing.due === null && state !== 'missing' ? existing.seen : opened ?? seen;
     const change = existing && changedLink(existing, index);
-    const due = dated ? new Date(day + 'T00:00:00').valueOf() : null;
-    const invalid = pendingFiles(source, index) || (dated ? !due || due <= Date.now() : seen === null || empty);
+    // A day that has come may stay on a reminder being edited, but nothing can be put away until then.
+    const sameDay = !!existing?.due && day === localDay(existing.due)
+        && (existing.due > Date.now() || !away || (existing.shelved && !shelve));
+    const due = !dated ? null : sameDay ? existing.due : new Date(day + 'T00:00:00').valueOf();
+    const past = dated && !!due && due <= Date.now() && !sameDay;
+    const invalid = pendingFiles(source, index) || (dated ? !due || past : seen === null || empty);
     const stale = (edited || shelve) && version !== current;
     const mark = () => { dirty(true); setEdited(true); };
     /** Save only over the follow-up on screen, never over a newer one from another window. */
@@ -266,8 +286,10 @@ export function WatchEditor({ source, shelve }: { source: Source; shelve?: boole
         }
     };
     const submit = () => {
-        if (invalid || saving || stale || !title || (due && due <= Date.now())) return;
-        void finish({ kind: source.kind, id: source.id, seen: seen ?? '', due, note: note.trim(), paused: false, shelved: away });
+        if (invalid || saving || stale || !title) return;
+        // A new day or a new way to follow wakes a paused one. New words don't.
+        const paused = !!existing?.paused && !shelve && due === existing.due && away === existing.shelved;
+        void finish({ kind: source.kind, id: source.id, seen: baseline ?? '', due, note: note.trim(), paused, shelved: away });
     };
     const act = async (action: FollowAction | 'undo') => {
         if (saving) return;
@@ -280,7 +302,9 @@ export function WatchEditor({ source, shelve }: { source: Source; shelve?: boole
         }
         if (!existing || !ready || (action === 'review' && seen === null)) return;
         const next = action === 'later'
-            ? { ...existing, due: new Date(tomorrow() + 'T00:00:00').valueOf(), shelved: true }
+            ? { ...existing, due: new Date(tomorrow() + 'T00:00:00').valueOf(),
+                // Putting a project away also takes it off the Projects list, which nobody asked for here.
+                shelved: source.kind !== 'project' || existing.shelved }
             : action === 'review' ? { ...existing, seen: seen!, shelved: false } : undefined;
         const key = action !== 'later' && completedKey(source, index);
         // Opening a card can still have its choice queued. Undo must refer
@@ -299,14 +323,15 @@ export function WatchEditor({ source, shelve }: { source: Source; shelve?: boole
         edit={() => setFormOpen(true)} act={(action) => void act(action)} />;
     return <section className="work-sheet">
         <span className="work-caption">{t(away ? 'work.shelve' : 'work.watch')}</span>
-        <h2><bdi>{title || t('work.unavailable')}</bdi></h2>
+        <h2><bdi>{shownTitle(source, index, t)}</bdi></h2>
         {source.kind === 'chat' && index.repeatedTitles.has(source.id) &&
             <small><bdi>{distinguish(source, index)}</bdi> · {when(index.chats.get(source.id)?.updated_at ?? null, t, true)}</small>}
-        {source.kind === 'document' && <small><bdi>{visibleName(index.docs.get(source.id)?.filepath ?? '')}</bdi></small>}
+        {source.kind === 'document' && !hidden && <small><bdi>{visibleName(index.docs.get(source.id)?.filepath ?? '')}</bdi></small>}
         {existing && <div className="work-status">
             <span>{t(`work.state.${state!}`)} {when(existing.due, t)}</span>
         </div>}
-        {change && !edited && !saving && <LinkedRow link={change} watch={false} />}
+        {!title && !hidden && existing?.note && <p dir="auto" className="work-follow-note">{existing.note}</p>}
+        {change && !hidden && !edited && !saving && <LinkedRow link={change} watch={false} />}
         {!edited && !saving && title && <div className="work-actions">
             {source.kind === 'project' && <button className="work-secondary"
                 onClick={() => navigate({ view: 'project', id: source.id })}>{t('work.reason.continueProject')}</button>}
@@ -328,8 +353,9 @@ export function WatchEditor({ source, shelve }: { source: Source; shelve?: boole
                     <span>{t('work.byDate')}<small>{t('work.dateHelp')}</small></span>
                 </label>
                 {dated && <label className="work-field">{t('work.date')}
-                    <input type="date" value={day} min={tomorrow()} required onChange={(e) => { setDay(e.target.value); mark(); }} />
+                    <input type="date" value={day} min={sameDay ? undefined : tomorrow()} required onChange={(e) => { setDay(e.target.value); mark(); }} />
                 </label>}
+                {past && <p role="alert">{t('work.futureDate')}</p>}
                 {source.kind !== 'schedule' && <label className="work-choice">
                     <input type="checkbox" checked={away} onChange={(e) => { setAway(e.target.checked); mark(); }} />
                     <span>{t('work.hideUntil')}</span>

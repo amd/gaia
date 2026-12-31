@@ -5,7 +5,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiFetch } from '../../services/api';
 import { ApiError } from '../../services/apiErrors';
-import { useWorkStore, creationPage, exchangePage, nextCreationResults } from '../../stores/workStore';
+import { rereadFollows, useWorkStore, creationPage, exchangePage, nextCreationResults } from '../../stores/workStore';
 import type { WorkDesk, WorkProject } from '../../types/api.gen';
 import { collectNewChat, takeDraftProject } from '../projectLink';
 
@@ -27,6 +27,30 @@ const accept = (body: unknown) => {
 beforeEach(() => {
     api.mockReset();
     setState({ ...useWorkStore.getInitialState(), desk: blank() });
+});
+
+describe('limits and unreadable data', () => {
+    it.each([
+        ['tasks', 5001], ['projects', 501], ['watches', 501],
+    ] as const)('names the limit on %s before asking the server', async (field, n) => {
+        const full = (desk: WorkDesk) => ({ ...desk, [field]: Array.from({ length: n }, (_, i) => ({ id: String(i), links: [] })) }) as unknown as WorkDesk;
+        expect(await getState().save(full, 'task')).toBe(false);
+        expect(getState().problem).toBe(field);
+        expect(api).not.toHaveBeenCalled();
+    });
+
+    it('offers a fresh start only for a record this version cannot read', async () => {
+        api.mockRejectedValueOnce(new ApiError('x', 500, 'x', null));
+        await getState().load();
+        expect(getState().problem).toBe('load');
+        api.mockRejectedValueOnce(new ApiError('x', 500, 'x', 'unreadable'));
+        await getState().load();
+        expect(getState().problem).toBe('unreadable');
+        api.mockResolvedValueOnce(blank());
+        await getState().startFresh();
+        expect(api).toHaveBeenLastCalledWith('POST', '/my-work/set-aside');
+        expect(getState()).toMatchObject({ problem: null, desk: { projects: [] }, loading: false });
+    });
 });
 
 describe('edits shared by windows', () => {
@@ -99,7 +123,38 @@ describe('edits shared by windows', () => {
         expect(getState()).toMatchObject({ loading: false, desk: { choices: ['code'], revision: 1 } });
     });
 
+    it('sends a card choice again on the newer copy instead of calling it a conflict', async () => {
+        api.mockRejectedValueOnce(reject(409)).mockResolvedValueOnce({ ...blank(), revision: 4, choices: ['theirs'] })
+            .mockImplementationOnce((_method, _url, body) => accept(body));
+        expect(await getState().save(add('mine'), 'feedback')).toBe(true);
+        expect(getState()).toMatchObject({ problem: null, desk: { revision: 5, choices: ['mine', 'theirs'] } });
+    });
+
+    it('keeps the project of an unsent message for the next start', async () => {
+        localStorage.setItem('gaia:draft:new-chat', 'Plan the trip');
+        setState({ draftProject: 'p' });
+        vi.resetModules();
+        expect((await import('../../stores/workStore')).useWorkStore.getState().draftProject).toBe('p');
+        setState({ draftProject: null });
+        vi.resetModules();
+        expect((await import('../../stores/workStore')).useWorkStore.getState().draftProject).toBeNull();
+        localStorage.clear();
+    });
+
+    it('forgets the project of an emptied message instead of giving it to a later one', async () => {
+        localStorage.setItem('gaia:draft:new-chat', 'Plan the trip');
+        setState({ draftProject: 'p' });
+        for (const words of ['', 'Something unrelated']) {
+            if (words) localStorage.setItem('gaia:draft:new-chat', words);
+            else localStorage.removeItem('gaia:draft:new-chat');
+            vi.resetModules();
+            expect((await import('../../stores/workStore')).useWorkStore.getState().draftProject).toBeNull();
+        }
+        localStorage.clear();
+    });
+
     it('pauses edits after a conflict until the user reloads, without writing over another window', async () => {
+        setState({ request: { tab: 'projects' } });
         api.mockRejectedValueOnce(reject(409));
         expect(await Promise.all([getState().save(add('code')), getState().save(add('travel'))])).toEqual([false, false]);
         expect(getState().problem).toBe('conflict');
@@ -113,6 +168,104 @@ describe('edits shared by windows', () => {
         expect(getState().desk).toEqual({ ...latest, revision: 3, choices: ['invoice'] });
     });
 
+    it('reads the newer copy once My work is closed, so reminders and saves work again', async () => {
+        setState({ request: { tab: 'projects' } });
+        api.mockRejectedValueOnce(reject(409));
+        expect(await getState().save(add('code'))).toBe(false);
+        api.mockResolvedValueOnce({ ...blank(), projects: [original], revision: 2 });
+        getState().close();
+        await vi.waitFor(() => expect(getState()).toMatchObject({ problem: null, request: null, desk: { revision: 2 } }));
+    });
+
+    it('reads the newer copy when a save fails after My work was closed', async () => {
+        setState({ request: { tab: 'projects' } });
+        api.mockRejectedValueOnce(reject(409)).mockResolvedValueOnce({ ...blank(), revision: 2 });
+        const saving = getState().save(add('code'));
+        getState().close();
+        expect(await saving).toBe(false);
+        await vi.waitFor(() => expect(getState()).toMatchObject({ problem: null, desk: { revision: 2 } }));
+    });
+
+    const watch = { kind: 'chat' as const, id: 'c', note: '', seen: '', due: null, paused: false, shelved: false };
+    it('waits for a save before reading the follows again', async () => {
+        const desk = { ...blank(), watches: [watch] };
+        setState({ desk });
+        let land!: (d: unknown) => void;
+        api.mockReturnValueOnce(new Promise(done => { land = done; })).mockResolvedValueOnce({ ...desk, watches: [], revision: 2 });
+        const saving = getState().save(add('code'));
+        const reading = rereadFollows();
+        await vi.waitFor(() => expect(api).toHaveBeenCalledOnce());
+        land({ ...desk, revision: 1 });
+        await Promise.all([saving, reading]);
+        expect(getState().desk).toMatchObject({ revision: 2, watches: [] });
+    });
+
+    it('keeps saying a change was not saved when a chat is deleted', async () => {
+        setState({ desk: { ...blank(), watches: [watch] }, problem: 'save' });
+        api.mockResolvedValueOnce({ ...blank(), revision: 1 });
+        await rereadFollows();
+        expect(getState()).toMatchObject({ problem: 'save', desk: { revision: 1, watches: [] } });
+    });
+
+    it('reads the follows after a chat goes even when the last read failed or is the first', async () => {
+        setState({ desk: { ...blank(), watches: [watch] }, problem: 'load' });
+        api.mockResolvedValueOnce({ ...blank(), revision: 1 });
+        await rereadFollows();
+        expect(getState()).toMatchObject({ problem: null, desk: { watches: [] } });
+
+        setState({ desk: null });
+        api.mockResolvedValueOnce({ ...blank(), watches: [watch] }).mockResolvedValueOnce({ ...blank(), revision: 1 });
+        const first = getState().load();
+        await Promise.all([first, rereadFollows()]);
+        expect(getState().desk?.watches).toEqual([]);
+    });
+
+    it('does not bring the message back when a retry was saved meanwhile', async () => {
+        const desk = { ...blank(), watches: [watch] };
+        setState({ desk, problem: 'save' });
+        let answer!: (d: unknown) => void;
+        api.mockReturnValueOnce(new Promise(done => { answer = done; }));
+        const reading = rereadFollows();
+        await vi.waitFor(() => expect(api).toHaveBeenCalledOnce());
+        api.mockResolvedValueOnce({ ...desk, projects: [original], revision: 1 });
+        expect(await getState().save(add('code'))).toBe(true);
+        api.mockResolvedValueOnce({ ...desk, projects: [original], revision: 1 });
+        answer(desk);
+        await reading;
+        expect(getState()).toMatchObject({ problem: null, desk: { revision: 1 } });
+    });
+
+    it('reads the follows again when a failed save interrupted the first read', async () => {
+        setState({ desk: { ...blank(), watches: [watch] } });
+        let answer!: (d: unknown) => void;
+        api.mockReturnValueOnce(new Promise(done => { answer = done; }));
+        const reading = rereadFollows();
+        await vi.waitFor(() => expect(api).toHaveBeenCalledOnce());
+        api.mockRejectedValueOnce(new Error('offline'));
+        expect(await getState().save(add('code'))).toBe(false);
+        api.mockResolvedValueOnce({ ...blank(), revision: 1 });
+        answer({ ...blank(), revision: 1 });
+        await reading;
+        expect(getState()).toMatchObject({ problem: 'save', desk: { revision: 1, watches: [] } });
+    });
+
+    it('leaves a conflict on an open page for the person to settle', async () => {
+        setState({ desk: { ...blank(), watches: [watch] }, problem: 'conflict', request: { tab: 'projects' } });
+        await rereadFollows();
+        expect(api).not.toHaveBeenCalled();
+        expect(getState().problem).toBe('conflict');
+    });
+
+    it('reads the newer copy when a card is used before a late conflict', async () => {
+        setState({ request: { tab: 'projects' } });
+        api.mockRejectedValueOnce(reject(409)).mockResolvedValue({ ...blank(), revision: 2 });
+        const saving = getState().save(add('code'));
+        getState().close();
+        const card = getState().save(d => ({ ...d, dismissed: ['a'] }), 'feedback');
+        await Promise.all([saving, card]);
+        await vi.waitFor(() => expect(getState()).toMatchObject({ problem: null, desk: { revision: 2 } }));
+    });
+
     it('puts one task change on top of what another window saved', async () => {
         const latest = { ...blank(), projects: [original], revision: 2 };
         api.mockRejectedValueOnce(reject(409)).mockResolvedValueOnce(latest)
@@ -123,6 +276,7 @@ describe('edits shared by windows', () => {
     });
 
     it('stops after one more try and asks for a reload when the other window keeps saving', async () => {
+        setState({ request: { tab: 'tasks' } });
         api.mockRejectedValueOnce(reject(409)).mockResolvedValueOnce({ ...blank(), revision: 2 }).mockRejectedValueOnce(reject(409));
         expect(await getState().save(add('invoice'), 'task')).toBe(false);
         expect(getState().problem).toBe('conflict');

@@ -9,6 +9,7 @@ The hub is :class:`FakeHub`, filled by the real ``publish_skill`` path, so the
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 import sys
@@ -26,6 +27,7 @@ if str(UTIL_DIR) not in sys.path:
     sys.path.insert(0, str(UTIL_DIR))
 
 import publish_skills as ps  # noqa: E402  (path set above)
+import verify_published_skills as vps  # noqa: E402
 
 pytestmark = pytest.mark.usefixtures("user_terminal")
 
@@ -54,6 +56,13 @@ def skills_dir(tmp_path):
     root.mkdir()
     for name in ("summarize", "rss-digest"):
         shutil.copytree(REPO_ROOT / "hub" / "skills" / name, root / name)
+        manifest = root / name / "SKILL.md"
+        manifest.write_text(
+            manifest.read_text("utf-8").replace(
+                "  gaia:\n", "  gaia:\n    min_gaia_version: 0.28.2\n"
+            ),
+            "utf-8",
+        )
     return root
 
 
@@ -295,3 +304,129 @@ def test_every_repo_skill_is_discovered():
         p.parent.name for p in (REPO_ROOT / "hub" / "skills").glob("*/SKILL.md")
     }
     assert found == expected and len(found) >= 17
+
+
+def test_missing_held_skills_stop_the_release(skills_dir, monkeypatch):
+    from gaia.skills.errors import SkillValidationError
+
+    monkeypatch.setattr(vps, "DEFAULT_SKILLS_DIR", skills_dir)
+    with pytest.raises(SkillValidationError, match="log-triage"):
+        ps.discover(skills_dir, [])
+
+
+@pytest.mark.parametrize(
+    ("name", "held", "live"),
+    [
+        ("log-triage", "1.2.5", "1.2.3"),
+        ("report-from-sources", "1.1.3", "1.1.0"),
+        ("send-email", "1.0.2", "1.0.1"),
+        ("slide-decks", "1.0.5", "1.0.1"),
+    ],
+)
+def test_release_keeps_a_working_signed_version_and_verifies_it(
+    name, held, live, tmp_path, hub, fetch, publish_to_hub
+):
+    source = ps.DEFAULT_SKILLS_DIR / name
+    previous = tmp_path / "served" / name
+    previous.mkdir(parents=True)
+    header = f"---\nname: {name}\ndescription: Old skill\nversion: {live}\n"
+    (previous / "SKILL.md").write_text(
+        header
+        + "metadata:\n  gaia:\n    security_tier: community\n---\nUse this skill.\n",
+        "utf-8",
+    )
+    publish_to_hub(previous)
+    runner = Runner()
+    for dry_run in (False, True):
+        outcome = _process(source, hub, fetch, runner, dry_run=dry_run)
+        assert outcome.status == ps.STATUS_HELD
+        assert outcome.version == held and live in outcome.detail
+    assert not runner.calls
+
+    def verify():
+        (check,) = vps.run(
+            ps.DEFAULT_SKILLS_DIR,
+            hub.BASE_URL,
+            [name],
+            fetcher=hub.fetcher,
+            cache_path=tmp_path / "catalogue.json",
+        )
+        return check
+
+    check = verify()
+    assert check.ok and check.version == live and "AMD-signed" in check.detail
+    index = f"{hub.BASE_URL}/index.json"
+    catalogue = json.loads(hub.objects[index])
+    catalogue["agents"][0]["latest_version"] = held
+    hub.objects[index] = json.dumps(catalogue).encode()
+    assert _process(source, hub, fetch, runner, dry_run=True).status == ps.STATUS_FAILED
+    catalogue["agents"] = []
+    hub.objects[index] = json.dumps(catalogue).encode()
+    assert _process(source, hub, fetch, runner).status == ps.STATUS_FAILED
+    hub.rebuild_index()
+    for url in list(hub.objects):
+        if url.endswith(".zip"):
+            del hub.objects[url]
+    assert not verify().ok
+    assert _process(source, hub, fetch, runner).status == ps.STATUS_FAILED
+    assert not runner.calls
+
+
+def test_held_download_must_support_the_old_core(
+    tmp_path, hub, fetch, publish_to_hub, monkeypatch
+):
+    monkeypatch.setattr("gaia.version.__version__", "0.28.3")
+    old = tmp_path / "log-triage"
+    old.mkdir()
+    (old / "SKILL.md").write_text(
+        "---\nname: log-triage\ndescription: Old skill\nversion: 1.2.3\n"
+        "metadata:\n  gaia:\n    security_tier: community\n"
+        "    min_gaia_version: 0.28.3\n---\nUse this skill.\n",
+        "utf-8",
+    )
+    publish_to_hub(old)
+    runner = Runner()
+    outcome = _process(
+        ps.DEFAULT_SKILLS_DIR / old.name, hub, fetch, runner, dry_run=True
+    )
+    assert outcome.status == ps.STATUS_FAILED
+    assert "0.28.2" in outcome.detail and "0.28.3" in outcome.detail
+    assert not runner.calls
+
+
+def test_new_publications_need_a_compatible_minimum(
+    tmp_path, hub, fetch, publish_to_hub
+):
+    directory = tmp_path / "summarize"
+    shutil.copytree(ps.DEFAULT_SKILLS_DIR / "summarize", directory)
+    runner = Runner()
+    outcome = _process(directory, hub, fetch, runner)
+    assert outcome.status == ps.STATUS_FAILED
+    assert "min_gaia_version" in outcome.detail
+    publish_to_hub(directory)
+    assert _process(directory, hub, fetch, runner).status == ps.STATUS_SKIPPED
+    manifest = directory / "SKILL.md"
+    manifest.write_text(
+        manifest.read_text("utf-8").replace(
+            "  gaia:\n", "  gaia:\n    min_gaia_version: 0.28.3\n"
+        ),
+        "utf-8",
+    )
+    assert _process(directory, hub, fetch, runner).status == ps.STATUS_FAILED
+    assert not runner.calls
+
+
+def test_future_skill_version_needs_a_fresh_compatibility_decision(
+    tmp_path, hub, fetch
+):
+    directory = tmp_path / "log-triage"
+    shutil.copytree(ps.DEFAULT_SKILLS_DIR / "log-triage", directory)
+    manifest = directory / "SKILL.md"
+    manifest.write_text(
+        manifest.read_text("utf-8").replace("version: 1.2.5", "version: 1.2.6"),
+        "utf-8",
+    )
+    runner = Runner()
+    outcome = _process(directory, hub, fetch, runner)
+    assert outcome.status == ps.STATUS_FAILED and "1.2.6" in outcome.detail
+    assert not runner.calls

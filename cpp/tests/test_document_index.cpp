@@ -929,13 +929,14 @@ TEST(DocumentIndexTest, ADamagedPageIsNamedAndTheRestIsSearched) {
     NoPdftotextOnPath path;
     TempDir d;
     const std::string pdf = (d.path / "report.pdf").string();
-    std::ofstream(pdf, std::ios::binary) << test::pdfWithDamagedPages(25, {23}, {}, {24});
+    std::ofstream(pdf, std::ios::binary) << test::pdfWithDamagedPages(25, {23}, {}, {24}, {5});
     DocumentIndex idx({}, "", {}, true);
     ToolRegistry registry;
     idx.registerTools(registry);
     const json indexed = registry.executeTool("index_document", {{"path", pdf}});
     ASSERT_EQ(indexed.value("status", ""), "success") << indexed.dump();
     EXPECT_EQ(indexed["indexed"][0].value("pages_damaged", ""), "23") << indexed.dump();
+    EXPECT_EQ(indexed["indexed"][0].value("pages_partly_read", ""), "5") << indexed.dump();
     EXPECT_EQ(indexed["indexed"][0].value("pages_without_text", ""), "24") << indexed.dump();
     EXPECT_NE(indexed.value("note", "").find("not blank"), std::string::npos) << indexed.dump();
     // Said whether or not the search found something: the answer may be on that page.
@@ -944,17 +945,24 @@ TEST(DocumentIndexTest, ADamagedPageIsNamedAndTheRestIsSearched) {
         ASSERT_EQ(found["pages_damaged"].size(), 1u) << found.dump();
         EXPECT_EQ(found["pages_damaged"].begin().value(), "23");
         EXPECT_NE(found.value("note", "").find("pages_damaged"), std::string::npos) << found.dump();
+        ASSERT_EQ(found["pages_partly_read"].size(), 1u) << found.dump();
+        EXPECT_EQ(found["pages_partly_read"].begin().value(), "5");
+        EXPECT_NE(found.value("note", "").find("may be incomplete"), std::string::npos) << found.dump();
     }
+    const json kept = registry.executeTool("query_documents", {{"query", "Marker5."}, {"literal", true}});
+    EXPECT_EQ(kept.value("count", 0), 1) << "what a partly read page kept is searched: " << kept.dump();
     EXPECT_FALSE(registry.executeTool("query_documents", {{"query", "Marker25"}, {"file", "other"}}).contains("pages_damaged"));
     const json listed = registry.executeTool("list_indexed_documents", json::object());
     EXPECT_EQ(listed["documents"][0].value("pages_damaged", ""), "23") << listed.dump();
     const auto coverage = idx.pageCoverage(pdf, idx.exportRevision(pdf), 1u << 20);
     EXPECT_EQ(coverage.damaged, "23");
+    EXPECT_EQ(coverage.partlyRead, "5");
     EXPECT_EQ(coverage.withoutText, "24");
     EXPECT_THROW(DocumentIndex::extractPages(pdf), std::runtime_error) << "a caller that can't report it";
     std::ofstream(pdf, std::ios::binary) << test::pdfWithDamagedPages(25, {});
     EXPECT_FALSE(registry.executeTool("index_document", {{"path", pdf}}).contains("note"));
     EXPECT_TRUE(idx.damagedPages(pdf).empty());
+    EXPECT_TRUE(idx.partlyReadPages(pdf).empty());
     // Damage beside blank pages only is damage, not a scan.
     std::ofstream(pdf, std::ios::binary) << test::pdfWithDamagedPages(2, {1}, {}, {2});
     const json none = registry.executeTool("index_document", {{"path", pdf}});

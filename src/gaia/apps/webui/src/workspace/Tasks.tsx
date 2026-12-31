@@ -95,6 +95,8 @@ export function Tasks({ project }: { project?: WorkProject }) {
             && matches(task.title, task.owner, task.notes, index.projects.get(task.project_id)?.name,
                 taskDay(task) ?? '', task.planned_date ?? ''));
     }, [desk.tasks, projects, search, index]);
+    const withheld = !project && ready && index.library === 'ready' && !search && desk.projects.some(p => !p.archived && !projects.includes(p)
+        && desk.tasks?.some(task => task.project_id === p.id && task.status !== 'done'));
     const agenda = useMemo(() => tasks.map(task => taskTiming(held.get(task.id)?.place ?? task, now)), [tasks, held, now]);
     const rows = useMemo(() => {
         const listed = agenda.filter(row => includes(filter, row));
@@ -189,7 +191,7 @@ export function Tasks({ project }: { project?: WorkProject }) {
             <Heading>{t('work.tab.tasks')}</Heading>
             <TaskProgress tasks={tasks} />
         </div>
-        {!project?.archived && !search && <QuickTask project={project} projects={projects} onAdded={(task, filed) => {
+        {!project?.archived && !search && <QuickTask project={project} onAdded={(task, filed) => {
             // Only leave the view the task was written in. A view chosen since then stays.
             setFilter(current => current === filter && !includes(filter, taskTiming(task, now)) ? 'open' : current);
             setFresh(list => [task.id, ...list]);
@@ -201,7 +203,7 @@ export function Tasks({ project }: { project?: WorkProject }) {
         }} />}
         {checking && (!ready || !tasks.length) && <p className="work-hint" role="status">{t('work.task.checking')}</p>}
         {!tasks.length ? !project && !checking && (search ? <p className="work-hint">{t('work.task.noMatches')}</p>
-            : <Blank print="planner">{t('work.task.start')}</Blank>) : <>
+            : !withheld && <Blank print="planner">{t('work.task.start')}</Blank>) : <>
             {shown.length > 1 && <div className="work-task-filters" role="group" aria-label={t('work.task.show')}>
                 {shown.map(f => <button type="button" key={f} aria-pressed={filter === f}
                     onClick={() => { setFilter(f); setSteps([]); setFresh([]); }}>
@@ -243,6 +245,7 @@ export function Tasks({ project }: { project?: WorkProject }) {
                 }}
             </WorkList>
         </>}
+        {withheld && <p className="work-hint">{t('work.task.withheld')}</p>}
         {recent && <div className="work-task-undo">
             <span role="status"><bdi>{recent.after.title}</bdi> · {t(recent.before ? `work.task.${recent.after.status}` : 'work.task.added')}</span>
             <button type="button" // The second press of a double-click must not take back another change.

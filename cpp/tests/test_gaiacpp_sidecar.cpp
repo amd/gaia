@@ -7941,7 +7941,7 @@ TEST_F(GaiacppSidecar, AnAttachedPdfWithADamagedPageIsReadAndThePageIsNamed) {
     fs::create_directories(up);
     fs::create_directories(root_ / "emptybin");
     const fs::path pdf = up / "report.pdf";
-    std::ofstream(pdf, std::ios::binary) << gaia::test::pdfWithDamagedPages(25, {23});
+    std::ofstream(pdf, std::ios::binary) << gaia::test::pdfWithDamagedPages(25, {23}, {}, {}, {4});
     mock().pushResponse(answerReply("Done."));
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"PATH", (root_ / "emptybin").string()}}));
     Turn t(port_, queryBody("run-idx-damaged", "check the file",
@@ -7954,7 +7954,9 @@ TEST_F(GaiacppSidecar, AnAttachedPdfWithADamagedPageIsReadAndThePageIsNamed) {
     const json& data = events[idx]["data"];
     EXPECT_EQ(data.value("status", ""), "ok") << data.dump();
     EXPECT_EQ(data["indexed"][0].value("pages_damaged", ""), "23") << data.dump();
-    EXPECT_NE(data.value("summary", "").find("page 23 is damaged and couldn't be read"), std::string::npos) << data.dump();
+    EXPECT_EQ(data["indexed"][0].value("pages_partly_read", ""), "4") << data.dump();
+    EXPECT_NE(data.value("summary", "").find("page 23 is damaged and couldn't be read, and page 4 is damaged and only partly read"),
+              std::string::npos) << data.dump();
 }
 #endif
 
@@ -9517,6 +9519,7 @@ public:
         on("checkUrl", [](const json&, int&) { return json{{"refusal", ""}}; });
         on("origin", [this](const json&, int&) { return json{{"tabId", "t1"}, {"origin", site.load()}}; });
         on("navigate", [](const json&, int&) { return json{{"tabId", "t1"}, {"url", kPage}}; });
+        on("reopen", [](const json&, int&) { return json{{"reloaded", false}}; });
         on("dialog", [](const json&, int&) { return json{{"released", true}}; });
         on("evaluate", [this, reads, frames](const json&, int&) {
             const json& elements = reads[(std::min)(static_cast<size_t>(evaluations++), reads.size() - 1)];

@@ -9,6 +9,8 @@ import { NewChat, type ChatOrigin } from './components/NewChat';
 import { enqueueFirst } from './utils/messageQueue';
 import { ModelNeededDialog } from './components/ModelNeededDialog';
 import { LogsDialog } from './components/LogsDialog';
+import { FeedbackDialog } from './components/FeedbackDialog';
+import { FeedbackPrompt } from './components/FeedbackPrompt';
 import { ShortcutsDialog } from './components/ShortcutsDialog';
 import { SetupScreen } from './components/SetupScreen';
 import { GoBackOffer } from './components/setup/GoBackOffer';
@@ -25,8 +27,9 @@ import { NotificationPopover } from './components/NotificationPopover';
 import { FlagshipAgentNotice } from './components/FlagshipAgentNotice';
 import { HarnessNotice } from './components/HarnessNotice';
 import { WhatsNew } from './components/WhatsNew';
-import { useWorkStore } from './stores/workStore';
-import { collectNewChat } from './workspace/projectLink';
+import { UnsavedNotice } from './workspace/UnsavedNotice';
+import { leaveWork, rereadFollows, useWorkStore } from './stores/workStore';
+import { collectNewChat, takeDraftProject } from './workspace/projectLink';
 import { useWorkAccess } from './workspace/useWork';
 import { BrowserPane } from './components/browser-pane/BrowserPane';
 import { ArtifactPane } from './components/artifact-pane/ArtifactPane';
@@ -783,6 +786,7 @@ function App() {
                 if (handleDeviceEvent(data)) return;
                 if (data.type === 'session_deleted' && data.session_id) {
                     useChatStore.getState().closeDeletedSession(data.session_id);
+                    void rereadFollows();
                     return;
                 }
                 if (data.type === 'set_active_session' && data.session_id
@@ -997,6 +1001,8 @@ function App() {
             setDraftText('');
             setNewChatSeed((n) => n + 1);
         }
+        // The project stays while someone rewrites the message, not for the next one.
+        if (!useWorkStore.getState().drafting && !readDraft(NEW_CHAT_DRAFT_KEY)) takeDraftProject();
         const store = useChatStore.getState();
         const outgoing = store.currentSessionId;
         // The caller may be inserting a skill into the same box.
@@ -1035,7 +1041,7 @@ function App() {
     }, [leavePendingComposer, setCurrentSession, setMessages]);
 
     // ── Desktop tray: its icon follows this window; its menu acts here ──
-    const openChatFromTray = useCallback((id: string) => {
+    const openChatFromTray = useCallback((id: string) => leaveWork(() => {
         const store = useChatStore.getState();
         store.closeSettings();
         if (id !== store.currentSessionId) {
@@ -1043,7 +1049,7 @@ function App() {
             setMessages([]);
         }
         setCurrentSession(id);
-    }, [setCurrentSession, setMessages]);
+    }), [setCurrentSession, setMessages]);
     const openChatFromNotification = useCallback((id: string) => {
         const store = useChatStore.getState();
         store.setShowMemoryDashboard(false);
@@ -1065,10 +1071,10 @@ function App() {
         setNewChatSeed((n) => n + 1);
         return true;
     }, [newChat]);
-    const newChatFromTray = useCallback(() => {
+    const newChatFromTray = useCallback(() => leaveWork(() => {
         useChatStore.getState().closeSettings();
         newChat();
-    }, [newChat]);
+    }), [newChat]);
     // Settings would change what setup is choosing, so it waits with New chat.
     const setupOnScreen = setup.state === 'needed' || setup.state === 'addingLocal' || setup.state === 'upgrading' || setupAgain;
     useTrayBridge({
@@ -1440,6 +1446,7 @@ function App() {
                         </button>
                     </div>
                 )}
+                <UnsavedNotice />
                 {storageFull && <div className="app-notice" role="alert">{t('newChat.unsavedStorage')}</div>}
                 {browserDraft && waitingForPage && browserDraft !== currentSessionId && !createError && (
                     <div className="app-notice page-return" role="status">
@@ -1465,7 +1472,7 @@ function App() {
             {paneApi && <BrowserPane api={paneApi} />}
             {!showMemoryDashboard && !showSchedules && <ArtifactPane />}
 
-            {showMyWork && <Suspense fallback={null}><MyWork onOpen={openChatFromNotification} onPrepare={prepareProject} /></Suspense>}
+            {showMyWork && <Suspense fallback={null}><MyWork onOpen={openChatFromNotification} onPrepare={prepareProject} onDraft={newChat} /></Suspense>}
             {showSchedules && <Suspense fallback={null}><ScheduleManager /></Suspense>}
             {showDocLibrary && <Suspense fallback={null}><DocumentLibrary /></Suspense>}
             {showFileBrowser && <Suspense fallback={null}><FileBrowser onStartChat={(prompt, ids) => startChat(prompt, undefined, ids)} /></Suspense>}
@@ -1489,6 +1496,8 @@ function App() {
             {settingsSection && <SettingsDialog onUseSkill={useSkill} />}
             <ModelNeededDialog />
             <LogsDialog />
+            <FeedbackPrompt />
+            <FeedbackDialog />
             {showShortcuts && <ShortcutsDialog onClose={() => setShowShortcuts(false)} />}
             <UpdateIndicator />
             {createError && (

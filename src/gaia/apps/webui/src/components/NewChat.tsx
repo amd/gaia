@@ -444,7 +444,7 @@ export function NewChat({ onSend, onWorkChat, onPrefillUsed, onFilesAdded, initi
     const hasProject = useWorkStore(s => !!s.draftProject);
     useEffect(() => {
         useWorkStore.setState({ drafting });
-        if (!drafting || draftPrivate) takeDraftProject();
+        if (draftPrivate) takeDraftProject();
         return () => useWorkStore.setState({ drafting: false });
     }, [drafting, draftPrivate]);
     useLayoutEffect(() => {

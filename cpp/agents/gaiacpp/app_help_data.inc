@@ -942,6 +942,13 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"agent_ui",
+     "What you can do \342\200\272 The app itself \342\200\272 Tell the GAIA team",
+     "Send a bug or an idea from the button at the top of the sidebar. Add a screenshot of GAIA, images or documents if they help. You see exactly what goes and can leave any of it out. After an unexpected error GAIA offers it by itself.\n"
+         "\n"
+         "**Good for:** getting something fixed without leaving the app. \302\267 Send feedback",
+     "",
+     ""},
+    {"agent_ui",
      "What you can do \342\200\272 The app itself \342\200\272 Always there",
      "GAIA sits in the system tray and keeps working when you close the window. Its icon shows whether it is answering, waiting for you, or idle.\n"
          "\n"
@@ -1734,9 +1741,12 @@ constexpr SectionEntry kSections[] = {
          "GAIA says it can't read it instead of answering from its old text.\n"
          "\n"
          "If some pages of a PDF are damaged, GAIA reads the others and names the pages it\n"
-         "couldn't read. On a Mac, or a PC with `pdftotext` installed, such a page may be\n"
-         "listed as having no text instead. To get those pages too, save a new copy of\n"
-         "the PDF from a viewer, or get it again from its source.\n"
+         "couldn't read. When only part of a page can be read, GAIA keeps that part and\n"
+         "says the page was only partly read, so check that page yourself before you rely\n"
+         "on a number or a total from it. On a Mac, or a PC with `pdftotext` installed, a\n"
+         "damaged page may be listed as having no text, or not be named at all. To get\n"
+         "the missing text, save a new copy of the PDF from a viewer, or get it again from\n"
+         "its source.\n"
          "\n"
          "If the PDF reader times out, split the file into smaller PDFs and try again.\n"
          "If it stops with an exit code, open the PDF in a viewer, save a new copy\n"
@@ -2185,6 +2195,11 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"agent_ui",
+     "Documents, files and history \342\200\272 Keep a file or folder unchanged",
+     "Name the file or folder in your message, such as *\"Don't change anything in tests/\"* or *\"Don't change anything in tests/ except conftest.py\"*. GAIA refuses to write there for that request. *\"Leave tests/ alone\"* works too. A file you ask it to write by path still gets written: *\"Save the result to data/clean.csv. Don't change data/\"* saves that one file. If a script it runs changes one of those files anyway, the answer names the file. To lift it while GAIA is working, say so, such as *\"You can change tests/ after all\"*; only mentioning the folder keeps it. A rule with a condition, such as *\"unless you have to\"*, leaves the choice to GAIA. Name the path: GAIA doesn't enforce *\"don't change the tests\"* without one. *\"Don't delete anything in src/\"* doesn't block anything either, because GAIA may still need to edit those files; say *\"don't change\"* to keep them as they are. The rule covers one request, so repeat it in your next message if you still want it.",
+     "",
+     ""},
+    {"agent_ui",
      "Documents, files and history \342\200\272 Undo a turn",
      "Before GAIA changes a file, it saves a copy. When a turn changed files, its answer shows **Review changes** and **Undo this turn**. Undo asks you to confirm, then puts back the files GAIA edited itself. When the turn ran something Undo can't put back, the answer adds a small note, in the same words as its steps, such as **Undo doesn't cover this: Ran 1 command** or **Saved a draft in your mailbox**; click it to see everything that stays. It also lists what changed in GAIA's memory and automations: a memory it erased, one you asked it to save, or a reminder it set, changed, paused or removed. Where you can still change it, the note says where.",
      "",
@@ -2293,18 +2308,18 @@ constexpr SectionEntry kSections[] = {
          "1. Open **My work \342\206\222 Projects \342\206\222 New project**. Give it a name and a **Next step**, such as \342\200\234Decide whether to extend the beta.\342\200\235 Select the chats and library files you want to keep together. You can also choose **Review group** when GAIA notices that chats share a library file. Review the sources before you save.\n"
          "2. In the mixed chat, choose **Save exchange to project** under the answer about the date. To keep a whole chat instead, open its sidebar menu and choose **Add to project**.\n"
          "3. Open the project and choose **Start a chat**. Review the question. Choose any notes, excerpts or documents you want to include. Clear **Keep the new chat in this project** if this conversation should stand alone.\n"
-         "4. Choose **Put in composer**. Check the text, files and model before you send. Linking a chat to a project does not give the model every message in that project.\n"
+         "4. Choose **Continue in new chat**. Check the text, files and model before you send. Linking a chat to a project does not give the model every message in that project.\n"
          "\n"
-         "If the message box is already in use, finish that draft or clear it first. To put a finished project away, open **More project actions \342\206\222 Archive**. You can bring it back from **My work \342\206\222 Archive \342\206\222 Restore**. Archiving also stops following the project.\n"
+         "If the message box is already in use, finish that draft or clear it first. To put a finished project away, open **More project actions \342\206\222 Archive**. You can bring it back from **My work \342\206\222 Archive \342\206\222 Restore**. A reminder on the project waits in the archive too, and returns when you restore it.\n"
          "\n"
          "When a **Next step** is ready to act on, open the project and choose **Make it a task**. The step moves to the project\342\200\231s task list.",
      "",
      ""},
     {"agent_ui",
      "Documents, files and history \342\200\272 My work \342\200\272 Track tasks across projects",
-     "Open **My work \342\206\222 Tasks**, type in **Add a task** and press **Enter**. The box is ready for the next one at once, and the task joins your list as soon as it is saved. If that takes a moment, GAIA shows what it is saving. A title is enough. Beside it, choose **Today** or **Tomorrow**, or pick a project. Otherwise the task goes into **My tasks**. You can rename that list. If you archive it, your next task there brings it back. A project you pick stays picked for the next task. You can add tasks the same way inside a project. What you just added sits under **Added** at the top until you next open the list. If a task can\342\200\231t be saved, GAIA keeps your words and shows **Try again**, even if you have moved to another tab. A task from a project with a private chat never moves to another project.\n"
+     "Open **My work \342\206\222 Tasks**, type in **Add a task** and press **Enter**. The box is ready for the next one at once, and the task joins your list as soon as it is saved. If that takes a moment, GAIA shows what it is saving. A title is enough. Beside it, choose **Today** or **Tomorrow**, or pick a project. Otherwise the task goes into **My tasks**. You can rename that list. If you archive it, your next task there brings it back. A project you pick stays picked for the next task. You can add tasks the same way inside a project. What you just added sits under **Added** at the top until you next open the list. If a task can\342\200\231t be saved, GAIA keeps your words until you quit and shows **Try again**, even if you have moved to another tab. If you have already closed My work, a line above your chat says so. A task from a project with a private chat never moves to another project.\n"
          "\n"
-         "For a deadline, an owner or notes, choose **Add with details** (the **\342\213\257** button). Your typed words come with you. Owner, status and notes are under **More details**.",
+         "For a deadline, an owner or notes, choose **Add with details** (the **\342\213\257** button). Your typed words come with you. Owner, status and notes are under **More details**. Save a task or project before you quit GAIA; unlike a chat message, a form you haven\342\200\231t saved doesn\342\200\231t come back.",
      "",
      ""},
     {"agent_ui",
@@ -2322,11 +2337,16 @@ constexpr SectionEntry kSections[] = {
      "Documents, files and history \342\200\272 My work \342\200\272 Follow a chat, project or file",
      "Open a chat\342\200\231s menu and choose **Follow**. For a project or library file, open **My work \342\206\222 Following \342\206\222 Follow something**.\n"
          "\n"
-         "- **For a date**, choose **On a date I choose** and write a note such as \342\200\234Return the signed school form.\342\200\235 You can keep it out of suggestions until then. On return, open the source, move it to **Tomorrow**, or choose **Done**. **Undo** restores the reminder.\n"
-         "- **For a change**, follow a chat\342\200\231s message count or run status, a file\342\200\231s library record, or the sources linked to a project. An update such as \342\200\2342 more messages\342\200\235 tells you why a chat came back. If several sources changed, check the list before marking them all reviewed. You keep following them.\n"
-         "- **While you\342\200\231re writing**, the small number beside **My work** opens the updates ready for review. Everything you follow is in **Following**, including when home suggestions are off. To pause or stop following something, open it and choose **Edit** if the reminder is showing.\n"
+         "- **For a date**, choose **On a date I choose** and write a note such as \342\200\234Return the signed school form.\342\200\235 You can keep it out of suggestions until then. On return, open the source, move it to **Tomorrow**, or choose **Done**. **Undo** restores the reminder. The reminder and its note still come back if you delete the chat or file in the meantime.\n"
+         "- **For a change**, follow a chat\342\200\231s message count or run status, a file\342\200\231s library record, or the sources linked to a project. An update such as \342\200\2342 more messages\342\200\235 tells you why a chat came back. If several sources changed, check the list before marking them all reviewed. You keep following them. A chat you have already opened and read is not reported again.\n"
+         "- **While you\342\200\231re writing**, the small number beside **My work** opens the updates ready for review. Everything you follow is in **Following**, including when home suggestions are off, except projects you have archived. To pause or stop following something, open it and choose **Edit** if the reminder is showing.\n"
          "\n"
-         "GAIA checks its own records while the app is open and when you return. Editing a file outside GAIA can go unnoticed until its library record changes. To check an external service, choose **Prepare a recurring check** and review the prompt and timing in Scheduled. Following something never starts a recurring task.",
+         "If My work says this version of GAIA can\342\200\231t read your saved work, update GAIA first. **Start fresh, keep the old copy** gives you an empty My work and leaves the old one stored on this PC.",
+     "",
+     ""},
+    {"agent_ui",
+     "Documents, files and history \342\200\272 My work \342\200\272 Follow a chat, project or file",
+     "GAIA checks its own records while the app is open and when you return. Editing a file outside GAIA can go unnoticed until its library record changes. To check an external service, choose **Prepare a recurring check** and review the prompt and timing in Scheduled. Following something never starts a recurring task.",
      "",
      ""},
     {"agent_ui",
@@ -2598,7 +2618,9 @@ constexpr SectionEntry kSections[] = {
          "or \"NPU \302\267 FLM\", and the speed measured here. You don't pick the device: each\n"
          "model is built for one. A loaded model shows the device Lemonade reports for\n"
          "it, and says so plainly if that isn't the expected one (a GPU model that fell\n"
-         "back to the CPU runs slowly). **Context size** goes up to the\n"
+         "back to the CPU runs slowly). On Linux, if your account can't open the GPU, the\n"
+         "chat says the model is running on the CPU and how to fix it; see\n"
+         "Troubleshooting. **Context size** goes up to the\n"
          "largest window that fits; **Automatic** is GAIA's choice, and a size you pick\n"
          "is kept for that model. For a model GAIA has no memory figures for, you can\n"
          "pick from 32K up to the window it was trained for. GAIA can't check those fit\n"
@@ -2835,16 +2857,30 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"agent_ui",
+     "Models, control and privacy \342\200\272 Watch your PC's resources \342\200\272 How to show CPU temperature or change its unit",
+     "If the resource strip is hidden, open **Settings \342\200\272 General** and turn on\n"
+         "**Show resource usage in chats**. If **Temp** is missing, open **Choose stats**\n"
+         "and select **Temp**. Under **Temperature**, choose **\302\260C** for Celsius or **\302\260F**\n"
+         "for Fahrenheit. A Mac shows a heat level instead of degrees. If GAIA can't\n"
+         "find a supported sensor, selecting **Temp** won't add a reading.\n"
+         "\n"
+         "If **Show a stat when it becomes active** is on, **Temp** appears as soon\n"
+         "as the PC reports slowing down to cool off. It also appears after two CPU\n"
+         "readings in a row at 20% usage or higher if the processor reports its own\n"
+         "temperature or a board sensor reports degrees without a slowdown signal.\n"
+         "If you hid **Temp**, turn it back on in **Choose stats**.",
+     "",
+     "settings.general"},
+    {"agent_ui",
      "Models, control and privacy \342\200\272 Watch your PC's resources \342\200\272 Power and temperature, by operating system",
      "**Power** and **Temp** appear only where the PC reports a real reading; nothing\n"
          "is estimated. **Temp** turns red and says **slowing** when the PC is slowing\n"
-         "down to cool off, which often explains a slow answer. Temperatures are in \302\260C;\n"
-         "switch to \302\260F where you choose stats.\n"
+         "down to cool off, which often explains a slow answer.\n"
          "\n"
          "| | Windows | Linux | macOS |\n"
          "|---|---|---|---|\n"
          "| **Power** | The processor's own meter (chip power, below power at the wall) | The AMD graphics driver's sensor, or a laptop's battery draw while unplugged | A MacBook's whole-system power; none on a desktop Mac |\n"
-         "| **Temp** | The system's thermal zone, a board sensor that reads below the processor's core temperature | The processor's own sensor | A heat level (Normal, Fair, Serious, Critical) rather than degrees |\n"
+         "| **Temp** | The system's thermal zone, a board sensor that reads below the processor's core temperature | The processor's own sensor, or a board sensor if that's all the system provides | A heat level (Normal, Fair, Serious, Critical) rather than degrees |\n"
          "| **GPU** | Any GPU | AMD GPUs, and NVIDIA GPUs running NVIDIA's own driver | Apple GPUs |\n"
          "\n"
          "None of these need admin rights. A tile GAIA can't read without them doesn't\n"
@@ -2868,8 +2904,9 @@ constexpr SectionEntry kSections[] = {
          "doesn't measure (it stops about 15 seconds after the strip closes).\n"
          "\n"
          "Once the strip is on, a stat appears the first time it has activity, such as a\n"
-         "GPU that gets busy or a first answer from a cloud model, and then stays. Point\n"
-         "at a tile and press its **\342\234\225** to hide it until GAIA restarts; **Undo** brings it\n"
+         "GPU that gets busy or a first answer from a cloud model, and then stays.\n"
+         "\n"
+         "Point at a tile and press its **\342\234\225** to hide it until GAIA restarts. **Undo** brings it\n"
          "back and **Keep it hidden** turns it off for good. The sliders button at the\n"
          "strip's end, or **Settings \342\200\272 General \342\200\272 Choose stats**, lists every stat, turns\n"
          "each on or off, sets the temperature unit, and turns off **Show a stat when it\n"
@@ -3560,7 +3597,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "The desktop app \342\200\272 Close, quit and restart",
-     "Chats, documents and schedules are saved on disk as you go. Closing the window only hides it, so replies and indexing keep going; quitting GAIA or shutting down the PC stops them, and you send the message again to retry. To quit, press `Ctrl+Q` or choose **Quit GAIA** at the foot of Settings (on macOS, `\342\214\230Q` or the GAIA menu); GAIA asks first if a reply would be lost. In the terminal, `Ctrl+Q` goes to the program you are running; in a browser pane page it does nothing, so click the GAIA window first.",
+     "Chats, documents and schedules are saved on disk as you go. So is a message you haven't sent, a second or two after you type it, unless the chat is private. Closing the window only hides it, so replies and indexing keep going; quitting GAIA or shutting down the PC stops them, and you send the message again to retry. To quit, press `Ctrl+Q` or choose **Quit GAIA** at the foot of Settings (on macOS, `\342\214\230Q` or the GAIA menu); GAIA asks first if a reply would be lost. In the terminal, `Ctrl+Q` goes to the program you are running; in a browser pane page it does nothing, so click the GAIA window first.",
      "",
      ""},
     {"agent_ui",
@@ -3624,10 +3661,12 @@ constexpr SectionEntry kSections[] = {
          "  over https; `localhost:5173`, `127.0.0.1` and other addresses on this PC\n"
          "  open over http, so local dev servers work as typed.\n"
          "- **Back, Forward and Reload.** Reload turns into **Stop** while a page loads.\n"
-         "- **A frozen page doesn't hold you up.** If a page stops answering when you or\n"
-         "  GAIA open another address in its tab, it is ended after about 10 seconds and\n"
-         "  the new page loads. Anything typed into the frozen page is lost. Back, Forward\n"
-         "  and Reload don't end a frozen page; open an address instead.\n"
+         "- **A frozen page doesn't hold you up.** If a page stops answering, press\n"
+         "  **Reload**, go **Back** or **Forward**, or open an address, the same one or\n"
+         "  another. The frozen page is ended after about 10 seconds and the page you asked\n"
+         "  for loads. GAIA does the same when it opens an address, and says so. Anything\n"
+         "  typed into the frozen page is lost. A page that still answers is never reloaded\n"
+         "  by GAIA opening its address again, so text typed in it stays.\n"
          "- **Developer tools** opens Chromium's DevTools docked at the bottom of the\n"
          "  page, inspecting that page rather than GAIA.\n"
          "- **Responsive** shows the page at a phone, tablet or laptop size, at a width\n"
@@ -3640,14 +3679,14 @@ constexpr SectionEntry kSections[] = {
          "  which hands the page to your default browser, and **Clear browsing data**,\n"
          "  which deletes the pane's cookies, site data, cache and recent pages. It never\n"
          "  touches your system browser or GAIA's own data.\n"
-         "- **Resize** by dragging the pane's left edge, or focus the edge and use the\n"
-         "  arrow keys; double-click it for the default width. The width is remembered,\n"
-         "  and so is whether each chat has its pane open. The pane and the session",
+         "- **Resize** by dragging the pane's left edge, or focus the edge and use the",
      "",
      ""},
     {"agent_ui",
      "The desktop app \342\200\272 Browser pane \342\200\272 The toolbar, tabs and sizing",
-     "  panel share the right side, so opening one closes the other.",
+     "  arrow keys; double-click it for the default width. The width is remembered,\n"
+         "  and so is whether each chat has its pane open. The pane and the session\n"
+         "  panel share the right side, so opening one closes the other.",
      "",
      ""},
     {"agent_ui",
@@ -3898,14 +3937,113 @@ constexpr SectionEntry kSections[] = {
          "  possible server. Check which step was running before giving it more time.\n"
          "  A timed-out check that may have started a server stops polling. The browser\n"
          "  serves a page from its folder instead of opening a `file://` link.\n"
+         "- **Commands that never end.** In Ask and Auto, GAIA also refuses commands that\n"
+         "  only stop when someone stops them, such as `tail -f app.log`, and uses one that\n"
+         "  ends, such as `tail -n 50 app.log`.\n"
          "- **Servers belong to the app, not one chat.** Any chat's GAIA can use a\n"
          "  running server. **Dev servers** names the chat that started each one, and\n"
          "  deleting a chat stops the servers no other chat has asked for. GAIA in one\n"
          "  chat sees, stops and reads the logs of only the servers it started or reused\n"
-         "  in that chat.\n"
-         "- **Quitting GAIA stops every dev server.** If GAIA crashes, the next launch\n"
+         "  in that chat.",
+     "",
+     ""},
+    {"agent_ui",
+     "The desktop app \342\200\272 Browser pane \342\200\272 Dev servers \342\200\272 For developers: who owns a server, and what stops it",
+     "- **Quitting GAIA stops every dev server.** If GAIA crashes, the next launch\n"
          "  stops the servers it left running, checking each process is still the one\n"
          "  it started.",
+     "",
+     ""},
+    {"agent_ui",
+     "The desktop app \342\200\272 Send feedback",
+     "Select **Send feedback**, the speech-bubble button at the top of the sidebar\n"
+         "or near **Settings** when the sidebar is collapsed. Describe the problem or\n"
+         "your idea, review what you\342\200\231re sharing and select **Send**.\n"
+         "Your feedback goes to the GAIA team without an account or installation ID.",
+     "",
+     ""},
+    {"agent_ui",
+     "The desktop app \342\200\272 Send feedback \342\200\272 What is sent, what GAIA masks and what you can leave out",
+     "- **Your message goes with five details:** the GAIA version, your system, the\n"
+         "  model, the agent program, and whether you use the desktop app or a browser.\n"
+         "  They are listed under **Sent with your message**. Select one to leave it\n"
+         "  out; select it again to add it back. A model you added yourself is sent as\n"
+         "  \"custom model\".\n"
+         "- **You choose what to attach.** You can add **This chat**, **Recent logs**\n"
+         "  and **PC specs and settings**. After **Report this**, choose **The error**\n"
+         "  to include it. Long errors and logs can be shortened. Read each attachment in\n"
+         "  the preview before sending.\n"
+         "- **GAIA masks sensitive text on your PC.** In chats, logs, error reports and\n"
+         "  system details, it removes keys it recognizes, email addresses and your home\n"
+         "  folder. In the settings, web addresses, accounts, file paths and cloud\n"
+         "  providers you added show only as \"(set)\". Chats and logs can still name\n"
+         "  files or people. GAIA also removes recognized keys and your home folder\n"
+         "  from your message. If the text changes, GAIA shows you the result and waits\n"
+         "  for you to press **Send** again.\n"
+         "- **Want a reply\?** Add your email.\n"
+         "- **How long it is kept.** Your email and everything you attach (chat, logs,\n"
+         "  error, PC specs, files) are deleted after 90 days. Your message and the app\n"
+         "  details stay until someone deletes them, and the team may turn a message into\n"
+         "  a public GitHub issue. To have a report deleted, email\n"
+         "  gaia@amd.com with the reference number shown after\n"
+         "  you send.\n"
+         "- **Your internet address isn't kept with the report.** Like any website, the",
+     "",
+     ""},
+    {"agent_ui",
+     "The desktop app \342\200\272 Send feedback \342\200\272 What is sent, what GAIA masks and what you can leave out",
+     "  server sees it. To limit abuse it keeps a one-way code made from it, apart\n"
+         "  from the reports, and deletes it within two days.",
+     "",
+     ""},
+    {"agent_ui",
+     "The desktop app \342\200\272 Send feedback \342\200\272 Add a screenshot, images or documents",
+     "- **Include a screenshot of GAIA** adds a picture of GAIA's own window, taken\n"
+         "  just before the feedback window opened. It is off until you tick it, and shows\n"
+         "  as a small picture you can select to enlarge. Clear the checkbox to leave it\n"
+         "  out of the report. You can add it back while the feedback window is open.\n"
+         "  The picture excludes pages in the browser pane. Only the desktop app offers it.\n"
+         "- **Add image or document** takes PNG, JPEG and WebP images, and PDF, Word,\n"
+         "  PowerPoint, Excel, text, Markdown, log and CSV files. You can also drag files\n"
+         "  in, or paste an image.\n"
+         "- **Limits:** 4 files, 1.5 MB each and 3 MB together, the screenshot included.\n"
+         "  GAIA makes images smaller and saves them as JPEG, which also drops where a\n"
+         "  photo was taken.\n"
+         "- **Check files and screenshots before sending.** GAIA can't remove names,\n"
+         "  keys or private details from them. A document also keeps its own details, such\n"
+         "  as the author's name. GAIA keeps the files you add in memory while you work on\n"
+         "  the report.",
+     "",
+     ""},
+    {"agent_ui",
+     "The desktop app \342\200\272 Send feedback \342\200\272 How to report a failed answer or an unexpected error",
+     "- **Report this** under a failed answer opens the feedback window as a bug\n"
+         "  report. You can include a screenshot, images and documents.\n"
+         "- **GAIA can also offer to open the window** after a crash or an answer that\n"
+         "  failed for no known reason. The offer appears once per error until GAIA\n"
+         "  restarts. Problems with their own fix, such as no model, no credit or\n"
+         "  Internet off, don't trigger an offer.\n"
+         "- **Nothing is sent by itself.** **Send feedback** opens the window with the\n"
+         "  error in it, where you can read it or take it out.\n"
+         "- **To turn it off,** select **Don't show this on errors**. To turn it back on,\n"
+         "  use **Offer to send feedback after an error** in **Settings \342\206\222 Safety and privacy \342\206\222 Privacy**. The\n"
+         "  command line follows the same setting.",
+     "",
+     "settings.privacy"},
+    {"agent_ui",
+     "The desktop app \342\200\272 Send feedback \342\200\272 If it can't be sent",
+     "- **Your text stays** in the window until it is sent, even after you close\n"
+         "  GAIA. Attachments and files are not kept, so you choose them again.\n"
+         "- **Local only, Offline, or Internet off for the chat:** GAIA sends nothing and\n"
+         "  says which one is on.\n"
+         "- **The inbox can't take files right now.** Remove them and send the message\n"
+         "  alone, or try again the next day.\n"
+         "- **The team's inbox isn't open or is paused, or a company network refuses the\n"
+         "  connection.** Select **Copy text**\n"
+         "  to copy the message as shown in the preview, with GAIA's masking applied.\n"
+         "  Review the text before using **Report on GitHub**. GitHub issues are public.\n"
+         "- **From another device:** you can send feedback only on the PC running GAIA.\n"
+         "- **From a terminal:** use `gaia feedback`.",
      "",
      ""},
     {"agent_ui",
@@ -4078,45 +4216,62 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "The desktop app \342\200\272 Uninstall",
-     "On Windows, uninstall via Windows Settings \342\206\222 Apps \342\206\222 Installed apps \342\206\222 GAIA. Uninstalling covers every platform and what is kept.",
+     "If you want to free space, remove individual models **before** uninstalling.\n"
+         "Open **Settings \342\206\222 Models \342\206\222 Model provider \342\206\222 Manage downloads and disk space**.\n"
+         "Other apps may use the same files. Removing the app or deleting `~/.gaia`\n"
+         "can leave models in the shared Hugging Face cache or a separate folder you\n"
+         "chose during setup.\n"
+         "\n"
+         "To remove GAIA data such as chats and settings, back up what you want to keep\n"
+         "and close the app. Check what will be removed before confirming. The\n"
+         "cleanup guide explains\n"
+         "which files each option removes. For a desktop installer, follow the\n"
+         "steps for your platform. For npm, use the\n"
+         "preview in the npm tab. If you installed the GAIA terminal, its preview\n"
+         "lists the affected files without changing them.\n"
+         "\n"
+         "```bash\n"
+         "gaia uninstall --purge --dry-run\n"
+         "```\n"
+         "\n"
+         "On Windows, uninstall via Windows Settings \342\206\222 Apps \342\206\222 Installed apps \342\206\222 GAIA. Uninstalling covers every platform and what is kept.",
      "",
-     ""},
+     "settings.model"},
     {"agent_ui",
      "The desktop app \342\200\272 Uninstall \342\200\272 Ubuntu, npm and Python CLI uninstall commands",
-     "On Ubuntu, `sudo apt remove gaia-desktop`.",
+     "Removing the Ubuntu package leaves your personal data in place.\n"
+         "\n"
+         "```bash\n"
+         "sudo apt remove gaia-desktop\n"
+         "```",
      "",
      ""},
     {"agent_ui",
      "The desktop app \342\200\272 Uninstall \342\200\272 Ubuntu, npm and Python CLI uninstall commands \342\200\272 npm",
-     "```bash\n"
-         "npm uninstall -g @amd-gaia/agent-ui\n"
+     "After the first full launch of `gaia-ui`, use the installed copy to preview\n"
+         "cleanup even if your terminal cannot find `gaia`.\n"
+         "\n"
+         "```powershell Windows (PowerShell)\n"
+         "& \"$HOME\\.gaia\\venv\\Scripts\\gaia.exe\" uninstall --purge --dry-run\n"
          "```\n"
          "\n"
-         "To also remove all GAIA data (sessions, config, downloaded models):\n"
+         "```bash macOS and Linux\n"
+         "~/.gaia/venv/bin/gaia uninstall --purge --dry-run\n"
+         "```\n"
+         "\n"
+         "Removing just the npm package keeps your chats, settings and models.\n"
          "\n"
          "```bash\n"
-         "# macOS / Linux\n"
-         "rm -rf ~/.gaia\n"
-         "\n"
-         "# Windows (PowerShell)\n"
-         "Remove-Item -Recurse -Force \"$env:USERPROFILE\\.gaia\"\n"
+         "npm uninstall -g @amd-gaia/agent-ui\n"
          "```",
      "",
      ""},
     {"agent_ui",
      "The desktop app \342\200\272 Uninstall \342\200\272 Ubuntu, npm and Python CLI uninstall commands \342\200\272 Python CLI",
-     "```bash\n"
-         "uv pip uninstall amd-gaia\n"
-         "```\n"
-         "\n"
-         "To also remove all GAIA data:\n"
+     "Uninstalling the Python package also keeps your personal data.\n"
          "\n"
          "```bash\n"
-         "# macOS / Linux\n"
-         "rm -rf ~/.gaia\n"
-         "\n"
-         "# Windows (PowerShell)\n"
-         "Remove-Item -Recurse -Force \"$env:USERPROFILE\\.gaia\"\n"
+         "uv pip uninstall amd-gaia\n"
          "```",
      "",
      ""},
@@ -4632,7 +4787,7 @@ constexpr SectionEntry kSections[] = {
      "settings.model"},
     {"agent_ui",
      "Settings and troubleshooting \342\200\272 Troubleshooting \342\200\272 Document indexing fails",
-     "- Check the reason under the document in the library. If only some pages are damaged, GAIA can still index the readable pages. Check which pages are missing before relying on a summary. If no text can be read, try a fresh copy, remove the password or use text recognition (OCR) on a scan.\n"
+     "- Check the reason under the document in the library. If only some pages are damaged, GAIA can still index the text it can read. Check which pages are missing or only partly read before relying on a summary. If no text can be read, try a fresh copy, remove the password or use text recognition (OCR) on a scan.\n"
          "- Ensure the file is a supported format and does not need a password to open (PDFs with only permission restrictions index fine)\n"
          "- A document added while GAIA's model server is stopped stays in the library marked **Waiting**, and GAIA indexes it by itself once the server is back. One added while the server was too busy, or stopped partway through reading it, is marked **Failed** with **Retry**\n"
          "- Keep file size under 100MB\n"

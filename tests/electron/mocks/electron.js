@@ -251,6 +251,8 @@ class MockWebContents extends EventEmitter {
       canGoForward: jest.fn(() => false),
       goBack: jest.fn(),
       goForward: jest.fn(),
+      goToIndex: jest.fn(),
+      removeEntryAtIndex: jest.fn(),
       clear: jest.fn(),
       getAllEntries: jest.fn(() => (this._url ? [{ url: this._url, title: this._url }] : [])),
       getActiveIndex: jest.fn(() => 0),

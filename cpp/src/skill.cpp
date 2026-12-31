@@ -1126,6 +1126,14 @@ void validateSkill(const Skill& skill, const std::string& source) {
             "#field-reference");
     }
 
+    const auto minimum = skill.gaia.extra.find("min_gaia_version");
+    if (minimum != skill.gaia.extra.end() &&
+        (!minimum->is_string() || !isSemver(minimum->get<std::string>()))) {
+        throw SkillValidationError(
+            source + ": metadata.gaia.min_gaia_version must be a SemVer string such as '0.28.3'. "
+            "See " + FORMAT_DOCS_URL + "#field-reference");
+    }
+
     // Parsing the permission strings is the validation — bad grammar throws here.
     for (const auto& permission : skill.gaia.permissions) {
         validatePermission(permission, skill.name);

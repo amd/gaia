@@ -6,6 +6,7 @@ import { apiFetch } from '../services/api';
 import { ApiError } from '../services/apiErrors';
 import type { WorkChatHits, WorkCreations, WorkDesk, WorkExchangeRequest, WorkExchanges, WorkLink, WorkWatch } from '../types/api.gen';
 import { log } from '../utils/logger';
+import { NEW_CHAT_DRAFT_KEY, readDraft } from '../utils/savedDraft';
 
 /** An in-memory destination. Search text is never stored with a project link. */
 export type WorkJump = WorkLink & { match?: string };
@@ -22,9 +23,11 @@ export interface WorkRequest {
     preferences?: boolean;
 }
 
-type Problem = 'load' | 'conflict' | 'save' | 'full' | 'invalid';
+type Limit = 'tasks' | 'projects' | 'watches' | 'links';
+type Problem = 'load' | 'conflict' | 'save' | 'full' | 'invalid' | 'unreadable' | Limit;
 type Change = (current: WorkDesk) => WorkDesk;
-/** Both leave the screen usable. `task` is one small change that reports its own failure. */
+/** Both leave the screen usable, and both are sent again on another window's newer copy.
+ * `task` is one small change that reports its own failure. */
 export type Background = 'feedback' | 'task';
 
 interface WorkState {
@@ -39,6 +42,8 @@ interface WorkState {
     open: (request?: WorkRequest) => void;
     close: () => void;
     load: () => Promise<void>;
+    /** Only for a record this version can't read. The server keeps the old copy. */
+    startFresh: () => Promise<void>;
     save: (change: Change, background?: Background) => Promise<boolean>;
     held: boolean;
     draftProject: string | null;
@@ -62,6 +67,15 @@ const status = (err: unknown) => err instanceof ApiError ? err.httpStatus : 0;
 const refusal = (code: number): Problem =>
     code === 409 ? 'conflict' : code === 413 ? 'full' : code === 422 ? 'invalid' : 'save';
 
+// The server's own limits. Say which one was reached instead of blaming a name or a note.
+const most = { tasks: 5000, projects: 500, watches: 500, links: 500 };
+function overLimit(desk: WorkDesk, was: WorkDesk): Limit | undefined {
+    if ((desk.tasks?.length ?? 0) > most.tasks) return 'tasks';
+    if (desk.projects.length > most.projects) return 'projects';
+    if (desk.watches.length > most.watches) return 'watches';
+    if (desk.projects !== was.projects && desk.projects.some(p => p.links.length > most.links)) return 'links';
+}
+
 // The profile lives on this PC. A lost reply must not freeze the editor.
 // Revision checks also cover the case where an aborted write reached disk.
 async function profile(method: 'GET' | 'PUT', body?: WorkDesk) {
@@ -74,10 +88,11 @@ async function profile(method: 'GET' | 'PUT', body?: WorkDesk) {
     }
 }
 
+let writes = Promise.resolve(true);
+
 /** Edits are functions of the latest acknowledged version. Serialize rapid
  * clicks here. A stale window has to reload before it can edit again. */
 export const useWorkStore = create<WorkState>((set, get) => {
-    let writes = Promise.resolve(true);
     let reads = 0;
     let reading: Promise<void> | undefined;
     let pendingWrites = 0;
@@ -94,14 +109,18 @@ export const useWorkStore = create<WorkState>((set, get) => {
             if (request !== reads) return;
             const unavailable = status(err) === 403;
             if (!unavailable) log.ui.warn('Could not load My work', status(err));
-            set({ loading: false, unavailable, problem: unavailable ? null : 'load',
+            set({ loading: false, unavailable, problem: unavailable ? null : err instanceof ApiError && err.reason === 'unreadable' ? 'unreadable' : 'load',
                 ...(unavailable && noAccess) });
         }
     };
     return {
         desk: null, problem: null, unavailable: false, sessionsReady: false, library: 'ready', loading: false, saving: false, request: null,
         open: (request = {}) => set({ request }),
-        close: () => set({ request: null }),
+        close: () => {
+            set({ request: null });
+            // No form is left to protect, so take the other window's copy.
+            if (get().problem === 'conflict') void get().load();
+        },
         held: false, jump: null, draftProject: null, drafting: false,
         reveal: (jump) => set({ jump }),
         load: () => {
@@ -109,6 +128,16 @@ export const useWorkStore = create<WorkState>((set, get) => {
             if (pendingWrites) return Promise.resolve();
             reading = refresh();
             return reading;
+        },
+        startFresh: async () => {
+            ++reads;
+            set({ loading: true });
+            try {
+                set({ desk: checked(await apiFetch<WorkDesk>('POST', '/my-work/set-aside')), problem: null, loading: false });
+            } catch (err) {
+                log.ui.warn('Could not start My work afresh', status(err));
+                set({ loading: false });
+            }
         },
         save: (change, background) => {
             const task = background === 'task';
@@ -123,6 +152,11 @@ export const useWorkStore = create<WorkState>((set, get) => {
                 const write = async (base: WorkDesk) => {
                     const changed = change(base);
                     if (changed === base) return true;
+                    const limit = overLimit(changed, base);
+                    if (limit) {
+                        set({ problem: limit });
+                        return false;
+                    }
                     const saved = await profile('PUT', changed);
                     if (saved.revision !== base.revision + 1) throw new Error('Unexpected My work revision');
                     set({ desk: saved, problem: null });
@@ -137,7 +171,7 @@ export const useWorkStore = create<WorkState>((set, get) => {
                 try {
                     if (problem === 'conflict') return await onLatest();
                     return await write(desk).catch((err) => {
-                        if (task && status(err) === 409) return onLatest();
+                        if (background && status(err) === 409) return onLatest();
                         throw err;
                     });
                 } catch (err) {
@@ -153,10 +187,68 @@ export const useWorkStore = create<WorkState>((set, get) => {
             return pending.finally(() => {
                 pendingWrites--;
                 if (!background && --pendingEdits === 0) set({ saving: false });
+                if (!pendingWrites && !get().request && get().problem === 'conflict') void get().load();
             });
         },
     };
 });
+
+/** The server edits the follows when a private chat goes. Read that before the next save. */
+export async function rereadFollows(): Promise<void> {
+    await writes;
+    const { loading, load } = useWorkStore.getState();
+    // One already under way may have been answered before the chat went.
+    if (loading) await load();
+    const { desk, problem, request } = useWorkStore.getState();
+    // An open page keeps its conflict until the person has dealt with it.
+    if (!desk?.watches.length || (problem === 'conflict' && request)) return;
+    const last = writes;
+    await load();
+    // A save cancels a read under way, and says for itself how it went.
+    if (writes !== last) return rereadFollows();
+    // The change that wasn't saved still isn't.
+    const unsaved = problem && !['load', 'unreadable', 'conflict'].includes(problem);
+    if (unsaved && !useWorkStore.getState().problem) useWorkStore.setState({ problem });
+}
+
+const LEAVE = 'gaia:leave-work';
+/** Go somewhere My work would cover. An open edit is asked about first. */
+export function leaveWork(go: () => void) {
+    const { request, close } = useWorkStore.getState();
+    const leave = () => { close(); go(); };
+    if (!request) go();
+    // Nobody answers while My work is still loading its code.
+    else if (window.dispatchEvent(new CustomEvent(LEAVE, { detail: leave, cancelable: true }))) leave();
+}
+export function onLeaveWork(ask: (go: () => void) => void) {
+    const listen = (event: Event) => { event.preventDefault(); ask((event as CustomEvent<() => void>).detail); };
+    window.addEventListener(LEAVE, listen);
+    return () => window.removeEventListener(LEAVE, listen);
+}
+
+// The words of an unsent message survive a restart, so its project does too.
+const DRAFT_PROJECT = 'gaia:draft-project';
+useWorkStore.subscribe((next, prev) => {
+    if (next.draftProject === prev.draftProject) return;
+    try {
+        if (next.draftProject) localStorage.setItem(DRAFT_PROJECT, next.draftProject);
+        else localStorage.removeItem(DRAFT_PROJECT);
+    } catch (err) {
+        log.ui.warn('Could not keep the draft\u2019s project', err);
+    }
+});
+function savedDraftProject(): string | null {
+    try {
+        if (readDraft(NEW_CHAT_DRAFT_KEY)) return localStorage.getItem(DRAFT_PROJECT);
+        // Left behind, it would attach itself to whatever is written next.
+        localStorage.removeItem(DRAFT_PROJECT);
+        return null;
+    } catch (err) {
+        log.ui.warn('Could not read the draft\u2019s project', err);
+        return null;
+    }
+}
+useWorkStore.setState({ draftProject: savedDraftProject() });
 
 export function exchangePage(request: WorkExchangeRequest, signal: AbortSignal): Promise<WorkExchanges> {
     return apiFetch('POST', '/my-work/exchanges', request, undefined, signal);

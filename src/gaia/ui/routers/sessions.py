@@ -71,6 +71,7 @@ from ..utils import (
     session_to_response,
 )
 from .memory import _get_store as get_memory_store
+from .my_work import forget_private_chat
 
 logger = logging.getLogger(__name__)
 
@@ -673,6 +674,11 @@ async def remove_session(app, db: ChatDatabase, session: dict) -> bool:
         uploads = db.session_upload_hashes(session_id)
         if not db.delete_session(session_id):
             return False
+        try:
+            forget_private_chat(db, session)
+        except (HTTPException, sqlite3.Error) as e:
+            # The chat is gone; My work can't be read, so it shows no notes either.
+            logger.error("Could not update My work after %s: %s", session_id, e)
         # Every window closes the chat if it has it open, instead of waiting on its list poll.
         await _system_emitter.emit(
             {"type": "session_deleted", "session_id": session_id}

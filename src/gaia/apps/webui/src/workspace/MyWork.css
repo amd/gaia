@@ -914,10 +914,10 @@
 @container (width < 680px) {
     .work-spread { grid-template-columns: minmax(0, 1fr); }
     .work-spread > section:first-child { padding: 0; border: none; }
-    .work-head { padding-block: 12px; }
+    .work-head { padding-block: 12px; padding-inline: 14px; }
     .work-head h1 { font-size: 21px; }
     .work-search { order: 3; margin: 6px 0 0; width: 100%; }
-    .work-tabs { gap: 13px; padding-inline: 12px; }
+    .work-tabs { gap: 12px; padding-inline: 14px; scroll-padding-inline: 14px; }
     .work-tabs button { flex-direction: column; gap: 4px; font-size: var(--fs-label); padding: 6px 0; }
     .work-book { grid-template-columns: minmax(0, 1fr); }
     .work-book-print { width: 100%; aspect-ratio: 4; }
