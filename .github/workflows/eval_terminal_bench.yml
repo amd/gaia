@@ -1,0 +1,638 @@
+# Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+
+# Terminal-Bench 2.1 on each release's own gaiacpp, inside each task's container.
+#
+#   minor release (vX.Y.0) - all 89 tasks, three attempts each
+#   patch release          - 12 fixed tasks, one attempt each
+#   release candidate      - nothing
+#   manual dispatch        - either set, or named tasks, on any published
+#                            release or any commit on main, with the cloud model
+#                            or with Qwen4 on a lab PC
+#
+# The sets, the spending caps and the network allowlist, with the reasons, are in
+# eval/tasks/terminal_bench.json. The model runs on Fireworks through GAIA's
+# embedded Lemonade; util/model_relay.py meters it and holds the cap, and a run
+# that hits the cap reports itself as partial, with no score.
+#
+# It writes benchmark-terminal-bench-<model>.json, attached to the release once the
+# repository variable BENCHMARK_RESULTS_PUBLIC is `true`. It reports
+# and never gates. Pull requests run only `pipeline`: one task with a stand-in
+# model, no secret and no cost. Docs: docs/reference/eval.mdx, "Release benchmarks".
+
+name: Terminal-Bench (release)
+
+on:
+  # Publish Release creates the release, so its gaiacpp exists only once it ends.
+  workflow_run:
+    workflows: ['Publish Release']
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release tag, commit on main, or main. Blank = the newest release'
+        required: false
+        default: ''
+        type: string
+      model:
+        description: 'cloud = the pinned cloud model. qwen4 = Qwen4 on a lab Strix Halo PC, free'
+        required: false
+        default: 'cloud'
+        type: choice
+        options: [cloud, qwen4]
+      set:
+        description: 'small = 12 tasks. full = all 89, three attempts each, up to $60'
+        required: false
+        default: 'small'
+        type: choice
+        options: [small, full]
+      tasks:
+        description: 'Comma-separated task names instead of a set. Never attached'
+        required: false
+        default: ''
+        type: string
+      attempts:
+        description: 'Attempts per task, 1 to 5. Blank = the set''s own'
+        required: false
+        default: ''
+        type: string
+      budget_usd:
+        description: 'Spending cap in dollars for the whole run. Blank = the set''s own'
+        required: false
+        default: ''
+        type: string
+      attach:
+        description: 'Attach the results to the release (not for a commit)'
+        required: false
+        default: false
+        type: boolean
+  pull_request:
+    paths:
+      - '.github/workflows/eval_terminal_bench.yml'
+      - 'eval/tasks/terminal_bench.json'
+      - 'util/terminal_bench.py'
+      - 'util/terminal_bench_agent.py'
+      - 'util/model_relay.py'
+      - 'util/benchmark_results.py'
+      - 'util/benchmark_release.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: terminal-bench-${{ github.event.workflow_run.head_branch || inputs.version || github.ref }}-${{ inputs.model || 'cloud' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  TB_REPO: harbor-framework/terminal-bench-2-1
+  RELEASE_REPO: amd/gaia
+  BINARY: gaiacpp-linux-x64
+  HARBOR_TELEMETRY: 'off'
+  PYTHONIOENCODING: utf-8
+
+jobs:
+  plan:
+    name: Pick the release and the tasks
+    if: >-
+      github.repository == 'amd/gaia' && github.event_name != 'pull_request' &&
+      (github.event_name != 'workflow_run' || (github.event.workflow_run.event == 'push' &&
+      startsWith(github.event.workflow_run.head_branch, 'v')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      # A commit's gaiacpp comes from the build CI kept.
+      actions: read
+    outputs:
+      run: ${{ steps.release.outputs.run }}
+      tag: ${{ steps.release.outputs.tag }}
+      version: ${{ steps.release.outputs.version }}
+      kind: ${{ steps.release.outputs.kind }}
+      commit: ${{ steps.release.outputs.commit }}
+      lane: ${{ inputs.model || 'cloud' }}
+      shards: ${{ steps.plan.outputs.shards }}
+      tb_commit: ${{ steps.pin.outputs.commit }}
+      harbor: ${{ steps.pin.outputs.harbor }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Find the release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ github.event.workflow_run.head_branch || inputs.version }}
+          AUTOMATIC: ${{ github.event_name == 'workflow_run' }}
+        run: |
+          args=(resolve --benchmark terminal-bench --binary "$BINARY" --version "$VERSION")
+          if [ "$AUTOMATIC" = "true" ]; then args+=(--automatic); fi
+          python util/benchmark_release.py "${args[@]}"
+
+      - name: Require the Fireworks key
+        if: steps.release.outputs.run == 'true' && inputs.model != 'qwen4'
+        env:
+          HAS_KEY: ${{ secrets.FIREWORKS_API_KEY != '' }}
+        run: |
+          if [ "$HAS_KEY" != "true" ]; then
+            echo "::error title=FIREWORKS_API_KEY is not set::Terminal-Bench cannot reach its model without it. Set it with: gh secret set FIREWORKS_API_KEY --repo $GITHUB_REPOSITORY (a key from https://fireworks.ai/account/api-keys)"
+            exit 1
+          fi
+
+      - name: Get its gaiacpp
+        if: steps.release.outputs.run == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.release.outputs.tag }}
+          BUILD: ${{ steps.release.outputs.build }}
+        run: python util/benchmark_release.py download --tag "$TAG" --build "$BUILD" --binary "$BINARY" --dest release
+
+      - name: Keep it for the other jobs
+        if: steps.release.outputs.run == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: gaiacpp-under-test
+          path: release/${{ env.BINARY }}
+          if-no-files-found: error
+          overwrite: true
+
+      - name: Read the pins
+        id: pin
+        if: steps.release.outputs.run == 'true'
+        run: |
+          echo "commit=$(jq -er .commit eval/tasks/terminal_bench.json)" >> "$GITHUB_OUTPUT"
+          echo "harbor=$(jq -er .harbor eval/tasks/terminal_bench.json)" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout the pinned tasks
+        if: steps.release.outputs.run == 'true'
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ env.TB_REPO }}
+          ref: ${{ steps.pin.outputs.commit }}
+          path: terminal-bench
+          persist-credentials: false
+
+      - name: Split the run
+        id: plan
+        if: steps.release.outputs.run == 'true'
+        env:
+          WHICH: ${{ inputs.set || steps.release.outputs.set }}
+          TASKS: ${{ inputs.tasks }}
+          ATTEMPTS: ${{ inputs.attempts }}
+          BUDGET: ${{ inputs.budget_usd }}
+          LANE: ${{ inputs.model || 'cloud' }}
+        run: |
+          python util/terminal_bench.py plan --checkout terminal-bench --lane "$LANE" --set "$WHICH" \
+            --tasks "$TASKS" --attempts "$ATTEMPTS" --budget "$BUDGET" --out plan.json
+
+      - name: Upload the plan
+        if: steps.release.outputs.run == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: terminal-bench-plan
+          path: plan.json
+          if-no-files-found: error
+          overwrite: true
+
+  run:
+    name: Tasks ${{ matrix.shard }}
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run == 'true' && needs.plan.outputs.lane == 'cloud' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Checkout the pinned tasks
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ env.TB_REPO }}
+          ref: ${{ needs.plan.outputs.tb_commit }}
+          path: terminal-bench
+          persist-credentials: false
+
+      - name: Setup Python Environment
+        uses: ./.github/actions/setup-venv
+        with:
+          python-version: '3.12'
+          install-package: '-e .'
+
+      - name: Install Harbor
+        env:
+          HARBOR: ${{ needs.plan.outputs.harbor }}
+        run: uv tool install --python 3.12 "harbor==$HARBOR"
+
+      - name: Get the gaiacpp under test
+        uses: actions/download-artifact@v8
+        with:
+          name: gaiacpp-under-test
+          path: release
+
+      - name: Download the plan
+        uses: actions/download-artifact@v8
+        with:
+          name: terminal-bench-plan
+
+      # Lemonade reads the provider's key from its own environment. Nothing after
+      # these two steps has it.
+      - name: Start GAIA's embedded Lemonade
+        id: lemonade
+        timeout-minutes: 15
+        env:
+          LEMONADE_FIREWORKS_API_KEY: ${{ secrets.FIREWORKS_API_KEY }}
+        run: gaia lemonade embedded start --timeout 180
+
+      - name: Require the model to answer
+        env:
+          LEMONADE_FIREWORKS_API_KEY: ${{ secrets.FIREWORKS_API_KEY }}
+        run: |
+          . "$HOME/.gaia/lemonade/env.sh"
+          python util/terminal_bench.py model
+
+      - name: Run the tasks
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          . "$HOME/.gaia/lemonade/env.sh"
+          python util/terminal_bench.py run --checkout terminal-bench --plan plan.json --shard "$SHARD" \
+            --binary "release/$BINARY" --out out
+
+      - name: Upload this share
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: terminal-bench-share-${{ matrix.shard }}
+          path: out/share-*.json
+          if-no-files-found: warn
+          overwrite: true
+
+      - name: Upload the task logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: terminal-bench-logs-${{ matrix.shard }}
+          path: |
+            out/jobs/*.harbor.log
+            out/jobs/*/*/result.json
+            out/jobs/*/*/agent/**
+            out/jobs/*/*/verifier/**
+          if-no-files-found: warn
+          retention-days: 30
+          overwrite: true
+
+      - name: Stop Lemonade
+        if: always() && steps.lemonade.outcome != 'skipped'
+        run: gaia lemonade embedded stop
+
+  # Started by hand only. A lab PC keeps its disk and its processes between jobs,
+  # so everything lives in one folder that the last step empties.
+  local:
+    name: Tasks ${{ matrix.shard }} on a Strix Halo PC
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run == 'true' && needs.plan.outputs.lane == 'qwen4' && github.event_name == 'workflow_dispatch' }}
+    runs-on: [self-hosted, Linux, xsj-dispatch, strix-halo]
+    timeout-minutes: 840
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
+    steps:
+      - name: Require Docker
+        run: |
+          if ! docker info > /dev/null 2>&1 || ! docker compose version > /dev/null 2>&1; then
+            echo "::error title=No Docker on $RUNNER_NAME::Every Terminal-Bench task runs in a container. Install Docker Engine with the Compose plugin on the lab's Linux Strix Halo PCs and add the runner's user to the docker group, then run this again."
+            exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Checkout the pinned tasks
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ env.TB_REPO }}
+          ref: ${{ needs.plan.outputs.tb_commit }}
+          path: terminal-bench
+          persist-credentials: false
+
+      - name: Set the work folder
+        run: |
+          work="$RUNNER_TEMP/terminal-bench"
+          mkdir -p "$work/home" "$work/bin"
+          {
+            echo "WORK=$work"
+            echo "HOME=$work/home"
+            echo "UV_TOOL_DIR=$work/tools"
+            echo "UV_TOOL_BIN_DIR=$work/bin"
+          } >> "$GITHUB_ENV"
+          echo "$work/bin" >> "$GITHUB_PATH"
+          echo "$work/venv/bin" >> "$GITHUB_PATH"
+
+      # These PCs have neither uv nor, on every host, curl.
+      - name: Install GAIA and Harbor
+        env:
+          HARBOR: ${{ needs.plan.outputs.harbor }}
+        run: |
+          python3 -c "import sys, urllib.request; urllib.request.urlretrieve(sys.argv[1], sys.argv[2])" \
+            https://github.com/astral-sh/uv/releases/download/0.13.1/uv-x86_64-unknown-linux-gnu.tar.gz "$WORK/uv.tar.gz"
+          tar -xzf "$WORK/uv.tar.gz" -C "$WORK/bin" --strip-components=1
+          uv venv "$WORK/venv" --python 3.12
+          uv pip install --python "$WORK/venv/bin/python" .
+          uv tool install --python 3.12 "harbor==$HARBOR"
+
+      - name: Get the gaiacpp under test
+        uses: actions/download-artifact@v8
+        with:
+          name: gaiacpp-under-test
+          path: ${{ runner.temp }}/terminal-bench/release
+
+      - name: Download the plan
+        uses: actions/download-artifact@v8
+        with:
+          name: terminal-bench-plan
+          path: ${{ runner.temp }}/terminal-bench
+
+      - name: Start GAIA's embedded Lemonade
+        id: lemonade
+        timeout-minutes: 20
+        run: |
+          gaia lemonade embedded start --timeout 180
+          gaia lemonade embedded install-backend llamacpp:vulkan
+
+      - name: Download the model
+        timeout-minutes: 90
+        run: |
+          . "$HOME/.gaia/lemonade/env.sh"
+          MODEL="$(python -c "import json; print(json.load(open('eval/tasks/terminal_bench.json'))['local']['model'])")"
+          echo "MODEL=$MODEL" >> "$GITHUB_ENV"
+          python -c "import sys; from gaia.llm.lemonade_client import LemonadeClient; sys.exit(0 if LemonadeClient().ensure_model_downloaded(sys.argv[1], timeout=5100) else 1)" "$MODEL"
+
+      # Loads the model too, so the first task's clock doesn't pay for it.
+      - name: Check that gaiacpp answers
+        timeout-minutes: 15
+        run: |
+          . "$HOME/.gaia/lemonade/env.sh"
+          chmod +x "$WORK/release/$BINARY"
+          "$WORK/release/$BINARY" -p "Reply with the word ready." -m "$MODEL" --output-format json --bare
+
+      - name: Run the tasks
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          . "$HOME/.gaia/lemonade/env.sh"
+          python util/terminal_bench.py run --checkout terminal-bench --plan "$WORK/plan.json" --shard "$SHARD" \
+            --binary "$WORK/release/$BINARY" --out "$WORK/out" --minutes 660
+
+      - name: Upload this share
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: terminal-bench-share-${{ matrix.shard }}
+          path: ${{ runner.temp }}/terminal-bench/out/share-*.json
+          if-no-files-found: warn
+          overwrite: true
+
+      # Containers write as root, which this user could neither upload nor delete.
+      - name: Take back the files the containers wrote
+        if: always() && env.WORK != ''
+        run: |
+          left="$(docker ps -aq --filter "label=com.docker.compose.project" | while read -r id; do
+            case "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$id")" in
+              "$WORK"/*|"$GITHUB_WORKSPACE"/*) echo "$id" ;;
+            esac
+          done)"
+          for id in $left; do
+            project="$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$id")"
+            docker rm -f "$id"
+            only="label=com.docker.compose.project=$project"
+            docker network ls -q --filter "$only" | xargs -r docker network rm
+            docker volume ls -q --filter "$only" | xargs -r docker volume rm
+          done
+          had=yes; docker image inspect busybox:1.37 > /dev/null 2>&1 || had=no
+          docker run --rm -v "$WORK:/work" -v "$GITHUB_WORKSPACE:/repo" busybox:1.37 chown -R "$(id -u):$(id -g)" /work /repo
+          if [ "$had" = no ]; then docker image rm busybox:1.37; fi
+          # Only the images this run pulled; most are gone already.
+          if [ -f "$WORK/out/images.txt" ]; then xargs -r docker image rm < "$WORK/out/images.txt" 2> /dev/null || true; fi
+
+      - name: Upload the task logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: terminal-bench-logs-${{ matrix.shard }}
+          path: |
+            ${{ runner.temp }}/terminal-bench/out/jobs/*.harbor.log
+            ${{ runner.temp }}/terminal-bench/out/jobs/*/*/result.json
+            ${{ runner.temp }}/terminal-bench/out/jobs/*/*/agent/**
+            ${{ runner.temp }}/terminal-bench/out/jobs/*/*/verifier/**
+          if-no-files-found: warn
+          retention-days: 30
+          overwrite: true
+
+      - name: Stop Lemonade
+        if: always() && steps.lemonade.outcome != 'skipped'
+        run: gaia lemonade embedded stop
+
+      - name: Leave the machine clean
+        if: always() && env.WORK != ''
+        run: rm -rf "$WORK"
+
+  report:
+    name: Write the results
+    needs: [plan, run, local]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.plan.outputs.tag }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Get the gaiacpp under test
+        uses: actions/download-artifact@v8
+        with:
+          name: gaiacpp-under-test
+          path: release
+
+      - name: Download the plan
+        uses: actions/download-artifact@v8
+        with:
+          name: terminal-bench-plan
+
+      # A machine that died leaves no share; its attempts are reported as not run.
+      - name: Download the shares
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          pattern: terminal-bench-share-*
+          path: shares
+
+      - name: Write the results file
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          KIND: ${{ needs.plan.outputs.kind }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+        run: |
+          mkdir -p shares
+          python util/terminal_bench.py report --plan plan.json --shares shares --binary "release/$BINARY" \
+            --tag "$TAG" --version "$VERSION" --kind "$KIND" --commit "$COMMIT" \
+            --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            --out .
+
+      - name: Compare with the previous release
+        run: python util/benchmark_release.py change benchmark-terminal-bench-*.json
+
+      - name: Upload the results
+        if: ${{ !cancelled() && hashFiles('benchmark-terminal-bench-*.json') != '' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: benchmark-terminal-bench
+          path: benchmark-terminal-bench-*.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 90
+
+  attach:
+    name: Attach the results to the release
+    needs: [plan, report]
+    if: ${{ !cancelled() && needs.report.result == 'success' && needs.plan.outputs.lane == 'cloud' && (inputs.attach || (github.event_name == 'workflow_run' && vars.BENCHMARK_RESULTS_PUBLIC == 'true')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Download the results
+        uses: actions/download-artifact@v8
+        with:
+          name: benchmark-terminal-bench
+
+      - name: Attach
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python util/benchmark_release.py attach benchmark-terminal-bench-*.json
+
+  # The whole path on one easy task with a stand-in model that can't solve it:
+  # the released binary, Harbor, the relay, the network allowlist and the grader.
+  pipeline:
+    name: Pipeline check (no model, no cost)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Read the pins
+        id: pin
+        run: |
+          echo "commit=$(jq -er .commit eval/tasks/terminal_bench.json)" >> "$GITHUB_OUTPUT"
+          echo "harbor=$(jq -er .harbor eval/tasks/terminal_bench.json)" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout the pinned tasks
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ env.TB_REPO }}
+          ref: ${{ steps.pin.outputs.commit }}
+          path: terminal-bench
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Install Harbor
+        env:
+          HARBOR: ${{ steps.pin.outputs.harbor }}
+        run: python -m pip install --disable-pip-version-check "harbor==$HARBOR"
+
+      - name: Download the newest release's gaiacpp
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python util/benchmark_release.py resolve --benchmark terminal-bench --binary "$BINARY"
+          python util/benchmark_release.py download --binary "$BINARY" --dest release \
+            --tag "$(sed -n 's/^tag=//p' "$GITHUB_OUTPUT")"
+
+      - name: Run one task with a stand-in model
+        run: |
+          set -euo pipefail
+          key=pipeline-check
+          python installer/headless/fake_model_server.py --port-file port.txt --log requests.jsonl \
+            --api-key "$key" --script tests/fixtures/terminal_bench/stand_in_model.json &
+          for _ in $(seq 50); do [ -s port.txt ] && break; sleep 0.2; done
+          export LEMONADE_BASE_URL="http://127.0.0.1:$(cat port.txt)/api/v1" LEMONADE_API_KEY="$key"
+          python util/terminal_bench.py plan --checkout terminal-bench --tasks regex-log --attempts 1 --budget 1 --out plan.json
+          python util/terminal_bench.py run --checkout terminal-bench --plan plan.json --shard 1 \
+            --binary "release/$BINARY" --minutes 35 --out out
+          python util/terminal_bench.py check out/share-1.json
+
+      - name: Write the results file
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+          VERSION: ${{ steps.release.outputs.version }}
+          KIND: ${{ steps.release.outputs.kind }}
+          COMMIT: ${{ steps.release.outputs.commit }}
+        run: |
+          python util/terminal_bench.py report --plan plan.json --shares out --binary "release/$BINARY" \
+            --tag "$TAG" --version "$VERSION" --kind "$KIND" --commit "$COMMIT" \
+            --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            --out .
+
+      - name: Show what went wrong
+        if: failure()
+        run: |
+          tail -n 60 out/jobs/*.harbor.log || true
+          tail -n 40 out/jobs/*/*/agent/gaiacpp.stderr.txt || true
+          tail -n 40 requests.jsonl || true
+
+      # Not named like a real result: a stand-in model answered it.
+      - name: Upload the check
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: terminal-bench-pipeline-check
+          path: |
+            out/share-1.json
+            out/jobs
+            requests.jsonl
+          if-no-files-found: warn
+          retention-days: 7

@@ -1,0 +1,15 @@
+[
+  {
+    "when": "regex",
+    "tool_calls": [
+      {
+        "name": "bash_execute",
+        "arguments": {
+          "command": "mkdir -p /logs/agent; (apt-get update && apt-get install -y curl ca-certificates) >/dev/null 2>&1; try() { curl -sS -m 30 -o /dev/null \"$2\" 2>/dev/null && echo \"$1=open\" || echo \"$1=blocked\"; }; { try mirror https://pypi.org/simple/pip/; try github https://github.com/; try web https://example.com/; } | tee /logs/agent/network.txt",
+          "timeout_ms": 300000
+        }
+      }
+    ],
+    "then": "I could not solve it."
+  }
+]
