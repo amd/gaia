@@ -370,6 +370,8 @@ struct ToolInfo {
     /// Arguments that only title the call for a person (a command's "description").
     /// The tool ignores them, and an approval or a no is remembered without them.
     std::vector<std::string> displayOnlyArgs;
+    // Arguments not offered right now that the callback still answers itself, saying why.
+    std::vector<std::string> withheldArgs;
 
     /// Optional wording for native tool calls with a short prompt. A full prompt
     /// or a client listing the tools always gets the original description.
@@ -550,7 +552,7 @@ struct AgentConfig {
     /// The latest step's results always stay whole; the ones before, back this many steps,
     /// while they fit a quarter of the window. GAIA_EVICT_KEEP wins.
     int evictKeepSteps = 3;
-    /// Absolute overrides in tokens; 0 = half the window / 15% of it.
+    /// Absolute overrides in tokens; 0 = half the window (more when it is small) / 15% of it.
     /// GAIA_EVICT_THRESHOLD and GAIA_EVICT_MIN_BATCH win.
     long evictThresholdTokens = 0;
     long evictMinBatchTokens = 0;

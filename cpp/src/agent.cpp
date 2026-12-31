@@ -1722,7 +1722,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             if (!firstPieceAt_) firstPieceAt_ = std::chrono::steady_clock::now();
             reasonedBytes += piece.size();
             // Kept to send back with the reply; past 256 KB (a runaway), the latest part.
-            if (cfg.resendReasoning) {
+            if (cfg.resendReasoning || traceReplies_) {
                 lastReasoning_ += piece;
                 if (lastReasoning_.size() > 320 * 1024) lastReasoning_.erase(0, lastReasoning_.size() - 256 * 1024);
             }
@@ -1963,7 +1963,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
 
     if (responseJson.contains("choices") && !responseJson["choices"].empty()) {
         const auto& choice = responseJson["choices"][0];
-        if (cfg.resendReasoning && choice.is_object() && choice.contains("message") &&
+        if ((cfg.resendReasoning || traceReplies_) && choice.is_object() && choice.contains("message") &&
             choice["message"].is_object()) {
             for (const char* key : {"reasoning_content", "reasoning"}) {
                 const auto r = choice["message"].find(key);
@@ -2625,13 +2625,21 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                 console_->printWarning("The server turned away the reasoning sent back with earlier replies; "
                                        "sending none from now on.");
             }
+            if (traceReplies_) r.tracedReasoning = lastReasoning_;
             if (cfg.resendReasoning && !reasoningRefused_ &&
                 lastReasoning_.find_first_not_of(" \t\r\n") != std::string::npos) {
                 r.reasoningText = std::move(lastReasoning_);
                 r.reasoningField = lastReasoningField_.empty() ? "reasoning_content" : lastReasoningField_;
             }
             lastReasoning_.clear();
-            r.content = stripReasoning(r.content);
+            {
+                std::string shown = stripReasoning(r.content);
+                // Reasoning written into the reply itself, as <think> text.
+                if (traceReplies_ && r.tracedReasoning.empty() && detail::trim(shown) != detail::trim(r.content)) {
+                    r.tracedReasoning = r.content;
+                }
+                r.content = std::move(shown);
+            }
             if (isPlaceholderRun(r.content)) {
                 // Not retried: the same server returns the same noise until the model is reloaded.
                 throw std::runtime_error(
@@ -2652,6 +2660,7 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                 cut.stoppedReasoning = spent->tail;
                 cut.cutOffReport = e.what();
                 cut.usage = spent->usage;
+                if (traceReplies_) cut.tracedReasoning = lastReasoning_;
                 return cut;
             }
             if (const auto* limit = dynamic_cast<const ReplyLimitReached*>(&e);
@@ -2668,6 +2677,7 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                 cut.finishReason = "length";
                 cut.reasoned = limit->reasoned;
                 cut.usage = limit->usage;
+                if (traceReplies_) cut.tracedReasoning = lastReasoning_;
                 return cut;
             }
             if (const auto* limit = dynamic_cast<const ReplyLimitReached*>(&e)) countDiscarded(limit->usage);
@@ -2869,6 +2879,77 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
 // ---- History summaries ----
 
 namespace {
+
+// What the model replies when a check found nothing to change, instead of writing its answer again.
+constexpr const char* kAnswerStands = "ANSWER STANDS";
+
+enum class CheckVerdict { None, Stands, Mixed, Confirmation, Inconclusive };
+
+// Stands: the words are the whole reply, whatever punctuation, markdown or symbols surround them.
+// Mixed: they come with other text, which may be a remark or a correction.
+CheckVerdict readCheckVerdict(const std::string& reply, const std::string& request) {
+    const auto wordsOf = [](const std::string& text) {
+        std::string words;
+        for (size_t i = 0; i < text.size(); ++i) {
+            const auto c = static_cast<unsigned char>(text[i]);
+            // Dashes, ticks and emoji, never a letter of another script.
+            const bool symbol = c == 0xE2 || c == 0xEF || c >= 0xF0;
+            if (symbol) i = std::min(text.size(), i + (c >= 0xF0 ? 4 : 3)) - 1;
+            if (!symbol && (std::isalnum(c) || c >= 0x80)) words += static_cast<char>(std::toupper(c));
+            else if (!words.empty() && words.back() != ' ') words += ' ';
+        }
+        while (!words.empty() && words.back() == ' ') words.pop_back();
+        return words;
+    };
+    if (wordsOf(reply) == kAnswerStands) return CheckVerdict::Stands;
+    // Some models answer the private check with just a receipt. Ask once
+    // instead of dropping either message. Only accept a whole confirmation:
+    // "Looks good, except ..." or a new value may be a correction.
+    if (reply.size() <= 96) {
+        static const std::regex confirmation(
+            R"(^\s*(?:(?:(?:verified|checked|confirmed)\s*:\s*)?(?:the file exists|(?:the|both|all) files exist)|)"
+            R"((?:I (?:have )?)?(?:checked|verified) (?:the file|(?:the|both|all) files)|)"
+            R"(verified|checked|confirmed|checked and confirmed|looks good|all good|everything checks out|)"
+            R"(no (?:changes|corrections) (?:are )?needed)[.!]?\s*$)",
+            std::regex::icase);
+        if (std::regex_match(reply, confirmation)) return CheckVerdict::Confirmation;
+        // "Yes" may be the entire requested answer. It cannot give the
+        // details of each file, unless the user asked for a short verdict.
+        static const std::regex affirmative(R"(^\s*(?:yes|correct)[.!]?\s*$)", std::regex::icase);
+        if (std::regex_match(reply, affirmative)) {
+            static const std::regex details(
+                R"(\b(?:show|list|give|report|include|display)\b[^.!?\n]{0,96}\b(?:each|both|every) (?:files?|documents?)\b)",
+                std::regex::icase);
+            static const std::regex shortAnswer(
+                R"(\b(?:(?:show|tell|report|give|list)(?: me)? (?:whether|if)|(?:one|single)[- ]word|)"
+                R"((?:yes|correct|true)(?:\s{1,8}or\s{1,8}|\s{0,8}[/\-]\s{0,8})(?:no|incorrect|false)|)"
+                R"((?:reply|answer|say|return)(?: only| with)? (?:yes|correct|true))\b)", std::regex::icase);
+            if (std::regex_search(request, details) && !std::regex_search(request, shortAnswer)) {
+                return CheckVerdict::Confirmation;
+            }
+        }
+        // An inability to finish checking is a limitation to disclose.
+        static const std::regex inconclusive(
+            R"(^\s*(?:unable to|I (?:cannot|can't|couldn't)) (?:check|verify) (?:anything else|any further)[.!]?\s*$)",
+            std::regex::icase);
+        if (std::regex_match(reply, inconclusive)) return CheckVerdict::Inconclusive;
+    }
+    if (reply.find(kAnswerStands) != std::string::npos) return CheckVerdict::Mixed;
+    std::istringstream lines(reply);
+    for (std::string line; std::getline(lines, line);) {
+        if (wordsOf(line) == kAnswerStands) return CheckVerdict::Mixed;
+    }
+    return CheckVerdict::None;
+}
+
+// A mixed reply without the verdict's own words, or "" when only punctuation is left.
+std::string besideTheVerdict(std::string reply) {
+    static const std::regex verdict(R"(\banswer\s+stands\b[.!]*)", std::regex::icase);
+    reply = std::regex_replace(reply, verdict, "");
+    const size_t from = reply.find_first_not_of(" \t\r\n.,;:*_-");
+    if (from == std::string::npos) return "";
+    return reply.substr(from, reply.find_last_not_of(" \t\r\n*_-") - from + 1);
+}
 
 namespace hs = history_summary;
 
@@ -5535,6 +5616,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     // A cancel ends a shell command a tool is running, not only the next step.
     CommandCancelScope stopCommands([this] { return cancelRequested(); });
     turnToolCalls_.clear();
+    replyTrace_ = json::array();
     turnStep_ = 0;
     turnLlmRetries_ = 0;
     turnRateLimited_ = 0;
@@ -5900,6 +5982,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     };
     indexHistory();
     size_t measuredBytes = 0;  // text in the last request the server counted
+    double addedPerByte = kGuessedTokensPerByte;  // what text added this turn costs: code and logs cost far more than prose
 
     int stepsTaken = 0;
     std::string finalAnswer;
@@ -5933,6 +6016,17 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             llmCallLog.back()["ttft_s"] =
                 std::round(std::chrono::duration<double>(*firstPieceAt_ - *requestSentAt_).count() * 1000) / 1000;
         }
+        if (traceReplies_) {
+            json line = llmCallLog.back();
+            line["finish_reason"] = r.finishReason;
+            line["reasoning"] = r.tracedReasoning;
+            line["reply"] = r.content;
+            line["tool_calls"] = json::array();
+            for (const auto& call : r.toolCalls) line["tool_calls"].push_back(call.name);
+            line["window"] = evictWindow;
+            if (clearedResults) line["cleared_tool_results"] = clearedResults;  // so far this turn
+            replyTrace_.push_back(std::move(line));
+        }
         if (stepLogger_) {
             json line = llmCallLog.back();
             line["kind"] = "llm";
@@ -5962,16 +6056,23 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     const auto requestEstimate = [&](size_t prompt) {
         const size_t chat = historyBytes(messages);
         if (lastPromptTokens <= 0 || measuredBytes == 0) return initialTokens(chat, prompt);
-        return std::lround(lastPromptTokens + (static_cast<double>(chat + prompt) - measuredBytes) * kGuessedTokensPerByte);
+        return std::lround(lastPromptTokens + (static_cast<double>(chat + prompt) - measuredBytes) * addedPerByte);
     };
     bool overCapWarned = false;
+    // A local server refuses only a prompt over the window, so the whole reply limit isn't held back.
+    const auto roomIn = [&](int window) -> long {
+        return hostedAtStart ? requestRoom(window, cfg.replyTokenLimit())
+                             : window - (std::min)(cfg.replyTokenLimit(), window / 8);
+    };
     // What clearing and history trimming can't bring under the window is still sent, with a warning.
     const auto warnIfOverCap = [&](int step, size_t prompt) {
         const long left = requestEstimate(prompt);
         // History trimming and reply adjustments already happened. Check the actual
         // request, including any older turns that are still present.
         int window = evictWindow;
-        long room = requestRoom(window, cfg.replyTokenLimit());
+        // A reply limit someone set can't be met beside this prompt, so they are told; GAIA's own shrinks to fit.
+        const auto roomToWarn = [&](int size) { return automaticReply ? roomIn(size) : requestRoom(size, cfg.replyTokenLimit()); };
+        long room = roomToWarn(window);
         if (left <= room) return;
         if (!hostedAtStart) {
             // Another program may have loaded the model with a larger window than the configured one.
@@ -5979,7 +6080,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             const int loaded = h.running && modelIdsMatch(h.modelId, cfg.modelId) ? cappedLoadedWindow(cfg, h.contextSize) : 0;
             if (loaded > window) {
                 window = loaded;
-                room = requestRoom(window, cfg.replyTokenLimit());
+                room = roomToWarn(window);
                 if (left <= room) return;
             }
         }
@@ -6007,7 +6108,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     const auto clearToFit = [&](const std::string& systemPrompt, int step) {
         const size_t prompt = promptBytes(systemPrompt);
         long estimate = requestEstimate(prompt);
-        const long room = requestRoom(evictWindow, cfg.replyTokenLimit());
+        const long room = roomIn(evictWindow);
         if (carryReasoning && estimate > room) {
             const double rate = (std::min)(perByte, kGuessedTokensPerByte);
             if (shedReasoning(messages, static_cast<size_t>(std::ceil((estimate - room) / rate)))) {
@@ -6016,7 +6117,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         }
         // Restoring lines to a surviving read may use some of the expected savings.
         // Every pass clears at least one more result, and stubs are never selected.
-        while (clearResults(evictor->selectToFit(messages, step, estimate, room))) {
+        while (clearResults(evictor->selectToFit(messages, step, estimate, room, hostedAtStart ? 0 : evictWindow))) {
             estimate = requestEstimate(prompt);
             if (estimate <= room) break;
         }
@@ -6423,7 +6524,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (auto err = toolFailure(toolResult)) {
             ++errorCount;
             lastError = *err;
-            executionState_ = AgentState::ERROR_RECOVERY;
+            // GAIA pointing at a better tool is no failure, and the result already says what to do.
+            const bool redirected = toolResult.is_object() &&
+                                    toolResult.value("declined_by", json()) == "agent";
+            if (!redirected) executionState_ = AgentState::ERROR_RECOVERY;
             lastToolFailed = true;
             retireNote();  // it acted: the hand-back has served
         } else {
@@ -6534,7 +6638,15 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     bool checkAsked = false;
     bool wholeSuiteAsked = false;
     std::string answerBeforeCheck;  // the answer sent back to be checked, kept in case the check runs out
-    size_t callsBeforeCheck = 0;
+    size_t callsBeforeCheck = 0;  // the tool calls made when that answer was written
+    const auto keepAnswer = [&](const std::string& answer) {
+        // An answer that stood is as old as when it was written, not as its last check.
+        if (answer != answerBeforeCheck) callsBeforeCheck = turnToolCalls_.size();
+        answerBeforeCheck = answer;
+    };
+    const auto keptAnswerIsOlder = [&](const std::string& answer) {
+        return answer == answerBeforeCheck && turnToolCalls_.size() > callsBeforeCheck;
+    };
     auto reviewOnce = [&](const std::string& answer, const std::string& finish) -> std::optional<Message> {
         // An answer sent back for review has acted on any handed-back think: it is retired, and the
         // reply to the review gets the whole budget.
@@ -6554,7 +6666,6 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         }
         if (!checked("turnMayHaveChangedFiles", [&] { return turnMayHaveChangedFiles(); })) return std::nullopt;
         const bool refused = checked("verificationRefused", [&] { return verificationRefused(); });
-        callsBeforeCheck = turnToolCalls_.size();
         // The record, not the answer's word: tests that ran on part of a multi-package project are
         // sent back once with the command for the whole of it (`cargo test -p` a dozen times, never
         // the workspace, can leave the one existing test a change broke unrun).
@@ -6562,17 +6673,19 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             wholeSuiteAsked = true;
             if (const std::optional<std::string> note =
                     checked("partialSuiteNote", [&] { return partialSuiteNote(); })) {
-                answerBeforeCheck = answer;  // kept in case the run it asks for uses up the room
+                keepAnswer(answer);  // in case the run it asks for uses up the room
                 if (stepLogger_) stepLogger_({{"kind", "review"}, {"step", stepsTaken}, {"note", *note}});
                 console_->printAnswerRetracted("Answer sent back: " + *note);
                 Message m;
                 m.role = MessageRole::USER;
-                m.content = "[Check before finishing] " + *note;
+                m.content = "[Check before finishing] " + *note + " If your last answer is still right and complete, "
+                            "reply with only " + kAnswerStands + " and it is delivered as you wrote it. If anything in "
+                            "it changed or this run's result belongs in it, write the whole answer again.";
                 return m;
             }
         }
         checkAsked = true;
-        answerBeforeCheck = answer;
+        keepAnswer(answer);
         retireNote();
         if (stepLogger_) stepLogger_({{"kind", "review"}, {"step", stepsTaken}, {"note", "check before finishing"}});
         console_->printAnswerRetracted("Answer sent back once to be checked against the task");
@@ -6624,10 +6737,69 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             m.content += "After any commit, rename or deletion, build and verify the affected tests on "
                          "exactly what you leave. ";
         }
-        m.content += "Give the result itself in the user's requested format. Include all requested detail "
-                     "and otherwise be brief. "
+        m.content += std::string("The user never sees this check, only one answer. If your last answer is still "
+                                 "right and complete, reply with only ") + kAnswerStands +
+                     " and it is delivered as you wrote it. If anything in it changed or is missing, such as what "
+                     "could not be checked, write the whole answer again, not only what changed: give the result "
+                     "itself in the user's requested format. Include all requested detail and otherwise be brief. "
                      "Keep this check private and never describe it, list its steps or quote it in the answer.";
         return m;
+    };
+    // A check that found nothing to change: the answer it checked is the turn's, whole, here and in the
+    // history. Asked once more when the reply also says something else, or files changed after that answer.
+    bool verdictQueried = false;
+    // With no retry left, keep the complete answer and any possible correction together.
+    const auto checkedWithRemark = [&](CheckVerdict verdict, const std::string& reply) {
+        std::string answer = answerBeforeCheck;
+        std::string remark;
+        if (verdict == CheckVerdict::Mixed) remark = besideTheVerdict(reply);
+        if (verdict == CheckVerdict::Confirmation || verdict == CheckVerdict::Inconclusive) remark = reply;
+        if (!remark.empty()) {
+            answer += "\n\nA last check of this answer added: " + remark;
+            incomplete = true;
+            caveated = true;
+        }
+        return answer;
+    };
+    const auto settleCheck = [&](std::string& answer, size_t messageIndex) -> std::optional<Message> {
+        if (answerBeforeCheck.empty()) return std::nullopt;
+        const CheckVerdict verdict = readCheckVerdict(answer, userInput);
+        if (verdict == CheckVerdict::None) return std::nullopt;
+        const bool mixed = verdict == CheckVerdict::Mixed;
+        const bool confirmation = verdict == CheckVerdict::Confirmation;
+        const bool changed = checked("changedFilesSince", [&] { return changedFilesSince(callsBeforeCheck); });
+        // A plain completion has no details to preserve. A second acknowledgement
+        // can stand on its own unless a later write still needs checking.
+        if (confirmation && !changed && !verdictQueried && answerBeforeCheck.size() <= 32) {
+            static const std::regex completion(R"(^\s*(?:done|finished|completed)[.!]?\s*$)", std::regex::icase);
+            static const std::regex receipt(R"(^\s*(?:checked|verified|confirmed)[.!]?\s*$)", std::regex::icase);
+            if (std::regex_match(answerBeforeCheck, completion) && std::regex_match(answer, receipt)) {
+                return std::nullopt;
+            }
+        }
+        // A failed verification needs to stay visible even if the check
+        // changed a file. A bare verdict on a retry cannot resolve it.
+        if (verdict != CheckVerdict::Inconclusive && (mixed || confirmation || changed) &&
+            !verdictQueried && stepsTaken + 1 < stepsLimit) {
+            verdictQueried = true;
+            std::string why = "Files changed after the answer was written.";
+            if (mixed) why = "The reply mixed " + std::string(kAnswerStands) + " with other text.";
+            if (confirmation) why = "The reply only confirmed the check.";
+            if (stepLogger_) stepLogger_({{"kind", "review"}, {"step", stepsTaken}, {"note", why}});
+            console_->printAnswerRetracted("Reply sent back: " + why);
+            Message m;
+            m.role = MessageRole::USER;
+            m.content = "[Check before finishing] " + why + " If the answer you gave before this check is still right "
+                        "and complete exactly as you wrote it, reply with only " + kAnswerStands + ". Otherwise write "
+                        "the whole answer again as the user should read it, without those words.";
+            return m;
+        }
+        // A remark keeps the same underlying answer. Keep its original
+        // tool-call position so a later write still triggers a claim check.
+        answerBeforeCheck = checkedWithRemark(verdict, answer);
+        answer = answerBeforeCheck;
+        messages[messageIndex].content = answer;
+        return std::nullopt;
     };
     // The answer after a send-back is final; what it still gets wrong is told to the user.
     auto withUnresolved = [&](std::string answer, bool recheck = false) {
@@ -6872,11 +7044,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                     live -= std::lround(shedReasoning(messages, need) * perByte);
                 }
             }
-            clearResults(evictor->select(messages, stepsTaken, live, evictWindow));
-            warnIfOverCap(stepsTaken, promptBytes(turnSystemPrompt));
-        } else if (evictsToFit) {
-            clearToFit(turnSystemPrompt, stepsTaken);
+            clearResults(evictor->select(messages, stepsTaken, live, evictWindow,
+                                         initialTokens(0, promptBytes(turnSystemPrompt))));
         }
+        // The count above is the last request's; this one also weighs the results added since.
+        if (evictor) clearToFit(turnSystemPrompt, stepsTaken);
 
         const int stepsLeft = stepsLimit - stepsTaken + 1;
         auto progress = coding.notice(!autoStages.empty() || modelUpdatedPlan || planIterations_ > 0,
@@ -7116,10 +7288,20 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         }
         if (!cfg.streaming) console_->stopProgress();
 
-        const std::string& response = llmResult.content;
+        std::string response = llmResult.content;
         totalUsage += llmResult.usage;
         totalUsage += std::exchange(discardedUsage_, {});
-        if (evictor) measuredBytes = historyBytes(messages) + promptBytes(turnSystemPrompt);
+        if (evictor) {
+            const auto& u = llmResult.usage;
+            const size_t bytes = historyBytes(messages) + promptBytes(turnSystemPrompt);
+            const double tokens = (u.serverPromptTokens > 0 ? u.serverPromptTokens : u.promptTokens) - lastPromptTokens;
+            const double change = static_cast<double>(bytes) - static_cast<double>(measuredBytes);
+            // A small change says little. Never below the guess: prose must not hide the next dense result.
+            if (measuredBytes > 0 && lastPromptTokens > 0 && std::abs(change) > 2000 && tokens / change > 0) {
+                addedPerByte = std::clamp(tokens / change, kGuessedTokensPerByte, 1.0);
+            }
+            measuredBytes = bytes;
+        }
         reportContext(llmResult.usage, messages, turnSystemPrompt, cfg);
         logLlmCall(stepsTaken, llmStarted, llmResult, turnLlmRetries_ - retriesBefore,
                    turnRateLimited_ - rateLimitedBefore);
@@ -7582,6 +7764,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
         // ---- Handle final answer ----
         if (parsed.answer.has_value()) {
+            if (auto unsettled = settleCheck(*parsed.answer, assistantMessageIndex)) {
+                messages.push_back(*unsettled);
+                continue;
+            }
             if (auto pushback = reviewOnce(parsed.answer.value(), llmResult.finishReason)) {
                 messages.push_back(*pushback);
                 continue;
@@ -7595,7 +7781,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             if (!autoStages.empty() && !modelUpdatedPlan && !(errorCount > 0 && lastToolFailed)) {
                 emitAutoPlan(autoStages.size(), /*seedHistory=*/false);
             }
-            finalAnswer = withUnresolved(parsed.answer.value());
+            finalAnswer = withUnresolved(parsed.answer.value(), keptAnswerIsOlder(parsed.answer.value()));
             markCutOff(llmResult.finishReason);
             if (!cfg.streaming || cfg.structuredEvents) console_->printFinalAnswer(finalAnswer, totalUsage);
             break;
@@ -7703,6 +7889,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
         // No tool call and no answer — treat response as conversational
         if (!parsed.toolName.has_value() && !parsed.answer.has_value()) {
+            if (auto unsettled = settleCheck(response, assistantMessageIndex)) {
+                messages.push_back(*unsettled);
+                continue;
+            }
             if (auto pushback = reviewOnce(response, llmResult.finishReason)) {
                 messages.push_back(*pushback);
                 continue;
@@ -7713,7 +7903,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 clearReads();
                 continue;
             }
-            finalAnswer = withUnresolved(response);
+            finalAnswer = withUnresolved(response, keptAnswerIsOlder(response));
             markCutOff(llmResult.finishReason);
             if (!cfg.streaming || cfg.structuredEvents) console_->printFinalAnswer(finalAnswer, totalUsage);
             break;
@@ -7766,7 +7956,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 saveCfg.reasoningEffort.clear();
             }
             const auto prompt = composeSystemPromptFor(cfg);
-            if (evictsToFit) clearToFit(prompt, stepsTaken);
+            if (evictor) clearToFit(prompt, stepsTaken);
             (void)resolveApiKey(saveCfg);
             auto proposal = callLlm(messages, prompt, saveCfg, true, saveThinking, std::nullopt, offered);
             totalUsage += proposal.usage;
@@ -7868,8 +8058,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                     closingCfg.reasoningBudget = 0;
                 }
                 const std::string closingPrompt = composeSystemPromptFor(cfg);
-                if (evictsToFit) clearToFit(closingPrompt, stepsTaken + 1);
-                if (evictsEarly) warnIfOverCap(stepsTaken + 1, promptBytes(closingPrompt));
+                if (evictor) clearToFit(closingPrompt, stepsTaken + 1);
                 LlmResult closingResult =
                     callLlmResilient(messages, evictedOriginals, fileReads, closingPrompt, closingCfg, false);
                 totalUsage += closingResult.usage;
@@ -7886,6 +8075,14 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                     text = *p.answer;
                 } else if (p.toolName.has_value() || p.malformedToolCall.has_value()) {
                     text.clear();  // a tool call written as text is not an answer
+                }
+                // The answer it agrees with is kept below, with the notes that go with it.
+                if (!answerBeforeCheck.empty() && closingResult.finishReason != "length") {
+                    const auto verdict = readCheckVerdict(text, userInput);
+                    if (verdict != CheckVerdict::None) {
+                        answerBeforeCheck = checkedWithRemark(verdict, text);
+                        text.clear();
+                    }
                 }
                 if (!text.empty() && (closingResult.finishReason != "length" || answerBeforeCheck.empty())) {
                     Message reply;

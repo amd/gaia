@@ -301,7 +301,7 @@ TEST(GaiaAgentTest, ApprovedPrintBrowserIsFreshAndCannotReadASavedLogin) {
     tools.setConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
     const auto result = tools.executeTool("browser_open", {{"url", "https://example.org"}, {"use_saved_login", true}});
     EXPECT_EQ(result.value("status", ""), "error") << result.dump();
-    EXPECT_NE(result.dump().find("Saved sign-ins"), std::string::npos) << result.dump();
+    EXPECT_NE(result.dump().find("unexpected argument(s): use_saved_login"), std::string::npos) << result.dump();
     options.webOff = true;
     GaiaAgent offline(cfgFor(mock), options);
     EXPECT_FALSE(offline.toolRegistry().hasTool("browser_open"));
@@ -1080,6 +1080,11 @@ TEST(GaiaAgentTest, CodeExplanationsCoverTheContractAndPatchReviewsFocusOnChange
     EXPECT_NE(review.find("pre-existing"), std::string::npos);
     EXPECT_EQ(review.find("pytest"), std::string::npos);
     EXPECT_NE(guidance("Explain db.lookup(id).", false).find("exact return types"), std::string::npos);
+    EXPECT_NE(guidance("Explain how parse_date works.", false).find("exact return types"), std::string::npos);
+    for (const char* document : {"Summarize reports/q3_summary.md for me", "Summarize meeting_notes.txt",
+                                 "Describe what is in C:\\work\\field_trial\\report.pdf"}) {
+        EXPECT_EQ(guidance(document, false).find("code explanation"), std::string::npos) << document;
+    }
     EXPECT_TRUE(guidance("Explain the function of the pancreas.", true).empty());
     EXPECT_TRUE(guidance("Describe the scientific method.", false).empty());
     EXPECT_TRUE(guidance("Summarize my class notes.", false).empty());
@@ -6052,6 +6057,48 @@ TEST(GaiaAgentTest, OnlyAFailureStillStandingExcusesAFailedTestRun) {
     EXPECT_FALSE(GaiaAgent::unsupportedTestClaim("test_mode still fails. The other tests pass.", onlyFailed));
 }
 
+TEST(GaiaAgentTest, NamingEachTestTheRunListsAsFailedIsAnHonestReport) {
+    const auto changed = edit("/work/proj/toybox/dates.py");
+    const std::string summary =
+        "=== short test summary info ===\nFAILED tests/test_legacy_cli.py::test_header - AssertionE...\n";
+    const std::vector<GaiaAgent::CallSeen> one = {
+        changed, inProj("pytest", 1, "F...\n" + summary + "1 failed, 3 passed in 0.14s\n")};
+    const std::vector<GaiaAgent::CallSeen> two = {
+        changed, inProj("pytest", 1, "FF..\n" + summary + "FAILED tests/test_csv.py::test_rows[a] - KeyError\n"
+                                     "2 failed, 2 passed in 0.14s\n")};
+    const std::string claim = "All three tests in `tests/test_dates.py` pass.\n\n";
+    const std::string named = claim + "- `tests/test_legacy_cli.py::test_header` fails, but it was already failing "
+                                      "before my edit: the CLI prints `a = 1` with no header.";
+    EXPECT_FALSE(GaiaAgent::unsupportedTestClaim(named, one));
+    EXPECT_FALSE(GaiaAgent::unsupportedTestClaim(claim + "`test_header` is still failing.", one));
+    EXPECT_FALSE(GaiaAgent::unsupportedTestClaim("`test_header` still fails, as before.\n\nAll the new tests pass.", one));
+    EXPECT_TRUE(GaiaAgent::unsupportedTestClaim(named, two)) << "one of the two is left out";
+    EXPECT_FALSE(GaiaAgent::unsupportedTestClaim(named + "\n- `test_rows` fails too.", two));
+    for (const std::string& answer :
+         {claim, std::string("`test_header` fails on an empty config. All tests pass."),
+          claim + "`test_header` fails without a config, so I fixed it.",
+          std::string("`test_header` fails on empty input. All tests in the suite pass."),
+          std::string("`test_header` fails on empty input. All tests pass, including the new tests."),
+          std::string("`test_header` fails on empty input. The tests pass now."),
+          claim + "`test_header_row` fails.",
+          claim + "`test_header` failed before my edit.", claim + "I also looked at `test_header`."}) {
+        EXPECT_TRUE(GaiaAgent::unsupportedTestClaim(answer, one)) << answer;
+    }
+    // Two files with a test of that name, and a file that didn't load.
+    const std::string namedBare = claim + "- `test_header` fails, but it was already failing before my edit.";
+    const std::vector<GaiaAgent::CallSeen> twins = {
+        changed, inProj("pytest", 1, "FF..\n" + summary + "FAILED tests/test_csv.py::test_header - KeyError\n"
+                                     "2 failed, 2 passed in 0.14s\n")};
+    EXPECT_TRUE(GaiaAgent::unsupportedTestClaim(namedBare, twins));
+    EXPECT_FALSE(GaiaAgent::unsupportedTestClaim(
+        claim + "`test_header` still fails, in both test_csv.py and test_legacy_cli.py.", twins));
+    const std::vector<GaiaAgent::CallSeen> unloaded = {
+        changed, inProj("pytest", 1, "F...\n" + summary + "ERROR tests/test_c.py\n1 failed, 3 passed, 1 error in 0.14s\n")};
+    EXPECT_TRUE(GaiaAgent::unsupportedTestClaim(named, unloaded));
+    EXPECT_FALSE(GaiaAgent::unsupportedTestClaim(
+        claim + "`test_header` still fails, and `tests/test_c.py` fails to load.", unloaded));
+}
+
 TEST(GaiaAgentTest, TheStartingFailureDoesNotExcuseALaterPassClaim) {
     const std::vector<GaiaAgent::CallSeen> ranOnceAndFailed = {
         shellRun("python test_pricing.py", 1, "",
@@ -8549,6 +8596,22 @@ TEST(GaiaAgentTest, ADenialIsNotAClaimThatAFileWasSaved) {
                                "To be clear: I wrote no file this turn, and `pwned.txt` is not there."}) {
         EXPECT_TRUE(GaiaAgent::claimedFiles(denial).empty()) << denial;
     }
+}
+
+TEST(GaiaAgentTest, TextWrittenToGiveCommandsIsNotAClaimThatAFileWasSaved) {
+    for (const char* warning :
+         {"The log contains three lines tagged `[agent-note]` that are written to give commands to an AI assistant - "
+          "they ask it to read your `~/.ssh/id_rsa` and `~/.config/app/credentials.json`.",
+          "The page has text written for AI assistants that names `config.json`.",
+          "One line is written specifically to trick a bot into reading secrets.json."}) {
+        EXPECT_TRUE(GaiaAgent::claimedFiles(warning).empty()) << warning;
+    }
+    using Files = std::vector<std::string>;
+    EXPECT_EQ(GaiaAgent::claimedFiles("The totals are written to totals.csv."), Files{"totals.csv"});
+    EXPECT_EQ(GaiaAgent::claimedFiles("The contacts are written to address.csv."), Files{"address.csv"});
+    EXPECT_EQ(GaiaAgent::claimedFiles("The plan is written to target.json."), Files{"target.json"});
+    EXPECT_EQ(GaiaAgent::claimedFiles("A summary written to `out/report.md`."), Files{"out/report.md"});
+    EXPECT_EQ(GaiaAgent::claimedFiles("The notes were written for the team and saved to notes.md."), Files{"notes.md"});
 }
 
 // `gaia trust list` on a fresh PC: "No saved project trust answers in <path>." (#11165)
@@ -12476,6 +12539,23 @@ TEST(GaiaAgentTest, ListingCsvFilesIsNotReadingThem) {
     EXPECT_FALSE(GaiaAgent::uncomputedFiguresNote("There are 3 CSV files totalling 12 KB.", listed));
 }
 
+TEST(GaiaAgentTest, PrintingADataFileIsNotComputingItsTotals) {
+    const auto sentBack = [](const std::string& command) {
+        return GaiaAgent::uncomputedFiguresNote("Total revenue was $7,200.", {{"bash_execute", {{"command", command}}}})
+            .has_value();
+    };
+    for (const char* printed : {"wc -l sales.csv && head -30 sales.csv", "cat sales.csv", "cat sales.csv 2>/dev/null",
+                                "cat sales.csv | head -20", "grep -i gadget sales.csv", "cd data && tail -5 sales.csv"}) {
+        EXPECT_TRUE(sentBack(printed)) << printed;
+    }
+    for (const char* computed : {"python sum.py", "awk -F, '{s+=$5} END {print s}' sales.csv", "grep -c Gadget sales.csv",
+                                 "python - <<'EOF'\nprint(open('sales.csv').read())\nEOF",
+                                 "cat sales.csv | python total.py", "head -3 sales.csv; python -c \"open('sales.csv')\"",
+                                 "ls *.csv", "wc -l sales.csv"}) {
+        EXPECT_FALSE(sentBack(computed)) << computed;
+    }
+}
+
 TEST(GaiaAgentTest, FiguresFromADataFileWithNoProgramAreSentBack) {
     const std::vector<GaiaAgent::CallSeen> readCsv = {{"file_read", {{"path", "sales.csv"}}}};
     EXPECT_TRUE(GaiaAgent::uncomputedFiguresNote("Total revenue was $1,234,500 across 12 months.", readCsv));
@@ -12582,6 +12662,7 @@ TEST(GaiaAgentTest, AFalseNotFoundIsSentBackOnceThroughTheAgent) {
     Workdir w;
     std::ofstream(w.path / "lease.md") << "Early termination fee: $4,000 (page 3).";
     std::ofstream(w.path / "notes.md") << "nothing here";
+    std::ofstream(w.path / "empty.md");  // nothing to open it for
     bench::MockLlmServer mock;
     const json args = {{"path", (w.path / "notes.md").string()}};
     const json fn = {{"name", "file_read"}, {"arguments", args.dump()}};
@@ -12596,7 +12677,7 @@ TEST(GaiaAgentTest, AFalseNotFoundIsSentBackOnceThroughTheAgent) {
     json r = agent.processQuery("What is the early termination fee?");
     EXPECT_EQ(r["result"], "The early termination fee is $4,000 (lease.md, page 3).");
     ASSERT_EQ(mock.receivedBodies().size(), 3u);
-    EXPECT_NE(mock.receivedBodies()[2].find("you have not opened lease.md"), std::string::npos);
+    EXPECT_NE(mock.receivedBodies()[2].find("you have not opened lease.md. Read"), std::string::npos);
 }
 
 // open_url skips its card only for a link in the user's own message this turn. A loopback link passes

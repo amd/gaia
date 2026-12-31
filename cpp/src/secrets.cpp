@@ -36,6 +36,7 @@ struct Pattern {
     std::regex re;
     bool notAfterGpio;  // Python's (?<!gpio ) lookbehind, which std::regex lacks
     std::size_t group;  // the capture the secret starts at; 0 = the whole match
+    bool notInPath;     // a file or folder name can have this shape too
 };
 
 struct PatternSource {
@@ -43,6 +44,7 @@ struct PatternSource {
     bool notAfterGpio;
     std::size_t group = 0;
     bool caseSensitive = false;
+    bool notInPath = false;
 };
 
 const std::vector<Pattern>& credentialPatterns() {
@@ -84,7 +86,7 @@ const std::vector<Pattern>& credentialPatterns() {
              false, 1, true},
             {R"(\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})", false},
             // A file extension right after it (sales_2024_report.pdf) marks a filename.
-            {R"(\b[A-Z][A-Z0-9]{2,}[-_][0-9]{2,}[-_][A-Z][A-Z0-9]{2,}\b(?!\.[A-Za-z0-9]{1,5}\b))", false},
+            {R"(\b[A-Z][A-Z0-9]{2,}[-_][0-9]{2,}[-_][A-Z][A-Z0-9]{2,}\b(?!\.[A-Za-z0-9]{1,5}\b))", false, 0, false, true},
             {R"(\bpin(?:'s)?(?:\s+number)?\s+(?:for|on|at|of)(?:\s+\w+){1,8}?\s*)" GAIA_SEP
              R"(\s*\d{3,8}\b)",
              false},
@@ -109,7 +111,7 @@ const std::vector<Pattern>& credentialPatterns() {
         std::vector<Pattern> out;
         out.reserve(sources.size());
         for (const auto& s : sources) {
-            out.push_back({std::regex(s.re, s.caseSensitive ? casedFlags : flags), s.notAfterGpio, s.group});
+            out.push_back({std::regex(s.re, s.caseSensitive ? casedFlags : flags), s.notAfterGpio, s.group, s.notInPath});
         }
         return out;
     }();
@@ -128,6 +130,36 @@ bool precededByGpio(const std::string& text, std::size_t pos) {
     std::string before = text.substr(pos - 5, 5);
     before = detail::lowerAscii(std::move(before));
     return before == "gpio ";
+}
+
+// Whether @p pos is in a folder name of a path: C:/x, /x, ./x, ../x or ~/x. Anything unclear is not.
+bool insidePath(const std::string& text, std::size_t pos) {
+    constexpr std::size_t kLongestPath = 1024;
+    std::size_t start = pos, slashAt = std::string::npos;
+    while (start > 0 && std::strchr(" \t\r\n\"'`()<>=", text[start - 1]) == nullptr) {
+        --start;
+        if (pos - start > kLongestPath) return false;
+        const char c = text[start];
+        if (slashAt == std::string::npos) {
+            // "./notes.txt-3-CODE": only letters may lead up to it, so the name before is a folder's.
+            if (c == '/' || c == '\\') slashAt = start;
+            else if (std::isalpha(static_cast<unsigned char>(c)) == 0 && c != '-' && c != '_') return false;
+        }
+        // "./notes.txt:3:CODE": the path ended before the code. A drive's own colon is part of it.
+        if (std::strchr(":,;|", c) != nullptr) {
+            const bool drive = c == ':' && start > 0 && std::isalpha(static_cast<unsigned char>(text[start - 1])) != 0 &&
+                               (start == 1 || std::strchr(" \t\r\n\"'`()<>=", text[start - 2]) != nullptr);
+            if (!drive) return false;
+        }
+    }
+    if (slashAt == std::string::npos) return false;
+    // In JSON text "\nCODE" is a line break and a code, not a folder.
+    if (text[slashAt] == '\\' && slashAt + 1 < text.size() && std::strchr("nrtu", text[slashAt + 1]) != nullptr) return false;
+    const std::string word = text.substr(start, 4);
+    const auto slash = [&word](std::size_t i) { return i < word.size() && (word[i] == '/' || word[i] == '\\'); };
+    if (word.size() > 2 && std::isalpha(static_cast<unsigned char>(word[0])) != 0 && word[1] == ':') return slash(2);
+    if (!word.empty() && word[0] == '~') return slash(1);
+    return slash(std::min(word.find_first_not_of('.'), word.size())) && word.compare(0, 3, "...") != 0;
 }
 
 // Length in bytes of a card-number separator at @p i, or 0: '.', '-', a dash
@@ -299,6 +331,7 @@ std::vector<std::pair<std::size_t, std::size_t>> credentialSpans(const std::stri
             for (std::sregex_iterator it(at(w), at(wEnd), p.re, flags), end; it != end; ++it) {
                 const std::size_t s = w + static_cast<std::size_t>(it->position(p.group));
                 if (p.notAfterGpio && precededByGpio(text, s)) continue;
+                if (p.notInPath && insidePath(text, s)) continue;
                 std::size_t e = w + static_cast<std::size_t>(it->position(0) + it->length(0));
                 // A match cut by the window edge may run on: match it again from its own start.
                 if (e == wEnd && wEnd < text.size()) {

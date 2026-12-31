@@ -70,6 +70,7 @@ With `--output-format text` (the default), stdout is the answer. With `json` it 
 | `max_steps`, `step_limit_reached` | The step limit (`null` for none) and whether it ended the turn |
 | `stop_reason` | Only when something ended the turn early, such as `time_limit_reached` or `token_limit_reached` (see [How a turn ends](#how-a-turn-ends)) |
 | `conversation` | Only with `--verbose --output-format json`. The message list can contain sensitive tool inputs and outputs |
+| `llm_calls` | Only with `--verbose --output-format json`: one entry per model call, with its `reasoning`, `reply`, `tool_calls`, timings and token counts. As sensitive as `conversation` |
 | `caveats_only` | Only when true: the turn finished, but the answer carries an "I couldn't confirm all of this:" caveat. `status` is `incomplete`, `is_error` is false and the exit code is 0 |
 | `usage` | The server's usage object |
 | `helpers` | Only when helpers ran: `runs`, `ok`, `partial`, `failed`, `width`, their token share, `wall_s` |

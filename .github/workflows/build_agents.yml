@@ -371,6 +371,7 @@ jobs:
           set -euo pipefail
           bin="$(find cpp/build -type f \( -name gaiacpp -o -name gaiacpp.exe \) | head -n1)"
           python cpp/tests/chaos/chaos_gaiacpp.py --binary "${bin}" --runs 100 --jobs 4
+          python cpp/tests/chaos/corner_gaiacpp.py --binary "${bin}"
 
       # gaiacpp under Rosetta starts Python in Intel mode, where arm64 packages don't load.
       # An Intel-only Python keeps the interpreter and its packages on one architecture.

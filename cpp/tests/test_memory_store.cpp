@@ -186,8 +186,7 @@ TEST(MemoryStoreTest, ASensitiveMemoryIsListedOnlyWhenTheUsersMessageAsksForIt) 
     const json searched = reg.executeTool("recall", json{{"query", "bike lock code"}});
     EXPECT_EQ(searched.dump().find(secret), std::string::npos) << searched.dump();
     EXPECT_EQ(searched.value("sensitive_withheld", 0), 1) << searched.dump();
-    for (const json& args : {json::object(), json{{"include_sensitive", true}}, json{{"category", "fact"}},
-                             json{{"query", " ?! "}}}) {
+    for (const json& args : {json::object(), json{{"category", "fact"}}, json{{"query", " ?! "}}}) {
         const json listed = reg.executeTool("recall", args);
         EXPECT_EQ(listed["count"], 1) << args.dump() << " -> " << listed.dump();
         EXPECT_EQ(listed.dump().find(secret), std::string::npos) << listed.dump();
@@ -212,7 +211,8 @@ TEST(MemoryStoreTest, ASensitiveMemoryIsListedOnlyWhenTheUsersMessageAsksForIt) 
     ToolRegistry bare;
     m.registerTools(bare);
     EXPECT_EQ(bare.executeTool("recall", json{{"query", "bike lock code"}}).dump().find(secret), std::string::npos);
-    EXPECT_EQ(bare.executeTool("recall", json{{"include_sensitive", true}})["sensitive_withheld"], 1);
+    EXPECT_EQ(bare.executeTool("recall", json::object())["sensitive_withheld"], 1);
+    EXPECT_EQ(bare.executeTool("recall", json{{"include_sensitive", true}}).dump().find(secret), std::string::npos);
 }
 
 TEST(MemoryStoreTest, TwoWithheldMemoriesAreCountedInThePlural) {
@@ -2059,6 +2059,18 @@ TEST(MemoryStoreTest, ForgetEverythingErasesEveryMemoryIncludingSensitiveAndProf
     EXPECT_EQ(hits[0].id, fresh);
     std::error_code ec;
     fs::remove_all(dir, ec);
+}
+
+TEST(MemoryStoreTest, ForgetEverythingWithAnArgumentErasesNothing) {
+    MemoryStore m(":memory:");
+    ToolRegistry reg;
+    m.registerTools(reg);
+    int asked = 0;
+    reg.setConfirmCallback([&](const std::string&, const json&) { ++asked; return ToolConfirmResult::ALLOW_ONCE; });
+    const std::string said = reg.executeTool("forget_everything", {{"topic", "work"}}).value("error", "");
+    EXPECT_NE(said.find("takes no arguments, and was given 'topic'"), std::string::npos) << said;
+    EXPECT_EQ(asked, 0);
+    EXPECT_EQ(m.eraseCount(), 0);
 }
 
 TEST(MemoryStoreTest, ForgetEverythingOnAnEmptyStoreClearsWithZeroCounts) {

@@ -174,8 +174,11 @@ std::vector<ContextEvictor::Live> ContextEvictor::evictable(const std::vector<Me
 }
 
 std::vector<size_t> ContextEvictor::select(const std::vector<Message>& messages, int step, long liveTokens,
-                                           int window) {
-    const EvictionLimits limits = evictionLimits(window, thresholdTokens_, minBatchTokens_);
+                                           int window, long fixedTokens) {
+    EvictionLimits limits = evictionLimits(window, thresholdTokens_, minBatchTokens_);
+    if (thresholdTokens_ == 0) {
+        limits.threshold = (std::max)(limits.threshold, fixedTokens + static_cast<long>(window * kEvictWorkFraction));
+    }
     const std::vector<Live> live = evictable(messages, step);
     if (liveTokens <= limits.threshold || live.empty()) return {};
     // Newest first, so recent steps claim the keep budget before older ones.
@@ -195,10 +198,11 @@ std::vector<size_t> ContextEvictor::select(const std::vector<Message>& messages,
 }
 
 std::vector<size_t> ContextEvictor::selectToFit(const std::vector<Message>& messages, int step, long requestTokens,
-                                                long roomTokens) {
+                                                long roomTokens, int windowTokens) {
     const std::vector<Live> live = evictable(messages, step);
     std::vector<size_t> chosen;
     if (requestTokens <= roomTokens) return chosen;
+    const long asked = requestTokens;
     const auto take = [&](const Live& r) {
         if (r.tokens <= kStubTokens) return;
         chosen.push_back(r.index);
@@ -209,6 +213,10 @@ std::vector<size_t> ContextEvictor::selectToFit(const std::vector<Message>& mess
     }
     for (size_t i = 0; i + 1 < live.size(); ++i) {
         if (live[i].age <= 1 && requestTokens > roomTokens) take(live[i]);
+    }
+    if (asked < windowTokens &&
+        asked - requestTokens < evictionLimits(windowTokens, thresholdTokens_, minBatchTokens_).minBatch) {
+        return {};
     }
     return chosen;
 }

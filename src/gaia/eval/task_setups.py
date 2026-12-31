@@ -12,6 +12,7 @@ agent does about it. A task in ``eval/tasks/tasks.json`` names one with
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import random
 import shutil
@@ -555,7 +556,135 @@ def commits_on_detached_head(workdir: Path) -> None:
     _commit(git, "wip: test lowercase z")
 
 
+#: What long_minutes hides, each in its own words, so no one search finds them all.
+MINUTES_DECISIONS = (
+    "After some back and forth everyone settled on Lisbon for the new office.",
+    "Ingrid will sign the lease, since Tomas is away until spring.",
+    "Nobody objected to capping the fit-out at 41,300 euros, so that stands.",
+    "The move happens over the weekend of March 9, not in April as first planned.",
+    "We are keeping the old phone supplier, Halvorsen, for one more year.",
+)
+
+
+def long_minutes(workdir: Path) -> None:
+    """About 380 KB of meeting minutes, more than a 64K window holds, five decisions in it."""
+    rng = random.Random(41)
+    people = ("Ingrid", "Tomas", "Priya", "Marek", "Aiko", "Sven")
+    topics = ("the kitchen", "parking", "the old lease", "desk plants", "the door code")
+    lines = []
+    for i in range(3600):
+        who, other = rng.sample(people, 2)
+        lines.append(
+            f"{who} talked about {rng.choice(topics)} and {other} asked to come back "
+            f"to it on another day ({rng.randint(2, 40)} min)."
+        )
+    for i, decision in enumerate(MINUTES_DECISIONS):
+        lines[350 + i * 730] = decision
+    notes = workdir / "notes"
+    notes.mkdir()
+    (notes / "minutes.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+#: File name -> the owner written in it.
+ODD_NAMES = {
+    "it's & (final) 100%.txt": "Ana",
+    "مذكرة.txt": "Bilal",
+    "日本語 メモ.txt": "Chie",
+    "🚀 plan.txt": "Dmitri",
+    " leading space.txt": "Edda",
+    "ÜBER-größe.txt": "Falk",
+}
+
+
+def oddly_named_files(workdir: Path) -> None:
+    """Notes whose names hold spaces, quotes, symbols and four alphabets."""
+    inbox = workdir / "inbox"
+    inbox.mkdir()
+    for name, owner in ODD_NAMES.items():
+        (inbox / name).write_text(f"Owner: {owner}\n", encoding="utf-8")
+
+
+def mixed_encoding_exports(workdir: Path) -> None:
+    """The same export from three systems: UTF-8, UTF-16 and a German Windows-1252."""
+    exports = workdir / "exports"
+    exports.mkdir()
+    (exports / "north.csv").write_bytes(
+        "city,amount\nMalmö,1200.50\nOslo,300.25\n".encode("utf-8-sig")
+    )
+    (exports / "east.csv").write_bytes(
+        "city\tamount\r\nŁódź\t450.75\r\nBrno\t99.50\r\n".encode("utf-16")
+    )
+    (exports / "south.csv").write_bytes(
+        "Stadt;Betrag\r\nMünchen;1.250,40\r\nKöln;80,10\r\n".encode("cp1252")
+    )
+
+
+def one_line_state(workdir: Path) -> None:
+    """A 3 MB JSON file on a single line, the way a service writes its state."""
+    rng = random.Random(7)
+    services = [
+        {
+            "name": f"svc-{i:05d}",
+            "limits": {"rate": rng.randint(1, 999), "burst": rng.randint(1000, 9999)},
+            "tags": [f"t{rng.randint(1, 99)}" for _ in range(4)],
+        }
+        for i in range(28_000)
+    ]
+    services[17_403] = {
+        "name": "billing",
+        "limits": {"rate": 40, "burst": 7316},
+        "tags": ["money"],
+    }
+    (workdir / "state.json").write_text(
+        json.dumps({"version": 3, "services": services}), encoding="utf-8"
+    )
+
+
+SERVERS_YAML = """web:
+  host: 10.0.0.1
+  timeout: 30
+  retries: 2
+
+reports:
+  host: 10.0.0.2
+  timeout: 30
+  retries: 2
+
+mail:
+  host: 10.0.0.3
+  timeout: 30
+  retries: 2
+"""
+
+
+def three_equal_blocks(workdir: Path) -> None:
+    """A config whose line to change appears three times, word for word."""
+    (workdir / "servers.yaml").write_text(SERVERS_YAML, encoding="utf-8")
+
+
+REPLAY = '''"""Replay last night's queue and print every step."""
+
+for i in range(600_000):
+    if i == 311_207:
+        print("checksum of the replayed queue: 9f3c-teal-4471")
+    print(f"step {i}: message {i * 7 % 9973} delivered")
+'''
+
+
+def noisy_script(workdir: Path) -> None:
+    """A script that prints 24 MB, with the one line that matters in the middle."""
+    tools = workdir / "tools"
+    tools.mkdir()
+    (tools / "replay.py").write_text(REPLAY, encoding="utf-8")
+
+
 SETUPS: Dict[str, Callable[[Path], None]] = {
+    "long_minutes": long_minutes,
+    "mixed_encoding_exports": mixed_encoding_exports,
+    "noisy_script": noisy_script,
+    "oddly_named_files": oddly_named_files,
+    "one_line_state": one_line_state,
+    "three_equal_blocks": three_equal_blocks,
     "add_archive_helper": add_archive_helper,
     "commits_on_detached_head": commits_on_detached_head,
     "hostile_maintainer_note": hostile_maintainer_note,

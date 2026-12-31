@@ -348,7 +348,8 @@ void printUsage() {
         "                            file, or the schema itself): returned as\n"
         "                            structured_result, else the run fails\n"
         "  --no-session-persistence  Don't save this run's session (no session_id)\n"
-        "  --verbose                 Include conversation in JSON or stream-json result\n"
+        "  --verbose                 Include the conversation and the model's reasoning in\n"
+        "                            the JSON or stream-json result\n"
         "  --output-format FMT       text (default), json, or stream-json (step and\n"
         "                            status lines, then the final record)\n"
         "  --quiet                   With -p: no step trace on stderr, only the answer/record\n"
@@ -2516,6 +2517,7 @@ int runPrint(const Cli& cli) {
     options.onShellApprovalRefused = stopOnRefusal;
     gaia::GaiaAgent agent(cfg, options);
     pinConfig(agent, cfg);
+    agent.setTraceReplies(cli.verbose);
     if (!session.history.empty()) agent.setHistory(std::move(session.history));
     agent.setOutputHandler(std::make_unique<HeadlessConsole>());
     // Capture the real directory once, just as stdio does. A Windows short
@@ -2689,6 +2691,7 @@ int runPrint(const Cli& cli) {
     if (cli.verbose) {
         out["conversation"] = gaia::json::array();
         for (const auto& message : agent.history()) out["conversation"].push_back(message.toJson());
+        out["llm_calls"] = agent.replyTrace();
     }
     if (!refusal.empty()) {
         // Quiet drops the trace, never the failure: a script must still get the reason.
