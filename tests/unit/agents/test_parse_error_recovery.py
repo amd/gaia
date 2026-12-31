@@ -352,10 +352,9 @@ class TestProcessQueryRecoversOnContextOverflow:
         assert any(
             e.get("type") == "llm_context_overflow_trimmed" for e in agent.error_history
         )
-        text = result.get("response") if isinstance(result, dict) else str(result)
-        if text:
-            assert "exceed_context_size" not in text
-            assert "Sorry, I ran into" not in text
+        assert "Here you go." in result["result"]
+        assert "exceed_context_size" not in result["result"]
+        assert "Sorry, I ran into" not in result["result"]
 
     def test_context_overflow_after_retry_gives_friendly_fallback(self, agent):
         """When trim+retry STILL fails, final message is friendly."""
@@ -375,11 +374,11 @@ class TestProcessQueryRecoversOnContextOverflow:
         chat.send_messages = MagicMock(side_effect=_send)
         agent.chat = chat
         result = agent.process_query("x", max_steps=5)
-        text = result.get("response") if isinstance(result, dict) else str(result)
-        if text:
-            # No raw exception leaked
-            assert "exceeds the available context size" not in text
-            assert "Traceback" not in text
+        assert result["result"]
+        assert "context window" in result["result"].lower()
+        # No raw exception leaked
+        assert "exceeds the available context size" not in result["result"]
+        assert "Traceback" not in result["result"]
 
     def test_flm_context_overflow_after_retry_gives_friendly_fallback(self, agent):
         """#2513 work item 3: once the FastFlowLM 400 is reachable, an

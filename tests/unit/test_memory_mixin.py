@@ -2057,6 +2057,7 @@ class TestPostQueryHooks:
                     "category": "fact",
                     "content": "User's name is Alex.",
                     "entity": "user",
+                    "scope": "user",
                     "grounded_in_user": True,
                 }
             ]
@@ -4375,7 +4376,8 @@ class TestDynamicContextTemporal:
         )
 
         ctx = mixin_host.get_memory_dynamic_context()
-        assert "overdue" in ctx.lower() or "due" in ctx.lower() or ctx != ""
+        assert "Overdue reminder for dynamic context test" in ctx
+        assert "[OVERDUE " in ctx
 
     def test_dynamic_context_includes_upcoming_items(self, mixin_host):
         """Upcoming items due within 7 days appear in the dynamic context."""
@@ -4387,7 +4389,8 @@ class TestDynamicContextTemporal:
 
         ctx = mixin_host.get_memory_dynamic_context()
         assert "Upcoming reminder for dynamic context test" in ctx
-        assert "DUE" in ctx
+        assert "[DUE " in ctx
+        assert "[OVERDUE " not in ctx
 
     def test_dynamic_context_includes_current_time(self, mixin_host):
         """Dynamic context includes the current date/time."""
