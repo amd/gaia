@@ -1,0 +1,7 @@
+QUOTE 7731, Alder Joinery
+Oak counter         2,400.00
+Fitting               350.00
+Subtotal            2,750.00
+VAT 20%               650.00
+Total               3,400.00
+Valid until 31 December 2035

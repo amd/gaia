@@ -4309,8 +4309,8 @@ TEST(GaiaAgentTest, ANewChatStaysWithinItsSizeLimit) {
     const std::vector<Case> cases = {
         {"Gemma-4-E4B-it-GGUF", true, {14807, 7819, 17441}, 17900},
         {"Gemma-4-E4B-it-GGUF", false, {14047, 7081, 16579}, 15650},
-        {"Qwen4-35B-A3B-GGUF", true, {16144, 7931, 25029}, 44200},
-        {"Qwen4-35B-A3B-GGUF", false, {15384, 7931, 23401}, 40750},
+        {"Qwen4-35B-A3B-GGUF", true, {16144, 7931, 25029}, 44300},
+        {"Qwen4-35B-A3B-GGUF", false, {15384, 7931, 23401}, 40850},
     };
     for (const auto& c : cases) {
         const std::string name = c.model + (c.inApp ? " in the app" : " with -p");
@@ -11179,6 +11179,25 @@ TEST(GaiaAgentTest, TheRuleToCheckADocumentComesBeforeTheFolder) {
             EXPECT_LT(rule, folder);
         }
     }
+}
+
+// llama-server resumes about 512 tokens before the end of the last prompt. What differs per chat must start later
+// than that, or every new chat waits while the whole prompt is read again (24 s instead of 13 s on Qwen4).
+TEST(GaiaAgentTest, ANewChatInAnotherFolderSharesTheStartOfItsPrompt) {
+    std::string prompts[2];
+    for (std::string& prompt : prompts) {
+        Workdir w;
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer("Hi."));
+        AgentConfig c = cfgFor(mock);
+        c.modelId = "Qwen4-35B-A3B-GGUF";
+        GaiaAgent agent(c, optionsFor(w));
+        agent.processQuery("Hello");
+        prompt = json::parse(mock.receivedBodies().at(0))["messages"][0]["content"];
+    }
+    size_t same = 0;
+    while (same < prompts[0].size() && same < prompts[1].size() && prompts[0][same] == prompts[1][same]) ++same;
+    EXPECT_LE(prompts[0].size() - same, 1600u) << "text after the first difference:\n" << prompts[0].substr(same);
 }
 
 TEST(GaiaAgentTest, ACorrectNotThereAnswerIsAcceptedThroughTheAgent) {

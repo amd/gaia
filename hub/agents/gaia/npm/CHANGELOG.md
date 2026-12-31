@@ -48,15 +48,18 @@ Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
   If the server stops again, the turn ends with a plain sentence. It used to end with
   the server's own error.
 
-- **GAIA says when a document doesn't add up.** `gaiacpp` checks what it reads
-  against itself and today's date, and tells the user in one line what doesn't fit,
-  such as two totals that disagree or a deadline that has passed. Gemma 4 E4B and the
+- **GAIA says when a document doesn't add up.** When parts of a document disagree,
+  such as two totals or two dates, or a deadline in it has passed, `gaiacpp` tells
+  the user in one line. Gemma 4 E4B and the
   Qwen3.5 models keep their short rules without this.
 - **`--append-system-prompt` text now goes under `## More instructions for this run`.**
   `## Instructions for this run` holds one of GAIA's own rules.
 
 ### Fixed
 
+- **Asking to save a file under a long path is no longer taken for a memory request.**
+  `gaiacpp` then added a false note that the answer claimed something was saved to
+  memory, and could mark finished work incomplete.
 - **Shell commands start faster on Windows.** `gaiacpp` starts Git Bash directly and
   no longer runs a second process after each command.
 - **Fewer harmless commands are refused.** A division or a closing HTML tag in a script

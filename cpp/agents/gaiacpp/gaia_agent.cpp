@@ -4694,8 +4694,8 @@ std::string GaiaAgent::systemContext() const {
         // Qwen4 mostly misses this under another heading or among the other rules. Before the folder, which
         // differs per chat: a local server re-reads everything when too much text follows the first difference.
         out << "\n\n## Instructions for this run\nFollow these together with everything above. The task is in the user's message.\n\n"
-               "A document can be wrong. Before you repeat, total or act on what it says, check it against itself and "
-               "today's date, and tell the user in one line what doesn't fit. "
+               "This is about documents and data, not code. A document can be wrong. Before you repeat, total or act on "
+               "what it says, check it against itself and today's date, and tell the user in one line what doesn't fit. "
             << (access.mayChangeFiles() ? "When you change something that is repeated elsewhere in the folder, name the places you left. " : "")
             << "Say nothing when all is well.\n";
     }

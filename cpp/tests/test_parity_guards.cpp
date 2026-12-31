@@ -274,11 +274,17 @@ TEST(LocalOnlyTest, ClientSendsNoChatToACloudModel) {
 
 TEST(RememberGuardTest, ReadsAStorageRequestTheWayGaiapyDoes) {
     for (const char* asks : {"Remember that I like tea.", "please remember my IBAN", "Can you save this to memory?",
-                             "ok, note this down", "Don't forget my dentist is on Friday", "keep it in mind"}) {
+                             "ok, note this down", "Don't forget my dentist is on Friday", "keep it in mind",
+                             "Remember that my files live in C:\\Users\\Dana\\work", "Save 12/25/2026 as our anniversary",
+                             "store that I like red/green/blue"}) {
         EXPECT_TRUE(MemoryStore::asksToStore(asks)) << asks;
     }
     for (const char* not_ : {"Summarize this file.", "what do you remember?", "save it as notes.md",
                              "store the output to disk", "the store on Main St is open",
+                             // The file name is past 60 characters, or a dot in a folder name comes first.
+                             "Save the issues table as C:\\Users\\Dana\\Documents\\contracts\\2026\\vendor-review\\contract_review.xlsx",
+                             "Read it. Save the summary to /home/dana.w/projects/quarterly-review/out/summary.xlsx please",
+                             "Save this in \"~/work/reports\"",
                              "Proofread this text\nRemember the wifi code is in the lobby"}) {
         EXPECT_FALSE(MemoryStore::asksToStore(not_)) << not_;
     }

@@ -1745,7 +1745,7 @@ private:
         return quoted;
     }
 
-    // </b>, </c:chart>, </\1> in a regex. Anything else, as in `cat </secret>out`, can be a file.
+    // </b>, </c:chart>, </\1> in a regex. Anything else, as in `cat </var>out`, can be a file.
     static bool closesTag(const std::string& code, const std::string& name) {
         static const std::set<std::string> kTags = {"a", "b", "body", "div", "em", "h1", "h2", "h3", "head", "html", "i", "li",
                                                     "ol", "p", "pre", "script", "span", "strong", "style", "table", "td",

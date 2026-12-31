@@ -2279,7 +2279,22 @@ bool MemoryStore::asksToStore(const std::string& userText) {
             text.replace(at, 3, "'");
         }
     }
-    return std::regex_search(text, opening, std::regex_constants::match_continuous) || std::regex_search(text, later);
+    // A full path can put its file name out of the lookahead's reach, and a dot in a folder name ends it early.
+    std::string plain;
+    for (size_t at = 0; at < text.size();) {
+        const size_t end = (std::min)(text.find_first_of(" \t\r\n", at), text.size());
+        const std::string word = text.substr(at, end - at);
+        const size_t first = (std::min)(word.find_first_not_of("\"'`("), word.size());
+        const auto letter = [&](size_t i) { return i < word.size() && std::isalpha(static_cast<unsigned char>(word[i])); };
+        const bool rooted = first < word.size() && std::string("/\\~.").find(word[first]) != std::string::npos;
+        const bool drive = letter(first) && first + 2 < word.size() && word[first + 1] == ':' &&
+                           (word[first + 2] == '/' || word[first + 2] == '\\');
+        const auto slashes = std::count_if(word.begin(), word.end(), [](char c) { return c == '/' || c == '\\'; });
+        plain += drive || (rooted && slashes >= 2) ? "file" : word;
+        if (end < text.size()) plain += text[end];
+        at = end + 1;
+    }
+    return std::regex_search(plain, opening, std::regex_constants::match_continuous) || std::regex_search(plain, later);
 }
 
 namespace {

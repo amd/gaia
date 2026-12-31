@@ -804,7 +804,7 @@ TEST(ShellConfinement, ASlashInAStringIsStillAFolder) {
     };
     EXPECT_EQ(outside("k = 9\nprint(k // 2, '</b>', k // len('ab'))"), "");
     EXPECT_NE(outside("import os\nos.system('ls -R // x')"), "");
-    EXPECT_NE(outside("import os\nos.system('cat </secret>out')"), "");
+    EXPECT_NE(outside("import os\nos.system('cat </var>out')"), "");
 }
 
 // The check reads hostile text in time that grows with its length.
