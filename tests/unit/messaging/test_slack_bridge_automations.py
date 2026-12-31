@@ -191,7 +191,7 @@ def test_due_while_the_bridge_was_off_it_arrives_late_and_says_so(bridge):
     ad = bridge()
     (text,) = _texts(ad)
     assert text.startswith("⏰ *Stretch*\n_Due ")
-    assert "this PC, GAIA or the Slack bridge wasn't running._" in text
+    assert "this PC, GAIA or the Slack bridge wasn't running or was busy._" in text
 
 
 def test_a_long_message_is_split_not_cut(bridge):
@@ -219,6 +219,57 @@ def test_a_message_slack_refuses_stays_queued(bridge):
     ad._web.down = False
     ad.deliver_automations()
     assert _texts(ad) == ["⏰ *Stretch*"]
+
+
+def test_a_retry_goes_on_after_the_parts_slack_took(bridge, monkeypatch):
+    ad = bridge()
+    lines = "\n".join(f"line {n} " + "x" * 90 for n in range(80))
+    outbox.enqueue(
+        outbox.Delivery(
+            id="d1",
+            automation_id="a1",
+            name="Digest",
+            kind=outbox.KIND_POST,
+            text=lines,
+            due_at=time.time(),
+            to=outbox.TO_SLACK,
+        )
+    )
+    post = ad._web.chat_postMessage
+
+    def refuse_the_second(**kwargs):
+        if len(ad._web.posted) == 1:
+            raise ConnectionError("rate limited")
+        return post(**kwargs)
+
+    monkeypatch.setattr(ad._web, "chat_postMessage", refuse_the_second)
+    with pytest.raises(SlackPostError):
+        ad.deliver_automations()
+    monkeypatch.setattr(ad._web, "chat_postMessage", post)
+    ad.deliver_automations()
+    sent = "\n".join(_texts(ad)).splitlines()
+    assert [line for line in sent if line] == lines.splitlines()
+    assert _waiting(outbox.TO_SLACK) == []
+
+
+def test_a_sent_message_that_could_not_be_removed_is_not_sent_again(
+    bridge, monkeypatch
+):
+    ad = bridge()
+    _reminder(time.time() - 1)
+    _daemon()
+    remove = outbox.remove
+
+    def disk_full(delivery_id):
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(outbox, "remove", disk_full)
+    with pytest.raises(OSError):
+        ad.deliver_automations()
+    monkeypatch.setattr(outbox, "remove", remove)
+    ad.deliver_automations()
+    assert _texts(ad) == ["⏰ *Stretch*"]
+    assert _waiting(outbox.TO_SLACK) == []
 
 
 def test_the_dm_slack_names_is_used_from_then_on(bridge):

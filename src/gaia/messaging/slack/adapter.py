@@ -374,6 +374,8 @@ class SlackAdapter:
         self._automation_turn = ""
         #: What it ended with, until that is queued: (turn, text, failed).
         self._automation_result: Optional[tuple[outbox.Delivery, str, bool]] = None
+        #: By delivery id: what is left of a message Slack has accepted a part of.
+        self._unsent_parts: Dict[str, List[str]] = {}
         self._automation_problem = ""
         self._closing = threading.Event()
         self._wake = threading.Event()
@@ -619,15 +621,22 @@ class SlackAdapter:
             raise problem
 
     def _post_automation(self, delivery: outbox.Delivery) -> None:
-        note = outbox.late_note(
-            delivery, time.time(), "this PC, GAIA or the Slack bridge"
-        )
-        text = f"{delivery.text}\n{note}" if note else delivery.text
-        # Split, not cut: another place may have run it, so the agent here could
-        # not be asked for the rest.
-        for part in split_reply(automation_mrkdwn(text), SLACK_MESSAGE_LIMIT):
-            self._post(self._member_id, part)
+        parts = self._unsent_parts.get(delivery.id)
+        if parts is None:
+            note = outbox.late_note(
+                delivery, time.time(), "this PC, GAIA or the Slack bridge"
+            )
+            text = f"{delivery.text}\n{note}" if note else delivery.text
+            # Split, not cut: another place may have run it, so the agent here
+            # could not be asked for the rest.
+            parts = split_reply(automation_mrkdwn(text), SLACK_MESSAGE_LIMIT)
+        while parts:
+            self._post(self._member_id, parts[0])
+            parts = parts[1:]
+            # A retry goes on from here instead of posting the first part again.
+            self._unsent_parts[delivery.id] = parts
         outbox.remove(delivery.id)
+        self._unsent_parts.pop(delivery.id, None)
 
     def _start_automation(self, delivery: outbox.Delivery) -> None:
         """Run one queued turn. It stays queued, claimed, until it is answered."""

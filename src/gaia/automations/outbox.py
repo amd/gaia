@@ -344,12 +344,12 @@ def late_note(
 ) -> str:
     """A bridge's line saying the message is late, or "" when it is on time.
 
-    *stopped* names what may not have been running.
+    *stopped* names what may not have been running, or still ran another turn.
     """
     if not is_late(delivery, now):
         return ""
     when = time.strftime("%a %H:%M", time.localtime(delivery.due_at))
-    return f"-# Due {when}; sent late because {stopped} wasn't running."
+    return f"-# Due {when}; sent late because {stopped} wasn't running or was busy."
 
 
 def answer_filter(delivery: Delivery) -> Optional[AnswerFilter]:
