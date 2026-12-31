@@ -4609,6 +4609,35 @@ for (const [locale, theme, width] of [['en', 'light', 1440], ['en', 'dark', 1440
     });
 }
 
+test.describe('usage tips on a phone', () => {
+    test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+    for (const lang of ['en', 'ar'] as const) {
+        test(`a tap opens each usage tip whole, inside the window, and a second tap closes it (${lang})`, async ({ page }) => {
+            await open(page, `#${ANSWER_SESSION}`, lang);
+            await page.getByRole('button', { name: lang === 'ar' ? 'فتح الشريط الجانبي' : 'Open sidebar' }).tap();
+            await page.locator('.sb-tools-toggle').tap();
+            await page.locator('.sb [data-destination="usage"]').tap();
+            const icons = page.locator('.usage-panel-head h2 button');
+            await expect(icons.first()).toBeVisible();
+            for (let i = 0; i < await icons.count(); i++) {
+                await icons.nth(i).scrollIntoViewIfNeeded();
+                await page.waitForTimeout(150);
+                await icons.nth(i).tap();
+                const tip = page.getByRole('tooltip');
+                await expect(tip).toBeVisible();
+                const box = (await tip.boundingBox())!;
+                expect(box.x).toBeGreaterThanOrEqual(0);
+                expect(box.x + box.width).toBeLessThanOrEqual(390);
+                expect(box.y).toBeGreaterThanOrEqual(0);
+                expect(box.y + box.height).toBeLessThanOrEqual(844);
+                await shot(page, `usage-tip-phone-${lang}-${i}`);
+                await icons.nth(i).tap();
+                await expect(tip).toHaveCount(0);
+            }
+        });
+    }
+});
+
 test('usage panel at phone width', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await open(page, `#${ANSWER_SESSION}`, 'en');

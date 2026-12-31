@@ -27,6 +27,7 @@ export function InfoBubble({ label, warning, children, id: givenId, pinned = fal
     const id = givenId ?? ownId;
     const icon = useRef<HTMLButtonElement>(null);
     const bubble = useRef<HTMLDivElement>(null);
+    const wasOpen = useRef(false);
     const [hovered, setOpen] = useState(false);
     const open = hovered || pinned;
     const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
@@ -84,7 +85,9 @@ export function InfoBubble({ label, warning, children, id: givenId, pinned = fal
                 onMouseLeave={() => setOpen(false)}
                 onFocus={() => setOpen(true)}
                 onBlur={() => setOpen(false)}
-                onClick={(e) => { e.stopPropagation(); setOpen((v) => !v); }}
+                onPointerDown={() => { wasOpen.current = open; }}
+                // A tap also counts as a hover and a focus, which have opened it by now.
+                onClick={(e) => { e.stopPropagation(); setOpen((v) => (e.detail ? !wasOpen.current : !v)); }}
                 onKeyDown={(e) => {
                     if (e.key === 'Escape' && open) {
                         e.stopPropagation();
