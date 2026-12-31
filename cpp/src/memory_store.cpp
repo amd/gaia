@@ -1628,7 +1628,7 @@ private:
         Stems all;
         bool assistant = false;
         Stems question;  // only the final question in an assistant turn
-        Stems askedAbout;  // explicit subject of a question about the user
+        std::string askedAbout;  // explicit subject of a question about the user
         bool userQuestion = false;
         Stems explicitTargets;  // only subjects of a request to forget
 
@@ -1867,6 +1867,24 @@ private:
         return clause;
     }
 
+    // A private entry can be saved as either "my dog is 'Rex'" or "my dog's
+    // name is 'Rex'". The short word keeps its apostrophe in the latter.
+    // Match only the whole, unqualified subject. In particular, do not
+    // reduce "my friend's dog" or "my dog's colour" to "my dog".
+    static Stems privateNameSubject(const Fact& fact, const std::string& name) {
+        static const std::regex one(R"(^([a-z]{3,48})((?:'|’)s\s+name)?$)", std::regex::icase);
+        std::smatch m;
+        if (!std::regex_match(name, m, one)) return {};
+        auto owner = comparedStems(m.str(1));
+        if (owner.size() != 1) return {};
+        if (m[2].matched && fact.core.count(*owner.begin())) return owner;
+        if (fact.stems.count("name")) {
+            auto possessive = comparedStems(m.str(1) + "'s");
+            if (possessive.size() == 1 && fact.core.count(*possessive.begin())) return possessive;
+        }
+        return {};
+    }
+
     // Recover a value only when its words occur together. A blue marker
     // used to draw a sky does not tell us the marker is "blue sky".
     std::set<PrivateValue> privateValues(const Fact& fact, const ConversationTurn& turn, const std::string& line,
@@ -1914,6 +1932,18 @@ private:
                 const auto plain = comparedStems(raw);
                 for (const auto& word : plain) subject.erase(word);
                 for (const auto& word : value) subject.erase(word);
+                // "Your dog's name is Rex" can restate "your dog is Rex".
+                // Require the owner immediately before this exact value.
+                if (linked && !covers(joined(subject, value), fact.core)) {
+                    static const std::regex owner = detail::longTextRegex(
+                        R"(\b(?:your|our|my)\s+([a-z]{3,48}(?:(?:'|’)s\s+name)?)\s+)"
+                        R"((?:is|was|are|were|called|named)\s+['"*`]*$)", std::regex::icase);
+                    std::smatch m;
+                    if (std::regex_search(low.cbegin(), low.cbegin() + start, m, owner)) {
+                        auto named = privateNameSubject(fact, m.str(1));
+                        if (!named.empty() && covers(joined(named, value), fact.core)) subject = std::move(named);
+                    }
+                }
                 const auto parts = joined(joined(plain, value), subject);
                 bool fromQuestion = false;
                 if (subject.empty()) {
@@ -1923,6 +1953,10 @@ private:
                     const auto before = neighbour(turn, false);
                     if (!before || before->sentences.empty()) continue;
                     subject = shared(fact, before->sentences.back());
+                    if (!before->askedAbout.empty() && !covers(joined(subject, value), fact.core)) {
+                        auto named = privateNameSubject(fact, before->askedAbout);
+                        if (!named.empty() && covers(joined(named, value), fact.core)) subject = std::move(named);
+                    }
                     fromQuestion = before->userQuestion;
                 } else if (!linked) {
                     if (!onlyValue(parts, words)) continue;
@@ -2017,7 +2051,7 @@ private:
         if (shared(fact, words) != words && std::regex_search(name, m, recent)) {
             words = comparedStems(m.suffix().str());
         }
-        return shared(fact, words) == words ? words : Stems{};
+        return shared(fact, words) == words ? words : privateNameSubject(fact, name);
     }
 
     static bool privateStatement(std::string::const_iterator first, std::string::const_iterator last, std::smatch& m) {
@@ -2123,9 +2157,15 @@ private:
         return literal(lastValue) != literal(fix.suffix().str());
     }
 
+    struct PrivateTeaching {
+        Stems given;
+        PrivateValue key;
+    };
+
     // A direct statement restores only its exact value. "Blush sky" and
     // "blue sky" can have the same saved stems. Keep their wording apart.
-    bool rememberValue(Fact& fact, const ConversationTurn& turn, const std::string& line, Position when) {
+    bool readPrivateTeaching(const Fact& fact, const ConversationTurn& turn, const std::string& line,
+                             PrivateTeaching& teaching, bool opening) {
         static const std::regex suffix = detail::longTextRegex(
             R"((?:\s+(?:now|again)|[,;]?\s+(?:please\s+)?(?:remember|save|store)\s+(?:it|that|this)|)"
             R"([,;]\s*(?:thank(?:s|\s+you)(?:\s+(?:very\s+)?much)?|please|as\s+agreed|keep\s+that\s+in\s+mind)))"
@@ -2172,15 +2212,20 @@ private:
             literal = detail::lowerAscii(value);
         }
         if (stated && subject.empty()) return false;
+        Stems requested;
         if (!stated) {
+            // A subsequent sentence may answer a different question
+            // ("It's Max. My cat? It's Rex."). It must name its own subject.
+            if (!opening) return false;
             literal = detail::lowerAscii(line);
             // An answer has to belong to the last question in this chat.
             // Strip a pronoun only after checking its actual spelling:
             // stemming drops "his" as well as "it".
             const auto before = neighbour(turn, false);
-            if (!before || before->askedAbout.empty() || shared(fact, before->askedAbout) != before->askedAbout) {
-                return false;
-            }
+            if (!before || !before->assistant || before->askedAbout.empty()) return false;
+            requested = comparedStems(before->askedAbout);
+            if (shared(fact, requested) != requested) requested = privateNameSubject(fact, before->askedAbout);
+            if (requested.empty()) return false;
             static const std::regex lead = detail::longTextRegex(
                 R"(^\s*(?:(?:yes|okay|sure|certainly)[, ]+\s*)?(?:it|that)(?:(?:'|’)s|\s+is)\s+)",
                 std::regex::icase);
@@ -2204,11 +2249,9 @@ private:
             } else {
                 TurnText answer;
                 answer.all = words;
-                if (!answered(fact, turn, answer, given)) return false;
+                if (!answered(fact, turn, answer, given, requested)) return false;
             }
-            fact.told->emplace_back(when, std::move(given));
-            const auto [it, added] = fact.values.emplace(std::move(key), when);
-            if (!added && when < it->second) it->second = when;
+            teaching = {std::move(given), std::move(key)};
             return true;
         };
         // "Still life" and "try again" may be the entire literal.
@@ -2220,6 +2263,15 @@ private:
         if (!stated) return false;
         static const std::regex still(R"(^still\s+(?:(?:named|called)\s+)?)", std::regex::icase);
         return std::regex_search(literal, m, still) && acceptLiteral(m.suffix().str());
+    }
+
+    bool rememberValue(Fact& fact, const ConversationTurn& turn, const std::string& line, Position when, bool opening) {
+        PrivateTeaching teaching;
+        if (!readPrivateTeaching(fact, turn, line, teaching, opening)) return false;
+        fact.told->emplace_back(when, std::move(teaching.given));
+        const auto [it, added] = fact.values.emplace(std::move(teaching.key), when);
+        if (!added && when < it->second) it->second = when;
+        return true;
     }
 
     // A new, longer name can contain the forgotten value as a prefix.
@@ -2310,11 +2362,12 @@ private:
 
     // "My code is B7K2X9" can answer "What is your garage code?". Repeating "code"
     // is fine, but the user must contribute the missing value, not a different subject.
-    bool answered(const Fact& fact, const ConversationTurn& turn, const TurnText& text, Stems& given) {
+    bool answered(const Fact& fact, const ConversationTurn& turn, const TurnText& text, Stems& given,
+                  Stems subject = {}) {
         if (given.size() >= fact.stems.size()) return false;
         const auto asked = neighbour(turn, false);
         if (!asked || asked->question.empty()) return false;
-        const auto subject = shared(fact, asked->question);
+        if (subject.empty()) subject = shared(fact, asked->question);
         if (subject.empty() || givesValue(subject, asked->question)) return false;
         Stems answer = given;
         if (fact.core.size() != fact.stems.size()) {
@@ -2366,8 +2419,17 @@ private:
                         const auto& part = parts[i];
                         const auto commands = forgetCommands(part);
                         const auto cancels = [&](const std::string& command) {
-                            return refersToPrevious(command) || std::regex_search(command, withdraw) ||
-                                   !shared(fact, comparedStems(command)).empty();
+                            if (refersToPrevious(command) || std::regex_search(command, withdraw) ||
+                                !shared(fact, comparedStems(command)).empty()) return true;
+                            // Apply the same "dog" / "dog's name" comparison to
+                            // withdrawals, even if several targets are listed.
+                            static const std::regex target = detail::longTextRegex(
+                                R"(\b(?:my|our)\s+([a-z]{3,48}(?:(?:'|’)s\s+name)?)(?=[\s,;.!?]|$))",
+                                std::regex::icase);
+                            for (std::sregex_iterator m(command.begin(), command.end(), target), end; m != end; ++m) {
+                                if (!privateNameSubject(fact, m->str(1)).empty()) return true;
+                            }
+                            return false;
                         };
                         if (std::regex_match(part, privateRetraction()) ||
                             std::any_of(commands.begin(), commands.end(), cancels)) {
@@ -2380,6 +2442,12 @@ private:
                         if (current.named) {
                             first = i;
                             lastValue = std::move(current.lastValue);
+                        } else if (i == 0 && parts.size() > 1) {
+                            // "It's Rex. My dog is a labrador." A short answer can
+                            // supply context, but only the pass after corrections
+                            // may record it as a value the user has given again.
+                            PrivateTeaching answer;
+                            if (readPrivateTeaching(fact, turn, part, answer, true)) lastValue = std::move(answer.key.first);
                         } else if (i > 0 && correctsPrevious(fact, parts[i - 1], part, lastValue)) {
                             first = i + 1;
                             lastValue.clear();
@@ -2395,7 +2463,7 @@ private:
                     }
                     if (fact.quoted && fact.stems.size() >= 2) {
                         // Do not let a second sentence or a quotation grant more than the user stated.
-                        if (rememberValue(fact, turn, parts[i], {*said, turn.id}) || !fact.eitherSpelling) continue;
+                        if (rememberValue(fact, turn, parts[i], {*said, turn.id}, i == 0) || !fact.eitherSpelling) continue;
                     }
                     add(text, parts[i], fact.quoted);
                     if (fact.eitherSpelling) add(plain, parts[i], false);
@@ -2522,13 +2590,16 @@ private:
                 }
             }
         }
-        if (text->assistant && !parts.empty() && questionMark(parts.back())) {
-            text->question = comparedStems(parts.back());
+        if (!parts.empty() && questionMark(parts.back())) {
+            if (text->assistant) text->question = comparedStems(parts.back());
             static const std::regex personal = detail::longTextRegex(
                 R"(^\s*(?:(?:can|could|would)\s+you\s+(?:please\s+)?tell\s+me\s+)?(?:what|which))"
-                R"((?:(?:'|’)s|\s+(?:is|was|are|were))\s+(?:your|our)\s+([^?]+)\?\s*$)", std::regex::icase);
+                R"((?:(?:'|’)s|\s+(?:is|was|are|were))\s+(your|our|my)\s+([^?]+)\?\s*$)", std::regex::icase);
             std::smatch m;
-            if (std::regex_search(parts.back(), m, personal)) text->askedAbout = comparedStems(m.str(1));
+            if (std::regex_search(parts.back(), m, personal)) {
+                const auto owner = detail::lowerAscii(m.str(1));
+                if (owner == "our" || owner == (text->assistant ? "your" : "my")) text->askedAbout = m.str(2);
+            }
         }
         if (texts_.size() >= 512) texts_.clear();
         texts_[turn.id] = text;

@@ -3051,6 +3051,74 @@ TEST(ForgottenTurns, ASecondClauseCannotSupplyOrContradictAPrivateValue) {
     }
 }
 
+TEST(ForgottenTurns, AShortNameCanAnswerTheSameQuestionBeforeADescription) {
+    for (const std::string fact : {"My dog is 'Rex'", "My dog's name is 'Rex'"}) {
+        for (const std::string answer : {"It's Rex.", "Rex. My dog is at home.",
+                                         "It's Rex. My dog is a labrador.",
+                                         "It’s Rex. He is lovely. My dog is a labrador.",
+                                         "It's Rex. My dog is a labrador. Actually it's Rex."}) {
+            SCOPED_TRACE(fact + " / " + answer);
+            ForgetCase c;
+            c.before("old", "assistant", "Your dog is Rex.");
+            c.before("old", "assistant", "Your dog's name is Rex.");
+            c.before("former", "assistant", "What is your dog's name?");
+            c.before("former", "user", "It's Rex.");
+            c.before("earlier", "user", "What is my dog's name?");
+            c.before("earlier", "assistant", "Sure, it's Rex.");
+            c.before("film", "assistant", "I watched a film about Rex.");
+            c.forget(fact, true);
+            c.after("new", "assistant", "Before: your dog is Rex.");
+            c.after("new", "assistant", "What is your dog's name?");
+            for (const auto& found : {c.find("Rex"), c.all()}) {
+                EXPECT_FALSE(has(found, "It's Rex.")) << found;
+                EXPECT_FALSE(has(found, "Sure, it's Rex.")) << found;
+            }
+            c.after("new", "user", answer);
+            c.after("new", "assistant", "Now your dog is Rex.");
+            c.after("new", "assistant", "Now your dog's name is Rex.");
+            for (const auto& found : {c.find("Rex"), c.all()}) {
+                EXPECT_FALSE(has(found, "Your dog")) << found;
+                EXPECT_FALSE(has(found, "Sure, it's Rex.")) << found;
+                EXPECT_FALSE(has(found, "Before:")) << found;
+                EXPECT_TRUE(has(found, "film about Rex")) << found;
+                EXPECT_TRUE(has(found, answer)) << found;
+                EXPECT_TRUE(has(found, "Now your dog is Rex.")) << found;
+                EXPECT_TRUE(has(found, "Now your dog's name is Rex.")) << found;
+            }
+        }
+    }
+}
+
+TEST(ForgottenTurns, ANameAnswerMustBelongToTheRightQuestionAndStillStand) {
+    for (const std::string fact : {"My dog is 'Rex'", "My dog's name is 'Rex'"}) {
+        const std::string question = "What is your dog's name?";
+        const std::string answer = "It's Rex. My dog is a labrador.";
+        for (const auto& pair : std::vector<std::pair<std::string, std::string>>{
+                 {"What is your city?", answer}, {"What is their dog's name?", answer},
+                 {"What is your second dog's name?", answer}, {"What is your dog's color?", answer},
+                 {"What is your cat's name?", answer}, {"What is your neighbor's dog's name?", answer},
+                 {"What is your dog's name and your city?", answer}, {question, "It's Rex Brown."},
+                 {question, "Is it Rex?"}, {question, answer + " I take that back."},
+                 {question, answer + " My dog's name is Max."}, {question, answer + " My dog is now Max."},
+                 {question, "It's Max. My cat? It's Rex."}, {question, "It's Max. My cat? Rex."},
+                 {question, answer + " Forget my dog's name."}, {question, answer + " Forget my dog."},
+                 {question, answer + " Please delete my dog’s name."}, {question, answer + " Forget it."},
+                 {question, answer + " Actually it's Max."}}) {
+            SCOPED_TRACE(fact + " / " + pair.first + " / " + pair.second);
+            ForgetCase c;
+            c.forget(fact, true);
+            c.after("elsewhere", "assistant", question);
+            c.after("new", "assistant", pair.first);
+            c.after("new", "user", pair.second);
+            c.after("new", "assistant", "Guess: your dog is Rex.");
+            c.after("new", "assistant", "Guess: your dog's name is Rex.");
+            for (const auto& found : {c.find("Rex"), c.all()}) {
+                EXPECT_FALSE(has(found, "Guess:")) << found;
+            }
+        }
+    }
+}
+
 TEST(ForgottenTurns, AShortAnswerRestoresOnlyThePrivateValueAskedForInTheSameChat) {
     for (const std::string answer : {"'blue sky'", "blue sky", "It's 'blue sky'.", "It is blue sky.",
                                      "That's **blue sky**.", "It's blue sky, thank you."}) {
