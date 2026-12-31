@@ -1474,12 +1474,14 @@ bool forbids(const std::string& clause, const std::string& after = {}, bool sour
     if (std::regex_search(clause, no)) {
         if (std::regex_search(clause, yes)) return false;
         if (!sourceLocation) return true;
-        // A negated predicate can describe a defect. Keep prohibitions
-        // directed at the editor or at the edit itself.
+        // A negated predicate can describe a defect. Only accept a
+        // passive requirement about program output. "Ensure the header
+        // is not replaced in a.py" still protects the source.
         static const std::regex requirement = detail::longTextRegex(
-            R"((?:never\s+log|(?:(?:make\s+sure|ensure)\s+((?:[\w-]+\s+){1,5})|)"
-            R"((?:fix|repair|correct)\s+((?:[\w-]+\s+){1,5})(?:that|which)\s+))"
-            R"((?:does\s+not|doesn't))(?:\s+[\w-]+){1,4})"
+            R"((?:never\s+log(?:\s+[\w-]+){1,4}|(?:(?:make\s+sure|ensure)\s+((?:[\w-]+\s+){1,5})|)"
+            R"((?:fix|repair|correct)\s+((?:[\w-]+\s+){1,5})(?:that|which|(?:if|when)\s+(?:[\w-]+\s+){1,5})))"
+            R"(\s*(?:(?:does\s+not|doesn't)(?!\s+get\s+[\w-]+ed\b)(?:\s+[\w-]+){1,4}|)"
+            R"((?:is|are)(?:\s+not|n't)\s+(?:logged|printed))))"
             R"(\s+(?:in|inside|within|under)\s+(?:the\s+)?)", std::regex::icase);
         static const std::regex editor(
             R"(\b(?:you|agent|assistant|GAIA|edit|changes?|modify|touch|updates?|write|rewrite|delete|remove)\b)",
@@ -1642,8 +1644,11 @@ bool insideAny(const std::vector<std::pair<size_t, size_t>>& spans, size_t at) {
 
 // What "leave tests/ alone" says after the name.
 const std::regex& leftAlone() {
-    static const std::regex alone(
-        R"(\s+(?:alone|unchanged|untouched|intact|as-is|as\s+(?:is|it\s+is|they\s+are))\b)", std::regex::icase);
+    static const std::regex alone = detail::longTextRegex(
+        R"(\s+(?:alone|unchanged|untouched|intact|as-is|as\s+(?:is|it\s+is|they\s+are)|)"
+        R"((?:(?:is|are)\s+(?:not|never)|(?:is|are)n't)\s+)"
+        R"((?:[\w-]+ed|overwritten|rewritten))\b)",
+        std::regex::icase);
     return alone;
 }
 
@@ -1827,23 +1832,31 @@ bool describesInteraction(const std::string& condition, const std::string& rest,
     return !std::regex_search(consequence, approvalWords());
 }
 
+// The subject of a condition can be part of the program ("the review
+// list is empty"). Require an outcome on the check itself, or a direct
+// instruction to wait. Do not treat an arbitrary noun as a prerequisite.
 bool editPrerequisite(const std::string& condition) {
     static const std::regex wait = detail::longTextRegex(
         R"(\b(?:only\s+(?:when|if|after|before|once|upon)|)"
+        R"((?:when|if)\s+(?:I|we)\s+(?:click|press|tap|select)\s+[\w-]+|)"
         R"((?:if|when|after|before|once|upon|unless|until)\s+(?:[\w-]+\s+){0,4})"
-        R"((?:ready|tests?|(checks?)|builds?|CI|suites?|pipelines?|reviews?|reviewers?|testing|reviewing|rebasing))\b)",
+        R"((?:ready|reviewers?|testing|reviewing|rebasing|)"
+        R"((?:checks?|reviews?)\s+(?:the|our|my|your|these)\s+(?:changes?|updates?|patch|code|work|tests?)|)"
+        R"((?:tests?|checks?|builds?|CI|suites?|pipelines?|reviews?)\s+)"
+        R"((?:(?:(?:is|are|has|have|do|does|did)(?:n't)?|all|both|not|turns?|go(?:es)?|been|successfully)\s+){0,4})"
+        R"((?:pass(?:es|ed|ing)?|fail(?:s|ed|ing)?|succeed(?:s|ed)?|finish(?:es|ed)?|)"
+        R"(complet(?:e[sd]?|ion)|successful|green|red|done|over|well))|)"
+        R"((?:after|before|upon)\s+(?:[\w-]+\s+){0,4}(?:tests?|checks?|build|review)(?=\s*(?:$|[,;.!?])))\b)",
         std::regex::icase);
-    std::smatch m;
-    if (!std::regex_search(condition, m, wait)) return false;
-    if (!m[1].matched) return true;
-    // "The checks pass" gates the work. "The user checks the box"
-    // describes an action with its own subject and object.
-    static const std::regex interaction(
-        R"((?:if|when)\s+(?:(?:the|an?)\s+)?(?:user\s+checks\s+(?:the|an?)(?!\s+(?:changes?|updates?|code|work)\b)|)"
-        R"(app(?:lication)?\s+checks\s+for))"
-        R"(\s+([\w-]+))", std::regex::icase);
-    return !std::regex_match(condition, m, interaction) || namesProposedEdit(m.str(1)) ||
-           std::regex_search(condition, approvalWords());
+    // A failing application check can be the trigger for the requested
+    // behavior. Keep trailing or separate conditions on the edit intact.
+    static const std::regex appCheck(
+        R"((?:if|when)\s+(?:(?:the|an?)\s+)?(?:health|permission|access)\s+check\s+fails?)",
+        std::regex::icase);
+    for (std::sregex_iterator i(condition.begin(), condition.end(), wait), end; i != end; ++i) {
+        if (!std::regex_match((*i)[0].first, (*i)[0].second, appCheck)) return true;
+    }
+    return false;
 }
 
 const std::regex& repairAction() {
@@ -1932,9 +1945,10 @@ bool runtimeCondition(const std::string& clause, const std::smatch& marker) {
     const auto action = actionWords(marker.prefix().str());
     const auto condition = marker.suffix().str();
     static const std::regex operation(
-        R"((?:return|raise|throw|validate|close|log|add)\s+\S)", std::regex::icase);
+        R"((?:return|raise|throw|validate|close|log|add|use|show|display|print)\s+\S)", std::regex::icase);
     static const std::regex state = detail::longTextRegex(
-        R"(\s+(?:online|offline|(?:[\w-]+\s+){1,5}(?:is|are|was|were|becomes?)\s+(?:[\w-]+\s+){0,3}[\w-]+))"
+        R"(\s+(?:online|offline|(?:[\w-]+\s+){1,5}(?:(?:is|are|was|were|becomes?)\s+|)"
+        R"((?:doesn't|does\s+not)\s+|(?:clicks?|press(?:es)?|selects?|taps?)\s+)(?:[\w-]+\s+){0,3}[\w-]+))"
         R"(\s+(?:in|inside|within|under)\s+(?:the\s+)?)", std::regex::icase);
     static const std::regex sequence = detail::longTextRegex(
         R"((?:validate\s+(?:[\w-]+\s+){1,4}before\s+submitting|close\s+(?:[\w-]+\s+){1,4}after\s+reading))"
@@ -2024,17 +2038,22 @@ bool asksForInformation(const std::string& action) {
 bool describesProgramResponse(const std::string& text, size_t at, const std::string& action, bool sourceLocation) {
     static const std::regex response = detail::longTextRegex(
         R"((?:show|display|print)\s+an?\s+(?:(?:start|stop)\s+(?:[\w-]+\s+)?(?:prompt|sign|button)|)"
-        R"((?:warning|message|error)\s+when\s+(?:starting|stopping))\s+(?:in|inside|within)\s+(?:the\s+)?)",
+        R"((?:warning|message|error)\s+when\s+(?:starting|stopping|the\s+user\s+clicks\s+[\w-]+)))"
+        R"(\s+(?:in|inside|within)\s+(?:the\s+)?)",
         std::regex::icase);
     if (sourceLocation && std::regex_match(action, response)) return true;
     static const std::regex warning(
-        R"((?:show|display|print)\s+(?:a|an)\s+(?:warning|message|error)\s+(?:in|inside|within)\s+)",
+        R"((?:show|display|print)\s+an?\s+(?:friendly\s+)?(?:warning|message|error)\s+(?:in|inside|within)\s+)",
         std::regex::icase);
     if (!std::regex_match(action, warning)) return false;
     const auto sentence = actionWords(sentenceBefore(text, at));
     const auto comma = sentence.find(',');
     if (comma == std::string::npos || detail::trim(sentence.substr(comma + 1)) != detail::trim(action)) return false;
-    return applicationAccessCheck(detail::trim(sentence.substr(0, comma)));
+    const auto condition = detail::trim(sentence.substr(0, comma));
+    static const std::regex emptyState(
+        R"((?:when|if)\s+(?:the\s+)?(?:[\w-]+\s+){0,3}(?:list|queue|input|field|form)\s+is\s+empty)",
+        std::regex::icase);
+    return applicationAccessCheck(condition) || (sourceLocation && std::regex_match(condition, emptyState));
 }
 
 bool specifiesResponse(const std::string& action) {
