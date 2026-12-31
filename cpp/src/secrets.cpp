@@ -1898,9 +1898,17 @@ std::string redactConfigSecrets(const std::string& text, bool keepLines) {
     for (size_t offset = 0; offset < input.size();) {
         auto current = settingLine(input, offset);
         const View line = current.text;
+        const View body = trimSetting(line, " \t");
+        // These lines stand in for one value. Neither their brackets nor their
+        // indentation start a new section or end the surrounding settings group.
+        if (keepLines && (body == kHiddenRest || body == kRedacted)) {
+            out += line;
+            out += current.ending;
+            offset = current.next;
+            continue;
+        }
         Setting item = readSetting(line);
         const bool commentHeld = commentedGroup.holds(line);
-        const View body = trimSetting(line, " \t");
         const auto indent = line.find_first_not_of(" \t");
         if (!body.empty() && !item.commented) {
             const View heading = offset < listEnd ? View{} : sectionHeading(line);

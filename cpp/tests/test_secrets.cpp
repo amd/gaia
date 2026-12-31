@@ -479,6 +479,19 @@ TEST(CredentialMaskParityTest, DenseLinesAndRepeatedLabelsReachTheLastSetting) {
     EXPECT_NE(masked.find("password=[redacted]"), std::string::npos);
 }
 
+TEST(SecretsTest, AHiddenBlockKeepsTheSettingsGroupUntilTheNextSection) {
+    const std::string block = "  signing: |\n    -----BEGIN PRIVATE KEY-----\n    sample-only\n"
+                              "    -----END PRIVATE KEY-----\n";
+    for (const std::string heading : {"secrets", "tokens"}) {
+        const std::string input = heading + ":\n" + block + "  service: example-value\npublic:\n  port: 80\n";
+        const auto shown = redactConfigSecrets(input, true);
+        EXPECT_EQ(std::count(shown.begin(), shown.end(), '\n'), std::count(input.begin(), input.end(), '\n'));
+        EXPECT_NE(shown.find("  service: [redacted]\npublic:\n  port: 80"), std::string::npos);
+        EXPECT_EQ(shown.find("example-value"), std::string::npos);
+        EXPECT_EQ(shown.find("sample-only"), std::string::npos);
+    }
+}
+
 TEST(SecretsTest, ConfigBlocksPreserveTheOriginalLineEndingsOnRequest) {
     for (const std::string sep : {"\n", "\r\n", "\r"}) {
         const std::string input = "-----BEGIN PRIVATE KEY-----" + sep + "sample-only" + sep +
