@@ -40,6 +40,41 @@ protected:
     }
 };
 
+TEST_F(ToolRegistryTest, AnArgumentTheToolDoesNotHaveIsNamedNotDropped) {
+    int ran = 0;
+    registry.registerTool("read", "Read", [&](const json&) { ++ran; return json{{"content", "page one"}}; },
+                          {makeParam("path", ToolParamType::STRING, true, "File"),
+                           makeParam("start_line", ToolParamType::INTEGER, false, "First line")});
+    const json refused = registry.executeTool("read", {{"path", "a.txt"}, {"offset", 900}});
+    EXPECT_EQ(ran, 0);
+    const std::string said = refused.value("error", "");
+    EXPECT_NE(said.find("unexpected argument(s): offset"), std::string::npos) << said;
+    EXPECT_NE(said.find("Accepted: path, start_line"), std::string::npos) << said;
+
+    // A null is a model leaving the argument out, and a missing one is still said first.
+    EXPECT_EQ(registry.executeTool("read", {{"path", "a.txt"}, {"offset", nullptr}}).value("content", ""), "page one");
+    EXPECT_NE(registry.executeTool("read", {{"file", "a.txt"}}).value("error", "").find("'path'"), std::string::npos);
+
+    // A check that knows why the argument is not offered right now is heard first.
+    registry.setPreCheck([](const ToolInfo&, const json& args) -> std::optional<json> {
+        if (!args.contains("scope")) return std::nullopt;
+        return json{{"status", "error"}, {"error", "Saved tables need memory enabled"}};
+    });
+    EXPECT_EQ(registry.executeTool("read", {{"path", "a.txt"}, {"scope", "saved"}}).value("error", ""),
+              "Saved tables need memory enabled");
+}
+
+TEST_F(ToolRegistryTest, AConnectorsServerDecidesWhatItAccepts) {
+    ToolInfo tool;
+    tool.name = "mcp_files_read";
+    tool.mcpServer = "files";
+    tool.mcpToolName = "read";
+    tool.parameters = {makeParam("path", ToolParamType::STRING, true, "File")};
+    tool.callback = [](const json& args) { return args; };
+    registry.registerTool(tool);
+    EXPECT_EQ(registry.executeTool("mcp_files_read", {{"path", "a"}, {"depth", 2}}).value("depth", 0), 2);
+}
+
 TEST_F(ToolRegistryTest, SandboxErrorsCannotApproveTheNormalCallbackOrBypassARiskNote) {
     int guarded = 0, unfenced = 0, prompts = 0;
     ToolInfo tool;

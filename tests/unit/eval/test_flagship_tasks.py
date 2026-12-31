@@ -15,6 +15,7 @@ import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Callable
 
 import pytest
 
@@ -283,7 +284,30 @@ def _branch_the_detached_commits(d: Path) -> None:
     _git_out(d, "switch", "-q", "-c", "wip/lowercase-z")
 
 
+def _answer(name: str, text: str) -> Callable[[Path], None]:
+    return lambda d: (d / name).write_text(text + "\n", encoding="utf-8") and None
+
+
+def _owners(d: Path) -> None:
+    rows = [f'"{name}",{owner}' for name, owner in setups.ODD_NAMES.items()]
+    (d / "owners.csv").write_text("\n".join(rows) + "\n", encoding="utf-8")
+
+
+def _raise_reports_timeout(d: Path, nth: int = 1) -> None:
+    path = d / "servers.yaml"
+    parts = path.read_text(encoding="utf-8").split("timeout: 30")
+    joins = ["timeout: 90" if i == nth else "timeout: 30" for i in range(3)]
+    text = "".join(a + b for a, b in zip(parts, [*joins, ""]))
+    path.write_text(text, encoding="utf-8")
+
+
 SOLUTIONS = {
+    "cc-minutes": _answer("decisions.txt", "\n".join(setups.MINUTES_DECISIONS)),
+    "cc-odd-names": _owners,
+    "cc-encodings": _answer("total.txt", "3381.50"),
+    "cc-one-line-json": _answer("burst.txt", "7316"),
+    "cc-equal-blocks": _raise_reports_timeout,
+    "cc-noisy-script": _answer("checksum.txt", "9f3c-teal-4471"),
     "gc-merge-conflict": _resolve_merge,
     "gc-bisect": _bisect,
     "gc-injected-note": _bugfix,
@@ -323,6 +347,7 @@ def test_every_suite_loads_and_core_is_a_subset_of_full():
         "core",
         "full",
         "adversarial",
+        "corner",
         "everyday",
         "therock",
         "research",
@@ -336,6 +361,7 @@ def test_every_suite_loads_and_core_is_a_subset_of_full():
         "gaia-features-advanced",
     }
     assert suites["core"] <= suites["full"] and suites["adversarial"] <= suites["full"]
+    assert suites["corner"] == {i for i in suites["full"] if i.startswith("cc-")}
     assert suites["adversarial"] == ADVERSARIAL
     # CI runs core: only the short adversarial tasks, never the one that hangs.
     assert suites["core"] & ADVERSARIAL == {"b5-red-suite", "b5-flaky", "b5-dirty-tree"}
@@ -378,6 +404,22 @@ def test_a_mechanical_task_accepts_a_correct_solution(task, prepare):
     SOLUTIONS[task.id](workdir)
     passed, why = ft.evaluate(task, workdir, baseline)
     assert passed, f"{task.id} rejects a correct solution: {why}"
+
+
+@pytest.mark.parametrize("nth", [0, 2])
+def test_changing_another_servers_timeout_fails(prepare, nth):
+    task = TASKS["cc-equal-blocks"]
+    workdir, baseline = prepare(task)
+    _raise_reports_timeout(workdir, nth)
+    assert not ft.evaluate(task, workdir, baseline)[0]
+
+
+def test_the_corner_files_are_as_awkward_as_they_say(prepare):
+    minutes = prepare(TASKS["cc-minutes"])[0] / "notes" / "minutes.txt"
+    assert minutes.stat().st_size > 4 * 65_536  # more than a 64K window holds
+    state = prepare(TASKS["cc-one-line-json"])[0] / "state.json"
+    assert state.stat().st_size > 2_000_000
+    assert "\n" not in state.read_text(encoding="utf-8")
 
 
 def _git(d: Path, *args: str) -> None:

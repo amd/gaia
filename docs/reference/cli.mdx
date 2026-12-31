@@ -139,7 +139,7 @@ The permission defaults depend on the command.
 | `gaia chat -q` | Refuses gated tools. |
 | `gaia --cli` or `gaia chat` | Interactive session. You can answer approval requests. |
 
-Use `--verbose --output-format json` to include the conversation, which may contain sensitive tool inputs and results.
+Use `--verbose --output-format json` to include the conversation and each model call with its reasoning, which may contain sensitive tool inputs and results.
 With `--model hybrid`, GAIA selects one model before starting the task.
 With `--attempts N`, GAIA runs independent drafts in temporary copies of the current folder and combines them in the original folder.
 Hybrid and explicit `--attempts` runs accept `--deny-gated` and refuse gated tools by default. Use `--dangerously-skip-permissions` only for trusted tasks.
@@ -186,7 +186,7 @@ gaia -p --prompt-file task.md --cwd ./project --mcp-config mcp.json
 | `--yes`, `-y` | Download the run's model without asking when it is not downloaded yet. Needed where nobody can answer the question: a script, a piped prompt, redirected stderr |
 | `--output-format text\|json\|stream-json` | `text` (default) prints the answer alone. `json` prints one result object. `stream-json` prints step and status lines followed by that same object |
 | `--quiet` | No step trace on stderr, only the answer or record. A failed run still prints its one-line reason to stderr |
-| `--verbose` | With `--output-format json`: add the turn's full `conversation` (every model message and tool call) |
+| `--verbose` | With `--output-format json`: add the turn's full `conversation` (every model message and tool call) and `llm_calls` (each model call's time, tokens and reasoning) |
 | `--max-steps <n>` | Positive integer that caps steps for this run. Defaults to the [agent step limit](#agent-step-limit) |
 | `--time-limit <seconds>` | Set the turn's time budget, in seconds. |
 | `--deny-gated` | Stop at the first tool needing approval, including edits inside the working folder. |

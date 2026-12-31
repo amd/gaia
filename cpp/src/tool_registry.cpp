@@ -72,6 +72,23 @@ std::optional<json> reservedArgsRefusal(const std::string& tool, const json& arg
                 {"executed", false}};
 }
 
+// A name the tool doesn't have, refused as Python's agent.py does: run without it, a read
+// given "offset" returns the first page and the model takes it for the next one.
+std::string unknownArgs(const ToolInfo& tool, const json& args) {
+    const auto& params = tool.parameters;
+    const auto& withheld = tool.withheldArgs;
+    if (!args.is_object()) return "";
+    std::string unknown, accepted;
+    for (const auto& [name, value] : args.items()) {
+        const bool known = std::any_of(params.begin(), params.end(), [&, &name = name](const auto& p) { return p.name == name; }) ||
+                           std::find(withheld.begin(), withheld.end(), name) != withheld.end();
+        if (!known && !value.is_null()) unknown += (unknown.empty() ? "" : ", ") + name.substr(0, detail::kMaxToolName);
+    }
+    if (unknown.empty()) return "";
+    for (const auto& param : params) accepted += (accepted.empty() ? "" : ", ") + param.name;
+    return "unexpected argument(s): " + unknown + ". Accepted: " + accepted + ". Call the tool again with those only";
+}
+
 }  // namespace
 
 std::string mcpGrantKey(const ToolInfo& tool) {
@@ -748,6 +765,7 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
 
     // 2. Argument validation (runs before confirmation so user sees clean args)
     json effectiveArgs = args;
+    std::string unknown;
     if (tool->validateArgs.has_value()) {
         try {
             effectiveArgs = (*tool->validateArgs)(resolvedName, args);
@@ -758,6 +776,8 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
         // Small models send "5" for 5 and "true" for true; accept the obvious ones.
         effectiveArgs = coerceArgsToSchema(tool->parameters, effectiveArgs);
         std::string validationError = validateArgsAgainstSchema(tool->parameters, effectiveArgs);
+        // A connector's own server decides what it accepts.
+        if (validationError.empty() && !tool->mcpServer) unknown = unknownArgs(*tool, effectiveArgs);
         if (!validationError.empty()) {
             return json{{"status", "error"}, {"error", "Invalid arguments for '" + resolvedName + "': " + validationError}};
         }
@@ -781,6 +801,8 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
     if (preCheck_) {
         if (auto refused = preCheck_(*tool, effectiveArgs)) return *refused;
     }
+    // After the checks above, which can say why an argument is not offered right now.
+    if (!unknown.empty()) return json{{"status", "error"}, {"error", "Invalid arguments for '" + resolvedName + "': " + unknown}};
 
     // A gate's note puts the call to the user even when its policy allows it.
     const std::string riskNote = callGate_ ? callGate_(*tool, effectiveArgs) : "";

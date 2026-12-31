@@ -260,7 +260,7 @@ ENV_VARS: dict[str, EnvVar] = {
         "Tokens the evictable results must add up to before they go, in one batch",
     ),
     "GAIA_EVICT_THRESHOLD": EnvVar(
-        "Half the window",
+        "Half the window, or the instructions and tools plus a quarter of the window if that is more",
         "Prompt tokens past which old tool results are evicted",
     ),
     "GAIA_FEATURE_TIER": EnvVar(

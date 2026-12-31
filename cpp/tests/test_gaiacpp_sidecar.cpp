@@ -8438,6 +8438,9 @@ TEST_F(GaiacppSidecar, ACommandRedirectedToFileReadIsASkippedStepNotAFailure) {
         << data.dump();
     EXPECT_EQ(data.value("status", ""), "denied") << data.dump();
     EXPECT_EQ(data.value("declined_by", ""), "agent") << data.dump();
+    for (const auto& body : mock().receivedBodies()) {
+        EXPECT_EQ(body.find("TOOL EXECUTION FAILED"), std::string::npos) << "the model is not told it failed";
+    }
 }
 
 TEST_F(GaiacppSidecar, DocumentSummaryRunsUnaskedAndDropsDetachedEvidence) {

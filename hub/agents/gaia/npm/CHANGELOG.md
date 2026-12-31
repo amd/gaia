@@ -43,6 +43,10 @@ Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
 
 ### Fixed
 
+- **An unattended run keeps its answer.** When GAIA's last check found nothing to
+  change, `gaiacpp -p` could print its note about the check in place of the answer.
+- **A tool argument that doesn't exist is refused, not ignored.** The model is told
+  which arguments the tool takes and calls it again.
 - **A mistyped `GAIA_GAIACPP_PATH` is an error.** `gaia run`, `gaia fetch` and
   `gaia serve` ignored it and used or downloaded another copy of the engine. They now
   stop with a `BinaryNotFoundError` that names the path.

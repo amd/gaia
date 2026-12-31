@@ -106,6 +106,31 @@ TEST(ContextEviction, TheSamePromptEvictsOnASmallWindowOnly) {
     }
 }
 
+TEST(ContextEviction, InstructionsAloneDoNotFillASmallWindow) {
+    // 8,200 tokens of instructions and tools are already half of a 16K window.
+    for (const auto& [live, fires] : {std::pair{11000L, false}, {12400L, true}}) {
+        ContextEvictor evictor(3, 0, 0);
+        const std::vector<Message> messages = agedResults(evictor, 8, 3600);
+        EXPECT_EQ(!evictor.select(messages, 10, live, 16384, 8200).empty(), fires) << live;
+    }
+    ContextEvictor large(3, 0, 0);
+    EXPECT_FALSE(large.select(agedResults(large, 8, 20000), 10, 33000, 65536, 8200).empty())
+        << "a 64K window still clears at half";
+    ContextEvictor given(3, 9000, 0);
+    EXPECT_FALSE(given.select(agedResults(given, 8, 3600), 10, 9100, 16384, 8200).empty())
+        << "an explicit threshold is used as given";
+}
+
+TEST(ContextEviction, ARequestThatFitsDoesNotBreakTheCacheForAFewTokens) {
+    ContextEvictor evictor(3, 0, 0);
+    // About 280 tokens each: clearing every one frees some 600.
+    const std::vector<Message> small = agedResults(evictor, 8, 1000);
+    EXPECT_TRUE(evictor.selectToFit(small, 10, 14800, 14336, 16384).empty());
+    EXPECT_FALSE(evictor.selectToFit(small, 10, 16500, 14336, 16384).empty()) << "past the window, anything helps";
+    ContextEvictor other(3, 0, 0);
+    EXPECT_FALSE(other.selectToFit(agedResults(other, 8, 3600), 10, 14800, 14336, 16384).empty());
+}
+
 TEST(ContextEviction, TheLatestStepStaysWholePastTheKeepBudget) {
     ContextEvictor evictor(3, 0, 0);
     std::vector<Message> messages = agedResults(evictor, 3, 40000);
@@ -749,6 +774,18 @@ TEST(ContextEviction, AnEarlyClearingRequestStillOverTheRoomWarnsOnce) {
     }
     ASSERT_EQ(chat.warnings->keys, std::vector<std::string>{"chat.contextOverCap"});
     EXPECT_EQ(chat.warnings->params.front().value("window", ""), "16384");
+}
+
+// GAIA's own reply limit gets shorter to fit, so there is nothing to warn about.
+TEST(ContextEviction, ARequestThatFitsBesideAReplyGaiaSizesDoesNotWarn) {
+    CleanEvictionEnv clean;
+    LocalChat chat;
+    chat.mock.pushResponse(answerWith("done"));
+    chat.open(5, [](AgentConfig& cfg) { cfg.maxTokensFromWindow = true; });
+    (void)chat.agent->processQuery(std::string(40000, 'q'));
+    ASSERT_EQ(chat.mock.receivedBodies().size(), 1u);
+    EXPECT_TRUE(chat.overCap.empty());
+    EXPECT_TRUE(chat.warnings->keys.empty());
 }
 
 TEST(ContextEviction, AnEarlyClearingTurnThatFitsDoesNotWarn) {

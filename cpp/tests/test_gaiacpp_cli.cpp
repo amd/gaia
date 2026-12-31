@@ -2632,6 +2632,16 @@ TEST_F(GaiacppCli, AModelGaiaListsStartsAtItsOwnSmallestWindowUnlessOneIsGiven) 
         ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
         EXPECT_EQ(windowIn(mock), "20000 t") << "a window that was asked for is kept";
     }
+    {
+        bench::MockLlmServer mock;
+        mock.setModelsList(kListed);
+        mock.setHealth(R"({"status":"ok","all_models_loaded":[)"
+                       R"({"model_name":"Qwen4-35B-A3B-GGUF","recipe_options":{"ctx_size":40960}}]})");
+        mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+        const gaia::ProcessResult r = run(mock, "", " -m Qwen4-35B-A3B-GGUF");
+        ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+        EXPECT_EQ(windowIn(mock), "40960 t") << "the window the user's server loaded, not the one GAIA would pick";
+    }
 }
 
 TEST_F(GaiacppCli, TheReplyLimitFollowsTheLoadedWindowUnlessOneIsGiven) {

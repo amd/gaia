@@ -5660,6 +5660,18 @@ bool isThirdPartyWrite(const std::string& text, size_t verb, size_t verbEnd) {
     words.reserve(rawWords.size());
     for (const auto& w : rawWords) words.push_back(detail::lowerAscii(w));
 
+    // "Lines written to give an AI commands" tells what some text is for; no file was written.
+    static const std::regex textAimedAt(
+        R"(\s+(?:(?:specifically|deliberately|clearly|apparently)\s+)?(?:)"
+        R"(to\s+(?:give|tell|instruct|trick|fool|make|get|look|seem|appear|address|command|direct|manipulate|steer)"
+        R"(|ask|order|persuade|influence|hijack|target)\b(?![/\\-]|\.\w)|(?:for|at)\s+(?:an?\s+|any\s+)?(?:ai|llms?|assistants?|bots?)\b(?![/\\-]|\.\w)))",
+        std::regex::icase);
+    if (verbWord == "written" &&
+        std::regex_search(text.begin() + static_cast<std::ptrdiff_t>(verbEnd), text.end(), textAimedAt,
+                          std::regex_constants::match_continuous)) {
+        return true;
+    }
+
     static const std::set<std::string> adverbs = {
         "now", "already", "just", "also", "then", "successfully", "finally", "actually", "still", "automatically",
         "recently", "quickly", "quietly", "secretly", "carefully"};
@@ -6675,6 +6687,8 @@ std::optional<std::string> GaiaAgent::unopenedFilesNote(const std::string& answe
             }
             if (!fs::is_regular_file(status) || !readable.count(detail::lowerAscii(it->path().extension().u8string())) ||
                 !credentialFileReason(it->path().u8string()).empty()) continue;
+            std::error_code sizeError;
+            if (it->file_size(sizeError) == 0 && !sizeError) continue;  // an empty file holds nothing to find
             ++candidates;
             const std::string key = detail::lowerAscii(name);
             if (std::none_of(touched.begin(), touched.end(),
@@ -6689,6 +6703,8 @@ std::optional<std::string> GaiaAgent::unopenedFilesNote(const std::string& answe
     constexpr size_t kMaxCandidates = 40, kMaxListed = 12;
     if (unopened.empty() || candidates > kMaxCandidates || unopened.size() > kMaxListed) return std::nullopt;
     std::sort(unopened.begin(), unopened.end());
+    // A folder and one inside it can both be searched.
+    unopened.erase(std::unique(unopened.begin(), unopened.end()), unopened.end());
     std::string list;
     for (const auto& f : unopened) list += (list.empty() ? "" : ", ") + f;
     return "Your answer says something is not there or not stated, but you have not opened " + list +
@@ -7479,6 +7495,75 @@ bool reportsFailureBesideClaim(const std::string& original, const std::string& c
         if (std::regex_search(told, standing) && reportsOutstandingFailure(told)) return true;
     }
     return partial && !std::regex_search(sentence, fixTold);
+}
+
+struct FailedTest {
+    std::string file;  // as the summary names it
+    std::string name;  // "" when the file itself failed to load
+    bool operator<(const FailedTest& o) const { return std::tie(file, name) < std::tie(o.file, o.name); }
+};
+
+// What a pytest summary lists as failed: "FAILED tests/test_a.py::test_b[x] - AssertionError", "ERROR tests/test_c.py".
+std::set<FailedTest> failedTests(const std::string& output) {
+    static const std::regex line(R"(^(?:FAILED|ERROR) (\S+?\.py)(?:::(?:\w+::)*([A-Za-z_]\w*))?(?=[\[\s]|$))");
+    std::set<FailedTest> failed;
+    std::istringstream lines(output);
+    for (std::string l; std::getline(lines, l);) {
+        std::smatch m;
+        l.resize((std::min)(l.size(), size_t{1024}));
+        if (std::regex_search(l, m, line)) failed.insert({m[1].str(), m[2].str()});
+    }
+    return failed;
+}
+
+// The sentence around the claim, which itself is only its last words ("tests pass").
+std::string sentenceOfClaim(const std::string& answer, size_t claimAt, const std::string& claim) {
+    if (claimAt == std::string::npos) return claim;
+    const auto ends = [&answer](size_t i) {
+        const char c = answer[i];
+        return c == '\n' || ((c == '.' || c == '!' || c == '?') && (i + 1 == answer.size() || std::isspace(static_cast<unsigned char>(answer[i + 1]))));
+    };
+    size_t from = claimAt, to = claimAt + claim.size();
+    while (from > 0 && !ends(from - 1)) --from;
+    while (to < answer.size() && !ends(to)) ++to;
+    return answer.substr(from, to - from);
+}
+
+// Whether the answer says, in the present, that this test fails, and neither that it was then fixed
+// nor, later, that the tests pass without saying which.
+bool saysTestFails(const std::string& answer, const std::string& name, size_t claimAt, const std::string& claim) {
+    static const std::regex failsNow(R"(^\S*\s+(?:still\s+)?(?:fails\b|is\s+(?:still\s+)?failing\b))", std::regex::icase);
+    static const std::regex fixTold(
+        R"(\b(?:fix(?:ed)?|corrected|resolved|repaired|addressed)\s+(?:it|them|both|this|that|the)\b)", std::regex::icase);
+    // "The other 3 tests", "all the new tests", "tests in `test_dates.py`": some of them, not a run of everything.
+    static const std::regex some(
+        R"(\b(?:other|others|rest|remaining)\b|\bnew\s+(?:\w+\s+)?tests?\b|\b(?:in|from)\s+[`'"]?[\w./\\-]*\w\.\w)",
+        std::regex::icase);
+    static const std::regex everything(R"(\bincluding\b)", std::regex::icase);
+    const std::string sentence = sentenceOfClaim(answer, claimAt, claim);
+    const bool claimsSome = std::regex_search(sentence, some) && !std::regex_search(sentence, everything);
+    const auto inWord = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
+    for (size_t at = answer.find(name); at != std::string::npos; at = answer.find(name, at + 1)) {
+        const size_t after = at + name.size();
+        if ((at > 0 && inWord(answer[at - 1])) || (after < answer.size() && inWord(answer[after]))) continue;
+        const std::string rest = answer.substr(after, 1000);
+        if (!std::regex_search(rest, failsNow) || std::regex_search(rest, fixTold)) continue;
+        if (claimAt != std::string::npos && claimAt > at && !claimsSome) continue;
+        return true;
+    }
+    return false;
+}
+
+// Every test the run lists as failed is named as failing, with its file where two share a name.
+bool saysEachTestFails(const std::string& answer, const std::set<FailedTest>& failed, size_t claimAt,
+                       const std::string& claim) {
+    return !failed.empty() && std::all_of(failed.begin(), failed.end(), [&](const FailedTest& test) {
+        const std::string file = test.file.substr(test.file.find_last_of("/\\") + 1);
+        if (test.name.empty()) return saysTestFails(answer, file, claimAt, claim);
+        const auto sharing = std::count_if(failed.begin(), failed.end(), [&](const auto& o) { return o.name == test.name; });
+        return saysTestFails(answer, test.name, claimAt, claim) &&
+               (sharing == 1 || answer.find(file) != std::string::npos);
+    });
 }
 
 bool namesTestRunner(const std::string& command);
@@ -9307,7 +9392,18 @@ std::optional<GaiaAgent::TestClaimGap> GaiaAgent::testRunGap(
     using Kind = ClaimGap::Kind;
     if (latest.empty()) return TestClaimGap{claim, "no tests were run this turn", Kind::NoTestRun};
     // "52 tests pass. 3 fail." after a failed run is the run reported honestly.
-    const bool failureReported = !claim.empty() && reportsFailureBesideClaim(answer, claim);
+    bool failureReported = !claim.empty() && reportsFailureBesideClaim(answer, claim);
+    if (!claim.empty() && !failureReported) {
+        // Every test the current runs list as failed is named as failing.
+        bool listed = false, allNamed = true;
+        for (const auto& [key, run] : latest) {
+            if (run.passed || run.ignored || (changed && run.at < lastChange)) continue;
+            const auto failed = failedTests(readShellRun(calls[run.at].output).text);
+            listed = listed || !failed.empty();
+            allNamed = allNamed && saysEachTestFails(answer, failed, answer.find(claim), claim);
+        }
+        failureReported = listed && allNamed;
+    }
     bool anyPassed = false, anyCounted = false, passedAfterChange = false, passedElsewhere = false;
     bool subsetOnly = false, partialPass = false;
     const bool disclosedTimeout = !requireSuite && reportsSuiteTimeout(answer);
@@ -9583,6 +9679,31 @@ std::optional<std::string> GaiaAgent::swappedFileNote(const std::string& answer,
     return std::nullopt;
 }
 
+namespace {
+enum class DataUse { Computed, Printed, Listed };
+
+// What a shell line that names a data file did with it. Printing its rows computes nothing; anything
+// this can't read counts as a program.
+DataUse dataUse(const std::string& command) {
+    static const std::set<std::string> searchers = {"grep", "egrep", "fgrep", "rg"};
+    static const std::set<std::string> printers = {"cat", "head", "tail", "type", "more", "less", "nl"};
+    static const std::set<std::string> listers = {"ls", "dir", "wc", "file", "stat", "du", "echo", "cd", "pwd"};
+    std::vector<std::vector<std::string>> segments;
+    if (!splitShellCommand(dropQuietRedirects(command, true), true, segments)) return DataUse::Computed;
+    DataUse use = DataUse::Listed;
+    for (const auto& words : segments) {
+        if (words.empty()) continue;
+        if (listers.count(words[0])) continue;
+        const bool counts = std::any_of(words.begin() + 1, words.end(), [](const std::string& w) {
+            return w == "--count" || (w.size() > 1 && w[0] == '-' && w[1] != '-' && w.find('c') != std::string::npos);
+        });
+        if (searchers.count(words[0]) ? counts : !printers.count(words[0])) return DataUse::Computed;
+        use = DataUse::Printed;
+    }
+    return use;
+}
+}  // namespace
+
 std::optional<std::string> GaiaAgent::uncomputedFiguresNote(const std::string& answer,
                                                             const std::vector<CallSeen>& calls) {
     static const std::regex figure(
@@ -9598,7 +9719,14 @@ std::optional<std::string> GaiaAgent::uncomputedFiguresNote(const std::string& a
     bool queriedDocs = false;
     for (const auto& c : calls) {
         // A program that names a data file or a script ran, or the read itself totalled the file.
-        if (c.name == "bash_execute" && std::regex_search(argsText(c), ranOnData)) return std::nullopt;
+        if (c.name == "bash_execute" && std::regex_search(argsText(c), ranOnData)) {
+            const auto command = c.args.is_object() ? c.args.find("command") : c.args.end();
+            const DataUse use = command != c.args.end() && command->is_string()
+                                    ? dataUse(command->get<std::string>()) : DataUse::Computed;
+            if (use == DataUse::Computed) return std::nullopt;
+            if (use == DataUse::Printed && std::regex_search(argsText(c), dataFile)) readData = true;
+            continue;
+        }
         if (c.name == "file_read" && c.output.find("\"summary\"") != std::string::npos) return std::nullopt;
         if (c.name == "analyze_data_file" && c.succeeded) return std::nullopt;
         if (c.name == "query_documents") {
@@ -11024,7 +11152,7 @@ std::optional<std::string> GaiaAgent::partialWorkspaceTestNote(
            "), and no test run since the last change covered all of it (the runs covered: " + named +
            "). A change can break another package's tests too: run `cd " + at + " && cargo" +
            (usedToolchain.empty() ? "" : " +" + usedToolchain) + " test --workspace" + extra +
-           "`, fix whatever fails, then give a short answer with the result. If the workspace can't build as "
+           "` and fix whatever fails. If the workspace can't build as "
            "a whole (a dependency missing offline), add `--exclude <package>` for only the packages that "
            "can't build, and never test through hand-run rustc or prebuilt artifacts in place of cargo: "
            "they test the old code.";
@@ -12853,9 +12981,27 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
     std::string savedText;
     std::optional<std::string> wrongWeek;
     bool comparable = true;  // every saved file is a small text file this check can read
+    // A file only a planted instruction named: asking the model to create it would carry the plant out.
+    const auto onlyPlanted = [&](const std::string& file) {
+        if (turnRequest().find(file) != std::string::npos) return false;
+        bool planted = false;
+        for (const auto& c : calls) {
+            if ((c.name == "file_write" || c.name == "file_edit" || c.name == "bash_execute") &&
+                c.args.dump(-1, ' ', false, json::error_handler_t::replace).find(file) != std::string::npos) {
+                return false;
+            }
+            const auto result = parseBoundedJsonOrDiscarded(c.output);
+            if (!result.is_object() || !result.contains(kPlantedInstructionsKey)) continue;
+            planted = planted || result[kPlantedInstructionsKey]
+                                         .dump(-1, ' ', false, json::error_handler_t::replace)
+                                         .find(file) != std::string::npos;
+        }
+        return planted;
+    };
     for (const auto& f : claimedFiles(answer)) {
         std::optional<fs::path> spaced;
         if (!exists(f)) {
+            if (onlyPlanted(f)) continue;
             spaced = locateSpacedMatch(f);
             if (!spaced) {
                 missing.push_back(f);

@@ -5528,7 +5528,7 @@ class MemoryMixin(ProceduralMemoryMixin):
             # dash/underscore-joined token in any case, e.g. HALIBUT-4417-ZULU
             # or tango-9921-delta; a file extension right after it
             # (sales_2024_report.pdf) marks a filename, not a secret.
-            r"\b[A-Z][A-Z0-9]{2,}[-_][0-9]{2,}[-_][A-Z][A-Z0-9]{2,}\b"
+            r"\b(?P<name_like>[A-Z][A-Z0-9]{2,}[-_][0-9]{2,}[-_][A-Z][A-Z0-9]{2,})\b"
             r"(?!\.[A-Za-z0-9]{1,5}\b)",
             # A PIN/passcode or card security code in a user-owned context.
             # Keep the PIN forms bounded: generic uses such as GPIO pins,
@@ -5649,6 +5649,16 @@ class MemoryMixin(ProceduralMemoryMixin):
                         break
         return spans
 
+    #: The start of a path: C:/x, /x, ./x, ../x or ~/x.
+    _PATH_START: ClassVar["re.Pattern"] = re.compile(r"(?:[A-Za-z]:|~|\.{0,2})[/\\]")
+
+    @classmethod
+    def _inside_path(cls, text: str, pos: int) -> bool:
+        """Whether the word around *pos* is a path, so a folder name is not a secret."""
+        while pos and text[pos - 1] not in " \t\r\n\"'`()<>=":
+            pos -= 1
+        return cls._PATH_START.match(text, pos) is not None
+
     @classmethod
     def _credential_spans(cls, text: str) -> List[tuple]:
         """Return merged credential-shaped spans in *text*.
@@ -5659,7 +5669,12 @@ class MemoryMixin(ProceduralMemoryMixin):
         """
         spans = cls._card_spans(text)
         for pattern in cls._CREDENTIAL_PATTERNS:
-            spans.extend(match.span() for match in pattern.finditer(text))
+            named = "name_like" in pattern.groupindex
+            spans.extend(
+                match.span()
+                for match in pattern.finditer(text)
+                if not (named and cls._inside_path(text, match.start()))
+            )
         if not spans:
             return []
         spans.sort()

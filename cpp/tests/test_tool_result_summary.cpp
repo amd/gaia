@@ -267,6 +267,20 @@ TEST(ToolResultSummaryTest, TheFileNameCannotLeaveTheFolder) {
     EXPECT_EQ(trs::spillFileName("", "a").rfind("tool-result-tool-", 0), 0u);
 }
 
+TEST(ToolResultSummaryTest, AnOutputCutBeforeItWasSavedIsNotCalledWhole) {
+    const fs::path dir = freshDir("spill-cut");
+    const std::string text(60000, 'a');
+    const auto noteFor = [&](const json& result) {
+        return trs::spillToFile("bash_execute", result, text, dir.u8string(), true, 1)["note"].get<std::string>();
+    };
+    const std::string cut = noteFor({{"output_truncated", true}});
+    EXPECT_NE(cut.find("the middle was dropped"), std::string::npos) << cut;
+    EXPECT_EQ(cut.find("saved whole"), std::string::npos) << cut;
+    for (const json& all : {json{{"output_truncated", false}}, json{{"exit_code", 0}}}) {
+        EXPECT_NE(noteFor(all).find("saved whole"), std::string::npos);
+    }
+}
+
 TEST(ToolResultSummaryTest, ASavedResultIsPrivateMaskedAndSearchable) {
     const fs::path dir = freshDir("spill");
     const fs::path folder = dir / "scratch";  // removed, so the write makes it again, private

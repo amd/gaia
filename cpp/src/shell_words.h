@@ -5,6 +5,8 @@
 
 #pragma once
 
+#include <algorithm>
+#include <cctype>
 #include <cstddef>
 #include <functional>
 #include <string>
@@ -27,6 +29,12 @@ GAIA_API ShellWords shellWords(const std::string& command);
 /// How powershell.exe and pwsh read one of their own switches, in any case and by any prefix.
 enum class PowerShellSwitch { NotSwitch, Encoded, Command, File, Stdin, Exits, TakesValue, Option };
 GAIA_API PowerShellSwitch powershellSwitch(const std::string& word);
+
+/// `tasklist //FI` is Git Bash's spelling of /FI. Only programs that open no file: `ls //name` can reach a host.
+inline bool gitBashSwitch(const std::string& program, const std::string& word) {
+    return (program == "tasklist" || program == "taskkill") && word.size() > 2 && word.compare(0, 2, "//") == 0 &&
+           std::all_of(word.begin() + 2, word.end(), [](unsigned char c) { return std::isalpha(c) != 0; });
+}
 
 /// Where the program of `segment` is, past variable settings, wrappers (sudo, env, xargs) and
 /// their options; segment.size() when it names none.

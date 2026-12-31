@@ -203,6 +203,15 @@ TEST(WorkspaceTest, NetworkSharesAreOutside) {
     Dirs d;
     Workspace ws({d.work.string()});
     EXPECT_NE(ws.checkCommand("cat //server/share/x"), "");
+    EXPECT_EQ(ws.checkCommand("tasklist //FI \"PID eq 48121\" 2>/dev/null || ps -p 48121", true), "")
+        << "a Windows switch, as Git Bash spells it";
+    EXPECT_NE(ws.checkCommand("tasklist //FI \"PID eq 1\" && cat //server/share/x", true), "");
+    const auto expanded = [&](const char* command) {
+        return judgeShellCommand(command, d.work.string(), {}, &ws).outsideWord;
+    };
+    EXPECT_EQ(expanded("tasklist //FI \"PID eq 48121\" 2>/dev/null; tasklist | grep -i sync"), "");
+    EXPECT_NE(expanded("tasklist //FI \"PID eq 1\" && ls //server/share"), "");
+    EXPECT_NE(expanded("tasklist //server/share"), "");
     EXPECT_NE(ws.checkCommand("type \\\\server\\share\\x"), "");
     EXPECT_NE(ws.checkCommand("cp notes.txt \"\\\\server\\share\""), "");
     EXPECT_EQ(ws.checkCommand("curl -s http://localhost:8000//double"), "") << "a URL path, not a share";
