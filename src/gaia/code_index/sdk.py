@@ -534,7 +534,7 @@ class CodeIndexSDK:
         repo that is tens of megabytes of JSON, far too much to spend on
         "is there an index?".
         """
-        return self._meta_path.exists() and self._index_file_present()
+        return self._cache_file_present(self._meta_path) and self._index_file_present()
 
     def get_status(self) -> Dict[str, Any]:
         """Return index statistics; "indexed" means loadable and consistent."""
@@ -552,7 +552,7 @@ class CodeIndexSDK:
         meta = self._metadata
 
         chunks = meta.get("chunks", [])
-        code_count = sum(1 for c in chunks if c.get("chunk_type") == "code")
+        code_count = sum(1 for c in chunks if c.get("chunk_type", "code") == "code")
 
         return {
             "indexed": True,
@@ -986,8 +986,21 @@ class CodeIndexSDK:
         index.add(embeddings)
         return index
 
+    @staticmethod
+    def _cache_file_present(path: Path) -> bool:
+        # Path.exists() can also return False when access is denied.
+        try:
+            path.stat()
+        except FileNotFoundError:
+            return False
+        except OSError as e:
+            raise RuntimeError(f"Failed to check {path}: {e}") from e
+        return True
+
     def _index_file_present(self) -> bool:
-        return self._index_path.exists() or self._legacy_index_path.exists()
+        return self._cache_file_present(self._index_path) or self._cache_file_present(
+            self._legacy_index_path
+        )
 
     def _save_atomic(self, index: FlatIndex, meta: dict):
         """
@@ -1026,25 +1039,34 @@ class CodeIndexSDK:
             )
 
     def _load_metadata(self) -> Optional[Dict[str, Any]]:
-        """Load metadata JSON from cache. Returns None if missing or corrupt."""
-        if not self._meta_path.exists():
-            return None
+        """Return None only when neither half of the cache exists."""
         try:
             meta = json.loads(self._meta_path.read_text(encoding="utf-8"))
-            # Validate consistency: check that index file also exists
+        except FileNotFoundError as e:
             if not self._index_file_present():
-                self.log.warning(
-                    "Metadata exists but the vector index is missing — cache "
-                    "corrupt, ignoring"
-                )
                 return None
-            if meta.get("version") != _CACHE_VERSION:
-                self.log.info("Cache version mismatch — will rebuild")
-                return None
-            return meta
-        except (json.JSONDecodeError, OSError) as e:
-            self.log.warning(f"Failed to load cache metadata: {e}")
-            return None
+            raise CodeIndexCacheError(
+                self._cache_error("metadata.json is missing")
+            ) from e
+        except (json.JSONDecodeError, UnicodeDecodeError) as e:
+            raise CodeIndexCacheError(
+                self._cache_error("metadata.json is not valid UTF-8 JSON")
+            ) from e
+        except OSError as e:
+            # A read failure does not tell us the cache is broken. Leave it intact.
+            raise RuntimeError(f"Failed to read {self._meta_path}: {e}") from e
+
+        if not self._index_file_present():
+            raise CodeIndexCacheError(self._cache_error("the vector index is missing"))
+        if not isinstance(meta, dict):
+            raise CodeIndexCacheError(
+                self._cache_error("metadata.json must contain a JSON object")
+            )
+        if meta.get("version") != _CACHE_VERSION:
+            raise CodeIndexCacheError(
+                self._cache_error("metadata.json has an unsupported cache version")
+            )
+        return meta
 
     def _ensure_index_loaded(self) -> bool:
         """Load the index into memory; False when none exists.
@@ -1079,7 +1101,18 @@ class CodeIndexSDK:
         meta, index, path, _ = loaded
         if index.metric != METRIC_L2:
             raise CodeIndexCacheError(self._cache_error(f"{path} is not an L2 index"))
-        expected = len(meta.get("chunks", []))
+        # Older caches can omit file hashes. A present value must support
+        # the lookup used by an incremental build.
+        if not isinstance(meta.get("file_hashes", {}), dict):
+            raise CodeIndexCacheError(
+                self._cache_error("metadata.json file_hashes must be an object")
+            )
+        chunks = meta.get("chunks")
+        if not isinstance(chunks, list):
+            raise CodeIndexCacheError(
+                self._cache_error("metadata.json chunks must be a list")
+            )
+        expected = len(chunks)
         if index.ntotal != expected:
             raise CodeIndexCacheError(
                 self._cache_error(
@@ -1087,12 +1120,23 @@ class CodeIndexSDK:
                     f"lists {expected} chunks"
                 )
             )
+        required = {"content", "language", "start_line", "end_line"}
+        for row in chunks:
+            if (
+                not isinstance(row, dict)
+                or not isinstance(row.get("file_path"), str)
+                or row.get("chunk_type", "code") != "code"
+                or not required <= row.keys()
+            ):
+                raise CodeIndexCacheError(
+                    self._cache_error("metadata.json chunks contain an invalid record")
+                )
         return loaded
 
     def _load_metadata_and_index(self):
         """``(meta, index, path, legacy)`` read from disk, or None with no index."""
         meta = self._load_metadata()
-        if not meta:
+        if meta is None:
             return None
         return (meta, *self._read_verified_index(meta.get("index_sha256")))
 
@@ -1128,11 +1172,11 @@ class CodeIndexSDK:
         passes it, an older GAIA sharing this cache rewrote the index after us,
         so the index.faiss is the current one.
         """
-        if self._index_path.exists():
+        if self._cache_file_present(self._index_path):
             index, sha = self._read_index_file(self._index_path, False, stored_sha)
             if not stored_sha or sha == stored_sha:
                 return index, self._index_path, False
-            if self._legacy_index_path.exists():
+            if self._cache_file_present(self._legacy_index_path):
                 legacy, legacy_sha = self._read_index_file(
                     self._legacy_index_path, True, stored_sha
                 )
@@ -1146,7 +1190,7 @@ class CodeIndexSDK:
             except RuntimeError as e:
                 if not (
                     isinstance(e.__cause__, FileNotFoundError)
-                    and self._index_path.exists()
+                    and self._cache_file_present(self._index_path)
                 ):
                     raise
                 raise _LegacyIndexConverted(str(e)) from e

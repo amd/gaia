@@ -129,7 +129,7 @@ metadata and the stale `index.npy` does not, so the `index.faiss` is converted
 again. If the cache can't be written, the loaded index is still searched and the
 next save converts it.
 
-Both files are written atomically (temp file + rename), and the metadata records a SHA-256 of the index file it was written with. If the two ever stop matching (an interrupted write, or a file copied from another index), `search()` raises `CodeIndexCacheError` and `get_status()` reports `indexed: False` with the reason. Re-index to rebuild. The cache is keyed by the resolved repo path. If you switch embedding models the metadata mismatch is detected and `search()` raises a `ValueError` naming both models until you re-index (call `index_repository()`, or `clear_index()` first).
+Both files are written atomically (temp file + rename), and the metadata records a SHA-256 of the index file it was written with. With no index or metadata, `search()` returns an empty list. If just one file is missing, the metadata is invalid or outdated, or the two files no longer match, `search()` raises `CodeIndexCacheError` and `get_status()` reports `indexed: False` with the reason. Run `index_repository()` to rebuild from source. If a file cannot be read because of an operating system error, resolve that error before rebuilding. The cache is keyed by the resolved repo path. If you switch embedding models the metadata mismatch is detected and `search()` raises a `ValueError` naming both models until you re-index (call `index_repository()`, or `clear_index()` first).
 
 ## Privacy
 
