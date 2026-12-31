@@ -241,6 +241,15 @@ test('Back names the page it returns to, and the header gets an edge once a page
     // The words are part of the button, not a label beside it.
     await back.getByText('Autumn release').click();
     await expect(panel.locator('.work-book h2')).toHaveText('Autumn release');
+    // Coming back to the window checks the files again. The name must not blink away under the pointer.
+    await panel.locator('[data-work-action="edit-task"]').first().click();
+    await expect(back).toBeVisible();
+    await page.route((url) => url.pathname.endsWith('/api/documents'), () => { /* never answers */ });
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await page.waitForTimeout(300);
+    await expect(back).toBeVisible();
+    await page.setViewportSize({ width: 390, height: 700 });
+    expect((await back.boundingBox())!.height).toBeGreaterThanOrEqual(44);
 });
 
 test('an overdue task on Home is red, and followed things show what they are', async ({ page }) => {

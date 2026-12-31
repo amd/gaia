@@ -1384,6 +1384,37 @@ describe('task list inside My work', () => {
         expect(alerts()).toBe('');
     });
 
+    it('marks a task complete from its page after another window saved, and offers Undo', async () => {
+        setState({ desk: fixture([{ ...named('x', 'Book hall'), status: 'waiting' }, named('y', 'Other')]) });
+        show();
+        fireEvent.click(document.querySelector('[data-task="x"]')!.parentElement!.querySelector('[data-work-action="edit-task"]')!);
+        const latest = getState().desk!;
+        api.mockImplementationOnce(async () => { throw conflict(); }).mockImplementationOnce(async () => ({ ...latest, revision: 9 }));
+        click('Mark complete');
+        fireEvent.click(await screen.findByRole('button', { name: 'Undo' }), { detail: 1 });
+        await waitFor(() => expect(getState().desk?.tasks?.find(item => item.id === 'x')?.status).toBe('waiting'));
+        expect(alerts()).toBe('');
+    });
+
+    it('says when Mark complete was not saved, and stays on the page', async () => {
+        await failTick();
+        api.mockRejectedValueOnce(down());
+        click('Mark complete');
+        await screen.findByText('“Book hall” wasn’t updated. Try it again.');
+        expect(screen.getByRole('button', { name: 'Mark complete' })).toBeEnabled();
+    });
+
+    it('ignores the second press of a double-click that has landed on the list', async () => {
+        await failTick();
+        click('Mark complete');
+        await screen.findByText('All caught up');
+        const undo = await screen.findByRole('button', { name: 'Undo' });
+        fireEvent.click(undo, { detail: 2 });
+        const add = screen.getAllByRole('button', { name: /^Completed/ })[0];
+        fireEvent.click(add, { detail: 2 });
+        expect(add.getAttribute('aria-pressed')).toBe('false');
+    });
+
     it('drops a failed tick once its task is deleted here', async () => {
         await failTick();
         click('Delete task');

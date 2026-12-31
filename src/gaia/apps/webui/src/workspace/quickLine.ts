@@ -24,6 +24,8 @@ interface LineState {
     unsaved: Unsaved[];
     /** New tasks on their way to the disk. */
     saving: Unsaved[];
+    /** Just completed from its own page, for the list to offer Undo. */
+    finished?: { before: WorkTask; after: WorkTask; at: number };
 }
 
 /** Lives for this app session only. The list can close, refresh or give way

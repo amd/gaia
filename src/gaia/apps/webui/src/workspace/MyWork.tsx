@@ -19,7 +19,7 @@ import { ChooseProject, ProjectBook, ProjectEditor, Projects } from './Projects'
 import { WatchEditor, Watching } from './Watching';
 import { Tasks } from './Tasks';
 import { UnsavedTasks } from './QuickTask';
-import { useQuickLine } from './quickLine';
+import { canShow, useQuickLine } from './quickLine';
 import { TaskEditor } from './TaskEditor';
 import { WorkChats } from './WorkChats';
 import { Titled } from './WorkParts';
@@ -129,7 +129,7 @@ export function MyWork({ onOpen, onPrepare, onDraft }: {
     const privateChat = useChatStore((s) => s.draftPrivate || !!s.sessions.find((c) => c.id === s.currentSessionId)?.private);
     // Where Back goes: the list, or the project this page was opened from.
     const book = previous?.view === 'project' ? index.projects.get(previous.id) : undefined;
-    const from = previous?.view === 'list' ? t.bare('work.title') : book && searchableProject(book, index) ? book.name : undefined;
+    const from = previous?.view === 'list' ? t.bare('work.title') : book && canShow(book, index) ? book.name : undefined;
     const changed = useMemo(() => desk?.watches.some((w) => {
         const state = watchState(w, index, now);
         return state === 'changed' || state === 'due';

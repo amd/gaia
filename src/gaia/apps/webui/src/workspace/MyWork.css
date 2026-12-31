@@ -44,6 +44,7 @@
     color: var(--text-secondary);
     font-size: var(--fs-ui);
 }
+@media (max-width: 768px) { .work-way { min-height: 44px; } }
 .work-way:hover { background: var(--bg-hover); color: var(--text-primary); }
 .work-way svg { flex-shrink: 0; }
 .work-way bdi {
