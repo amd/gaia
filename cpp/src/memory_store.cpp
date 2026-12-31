@@ -1685,7 +1685,13 @@ private:
         if (!terms.empty() && std::regex_search(spoken, ask, ownerAsk())) {
             topic = ask.suffix().str();
             topic = detail::trimAllSpace(topic.substr(0, topic.find_first_of("?!.\n")));
-            static const std::regex trailing(R"((?:[ ,]+(?:again|please))+$)", std::regex::icase);
+            // Keep the named subject, including any words that distinguish
+            // two private details. A naming verb and the chat it was said in
+            // can follow the subject in a direct question.
+            static const std::regex trailing = detail::longTextRegex(
+                R"((?:[ ,\t]+(?:again|please|called|named|(?:in|from|during)\s+(?:our|the|my)\s+)"
+                R"((?:last|previous|prior|earlier)\s+(?:chat|conversation|session|message))){1,4}$)",
+                std::regex::icase);
             topic = std::regex_replace(topic, trailing, "");
         }
         std::string match = "0";
@@ -2154,6 +2160,17 @@ private:
         return shared(fact, words) == words ? words : privateNameSubject(fact, name);
     }
 
+    // A time or frequency after "I call my sister" describes a phone
+    // call. Check the phrase itself: short names and common words like
+    // "Jo", "May" and "Hope" can all be a new name.
+    static bool callTime(std::string::const_iterator first, std::string::const_iterator last) {
+        static const std::regex when = detail::longTextRegex(
+            R"(^(?:(?:yesterday|today|tonight|tomorrow|daily|weekly|monthly|often|regularly|recently|again|back|twice)\b|)"
+            R"((?:every|each|last|this|next|on|at|before|after|during|once|twice)\s+\S))",
+            std::regex::icase);
+        return std::regex_search(first, last, when, std::regex_constants::match_continuous);
+    }
+
     static bool privateStatement(std::string::const_iterator first, std::string::const_iterator last, std::smatch& m) {
         // A first-person naming statement can give the value again. Capture
         // just the subject so that the same matching, correction and
@@ -2161,7 +2178,9 @@ private:
         static const std::regex owned = detail::longTextRegex(
             R"(^\s*I\s+(?:have|own|use)\s+an?\s+([^,;:!?=]{1,96}?)\s+(?:named|called)\s+)", std::regex::icase);
         static const std::regex named = detail::longTextRegex(
-            R"(^\s*I\s+(?:named|call|called)\s+my\s+([^,;:!?=]{1,96}?(?=\s+['"])|[\w-]{1,48})\s+)", std::regex::icase);
+            R"(^\s*I\s+named\s+my\s+([^,;:!?=]{1,96}?(?=\s+['"])|[\w-]{1,48})\s+)", std::regex::icase);
+        static const std::regex call = detail::longTextRegex(
+            R"(^\s*I\s+call(?:ed)?\s+my\s+([^,;:!?=]{1,96}?(?=\s+['"])|[\w-]{1,48})\s+)", std::regex::icase);
         static const std::regex renamed = detail::longTextRegex(
             R"(^\s*I\s+renamed\s+my\s+([^,;:!?=]{1,96}?)\s+to\s+)", std::regex::icase);
         static const std::regex inUse = detail::longTextRegex(
@@ -2170,7 +2189,8 @@ private:
         return std::regex_search(first, last, m, privateAssignment(), atStart) ||
                std::regex_search(first, last, m, setPrivateValue(), atStart) ||
                std::regex_search(first, last, m, owned, atStart) || std::regex_search(first, last, m, named, atStart) ||
-               std::regex_search(first, last, m, renamed, atStart) || std::regex_search(first, last, m, inUse, atStart);
+               std::regex_search(first, last, m, renamed, atStart) || std::regex_search(first, last, m, inUse, atStart) ||
+               (std::regex_search(first, last, m, call, atStart) && !callTime(m[0].second, last));
     }
 
     // A location or description can follow the value in the same turn.

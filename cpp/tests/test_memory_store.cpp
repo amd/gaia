@@ -2474,11 +2474,18 @@ TEST(MemoryStoreTest, AskingAboutOnePrivateFactDoesNotExposeAnotherInTheSameAnsw
     const auto find = [&](const std::string& query) {
         return reg.executeTool("search_past_conversations", json{{"query", query}});
     };
-    const json mascot = find("festival");
-    EXPECT_EQ(mascot.value("count", 0), 1) << mascot;
-    EXPECT_NE(mascot.dump().find("blue jay"), std::string::npos) << mascot;
-    EXPECT_EQ(mascot.dump().find("Cinnamon"), std::string::npos) << mascot;
-    EXPECT_EQ(find("lodging").value("count", 1), 0);
+    for (const auto* question : {"What's my festival mascot?", "What is my festival mascot called?",
+                                 "What was my festival mascot in our last chat?",
+                                 "What was my festival mascot named in the previous conversation, please?"}) {
+        SCOPED_TRACE(question);
+        said = question;
+        const json mascot = find("festival");
+        EXPECT_EQ(mascot.value("count", 0), 1) << mascot;
+        EXPECT_NE(mascot.dump().find("blue jay"), std::string::npos) << mascot;
+        EXPECT_EQ(mascot.dump().find("Cinnamon"), std::string::npos) << mascot;
+        EXPECT_EQ(find("lodging").value("count", 1), 0);
+        EXPECT_EQ(reg.executeTool("search_past_conversations", json{{"days", 2}}).value("count", 1), 0);
+    }
     said = "Show me earlier chats.";
     EXPECT_EQ(find("festival").value("count", 1), 0);
     said = "Search my private notes.";
@@ -3231,6 +3238,47 @@ TEST(ForgottenTurns, OnlyADirectStatementCanGiveThePrivateNameAgain) {
                 EXPECT_TRUE(has(found, answer.first)) << found;
             }
         }
+    }
+}
+
+TEST(ForgottenTurns, APhoneCallDoesNotChangeANameGivenAgain) {
+    for (const auto& answer : std::vector<std::pair<std::string, bool>>{
+             {"My sister is Ana. I called my sister yesterday.", true},
+             {"My sister is Ana. I call my sister every Sunday.", true},
+             {"My sister is Ana. I called my sister on Monday.", true},
+             {"I called my sister yesterday.", false},
+             {"I call my sister Ana.", true},
+             {"I call my sister 'Ana'.", true},
+             {"My sister is Ana. I called my sister 'Beth'.", false},
+             {"My sister is Ana. I call my sister Beth.", false},
+             {"My sister is Ana. I call my sister Hope.", false},
+             {"My sister is Ana. Actually, I call my sister Jo.", false},
+             {"My sister is Ana. I call my sister May.", false},
+         }) {
+        SCOPED_TRACE(answer.first);
+        ForgetCase c;
+        c.before("old", "assistant", "Your sister is Ana.");
+        c.forget("My sister is 'Ana'", true);
+        c.after("new", "user", answer.first);
+        c.after("new", "assistant", "Now your sister is Ana.");
+        for (const auto& found : {c.find("Ana"), c.all()}) {
+            EXPECT_FALSE(has(found, "Your sister is Ana.")) << found;
+            EXPECT_EQ(has(found, "Now your sister is Ana."), answer.second) << found;
+            if (answer.second) EXPECT_TRUE(has(found, answer.first)) << found;
+        }
+    }
+}
+
+TEST(ForgottenTurns, ACommonWordCanBeTheNameGivenAgain) {
+    ForgetCase c;
+    c.before("old", "assistant", "Your sister is Hope.");
+    c.forget("My sister is 'Hope'", true);
+    c.after("new", "user", "I call my sister Hope.");
+    c.after("new", "assistant", "Now your sister is Hope.");
+    for (const auto& found : {c.find("Hope"), c.all()}) {
+        EXPECT_FALSE(has(found, "Your sister is Hope.")) << found;
+        EXPECT_TRUE(has(found, "I call my sister Hope.")) << found;
+        EXPECT_TRUE(has(found, "Now your sister is Hope.")) << found;
     }
 }
 
