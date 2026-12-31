@@ -109,15 +109,23 @@ GAIA comes with a ready-made agent you can use right away. You can also build yo
 **The easiest way is with Claude Code or Codex.** Paste this prompt into it, or into another coding agent:
 
 ```text
-Read https://amd-gaia.ai/llms.txt and https://amd-gaia.ai/docs/guides/custom-agent.md, then help me build my first local GAIA agent. Ask me before running anything.
+Read https://amd-gaia.ai/llms.txt and
+https://amd-gaia.ai/docs/guides/custom-agent.md,
+then help me build my first local GAIA agent.
+Ask me before running anything.
 ```
 
 **Bring skills you already have.** GAIA uses the same `SKILL.md` format as Claude Code, Codex and other agents:
 
 ```bash
-gaia skill add https://github.com/anthropics/skills/tree/main/skills/internal-comms   # a GitHub link
-gaia skill import ~/.claude/skills/my-skill                                            # a folder on your PC
-gaia skill import my-skill.zip                                                         # a zip file, or an https link to one
+# From a GitHub link
+gaia skill add https://github.com/anthropics/skills/tree/main/skills/internal-comms
+
+# From a folder on your PC
+gaia skill import ~/.claude/skills/my-skill
+
+# From a zip file, or an https link to one
+gaia skill import my-skill.zip
 ```
 
 GAIA checks every skill first and leaves out any that contain code unless you allow it. See [Add skills from a link](https://amd-gaia.ai/docs/guides/starter-skills#add-skills-from-a-link).
