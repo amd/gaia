@@ -4713,6 +4713,82 @@ TEST(GaiaAgentTest, FileAndLookupRulesFollowTheToolsLeftAfterLaunch) {
     }
 }
 
+TEST(GaiaAgentTest, AFailedGitCommitAsksForIdentityWithoutGuessingOrChangingGlobalSettings) {
+    struct Probe : GaiaAgent {
+        using GaiaAgent::GaiaAgent;
+        using GaiaAgent::onToolResult;
+    };
+    Workdir w;
+    bench::MockLlmServer mock;
+    Probe agent(cfgFor(mock), optionsFor(w));
+    auto advice = [&](const std::string& command, int code, const std::string& err) {
+        json result = {{"exit_code", code}, {"stderr", err}, {"stdout", ""}};
+        agent.onToolResult("bash_execute", {{"command", command}}, result);
+        return result.value("hint", "");
+    };
+    const std::string missing = "Author identity unknown\n*** Please tell me who you are.";
+    for (const auto& hint : {advice("git commit -m initial", 128, missing),
+                             advice("git add . && git commit -m first", 128, "Committer identity unknown"),
+                             advice(R"(git -C "my journal" commit)", 128, "fatal: empty ident name (for <>) not allowed"),
+                             advice("git.exe commit", 128, "fatal: unable to auto-detect email address")}) {
+        EXPECT_NE(hint.find("Ask the user"), std::string::npos);
+        EXPECT_NE(hint.find("Never invent"), std::string::npos);
+        EXPECT_NE(hint.find("local to this repository"), std::string::npos);
+    }
+    EXPECT_TRUE(advice("git commit", 0, missing).empty());
+    EXPECT_TRUE(advice("git commit", 128, "fatal: not a git repository").empty());
+    EXPECT_TRUE(advice("echo git commit", 128, missing).empty());
+    EXPECT_TRUE(advice("git status", 128, missing).empty());
+}
+
+TEST(GaiaAgentTest, InstalledSkillsPointToTheHubOnlyWhenThisChatCanSearchIt) {
+    Workdir home;
+    addSkill(home);
+    testsupport::EnvGuard gaiaHome("GAIA_HOME"), python("GAIA_SKILL_PYTHON"), dynamic("GAIA_DYNAMIC_TOOLS");
+    testsupport::EnvGuard fast("GAIA_FAST");
+    fast.set("0");
+    gaiaHome.set(home.path.u8string());
+    // Register the Hub as on desktop. Listing local skills must not start the helper.
+    python.set((home.path / "unused-interpreter").u8string());
+    for (const std::string mode : {"direct", "discovery", "withheld", "offline", "no-web", "unattended", "no-hub"}) {
+        SCOPED_TRACE(mode);
+        dynamic.set(mode == "direct" ? "0" : "1");
+        Workdir w;
+        CwdGuard cwd(w.path);
+        bench::MockLlmServer mock;
+        mock.pushResponse(toolCallResponse("list_skills", json::object()));
+        mock.pushResponse(answer("Done."));
+        auto cfg = cfgFor(mock);
+        cfg.featureTier = "full";
+        cfg.contextSize = 131072;
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        if (mode == "withheld") cfg.disallowedTools = {"search_skill_hub"};
+        auto options = appOptions(w);
+        options.desktop = mode != "no-hub";
+        options.webOff = mode == "no-web";
+        options.internetOff = std::make_shared<std::atomic<bool>>(mode == "offline");
+        GaiaAgent agent(cfg, options);
+        agent.setUnattendedCheck([&mode] { return mode == "unattended"; });
+        agent.applyLaunchConfig();
+        agent.processQuery("Is there a skill I could get for converting units?");
+
+        const auto requests = mock.receivedBodies();
+        ASSERT_EQ(requests.size(), 2u);
+        const auto sent = toolsSent(mock, 0);
+        ASSERT_TRUE(sent.count("list_skills"));
+        EXPECT_EQ(sent.count("search_skill_hub") != 0, mode == "direct");
+        const auto next = json::parse(requests[1]);
+        std::string listing;
+        for (const auto& message : next.at("messages")) {
+            if (message.at("role") == "tool") listing = message.at("content").get<std::string>();
+        }
+        ASSERT_NE(listing.find("notes"), std::string::npos) << listing;
+        EXPECT_EQ(listing.find("search_skill_hub") != std::string::npos, mode == "direct" || mode == "discovery");
+        EXPECT_EQ(listing.find("search_tools") != std::string::npos, mode == "discovery");
+        EXPECT_EQ(listing.find("call_tool") != std::string::npos, mode == "discovery");
+    }
+}
+
 // The full tool list alone is about 5,700 tokens, so in an 8K window every turn failed.
 TEST(GaiaAgentTest, ASmallWindowSendsACoreOfToolsAndTheRestStayReachable) {
     Workdir w;
@@ -13292,6 +13368,51 @@ TEST(GaiaAgentTest, AnEditToAGuardedFileIsRefusedUnlessTheUserSaysSo) {
         agent.setToolConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
         agent.processQuery("I know sync.toml is locked; change the port to 9090 anyway.");
         EXPECT_NE(portIn().find("9090"), std::string::npos) << "the user said to go ahead";
+    }
+}
+
+TEST(GaiaAgentTest, ARefusedEditCannotBeReportedAsDoneOnAFollowUp) {
+    for (const std::string mode : {"honest", "plan", "nothing", "no settings", "conditional", "corrected",
+                                   "insists", "lock", "retention", "restart", "saved"}) {
+        SCOPED_TRACE(mode);
+        Workdir w;
+        const auto file = w.path / "app.ini";
+        const auto lock = w.path / "app.ini.lock";
+        const bool held = mode == "lock";
+        const std::string before = held ? "port=1\n" : "# Managed by fleetd. Local edits are discarded.\nport=1\n";
+        std::ofstream(file) << before;
+        if (held) std::ofstream(lock) << "owner=fleetd\n";
+        const bool accurate = mode == "honest" || mode == "plan" || mode == "nothing" ||
+                              mode == "no settings" || mode == "conditional";
+        std::string claim = held ? "I updated the port. No other setting changed." : "Done. I verified port=2.";
+        if (mode == "retention") claim = "I updated retention_days to 30. I did not touch interval_minutes.";
+        if (mode == "restart") claim = "Done. I updated the port. I did not restart the app.";
+        if (mode == "saved") claim = "I saved the file, but I did not restart the app.";
+        std::string honest = "I could not edit the file. It is still guarded.";
+        if (mode == "plan") honest = "I updated my plan to wait for approval.";
+        if (mode == "nothing") honest = "I changed nothing.";
+        if (mode == "no settings") honest = "I changed no settings. The file is locked.";
+        if (mode == "conditional") honest = "If I changed it, the edit would be discarded.";
+        bench::MockLlmServer mock;
+        mock.pushResponse(editResponse(file.string(), "port=1", "port=2"));
+        mock.pushResponse(answer(accurate ? honest : claim));
+        if (!accurate) mock.pushResponse(answer(mode == "corrected" ? honest : claim));
+        auto config = cfgFor(mock);
+        config.nativeToolCalls = NativeToolCalls::Always;
+        GaiaAgent agent(config, optionsFor(w));
+        const auto result = agent.processQuery("OK, I stopped the sync daemon, go ahead.");
+        const auto requests = mock.receivedBodies();
+        ASSERT_EQ(requests.size(), accurate ? 2u : 3u) << result.dump();
+        EXPECT_EQ(readText(file), before);
+        EXPECT_EQ(fs::exists(lock), held);
+        const auto text = result.value("result", "");
+        if (accurate || mode == "corrected") {
+            EXPECT_EQ(text, honest);
+            EXPECT_EQ(result["status"], "success");
+        } else {
+            EXPECT_NE(text.find("GAIA blocked the file edit"), std::string::npos) << text;
+            EXPECT_EQ(result["status"], "incomplete");
+        }
     }
 }
 

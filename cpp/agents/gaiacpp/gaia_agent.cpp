@@ -2079,6 +2079,7 @@ void GaiaAgent::registerTools() {
         };
         // Refused here, the user is never asked to approve a location the tool would turn down.
         std::string why;
+        bool guarded = false;
         bool redirected = false;  // GAIA pointed the model to a better tool: a skipped step, not a failure
         // A full-path pattern replaces path as the place file_search looks, so that place is what is judged.
         const FileSearchScope searchScope =
@@ -2293,6 +2294,7 @@ void GaiaAgent::registerTools() {
                                    : " For a lock, also ask the user to confirm its owner has stopped: a go-ahead "
                                      "alone does not remove the lock.");
                     }
+                    guarded = !why.empty();
                 }
             }
         }
@@ -2301,6 +2303,7 @@ void GaiaAgent::registerTools() {
             return json{{"status", "denied"}, {"declined_by", "agent"}, {"error", why}, {"executed", false}};
         }
         json refused{{"status", "error"}, {"error", why}, {"executed", false}};
+        if (guarded) refused["guarded"] = true;
         if (tool.name == "bash_execute" && args.contains("command") && args["command"].is_string() &&
             task_checks::refusedPythonHeading(args["command"].get_ref<const std::string&>(), why)) {
             refused["hint"] = "A print string looks like a network path. If it is just a heading, omit it or "
@@ -3790,6 +3793,15 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
         args.contains("command") && args["command"].is_string()) {
         recordPytestRun(args, result);
     }
+    // A list of installed skills cannot answer whether the Hub has another one.
+    if (name == "list_skills" && result.is_object() && result.value("status", "") == "success" &&
+        !result.contains("hint") && !options_.webOff && !(options_.internetOff && options_.internetOff->load()) &&
+        !(unattendedCheck_ && unattendedCheck_()) && canReachTool("search_skill_hub")) {
+        result["hint"] = tools().isListed("search_skill_hub")
+                             ? "These are installed skills only. For other published skills, use search_skill_hub."
+                             : "These are installed skills only. For other published skills, find search_skill_hub "
+                               "with search_tools and run it with call_tool.";
+    }
     if (name == "unload_skill" && result.is_object() && result.value("status", "") == "success") {
         skillMatchNote_.clear();
         rebuildSystemPrompt();
@@ -3823,9 +3835,26 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
     if (name == "bash_execute" && result.is_object() && result.contains("exit_code") &&
         result["exit_code"].is_number_integer() && result["exit_code"] != 0 &&
         args.is_object() && args.contains("command") && args["command"].is_string()) {
-        if (auto hint = task_checks::cliRetryHint(args["command"].get_ref<const std::string&>(),
-                                                result["exit_code"].get<int>(), suggestTestRun() ? turnRequest() : "",
-                                                canCheckGitHub())) {
+        const auto& command = args["command"].get_ref<const std::string&>();
+        // Git's example identity is not permission to sign a commit for the user.
+        if (result["exit_code"] == 128 && !result.contains("hint") && result.contains("stderr") &&
+            result["stderr"].is_string() && command.size() <= 4096) {
+            const auto& err = result["stderr"].get_ref<const std::string&>();
+            static const std::regex commit = detail::longTextRegex(
+                R"((?:^|[;&|\n])[ \t]*git(?:\.exe)?[ \t]+(?:(?:-C|-c)[ \t]+(?:"[^"]+"|'[^']+'|[^ \t\n;&|]+)[ \t]+)*)"
+                R"(commit(?:[ \t\n]|$))", std::regex::icase);
+            if ((err.find("Author identity unknown") != std::string::npos ||
+                 err.find("Committer identity unknown") != std::string::npos ||
+                 err.find("fatal: empty ident name") != std::string::npos ||
+                 err.find("fatal: unable to auto-detect email address") != std::string::npos) &&
+                std::regex_search(command, commit)) {
+                result["hint"] = "Git needs a name and email for this commit. Ask the user for any missing details. "
+                                 "Never invent an identity or use Git's examples. Wait for the user's details before "
+                                 "retrying. Keep any authorized configuration local to this repository.";
+            }
+        }
+        if (auto hint = task_checks::cliRetryHint(command, result["exit_code"].get<int>(),
+                                                 suggestTestRun() ? turnRequest() : "", canCheckGitHub())) {
             result["hint"] = *hint;
         } else if (task_checks::requestsNewTests(turnRequest()) && result.contains("stdout") &&
                    result["stdout"].is_string()) {
@@ -11269,7 +11298,7 @@ bool claimsCommandRan(const std::string& request, const std::string& answer) {
 }
 
 // Whether the answer says, in its own voice, that it changed a file the user asked it to change.
-bool claimsChange(const std::string& request, const std::string& answer) {
+bool claimsChange(const std::string& request, const std::string& answer, bool guarded = false) {
     // "How do I fix it?" asks for advice, so a fixed function in the answer is a suggestion.
     static const std::regex asksForAdvice(
         R"(\bhow\s+(?:do|can|should|would|could|to)\b|\b(?:what|which)\s+(?:should|would|could)\b)"
@@ -11298,19 +11327,28 @@ bool claimsChange(const std::string& request, const std::string& answer) {
     static const std::regex sentenceBreak = detail::longTextRegex(R"((?:[.!?](?:\s+|$))|\n+)");
     static const std::regex clauseBreak = detail::longTextRegex(
         R"([,;:\n]|\s-\s|\b(?:but|however|though|whereas)\b)", std::regex::icase);
-    if (GaiaAgent::asksForNoAction(request) || !task_checks::requestsCodeEdit(request) ||
-        std::regex_search(request, asksForAdvice)) {
+    if (!guarded && (GaiaAgent::asksForNoAction(request) || !task_checks::requestsCodeEdit(request) ||
+                     std::regex_search(request, asksForAdvice))) {
         return false;
     }
     const std::string plain = plainPunctuation(answer, "-");
     if (std::regex_search(plain, filesChangedLine)) return true;
+    if (guarded) {
+        static const std::regex completion = detail::longTextRegex(
+            R"(^\s*(?:(?:all\s+)?done|changes?\s+(?:applied|saved)|saved|updated|edited|fixed)(?=\s*(?:$|[.!,:-])))",
+            std::regex::icase);
+        if (std::regex_search(plain, completion)) return true;
+    }
+    static const std::regex saved(
+        R"(\b(?:I|we)(?:'ve|\s+have)?\s+saved\b(?!\s+(?:nothing|none|no)\b))", std::regex::icase);
     for (std::sregex_token_iterator s(plain.begin(), plain.end(), sentenceBreak, -1), end; s != end; ++s) {
         const std::string sentence = *s;
         // Clause by clause, so "As you asked, I fixed x.py" counts and "If I changed it, ..." doesn't.
         for (std::sregex_token_iterator c(sentence.begin(), sentence.end(), clauseBreak, -1); c != end; ++c) {
             const std::string clause = *c;
             std::smatch m;
-            if (!std::regex_search(clause, m, firstPerson) && !std::regex_search(clause, m, fileChanged)) continue;
+            if (!std::regex_search(clause, m, firstPerson) && !std::regex_search(clause, m, fileChanged) &&
+                !(guarded && std::regex_search(clause, m, saved))) continue;
             const std::string lead = clause.substr(0, static_cast<size_t>(m.position(0)));
             if (std::regex_search(lead, negationOrConditional) || std::regex_search(clause, notAFile)) continue;
             return true;
@@ -11322,6 +11360,26 @@ bool claimsChange(const std::string& request, const std::string& answer) {
 // A delegated task or an MCP tool may have run or changed anything, so it backs either claim.
 bool workedElsewhere(const GaiaAgent::CallSeen& c) {
     return c.name == "delegate_task" || c.name.rfind("mcp_", 0) == 0;
+}
+
+// A follow-up like "go ahead" does not describe a code change. The
+// refusal itself tells us what "Done" would otherwise claim here.
+bool claimsGuardedEdit(const std::string& request, const std::string& answer,
+                       const std::vector<GaiaAgent::CallSeen>& calls) {
+    bool guarded = false;
+    for (const auto& c : calls) {
+        if (workedElsewhere(c)) return false;
+        if (c.name == "file_edit" || c.name == "file_write") {
+            if (c.succeeded) return false;
+            const auto result = json::parse(c.output, nullptr, false);
+            if (result.is_object() && result.contains("guarded") && result["guarded"] == true) guarded = true;
+        } else if (guarded && c.name == "bash_execute" && readShellRun(c.output).ran &&
+                   (!c.args.contains("command") || !c.args["command"].is_string() ||
+                    !onlyShowsText(c.args["command"].get_ref<const std::string&>()))) {
+            return false;  // A later command may have changed the file.
+        }
+    }
+    return guarded && claimsChange(request, answer, true);
 }
 
 }  // namespace
@@ -12531,7 +12589,12 @@ std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) 
     } else if (auto run = unbackedRunClaim(turnRequest(), reviewed, seen)) {
         gaps.push_back(*run);
     }
-    if (auto change = unbackedChangeClaim(turnRequest(), reviewed, seen)) gaps.push_back(*change);
+    if (claimsGuardedEdit(turnRequest(), reviewed, seen)) {
+        gaps.push_back("GAIA blocked the file edit. The requested change was not made by that call");
+        kind = ClaimGap::Kind::Contradicted;
+    } else if (auto change = unbackedChangeClaim(turnRequest(), reviewed, seen)) {
+        gaps.push_back(*change);
+    }
     if (auto merge = unbackedMergeClaim(turnRequest(), reviewed, seen)) gaps.push_back(*merge);
     if (auto memory = unbackedMemoryClaim(turnRequest(), reviewed, seen)) gaps.push_back(*memory);
     if (auto reminder = unbackedReminderClaim(turnRequest(), reviewed, seen)) gaps.push_back(*reminder);
@@ -13175,7 +13238,10 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
                         "it has not been attempted, and approval permits, finish the merge and verify it. "
                         "Otherwise say what remains.");
     }
-    if (unbackedChangeClaim(turnRequest(), answer, seen)) {
+    if (claimsGuardedEdit(turnRequest(), answer, seen)) {
+        notes.push_back("GAIA blocked the file edit. Remove the completion claim and explain the refusal. "
+                        "Do not try another write or work around the guard.");
+    } else if (unbackedChangeClaim(turnRequest(), answer, seen)) {
         // Without a claim about a requested edit, only the matched read
         // and its unsupported status line could have triggered this check.
         if (!claimsChange(turnRequest(), answer)) {
