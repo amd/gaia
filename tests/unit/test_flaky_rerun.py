@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -771,6 +772,11 @@ def test_a_hung_gh_call_is_retried_then_raises(monkeypatch):
 
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "flaky_rerun.yml"
 RERUN_JOBS = ("rerun", "rerun-vitest")
+
+
+def test_the_rerun_python_matches_the_workflow():
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert set(re.findall(r"python-version: '([\d.]+)'", text)) == {fr.RERUN_PYTHON}
 
 
 @pytest.fixture(scope="module")
