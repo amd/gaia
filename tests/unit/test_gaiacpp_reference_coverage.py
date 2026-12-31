@@ -156,3 +156,9 @@ def test_no_app_column_asks_for_a_flag():
         row[0] for row in _rows(table) if len(row) == 6 and "`--" in row[2] + row[3]
     ]
     assert not asks, "say No, or name the app's own setting"
+
+
+def test_private_chat_covers_both_kinds_of_saved_data():
+    table = _section(FEATURES, "## Every feature", "## Which models get what")
+    flags = next(row[4] for row in _rows(table) if row[0] == "Private chat")
+    assert not _missing({"--no-memory", "--no-session-persistence"}, flags)
