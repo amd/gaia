@@ -245,6 +245,19 @@ jobs:
           python-version: '3.12'
           install-package: '-e .'
 
+      # Some hosted machines name a DNS server for Docker, which then asks it from
+      # inside the task's own network, where Harbor's filter drops the question.
+      - name: Let Docker look names up through the host
+        run: |
+          conf=/etc/docker/daemon.json
+          if [ -f "$conf" ] && jq -e 'has("dns")' "$conf" > /dev/null; then
+            jq 'del(.dns)' "$conf" > daemon.json
+            sudo install -m 644 daemon.json "$conf"
+            rm daemon.json
+            sudo systemctl restart docker
+          fi
+          python3 util/terminal_bench.py network
+
       - name: Install Harbor
         env:
           HARBOR: ${{ needs.plan.outputs.harbor }}
@@ -592,6 +605,19 @@ jobs:
         with:
           python-version: '3.12'
 
+      # Some hosted machines name a DNS server for Docker, which then asks it from
+      # inside the task's own network, where Harbor's filter drops the question.
+      - name: Let Docker look names up through the host
+        run: |
+          conf=/etc/docker/daemon.json
+          if [ -f "$conf" ] && jq -e 'has("dns")' "$conf" > /dev/null; then
+            jq 'del(.dns)' "$conf" > daemon.json
+            sudo install -m 644 daemon.json "$conf"
+            rm daemon.json
+            sudo systemctl restart docker
+          fi
+          python3 util/terminal_bench.py network
+
       - name: Install Harbor
         env:
           HARBOR: ${{ steps.pin.outputs.harbor }}
@@ -659,6 +685,23 @@ jobs:
     timeout-minutes: 12
     strategy: {fail-fast: false, matrix: {n: [1, 2, 3, 4, 5, 6]}}
     steps:
+      - uses: actions/checkout@v7
+      - run: |
+          echo "== daemon.json"; cat /etc/docker/daemon.json; echo; grep nameserver /etc/resolv.conf
+          (cat /etc/docker/daemon.json 2>/dev/null || echo '{}') | jq '.dns=["168.63.129.16"]' > d.json; sudo install -m 644 d.json /etc/docker/daemon.json; sudo systemctl restart docker
+          echo "== forced bad"; python3 util/terminal_bench.py network && echo "NOT CAUGHT" || echo "caught"
+      # Some hosted machines name a DNS server for Docker, which then asks it from
+      # inside the task's own network, where Harbor's filter drops the question.
+      - name: Let Docker look names up through the host
+        run: |
+          conf=/etc/docker/daemon.json
+          if [ -f "$conf" ] && jq -e 'has("dns")' "$conf" > /dev/null; then
+            jq 'del(.dns)' "$conf" > daemon.json
+            sudo install -m 644 daemon.json "$conf"
+            rm daemon.json
+            sudo systemctl restart docker
+          fi
+          python3 util/terminal_bench.py network
       - uses: actions/setup-python@v7
         with: {python-version: '3.12'}
       - run: |
@@ -687,5 +730,3 @@ jobs:
           P
           echo "== through the filter"; docker run --rm --network container:side -v $PWD/q.py:/q.py python:3.12-slim python /q.py
           echo "== same network, no filter"; docker run --rm --network n -v $PWD/q.py:/q.py python:3.12-slim python /q.py
-          echo "== nft"; docker exec side nft list ruleset | head -90
-          echo "== gost log"; docker logs side 2>&1 | grep -iE "dns|12353|error" | tail -25 | cut -c1-500

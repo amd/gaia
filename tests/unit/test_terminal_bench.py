@@ -487,6 +487,38 @@ def test_an_image_the_machine_had_is_kept_and_each_row_is_saved(bench):
     assert not removed and saved == [1]
 
 
+@pytest.mark.parametrize(
+    "servers, good",
+    [
+        ("host(127.0.0.53)", True),
+        ("host(127.0.0.53) 168.63.129.16", True),
+        ("168.63.129.16", False),
+        ("", False),
+    ],
+)
+def test_docker_must_look_names_up_through_the_host(monkeypatch, servers, good):
+    calls = []
+
+    def docker(cmd, **_):
+        calls.append(cmd[1:3])
+        text = f"nameserver 127.0.0.11\n# ExtServers: [{servers}]\n"
+        return subprocess.CompletedProcess(cmd, 0, text.encode())
+
+    monkeypatch.setattr(tb, "_has_image", lambda image: True)
+    if good:
+        tb.check_lookups(docker)
+    else:
+        with pytest.raises(tb.BenchError, match="looks names up itself"):
+            tb.check_lookups(docker)
+    assert calls[-1] == ["network", "rm"]
+
+
+def test_every_lane_checks_lookups_before_it_spends():
+    source = (REPO / "util" / "terminal_bench.py").read_text("utf-8")
+    body = source.split("def cmd_run(")[1]
+    assert body.index("check_lookups()") < body.index("Relay(")
+
+
 # --- the report ---------------------------------------------------------------
 
 

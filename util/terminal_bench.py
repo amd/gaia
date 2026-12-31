@@ -532,6 +532,33 @@ def _remove_image(image: str) -> None:
     subprocess.run(cmd, check=False, capture_output=True)
 
 
+def check_lookups(call: Callable[..., Any] = subprocess.run) -> None:
+    """Stop unless Docker looks names up through the host.
+
+    Otherwise it asks an outside server from inside the task's own network, where
+    Harbor's filter drops that, and the agent can reach no package mirror.
+    """
+    image, net = "busybox:1.37", f"terminal-bench-lookup-{os.getpid()}"
+    had = _has_image(image)
+    call(["docker", "network", "create", net], check=True, capture_output=True)
+    try:
+        cmd = ["docker", "run", "--rm", "--network", net, image, "cat"]
+        done = call([*cmd, "/etc/resolv.conf"], check=True, capture_output=True)
+    finally:
+        call(["docker", "network", "rm", net], check=False, capture_output=True)
+        if not had:
+            _remove_image(image)
+    found = re.search(rb"ExtServers: \[([^\]]*)\]", done.stdout)
+    if not found or not found[1].startswith(b"host("):
+        seen = found[1].decode() if found else "none listed"
+        raise BenchError(
+            f"Docker on this machine looks names up itself ({seen}), which the network "
+            'filter blocks. Remove "dns" from /etc/docker/daemon.json, make the first '
+            "nameserver in /etc/resolv.conf a local one (127.0.0.53 with "
+            "systemd-resolved), and restart Docker."
+        )
+
+
 def _now() -> str:
     return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -716,6 +743,7 @@ def cmd_model(cfg: dict[str, Any]) -> None:
 
 
 def cmd_run(args: argparse.Namespace) -> None:
+    check_lookups()
     planned = json.loads(args.plan.read_text(encoding="utf-8"))
     cfg = config(planned["lane"])
     local = cfg["runs_on"] == "local"
@@ -814,6 +842,7 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("model")
 
+    sub.add_parser("network")
     p = sub.add_parser("run")
     p.add_argument("--checkout", type=Path, required=True)
     p.add_argument("--plan", type=Path, required=True)
@@ -840,6 +869,8 @@ def main(argv: list[str] | None = None) -> int:
             cmd_plan(args, config(args.lane))
         elif args.command == "model":
             cmd_model(config())
+        elif args.command == "network":
+            check_lookups()
         elif args.command == "run":
             cmd_run(args)
         elif args.command == "report":
