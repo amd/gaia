@@ -266,14 +266,22 @@ def _cloud_error(
     if status == 409:
         from gaia.llm.cloud_keys import env_var_for
 
-        return ProviderError(
-            f"An environment key ({env_var_for(provider)}) is already active for "
-            f"{name} and takes precedence, so the pasted key was not used. Leave "
-            "the key blank to keep using it.",
-            409,
-        )
+        return _env_key_in_the_way(name, env_var_for(provider))
     message = (message if echo_body else None) or f"HTTP {status}"
     return ProviderError(f"Lemonade could not configure {name}: {message}.", 502)
+
+
+def _env_key_in_the_way(name: str, env_var: str) -> ProviderError:
+    """A pasted key Lemonade won't take; worded for a first add and a reconnect."""
+    return ProviderError(
+        f"Lemonade already has a key for {name} in the environment variable "
+        f"{env_var}, and uses it instead of a pasted one, so your key was not "
+        f"saved. If you are adding {name}, clear the key field and try again to "
+        f"use that key. If {name} is already in your provider list, reopen "
+        "Settings to use it. For a different key, change or remove the variable "
+        "and restart Lemonade.",
+        409,
+    )
 
 
 def _cloud_entries() -> Dict[str, Dict[str, Any]]:
@@ -2347,6 +2355,7 @@ class AddProviderRequest(BaseModel):
 
     name: str
     base_url: str
+    # Blank uses the key Lemonade already has for this provider.
     api_key: str
     auth_header_name: Optional[str] = None
     auth_header_prefix: Optional[str] = None
@@ -2359,6 +2368,7 @@ def add_provider(body: AddProviderRequest, request: Request) -> Dict[str, Any]:
     """Save, register and connect an OpenAI-compatible provider.
 
     Nothing is kept unless its key lists models, so a typo leaves no dead tab.
+    A provider or key Lemonade had before the add is never changed or removed.
     """
     from gaia.config import GaiaConfigError
     from gaia.llm import cloud_providers
@@ -2375,11 +2385,6 @@ def add_provider(body: AddProviderRequest, request: Request) -> Dict[str, Any]:
             status_code=403,
             detail="Add providers on the PC running GAIA, not over mobile access.",
         )
-    if not key:
-        raise HTTPException(
-            status_code=422,
-            detail=f"Paste {name}'s API key; GAIA connects with it to list its models.",
-        )
     try:
         entry = cloud_providers.new_entry(
             body.name, body.base_url, body.auth_header_name, body.auth_header_prefix
@@ -2394,7 +2399,18 @@ def add_provider(body: AddProviderRequest, request: Request) -> Dict[str, Any]:
                 "another name, or remove that one first."
             ),
         )
-    consented = _consent_to_add_on_users_server(entry, body.allow_server_change)
+    try:
+        existing = _cloud_entry(entry["id"])
+        if existing is not None:
+            _check_existing_registration(entry, existing, key)
+    except ProviderError as e:
+        _raise(e)
+    # Using what Lemonade already has changes nothing there, so there is nothing to ask.
+    consented = (
+        _consent_to_add_on_users_server(entry, body.allow_server_change)
+        if key or existing is None
+        else False
+    )
     try:
         cloud_providers.save(entry)
     except cloud_providers.CloudProviderError as e:
@@ -2404,9 +2420,11 @@ def add_provider(body: AddProviderRequest, request: Request) -> Dict[str, Any]:
         _forget_consent(entry["id"], consented)
         raise HTTPException(status_code=500, detail=str(e)) from e
     try:
-        return connect_provider(entry["id"], ConnectRequest(api_key=key), request)
+        if key:
+            return connect_provider(entry["id"], ConnectRequest(api_key=key), request)
+        return _connect_with_lemonades_key(entry, existing)
     except HTTPException as e:
-        left = _undo_add(entry["id"], consented)
+        left = _undo_add(entry["id"], consented, existing)
         if left:
             raise HTTPException(
                 status_code=e.status_code, detail=f"{e.detail} {left}"
@@ -2414,8 +2432,101 @@ def add_provider(body: AddProviderRequest, request: Request) -> Dict[str, Any]:
         raise
     except Exception:  # pylint: disable=broad-exception-caught  # re-raised below
         # Not an answer the route words itself: take the provider back, then let it surface.
-        _undo_add(entry["id"], consented)
+        _undo_add(entry["id"], consented, existing)
         raise
+
+
+def _holds_key(existing: Optional[Dict[str, Any]]) -> bool:
+    return bool(
+        existing and (existing.get("env_var_set") or existing.get("runtime_key_set"))
+    )
+
+
+def _check_existing_registration(
+    entry: Dict[str, Any], existing: Dict[str, Any], key: str
+) -> None:
+    """Refuse an add that would change a provider or key Lemonade already has.
+
+    Registering again would point Lemonade's key at the typed address, and a
+    replaced key can't be put back.
+    """
+    from gaia.credential_shapes import redact_url_userinfo
+
+    name = entry["name"]
+    registered = str(existing.get("base_url") or "").rstrip("/")
+    if registered != entry["base_url"]:
+        raise ProviderError(
+            f"Lemonade already has {name} set up at "
+            f"{redact_url_userinfo(registered) or 'another address'}, not at "
+            f"{redact_url_userinfo(entry['base_url'])}. GAIA won't send its key to "
+            "a different address. Enter the address Lemonade has, or pick another "
+            "name.",
+            409,
+        )
+    wanted = {
+        "auth_header_name": entry["auth_header_name"],
+        "auth_header_prefix": entry["auth_header_prefix"],
+        "wire_format": "openai",
+    }
+    if any(existing.get(k, v) != v for k, v in wanted.items()):
+        raise ProviderError(
+            f"Lemonade already has {name} set up with a different key header or "
+            "API format. Enter the key header Lemonade has, or pick another name.",
+            409,
+        )
+    if not key:
+        _check_lemonades_key(entry, existing)
+    elif existing.get("env_var_set"):
+        raise _env_key_in_the_way(name, f"LEMONADE_{entry['id'].upper()}_API_KEY")
+    elif existing.get("runtime_key_set"):
+        raise ProviderError(
+            f"Lemonade already has a key for {name}, so your key was not saved. "
+            "Clear the key field and connect again to use that key. To use a "
+            "different key, pick another name, or remove the key from Lemonade "
+            "first.",
+            409,
+        )
+
+
+def _check_lemonades_key(
+    entry: Dict[str, Any], existing: Optional[Dict[str, Any]]
+) -> None:
+    """Raise unless Lemonade has a key for the provider that lists models."""
+    name = entry["name"]
+    if not _holds_key(existing):
+        raise ProviderError(
+            f"Lemonade has no key for {name} yet. Paste {name}'s API key; GAIA "
+            "connects with it to list its models.",
+            422,
+        )
+    if not existing.get("models_discovered"):
+        raise ProviderError(
+            f"Lemonade has a key for {name}, but it listed no models at "
+            f"{entry['base_url']}. Check that key and the address, restart "
+            "Lemonade, then try again.",
+            401,
+        )
+
+
+def _connect_with_lemonades_key(
+    entry: Dict[str, Any], existing: Optional[Dict[str, Any]]
+) -> Dict[str, Any]:
+    """Connect a just-saved provider with the key Lemonade has; GAIA sends none."""
+    provider = entry["id"]
+    try:
+        if existing is None:
+            # Lemonade reports an environment key only for a registered provider.
+            _require_loopback(_base_url())
+            _install(provider, ConnectRequest())
+            existing = _cloud_entry(provider)
+            _check_lemonades_key(entry, existing)
+    except ProviderError as e:
+        _raise(e)
+    return {
+        **_provider_view(provider, existing),
+        "remembered": False,
+        "remember_error": None,
+    }
 
 
 def _consent_to_add_on_users_server(entry: Dict[str, Any], allow_change: bool) -> bool:
@@ -2462,9 +2573,14 @@ def _forget_consent(provider: str, consented: bool) -> None:
         forget_provider_on_users_server(provider)
 
 
-def _undo_add(provider: str, consented: bool = False) -> Optional[str]:
+def _undo_add(
+    provider: str,
+    consented: bool = False,
+    existing: Optional[Dict[str, Any]] = None,
+) -> Optional[str]:
     """Take back a provider whose connection failed.
 
+    *existing* is what Lemonade had for it before the add, which stays.
     Each step runs on its own, so one failure doesn't leave the rest behind.
     Returns a sentence naming what is left, or None when nothing is.
     """
@@ -2482,9 +2598,16 @@ def _undo_add(provider: str, consented: bool = False) -> Optional[str]:
         requests.RequestException,
         OSError,
     )
+
+    def undo_in_lemonade() -> None:
+        # A key held before the add is not the add's to remove.
+        if not _holds_key(existing):
+            _unregister(provider, key_only=existing is not None)
+
+    in_lemonade = "its key in Lemonade" if existing else "its registration in Lemonade"
     left = []
     for label, step in (
-        ("its registration in Lemonade", lambda: _unregister(provider)),
+        (in_lemonade, undo_in_lemonade),
         ("its saved key", lambda: _forget_saved_key(provider)),
         ("its entry in config.json", lambda: forget(provider)),
         # Last: the registration above needs this yes to reach the user's server.
@@ -2506,8 +2629,8 @@ def _undo_add(provider: str, consented: bool = False) -> Optional[str]:
     )
 
 
-def _unregister(provider: str) -> None:
-    """Drop *provider* and its key from Lemonade.
+def _unregister(provider: str, *, key_only: bool = False) -> None:
+    """Drop *provider* and its key from Lemonade, or only the key.
 
     The user's own server is left alone unless they let GAIA set *provider* up there.
     """
@@ -2518,6 +2641,8 @@ def _unregister(provider: str) -> None:
     status, body = _lemonade("DELETE", f"cloud/auth/{provider}")
     if status >= 400 and status != 404:
         raise _cloud_error(provider, status, body)
+    if key_only:
+        return
     status, body = _lemonade(
         "POST", "uninstall", {"backend": "cloud", "provider": provider}
     )

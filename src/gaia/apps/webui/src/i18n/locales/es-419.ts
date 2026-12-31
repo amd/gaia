@@ -4866,6 +4866,7 @@ const messages: Messages = {
     'settings.providers.name': 'Nombre',
     'settings.providers.baseUrl': 'Dirección de la API',
     'settings.providers.key': 'Clave de API',
+    'settings.providers.keyHint': 'Déjala en blanco si Lemonade ya tiene una clave para este proveedor.',
     'settings.providers.advanced': 'Encabezado de la clave',
     'settings.providers.advancedHint': 'La mayoría de las API reciben la clave en el encabezado Authorization, después de la palabra Bearer. Si usas otro encabezado, deja el texto vacío para las API que reciben solo la clave. Cambia estos campos solo si la documentación del proveedor indica otra cosa.',
     'settings.providers.headerName': 'Nombre del encabezado',

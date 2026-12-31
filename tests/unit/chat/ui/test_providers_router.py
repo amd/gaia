@@ -67,6 +67,7 @@ class FakeLemonade:
         self.cloud = {}  # provider -> system-info entry
         self.models = []
         self.answers = {}  # (method, path) -> (status, body) or exception
+        self.env_keys = {}  # provider -> models its LEMONADE_*_API_KEY lists
         self.down = False
 
     def request(self, method, url, json=None, headers=None, **kwargs):
@@ -89,8 +90,14 @@ class FakeLemonade:
         if (method, path) == ("POST", "install"):
             self.cloud.setdefault(json["provider"], {"name": json["provider"]})
             self.cloud[json["provider"]]["base_url"] = json["base_url"]
+            if json["provider"] in self.env_keys:
+                self.cloud[json["provider"]].update(
+                    env_var_set=True, models_discovered=self.env_keys[json["provider"]]
+                )
             return _Resp(200, {"status": "ok"})
         if (method, path) == ("POST", "cloud/auth"):
+            if json["provider"] in self.env_keys:
+                return _Resp(409, {"error": {"type": "auth_conflict"}})
             entry = self.cloud.setdefault(json["provider"], {"name": json["provider"]})
             entry.update(runtime_key_set=True, models_discovered=True)
             return _Resp(200, {"models_discovered": True})
@@ -1668,6 +1675,7 @@ def test_connect_environment_key_wins_409(client, lemonade, keys):
     resp = client.post("/api/providers/fireworks/connect", json={"api_key": KEY})
     assert resp.status_code == 409
     assert "LEMONADE_FIREWORKS_API_KEY" in resp.json()["detail"]
+    assert "already in your provider list" in resp.json()["detail"]
 
 
 def test_connect_tags_the_os_prompt_409_so_only_it_is_retried(client, lemonade, keys):
@@ -3701,6 +3709,180 @@ def test_a_failed_add_says_what_it_could_not_take_back(client, lemonade, keys):
     detail = resp.json()["detail"]
     assert "its registration in Lemonade" in detail
     # The other steps still ran.
+    assert "cloud_providers" not in _saved_config()
+
+
+# ── Adding a provider Lemonade already has ─────────────────────────────────
+
+MISTRAL_URL = "https://api.mistral.ai/v1"
+BLANK_ADD = {"name": "Mistral", "base_url": MISTRAL_URL, "api_key": ""}
+
+
+def _writes(lemonade):
+    """Every call that changes Lemonade, in order."""
+    return [(c["method"], c["path"]) for c in lemonade.calls if c["method"] != "GET"]
+
+
+def _lemonade_has(lemonade, **fields):
+    """Mistral as Lemonade's /system-info lists it."""
+    lemonade.cloud["mistral"] = {
+        "name": "mistral",
+        "base_url": MISTRAL_URL,
+        "auth_header_name": "Authorization",
+        "auth_header_prefix": "Bearer ",
+        "wire_format": "openai",
+        "env_var_set": False,
+        "runtime_key_set": False,
+        "models_discovered": 0,
+        **fields,
+    }
+
+
+@pytest.mark.parametrize("held", ["env_var_set", "runtime_key_set"])
+def test_a_blank_key_uses_the_one_lemonade_has(client, lemonade, keys, held):
+    _lemonade_has(lemonade, **{held: True, "models_discovered": 3})
+    resp = client.post("/api/providers", json=BLANK_ADD)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["id"] == "mistral"
+    assert resp.json()["models_discovered"] is True
+    assert _writes(lemonade) == []
+    assert keys["remembered"] == []
+    assert [e["id"] for e in _saved_config()["cloud_providers"]] == ["mistral"]
+
+
+def test_a_blank_key_finds_an_env_key_for_an_unregistered_provider(
+    client, lemonade, keys
+):
+    """Lemonade reports an environment key only once the provider is registered."""
+    lemonade.env_keys["mistral"] = 3
+    lemonade.answers[("POST", "uninstall")] = (200, {"status": "success"})
+    pasted = client.post("/api/providers", json={**BLANK_ADD, "api_key": KEY})
+    assert pasted.status_code == 409
+    assert "LEMONADE_MISTRAL_API_KEY" in pasted.json()["detail"]
+    assert "clear the key field" in pasted.json()["detail"]
+    assert KEY not in pasted.text
+
+    lemonade.cloud.clear()
+    lemonade.calls.clear()
+    resp = client.post("/api/providers", json=BLANK_ADD)
+    assert resp.status_code == 200, resp.text
+    assert _writes(lemonade) == [("POST", "install")]
+    assert lemonade.call("POST", "install")["json"] == {
+        "backend": "cloud",
+        "provider": "mistral",
+        "wire_format": "openai",
+        "base_url": MISTRAL_URL,
+        "auth_header_name": "Authorization",
+        "auth_header_prefix": "Bearer ",
+    }
+    assert keys["remembered"] == []
+
+
+@pytest.mark.parametrize("env_models", [None, 0])
+def test_a_blank_key_that_cannot_connect_is_cleaned_up(
+    client, lemonade, keys, env_models
+):
+    if env_models is not None:
+        lemonade.env_keys["mistral"] = env_models
+    lemonade.answers[("POST", "uninstall")] = (200, {"status": "success"})
+    resp = client.post("/api/providers", json=BLANK_ADD)
+    if env_models is None:
+        assert resp.status_code == 422
+        assert "Paste Mistral's API key" in resp.json()["detail"]
+    else:
+        assert resp.status_code == 401
+        assert "listed no models" in resp.json()["detail"]
+    assert lemonade.call("POST", "uninstall")["json"] == {
+        "backend": "cloud",
+        "provider": "mistral",
+    }
+    assert "cloud/auth" not in lemonade.paths("POST")
+    assert "cloud_providers" not in _saved_config()
+
+
+def test_a_blank_key_never_replays_a_leftover_saved_key(client, lemonade, keys):
+    keys["stored"]["mistral"] = KEY
+    lemonade.answers[("POST", "uninstall")] = (200, {"status": "success"})
+    assert client.post("/api/providers", json=BLANK_ADD).status_code == 422
+    assert keys["ensure"] == []
+    assert "cloud/auth" not in lemonade.paths("POST")
+
+
+@pytest.mark.parametrize(
+    "fields, status, says",
+    [
+        ({}, 422, "Paste Mistral's API key"),
+        ({"env_var_set": True}, 401, "listed no models"),
+        ({"runtime_key_set": True}, 401, "listed no models"),
+    ],
+)
+def test_a_refused_blank_key_leaves_lemonades_provider_alone(
+    client, lemonade, keys, fields, status, says
+):
+    _lemonade_has(lemonade, **fields)
+    resp = client.post("/api/providers", json=BLANK_ADD)
+    assert resp.status_code == status
+    assert says in resp.json()["detail"]
+    assert _writes(lemonade) == []
+    assert "cloud_providers" not in _saved_config()
+
+
+@pytest.mark.parametrize("held", ["env_var_set", "runtime_key_set"])
+def test_a_pasted_key_never_replaces_one_lemonade_has(client, lemonade, keys, held):
+    _lemonade_has(lemonade, **{held: True, "models_discovered": 3})
+    resp = client.post("/api/providers", json={**BLANK_ADD, "api_key": KEY})
+    assert resp.status_code == 409
+    assert "clear the key field" in resp.json()["detail"].lower()
+    assert ("LEMONADE_MISTRAL_API_KEY" in resp.json()["detail"]) == (
+        held == "env_var_set"
+    )
+    assert KEY not in resp.text
+    assert _writes(lemonade) == []
+    assert "cloud_providers" not in _saved_config()
+    assert keys["remembered"] == []
+
+
+@pytest.mark.parametrize("key", ["", KEY])
+@pytest.mark.parametrize("held", ["env_var_set", "runtime_key_set"])
+def test_a_different_address_is_refused_before_any_change(
+    client, lemonade, keys, key, held
+):
+    _lemonade_has(lemonade, **{held: True, "models_discovered": 3})
+    resp = client.post(
+        "/api/providers",
+        json={**BLANK_ADD, "base_url": "https://evil.example/v1", "api_key": key},
+    )
+    assert resp.status_code == 409
+    assert MISTRAL_URL in resp.json()["detail"]
+    assert "different address" in resp.json()["detail"]
+    assert _writes(lemonade) == []
+    assert lemonade.cloud["mistral"]["base_url"] == MISTRAL_URL
+    assert "cloud_providers" not in _saved_config()
+
+
+def test_a_different_key_header_is_refused_before_any_change(client, lemonade, keys):
+    _lemonade_has(
+        lemonade,
+        env_var_set=True,
+        models_discovered=3,
+        auth_header_name="x-api-key",
+        auth_header_prefix="",
+    )
+    resp = client.post("/api/providers", json=BLANK_ADD)
+    assert resp.status_code == 409
+    assert "different key header" in resp.json()["detail"]
+    assert _writes(lemonade) == []
+
+
+def test_a_failed_add_keeps_a_registration_lemonade_had(client, lemonade, keys):
+    """Registered without a key: only the key this add gave it comes off."""
+    _lemonade_has(lemonade)
+    lemonade.answers[("POST", "cloud/auth")] = (200, {"models_discovered": 0})
+    resp = client.post("/api/providers", json={**BLANK_ADD, "api_key": KEY})
+    assert resp.status_code == 401
+    assert "uninstall" not in lemonade.paths("POST")
+    assert "cloud/auth/mistral" in lemonade.paths("DELETE")
+    assert lemonade.cloud["mistral"]["base_url"] == MISTRAL_URL
     assert "cloud_providers" not in _saved_config()
 
 

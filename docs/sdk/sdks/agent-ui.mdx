@@ -3961,10 +3961,15 @@ credential store (the slot the TUI uses). A key is never echoed back or logged.
     `auth_header_prefix` (default `Authorization` / `Bearer `; an empty prefix
     sends the bare key). GAIA saves the provider in `config.json`'s
     `cloud_providers`, registers it in Lemonade, and connects with the key; it is
-    kept only if the key lists chat models, otherwise everything is taken back.
+    kept only if the key lists chat models, otherwise everything the add created
+    is taken back. A blank `api_key` uses the key Lemonade already has for the
+    provider; GAIA then sends and stores no key.
     Returns the provider's view with `custom: true`. **409** under Local only, for
-    a name already in the list, or on the user's own Lemonade; **422** for a bad
-    address or header; **403** over the mobile tunnel.
+    a name already in the list, on the user's own Lemonade, when Lemonade has the
+    provider at another address or with another key header, or when a key is
+    pasted for one it already has a key for; **422** for a bad address or header,
+    or a blank key when Lemonade has none; **401** when the key lists no models;
+    **403** over the mobile tunnel.
   </Accordion>
 
   <Accordion title="DELETE /api/providers/{provider}">

@@ -4943,6 +4943,7 @@ export const enMessages = {
     'settings.providers.name': 'Name',
     'settings.providers.baseUrl': 'API address',
     'settings.providers.key': 'API key',
+    'settings.providers.keyHint': 'Leave it blank if Lemonade already has a key for this provider.',
     'settings.providers.advanced': 'Key header',
     'settings.providers.advancedHint': 'Most APIs take the key in the Authorization header, after the word Bearer. If you set a different header, leave the text empty for APIs that take the key alone. Change these only if the provider\'s docs say otherwise.',
     'settings.providers.headerName': 'Header name',
