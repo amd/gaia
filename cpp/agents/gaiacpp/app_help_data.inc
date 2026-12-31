@@ -1667,9 +1667,9 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Documents, files and history \342\200\272 Ask about a document \342\200\272 Files that hold passwords and keys",
-     "GAIA can work on a file such as `.env`, `.env.staging`, `secrets.yaml` or\n"
-         "`terraform.tfstate` without seeing what's secret in it. It sees the names of the\n"
-         "settings, and every value and comment is hidden, so nothing secret goes to the model.\n"
+     "When GAIA recognizes a settings file such as `.env`, `.env.staging`, `secrets.yaml`\n"
+         "or `terraform.tfstate`, its file reader shows the model the setting names and\n"
+         "hides the values and comments.\n"
          "\n"
          "You can still ask it to check which settings a file has, change one, add one or\n"
          "remove one. Settings it doesn't touch keep their values. If a task needs a hidden\n"
@@ -5950,10 +5950,10 @@ constexpr SectionEntry kSections[] = {
          "in this session. A line combining a delete with another command has no `a`\n"
          "option.\n"
          "\n"
-         "GAIA keeps credential files closed. It\n"
-         "doesn't open keys and tokens, and it sees only the setting names in a file such as\n"
-         "`.env`, never the values. It can still change or add a setting when you ask. You get no\n"
-         "approval card for these reads.",
+         "GAIA handles sensitive files differently.\n"
+         "It keeps key and token files closed. In a recognized settings file such as `.env`,\n"
+         "GAIA can list the setting names without showing the values. Listing names does\n"
+         "not require an approval card. You can still ask GAIA to change or add a setting.",
      "",
      ""},
     {"tui",

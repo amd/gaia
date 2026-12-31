@@ -133,7 +133,9 @@ Both files are written atomically (temp file + rename), and the metadata records
 
 ## Privacy
 
-All processing is local. No source code is sent to external services. Sensitive filenames are skipped automatically: every file that holds credentials or keys (`.env`, `credentials.json`, `secrets.json`, `service_account.json`, SSH private keys such as `id_rsa` and `id_ed25519`, and any `*.pem`, `*.key`, `*.crt`, `*.pfx`, `*.p12`, `*.jks`, `*.keystore`), plus `.env.*` and `.htpasswd`. A symlink that leads out of the repository is not indexed, and search never returns a credential file an older index still holds.
+GAIA builds and searches the index locally. Indexing does not send source code to external services.
+
+GAIA skips files it recognizes by name as holding credentials or keys. Examples include `.env`, `.env.*`, `.htpasswd`, `credentials.json`, `secrets.json`, `service_account.json`, SSH private keys such as `id_rsa` and `id_ed25519`, and files matching `*.pem`, `*.key`, `*.crt`, `*.pfx`, `*.p12`, `*.jks` or `*.keystore`. Search also filters these files from older indexes. GAIA skips symbolic links that lead outside the repository.
 
 ## Testing
 

@@ -47,9 +47,9 @@ the library.
 
 <Accordion title="Files that hold passwords and keys">
 
-GAIA can work on a file such as `.env`, `.env.staging`, `secrets.yaml` or
-`terraform.tfstate` without seeing what's secret in it. It sees the names of the
-settings, and every value and comment is hidden, so nothing secret goes to the model.
+When GAIA recognizes a settings file such as `.env`, `.env.staging`, `secrets.yaml`
+or `terraform.tfstate`, its file reader shows the model the setting names and
+hides the values and comments.
 
 You can still ask it to check which settings a file has, change one, add one or
 remove one. Settings it doesn't touch keep their values. If a task needs a hidden

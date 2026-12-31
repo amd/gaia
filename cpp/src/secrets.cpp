@@ -787,10 +787,6 @@ const std::set<std::string>& credentialFileExtensions() {
     return extensions;
 }
 
-bool endsWith(const std::string& s, const std::string& suffix) {
-    return s.size() >= suffix.size() && s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
-}
-
 // ".env.staging" and the like. A template (".env.example") holds no real values.
 bool isEnvironmentVariant(const std::string& lowered) {
     if (lowered.compare(0, 5, ".env.") != 0 || lowered.size() == 5) return false;
@@ -805,7 +801,7 @@ bool isEnvironmentVariant(const std::string& lowered) {
 }
 
 bool isTerraformState(const std::string& lowered) {
-    return endsWith(lowered, ".tfstate") || endsWith(lowered, ".tfstate.backup");
+    return detail::endsWith(lowered, ".tfstate") || detail::endsWith(lowered, ".tfstate.backup");
 }
 
 // Words as well as file names, so they count only where a file by that name is there.

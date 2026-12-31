@@ -788,7 +788,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Documents, files and history › Ask about a document › Files that hold passwords and keys",
-        "GAIA can work on a file such as `.env`, `.env.staging`, `secrets.yaml` or\n`terraform.tfstate` without seeing what's secret in it. It sees the names of the\nsettings, and every value and comment is hidden, so nothing secret goes to the model.\n\nYou can still ask it to check which settings a file has, change one, add one or\nremove one. Settings it doesn't touch keep their values. If a task needs a hidden\nvalue, GAIA tells you which setting it is and you can fill it in yourself.\n\nGAIA doesn't open files that are a secret on their own, such as SSH keys, certificates\nand token files.",
+        "When GAIA recognizes a settings file such as `.env`, `.env.staging`, `secrets.yaml`\nor `terraform.tfstate`, its file reader shows the model the setting names and\nhides the values and comments.\n\nYou can still ask it to check which settings a file has, change one, add one or\nremove one. Settings it doesn't touch keep their values. If a task needs a hidden\nvalue, GAIA tells you which setting it is and you can fill it in yourself.\n\nGAIA doesn't open files that are a secret on their own, such as SSH keys, certificates\nand token files.",
     ),
     (
         "agent_ui",
@@ -2268,7 +2268,7 @@ SECTIONS = (
     (
         "tui",
         "Terminal UI › The boot sequence › When the agent asks first",
-        "In `ask`, GAIA asks before running a command to delete a file in your\nworking folder. Check the file name, then press `y` to run the command\nonce or `n` to deny it. If you choose `a` for a plain `rm` command, later\n`rm` commands in the same scope can delete other files without asking again\nin this session. A line combining a delete with another command has no `a`\noption.\n\nGAIA keeps credential files closed. It\ndoesn't open keys and tokens, and it sees only the setting names in a file such as\n`.env`, never the values. It can still change or add a setting when you ask. You get no\napproval card for these reads.",
+        "In `ask`, GAIA asks before running a command to delete a file in your\nworking folder. Check the file name, then press `y` to run the command\nonce or `n` to deny it. If you choose `a` for a plain `rm` command, later\n`rm` commands in the same scope can delete other files without asking again\nin this session. A line combining a delete with another command has no `a`\noption.\n\nGAIA handles sensitive files differently.\nIt keeps key and token files closed. In a recognized settings file such as `.env`,\nGAIA can list the setting names without showing the values. Listing names does\nnot require an approval card. You can still ask GAIA to change or add a setting.",
     ),
     (
         "tui",
