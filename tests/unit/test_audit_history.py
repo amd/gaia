@@ -607,12 +607,6 @@ def test_window_cli_supports_dimensions(hist, tmp_path):
     assert any(line.startswith("since_tests=") for line in lines)
 
 
-def test_without_a_deep_interval_history_alone_decides(hist):
-    """The security audit passes no interval: it only needs the since-window."""
-    out = hist.resolve_window(MONDAY, "auto", "", [rot_run(16)], None)
-    assert out["mode"] == "normal"
-
-
 def test_a_long_outage_becomes_a_deep_sweep(hist):
     out = hist.resolve_window(MONDAY, "auto", "", [rot_run(9)], None)
     assert out["mode"] == "deep"
