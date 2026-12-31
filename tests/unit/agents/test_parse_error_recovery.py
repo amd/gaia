@@ -185,11 +185,9 @@ class TestProcessQueryRecoversOnParseError:
             e.get("type") == "tool_call_parse_error" for e in agent.error_history
         )
         # Final answer reached the user (not the raw envelope error)
-        assert (
-            "Agent error" not in result.get("response", "")
-            if isinstance(result, dict)
-            else True
-        )
+        assert result["status"] == "success"
+        assert "Acme Corp had $14.2M revenue in Q3 2025." in result["result"]
+        assert "Agent error" not in result["result"]
 
     def test_fenced_only_tool_calls_then_plain_answer(self, agent):
         """Issue #3596: a response that is nothing but fenced tool calls used to
@@ -209,8 +207,9 @@ class TestProcessQueryRecoversOnParseError:
         assert any(
             e.get("type") == "tool_call_parse_error" for e in agent.error_history
         )
-        text = result.get("response") if isinstance(result, dict) else str(result)
-        assert "```json" not in (text or "")
+        assert result["status"] == "success"
+        assert "All set." in result["result"]
+        assert "```json" not in result["result"]
 
     def test_retry_prompt_carries_the_parser_reason(self, agent):
         """The recovery turn must quote the parser's own message.
@@ -266,8 +265,9 @@ class TestProcessQueryRecoversOnParseError:
         assert any(
             e.get("type") == "tool_call_parse_error" for e in agent.error_history
         )
-        text = result.get("response") if isinstance(result, dict) else str(result)
-        assert "Agent error" not in (text or "")
+        assert result["status"] == "success"
+        assert "All set." in result["result"]
+        assert "Agent error" not in result["result"]
 
     def test_three_consecutive_parse_errors_give_up_gracefully(self, agent):
         """After 3 parse errors the loop bails with a friendly message."""
@@ -278,11 +278,10 @@ class TestProcessQueryRecoversOnParseError:
         result = agent.process_query("test", max_steps=10)
 
         # Final answer is the friendly fallback, NOT a leaked envelope error.
-        # The result shape varies per agent — accept either dict or string.
-        text = result.get("response") if isinstance(result, dict) else str(result)
-        if text:
-            assert "Malformed" not in text
-            assert "Agent error" not in text
+        assert result["result"]
+        assert "I had trouble formatting my tool call" in result["result"]
+        assert "Malformed" not in result["result"]
+        assert "Agent error" not in result["result"]
 
 
 def _with_an_old_tool_result(agent):
