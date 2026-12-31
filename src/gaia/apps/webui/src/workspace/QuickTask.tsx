@@ -7,7 +7,7 @@ import { useT } from '../i18n/useT';
 import { useWorkStore } from '../stores/workStore';
 import type { WorkProject, WorkTask } from '../types/api.gen';
 import { useDesk, type DeskActions } from './deskContext';
-import { addTask, blankLine, canShow, days, forget, homeList, isHidden, useQuickLine, writeLine, type Filed, type Line, type Unsaved } from './quickLine';
+import { addTask, blankLine, canShow, days, forget, homeList, isHidden, landed, useQuickLine, writeLine, type Filed, type Line, type Unsaved } from './quickLine';
 import { localDay, newTask } from './taskModel';
 import { projectOption } from './workModel';
 import { when } from './WorkParts';
@@ -97,10 +97,8 @@ export function UnsavedTasks({ desk, index, project, onSettled }: Pick<DeskActio
     const t = useT();
     const unsaved = useQuickLine(s => s.unsaved);
     const saving = useQuickLine(s => s.saving);
-    // A lost reply can still have reached the disk. A reload shows that.
-    const landed = (item: Unsaved) => !!item.task && !!desk.tasks?.some(task => task.id === item.id);
-    useEffect(() => unsaved.filter(landed).forEach(item => forget(item.id)));
-    const missing = unsaved.filter(item => !landed(item));
+    useEffect(() => unsaved.filter(item => landed(item, desk.tasks)).forEach(item => forget(item.id)));
+    const missing = unsaved.filter(item => !landed(item, desk.tasks));
     const homeOf = (item: Unsaved) => item.loose ? undefined : desk.projects.find(p => p.id === item.project_id);
     const named = (item: Unsaved) => {
         const home = homeOf(item);

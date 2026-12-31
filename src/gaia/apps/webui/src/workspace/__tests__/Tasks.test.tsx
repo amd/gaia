@@ -1396,6 +1396,40 @@ describe('task list inside My work', () => {
         expect(alerts()).toBe('');
     });
 
+    it('waits for Mark complete to be saved before leaving, so Undo is never lost', async () => {
+        setState({ desk: fixture([named('x', 'Book hall')]) });
+        show();
+        fireEvent.click(document.querySelector('[data-work-action="edit-task"]')!);
+        let answer = () => {};
+        const real = api.getMockImplementation()!;
+        api.mockImplementationOnce(async (...args: Parameters<typeof real>) => { await new Promise<void>(go => { answer = go; }); return real(...args); });
+        click('Mark complete');
+        await act(async () => {});
+        fireEvent.click(screen.getByRole('button', { name: /^Back/ }));
+        expect(screen.getByRole('button', { name: 'Mark complete' })).toBeInTheDocument();
+        await act(async () => { answer(); });
+        await screen.findByRole('button', { name: 'Undo' });
+    });
+
+    it('drops the message about a tick once a reload shows it was saved after all', async () => {
+        await failTick();
+        await screen.findByText('“Book hall” wasn’t updated. Try it again.');
+        const { desk } = getState();
+        await act(async () => setState({ desk: { ...desk!, tasks: desk!.tasks!.map(item => ({ ...item, status: 'done' as const, completed_at: 5 })) } }));
+        expect(alerts()).not.toContain('wasn’t updated');
+    });
+
+    it('gives one message when the task was changed in another window', async () => {
+        await failTick();
+        useQuickLine.setState({ unsaved: [] });
+        const latest = getState().desk!;
+        const theirs = { ...latest, revision: 9, tasks: latest.tasks!.map(item => ({ ...item, title: 'Book big hall', updated: item.updated + 50 })) };
+        api.mockImplementationOnce(async () => { throw conflict(); }).mockImplementationOnce(async () => theirs);
+        click('Mark complete');
+        await screen.findByText(/This task changed elsewhere/);
+        expect(alerts()).not.toContain('wasn’t updated');
+    });
+
     it('says when Mark complete was not saved, and stays on the page', async () => {
         await failTick();
         api.mockRejectedValueOnce(down());

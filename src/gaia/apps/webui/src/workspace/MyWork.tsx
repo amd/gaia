@@ -139,7 +139,7 @@ export function MyWork({ onOpen, onPrepare, onDraft }: {
     }, [load]);
     useEffect(() => {
         if (desk && ready && index.library === 'ready') {
-            useQuickLine.setState({ known: desk.projects.filter(p => !p.archived && searchableProject(p, index)).map(p => p.id) });
+            useQuickLine.setState({ known: desk.projects.filter(p => searchableProject(p, index)).map(p => p.id) });
         }
     }, [desk, ready, index]);
     // Where the person was typing when asked about unsaved edits.
@@ -216,7 +216,9 @@ export function MyWork({ onOpen, onPrepare, onDraft }: {
         return () => window.removeEventListener('blur', finishReturn);
     }, [returnTo, returningToResults, waitForLibrary, finishReturn]);
     const first = useRef(true);
+    const turned = useRef(0);
     useLayoutEffect(() => {
+        turned.current = performance.now();
         if (first.current) { first.current = false; return; }
         // The list restores a matching button during this commit. A deleted
         // or now-private result leaves focus in the ordinary search box.
@@ -327,7 +329,7 @@ export function MyWork({ onOpen, onPrepare, onDraft }: {
                     <button type="button" className="work-secondary" onClick={() => void load()} disabled={loading}>{t('work.reload')}</button>
                     {problem === 'unreadable' && <button type="button" className="work-secondary" onClick={() => void startFresh()} disabled={loading}>{t('work.startFresh')}</button>}
                 </div>}
-                {actions && <UnsavedTasks desk={actions.desk} index={actions.index} project={page.view === 'project' ? page.id : undefined} onSettled={() => requestAnimationFrame(() => {
+                {actions && <UnsavedTasks desk={actions.desk} index={actions.index} project={page.view === 'project' ? page.id : page.view === 'task' ? page.project : undefined} onSettled={() => requestAnimationFrame(() => {
                     if (document.activeElement !== document.body) return;
                     (body.current?.querySelector<HTMLElement>('.work-quick input') ?? body.current)?.focus({ preventScroll: true });
                 })} />}
@@ -356,6 +358,8 @@ export function MyWork({ onOpen, onPrepare, onDraft }: {
                     </div>}
                     {(!gateGroup || checked.current === page) && (actions ? <DeskContext.Provider value={actions}>
                         <div className="work-page" key={page.view === 'list' ? page.tab : page.view}
+                            // The second press of a double-click on the last page is not meant for this one.
+                            onClickCapture={e => { if (e.detail > 1 && performance.now() - turned.current < 600) e.stopPropagation(); }}
                             inert={page.view === 'project' && saving || undefined} aria-busy={saving}>
                             {page.view === 'list' && actions.query && !ready
                                 ? <p className="work-hint" role="status">{t('work.chatRefresh')}</p>

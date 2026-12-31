@@ -1,7 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { CalendarDays, Check, ChevronRight, Mail, Trash2 } from 'lucide-react';
 import { dateLocale } from '../i18n/translator';
 import { useT } from '../i18n/useT';
@@ -51,9 +51,6 @@ export function TaskEditor({ page }: { page: Editor }) {
     const [form, setForm] = useState(() => ({ ...start, ...(!original && page.draft) }));
     const [detailed] = useState(() => !!(start.owner || start.notes || start.status !== 'open'));
     const [removing, setRemoving] = useState(false);
-    const [completing, setCompleting] = useState(false);
-    const open = useRef(true);
-    useEffect(() => { open.current = true; return () => { open.current = false; }; }, []);
     const [kept, focusKept] = useKeptFocus();
     const [accepted, setAccepted] = useState<number>();
     const changed = (value: typeof form) => (Object.keys(start) as (keyof typeof start)[]).some(k => start[k] !== value[k]);
@@ -101,17 +98,18 @@ export function TaskEditor({ page }: { page: Editor }) {
         if (await save(d => writeTask(d, current, undefined))) settle();
     };
     const complete = async () => {
-        if (!current || saving || completing || stale || archived || missing || changed(form)) return;
+        if (!current || saving || stale || archived || missing || changed(form)) return;
         // The same save as the list's own tick: tried again on the newest copy, and able to be undone.
         const hidden = isHidden(current.project_id, index);
         const after = statusChange(current, 'done', Math.max(Date.now(), current.updated + 1));
         forget(id);
-        setCompleting(true);
-        const saved = await save(d => writeTask(d, current, after), 'task');
-        setCompleting(false);
+        const saved = await save(d => writeTask(d, current, after), 'page');
         const now = useWorkStore.getState().desk?.tasks?.find(item => item.id === id);
-        if (!saved && now?.status !== 'done') return notSaved({ id, title: current.title, project_id: current.project_id, hidden, edit: true });
-        if (!open.current) return;
+        if (!saved && now?.status !== 'done') {
+            // Changed or deleted in another window: the page already says so.
+            if (now?.updated === current.updated) notSaved({ id, title: current.title, project_id: current.project_id, hidden, edit: true, status: 'done' });
+            return;
+        }
         if (saved) useQuickLine.setState({ finished: { before: current, after, at: Date.now() } });
         settle();
     };
@@ -164,7 +162,7 @@ export function TaskEditor({ page }: { page: Editor }) {
                 {t('work.useEdits')}
             </button>
         </div>}
-        <fieldset className="work-fields" disabled={saving || completing || archived}>
+        <fieldset className="work-fields" disabled={saving || archived}>
             {parent && <p className="work-caption"><bdi>{project?.name}</bdi></p>}
             <label className="work-field">{t('work.task.title')}
                 <input data-focus dir="auto" required maxLength={240} value={form.title} onChange={e => patch({ title: e.target.value })} />
@@ -220,7 +218,7 @@ export function TaskEditor({ page }: { page: Editor }) {
                     <button className="work-secondary" type="button" disabled={saving || stale} onClick={() => void remove()}>{t('work.task.remove')}</button>
                 </> : <>
                     {!changed(form) && current.status !== 'done' && <>
-                        <button type="button" disabled={saving || completing || stale} className="work-secondary" onClick={() => void complete()}>
+                        <button type="button" disabled={saving || stale} className="work-secondary" onClick={() => void complete()}>
                             <Check size={15} />{t('work.task.markDone')}
                         </button>
                         <button type="button" disabled={saving || stale} className="work-secondary" onClick={() => draft(current.status === 'waiting' ? 'followUp' : 'message')}>
@@ -230,7 +228,7 @@ export function TaskEditor({ page }: { page: Editor }) {
                             <CalendarDays size={15} />{t('work.task.find')}
                         </button>
                     </>}
-                    <button key="delete" type="button" ref={focusKept} className="work-secondary work-task-delete" disabled={saving || completing || stale} onClick={() => setRemoving(true)}>
+                    <button key="delete" type="button" ref={focusKept} className="work-secondary work-task-delete" disabled={saving || stale} onClick={() => setRemoving(true)}>
                         <Trash2 size={15} />{t('work.task.remove')}
                     </button>
                 </>}

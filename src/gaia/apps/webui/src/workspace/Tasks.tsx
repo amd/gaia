@@ -64,8 +64,6 @@ interface Step extends Filed { before?: WorkTask; after: WorkTask }
 /** A tick on its way to disk. The row keeps its place until it settles. */
 interface Held { place: WorkTask; shown: WorkTask }
 
-const DOUBLE_CLICK_MS = 600;
-
 /** The project and agenda always address the same tasks. No shadow copies
  * in chats or automatic messages to the people named in them. */
 export function Tasks({ project }: { project?: WorkProject }) {
@@ -75,10 +73,9 @@ export function Tasks({ project }: { project?: WorkProject }) {
     const [filter, setFilter] = useState<Filter>(() => filters.find(f => f === returnFilter) ?? 'open');
     const [steps, setSteps] = useState<Step[]>(() => {
         const { finished } = useQuickLine.getState();
-        return finished && Date.now() - finished.at < 5000 ? [finished] : [];
+        return finished && Date.now() - finished.at < 60_000 ? [finished] : [];
     });
     useEffect(() => useQuickLine.setState({ finished: undefined }), []);
-    const [opened] = useState(() => performance.now());
     const [held, setHeld] = useState<ReadonlyMap<string, Held>>(new Map());
     /** Just written down, newest first. They stay in sight at the top until the list is next opened. */
     const [fresh, setFresh] = useState<string[]>([]);
@@ -149,7 +146,7 @@ export function Tasks({ project }: { project?: WorkProject }) {
         if (!settled(task.id, after)) return;
         // A lost reply or an untick can leave the task just as asked. Then nothing went wrong.
         if (!saved && useWorkStore.getState().desk?.tasks?.find(item => item.id === task.id)?.status !== after.status)
-            return notSaved({ id: task.id, title: task.title, project_id: task.project_id, hidden, edit: true });
+            return notSaved({ id: task.id, title: task.title, project_id: task.project_id, hidden, edit: true, status: after.status });
         if (after.status === place.status) return;
         setSteps(list => [...list, { before: place, after }]);
         // The ticked row leaves the list. Move on to the next one, as a finger would.
@@ -176,7 +173,7 @@ export function Tasks({ project }: { project?: WorkProject }) {
         // Another window can already have removed the task this would take back.
         if (!before && !useWorkStore.getState().desk?.tasks?.some(item => item.id === after.id)) return;
         setSteps(list => [...list, step]);
-        notSaved({ id: after.id, title: after.title, project_id: after.project_id, hidden, edit: true });
+        notSaved({ id: after.id, title: after.title, project_id: after.project_id, hidden, edit: true, status: before?.status });
     };
     // Only when the focused control has gone. Never take the cursor from a
     // person who has already started something else.
@@ -193,9 +190,7 @@ export function Tasks({ project }: { project?: WorkProject }) {
     const Day = project ? 'h4' : 'h3';
     const counts = new Map(filters.map(f => [f, agenda.filter(row => includes(f, row)).length]));
     const shown = filters.filter(f => f === 'open' || f === filter || counts.get(f));
-    return <section ref={list} tabIndex={-1} className="work-tasks"
-        // The second press of a double-click on the page before this one is not meant for a task here.
-        onClickCapture={e => { if (e.detail > 1 && performance.now() - opened < DOUBLE_CLICK_MS) e.stopPropagation(); }} aria-label={t('work.tab.tasks')} data-project={project ? true : undefined}>
+    return <section ref={list} tabIndex={-1} className="work-tasks" aria-label={t('work.tab.tasks')} data-project={project ? true : undefined}>
         <div className="work-task-head">
             <Heading>{t('work.tab.tasks')}</Heading>
             <TaskProgress tasks={tasks} />

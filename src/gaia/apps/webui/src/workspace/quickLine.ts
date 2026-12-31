@@ -14,7 +14,7 @@ export const blankLine: Line = { title: '', day: 'someday' };
 /** A change that never reached the disk. With `task`, it can be sent again.
  * `edit` changed a task that was already on the list. `loose` was written
  * before its project was made, so it can still go to any list. */
-export interface Unsaved { id: string; title: string; project_id: string; task?: WorkTask; home?: string; hidden?: boolean; edit?: boolean; loose?: boolean }
+export interface Unsaved { id: string; title: string; project_id: string; task?: WorkTask; home?: string; hidden?: boolean; edit?: boolean; loose?: boolean; /** What an edit was meant to leave the task as. */ status?: WorkTask['status'] }
 
 interface LineState {
     /** Words on each quick line, by project. The agenda uses ''. */
@@ -38,6 +38,11 @@ export function writeLine(place: string, change: Partial<Line>) {
 
 export function forget(id: string) {
     useQuickLine.setState(({ unsaved }) => ({ unsaved: unsaved.filter(item => item.id !== id) }));
+}
+
+/** A lost reply can still have reached the disk. A reload shows that. */
+export function landed(item: Unsaved, tasks: WorkTask[] | undefined): boolean {
+    return !!tasks?.some(task => task.id === item.id && (item.task || (item.status && item.status === task.status)));
 }
 
 export function notSaved(item: Unsaved) {

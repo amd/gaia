@@ -27,8 +27,9 @@ type Limit = 'tasks' | 'projects' | 'watches' | 'links';
 type Problem = 'load' | 'conflict' | 'save' | 'full' | 'invalid' | 'unreadable' | Limit;
 type Change = (current: WorkDesk) => WorkDesk;
 /** Both leave the screen usable, and both are sent again on another window's newer copy.
- * `task` is one small change that reports its own failure. */
-export type Background = 'feedback' | 'task';
+ * `task` is one small change that reports its own failure. `page` is the same,
+ * from a page that stays open until it is saved. */
+export type Background = 'feedback' | 'task' | 'page';
 
 interface WorkState {
     desk: WorkDesk | null;
@@ -140,11 +141,12 @@ export const useWorkStore = create<WorkState>((set, get) => {
             }
         },
         save: (change, background) => {
-            const task = background === 'task';
+            const task = background === 'task' || background === 'page';
+            const waits = !background || background === 'page';
             if (!get().desk || (get().problem === 'conflict' && !task)) return Promise.resolve(false);
             ++reads;
             pendingWrites++;
-            if (!background) pendingEdits++;
+            if (waits) pendingEdits++;
             set({ saving: pendingEdits > 0, loading: false });
             const run = async () => {
                 const { desk, problem } = get();
@@ -186,7 +188,7 @@ export const useWorkStore = create<WorkState>((set, get) => {
             writes = pending;
             return pending.finally(() => {
                 pendingWrites--;
-                if (!background && --pendingEdits === 0) set({ saving: false });
+                if (waits && --pendingEdits === 0) set({ saving: false });
                 if (!pendingWrites && !get().request && get().problem === 'conflict') void get().load();
             });
         },
