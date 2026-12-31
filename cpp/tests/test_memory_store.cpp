@@ -3292,6 +3292,21 @@ TEST(ForgottenTurns, APhoneCallDoesNotChangeANameGivenAgain) {
              {"My sister is Ana. I call my sister Hope.", false},
              {"My sister is Ana. Actually, I call my sister Jo.", false},
              {"My sister is Ana. I call my sister May.", false},
+             {"I call my sister ana.", true},
+             {"I call my sister ana now.", true},
+             {"My sister is Ana. Actually I call my sister beth.", false},
+             {"I call my sister ana and I like tea.", true},
+             {"I call my sister ana. Actually I call my sister beth and I like tea.", false},
+             {"My sister is Ana. I call my sister nightly.", true},
+             {"My sister is Ana. I call my sister hourly.", true},
+             {"My sister is Ana. I call my sister sometimes.", true},
+             {"My sister is Ana. I call my sister later.", true},
+             {"My sister is Ana. I call my sister for help.", true},
+             {"My sister is Ana. I called my sister upset.", true},
+             {"My sister is Ana. I call my sister at work.", true},
+             {"Do I call my sister ana?", false},
+             {"I don't call my sister ana.", false},
+             {"If I call my sister ana, is that a good name?", false},
          }) {
         SCOPED_TRACE(answer.first);
         ForgetCase c;

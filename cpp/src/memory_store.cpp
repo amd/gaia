@@ -2172,9 +2172,11 @@ private:
 
     // "I called my sister to say hi" is a phone call. An explicit
     // nickname can be quoted, or a short name such as Jo or Mary Ann.
-    static bool givesName(std::string::const_iterator first, std::string::const_iterator last) {
+    static bool givesName(const std::smatch& lead, std::string::const_iterator last) {
+        const auto first = lead[0].second;
         static const std::regex when = detail::longTextRegex(
-            R"(^(?:(?:yesterday|today|tonight|tomorrow|daily|weekly|monthly|often|regularly|recently|again|back|twice|)"
+            R"(^(?:(?:yesterday|today|tonight|tomorrow|hourly|daily|nightly|weekly|monthly|yearly|)"
+            R"(annually|quarterly|fortnightly|biweekly|weekdays|weekends|often|regularly|recently|again|back|twice|)"
             R"(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b|)"
             R"((?:every|each|last|this|next|on|at|before|after|during|once|twice)\s+\S))",
             std::regex::icase);
@@ -2186,8 +2188,20 @@ private:
         if (std::regex_search(first, last, when, start)) return false;
         if (std::regex_search(first, last, name, start)) return true;
         std::smatch tail;
-        return std::regex_search(first, last, tail, teachingSuffix()) &&
-               std::regex_search(first, tail[0].first, name, start);
+        const auto next = nextStatement(first, last);
+        const auto stop = next.empty() ? last : next[0].first;
+        const auto end = std::regex_search(first, stop, tail, teachingSuffix()) ? tail[0].first : stop;
+        if (end != last && std::regex_search(first, end, name, start)) return true;
+
+        // "I call my dog rex" names Rex even without capitals. Only
+        // accept a single bare word in the present tense. "I called my
+        // sister earlier" and "I call my sister often" describe calls.
+        static const std::regex present(R"(^\s*I\s+call\s)", std::regex::icase);
+        static const std::regex bare = detail::longTextRegex(
+            R"(^(?!(?:later|earlier|early|late|soon|now|first|last|next|home|inside|outside|overseas|sometimes|)"
+            R"(always|usually|normally|rarely|occasionally|frequently|constantly|instead|too|more|less)\b))"
+            R"([a-z][a-z'-]{1,47}[.!]*\s*$)");
+        return std::regex_search(lead[0].first, first, present, start) && std::regex_match(first, end, bare);
     }
 
     static bool privateStatement(std::string::const_iterator first, std::string::const_iterator last, std::smatch& m) {
@@ -2209,7 +2223,7 @@ private:
                std::regex_search(first, last, m, setPrivateValue(), atStart) ||
                std::regex_search(first, last, m, owned, atStart) || std::regex_search(first, last, m, named, atStart) ||
                std::regex_search(first, last, m, renamed, atStart) || std::regex_search(first, last, m, inUse, atStart) ||
-               (std::regex_search(first, last, m, call, atStart) && givesName(m[0].second, last));
+               (std::regex_search(first, last, m, call, atStart) && givesName(m, last));
     }
 
     // A location or description can follow the value in the same turn.
