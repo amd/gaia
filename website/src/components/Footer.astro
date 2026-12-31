@@ -18,8 +18,9 @@ const LINKS = [
 <footer class="border-t border-g-border bg-g-bg2">
   <div class="g-shell flex flex-col gap-6 py-12 sm:flex-row sm:items-center sm:justify-between">
     <div class="flex items-center gap-5">
-      <!-- Blinks now and then; still under reduced motion. -->
-      <img src="/gaia-head-blink.svg" width="64" height="64" alt="" loading="lazy" class="h-16 w-16 flex-none" />
+      <!-- The SVG knows the OS preference. The page also has its own pause button. -->
+      <img src="/gaia-head-blink.svg" width="64" height="64" alt="" loading="lazy" class="g-head-blink h-16 w-16 flex-none" />
+      <img src="/gaia-head.svg" width="64" height="64" alt="" loading="lazy" class="g-head-still h-16 w-16 flex-none" />
       <div>
       <div class="flex items-baseline gap-2">
         <span class="font-display text-[24px] font-semibold uppercase leading-none tracking-[0.2em] text-g-text">GAIA</span>

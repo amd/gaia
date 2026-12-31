@@ -12,7 +12,7 @@
 // above link the stable release's.
 
 import CopyButton from './CopyButton.astro';
-import { formatBytes, type ReleaseCandidate } from '../data/github';
+import { formatBytes, releaseCandidateCommands, type ReleaseCandidate } from '../data/github';
 
 interface Props {
   candidate: ReleaseCandidate | null;
@@ -21,7 +21,7 @@ interface Props {
 
 const { candidate, class: className = '' } = Astro.props;
 
-const COMMANDS = ['pip install --pre amd-gaia', 'npm i -g @amd-gaia/agent-ui@next'];
+const commands = candidate ? releaseCandidateCommands(candidate.tag) : [];
 ---
 
 {candidate && (
@@ -56,7 +56,7 @@ const COMMANDS = ['pip install --pre amd-gaia', 'npm i -g @amd-gaia/agent-ui@nex
       )}
 
       <div class="space-y-1.5">
-        {COMMANDS.map((cmd) => (
+        {commands.map((cmd) => (
           <div class="g-cmd-plain justify-between gap-2 py-2 pr-2 text-[12.5px]">
             <div tabindex="0" role="region" aria-label={`Command: ${cmd}`} data-copy-text class="flex min-w-0 items-center gap-2 overflow-x-auto">
               <span class="select-none text-g-code-accent" aria-hidden="true">$</span>

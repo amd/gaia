@@ -494,6 +494,11 @@
     animation: none;
   }
 
+  html[data-motion='paused'] .g-head-blink,
+  html:not([data-motion='paused']) .g-head-still {
+    display: none;
+  }
+
   /* Inline `$ command` chip whose hairline is the code accent, so the prompt
      and its border are one colour. */
   .g-cmd {

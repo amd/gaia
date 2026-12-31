@@ -37,9 +37,9 @@ const cells = (t: (typeof TASKS)[number]): [string, Score][] => [
       <p class="g-kicker">Results</p>
       <h1 class="g-h-page mt-4">How well it works</h1>
       <p class="g-lede-sm mt-5 max-w-[680px]">
-        GAIA with Qwen4 35B did 30 everyday tasks five times each and passed 147 of the 150 runs. The model ran on one
-        PC: a Ryzen AI Max+ 395 with 128 GB of memory. Qwen4 needs a Ryzen AI Max PC with 64 GB or more, or a
-        48 GB graphics card.
+        GAIA with Qwen4 35B did 30 everyday tasks five times each and passed 147 of the 150 runs.
+        We used a Ryzen AI Max+ 395 PC with 128 GB of memory. GAIA checks how much memory the GPU
+        can use for the model. Qwen4 35B needs about 42 GB available to it.
       </p>
       <StatBlock stats={HIGHLIGHTS.stats} class="mt-10" />
     </section>
@@ -135,7 +135,7 @@ const cells = (t: (typeof TASKS)[number]): [string, Score][] => [
                 <summary class="g-task-cols py-3 pr-8 text-[15px] text-g-text">
                   <span class="max-md:col-span-full max-md:font-semibold">{t.name}</span>
                   {cells(t).map(([name, s]) => (
-                    <span><span class="block text-[12.5px] text-g-muted md:hidden">{name}</span>{s.passed} of {s.runs} <span class="text-g-muted">{time(s.seconds)}</span></span>
+                    <span><span class="block text-[12.5px] text-g-muted md:sr-only">{name} </span>{s.passed} of {s.runs} <span class="text-g-muted">{time(s.seconds)}</span></span>
                   ))}
                 </summary>
                 <div class="max-w-[820px] pb-6 pt-2 text-[15px]">

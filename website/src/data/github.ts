@@ -246,6 +246,16 @@ export function isReleaseCandidateTag(tag: string): boolean {
   return RC_TAG_RE.test(tag);
 }
 
+// The package registries can update before or after the GitHub release.
+// Both commands must install the revision shown next to the downloads.
+export function releaseCandidateCommands(tag: string): string[] {
+  const parts = RC_TAG_RE.exec(tag);
+  if (!parts) throw new Error(`Invalid GAIA release candidate tag: ${tag}`);
+  const [, major, minor, patch, rc] = parts;
+  const version = `${major}.${minor}.${patch}`;
+  return [`pip install amd-gaia==${version}rc${rc}`, `npm i -g @amd-gaia/agent-ui@${version}-rc.${rc}`];
+}
+
 // Highest version, not newest date or GitHub's "latest" flag: a hotfix to an
 // older line published after a newer release must not take over the buttons.
 function latestStable(live: GithubRelease[]): GithubRelease | undefined {

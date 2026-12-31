@@ -44,8 +44,18 @@ describe('ReleaseCandidate.astro', () => {
 
     expect(html).toContain(`href="${CANDIDATE.downloads[0].url}"`);
     expect(html).toContain(`href="${CANDIDATE.htmlUrl}"`);
-    expect(html).toContain('pip install --pre amd-gaia');
-    expect(html).toContain('npm i -g @amd-gaia/agent-ui@next');
+    expect(html).toContain('pip install amd-gaia==0.25.0rc1');
+    expect(html).toContain('npm i -g @amd-gaia/agent-ui@0.25.0-rc.1');
+  });
+
+  it('copies the selected candidate even if the package registries have moved on', async () => {
+    const html = await render({ ...CANDIDATE, tag: 'v0.28.3-rc17', version: '0.28.3', downloads: [] });
+    for (const command of ['pip install amd-gaia==0.28.3rc17', 'npm i -g @amd-gaia/agent-ui@0.28.3-rc.17']) {
+      expect(html).toContain(`>${command}</code>`);
+      expect(html).toContain(`data-copy="${command}"`);
+    }
+    expect(html).not.toContain('--pre');
+    expect(html).not.toContain('@next');
   });
 
   // It sits right under the stable download, so it must read as a line, never

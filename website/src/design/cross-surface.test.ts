@@ -210,7 +210,9 @@ describe('the drift guard runs on every tree it reads', () => {
     ]);
   });
 
-  it.each(reads)('%s is named by both path filters', (path) => {
+  // The skill catalog test scans a directory. Adding or removing any one
+  // skill has to run the same check, even when no website file changed.
+  it.each([...reads, 'hub/skills/new-sample/SKILL.md'])('%s is named by both path filters', (path) => {
     blocks.forEach((block, i) => {
       expect(
         pathFilters(block).some((glob) => matchesGlob(glob, path)),
