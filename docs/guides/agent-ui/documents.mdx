@@ -45,6 +45,21 @@ the library.
 
 </Accordion>
 
+<Accordion title="Files that hold passwords and keys">
+
+GAIA can work on a file such as `.env`, `.env.staging`, `secrets.yaml` or
+`terraform.tfstate` without seeing what's secret in it. It sees the names of the
+settings, and every value and comment is hidden, so nothing secret goes to the model.
+
+You can still ask it to check which settings a file has, change one, add one or
+remove one. Settings it doesn't touch keep their values. If a task needs a hidden
+value, GAIA tells you which setting it is and you can fill it in yourself.
+
+GAIA doesn't open files that are a secret on their own, such as SSH keys, certificates
+and token files.
+
+</Accordion>
+
 <Accordion title="The library, and which chat a document goes to">
 
 A chat searches only the documents attached to it, never the whole Document

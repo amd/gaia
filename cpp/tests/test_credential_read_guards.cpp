@@ -126,6 +126,26 @@ TEST(CredentialReadGuards, SortUniqSedAndQuotedBackslashesKeepTheFolderAndCreden
     fs::remove_all(other);
 }
 
+TEST(CredentialReadGuards, TheWholeFamilyOfANameIsGuarded) {
+    const fs::path dir = freshDir("family");
+    const Workspace ws(std::vector<std::string>{dir.u8string()});
+    const std::string cwd = dir.u8string();
+    put(dir / "app" / "credentials" / "readme.md", "how to sign in\n");
+    for (const std::string name : {".env.staging", ".vault-token", "secrets.yaml", "main.tfstate", "credentials",
+                                   "kubeconfig"}) {
+        put(dir / name, "x=hunter2\n");
+        EXPECT_FALSE(runsWithoutAsking("cat " + name, cwd, ws)) << name;
+        EXPECT_NE(shellCredentialReadRefusal("cat " + name, cwd), "") << name;
+        EXPECT_NE(shellFolderWideCredentialRefusal("cat *", cwd), "") << name;
+        fs::remove(dir / name);
+    }
+    put(dir / ".env.example", "x=\n");
+    EXPECT_EQ(shellCredentialReadRefusal("cat .env.example", cwd), "");
+    EXPECT_EQ(shellCredentialReadRefusal("grep -n credentials notes.txt", cwd), "");
+    EXPECT_EQ(shellFolderWideCredentialRefusal("grep -r x app", cwd), "") << "a folder called credentials";
+    fs::remove_all(dir);
+}
+
 TEST(CredentialReadGuards, AWildcardThatMatchesACredentialFileAsks) {
     const fs::path dir = freshDir("glob");
     put(dir / "server.key", "KEY-MATERIAL\n");

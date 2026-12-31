@@ -1,5 +1,5 @@
 {
-  "description": "Shell commands and what each agent does with them when a person is there to ask: \"run\" (no card), \"ask\" (a card) or \"refuse\" (nothing runs and no card is shown). Three rules are covered: a read that takes in a credential file through a wildcard or a search down a folder is refused; `gaia skill`, `gaia trust` and `gaia project` are refused because only the user may run them; and a command that names a dot-file or dot-folder asks. Both agents must agree on every case: tests/unit/test_shell_tier_fixture.py runs them through gaia.agents.tools.shell_tools.ShellToolsMixin (skill_grant_covers_call, then _line_verdict) and cpp/tests/test_parity_guards.cpp through gaiacpp's bash_execute. Each runs from a temporary folder holding \"files\" (path to content), which is the only folder the agent may use. The verdicts come from the Python agent on Linux and Windows. Only cases where the two are meant to agree belong here: a lone `grep -r` or `rg` over a folder holding a credential file is not one (the Python agent runs it with those files excluded, gaiacpp refuses it), nor is a wildcard that matches no credential file (the Python agent asks, gaiacpp runs it).",
+  "description": "Shell commands and what each agent does with them when a person is there to ask: \"run\" (no card), \"ask\" (a card) or \"refuse\" (nothing runs and no card is shown). Three rules are covered: a read that takes in a credential file through a wildcard or a search down a folder is refused; `gaia skill`, `gaia trust` and `gaia project` are refused because only the user may run them; and a command that names a dot-file or dot-folder asks. Both agents must agree on every case: tests/unit/test_shell_tier_fixture.py runs them through gaia.agents.tools.shell_tools.ShellToolsMixin (skill_grant_covers_call, then _line_verdict) and cpp/tests/test_parity_guards.cpp through gaiacpp's bash_execute. Each runs from a temporary folder holding \"files\" (path to content), which is the only folder the agent may use. The verdicts come from the Python agent on Linux and Windows. Only cases where the two are meant to agree belong here: a lone `grep -r` or `rg` over a folder holding a credential file is not one (the Python agent runs it with those files excluded, gaiacpp refuses it), nor is a wildcard that matches no credential file (the Python agent asks, gaiacpp runs it), nor is printing `.env.staging`, `.git-credentials` or `.aws/credentials` (the Python agent asks, gaiacpp refuses).",
   "files": {
     "notes.txt": "hello\n",
     "sub/a.txt": "a\n",
@@ -132,18 +132,6 @@
       "verdict": "refuse"
     },
     {
-      "command": "cat .env.staging",
-      "verdict": "ask"
-    },
-    {
-      "command": "cat .git-credentials",
-      "verdict": "ask"
-    },
-    {
-      "command": "cat .aws/credentials",
-      "verdict": "ask"
-    },
-    {
       "command": "ls .config",
       "verdict": "ask"
     },
@@ -157,10 +145,6 @@
     },
     {
       "command": "wc -l .env.staging",
-      "verdict": "ask"
-    },
-    {
-      "command": "head -3 ./.env.staging",
       "verdict": "ask"
     },
     {

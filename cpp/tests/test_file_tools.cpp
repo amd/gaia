@@ -7,6 +7,7 @@
 #include <gtest/gtest.h>
 #include <gaia/approval_text.h>
 #include <gaia/file_tools.h>
+#include <gaia/secrets.h>
 #include <gaia/process.h>
 #include <gaia/tool_registry.h>
 #include "disk_usage.h"
@@ -72,7 +73,7 @@ protected:
 
     /// Read a file back for verification.
     std::string readFile(const std::string& path) {
-        std::ifstream f(path);
+        std::ifstream f(path, std::ios::binary);
         std::ostringstream buf;
         buf << f.rdbuf();
         return buf.str();
@@ -2815,7 +2816,7 @@ TEST_F(FileToolsTest, FileRead_RefusesFoldersAndDeviceNames) {
 TEST_F(FileToolsTest, FileRead_ACredentialFileIsRefusedByName) {
     const auto read = FileIOTools::fileRead().callback;
     const auto edit = FileIOTools::fileEdit().callback;
-    for (const std::string name : {".env", "server.KEY", "sub/id_rsa"}) {
+    for (const std::string name : {"server.KEY", "sub/id_rsa", ".git-credentials", ".vault-token", ".htpasswd"}) {
         const std::string path = writeFile(name, "DB_PASSWORD=hunter2\n");
         const json shown = read({{"path", path}});
         ASSERT_TRUE(shown.contains("error")) << name;
@@ -2827,6 +2828,109 @@ TEST_F(FileToolsTest, FileRead_ACredentialFileIsRefusedByName) {
     }
     const std::string example = writeFile(".env.example", "DB_PASSWORD=\n");
     EXPECT_FALSE(read({{"path", example}}).contains("error"));
+}
+
+// The names answer most questions about such a file; the values never leave the PC.
+TEST_F(FileToolsTest, FileRead_ASettingsFileWithSecretsShowsItsNamesOnly) {
+    const auto read = FileIOTools::fileRead().callback;
+    for (const std::string name : {".env", ".env.staging", ".env.backup", "secrets.yaml", "credentials", "kubeconfig",
+                                   "prod.tfstate", "prod.tfstate.backup", ".dockercfg", "credentials.json"}) {
+        const bool equals = name[0] == '.' && name != ".dockercfg";
+        const std::string path = writeFile("s/" + name, equals ? "# note hunter2\nexport DB_PASSWORD=hunter2\nPORT=80\n"
+                                                              : "# note hunter2\nDB_PASSWORD: hunter2\nPORT: 80\n");
+        const json shown = read({{"path", path}});
+        ASSERT_FALSE(shown.contains("error")) << name << shown.dump();
+        const std::string text = shown["content"];
+        EXPECT_NE(text.find("DB_PASSWORD"), std::string::npos) << name;
+        EXPECT_NE(text.find("PORT"), std::string::npos) << name;
+        EXPECT_EQ(shown.dump().find("hunter2"), std::string::npos) << name;
+        EXPECT_EQ(text.find("80"), std::string::npos) << name;
+        EXPECT_TRUE(shown.value("values_hidden", false)) << name;
+        EXPECT_NE(shown["note"].get<std::string>().find("Tell the user"), std::string::npos) << name;
+        EXPECT_TRUE(read({{"path", path}, {"metadata", true}}).contains("error")) << name;
+        const json second = read({{"path", path}, {"start_line", 3}, {"end_line", 3}});
+        EXPECT_EQ(second["content"].get<std::string>().rfind("PORT", 0), 0u) << name;
+    }
+    fs::create_directories(tempDir_ / "credentials");
+    EXPECT_EQ(credentialFileReason((tempDir_ / "credentials").u8string()), "") << "a folder by that name";
+    const std::string binary = writeFile("b/.env", std::string("A=\0hunter2\0", 11));
+    const json refused = read({{"path", binary}});
+    EXPECT_TRUE(refused.contains("error"));
+    EXPECT_EQ(refused.dump().find("hunter2"), std::string::npos);
+}
+
+TEST_F(FileToolsTest, FileEdit_ASettingsFileWithSecretsKeepsTheValuesItHides) {
+    const auto read = FileIOTools::fileRead().callback;
+    const auto edit = FileIOTools::fileEdit().callback;
+    const auto write = FileIOTools::fileWrite().callback;
+    const std::string original = "# live\r\nDB_PASSWORD=hunter2\r\nPORT=80\r\nTOKEN=abc";
+    const std::string path = writeFile(".env.staging", original);
+    ASSERT_FALSE(read({{"path", path}}).contains("error"));
+
+    // One value changed, its neighbour kept as shown.
+    json r = edit({{"path", path},
+                   {"old_string", "DB_PASSWORD=[hidden]\nPORT=[hidden]"},
+                   {"new_string", "DB_PASSWORD=[hidden]\nPORT=8080\nDEBUG=1"}});
+    ASSERT_FALSE(r.contains("error")) << r.dump();
+    EXPECT_EQ(readFile(path), "# live\r\nDB_PASSWORD=hunter2\r\nPORT=8080\r\nDEBUG=1\r\nTOKEN=abc");
+
+    // An added setting gets its own line though the file has no line break at its end.
+    r = write({{"path", path}, {"content", "REGION=eu\n"}, {"append", true}});
+    ASSERT_FALSE(r.contains("error")) << r.dump();
+    const std::string after = readFile(path);
+    EXPECT_NE(after.find("TOKEN=abc\r\nREGION=eu"), std::string::npos) << after;
+
+    const auto refused = [&](const json& result) {
+        EXPECT_TRUE(result.contains("error")) << result.dump();
+        EXPECT_EQ(result.dump().find("hunter2"), std::string::npos) << result.dump();
+        EXPECT_EQ(readFile(path), after);
+    };
+    refused(edit({{"path", path}, {"old_string", "PORT=[hidden]"}, {"new_string", "OTHER=[hidden]"}}));
+    refused(edit({{"path", path}, {"old_string", "ABSENT=[hidden]"}, {"new_string", "X=1"}}));
+    // A guess at a value can't be confirmed.
+    refused(edit({{"path", path}, {"old_string", "DB_PASSWORD=hunter"}, {"new_string", "X=1"}}));
+    refused(edit({{"path", path}, {"old_string", "TOKEN=abc"}, {"new_string", "X=1"}}));
+    refused(write({{"path", path}, {"content", "PORT=1\n"}}));
+    refused(write({{"path", path}, {"content", "X=[hidden]\n"}, {"append", true}}));
+
+    r = edit({{"path", path}, {"old_string", "DEBUG=[hidden]\n"}, {"new_string", ""}});
+    ASSERT_FALSE(r.contains("error")) << r.dump();
+    EXPECT_EQ(readFile(path).find("DEBUG"), std::string::npos);
+
+    std::ofstream(fs::u8path(path), std::ios::app) << "\nADDED=secret9";
+    const json stale = edit({{"path", path}, {"old_string", "PORT=[hidden]"}, {"new_string", "PORT=1"}});
+    EXPECT_TRUE(stale.contains("error"));
+    EXPECT_EQ(stale.dump().find("secret9"), std::string::npos) << stale.dump();
+}
+
+TEST_F(FileToolsTest, FileRead_AnOrdinarySettingsFileHidesOnlyItsSecrets) {
+    const std::string path = writeFile("app.yaml", "name: demo\npassword: hunter2-x\nport: 80\n");
+    const auto edit = FileIOTools::fileEdit().callback;
+    json shown = FileIOTools::fileRead().callback({{"path", path}});
+    ASSERT_FALSE(shown.contains("error")) << shown.dump();
+    EXPECT_EQ(shown["content"].get<std::string>().find("hunter2-x"), std::string::npos);
+    EXPECT_NE(shown["content"].get<std::string>().find("name: demo"), std::string::npos);
+    EXPECT_NE(shown["content"].get<std::string>().find("port: 80"), std::string::npos);
+    EXPECT_TRUE(shown.value("secrets_hidden", false));
+    EXPECT_EQ(FileIOTools::fileRead().callback({{"path", path}, {"metadata", true}}).dump().find("hunter2-x"),
+              std::string::npos);
+
+    json r = edit({{"path", path}, {"old_string", "port: 80"}, {"new_string", "port: 81"}});
+    EXPECT_FALSE(r.contains("error")) << r.dump();
+    EXPECT_EQ(readFile(path), "name: demo\npassword: hunter2-x\nport: 81\n");
+    r = edit({{"path", path}, {"old_string", "nothing like this"}, {"new_string", "x"}});
+    EXPECT_EQ(r.dump().find("hunter2-x"), std::string::npos) << r.dump();
+    r = FileIOTools::fileWrite().callback({{"path", path}, {"content", "name: demo\npassword: [redacted]\n"}});
+    EXPECT_EQ(r.value("error_type", ""), "redacted_secret") << r.dump();
+    const json found = FileIOTools::fileSearch().callback(
+        {{"pattern", "app.yaml"}, {"path", tempDir_.string()}, {"content_pattern", "password"}});
+    EXPECT_EQ(found["total"], 1);
+    EXPECT_EQ(found.dump().find("hunter2-x"), std::string::npos) << found.dump();
+
+    const std::string plain = writeFile("plain.yaml", "name: demo\nport: 80\n");
+    shown = FileIOTools::fileRead().callback({{"path", plain}});
+    EXPECT_EQ(shown["content"], "name: demo\nport: 80");
+    EXPECT_FALSE(shown.contains("secrets_hidden"));
 }
 
 TEST_F(FileToolsTest, FileSearch_AContentSearchSkipsCredentialFiles) {
@@ -2880,9 +2984,16 @@ TEST_F(FileToolsTest, FileEdit_AFileThatHoldsTheMarkerItselfStaysEditable) {
 }
 
 TEST_F(FileToolsHardeningTest, FileWrite_ACredentialFileIsRefusedAsAnEditIs) {
-    const fs::path env = tempDir_ / ".env";
-    json result = FileIOTools::fileWrite().callback({{"path", env.string()}, {"content", "KEY=1\n"}});
+    const fs::path key = tempDir_ / "server.key";
+    json result = FileIOTools::fileWrite().callback({{"path", key.string()}, {"content", "KEY=1\n"}});
     ASSERT_TRUE(result.contains("error")) << result.dump();
     EXPECT_NE(result["error"].get<std::string>().find("credentials"), std::string::npos) << result.dump();
-    EXPECT_FALSE(fs::exists(env));
+    EXPECT_FALSE(fs::exists(key));
+
+    // A new settings file is the user's to ask for; an existing one is never replaced unseen.
+    const fs::path env = tempDir_ / ".env";
+    result = FileIOTools::fileWrite().callback({{"path", env.string()}, {"content", "KEY=1\n"}});
+    EXPECT_FALSE(result.contains("error")) << result.dump();
+    result = FileIOTools::fileWrite().callback({{"path", env.string()}, {"content", "KEY=2\n"}});
+    EXPECT_TRUE(result.contains("error")) << result.dump();
 }

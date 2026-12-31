@@ -773,6 +773,9 @@ const std::set<std::string>& credentialFileNames() {
         "id_ecdsa",    "id_dsa",       "authorized_keys", "known_hosts",      "shadow",
         "passwd",      "sudoers",      "htpasswd",        ".netrc",           ".pgpass",
         ".my.cnf",     "wallet.dat",   "keystore.jks",    ".npmrc",           ".pypirc",
+        ".htpasswd",   ".git-credentials", ".vault-token", ".dockercfg",
+        "secrets.yaml", "secrets.yml", "secrets.toml",    "secrets.ini",      "secrets.env",
+        "secrets.properties",
         "agent-ui-token",  // the Agent UI's API token
     };
     return names;
@@ -783,6 +786,30 @@ const std::set<std::string>& credentialFileExtensions() {
                                                      ".p12", ".pfx", ".jks", ".keystore"};
     return extensions;
 }
+
+bool endsWith(const std::string& s, const std::string& suffix) {
+    return s.size() >= suffix.size() && s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+// ".env.staging" and the like. A template (".env.example") holds no real values.
+bool isEnvironmentVariant(const std::string& lowered) {
+    if (lowered.compare(0, 5, ".env.") != 0 || lowered.size() == 5) return false;
+    for (const char* word : {"example", "sample", "template", "dist"}) {
+        const std::string part = std::string(".") + word;
+        const std::size_t at = lowered.find(part, 4);
+        if (at != std::string::npos && (at + part.size() == lowered.size() || lowered[at + part.size()] == '.')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool isTerraformState(const std::string& lowered) {
+    return endsWith(lowered, ".tfstate") || endsWith(lowered, ".tfstate.backup");
+}
+
+// Words as well as file names, so they count only where a file by that name is there.
+bool isBareCredentialName(const std::string& lowered) { return lowered == "credentials" || lowered == "kubeconfig"; }
 
 // The extension after the last dot; a name that is only leading dots and a word (".key") has none.
 std::string extensionOf(const std::string& name) {
@@ -796,6 +823,7 @@ const std::vector<std::string>& credentialWords() {
     static const std::vector<std::string> words = [] {
         std::vector<std::string> all(credentialFileNames().begin(), credentialFileNames().end());
         all.insert(all.end(), credentialFileExtensions().begin(), credentialFileExtensions().end());
+        all.insert(all.end(), {".tfstate", ".tfstate.backup"});
         std::stable_sort(all.begin(), all.end(),
                          [](const std::string& a, const std::string& b) { return a.size() > b.size(); });
         return all;
@@ -847,6 +875,10 @@ std::size_t credentialPrefixEnd(const std::string& line) {
             for (const auto& word : credentialWords()) {
                 if (i + word.size() <= limit && startsWithNoCase(plain, i, word.c_str(), word.size())) {
                     end = i + word.size();
+                    // ".env.staging": the rest of the name, up to a separator.
+                    if (word.compare(0, 4, ".env") == 0) {
+                        while (end < limit && (isWord(plain[end]) || plain[end] == '.')) ++end;
+                    }
                     break;
                 }
             }
@@ -1952,7 +1984,158 @@ bool isCredentialFileName(const std::string& name) {
 #else
     const std::string lowered = lowerCopy(name);
 #endif
-    return credentialFileNames().count(lowered) > 0 || credentialFileExtensions().count(extensionOf(lowered)) > 0;
+    return credentialFileNames().count(lowered) > 0 || credentialFileExtensions().count(extensionOf(lowered)) > 0 ||
+           isEnvironmentVariant(lowered) || isTerraformState(lowered);
+}
+
+bool isCredentialSettingsName(const std::string& name) {
+#ifdef _WIN32
+    const std::string lowered = lowerCopy(detail::windowsOpenedName(name));
+#else
+    const std::string lowered = lowerCopy(name);
+#endif
+    static const std::set<std::string> settings = {
+        ".env",         "credentials.json", "service_account.json", "secrets.json", "secrets.yaml",
+        "secrets.yml",  "secrets.toml",     "secrets.ini",          "secrets.env",  "secrets.properties",
+        ".dockercfg",   ".pypirc"};
+    return settings.count(lowered) > 0 || isEnvironmentVariant(lowered) || isTerraformState(lowered) ||
+           isBareCredentialName(lowered);
+}
+
+const char* const kHiddenValue = "[hidden]";
+
+namespace {
+constexpr const char* kHiddenSettingLine = "[line hidden]";
+
+struct NamedSetting {
+    std::size_t from = 0;   // where the name starts
+    std::size_t end = 0;    // just past the separator
+    char separator = 0;     // '=' or ':'; 0 when the line names no setting
+};
+
+// The setting `line` names. A name is one plain word, so no part of a value is taken for one.
+NamedSetting namedSetting(const std::string& line) {
+    constexpr std::size_t kLongestName = 64;
+    const auto blank = [&](std::size_t at) { return at < line.size() && (line[at] == ' ' || line[at] == '\t'); };
+    std::size_t pos = 0;
+    while (blank(pos)) ++pos;
+    if (line.compare(pos, 7, "export ") == 0) pos += 7;
+    else if (line.compare(pos, 2, "- ") == 0) pos += 2;
+    while (blank(pos)) ++pos;
+    const char quote = pos < line.size() && (line[pos] == '"' || line[pos] == '\'') ? line[pos++] : '\0';
+    const std::size_t from = pos;
+    while (pos < line.size() && (isWord(line[pos]) || line[pos] == '.' || line[pos] == '-')) ++pos;
+    if (pos == from || pos - from > kLongestName || isDigit(line[from])) return {};
+    if (looksGenerated(line, from, pos)) return {};
+    if (quote && (pos >= line.size() || line[pos++] != quote)) return {};
+    while (blank(pos)) ++pos;
+    if (pos >= line.size() || (line[pos] != '=' && line[pos] != ':')) return {};
+    // "host:port" in a list is a value; YAML and JSON names take a space or the line's end.
+    if (line[pos] == ':' && pos + 1 < line.size() && !blank(pos + 1)) return {};
+    if (line[pos] == '=' && pos + 1 < line.size() && line[pos + 1] == '=') return {};  // base64 padding
+    return {from, pos + 1, line[pos]};
+}
+
+std::size_t indentOf(const std::string& line) { return std::min(line.find_first_not_of(" \t"), line.size()); }
+
+// The quote that ends the string `value` opens, when that isn't on its own line; else "".
+std::string quoteLeftOpen(const std::string& value) {
+    if (value.empty() || (value[0] != '"' && value[0] != '\'')) return "";
+    const std::string triple(3, value[0]);
+    if (value.compare(0, 3, triple) == 0) return value.find(triple, 3) == std::string::npos ? triple : "";
+    for (std::size_t i = 1; i < value.size(); ++i) {
+        if (value[i] == '\\' && value[0] == '"') ++i;
+        else if (value[i] == value[0]) return "";
+    }
+    return std::string(1, value[0]);
+}
+
+bool closesQuote(const std::string& line, const std::string& quote) {
+    for (std::size_t i = 0; i < line.size(); ++i) {
+        if (line[i] == '\\' && quote[0] == '"') ++i;
+        else if (line.compare(i, quote.size(), quote) == 0) return true;
+    }
+    return false;
+}
+}  // namespace
+
+std::string credentialSettingNames(const std::string& text) {
+    std::vector<std::string> lines;
+    for (std::size_t at = 0; at < text.size();) {
+        const std::size_t end = std::min(text.find_first_of("\r\n", at), text.size());
+        lines.push_back(text.substr(at, end - at));
+        at = end + (text.compare(end, 2, "\r\n") == 0 ? 2 : 1);
+    }
+    std::string out;
+    char style = 0;                               // the separator this file uses
+    std::string openQuote;                        // inside a value that runs over several lines
+    bool afterUnknown = false;                    // the line above may be part of a value
+    std::size_t blockIndent = std::string::npos;  // lines deeper than this belong to the value above
+    for (std::size_t i = 0; i < lines.size(); ++i) {
+        const std::string& line = lines[i];
+        if (i) out += '\n';
+        const std::size_t indent = indentOf(line);
+        if (indent == line.size()) {
+            afterUnknown = false;
+            continue;
+        }
+        if (!openQuote.empty()) {
+            if (closesQuote(line, openQuote)) openQuote.clear();
+            out += kHiddenSettingLine;
+            continue;
+        }
+        if (blockIndent != std::string::npos && indent > blockIndent) {
+            out += kHiddenSettingLine;
+            continue;
+        }
+        blockIndent = std::string::npos;
+        if (line.find_first_not_of("{}[], \t") == std::string::npos) {
+            out += line;
+            continue;
+        }
+        const NamedSetting setting = namedSetting(line);
+        std::string value =
+            setting.separator ? line.substr(std::min(line.find_first_not_of(" \t", setting.end), line.size())) : "";
+        while (!value.empty() && isSpace(value.back())) value.pop_back();
+        // "QmFzZTY0=" below an unknown line is the end of a key, not a name.
+        const bool keyTail = setting.separator == '=' && value.empty() && afterUnknown;
+        if (setting.separator && !keyTail && (!style || style == setting.separator)) {
+            style = setting.separator;
+            afterUnknown = false;
+            out.append(line, 0, setting.end);
+            if (value.empty()) continue;
+            // An opening bracket alone is structure, not a value.
+            if (value == "{" || value == "[" || value == "{}" || value == "[]" || value == "{}," || value == "[],") {
+                out += " " + value;
+                continue;
+            }
+            if (style == '=' && setting.end < line.size() && !isSpace(line[setting.end])) out += kHiddenValue;
+            else out += std::string(" ") + kHiddenValue;
+            // JSON's comma is kept, so a line written back in its place stays valid.
+            if (value.back() == ',' && setting.from > 0 && line[setting.from - 1] == '"') out += ',';
+            openQuote = quoteLeftOpen(value);
+            blockIndent = setting.from;
+            // A value cut with a backslash goes on below, whatever the indent.
+            while (openQuote.empty() && !lines[i].empty() && lines[i].back() == '\\' && i + 1 < lines.size()) {
+                ++i;
+                out += std::string("\n") + kHiddenSettingLine;
+            }
+            continue;
+        }
+        // [section]: a heading of plain words.
+        const std::string word = line.substr(indent);
+        if (word.size() > 2 && word.size() <= 66 && word.front() == '[' && word.back() == ']' &&
+            std::all_of(word.begin() + 1, word.end() - 1,
+                        [](char c) { return isWord(c) || c == '.' || c == '-' || c == ' '; }) &&
+            !looksGenerated(word, 1, word.size() - 1)) {
+            out += line;
+            continue;
+        }
+        out += kHiddenSettingLine;
+        afterUnknown = line[indent] != '#' && line[indent] != ';';
+    }
+    if (!text.empty() && (text.back() == '\n' || text.back() == '\r')) out += '\n';
+    return out;
 }
 
 namespace {
@@ -2004,15 +2187,31 @@ std::string credentialFolderOf(const std::string& path, bool bySpelling) {
     return "";
 }
 
+bool isCredentialSettingsFile(const std::string& path) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path real = fs::weakly_canonical(fs::u8path(path), ec);
+    return !ec && isCredentialSettingsName(real.filename().u8string()) && credentialFolderOf(path).empty();
+}
+
 std::string credentialFileReason(const std::string& path, bool bySpelling) {
     namespace fs = std::filesystem;
     const fs::path given = fs::u8path(path);
     std::error_code ec;
     const fs::path real = bySpelling ? given : fs::weakly_canonical(given, ec);
     const std::string name = (ec ? given : real).filename().u8string();
-    if (isCredentialFileName(name)) {
-        return "'" + name + "' holds credentials, keys or secrets, so the agent may not read or change it. "
-               "Open it yourself if you need its contents.";
+    std::error_code fileEc;
+    const bool bareName =
+        isBareCredentialName(lowerCopy(name)) && !bySpelling && fs::is_regular_file(real, fileEc) && !fileEc;
+    if (isCredentialFileName(name) || bareName) {
+        const std::string why = "'" + name + "' holds credentials, keys or secrets, so ";
+        if (isCredentialSettingsName(name) && credentialFolderOf(path, bySpelling).empty()) {
+            return why + "its values stay hidden. file_read shows its setting names, and file_edit or file_write "
+                   "with append can change or add a line. If a value itself is needed, tell the user which "
+                   "setting it is; they can open the file themselves.";
+        }
+        return why + "the agent may not read or change it. Tell the user what you needed it for; they can open "
+               "it themselves.";
     }
     const std::string folder = credentialFolderOf(path, bySpelling);
     if (folder.empty()) return "";

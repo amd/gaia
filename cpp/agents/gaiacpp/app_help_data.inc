@@ -1666,6 +1666,20 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"agent_ui",
+     "Documents, files and history \342\200\272 Ask about a document \342\200\272 Files that hold passwords and keys",
+     "GAIA can work on a file such as `.env`, `.env.staging`, `secrets.yaml` or\n"
+         "`terraform.tfstate` without seeing what's secret in it. It sees the names of the\n"
+         "settings, and every value and comment is hidden, so nothing secret goes to the model.\n"
+         "\n"
+         "You can still ask it to check which settings a file has, change one, add one or\n"
+         "remove one. Settings it doesn't touch keep their values. If a task needs a hidden\n"
+         "value, GAIA tells you which setting it is and you can fill it in yourself.\n"
+         "\n"
+         "GAIA doesn't open files that are a secret on their own, such as SSH keys, certificates\n"
+         "and token files.",
+     "",
+     ""},
+    {"agent_ui",
      "Documents, files and history \342\200\272 Ask about a document \342\200\272 The library, and which chat a document goes to",
      "A chat searches only the documents attached to it, never the whole Document\n"
          "library, so one chat's files don't leak into another's answers. A new chat\n"
@@ -5936,8 +5950,10 @@ constexpr SectionEntry kSections[] = {
          "in this session. A line combining a delete with another command has no `a`\n"
          "option.\n"
          "\n"
-         "GAIA refuses to read credential files\n"
-         "such as `.env`. It gives you no approval card for these reads.",
+         "GAIA keeps credential files closed. It\n"
+         "doesn't open keys and tokens, and it sees only the setting names in a file such as\n"
+         "`.env`, never the values. It can still change or add a setting when you ask. You get no\n"
+         "approval card for these reads.",
      "",
      ""},
     {"tui",

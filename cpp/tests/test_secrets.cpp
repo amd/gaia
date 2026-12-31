@@ -7,6 +7,7 @@
 #include <gtest/gtest.h>
 #include <gaia/secrets.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -526,4 +527,50 @@ TEST(CredentialMaskParityTest, MasksASavedTurnAsThePythonAgentDoes) {
         EXPECT_NE(c["python"], c["gaiacpp"]) << "a case both agree on belongs in 'same': " << input;
         EXPECT_EQ(maskCredentials(input), c["gaiacpp"].get<std::string>()) << c["why"].get<std::string>();
     }
+}
+
+TEST(SecretsTest, CredentialFileNamesCoverTheirFamilies) {
+    for (const char* name : {".env", ".env.staging", ".ENV.Backup", ".env.production.json", ".vault-token", ".htpasswd",
+                             ".dockercfg", ".git-credentials", "secrets.yaml", "terraform.tfstate",
+                             "terraform.tfstate.backup"}) {
+        EXPECT_TRUE(isCredentialFileName(name)) << name;
+    }
+    for (const char* name : {".env.example", ".env.local.example", ".env.sample", ".env.template", ".env.dist",
+                             "env.staging", ".environment", ".envrc", "credentials", "kubeconfig", "secrets.md",
+                             "secrets.cpp", "tfstate", "main.tf", "app.yaml"}) {
+        EXPECT_FALSE(isCredentialFileName(name)) << name;
+    }
+    EXPECT_FALSE(isCredentialSettingsName("id_rsa"));
+    EXPECT_FALSE(isCredentialSettingsName(".vault-token"));
+    EXPECT_TRUE(isCredentialSettingsName("kubeconfig"));
+
+    EXPECT_EQ(maskCredentialFileLines("./.env.staging:3:PIN=hunter2\nx"),
+              "./.env.staging:[credential file content hidden]\nx");
+    for (const char* line : {"./.env.example:3:PIN=", "credentials: read-only", "kubeconfig: ./k"}) {
+        EXPECT_EQ(maskCredentialFileLines(line), line);
+    }
+}
+
+TEST(SecretsTest, SettingNamesNeverCarryAValue) {
+    const std::string s = "hunter2";
+    const std::vector<std::string> files = {
+        "A=" + s, "A = '" + s + "'", "export A=\"" + s + "\" # " + s, "#A=" + s, s, "A=x\\\n" + s + "=1\nB=1",
+        "A=\"x\n" + s + "=1\nB2=" + s + "\"\nC=1", "A='x\n" + s + "=1'\nC=1", "A=\"\"\"\n" + s + "=1\n\"\"\"\nC=1",
+        "a: |\n  " + s + ": x\nb: 1", "a: >-\n  x\n  " + s + ": y", "a: x\n  " + s + ": y", "- " + s, "a:\n  - " + s + ":1",
+        "a:\n  - " + s, "{\"a\": \"" + s + "\"}", "{\n  \"a\": \"" + s + "\",\n  \"b\": [\n    \"" + s + "\"\n  ]\n}",
+        "[" + s + "]x", "https://u:" + s + "@h", "a: b\r" + s, "A=1\r\n" + s + "\r\n",
+        "A=-----BEGIN KEY-----\nabc" + s + "\n" + s + "=\n-----END KEY-----\nB=1", "x" + s + "==",
+    };
+    for (const auto& text : files) {
+        const std::string shown = credentialSettingNames(text);
+        EXPECT_EQ(shown.find(s), std::string::npos) << text << "\n->\n" << shown;
+        const auto breaks = [](const std::string& t) { return std::count(t.begin(), t.end(), '\n'); };
+        if (text.find('\r') == std::string::npos) EXPECT_EQ(breaks(shown), breaks(text)) << text;
+    }
+    EXPECT_EQ(credentialSettingNames("[default]\nregion = eu\n\nkey=\n"), "[default]\nregion = [hidden]\n\nkey=\n");
+    EXPECT_EQ(credentialSettingNames("users:\n- name: a\n  user:\n    token: b\n"),
+              "users:\n- name: [hidden]\n  user:\n    token: [hidden]\n");
+    EXPECT_EQ(credentialSettingNames("{\n  \"out\": {\n    \"value\": 1,\n    \"n\": []\n  }\n}\n"),
+              "{\n  \"out\": {\n    \"value\": [hidden],\n    \"n\": []\n  }\n}\n");
+    EXPECT_EQ(credentialSettingNames(""), "");
 }

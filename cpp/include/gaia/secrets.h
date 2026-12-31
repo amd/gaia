@@ -52,6 +52,20 @@ GAIA_API bool holdsCredentials(const std::string& text);
 /// On Windows the name is judged as Windows opens it, so ".env." and ".env::$DATA" count.
 GAIA_API bool isCredentialFileName(const std::string& name);
 
+/// True for a credential file made of named settings (".env", ".env.staging", "secrets.yaml",
+/// "terraform.tfstate"), which can be shown by name; false for one that is a secret itself.
+GAIA_API bool isCredentialSettingsName(const std::string& name);
+
+/// True when @p path is such a file outside the credential folders, judged by the real file's name.
+GAIA_API bool isCredentialSettingsFile(const std::string& path);
+
+/// What stands in for a value credentialSettingNames() leaves out.
+GAIA_API extern const char* const kHiddenValue;
+
+/// @p text with its setting names and section headings kept and every value and every line it
+/// doesn't recognize hidden. One line out for each line in; line breaks come back as "\n".
+GAIA_API std::string credentialSettingNames(const std::string& text);
+
 /// The credential folder @p path is in (~/.ssh, ~/.gnupg, ~/.aws, ~/.azure, ~/.kube, ~/.docker
 /// or gcloud's), as written or once links are resolved; "" when it is in none. Every file
 /// there is a key or a tool's credentials, whatever it is called (~/.ssh/config, ~/.kube/config).

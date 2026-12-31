@@ -176,6 +176,43 @@ size_t countOf(const std::string& text, const std::string& what) {
     return count;
 }
 
+/// Settings files whose named secrets a read hides. Keep in sync with the list in document_index.cpp.
+bool isSettingsFile(const std::string& path) {
+    static const std::set<std::string> extensions = {".cfg", ".conf", ".env", ".ini", ".properties", ".toml", ".yaml",
+                                                     ".yml"};
+    return extensions.count(gaia::detail::lowerAscii(fs::u8path(path).extension().u8string())) > 0;
+}
+
+bool holdsSettingSecrets(const std::string& path, const std::string& current) {
+    return isSettingsFile(path) && redactConfigSecrets(current) != current;
+}
+
+/// Text cut into lines, each with the line break that ends it.
+std::vector<std::pair<std::string, std::string>> linesWithBreaks(const std::string& text) {
+    std::vector<std::pair<std::string, std::string>> lines;
+    for (size_t at = 0; at < text.size();) {
+        const size_t end = std::min(text.find_first_of("\r\n", at), text.size());
+        const size_t next = end == text.size() ? end : end + (text.compare(end, 2, "\r\n") == 0 ? 2 : 1);
+        lines.emplace_back(text.substr(at, end - at), text.substr(end, next - end));
+        at = next;
+    }
+    return lines;
+}
+
+/// "" when file_write may add to or create a credential file made of settings.
+std::string credentialSettingsWriteReason(const std::string& path, const std::string& content, bool append) {
+    std::error_code ec;
+    if (!append && fs::exists(fs::u8path(path), ec)) {
+        return "Not written. " + path + " holds values that are hidden from you, and replacing it would lose them. "
+               "Change lines with file_edit, or add one with append.";
+    }
+    if (content.find(kHiddenValue) != std::string::npos || content.find("[line hidden]") != std::string::npos) {
+        return "Not written. The text has " + std::string(kHiddenValue) + ", which stands in for a value hidden from "
+               "you. Give the real value, or leave it empty and tell the user which settings to fill in.";
+    }
+    return "";
+}
+
 /// "" unless the write would put "[redacted]" where `current` holds a secret a read showed masked.
 std::string maskedSecretReason(const std::string& path, const std::string& current,
                                const std::string& oldText, const std::string& newText) {
@@ -186,7 +223,7 @@ std::string maskedSecretReason(const std::string& path, const std::string& curre
     std::string what;
     if (inOld > 0 && crlfToLf(current).find(crlfToLf(oldText)) == std::string::npos) {
         what = "old_string";
-    } else if (addsMarker && holdsCredentials(current)) {
+    } else if (addsMarker && (holdsCredentials(current) || holdsSettingSecrets(path, current))) {
         what = "The new text";
     } else {
         return "";
@@ -1058,6 +1095,60 @@ static std::string tableSummary(const std::vector<std::string>& names,
     return out;
 }
 
+namespace {
+/// "" when `path` was read into `content` as text whose setting names can be shown.
+std::string openCredentialSettings(const std::string& path, std::string& content) {
+    constexpr std::uintmax_t kLargest = 4u * 1024u * 1024u;
+    std::error_code ec;
+    const auto size = fs::file_size(fs::u8path(path), ec);
+    if (ec) return "Cannot open file: " + path;
+    if (size > kLargest) return path + " holds credentials and is too large to show with its values hidden.";
+    if (!readWholeFile(path, content)) return "Cannot open file: " + path;
+    const TextKind kind = textKind(content.substr(0, 8192));
+    if (kind == TextKind::Binary || kind == TextKind::Utf16) {
+        return path + " holds credentials and isn't plain text, so its setting names can't be shown. The user can "
+               "open it themselves.";
+    }
+    return "";
+}
+
+/// file_read for a credential file made of settings: names, never values.
+json readCredentialSettings(const std::string& path, const json& args) {
+    constexpr size_t kLongest = 32 * 1024;
+    if (args.value("metadata", false)) return json{{"error", credentialFileReason(path)}};
+    std::string content;
+    const std::string failed = openCredentialSettings(path, content);
+    if (!failed.empty()) return json{{"error", failed}};
+    FileStateTracker::instance().recordRead(path, content);
+    const std::string hash = FileStateTracker::hashContent(content);
+    if (auto* turn = FileChangeScope::current()) turn->noteRead(path, hash);
+    const auto lines = linesWithBreaks(credentialSettingNames(content));
+    const int first = std::max(1, args.value("start_line", 0));
+    const int last = args.value("end_line", 0) > 0 ? args.value("end_line", 0) : static_cast<int>(lines.size());
+    std::string shown;
+    bool truncated = false;
+    for (int n = first; n <= last && n <= static_cast<int>(lines.size()); ++n) {
+        if (shown.size() + lines[n - 1].first.size() > kLongest) {
+            truncated = true;
+            break;
+        }
+        if (n > first) shown += '\n';
+        shown += lines[n - 1].first;
+    }
+    if (truncated) shown += "\n... [output truncated at 32 KB]";
+    return json{{"content", shown},
+                {"lines", static_cast<int>(lines.size())},
+                {"path", path},
+                {"truncated", truncated},
+                {"content_hash", shortHash(hash)},
+                {"values_hidden", true},
+                {"note", "This file holds credentials, so every value and comment is hidden and only the names are "
+                         "shown. Tell the user so when it matters, and don't look for the values another way. To "
+                         "change or add a setting, use file_edit with whole lines as shown here: a line you keep as "
+                         "shown keeps its real value."}};
+}
+}  // namespace
+
 json FileIOTools::doFileRead(const json& args, const std::function<std::string(const std::string&)>& otherReader) {
     static constexpr size_t kMaxReadBytes = 32 * 1024;
     static constexpr size_t kChunkBytes = 64 * 1024;
@@ -1072,7 +1163,12 @@ json FileIOTools::doFileRead(const json& args, const std::function<std::string(c
         if (!notAFile.empty()) return json{{"error", notAFile}};
 
         const std::string credential = credentialFileReason(path);
-        if (!credential.empty()) return json{{"error", credential}};
+        if (!credential.empty()) {
+            std::error_code ec;
+            const bool there = fs::is_regular_file(fs::u8path(path), ec) && !ec;
+            if (there && isCredentialSettingsFile(path)) return readCredentialSettings(path, args);
+            return json{{"error", credential}};
+        }
 
         // One pass, so the hash anchors exactly the bytes on disk that were
         // shown — a second read could hash a version the model never saw.
@@ -1090,8 +1186,22 @@ json FileIOTools::doFileRead(const json& args, const std::function<std::string(c
         if (args.value("metadata", false)) {
             if (args.contains("start_line") || args.contains("end_line"))
                 return json{{"error", "Use metadata without a line range"}};
-            return metadata::inspect(path, file);
+            json details = metadata::inspect(path, file);
+            if (isSettingsFile(path) && details.contains("preview") && details["preview"].is_string()) {
+                details["preview"] = redactConfigSecrets(details["preview"].get<std::string>());
+            }
+            return details;
         }
+        // Masked as a whole, since a value can run over several lines.
+        constexpr std::uintmax_t kLargestMasked = 1024 * 1024;
+        std::string onDisk;
+        std::istringstream maskedText;
+        std::error_code sizeEc;
+        const bool masked = isSettingsFile(path) && fs::file_size(fs::u8path(path), sizeEc) <= kLargestMasked &&
+                            !sizeEc && readWholeFile(path, onDisk) && textKind(onDisk.substr(0, 8192)) == TextKind::Utf8 &&
+                            redactConfigSecrets(onDisk) != onDisk;
+        if (masked) maskedText.str(redactConfigSecrets(onDisk));
+        std::istream& source = masked ? static_cast<std::istream&>(maskedText) : file;
         const int startLine = args.value("start_line", 0);
         const int endLine = args.value("end_line", 0);
 
@@ -1120,9 +1230,9 @@ json FileIOTools::doFileRead(const json& args, const std::function<std::string(c
             ++lineNumber;
         };
 
-        while (file.good()) {
-            file.read(buffer.data(), static_cast<std::streamsize>(kChunkBytes));
-            const std::streamsize got = file.gcount();
+        while (source.good()) {
+            source.read(buffer.data(), static_cast<std::streamsize>(kChunkBytes));
+            const std::streamsize got = source.gcount();
             if (got <= 0) break;
 
             sha.update(buffer.data(), static_cast<size_t>(got));
@@ -1191,7 +1301,9 @@ json FileIOTools::doFileRead(const json& args, const std::function<std::string(c
             content += "\n... [output truncated at 32 KB]";
         }
 
-        const std::string hash = sha.hex();
+        // The hash is always of the bytes on disk, or the next edit would call the file changed.
+        if (masked) totalBytes = onDisk.size();
+        const std::string hash = masked ? FileStateTracker::hashContent(onDisk) : sha.hex();
         FileStateTracker::instance().recordHash(path, hash, totalBytes);
 
         // A PDF can be entirely ASCII, even when its contents are compressed.
@@ -1294,6 +1406,11 @@ json FileIOTools::doFileRead(const json& args, const std::function<std::string(c
             {"content_hash", shortHash(hash)},
         };
         if (crlfFile && !decodedUtf16) out["line_endings"] = "crlf";
+        if (masked) {
+            out["secrets_hidden"] = true;
+            out["note"] = "[redacted] stands in for a password, key or token in this file; the file itself is "
+                          "unchanged. Other lines can be edited as usual. Tell the user if the task needs that value.";
+        }
         if (decodedWindows1252) {
             out["note"] = "This file is Windows-1252 text; the content shown is decoded. A program that opens it "
                           "must name the encoding (Python: encoding='cp1252'), and file_edit can change only its "
@@ -2113,7 +2230,9 @@ json FileIOTools::doFileWrite(const json& args, bool createOnly) {
         if (!notAFile.empty()) return json{{"error", notAFile}};
 
         const std::string credential = credentialFileReason(path);
-        if (!credential.empty()) return json{{"error", credential}};
+        const bool settings = !credential.empty() && isCredentialSettingsFile(path);
+        const std::string refused = settings ? credentialSettingsWriteReason(path, given, append) : credential;
+        if (!refused.empty()) return json{{"error", refused}};
         const std::string protectedWrite = protectedWriteReason(path);
         if (!protectedWrite.empty()) return json{{"error", protectedWrite}};
         const std::string repeated = repeatedWorkingFolderReason(path);
@@ -2166,7 +2285,8 @@ json FileIOTools::doFileWrite(const json& args, bool createOnly) {
         if (append && fs::exists(filePath, readEc) && !readEc && !readWholeFile(path, whole)) {
             return json{{"error", "Cannot read " + path + " to add to its end. Nothing was written."}};
         }
-        const bool newLine = append && args.value("new_line", false);
+        // The end of a file with hidden values can't be seen, so an added setting always gets its own line.
+        const bool newLine = append && (settings || args.value("new_line", false));
         const std::string lineBreak = newLine ? breakBeforeAppend(whole, content) : std::string();
         whole += lineBreak;
         whole += content;
@@ -2232,6 +2352,69 @@ ToolInfo FileIOTools::fileEdit() {
     return info;
 }
 
+namespace {
+/// file_edit for the same file. Whole lines are matched as file_read showed them, and a line kept as
+/// shown stays exactly as it is on disk. No error repeats the file's text.
+json editCredentialSettings(const std::string& path, const std::string& oldStr, const std::string& newStr) {
+    std::string content;
+    const std::string failed = openCredentialSettings(path, content);
+    if (!failed.empty()) return json{{"error", failed}};
+    FileStateTracker& tracker = FileStateTracker::instance();
+    const auto divergence = tracker.check(path, content);
+    if (divergence.diverged) return staleRejection(path, "file_edit", divergence);
+
+    const auto disk = linesWithBreaks(content);
+    const auto shown = linesWithBreaks(credentialSettingNames(content));
+    const auto wanted = linesWithBreaks(oldStr);
+    std::vector<size_t> places;
+    for (size_t at = 0; !wanted.empty() && disk.size() == shown.size() && at + wanted.size() <= shown.size(); ++at) {
+        size_t k = 0;
+        while (k < wanted.size() && shown[at + k].first == wanted[k].first) ++k;
+        if (k == wanted.size()) places.push_back(at);
+    }
+    if (places.size() != 1) {
+        return json{{"error", std::string(places.empty() ? "old_string isn't in " : "old_string fits more than one place in ") +
+                                  path + " as file_read shows it. Nothing was written. Its values are hidden, so "
+                                  "copy whole lines from file_read" +
+                                  (places.empty() ? "." : ", with enough lines around them to fit one place.")},
+                    {"path", path}, {"replacements", 0}};
+    }
+    const size_t at = places[0];
+    std::vector<bool> kept(wanted.size(), false);
+    const std::string newline = lineBreaksOf(content).crlfFile() ? "\r\n" : "\n";
+    std::string replacement;
+    const auto given = linesWithBreaks(newStr);
+    for (size_t n = 0; n < given.size(); ++n) {
+        std::string line = given[n].first;
+        for (size_t k = 0; k < wanted.size(); ++k) {
+            if (kept[k] || wanted[k].first != line) continue;
+            kept[k] = true;
+            line = disk[at + k].first;
+            break;
+        }
+        if (line == given[n].first && (line.find(kHiddenValue) != std::string::npos ||
+                                       line.find("[line hidden]") != std::string::npos)) {
+            return json{{"error", "The new text has " + std::string(kHiddenValue) + " on a line that isn't in "
+                                      "old_string as shown, so there is no value to keep. Nothing was written. Give "
+                                      "the real value, or ask the user to fill it in."},
+                        {"error_type", "redacted_secret"}, {"path", path}};
+        }
+        const bool lastLine = n + 1 == given.size();
+        replacement += line + (lastLine ? disk[at + wanted.size() - 1].second : newline);
+    }
+    std::string whole;
+    for (size_t n = 0; n < disk.size(); ++n) {
+        if (n == at) whole += replacement;
+        if (n < at || n >= at + wanted.size()) whole += disk[n].first + disk[n].second;
+    }
+    const auto writeError = recordedWrite(path, "file_edit", whole, [&] { return replaceFileContents(path, whole); });
+    if (!writeError.empty()) return json{{"error", writeError}};
+    tracker.recordWrite(path, whole);
+    return json{{"success", true}, {"path", absoluteResultPath(path)}, {"replacements", 1},
+                {"content_hash", shortHash(FileStateTracker::hashContent(whole))}};
+}
+}  // namespace
+
 json FileIOTools::doFileEdit(const json& args) {
     try {
         const std::string path = paths::expandUser(args.value("path", ""));
@@ -2250,9 +2433,11 @@ json FileIOTools::doFileEdit(const json& args) {
         if (!notAFile.empty()) return json{{"error", notAFile}};
 
         const std::string credential = credentialFileReason(path);
-        if (!credential.empty()) return json{{"error", credential}};
+        const bool settings = !credential.empty() && isCredentialSettingsFile(path);
+        if (!credential.empty() && !settings) return json{{"error", credential}};
         const std::string protectedWrite = protectedWriteReason(path);
         if (!protectedWrite.empty()) return json{{"error", protectedWrite}};
+        if (settings) return editCredentialSettings(path, oldStr, newStr);
 
         std::string content;
         if (!readWholeFile(path, content)) {
@@ -2274,6 +2459,9 @@ json FileIOTools::doFileEdit(const json& args) {
         const std::string oldLf = crlfToLf(oldStr);
         const std::string newLf = crlfToLf(newStr);
 
+        // What an error may repeat back: the text as file_read shows it.
+        const auto readable = [&] { return isSettingsFile(path) ? redactConfigSecrets(shown) : shown; };
+
         const std::string masked = maskedSecretReason(path, content, oldStr, newStr);
         if (!masked.empty()) {
             return json{{"error", masked}, {"error_type", "redacted_secret"}, {"path", path}};
@@ -2283,7 +2471,7 @@ json FileIOTools::doFileEdit(const json& args) {
         const auto divergence = tracker.check(path, content);
         if (divergence.diverged) {
             json rejection = staleRejection(path, "file_edit", divergence);
-            rejection.update(excerptAround(shown, anchorLineFor(shown, oldLf)));
+            rejection.update(excerptAround(readable(), anchorLineFor(shown, oldLf)));
             // Handing the content back is a read, so re-anchor — otherwise the
             // ledger keeps the superseded hash and the corrected retry is
             // rejected as stale too. file_write stays strict: it names no
@@ -2340,7 +2528,7 @@ json FileIOTools::doFileEdit(const json& args) {
                 {"path", path},
                 {"replacements", 0},
             };
-            result.update(excerptAround(shown, anchorLineFor(shown, oldLf)));
+            result.update(excerptAround(readable(), anchorLineFor(shown, oldLf)));
             return result;
         }
 
@@ -2366,7 +2554,7 @@ json FileIOTools::doFileEdit(const json& args) {
                 {"replacements", 0},
                 {"match_lines", matchLines},
             };
-            result.update(excerptAround(shown, lineOfOffset(searched, offsets[0])));
+            result.update(excerptAround(readable(), lineOfOffset(searched, offsets[0])));
             return result;
         }
 
@@ -2569,7 +2757,7 @@ json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeL
         fs::path checkedFolder;
         bool folderHoldsCredentials = false;
         const auto holdsCredentials = [&](const fs::path& file, const std::string& filename) {
-            if (isCredentialFileName(filename)) return true;
+            if (isCredentialFileName(filename) || isCredentialSettingsName(filename)) return true;
             std::error_code linkEc;
             if (fs::is_symlink(file, linkEc) || linkEc) return !credentialFileReason(file.u8string()).empty();
             if (file.parent_path() != checkedFolder) {
@@ -2612,6 +2800,7 @@ json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeL
             }
             std::ifstream in(file);
             if (!in.is_open()) { ++unreadableFiles; return; }
+            const bool settingsFile = isSettingsFile(filename);
             std::string line;
             int lineNum = 0;
             while (std::getline(in, line)) {
@@ -2622,7 +2811,8 @@ json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeL
                 json& found = exact ? matches : otherCase;
                 ++(exact ? total : otherCaseTotal);
                 if (static_cast<int>(found.size()) < maxResults) {
-                    const std::string context = line.size() > 200 ? utf8Clip(line, 200) + "..." : line;
+                    const std::string safe = settingsFile ? redactConfigSecrets(line) : line;
+                    const std::string context = safe.size() > 200 ? utf8Clip(safe, 200) + "..." : safe;
                     found.push_back(json{{"path", shown}, {"line", lineNum}, {"context", context}});
                 }
             }
