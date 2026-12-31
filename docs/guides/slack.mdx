@@ -110,6 +110,21 @@ that ran.
   ends there — the bridge cannot pause for a reply. Answer with a normal message and the
   agent picks up from the same conversation.
 
+### Reminders and other automations
+
+Once the bridge has connected, everything GAIA does on its own ([automations](/guides/automations))
+also arrives in your DM with the bot: reminders, summaries and alerts, wherever you asked for them.
+The GAIA app still shows its own copy, and so does Discord if it is connected.
+
+- **GAIA has to be running, not only this bridge.** Either the desktop app or the background
+  service (`gaia daemon start`) runs what is due. This differs from Discord, whose bridge can do it
+  alone. With neither running, a reminder waits until one of them is.
+- **Nothing is lost while the bridge is off.** What came due waits, and arrives marked with the
+  time it was due when you start the bridge again.
+- **An approval says which automation asks**, with the same buttons as below.
+- **To stop getting them in Slack**, run `gaia slack decline`. Starting the bridge again turns them
+  back on.
+
 ### Approving a tool
 
 When the agent wants to run a command or write a file, the turn pauses and Slack shows the
@@ -144,7 +159,7 @@ read-only window onto your documents.
 | `gaia slack start --allowed-users <id>` | Run the bridge (blocks until Ctrl-C) |
 | `gaia slack stop` | Stop a bridge started with `--background` |
 | `gaia slack status` | Show detection, configuration, and liveness |
-| `gaia slack decline [--never]` | Record that you don't want Slack set up — `--never` stops the TUI offering it again |
+| `gaia slack decline [--never]` | Record that you don't want Slack set up, and stop sending automations there — `--never` stops the TUI offering it again |
 
 Useful flags on `start`:
 

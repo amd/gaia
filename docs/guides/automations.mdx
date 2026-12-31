@@ -10,7 +10,7 @@ anything: in plain words.
 
 <Note>
   Messages arrive in the GAIA desktop app: in the chat where you asked, or in **Notifications**
-  if that chat is gone. Connect [Discord](/guides/discord) to get them on your phone too.
+  if that chat is gone. Connect [Discord](/guides/discord) or [Slack](/guides/slack) to get them on your phone too.
 </Note>
 
 ## What you can ask for
@@ -73,11 +73,13 @@ second one. Its name works in place of the number.
 ## Where they arrive
 
 - **In the chat you asked in**, as a card with what it says and the time it was due. If you
-  deleted that chat, or set the automation up from the terminal or Discord, it is in
+  deleted that chat, or set the automation up from the terminal, Discord or Slack, it is in
   **Notifications** (the bell) until you dismiss it.
 - **As a desktop notification**, unless you turn that off. **Settings → Notifications → A
   reminder or other automation** picks a banner, a badge or nothing.
 - **In your Discord DM as well**, once [Discord](/guides/discord) is connected.
+- **In your Slack DM as well**, once the [Slack](/guides/slack#reminders-and-other-automations)
+  bridge has run. With both connected, each gets its own copy.
 - **Not in the terminal app.** What you set up there shows up in the desktop app.
 
 If the app is closed when something is due, it shows the next time you open it, marked
@@ -88,7 +90,7 @@ If the app is closed when something is due, it shows the next time you open it, 
 - **Your PC has to be on.** Nothing runs while it's off or asleep. When it wakes, anything
   that came due runs once, not once for every time it missed.
 - **Reminders are timed even with the app closed.** GAIA's background service keeps the
-  time. A summary or alert needs the AI, so it runs once the app is open or Discord is
+  time. A summary or alert needs the AI, so it runs once the app is open or Discord or Slack is
   connected. A repeating one that came due several times arrives once. "What are you
   watching?" lists anything still waiting, and stopping or pausing an automation cancels
   what was waiting for it.
@@ -96,7 +98,7 @@ If the app is closed when something is due, it shows the next time you open it, 
   tells you the first time and doesn't repeat it.
 - **Quiet hours wait.** A check due at night runs when the quiet hours end, so nothing
   wakes you at 3am.
-- **They still ask first.** If an automation needs to change something on your PC, Discord
+- **They still ask first.** If an automation needs to change something on your PC, Discord or Slack
   shows you the same **Allow / Deny** message as when you ask GAIA yourself. Without
-  Discord nobody is there to answer, so it stops at that step and tells you which one.
+  either, nobody is there to answer, so it stops at that step and tells you which one.
 - You can have up to 25 automations, and a repeating one runs at most every 5 minutes.

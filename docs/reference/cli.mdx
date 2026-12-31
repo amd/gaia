@@ -3792,11 +3792,11 @@ skipped. Set `AUTOLOAD_DECLARED_SKILLS = False` on the class to opt out and call
 
 Reminders, alerts, triggers and summaries GAIA runs on its own and reports
 later. Stored in `~/.gaia/automations/automations.json`. `gaia daemon` runs them on
-its clock and the GAIA desktop app shows them; with Discord paired, the Discord bridge
-also sends them to your DM. What neither has delivered yet waits in
+its clock and the GAIA desktop app shows them; with Discord or Slack connected, that
+bridge also sends them to your DM. What has not been delivered yet waits in
 `~/.gaia/automations/outbox.json` (shown by `list`; removing or pausing its automation
 drops it, as does `remove "waiting:<id>"`), and with no daemon running the app or the
-bridge runs them itself. Ask GAIA in plain words ("remind
+Discord bridge runs them itself. Ask GAIA in plain words ("remind
 me at 5pm", "alert me if main breaks", "what are you watching?") and it sets
 them up, asking before every change. One asked for in a chat arrives in that chat
 when the default agent (`gaiacpp`) makes it with its own tools. One made with these
@@ -4252,7 +4252,7 @@ or `gaia-cli`) shuts down, with its agents and GAIA's Lemonade Server, 30
 seconds after the last app has closed or been killed, unless something else
 still uses it: a `gaia` command, a request to GAIA's Lemonade Server from any
 program, a turn in a sidecar agent, a scheduled job, an active automation, or
-the Discord bridge. The next app or command starts a fresh one. A daemon only
+the Discord or Slack bridge. The next app or command starts a fresh one. A daemon only
 `gaia` commands have used is not affected.
 
 A daemon for any home other than `~/.gaia` (a scratch `GAIA_HOME`, say) also

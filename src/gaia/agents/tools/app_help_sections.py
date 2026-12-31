@@ -473,7 +473,7 @@ SECTIONS = (
     (
         "agent_ui",
         "What you can do › Connect and extend › Discord and automations",
-        "Message GAIA from Discord on your phone and it answers from your PC. Ask for a reminder or an alert and it arrives in the app, and as a DM once Discord is connected.\n\n**Good for:** asking your PC a question from the couch or the train. · Discord",
+        "Message GAIA from Discord on your phone and it answers from your PC. Ask for a reminder or an alert and it arrives in the app, and as a DM once Discord or Slack is connected.\n\n**Good for:** asking your PC a question from the couch or the train. · Discord",
     ),
     (
         "agent_ui",
@@ -1358,7 +1358,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Connect and extend",
-        "Connectors give GAIA access to your accounts, and skills teach it new jobs. Scheduled tasks run a prompt on a timer and answer inside the app; automations run on their own and message you in the app, and on Discord once it is connected.",
+        "Connectors give GAIA access to your accounts, and skills teach it new jobs. Scheduled tasks run a prompt on a timer and answer inside the app; automations run on their own and message you in the app, and on Discord or Slack once connected.",
     ),
     (
         "agent_ui",
