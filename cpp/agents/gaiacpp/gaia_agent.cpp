@@ -2484,6 +2484,8 @@ void GaiaAgent::fitToolListToPromptSize() {
             });
             // The user set a number of helpers.
             if (options_.maxHelpers > 0 && std::string(name) == "delegate_task") continue;
+            // Given only browser_click, a small model clicked over and over and never opened the page.
+            if (clearBrowser_ && (std::string(name) == "browser_open" || std::string(name) == "browser_snapshot")) continue;
             if (named) continue;
             toolRegistry().setListed(name, false);
             heldBackTools_.push_back(name);

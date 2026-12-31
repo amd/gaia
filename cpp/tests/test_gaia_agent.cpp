@@ -312,6 +312,28 @@ TEST(GaiaAgentTest, ApprovedPrintBrowserIsFreshAndCannotReadASavedLogin) {
     EXPECT_FALSE(bare.toolRegistry().hasTool("browser_open"));
 }
 
+TEST(GaiaAgentTest, ASmallModelIsGivenThePageOpenerTogetherWithTheClickTool) {
+    Workdir w;
+    testsupport::EnvGuard helper("GAIA_BROWSER_PYTHON"), dynamic("GAIA_DYNAMIC_TOOLS");
+    helper.set((w.path / "unused-interpreter").u8string());
+    dynamic.set("1");
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Hi."));
+    auto cfg = cfgFor(mock);
+    cfg.modelId = "Gemma-4-E4B-it-GGUF";
+    auto options = optionsFor(w);
+    options.webTools = options.unattended = options.operatorApproved = true;
+    GaiaAgent agent(cfg, options);
+    agent.applyLaunchConfig();
+    agent.processQuery("Hello");
+    const json body = json::parse(mock.receivedBodies().at(0));
+    ASSERT_NE(body["messages"][0]["content"].get<std::string>().find("## Rules"), std::string::npos) << "the short prompt";
+    for (const char* name : {"browser_open", "browser_snapshot", "browser_click"}) {
+        EXPECT_TRUE(agent.toolRegistry().isListed(name)) << name;
+    }
+    EXPECT_FALSE(agent.toolRegistry().isListed("browser_browse"));
+}
+
 TEST(GaiaAgentTest, Context7UsesAnActivatedServerAndFollowsTheInternetSwitch) {
     Workdir w;
     bench::MockLlmServer mock;
