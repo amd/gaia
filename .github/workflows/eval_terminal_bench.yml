@@ -651,3 +651,41 @@ jobs:
             requests.jsonl
           if-no-files-found: warn
           retention-days: 7
+
+  diagnose:
+    name: Network filter diagnosis (temporary)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy: {fail-fast: false, matrix: {n: [1, 2, 3, 4, 5, 6]}}
+    steps:
+      - uses: actions/setup-python@v7
+        with: {python-version: '3.12'}
+      - run: |
+          pip -q install harbor==0.32.0
+          D=$(python -c "import harbor,os;print(os.path.dirname(harbor.__file__))")/environments/docker/harbor-docker-egress-control-sidecar
+          sed -i '1i log: {level: debug}' $D/gost.yaml
+          docker build -q -t side $D
+          docker network create n >/dev/null
+          docker run -d --name side --network n --init --cap-add NET_ADMIN --cap-add NET_RAW --entrypoint /opt/egress-sidecar/entrypoint.sh side
+          sleep 3
+          docker exec side network-policy allow 172.17.0.1 deb.debian.org security.debian.org snapshot.debian.org archive.ubuntu.com security.ubuntu.com ports.ubuntu.com ppa.launchpadcontent.net keyserver.ubuntu.com dl-cdn.alpinelinux.org pypi.org files.pythonhosted.org bootstrap.pypa.io astral.sh releases.astral.sh download.pytorch.org registry.npmjs.org registry.yarnpkg.com nodejs.org deb.nodesource.com crates.io static.crates.io index.crates.io static.rust-lang.org sh.rustup.rs rubygems.org index.rubygems.org proxy.golang.org sum.golang.org go.dev repo.maven.apache.org repo1.maven.org repo.anaconda.com conda.anaconda.org cran.r-project.org cloud.r-project.org opam.ocaml.org www.cpan.org cpan.metacpan.org ftp.gnu.org ftpmirror.gnu.org > /dev/null
+          echo "== docker $(docker version -f '{{.Server.Version}}')"; echo "== host resolv"; grep -v '^#' /etc/resolv.conf; resolvectl dns | head
+          echo "== container resolv"; docker exec side cat /etc/resolv.conf; docker exec side cat /tmp/gost.yaml | grep addr
+          cat > q.py <<'P'
+          import socket,struct,time
+          def ask(name,t,srv='127.0.0.11'):
+              q=struct.pack('>HHHHHH',7,0x100,1,0,0,0)+b''.join(bytes([len(p)])+p.encode() for p in name.split('.'))+b'\0'+struct.pack('>HH',t,1)
+              s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.settimeout(6); a=time.time()
+              try:
+                  s.sendto(q,(srv,53)); r=s.recv(4096); return 'rcode=%d answers=%d %.2fs'%(r[3]&15,struct.unpack('>H',r[6:8])[0],time.time()-a)
+              except Exception as e: return '%s %.2fs'%(type(e).__name__,time.time()-a)
+          for h in ('archive.ubuntu.com','pypi.org','deb.debian.org','github.com'):
+              print(h,'A',ask(h,1),'| AAAA',ask(h,28))
+              try: print('   getaddrinfo',len(socket.getaddrinfo(h,80)))
+              except Exception as e: print('   getaddrinfo',e)
+          P
+          echo "== through the filter"; docker run --rm --network container:side -v $PWD/q.py:/q.py python:3.12-slim python /q.py
+          echo "== same network, no filter"; docker run --rm --network n -v $PWD/q.py:/q.py python:3.12-slim python /q.py
+          echo "== nft"; docker exec side nft list ruleset | head -90
+          echo "== gost log"; docker logs side 2>&1 | grep -iE "dns|12353|error" | tail -25 | cut -c1-500
