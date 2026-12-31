@@ -1157,12 +1157,14 @@ class CodeIndexSDK:
                     self._cache_error(f"{path} changed during load")
                 )
             return index, actual_sha
-        except (ValueError, OSError) as e:
-            # Unreadable means unusable; reporting "no results" would hide it.
-            error = CodeIndexCacheError if isinstance(e, ValueError) else RuntimeError
-            raise error(
+        except ValueError as e:
+            raise CodeIndexCacheError(
+                self._cache_error(f"Failed to load the code index at {path}: {e}")
+            ) from e
+        except OSError as e:
+            raise RuntimeError(
                 f"Failed to load the code index at {path}: {e}. "
-                "The cache may be corrupt; run `clear_index()` and re-index."
+                "Resolve the file access error and try again."
             ) from e
 
     def _read_verified_index(self, stored_sha) -> Tuple[FlatIndex, Path, bool]:
@@ -1225,8 +1227,8 @@ class CodeIndexSDK:
     def _cache_error(self, detail: str) -> str:
         return (
             f"Code index cache at {self._cache_dir} is inconsistent: {detail}. "
-            "Re-index the repository (the index_codebase tool, or "
-            "CodeIndexSDK.index_repository()) to rebuild it."
+            "Re-index the repository with index_codebase in GAIA, "
+            "rebuild_index over MCP, or CodeIndexSDK.index_repository() in Python."
         )
 
     # ------------------------------------------------------------------

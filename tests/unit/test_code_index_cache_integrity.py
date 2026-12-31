@@ -268,6 +268,7 @@ def test_an_incomplete_cache_reports_the_problem_and_rebuilds(
     assert status["indexed"] is False
     assert status["error"] == str(failure.value)
     assert "Re-index" in status["error"]
+    assert "rebuild_index" in status["error"]
 
     fresh.index_repository()
     assert _sdk(repo, cache).search("uart") == expected
@@ -308,11 +309,11 @@ def test_older_caches_can_omit_optional_fields(repo, cache):
     assert fresh.search("uart")
 
 
-@pytest.mark.parametrize("operation", ["read_text", "stat"])
+@pytest.mark.parametrize("operation", ["read_text", "stat", "open"])
 def test_a_read_error_must_not_trigger_a_rebuild(repo, cache, monkeypatch, operation):
     sdk = _built(repo, cache)
     path = sdk._meta_path if operation == "read_text" else sdk._index_path
-    original = getattr(pathlib.Path, operation)
+    original = open if operation == "open" else getattr(pathlib.Path, operation)
     before = (sdk._meta_path.read_bytes(), sdk._index_path.read_bytes())
 
     def denied(target, *args, **kwargs):
@@ -323,8 +324,14 @@ def test_a_read_error_must_not_trigger_a_rebuild(repo, cache, monkeypatch, opera
     embedded = []
     fresh = _sdk(repo, cache, embedded)
     with monkeypatch.context() as patch:
-        patch.setattr(pathlib.Path, operation, denied)
-        assert "cache file is busy" in fresh.get_status()["error"]
+        if operation == "open":
+            # The stat and checksum succeeded. Opening the vectors now fails.
+            patch.setattr("gaia.utils.vector_index.open", denied, raising=False)
+        else:
+            patch.setattr(pathlib.Path, operation, denied)
+        message = fresh.get_status()["error"]
+        assert "cache file is busy" in message
+        assert "clear_index" not in message
         with pytest.raises(RuntimeError, match="cache file is busy"):
             fresh.search("uart")
         with pytest.raises(RuntimeError, match="cache file is busy"):
