@@ -14222,8 +14222,8 @@ for (const locale of ['en', 'ar'] as const) {
             const style = getComputedStyle(el);
             return [style.getPropertyValue('--tabs-fade-left'), style.getPropertyValue('--tabs-fade-right')].map((v) => Math.round(parseFloat(v)));
         });
-        await row.evaluate((el) => { el.scrollLeft = 0; });
-        await expect.poll(fades).toEqual(locale === 'ar' ? [32, 0] : [0, 32]);
+        // The open tab can still be bringing itself into view.
+        await expect.poll(async () => { await row.evaluate((el) => { el.scrollLeft = 0; }); return fades(); }).toEqual(locale === 'ar' ? [32, 0] : [0, 32]);
         await row.hover();
         await page.mouse.wheel(0, 5000);
         await expect.poll(fades).toEqual(locale === 'ar' ? [0, 32] : [32, 0]);
