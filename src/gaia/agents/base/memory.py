@@ -1139,17 +1139,47 @@ _DECLINE_END = (
     r"(?:\s+(?:of|from|in|to)\s+(?:(?:your|my|the)\s+)?memory)?"
     r"(?=\W*$|\s*[.!?,;:)\n]|\s+(?:and|but|please|thanks|thank|ok|okay|though)\b)"
 )
+#: A noun phrase that names a personal detail.
+_DECLINE_NOUN = (
+    r"(?:(?:any\s+of\s+)?my\s+(?=\w)|(?:that|this|these|those)\s+"
+    r"(?:(?!(?:as|at|because|for|if|in|into|is|on|to|under|until|when|with)\b)"
+    r"[\w'-]+\s+){0,2}?"
+    r"(?:(?:phone|numbers?|address(?:es)?|birthday|salary|ssn|password|passcode|pin)\b"
+    r"|(?:access|alarm|booking|confirmation|door|entry|gate|locker|security|zip)"
+    r"\s+codes?\b))"
+)
 #: The user telling the agent not to keep something: "leave it out",
-#: "don't save that", "do not remember my address". The object must be a
-#: pronoun, except after remember/memorize, so "don't save the file" is file work.
+#: "don't save that", "never save my phone number". Except after
+#: remember/memorize, the object must be a pronoun, "my ..." or a named detail
+#: ("that confirmation number"), so "don't save the file" is file work.
 _DECLINE = re.compile(
     r"\b(?:"
     rf"(?:leave|keep)\s+{_DECLINED_OBJECT}\s+out{_DECLINE_END}"
-    r"|(?:don'?t|do\s+not|no\s+need\s+to)\s+(?:please\s+)?(?:ever\s+)?(?:"
+    r"|(?:don'?t|do\s+not|no\s+need\s+to|never)\s+(?:please\s+)?(?:ever\s+)?(?:"
     rf"(?:save|store|keep|record|log)\s+(?:any\s+of\s+)?{_DECLINED_OBJECT}{_DECLINE_END}"
+    rf"|(?:save|store|keep|record|log)\s+(?P<noun>{_DECLINE_NOUN})"
     rf"|(?:remember|memori[sz]e)\s+(?:{_DECLINED_OBJECT}|my|the|any)\b))",
     re.IGNORECASE,
 )
+#: Words in a "don't save my ..." clause that make it file work.
+_DECLINE_FILE_WORK = re.compile(
+    r"\b(?:files?|filenames?|folders?|director(?:y|ies)|changes?|edits?|drafts?"
+    r"|documents?|docs?|cop(?:y|ies)|backups?|spreadsheets?|reports?|scripts?|essays?"
+    r"|slides?|presentations?|images?|photos?|pictures?|screenshots?|videos?"
+    r"|recordings?|screen|projects?|branch(?:es)?|repo(?:s|sitory)?|commits?|logs?"
+    r"|outputs?|tabs?|windows?|settings|progress|downloads?|csv|pdf"
+    r"|my\s+(?:code|work)(?=\W*$|\s+(?:as|before|for|in|on|to|until|yet)\b)"
+    r"|(?:source|python)\s+code)\b"
+    r"|\s[\w-]+\.(?:csv|docx?|html|js|json|md|pdf|py|ts|txt|xlsx?|ya?ml)\b",
+    re.IGNORECASE,
+)
+#: "I work late and never keep my phone on" is a habit, not an instruction.
+#: A number in it ("my phone 555-1234") is a detail to leave out, so not a habit.
+_DECLINE_HABIT = re.compile(
+    r"(?:never\b.*\b(?:remember|memori[sz]e)|.*\bkeep)\s+(?:any\s+of\s+)?my\b\D*$",
+    re.IGNORECASE,
+)
+_DECLINE_FIRST_PERSON = re.compile(r"\b(?:i|we)\b[^.!?\n]*$", re.IGNORECASE)
 #: A word before the phrase that makes it a statement, not an instruction:
 #: "I don't save it", "told her to leave it out", "you can leave it out".
 _DECLINE_SUBJECT = frozenset(
@@ -1201,6 +1231,14 @@ def _declined_spans(part: str, strict: bool = True) -> List[Tuple[int, int]]:
             continue
         index = next(i for i, (s, e) in enumerate(clauses) if s <= decline.start() <= e)
         start, end = clauses[index]
+        if decline.group("noun") and _DECLINE_FILE_WORK.search(
+            part[decline.start("noun") : end]
+        ):
+            continue
+        if _DECLINE_HABIT.match(
+            part[decline.start() : end]
+        ) and _DECLINE_FIRST_PERSON.search(part[: decline.start()]):
+            continue
         own = part[start : decline.start()] + part[decline.end() : end]
         while not _detail_stems(own) and index > 0:
             index -= 1

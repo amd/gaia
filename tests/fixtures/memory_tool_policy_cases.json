@@ -321,6 +321,121 @@
       "user_text": "my shoe size is 44, don't remember that please",
       "fact": "Shoe size is 44",
       "refused": true
+    },
+    {
+      "user_text": "Don't save my phone number 555-1234.",
+      "fact": "Phone number is 555-1234",
+      "refused": true
+    },
+    {
+      "user_text": "Never remember my old gym locker code 4242.",
+      "fact": "Old gym locker code is 4242",
+      "refused": true
+    },
+    {
+      "user_text": "Don't save that confirmation number ABC123.",
+      "fact": "Confirmation number is ABC123",
+      "refused": true
+    },
+    {
+      "user_text": "Don't store that locker code 4242.",
+      "fact": "Locker code is 4242",
+      "refused": true
+    },
+    {
+      "user_text": "My locker code is 4242. Never save that.",
+      "fact": "Locker code is 4242",
+      "refused": true
+    },
+    {
+      "user_text": "Do not log any of my salary details, I make 90k",
+      "fact": "Salary details",
+      "refused": true
+    },
+    {
+      "user_text": "No need to record my home address, 12 Elm Street.",
+      "fact": "Home address is 12 Elm Street",
+      "refused": true
+    },
+    {
+      "user_text": "Please never keep my work phone 555-9999",
+      "fact": "Work phone is 555-9999",
+      "refused": true
+    },
+    {
+      "user_text": "Don't save my email sam@example.com",
+      "fact": "Email is sam@example.com",
+      "refused": true
+    },
+    {
+      "user_text": "I'm vegetarian, but don't save my phone number 555-1234",
+      "fact": "Phone number is 555-1234",
+      "refused": true
+    },
+    {
+      "user_text": "I'm vegetarian, but don't save my phone number 555-1234",
+      "fact": "Is vegetarian",
+      "refused": false
+    },
+    {
+      "user_text": "Don't save my phone number 555-1234 and open the file",
+      "fact": "Phone number is 555-1234",
+      "refused": true
+    },
+    {
+      "user_text": "Don't save my changes to the tax spreadsheet yet.",
+      "fact": "Has a tax spreadsheet",
+      "refused": false
+    },
+    {
+      "user_text": "Don't save that draft about beekeeping.",
+      "fact": "Interested in beekeeping",
+      "refused": false
+    },
+    {
+      "user_text": "Never save my code to the billing repo.",
+      "fact": "Works on a billing repo",
+      "refused": false
+    },
+    {
+      "user_text": "Don't save my phone number to contacts.txt",
+      "fact": "Keeps a phone number in contacts.txt",
+      "refused": false
+    },
+    {
+      "user_text": "Don't save this to my address book",
+      "fact": "Has an address book",
+      "refused": false
+    },
+    {
+      "user_text": "I can never remember my locker code",
+      "fact": "Forgets their locker code",
+      "refused": false
+    },
+    {
+      "user_text": "I'm bad with dates and never remember my anniversary",
+      "fact": "Never remembers their anniversary",
+      "refused": false
+    },
+    {
+      "user_text": "I work late and never keep my phone on",
+      "fact": "Never keeps their phone on",
+      "refused": false
+    },
+    {
+      "user_text": "My wife never saves my number",
+      "fact": "Wife never saves their number",
+      "refused": false
+    },
+    {
+      "user_text": "I live at 12 Elm Street, never keep that.",
+      "fact": "Lives at 12 Elm Street",
+      "refused": true
+    },
+    {
+      "user_text": "I'm vegan but don't keep my phone number 555-1234",
+      "fact": "Phone number is 555-1234",
+      "refused": true
     }
   ],
   "model_markup": [

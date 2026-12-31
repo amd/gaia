@@ -2445,18 +2445,41 @@ std::set<std::string> detailStems(const std::string& text) {
 // One range per decline: its own clause, or the clause before when its own holds nothing else.
 std::vector<std::pair<size_t, size_t>> declinedSpans(const std::string& part) {
     static const std::regex clauseBreak(R"([.!?]+(?=\s|$)|[;,\n]+|\b(?:and|but)\b)", std::regex::icase);
-    // The object is a pronoun, except after remember/memorize, so "don't save the file" is file work.
+    // Except after remember/memorize, the object is a pronoun, "my ..." or a named detail, so
+    // "don't save the file" is file work. Group 1 is set for the last two.
     static const std::regex decline = [] {
         const std::string object = R"((?:it|that|this|them|those|these|that\s+one))";
         const std::string finish =
             R"((?:\s+(?:of|from|in|to)\s+(?:(?:your|my|the)\s+)?memory)?)"
             R"((?=\W*$|\s*[.!?,;:)\n]|\s+(?:and|but|please|thanks|thank|ok|okay|though)\b))";
+        const std::string noun =
+            R"((?:(?:any\s+of\s+)?my\s+(?=\w)|(?:that|this|these|those)\s+)"
+            R"((?:(?!(?:as|at|because|for|if|in|into|is|on|to|under|until|when|with)\b)[\w'-]+\s+){0,2}?)"
+            R"((?:(?:phone|numbers?|address(?:es)?|birthday|salary|ssn|password|passcode|pin)\b)"
+            R"(|(?:access|alarm|booking|confirmation|door|entry|gate|locker|security|zip)\s+codes?\b)))";
         return std::regex(R"(\b(?:(?:leave|keep)\s+)" + object + R"(\s+out)" + finish +
-                              R"(|(?:don'?t|do\s+not|no\s+need\s+to)\s+(?:please\s+)?(?:ever\s+)?(?:)"
+                              R"(|(?:don'?t|do\s+not|no\s+need\s+to|never)\s+(?:please\s+)?(?:ever\s+)?(?:)"
                               R"((?:save|store|keep|record|log)\s+(?:any\s+of\s+)?)" + object + finish +
+                              R"(|(?:save|store|keep|record|log)\s+()" + noun + R"())" +
                               R"(|(?:remember|memori[sz]e)\s+(?:)" + object + R"(|my|the|any)\b)))",
                           std::regex::icase);
     }();
+    // Python's _DECLINE_FILE_WORK: words in a "don't save my ..." clause that make it file work.
+    static const std::regex fileWork(
+        R"(\b(?:files?|filenames?|folders?|director(?:y|ies)|changes?|edits?|drafts?)"
+        R"(|documents?|docs?|cop(?:y|ies)|backups?|spreadsheets?|reports?|scripts?|essays?)"
+        R"(|slides?|presentations?|images?|photos?|pictures?|screenshots?|videos?)"
+        R"(|recordings?|screen|projects?|branch(?:es)?|repo(?:s|sitory)?|commits?|logs?)"
+        R"(|outputs?|tabs?|windows?|settings|progress|downloads?|csv|pdf)"
+        R"(|my\s+(?:code|work)(?=\W*$|\s+(?:as|before|for|in|on|to|until|yet)\b))"
+        R"(|(?:source|python)\s+code)\b)"
+        R"(|\s[\w-]+\.(?:csv|docx?|html|js|json|md|pdf|py|ts|txt|xlsx?|ya?ml)\b)",
+        std::regex::icase);
+    // "I work late and never keep my phone on" is a habit, not an instruction.
+    // A number in it ("my phone 555-1234") is a detail to leave out, so not a habit.
+    static const std::regex habit(
+        R"(^(?:never\b.*\b(?:remember|memori[sz]e)|.*\bkeep)\s+(?:any\s+of\s+)?my\b\D*$)", std::regex::icase);
+    static const std::regex firstPerson(R"(\b(?:i|we)\b)", std::regex::icase);
     // A word before the phrase that makes it a statement: "I don't save it", "you can leave it out".
     static const std::set<std::string> subjects = {"i", "you", "we", "they", "he", "she", "it", "who", "which",
                                                    "to", "will", "would", "could", "can", "should", "might",
@@ -2497,6 +2520,15 @@ std::vector<std::pair<size_t, size_t>> declinedSpans(const std::string& part) {
         while (index < clauses.size() && !(clauses[index].first <= at && at <= clauses[index].second)) ++index;
         if (index == clauses.size()) continue;
         size_t start = clauses[index].first, end = clauses[index].second;
+        if ((*d)[1].matched) {
+            const size_t object = static_cast<size_t>(d->position(1));
+            if (std::regex_search(part.substr(object, end - object), fileWork)) continue;
+        }
+        if (std::regex_search(part.substr(at, end - at), habit)) {
+            const size_t stopMark = at ? part.find_last_of(".!?\n", at - 1) : std::string::npos;
+            const size_t sentence = stopMark == std::string::npos ? 0 : stopMark + 1;
+            if (std::regex_search(part.substr(sentence, at - sentence), firstPerson)) continue;
+        }
         std::string own = part.substr(start, at - start) + (stop < end ? part.substr(stop, end - stop) : "");
         while (detailStems(own).empty() && index > 0) {
             --index;
