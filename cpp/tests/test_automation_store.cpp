@@ -646,6 +646,96 @@ TEST(AutomationStoreTest, NamedDayCanMeanOneDateInsteadOfAWeeklyRepeat) {
     EXPECT_EQ(store.list().size(), 1u);
 }
 
+TEST(AutomationStoreTest, AdviceUsesTheNextLocalOccurrenceWithoutSavingARequest) {
+    TempDir dir;
+    AutomationStore store((dir.path / "automations" / "automations.json").u8string());
+    const auto advice = [&](const std::string& days, const std::string& at, double now) -> std::string {
+        AutomationStore::CreateRequest req;
+        req.name = "Timesheet";
+        req.days = days;
+        req.at = at;
+        req.say = "Send your timesheet.";
+        try {
+            store.create(req, now);
+            ADD_FAILURE() << "A day without an interval needs clarification.";
+            return {};
+        } catch (const std::invalid_argument& error) {
+            return error.what();
+        }
+    };
+
+    const double wed = localEpoch(2026, 12, 30, 23, 30);
+    const double fri = localEpoch(2027, 1, 1, 17, 0);
+    for (const auto& hint : {advice("fri", "5pm", wed), advice("Friday", "17:00", wed),
+                             advice("FRI", "at 5 pm", fri - 60)}) {
+        EXPECT_NE(hint.find("at='2027-01-01T17:00'"), std::string::npos) << hint;
+        EXPECT_NE(hint.find("keep 'name'"), std::string::npos) << hint;
+        EXPECT_NE(hint.find("For a repeat"), std::string::npos) << hint;
+    }
+    for (const double now : {fri, fri + 1, fri + 3600}) {
+        const auto hint = advice("fri", "5pm", now);
+        EXPECT_NE(hint.find("at='2027-01-08T17:00'"), std::string::npos) << hint;
+    }
+    EXPECT_NE(advice("Sun", "12am", wed).find("at='2027-01-03T00:00'"), std::string::npos);
+    EXPECT_NE(advice("thursday", "12:30pm", wed).find("at='2026-12-31T12:30'"), std::string::npos);
+    EXPECT_NE(advice("thu", "09:15", localEpoch(2024, 2, 28, 22, 0)).find("at='2024-02-29T09:15'"),
+              std::string::npos);
+
+    for (const auto& hint : {advice("mon-fri", "5pm", wed), advice("mon,wed", "5pm", wed),
+                             advice("friend", "5pm", wed), advice("fri", "tomorrow 5pm", wed),
+                             advice("fri", "2027-01-08T17:00", wed), advice("fri", "10m", wed),
+                             advice("fri", "", wed), advice("fri", "25:00", wed)}) {
+        EXPECT_FALSE(hint.empty());
+        EXPECT_EQ(hint.find("use at='"), std::string::npos) << hint;
+    }
+    EXPECT_TRUE(store.list().empty());
+}
+
+TEST(AutomationStoreTest, AdviceAsksBeforeGuessingInAMissingOrRepeatedHour) {
+    // Refresh after the guard restores the previous process timezone.
+    struct RefreshZone {
+        static void reset() {
+#ifdef _WIN32
+            _tzset();
+#else
+            tzset();
+#endif
+        }
+        ~RefreshZone() { reset(); }
+    } refreshOnExit;
+    testsupport::EnvGuard zone("TZ");
+#ifdef _WIN32
+    zone.set("EST5EDT");
+#else
+    zone.set("EST5EDT,M3.2.0/2,M11.1.0/2");
+#endif
+    RefreshZone::reset();
+
+    TempDir dir;
+    AutomationStore store((dir.path / "automations" / "automations.json").u8string());
+    const auto check = [&](double now, const std::string& at) {
+        AutomationStore::CreateRequest req;
+        req.name = "Clock change";
+        req.days = "sun";
+        req.at = at;
+        req.say = "Check your clock.";
+        try {
+            store.create(req, now);
+            ADD_FAILURE() << "No schedule should have been created";
+        } catch (const std::invalid_argument& error) {
+            const std::string hint = error.what();
+            EXPECT_NE(hint.find("Check the local time with the user"), std::string::npos) << hint;
+            EXPECT_EQ(hint.find("use at='"), std::string::npos) << hint;
+        }
+    };
+    // At the first 1:50, the second 1:20 is still thirty minutes away.
+    const double midnight = localEpoch(2026, 11, 1, 0, 0);
+    ASSERT_DOUBLE_EQ(localEpoch(2026, 11, 1, 2, 0) - midnight, 3 * 3600);
+    check(midnight + 110 * 60, "1:20am");
+    check(localEpoch(2026, 3, 7, 12, 0), "2:15am");
+    EXPECT_TRUE(store.list().empty());
+}
+
 TEST(AutomationStoreTest, WeekdayReminderGuidanceMatchesAnApprovedRepeat) {
     TempDir dir;
     AutomationStore store((dir.path / "automations" / "automations.json").u8string());
