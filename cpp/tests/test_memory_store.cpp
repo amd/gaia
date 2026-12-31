@@ -2419,6 +2419,114 @@ TEST(MemoryStoreTest, PastChatsAreSearchedByEveryWordThenAnyWord) {
     EXPECT_EQ(reg.executeTool("search_past_conversations", json::object())["status"], "error");
 }
 
+TEST(MemoryStoreTest, OrdinaryHistorySearchWithholdsPrivateTurnsBeforeTheLimit) {
+    MemoryStore m(":memory:");
+    ToolRegistry reg;
+    std::string said = "Search earlier chats about the festival.";
+    m.registerTools(reg, [&] { return said; });
+    const char* tool = "search_past_conversations";
+    m.storeTurn("other", "assistant", "The festival sold 73184 tickets.");
+    m.storeTurn("chat", "user", "Remember privately: My festival mascot is ember-toucan-73.");
+    m.storeTurn("chat", "assistant", "Your festival mascot is ember-toucan-73.");
+    const auto id = m.remember("My festival mascot is ember-toucan-73", "fact", "", "", true);
+    for (auto args : {json{{"query", "festival mascot"}}, json{{"days", 2}}}) {
+        // The word search sees the two private matches both before and after
+        // broadening to any word. Count each once and keep the older result.
+        args["limit"] = 1;
+        const json found = reg.executeTool(tool, args);
+        ASSERT_EQ(found.value("count", 0), 1) << found;
+        EXPECT_NE(found.dump().find("73184"), std::string::npos) << found;
+        EXPECT_EQ(found.dump().find("ember"), std::string::npos) << found;
+        EXPECT_EQ(found.value("sensitive_withheld", 0), 2) << found;
+        EXPECT_FALSE(found.contains("forgotten_hidden")) << found;
+    }
+    size_t forgotten = 99;
+    EXPECT_TRUE(m.searchConversations("mascot", 0, 10, "", "", &forgotten).empty());
+    EXPECT_EQ(forgotten, 0u);
+    const json hidden = reg.executeTool(tool, json{{"query", "mascot"}, {"sensitive", true}});
+    EXPECT_EQ(hidden.value("status", ""), "empty") << hidden;
+    EXPECT_EQ(hidden.value("sensitive_withheld", 0), 2) << hidden;
+    EXPECT_EQ(hidden.dump().find("No stored conversation matched"), std::string::npos) << hidden;
+    said = "What is my festival mascot?";
+    EXPECT_EQ(reg.executeTool(tool, json{{"query", "mascot"}}).value("count", 0), 2);
+    EXPECT_EQ(reg.executeTool(tool, json{{"days", 2}}).value("count", 0), 1);
+    said = "What's my festival mascot again?";
+    EXPECT_EQ(reg.executeTool(tool, json{{"query", "festival"}}).value("count", 0), 3);
+    said = "Check my private chats.";
+    EXPECT_EQ(reg.executeTool(tool, json{{"days", 2}}).value("count", 0), 3);
+    ASSERT_TRUE(m.forget(id));
+    const json gone = reg.executeTool(tool, json{{"query", "mascot"}});
+    EXPECT_EQ(gone.value("forgotten_hidden", 0), 2) << gone;
+    EXPECT_EQ(gone.value("count", 1), 0) << gone;
+    EXPECT_FALSE(gone.contains("sensitive_withheld")) << gone;
+}
+
+TEST(MemoryStoreTest, AskingAboutOnePrivateFactDoesNotExposeAnotherInTheSameAnswer) {
+    MemoryStore m(":memory:");
+    ToolRegistry reg;
+    std::string said = "What's my festival mascot?";
+    m.registerTools(reg, [&] { return said; });
+    m.remember("My festival mascot is 'blue jay'", "fact", "", "", true);
+    m.remember("My festival lodging is Cinnamon House", "fact", "", "", true);
+    m.storeTurn("one", "assistant", "Your festival mascot is blue jay.");
+    m.storeTurn("two", "assistant", "Your festival mascot is blue jay. Your festival lodging is Cinnamon House.");
+    m.storeTurn("three", "assistant", "Your festival lodging is Cinnamon House.");
+    const auto find = [&](const std::string& query) {
+        return reg.executeTool("search_past_conversations", json{{"query", query}});
+    };
+    const json mascot = find("festival");
+    EXPECT_EQ(mascot.value("count", 0), 1) << mascot;
+    EXPECT_NE(mascot.dump().find("blue jay"), std::string::npos) << mascot;
+    EXPECT_EQ(mascot.dump().find("Cinnamon"), std::string::npos) << mascot;
+    EXPECT_EQ(find("lodging").value("count", 1), 0);
+    said = "Show me earlier chats.";
+    EXPECT_EQ(find("festival").value("count", 1), 0);
+    said = "Search my private notes.";
+    EXPECT_EQ(find("festival").value("count", 0), 3);
+}
+
+TEST(MemoryStoreTest, SavedPrivateNamesAndShortAnswersAreRecognizedWithoutANeighbour) {
+    struct Example { const char* fact; const char* answer; const char* term; const char* question; };
+    for (const auto& sample : std::vector<Example>{
+             {"My marker is 'Go'", "Your marker is Go.", "marker", "What is my marker?"},
+             {"My marker is Go", "Your marker is Go.", "marker", "What is my marker?"},
+             {"My dog is Rex", "Your dog's name is Rex.", "Rex", "What is my dog's name?"},
+             {"My dog's name is Rex", "Your dog is Rex.", "Rex", "What is my dog?"},
+             {"My dog is 'Rex'", "Your dog's name is Rex.", "Rex", "What is my dog's name?"},
+             {"My dog's name is 'Rex'", "Your dog is Rex.", "Rex", "What is my dog?"},
+         }) {
+        SCOPED_TRACE(sample.fact);
+        MemoryStore m(":memory:");
+        ToolRegistry reg;
+        std::string said;
+        m.registerTools(reg, [&] { return said; });
+        m.remember(sample.fact, "fact", "", "", true);
+        m.storeTurn("alone", "assistant", sample.answer);
+        const auto find = [&](const json& args) { return reg.executeTool("search_past_conversations", args); };
+        const json keywords = {{"query", sample.term}};
+        for (const auto& args : {keywords, json{{"days", 2}}}) {
+            said = "Summarize earlier conversations.";
+            const auto hidden = find(args);
+            EXPECT_EQ(hidden.value("sensitive_withheld", 0), 1) << hidden;
+            EXPECT_EQ(hidden.value("count", 1), 0) << hidden;
+            said = "Search my private notes.";
+            EXPECT_EQ(find(args).value("count", 0), 1);
+        }
+        said = sample.question;
+        EXPECT_EQ(find(keywords).value("count", 0), 1);
+    }
+}
+
+TEST(MemoryStoreTest, AShortPrivateFactDoesNotMatchTheEndOfAnOrdinaryWord) {
+    MemoryStore m(":memory:");
+    m.remember("NY", "fact", "", "", true);
+    m.storeTurn("one", "user", "Remember NY.");
+    m.storeTurn("two", "assistant", "It was sunny.");
+    auto found = m.searchConversations("", 7, 10);
+    ASSERT_EQ(found.size(), 1u);
+    EXPECT_EQ(found.front().content, "It was sunny.");
+}
+
 // A date-bounded search must not stop at the newest turns or the top keyword hits.
 TEST(MemoryStoreTest, AnOldTurnInTheAskedRangeIsFoundUnderManyNewerOnes) {
     const fs::path dir = freshDir();
@@ -3055,6 +3163,7 @@ TEST(ForgottenTurns, AShortNameCanAnswerTheSameQuestionBeforeADescription) {
     for (const std::string fact : {"My dog is 'Rex'", "My dog's name is 'Rex'"}) {
         for (const std::string answer : {"It's Rex.", "Rex. My dog is at home.",
                                          "It's Rex. My dog is a labrador.",
+                                         "Sure! It's Rex. My dog is a labrador.",
                                          "It’s Rex. He is lovely. My dog is a labrador.",
                                          "It's Rex. My dog is a labrador. Actually it's Rex."}) {
             SCOPED_TRACE(fact + " / " + answer);
@@ -3089,6 +3198,37 @@ TEST(ForgottenTurns, AShortNameCanAnswerTheSameQuestionBeforeADescription) {
     }
 }
 
+TEST(ForgottenTurns, OnlyAnOpeningCourtesyCanPrecedeAShortAnswer) {
+    const std::string question = "What is your marker?";
+    for (const auto& answer : std::vector<std::pair<std::string, bool>>{
+             {"Sure! It's blue sky.", true},
+             {"Hi GAIA. It's 'blue sky'.", true},
+             {"Thanks for asking. Blue sky.", true},
+             {"Hello! Thanks, GAIA. It's blue sky.", true},
+             {"Thank you for asking!\n\nIt's blue sky.", true},
+             {"Sure? It's blue sky.", false},
+             {"Thanks. My pen? It's blue sky.", false},
+             {"It's green. Thanks! It's blue sky.", false},
+             {"Thanks for asking. It's blue sky. Forget it.", false},
+             {"Hi GAIA. It's blue sky. Actually it's green.", false},
+         }) {
+        SCOPED_TRACE(answer.first);
+        ForgetCase c;
+        c.before("old", "assistant", "Your marker is blue sky.");
+        c.forget("My marker is 'blue sky'", true);
+        c.after("new", "assistant", question);
+        c.after("new", "user", answer.first);
+        c.after("new", "assistant", "Now your marker is blue sky.");
+        for (const auto& found : {c.find("blue sky"), c.all()}) {
+            EXPECT_FALSE(has(found, "Your marker is blue sky.")) << found;
+            EXPECT_EQ(has(found, "Now your marker is blue sky."), answer.second) << found;
+            if (answer.second) {
+                EXPECT_TRUE(has(found, answer.first)) << found;
+            }
+        }
+    }
+}
+
 TEST(ForgottenTurns, ANameAnswerMustBelongToTheRightQuestionAndStillStand) {
     for (const std::string fact : {"My dog is 'Rex'", "My dog's name is 'Rex'"}) {
         const std::string question = "What is your dog's name?";
@@ -3101,6 +3241,8 @@ TEST(ForgottenTurns, ANameAnswerMustBelongToTheRightQuestionAndStillStand) {
                  {question, "Is it Rex?"}, {question, answer + " I take that back."},
                  {question, answer + " My dog's name is Max."}, {question, answer + " My dog is now Max."},
                  {question, "It's Max. My cat? It's Rex."}, {question, "It's Max. My cat? Rex."},
+                 {question, "Thanks. It's Max. My cat? It's Rex."},
+                 {"What is your cat's name?", "Sure! It's Rex."},
                  {question, answer + " Forget my dog's name."}, {question, answer + " Forget my dog."},
                  {question, answer + " Please delete my dog’s name."}, {question, answer + " Forget it."},
                  {question, answer + " Actually it's Max."}}) {

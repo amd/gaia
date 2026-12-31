@@ -1534,10 +1534,21 @@ bool plainStem(const std::string& stem) {
     return stem.size() <= 4 && (digits <= 3 || year);
 }
 
-// Which past turns repeat something the user has since asked GAIA to forget.
-class ForgottenFacts {
+const std::regex& ownerAsk() {
+    static const std::regex question(
+        R"(\b(?:what|when|where|who)(?:'s|\s+(?:is|was))\s+my\b|\bdo\s+you\s+remember\s+my\b)",
+        std::regex::icase);
+    return question;
+}
+
+std::string straightApostrophes(const std::string& text);
+
+// A private detail can appear in the original request or an earlier
+// answer. A request to see it never overrides a later deletion.
+class ConversationPrivacy {
 public:
-    explicit ForgottenFacts(Database& db) : db_(db) {
+    ConversationPrivacy(Database& db, int tier, const std::string& userText, const std::string& query) : db_(db) {
+        if (tier != 2) withholdSaved(tier == 1 ? userText : "", query);
         auto s = db_.prepare("SELECT content, sensitive, forgotten_at, origin_session FROM forgotten");
         while (s.step()) {
             Fact fact;
@@ -1559,20 +1570,36 @@ public:
                 fact.stems = comparedStems(kept);
             }
             if (fact.stems.empty()) continue;
-            fact.plain = std::all_of(fact.stems.begin(), fact.stems.end(), plainStem);
-            fact.core = fact.stems;
-            fact.core.erase("call");
-            fact.core.erase("name");
+            describe(fact);
             fact.at = instantOf(s.columnText(2));
             if (!s.isNull(3)) fact.origin = s.columnText(3);
             facts_.push_back(std::move(fact));
         }
     }
 
-    bool empty() const { return facts_.empty(); }
+    bool withholds(const ConversationTurn& turn) {
+        if (!literal_.empty()) {
+            const auto text = wholeWords(turn.content);
+            for (const auto& value : literal_) {
+                if (text.find(value) != std::string::npos) return true;
+            }
+        }
+        if (saved_.empty()) return false;
+        const auto text = read(turn);
+        for (auto& fact : saved_) {
+            // Short or possessive names may have no plain stem in
+            // common with the quoted answer. The fact is still saved,
+            // so there is no deletion time or later exception.
+            if (fact.quoted && hidePrivate(fact, turn, std::nullopt).value_or(false)) return true;
+            const auto& words = fact.quoted && text->quoted ? *text->quoted : *text;
+            if (!shared(fact, words.all).empty() && states(fact, turn, words)) return true;
+        }
+        return false;
+    }
 
     // Said before the forget, or since then with a part of the fact the user has not told GAIA again.
     bool hides(const ConversationTurn& turn, const std::string& askedAt) {
+        if (facts_.empty()) return false;
         const auto plain = read(turn);
         const auto said = instantOf(askedAt);
         for (auto& fact : facts_) {
@@ -1585,16 +1612,12 @@ public:
             // Private memories can still contain the original quoted stems.
             const auto* text = fact.quoted && plain->quoted ? plain->quoted.get() : plain.get();
             const bool both = fact.eitherSpelling && text != plain.get();
-            const auto states = [&](const TurnText& t) {
-                return says(fact, t) || saysWith(fact, t, neighbour(turn, false).get()) ||
-                       saysWith(fact, t, neighbour(turn, true).get());
-            };
             Stems own = shared(fact, text->all);
             if (both) own = joined(own, shared(fact, plain->all));
             if (own.empty() && !fact.quoted) continue;
             const bool ran = ranForget(fact, turn, said);
             if (ran && fact.quoted) own = joined(own, deletionTerms(fact, plain->all));
-            if (own.empty() || (!ran && !states(*text) && !(both && states(*plain)))) {
+            if (own.empty() || (!ran && !states(fact, turn, *text) && !(both && states(fact, turn, *plain)))) {
                 const auto repeated = oldForgetExchange(fact, turn, *plain);
                 if (repeated.empty()) continue;
                 own = joined(own, repeated);
@@ -1623,6 +1646,83 @@ private:
         // The turns since in which the user told GAIA again, and the stems each one gave; unset until needed.
         std::optional<std::vector<std::pair<Position, Stems>>> told;
     };
+    static void describe(Fact& fact) {
+        fact.plain = std::all_of(fact.stems.begin(), fact.stems.end(), plainStem);
+        fact.core = fact.stems;
+        fact.core.erase("call");
+        fact.core.erase("name");
+    }
+
+    static std::string wholeWords(const std::string& text) {
+        return ftsQuery(detail::searchFold(text), " ");
+    }
+
+    // A saved value is available in full. Compare simple assignments
+    // with the same spelling as a quoted private value so both "my dog
+    // is Rex" and "my dog's name is Rex" can match the other phrasing.
+    static Stems savedAssignment(const std::string& content) {
+        std::smatch intro;
+        if (std::regex_search(content, intro, privateAssignment())) {
+            const auto value = detail::trimAllSpace(intro.suffix().str());
+            static const std::regex simple = detail::longTextRegex(
+                R"(^['"]?([\w-]+(?:\s+[\w-]+){0,3})['"]?[.!]?$)");
+            std::smatch literal;
+            if (std::regex_match(value, literal, simple)) {
+                return comparedStems(intro.str(1) + " '" + literal.str(1) + "'", true);
+            }
+        }
+        return content.find('\'') == std::string::npos ? Stems{} : comparedStems(content, true);
+    }
+
+    void withholdSaved(const std::string& owner, const std::string& query) {
+        // As in recall, a direct question opens only matching rows, never
+        // a date listing. Check the user's topic as well as the search
+        // terms, since one earlier answer may contain several facts.
+        const auto terms = ftsQuery(query);
+        const auto spoken = straightApostrophes(owner);
+        std::smatch ask;
+        std::string topic;
+        if (!terms.empty() && std::regex_search(spoken, ask, ownerAsk())) {
+            topic = ask.suffix().str();
+            topic = detail::trimAllSpace(topic.substr(0, topic.find_first_of("?!.\n")));
+            static const std::regex trailing(R"((?:[ ,]+(?:again|please))+$)", std::regex::icase);
+            topic = std::regex_replace(topic, trailing, "");
+        }
+        std::string match = "0";
+        if (!topic.empty()) {
+            match = "superseded_by IS NULL AND rowid IN (SELECT rowid FROM knowledge_fts WHERE knowledge_fts MATCH ?)";
+        }
+        auto rows = db_.prepare("SELECT content, " + match + " FROM knowledge WHERE COALESCE(sensitive, 0) != 0");
+        if (!topic.empty()) rows.bindText(1, terms);
+        while (rows.step()) {
+            Fact fact;
+            const auto content = rows.columnText(0);
+            fact.stems = comparedStems(content);
+            describe(fact);
+            if (rows.columnInt(1) && !privateSubject(fact, topic).empty()) continue;
+            // Preserve the literal form of short values even when the
+            // usual word comparison drops them.
+            Fact quoted;
+            quoted.stems = savedAssignment(content);
+            if (quoted.stems.size() >= 2) {
+                hasQuoted_ = true;
+                quoted.quoted = true;
+                describe(quoted);
+                saved_.push_back(std::move(quoted));
+                if (std::includes(saved_.back().stems.begin(), saved_.back().stems.end(),
+                                  fact.stems.begin(), fact.stems.end())) continue;
+            }
+            // A fact like "NY" can be shorter than the stemmer's minimum.
+            // Whole tokens avoid matching the end of "sunny".
+            if (fact.stems.empty()) {
+                auto words = wholeWords(content);
+                if (!words.empty()) literal_.push_back(std::move(words));
+                continue;
+            }
+            saved_.push_back(std::move(fact));
+        }
+    }
+
     struct TurnText {
         std::vector<Stems> sentences;
         Stems all;
@@ -2328,6 +2428,11 @@ private:
     }
 
     // Whether the turn says the fact once read with the one beside it, as "Calgary." answers "Where do I live?".
+    bool states(const Fact& fact, const ConversationTurn& turn, const TurnText& text) {
+        return says(fact, text) || saysWith(fact, text, neighbour(turn, false).get()) ||
+               saysWith(fact, text, neighbour(turn, true).get());
+    }
+
     static bool saysWith(const Fact& fact, const TurnText& text, const TurnText* beside) {
         if (!beside) return false;
         // The neighbour might quote the subject ("my 'locker code'") or
@@ -2409,7 +2514,17 @@ private:
                 // from the answer by a newline or a courtesy. Statements
                 // following that withdrawal can still supply a new value.
                 size_t first = 0;
+                size_t answerAt = 0;
                 if (fact.quoted) {
+                    // A greeting doesn't answer the preceding question.
+                    // Only skip whole courtesies. A question, another
+                    // answer or a change of subject ends this opening.
+                    static const std::regex courtesy = detail::longTextRegex(
+                        R"(\s*(?:(?:hi|hey|hello|ok(?:ay)?|sure|certainly|of\s+course|)"
+                        R"(thank(?:s|\s+you)(?:\s+for\s+asking)?)(?:,?\s+(?:gaia|there))?[.!]*\s*)?)",
+                        std::regex::icase);
+                    while (answerAt + 1 < parts.size() && std::regex_match(parts[answerAt], courtesy)) ++answerAt;
+
                     static const std::regex withdraw = detail::longTextRegex(
                         R"(\b(?:forget|delete|erase|remove)\s+everything\b)", std::regex::icase);
                     // Track the last assigned value across the whole message. A
@@ -2442,7 +2557,7 @@ private:
                         if (current.named) {
                             first = i;
                             lastValue = std::move(current.lastValue);
-                        } else if (i == 0 && parts.size() > 1) {
+                        } else if (i == answerAt && parts.size() > 1) {
                             // "It's Rex. My dog is a labrador." A short answer can
                             // supply context, but only the pass after corrections
                             // may record it as a value the user has given again.
@@ -2463,7 +2578,8 @@ private:
                     }
                     if (fact.quoted && fact.stems.size() >= 2) {
                         // Do not let a second sentence or a quotation grant more than the user stated.
-                        if (rememberValue(fact, turn, parts[i], {*said, turn.id}, i == 0) || !fact.eitherSpelling) continue;
+                        if (rememberValue(fact, turn, parts[i], {*said, turn.id}, i == answerAt) ||
+                            !fact.eitherSpelling) continue;
                     }
                     add(text, parts[i], fact.quoted);
                     if (fact.eitherSpelling) add(plain, parts[i], false);
@@ -2633,6 +2749,8 @@ private:
 
     Database& db_;
     std::vector<Fact> facts_;
+    std::vector<Fact> saved_;
+    std::vector<std::string> literal_;
     bool hasQuoted_ = false;
     std::unordered_map<std::int64_t, Text> texts_;
     std::pair<std::int64_t, Text> beside_[2];
@@ -2644,6 +2762,13 @@ std::vector<ConversationTurn> MemoryStore::searchConversations(const std::string
                                                                const std::string& timeFrom,
                                                                const std::string& timeTo,
                                                                size_t* forgottenHidden) {
+    size_t withheld = 0;
+    return searchConversationsFor("", query, days, limit, timeFrom, timeTo, forgottenHidden, withheld);
+}
+
+std::vector<ConversationTurn> MemoryStore::searchConversationsFor(
+    const std::string& userText, const std::string& query, int days, int limit, const std::string& timeFrom,
+    const std::string& timeTo, size_t* forgottenHidden, size_t& sensitiveWithheld) {
     limit = std::clamp(limit, 1, 50);
     std::string low = timeFrom;
     if (days > 0) {
@@ -2661,8 +2786,8 @@ std::vector<ConversationTurn> MemoryStore::searchConversations(const std::string
     };
     std::lock_guard<std::mutex> lock(mutex_);
     std::vector<ConversationTurn> out;
-    ForgottenFacts forgotten(*db_);
-    std::set<std::int64_t> hidden;  // ids, as the any-word search meets the every-word matches again
+    ConversationPrivacy privacy(*db_, asksForSensitiveTier(userText), userText, query);
+    std::set<std::int64_t> hidden, withheld;  // ids, as the any-word search meets the every-word matches again
     // Takes turns until the limit is met, so one left out never costs a result behind it. The ordered
     // statement carries ids alone: sorting every match with its text would hold a long history in memory.
     const auto take = [&](Statement& ids) {
@@ -2673,13 +2798,16 @@ std::vector<ConversationTurn> MemoryStore::searchConversations(const std::string
             one.bindInt64(1, ids.columnInt64(0));
             if (!one.step()) continue;
             ConversationTurn turn = rowToTurn(one);
-            if (!forgotten.empty() && forgotten.hides(turn, one.columnText(5))) {
+            if (privacy.hides(turn, one.columnText(5))) {
                 hidden.insert(turn.id);
+            } else if (privacy.withholds(turn)) {
+                withheld.insert(turn.id);
             } else {
                 out.push_back(std::move(turn));
             }
         }
         if (forgottenHidden) *forgottenHidden = hidden.size();
+        sensitiveWithheld = withheld.size();
     };
     if (forgottenHidden) *forgottenHidden = 0;
     if (ftsQuery(query).empty()) {
@@ -3191,12 +3319,9 @@ int MemoryStore::asksForSensitiveTier(const std::string& userText) {
     static const std::regex explicitAsk(
         R"(\b(?:sensitive|private|secrets?|confidential|passwords?|passphrases?|credentials?|pins?|forget|erase|delete|remove)\b)",
         std::regex::icase);
-    static const std::regex ownerAsk(
-        R"(\b(?:what|when|where|who)(?:'s|\s+(?:is|was))\s+my\b|\bdo\s+you\s+remember\s+my\b)",
-        std::regex::icase);
     const std::string text = straightApostrophes(userText);
     if (std::regex_search(text, explicitAsk)) return 2;
-    if (std::regex_search(text, ownerAsk)) return 1;
+    if (std::regex_search(text, ownerAsk())) return 1;
     return 0;
 }
 
@@ -3949,7 +4074,7 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
     };
     past.policy = ToolPolicy::ALLOW;
     past.usesWorkingFolder = false;
-    past.callback = [this](const json& a) -> json {
+    past.callback = [this, said](const json& a) -> json {
         const std::string query = a.value("query", "");
         const int days = a.value("days", 0);
         const std::string from = a.value("time_from", ""), to = a.value("time_to", "");
@@ -3957,8 +4082,9 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
             return {{"status", "error"}, {"message", "Provide query (keywords), days (time range), or time_from/time_to."}};
         }
         json results = json::array();
-        size_t hidden = 0;
-        for (const auto& t : searchConversations(query, days, a.value("limit", 10), from, to, &hidden)) {
+        size_t hidden = 0, withheld = 0;
+        for (const auto& t : searchConversationsFor(said(), query, days, a.value("limit", 10), from, to,
+                                                    &hidden, withheld)) {
             // A turn stored before turns were masked is withheld whole, as Python's _redact_credentials does.
             const std::string content =
                 holdsUnmaskedCredential(t.content) ? kCredentialTurnWithheld : redactCredentials(t.content);
@@ -3967,12 +4093,19 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
         }
         json reply = {{"status", results.empty() ? "empty" : "found"}, {"count", results.size()}, {"results", results}};
         if (hidden > 0) reply["forgotten_hidden"] = hidden;
+        if (withheld > 0) {
+            reply["sensitive_withheld"] = withheld;
+            reply["note"] = "Matching turns that repeat private memories are left out unless the user asks for them.";
+        }
         if (results.empty()) {
             // "Nothing matched" would have GAIA deny a chat the user remembers.
-            reply["message"] = hidden > 0 ? std::to_string(hidden) +
-                                                " matching turn(s) mention something the user asked GAIA to forget, "
-                                                "so they are not shown."
-                                          : "No stored conversation matched.";
+            if (hidden > 0) {
+                reply["message"] = std::to_string(hidden) +
+                                   " matching turn(s) mention something the user asked GAIA to forget, "
+                                   "so they are not shown.";
+            } else {
+                reply["message"] = withheld ? "Matching turns mention private memories." : "No stored conversation matched.";
+            }
         }
         return reply;
     };

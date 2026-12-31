@@ -134,7 +134,8 @@ public:
     /// Turns matching every word of `query` (else any word), newest-first
     /// when there is no query; `days` and the ISO bounds narrow by time. Turns that repeat
     /// something the user has since forgotten are left out, unless the user told GAIA again;
-    /// `forgottenHidden` gets how many of the matches read were.
+    /// `forgottenHidden` counts those matches. Ordinary searches also
+    /// leave out turns that repeat a saved private fact.
     std::vector<ConversationTurn> searchConversations(const std::string& query, int days, int limit,
                                                       const std::string& timeFrom = "",
                                                       const std::string& timeTo = "",
@@ -232,6 +233,10 @@ public:
     static std::string normalizeDueAt(const std::string& iso);
 
 private:
+    std::vector<ConversationTurn> searchConversationsFor(const std::string& userText, const std::string& query,
+                                                        int days, int limit, const std::string& timeFrom,
+                                                        const std::string& timeTo, size_t* forgottenHidden,
+                                                        size_t& sensitiveWithheld);
     void importOldStore(const std::string& path);
     size_t sensitiveCount(const std::string& category);
     size_t sensitiveCount(const std::string& query, const std::string& category);
