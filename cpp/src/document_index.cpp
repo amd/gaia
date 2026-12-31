@@ -3511,8 +3511,8 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
             return {{"status", "error"},
                     {"error", "No documents are attached to this chat."},
                     {"note",
-                     "Index a file only when the user names it in this message. If they ask about a "
-                     "document that isn't attached, tell them it isn't attached and that they can "
+                     "Open a file with index_document only when the user names it in this message. If "
+                     "they ask about a document that isn't attached, tell them it isn't attached and that they can "
                      "attach it; don't look for a copy on disk."}};
         }
         size_t k = static_cast<size_t>(std::clamp<long long>(args.value("top_k", 5LL), 1, 20));
