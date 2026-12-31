@@ -32,7 +32,7 @@ export function burstsFor(length: number, seed: number): Burst[] {
 /** Types `el` in, then calls `done`. Returns a stop function that shows the rest at once. */
 export function mountTypewriter(el: HTMLElement, done: () => void = () => {}): () => void {
   const still = matchMedia('(prefers-reduced-motion: reduce)').matches || document.documentElement.dataset.motion === 'paused';
-  if (still || warpElapsed() >= ARRIVE_S) {
+  if (still || warpElapsed() >= ARRIVE_S || el.matches(':focus-within')) {
     done();
     return () => {};
   }
@@ -83,8 +83,13 @@ export function mountTypewriter(el: HTMLElement, done: () => void = () => {}): (
   };
   const stop = () => {
     cancelAnimationFrame(raf);
+    el.removeEventListener('focusin', stop);
+    document.removeEventListener('gaia-motion', stop);
     show(total);
+    done();
   };
+  // A keyboard user can reach a link before its label has appeared.
+  el.addEventListener('focusin', stop, { once: true });
   document.addEventListener('gaia-motion', stop, { once: true });
   raf = requestAnimationFrame(frame);
   return stop;

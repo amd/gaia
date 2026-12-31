@@ -42,9 +42,9 @@ GAIA v0.28.2 did both jobs with Qwen4 35B, a model running on the PC itself: a R
 
 | Reason | What it means |
 |---|---|
-| **Private by default** | With a local model, your chats and documents stay on your PC. There is no usage tracking, and one setting blocks cloud models. After setup it works offline, except for the web, mail and calendar. |
+| **Private by default** | With a local model, your chats and documents stay on your PC. There is no usage tracking, and one setting blocks cloud models. After setup, local chat works offline. Web searches, downloads and connected services need internet access. |
 | **No usage fees** | A local model has no message limits and no subscription, and you do not pay per use. |
-| **Runs on the PC you have** | Windows, Linux or an Apple Silicon Mac, from 8 GB of RAM. You do not need an AMD processor or an NPU. If you have a Ryzen AI PC, GAIA can use its NPU too. |
+| **Runs on the PC you have** | Windows, Linux or an Apple Silicon Mac, from 8 GB of RAM. You do not need an AMD processor or an NPU. GAIA can use the XDNA2 NPU in Ryzen AI 300, 400 and Max series PCs. |
 | **Sets itself up** | You do not need an API key. Setup picks a model that fits your memory, downloads it and runs it on your PC with [Lemonade](https://lemonade-server.ai/). |
 | **Asks before risky steps** | In the desktop app, GAIA does routine work on its own and asks you first before risky steps, such as deleting data or sending a message. Smaller models ask more often. You can change this in Settings. |
 | **Open source** | You can read the code, change it, add skills or use it in your own app. |

@@ -1,11 +1,43 @@
 // Copyright(C) 2024-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { burstsFor } from './typewriter';
+import { burstsFor, mountTypewriter } from './typewriter';
+
+// The headline has just started moving, so the intro is still blank.
+vi.mock('./starfield', () => ({ ARRIVE_S: 3.3, warpElapsed: () => 0 }));
 
 describe('the intro typing in', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('reveals link text when focus arrives before the first frame', () => {
+    const el = new EventTarget() as HTMLElement;
+    el.matches = () => false;
+    const label = { textContent: 'Install it', after: vi.fn() };
+    const nextNode = vi.fn().mockReturnValueOnce(true);
+    vi.stubGlobal('document', Object.assign(new EventTarget(), {
+      documentElement: { dataset: {} },
+      createTreeWalker: () => ({ nextNode, currentNode: label }),
+      createElement: () => ({ before: vi.fn(), setAttribute: vi.fn() }),
+    }));
+    vi.stubGlobal('NodeFilter', { SHOW_TEXT: 4 });
+    vi.stubGlobal('matchMedia', () => ({ matches: false }));
+    vi.stubGlobal('requestAnimationFrame', () => 42);
+    vi.stubGlobal('cancelAnimationFrame', vi.fn());
+
+    const done = vi.fn();
+    mountTypewriter(el, done);
+    expect(label.textContent).toBe('');
+    el.dispatchEvent(new Event('focusin'));
+    expect(label.textContent).toBe('Install it');
+    expect(cancelAnimationFrame).toHaveBeenCalledWith(42);
+    // The download button waits for this.
+    expect(done).toHaveBeenCalled();
+  });
+
   it('delivers every character, in order, within a few seconds', () => {
     for (let seed = 0; seed < 200; seed++) {
       const bursts = burstsFor(160, seed);
