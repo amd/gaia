@@ -1146,16 +1146,30 @@ def test_github_token_never_runs_a_gh_from_the_current_folder(
 
 
 class _Response:
-    status_code = 200
-
-    def __init__(self, runs, total_count=None, workflows=None, contents=None):
-        self._runs = runs
+    def __init__(
+        self,
+        runs=None,
+        total_count=None,
+        workflows=None,
+        contents=None,
+        *,
+        status_code=200,
+        headers=None,
+        text="",
+    ):
+        self.status_code = status_code
+        self.headers = headers or {}
+        self.text = text
+        self._runs = runs or []
         self._total_count = total_count
         self._workflows = workflows
         self._contents = contents
 
     def raise_for_status(self):
-        pass
+        if self.status_code >= 400:
+            err = Exception(f"HTTP {self.status_code}")
+            err.response = self
+            raise err
 
     def json(self):
         if self._contents is not None:
@@ -1614,24 +1628,79 @@ def test_ci_status_reports_read_errors_to_stderr(monkeypatch, capsys):
     assert captured.out == ""
 
 
-def test_workflow_dir_names_returns_none_when_listing_is_forbidden_or_missing(
-    monkeypatch,
-):
+def test_workflow_dir_names_returns_none_when_listing_is_forbidden_or_missing():
     class _Resp:
-        def __init__(self, status_code):
+        def __init__(self, status_code, payload=None, headers=None, text=""):
             self.status_code = status_code
+            self._payload = payload or {}
+            self.headers = headers or {}
+            self.text = text
 
-    class _Err(Exception):
-        def __init__(self, status_code):
-            self.response = _Resp(status_code)
+        def json(self):
+            return self._payload
 
-    for status in (403, 404):
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                err = Exception(f"HTTP {self.status_code}")
+                err.response = self
+                raise err
 
-        def boom(*_args, _status=status, **_kwargs):
-            raise _Err(_status)
+    class _Client:
+        def __init__(self, response):
+            self._response = response
 
-        monkeypatch.setattr(github, "_ci_get_json", boom)
-        assert github._workflow_dir_names(object(), "amd/gaia", "main", {}) is None
+        def get(self, *_args, **_kwargs):
+            return self._response
+
+    denied = _Resp(
+        403,
+        payload={"message": "Resource not accessible by integration"},
+        headers={"x-ratelimit-remaining": "4999"},
+    )
+    assert github._workflow_dir_names(_Client(denied), "amd/gaia", "main", {}) is None
+
+    missing = _Resp(404, payload={"message": "Not Found"})
+    assert github._workflow_dir_names(_Client(missing), "amd/gaia", "main", {}) is None
+
+
+def test_ci_failures_preserves_failures_when_workflow_listing_unreadable(monkeypatch):
+    def fake_get(url, params=None, **_kwargs):
+        if url.endswith("/actions/runs") and "/actions/workflows/" not in url:
+            return _Response(_filler_runs(1), total_count=2)
+        if url.endswith("/actions/workflows"):
+            return _Response(
+                [],
+                workflows=[
+                    {
+                        "id": 1,
+                        "name": "Lint",
+                        "path": ".github/workflows/lint.yml",
+                    }
+                ],
+            )
+        if "/contents/.github/workflows" in url:
+            return _Response(
+                contents={"message": "Resource not accessible by integration"},
+                status_code=403,
+                headers={"x-ratelimit-remaining": "4999"},
+            )
+        if "/actions/workflows/1/runs" in url:
+            return _Response(
+                [
+                    _run(
+                        1,
+                        "Lint",
+                        "failure",
+                        "2026-11-05T10:00Z",
+                        path=".github/workflows/lint.yml",
+                    )
+                ],
+                total_count=1,
+            )
+        raise AssertionError(url)
+
+    _patch_http(monkeypatch, fake_get)
+    assert github.ci_failures("amd/gaia", "main", None) == ["Lint"]
 
 
 def test_an_automation_change_is_never_offered_always():

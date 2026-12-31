@@ -66,10 +66,32 @@ def _ci_get_json(
 ) -> Any:
     response = client.get(url, params=params, headers=headers, timeout=30)
     if response.status_code in (403, 429):
-        raise RuntimeError(
-            f"GitHub rate-limited the CI check (HTTP {response.status_code}). Sign "
-            "in to the gh CLI so GAIA checks with your account's higher limit."
+        remaining = str(response.headers.get("x-ratelimit-remaining", ""))
+        message = ""
+        try:
+            payload = response.json()
+            if isinstance(payload, dict):
+                message = str(payload.get("message", ""))
+        except Exception:
+            message = response.text or ""
+        rate_limited = (
+            response.status_code == 429
+            or remaining == "0"
+            or "rate limit" in message.lower()
         )
+        if rate_limited:
+            err = RuntimeError(
+                f"GitHub rate-limited the CI check (HTTP {response.status_code}). Sign "
+                "in to the gh CLI so GAIA checks with your account's higher limit."
+            )
+        else:
+            err = RuntimeError(
+                f"GitHub denied the CI check (HTTP {response.status_code})."
+            )
+        err.response = response
+        err.status_code = response.status_code
+        err.rate_limited = rate_limited
+        raise err
     response.raise_for_status()
     return response.json()
 
@@ -216,8 +238,11 @@ def _workflow_dir_names(
         )
     except Exception as exc:
         response = getattr(exc, "response", None)
-        status = getattr(response, "status_code", None)
-        if status in (403, 404):
+        status = getattr(exc, "status_code", None) or getattr(
+            response, "status_code", None
+        )
+        rate_limited = bool(getattr(exc, "rate_limited", False))
+        if status == 404 or (status == 403 and not rate_limited):
             return None
         raise
     if not isinstance(payload, list):
