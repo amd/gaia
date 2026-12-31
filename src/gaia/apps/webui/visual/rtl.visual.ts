@@ -4618,8 +4618,10 @@ test.describe('usage tips on a phone', () => {
             await page.locator('.sb-tools-toggle').tap();
             await page.locator('.sb [data-destination="usage"]').tap();
             const icons = page.locator('.usage-panel-head h2 button');
-            await expect(icons.first()).toBeVisible();
-            for (let i = 0; i < await icons.count(); i++) {
+            // "Saved by running local" shows only once a price is picked.
+            await page.locator('.usage-price-pick select').selectOption('kimi-k3');
+            await expect(icons).toHaveCount(3);
+            for (let i = 0; i < 3; i++) {
                 await icons.nth(i).scrollIntoViewIfNeeded();
                 await page.waitForTimeout(150);
                 await icons.nth(i).tap();

@@ -26,11 +26,21 @@ describe('InfoBubble', () => {
         expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
     });
 
-    it('opens for the keyboard, and Enter closes it', () => {
+    it('stays open after a mouse click, until the pointer leaves and it loses focus', () => {
+        const icon = show();
+        fireEvent.mouseEnter(icon);
+        fireEvent.click(icon, { detail: 1 });
+        fireEvent.mouseLeave(icon);
+        expect(screen.getByRole('tooltip')).toBeInTheDocument();
+        fireEvent.blur(icon);
+        expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+    });
+
+    it('opens for the keyboard, and Escape closes it', () => {
         const icon = show();
         act(() => icon.focus());
         expect(screen.getByRole('tooltip')).toBeInTheDocument();
-        fireEvent.click(icon, { detail: 0 });
+        fireEvent.keyDown(icon, { key: 'Escape' });
         expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
     });
 });
