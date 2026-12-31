@@ -4669,6 +4669,7 @@ TEST(GaiaAgentTest, ARestrictedFullPromptOnlyAsksForChecksTheToolsCanRun) {
             EXPECT_EQ(prompt.find("List named folders first") != std::string::npos, std::string(tool) == "file_search");
             EXPECT_EQ(prompt.find("check the destination and contents"), std::string::npos);
             const bool writer = std::string(tool) == "file_write" || std::string(tool) == "file_edit";
+            EXPECT_EQ(prompt.find("work on that copy") != std::string::npos, headless && writer);
             EXPECT_EQ(prompt.find("Check the returned path and write result") != std::string::npos, writer);
             EXPECT_EQ(prompt.find("Use file_write only for requested files") != std::string::npos,
                       std::string(tool) == "file_write");
@@ -4678,6 +4679,42 @@ TEST(GaiaAgentTest, ARestrictedFullPromptOnlyAsksForChecksTheToolsCanRun) {
     const auto shell = promptFor({"bash_execute"}, "full", 0, false, true).system;
     EXPECT_NE(shell.find("run the test or the program"), std::string::npos);
     EXPECT_NE(shell.find("run it, then improve it"), std::string::npos);
+}
+
+TEST(GaiaAgentTest, ARestrictedFullPromptKeepsLocalCodeAndFindsAvailableTools) {
+    Workdir w;
+    Workdir home;
+    testsupport::EnvGuard gaiaHome("GAIA_HOME");
+    gaiaHome.set(home.path.u8string());
+    testsupport::EnvGuard mode("GAIA_FAST"), dynamic("GAIA_DYNAMIC_TOOLS");
+    mode.set("0");
+    dynamic.set("1");
+    for (const bool discovery : {false, true}) {
+        SCOPED_TRACE(discovery);
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer("Hi."));
+        AgentConfig cfg = cfgFor(mock, "full");
+        cfg.featureTier = "full";
+        cfg.contextSize = 8192;
+        cfg.headless = true;
+        cfg.timeLimitSec = 600;
+        cfg.finalCheck = false;
+        cfg.allowedTools = {"file_read", "file_write", "web_fetch"};
+        if (discovery) cfg.allowedTools.insert(cfg.allowedTools.end(), {"git_*", "search_tools", "call_tool"});
+        auto options = optionsFor(w);
+        options.webTools = true;
+        CwdGuard cwd(w.path);
+        GaiaAgent agent(cfg, options);
+        agent.applyLaunchConfig();
+        agent.processQuery("Hello");
+        const std::string system = json::parse(mock.receivedBodies().at(0))["messages"][0]["content"];
+        EXPECT_NE(system.find("7. When the code you are asked to fix"), std::string::npos);
+        EXPECT_NE(system.find("work on that copy"), std::string::npos);
+        EXPECT_NE(system.find("8. This task has a time limit of 600 seconds"), std::string::npos);
+        EXPECT_EQ(system.find("Run the program and all requested checks"), std::string::npos);
+        EXPECT_EQ(system.find("find it with search_tools") != std::string::npos, discovery);
+        EXPECT_EQ(system.find("If the request needs a tool you lack") != std::string::npos, !discovery);
+    }
 }
 
 TEST(GaiaAgentTest, RestrictedFileToolsKeepPrivacyRulesWithoutOfferingGeneralFileAccess) {

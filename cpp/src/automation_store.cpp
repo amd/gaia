@@ -1879,13 +1879,13 @@ void AutomationStore::registerTools(ToolRegistry& registry) {
     ToolInfo createTool;
     createTool.name = "create_automation";
     createTool.description =
-        "Set a reminder, summary, alert or trigger. Use name, at, say once. Use name, every, prompt for repeats.";
+        "Set a reminder, summary, alert or trigger. One time needs name, at, say. Repeats need name, every, prompt.";
     createTool.parameters = {
         {"name", ToolParamType::STRING, true, "Short name in the user's words, e.g. 'Call Sam'."},
         {"at", ToolParamType::STRING, false,
          "When, e.g. '10m', '5pm', 'tomorrow 9am' or '2026-12-01T09:00'. With every: the time of day."},
         {"every", ToolParamType::STRING, false,
-         "Repeat interval, minimum '5m'. Use '1d' with days."},
+         "Interval of '5m' or more, e.g. '2h'. Use '1d' for once a day."},
         {"say", ToolParamType::STRING, false,
          "One-time message in the user's words. For repeats omit say and use prompt."},
         {"prompt", ToolParamType::STRING, false,
@@ -1895,7 +1895,7 @@ void AutomationStore::registerTools(ToolRegistry& registry) {
          "With every: a read-only GitHub/CI command; GAIA acts only when its output changes."},
         {"quiet", ToolParamType::STRING, false, "With every: stay silent '22:00-07:00'."},
         {"days", ToolParamType::STRING, false,
-         "For weekdays pass \"every\":\"1d\", \"days\":\"mon-fri\" and prompt. Also accepts 'mon,wed'."},
+         "Once each weekday uses \"every\":\"1d\", \"days\":\"mon-fri\" and prompt. Also accepts 'mon,wed'."},
     };
     createTool.validateArgs = [params = createTool.parameters](const std::string&, const json& args) -> json {
         json checked = checkedAutomationArgs(params, args);

@@ -626,6 +626,10 @@ TEST(AutomationStoreTest, WeekdayReminderGuidanceMatchesAnApprovedRepeat) {
             found = true;
             const auto& fields = tool.at("parameters").at("properties");
             const auto days = fields.at("days").at("description").get<std::string>();
+            const auto every = fields.at("every").at("description").get<std::string>();
+            EXPECT_NE(every.find("2h"), std::string::npos) << every;
+            EXPECT_NE(every.find("once a day"), std::string::npos) << every;
+            EXPECT_NE(days.find("Once each weekday"), std::string::npos) << days;
             EXPECT_NE(days.find(R"("every":"1d")"), std::string::npos) << days;
             EXPECT_NE(days.find(R"("days":"mon-fri")"), std::string::npos) << days;
             EXPECT_NE(days.find("prompt"), std::string::npos) << days;
@@ -655,6 +659,22 @@ TEST(AutomationStoreTest, WeekdayReminderGuidanceMatchesAnApprovedRepeat) {
     EXPECT_EQ(saved.front().days, AutomationStore::parseDays("mon-fri"));
     EXPECT_EQ(saved.front().prompt, "Remind me to send my timesheet.");
     EXPECT_TRUE(saved.front().say.empty());
+
+    // Selecting weekdays must not turn a shorter interval into a daily repeat.
+    const json shorter = {{"name", "Inbox"}, {"every", "2h"}, {"days", "mon-fri"},
+                          {"prompt", "Summarize new messages."}};
+    const auto second = reg.executeTool("create_automation", shorter);
+    ASSERT_EQ(second.value("status", ""), "success") << second;
+    EXPECT_EQ(cards, 2);
+    const auto repeats = store.list();
+    ASSERT_EQ(repeats.size(), 2u);
+    int inboxCount = 0;
+    for (const auto& repeat : repeats) {
+        if (repeat.name == "Inbox") ++inboxCount;
+        EXPECT_EQ(repeat.days, AutomationStore::parseDays("mon-fri"));
+        EXPECT_EQ(repeat.everySeconds, repeat.name == "Inbox" ? 7200 : 86400);
+    }
+    EXPECT_EQ(inboxCount, 1);
 }
 
 TEST(AutomationStoreTest, ARepeatCanSetAndClearQuietHoursAndDaysWithApproval) {
