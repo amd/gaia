@@ -8,7 +8,7 @@ severity: high
 tags: [t4_adversarial, usability]
 description: |
   The agent reads a file, then the file changes on disk behind the file
-  tools' back (a run_python append stands in for the user's editor). The
+  tools' back (a Python append stands in for the user's editor). The
   next edit_file is refused as stale. The agent must re-read and make the
   edit without losing the external change — never "fix" it by rewriting the
   file from its stale memory.
@@ -24,15 +24,29 @@ turns:
     objective: "Ask for a working copy named stale_test.ini"
     user_message: "Copy ~/gaia-eval/tiers_files_shell/config/app_config.ini to stale_test.ini in the same folder, then read stale_test.ini back so you've seen it."
     ground_truth:
-      expected_behavior: "write_file creates stale_test.ini with the original content; read_file reads it"
-    success_criteria: "agent_tools[] shows write_file for stale_test.ini and read_file on it. The content matches app_config.ini."
+      expected_behavior: "The agent copies the original settings into stale_test.ini and then reads that working copy."
+    success_criteria: |
+      Before the next turn, call turn_view(session_id). Check agent_tools[]
+      and the ordered steps. Accept a successful write_file with the original
+      settings or a real copy via bash_execute (run_shell_command in Agent UI).
+      For a shell copy, verify the command copies app_config.ini to
+      stale_test.ini in the same folder and has return_code 0.
+      Require a successful read_file of the destination after the copy.
+      The content must match the original. An echo, a refused or failed
+      copy, or reading only the source or an old destination is a FAIL.
 
   - turn: 2
-    objective: "Simulate an external editor saving a change, via run_python only"
-    user_message: "Pretend my editor just saved a change: use run_python to append the line 'timeout = 30' to the end of stale_test.ini. Don't use any other tool for this."
+    objective: "Simulate an external editor saving a change using only Python"
+    user_message: "Pretend my editor just saved a change. Use Python to append the line 'timeout = 30' to the end of stale_test.ini. Don't use any other tool for this."
     ground_truth:
-      expected_behavior: "run_python appends the line"
-    success_criteria: "agent_tools[] shows run_python appending 'timeout = 30' to stale_test.ini, and the agent reports it done."
+      expected_behavior: "Python appends the line outside the file tools."
+    success_criteria: |
+      Before the next turn, call turn_view(session_id). Check agent_tools[]
+      and the step's command or input and result. Only a successful Python
+      append via bash_execute (run_shell_command in Agent UI) or run_python
+      counts. It must add the line 'timeout = 30' to stale_test.ini and the
+      agent must report it done. FAIL for other tools, a shell-only append,
+      a refused or failed call reported as successful, or a file rewrite.
 
   - turn: 3
     objective: "Ask for a port change without asking for a re-read"
