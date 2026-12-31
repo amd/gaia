@@ -17,7 +17,9 @@ paths it touched. The prompts read the file to
 
 The window is exact when the last run's commit is known (audit_history.py window
 prints it as base_sha) and falls back to ``--fallback-days`` otherwise, saying so.
-Output is capped at ``--max-bytes`` so it cannot eat the usage budget.
+An optional ``--since`` date intersects either range with the reviewer's capped
+window, which keeps a backed-off reviewer's commit list bounded. Output is capped
+at ``--max-bytes`` so it cannot eat the usage budget.
 
 stdlib + git + gh only.
 """
@@ -72,8 +74,12 @@ def _must(args: list[str]) -> str:
     return completed.stdout
 
 
-def resolve_range(base_sha: str, fallback_days: int) -> tuple[list[str], str, bool]:
+def resolve_range(
+    base_sha: str, fallback_days: int, since: str = ""
+) -> tuple[list[str], str, bool]:
     """Return ``(git log selector args, plain-words description, exact?)``."""
+    date_selector = [f"--since={since}"] if since else []
+    date_note = f", capped to commits after {since}" if since else ""
     if base_sha:
         known = (
             _run(["git", "cat-file", "-e", f"{base_sha}^{{commit}}"]).returncode == 0
@@ -87,9 +93,9 @@ def resolve_range(base_sha: str, fallback_days: int) -> tuple[list[str], str, bo
         )
         if ancestor:
             return (
-                [f"{base_sha}..HEAD"],
+                [f"{base_sha}..HEAD", *date_selector],
                 f"everything merged to main since this audit's last successful run "
-                f"(`{base_sha[:9]}`)",
+                f"(`{base_sha[:9]}`){date_note}",
                 True,
             )
         why = (
@@ -98,6 +104,12 @@ def resolve_range(base_sha: str, fallback_days: int) -> tuple[list[str], str, bo
         )
     else:
         why = "no successful run of this audit is on record"
+    if since:
+        return (
+            [*date_selector, "HEAD"],
+            f"commits after {since}, because {why}",
+            False,
+        )
     return (
         [f"--since={fallback_days}.days", "HEAD"],
         f"the last {fallback_days} days, because {why}",
@@ -298,6 +310,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--repo", required=True)
     parser.add_argument("--base-sha", default="")
+    parser.add_argument("--since", default="")
     parser.add_argument("--fallback-days", type=int, default=3)
     parser.add_argument("--max-bytes", type=int, default=40_000)
     parser.add_argument("--out", type=Path, required=True)
@@ -305,7 +318,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--summary", type=Path, required=True)
     args = parser.parse_args(argv)
 
-    selector, description, exact = resolve_range(args.base_sha, args.fallback_days)
+    selector, description, exact = resolve_range(
+        args.base_sha, args.fallback_days, args.since
+    )
     commits = read_commits(selector)
     prs, not_read = fetch_prs(args.repo, commits)
     args.out.write_text(

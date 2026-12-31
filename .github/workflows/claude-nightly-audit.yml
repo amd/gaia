@@ -291,7 +291,8 @@ jobs:
       # What merged since each reviewer last completed a run, deterministically, so
       # no lens spends turns reconstructing it. Bounded (30 KB) per reviewer so five
       # sessions reading it stay cheap. Exact when the last completed run's commit is
-      # known; otherwise the last 3 days, and the summary says so. See
+      # known; otherwise the last 3 days, and the summary says so. The per-reviewer
+      # since value also caps the exact range during back-off. See
       # scripts/audit/recent_changes.py.
       - name: Collect recent changes on main
         if: steps.scope.outputs.skip != 'true'
@@ -299,16 +300,19 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           DIMENSIONS_JSON: ${{ steps.dims.outputs.dimensions }}
           BASE_SHA_BY_DIMENSION: ${{ steps.scope.outputs.base_sha_by_dimension }}
+          SINCE_BY_DIMENSION: ${{ steps.scope.outputs.since_by_dimension }}
         run: |
           set -euo pipefail
           python3 - <<'PY'
           import json, os, subprocess, sys
           dims = json.loads(os.environ["DIMENSIONS_JSON"])
           base_by_dim = json.loads(os.environ["BASE_SHA_BY_DIMENSION"])
+          since_by_dim = json.loads(os.environ["SINCE_BY_DIMENSION"])
           repo = os.environ["GITHUB_REPOSITORY"]
           summary = os.environ["GITHUB_STEP_SUMMARY"]
           for dim in dims:
               base_sha = base_by_dim.get(dim, "")
+              since = since_by_dim.get(dim, "")
               args = [
                   sys.executable, "scripts/audit/recent_changes.py",
                   "--repo", repo,
@@ -319,6 +323,8 @@ jobs:
                   "--paths-out", f"changed-paths-{dim}.txt",
                   "--summary", summary,
               ]
+              if since:
+                  args += ["--since", since]
               subprocess.run(args, check=True)
           PY
       - name: Upload the recent-changes context

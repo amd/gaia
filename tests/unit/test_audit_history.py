@@ -555,6 +555,56 @@ def test_deep_backoff_not_reset_by_normal_failures(hist):
     assert retried["docs"]["mode"] == "deep"
 
 
+def test_deep_backoff_starts_after_an_all_reviewer_cutoff_night(hist):
+    dimensions = ["correctness", "docs", "tests", "features"]
+    history = [
+        audit_run(
+            day,
+            conclusions={dim: ("failure", "deep") for dim in dimensions},
+            synthesize="success",
+        )
+        for day in (13, 12, 11)
+    ]
+    history.append(
+        audit_run(
+            1,
+            conclusions={dim: ("success", "deep") for dim in dimensions},
+        )
+    )
+
+    records = hist.reviewer_records(history, dimensions)
+    assert all(record["deep_failures"] == 3 for record in records.values())
+    assert all(record["failures"] == 0 for record in records.values())
+
+    windows = hist.resolve_windows(
+        datetime(2026, 10, 17, 10, 47, tzinfo=timezone.utc),
+        "auto",
+        "",
+        history,
+        dimensions,
+        DEEP_EVERY,
+    )
+    assert all(window["mode"] == "normal" for window in windows.values())
+    assert all("backing off" in window["reason"] for window in windows.values())
+    assert all(window["since"].startswith("2026-10-10") for window in windows.values())
+    assert all(window["base_sha"] == "sha-10-01" for window in windows.values())
+
+
+def test_an_all_reviewer_cutoff_without_synthesis_does_not_start_backoff(hist):
+    dimensions = ["correctness", "docs", "tests", "features"]
+    history = [
+        audit_run(
+            day,
+            conclusions={dim: ("failure", "deep") for dim in dimensions},
+            synthesize=None,
+        )
+        for day in (13, 12, 11)
+    ]
+
+    records = hist.reviewer_records(history, dimensions)
+    assert all(record["deep_failures"] == 0 for record in records.values())
+
+
 def test_window_cli_supports_dimensions(hist, tmp_path):
     history = [
         audit_run(

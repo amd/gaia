@@ -832,6 +832,19 @@ def test_scope_passes_dimensions_from_dims_output(nightly: dict):
     assert '["correctness"' not in run
 
 
+def test_recent_changes_receives_each_reviewers_since_window(nightly: dict):
+    step = next(
+        s for s in _steps(nightly) if s.get("name") == "Collect recent changes on main"
+    )
+    env = step.get("env", {})
+    run = str(step.get("run", ""))
+    assert "SINCE_BY_DIMENSION" in env
+    assert "steps.scope.outputs.since_by_dimension" in str(env)
+    assert 'since_by_dim = json.loads(os.environ["SINCE_BY_DIMENSION"])' in run
+    assert "if since:" in run
+    assert 'args += ["--since", since]' in run
+
+
 def test_a_cutoff_lens_fails_after_uploading_its_findings(nightly: dict):
     steps = list(_steps(nightly))
     upload = next(i for i, s in enumerate(steps) if s.get("name") == "Upload findings")

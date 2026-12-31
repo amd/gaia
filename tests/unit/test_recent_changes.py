@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import re
 import subprocess
 import sys
@@ -139,6 +140,66 @@ def test_the_window_starts_exactly_at_the_last_runs_commit(
     assert "#1 " not in text
     assert paths.splitlines() == ["docs/guides/chat.mdx", "src/gaia/llm/b.py"]
     assert "Audit window is approximate" not in capsys.readouterr().out
+
+
+def test_an_explicit_since_cap_truncates_an_exact_base_range(
+    rc, repo, tmp_path, monkeypatch
+):
+    _, shas = repo
+    stub_gh(rc, monkeypatch)
+    text, paths, _ = run_main(
+        rc,
+        tmp_path,
+        "--base-sha",
+        shas[0],
+        "--since",
+        "2030-01-01T00:00:00Z",
+    )
+    assert "0 commit(s)" in text
+    assert "capped to commits after 2030-01-01" in text
+    assert paths == ""
+
+
+def test_since_cap_keeps_recent_commits_and_drops_the_old_base_window(
+    rc, tmp_path, monkeypatch
+):
+    root = tmp_path / "dated-repo"
+    root.mkdir()
+
+    def dated_commit(name: str, date: str) -> str:
+        (root / name).write_text(name, encoding="utf-8")
+        git(root, "add", ".")
+        env = {
+            **os.environ,
+            "GIT_AUTHOR_DATE": date,
+            "GIT_COMMITTER_DATE": date,
+        }
+        subprocess.run(
+            ["git", "commit", "-q", "-m", f"{name} (#{len(name)})"],
+            cwd=root,
+            check=True,
+            env=env,
+        )
+        return git(root, "rev-parse", "HEAD")
+
+    git(root, "init", "-q", "-b", "main")
+    git(root, "config", "user.email", "t@example.com")
+    git(root, "config", "user.name", "t")
+    old_sha = dated_commit("old", "2026-09-01T00:00:00Z")
+    middle_sha = dated_commit("middle", "2026-10-01T00:00:00Z")
+    new_sha = dated_commit("new", "2026-10-10T00:00:00Z")
+    monkeypatch.chdir(root)
+
+    selector, _, exact = rc.resolve_range(old_sha, 3, "2026-09-15T00:00:00Z")
+    assert exact is True
+    commits = rc.read_commits(selector)
+    assert [commit["sha"] for commit in commits] == [new_sha, middle_sha]
+
+    for base_sha in ("", "0" * 40):
+        selector, _, exact = rc.resolve_range(base_sha, 3, "2026-09-15T00:00:00Z")
+        assert exact is False
+        commits = rc.read_commits(selector)
+        assert [commit["sha"] for commit in commits] == [new_sha, middle_sha]
 
 
 def test_a_missing_last_run_falls_back_and_says_so(
