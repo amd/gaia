@@ -2486,7 +2486,7 @@ def _check_existing_registration(
     if (header, prefix) != (entry["auth_header_name"], entry["auth_header_prefix"]):
         raise ProviderError(
             f"Lemonade already has {name} set up with the key header {header!r} "
-            f"and {prefix!r} before the key. Under \"Another OpenAI-compatible "
+            f'and {prefix!r} before the key. Under "Another OpenAI-compatible '
             'API", enter the same under Key header, or use another name.',
             409,
         )
@@ -2532,9 +2532,12 @@ def _connect_with_lemonades_key(
 ) -> Dict[str, Any]:
     """Connect a just-saved provider with the key Lemonade has; GAIA sends none."""
     from gaia.connectors.errors import ConnectorsError
+    from gaia.connectors.store import retry_keyring
     from gaia.llm.cloud_keys import CloudKeyError
 
     provider = entry["id"]
+    # The user just asked, so the key store may prompt again.
+    retry_keyring()
     try:
         # A key left from an earlier add would later be sent to this address.
         _forget_saved_key(provider)
@@ -2544,8 +2547,9 @@ def _connect_with_lemonades_key(
             status_code=503,
             detail=(
                 f"GAIA could not remove an old saved key for {entry['name']} from "
-                "the OS credential store, so the provider was not added. Unlock "
-                "the credential store, then try again. GAIA's log says why."
+                "the OS credential store, so the provider was not added. Make "
+                "sure the credential store is available and unlocked, then try "
+                "again."
             ),
         ) from e
     try:
@@ -2640,11 +2644,12 @@ def _undo_add(
             _unregister(provider, key_only=existing is not None)
 
     in_lemonade = "its key in Lemonade" if existing else "its registration in Lemonade"
+    entry_step = "its entry in config.json"
     left = []
     for label, step in (
         (in_lemonade, undo_in_lemonade),
         ("its saved key", lambda: _forget_saved_key(provider)),
-        ("its entry in config.json", lambda: forget(provider)),
+        (entry_step, lambda: forget(provider)),
         # Last: the registration above needs this yes to reach the user's server.
         (
             "your permission to set it up on your Lemonade Server",
@@ -2658,6 +2663,9 @@ def _undo_add(
             left.append(label)
     if not left:
         return None
+    if entry_step not in left:
+        # The provider is no longer listed, so there is nothing to remove in Settings.
+        return f"GAIA could not remove {', '.join(left)}; GAIA's log says why."
     return (
         f"GAIA could not remove {', '.join(left)}; remove the provider under "
         "Settings > Models > Model provider."
@@ -2834,7 +2842,11 @@ def _refreshed(provider: str) -> Dict[str, Any]:
     dependencies=[Depends(require_ui_header)],
 )
 def refresh_provider_models(provider: str) -> Dict[str, Any]:
-    """Re-query a connected cloud provider's model list via Lemonade and return it."""
+    """Return a connected cloud provider's current model list from Lemonade.
+
+    A key GAIA has is sent again, so Lemonade asks the provider afresh. On a key
+    only Lemonade has, this lists the models Lemonade already found.
+    """
     _known(provider)
     if provider == LOCAL:
         raise HTTPException(status_code=422, detail="Local models need no refresh.")

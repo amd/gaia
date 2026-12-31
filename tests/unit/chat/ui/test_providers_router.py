@@ -16,10 +16,13 @@ import threading
 import time
 from pathlib import Path
 
+import keyring
 import pytest
 import requests
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from keyring.backends.fail import Keyring as FailKeyring
+from keyring.backends.null import Keyring as NullKeyring
 
 from gaia import config as config_mod
 from gaia.connectors import credential_wait
@@ -3921,8 +3924,60 @@ def test_a_blank_add_fails_when_an_old_key_cannot_be_removed(client, lemonade, k
     assert resp.status_code == 503
     assert "old saved key for Mistral" in resp.json()["detail"]
     assert "raw OS text" not in resp.text
+    assert "remove the provider" not in resp.json()["detail"]
     assert _writes(lemonade) == []
     assert "cloud_providers" not in _saved_config()
+
+
+@pytest.fixture
+def real_store(monkeypatch, tmp_path):
+    """GAIA's real key code on the keyring backend a test picks, with its own vault."""
+    monkeypatch.setenv("GAIA_VAULT_FILE", str(tmp_path / "vault.enc"))
+
+    def use(backend):
+        monkeypatch.setattr(keyring.core, "_keyring_backend", backend)
+        return tmp_path / "vault.enc"
+
+    return use
+
+
+@pytest.mark.parametrize("backend", [FailKeyring, NullKeyring])
+@pytest.mark.parametrize("registered", [True, False])
+def test_a_blank_add_works_without_a_credential_store(
+    client, lemonade, real_store, backend, registered
+):
+    real_store(backend())
+    if registered:
+        _lemonade_has(lemonade, env_var_set=True, models_discovered=1)
+    else:
+        lemonade.env_keys["mistral"] = 1
+    resp = client.post("/api/providers", json=BLANK_ADD)
+    assert resp.status_code == 200, resp.text
+    assert "cloud/auth" not in lemonade.paths("POST")
+
+
+def test_a_blank_add_is_refused_when_the_vault_cannot_be_opened(
+    client, lemonade, real_store
+):
+    """A vault file may hold an old key, so no store is not the same as no key."""
+    real_store(FailKeyring()).write_bytes(b"sealed")
+    _lemonade_has(lemonade, env_var_set=True, models_discovered=1)
+    resp = client.post("/api/providers", json=BLANK_ADD)
+    assert resp.status_code == 503
+    assert "old saved key for Mistral" in resp.json()["detail"]
+    assert "cloud_providers" not in _saved_config()
+
+
+def test_a_blank_add_asks_a_dismissed_key_store_again(
+    client, lemonade, keys, monkeypatch
+):
+    asked = []
+    monkeypatch.setattr(
+        "gaia.connectors.store.retry_keyring", lambda: asked.append(True)
+    )
+    _lemonade_has(lemonade, env_var_set=True, models_discovered=1)
+    assert client.post("/api/providers", json=BLANK_ADD).status_code == 200
+    assert asked == [True]
 
 
 def test_no_add_error_shows_a_password_in_the_address(client, lemonade, keys):
