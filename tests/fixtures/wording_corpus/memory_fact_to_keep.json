@@ -189,6 +189,36 @@
       "expected": "",
       "note": "The deterministic forced-save shape is ASCII and English-only; this ordinary non-English request is intentionally left to the model rather than force-saved.",
       "note_kind": "boundary"
+    },
+    {
+      "id": "en-ide-zed",
+      "lang": "en",
+      "message": "Remember that my favorite IDE is Zed.",
+      "expected": "my favorite IDE is Zed"
+    },
+    {
+      "id": "en-standup-time",
+      "lang": "en",
+      "message": "Please remember that our standup is at 9:15.",
+      "expected": "our standup is at 9:15"
+    },
+    {
+      "id": "en-tea-over-coffee",
+      "lang": "en",
+      "message": "Keep in mind that I prefer tea over coffee.",
+      "expected": "I prefer tea over coffee"
+    },
+    {
+      "id": "en-book-dune",
+      "lang": "en",
+      "message": "My favorite book is Dune. Please remember that.",
+      "expected": "My favorite book is Dune"
+    },
+    {
+      "id": "en-sprint-end",
+      "lang": "en",
+      "message": "Remember that my team's sprint ends next Tuesday.",
+      "expected": "my team's sprint ends next Tuesday"
     }
   ]
 }

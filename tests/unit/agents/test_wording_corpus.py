@@ -146,12 +146,19 @@ def test_corpus_cannot_silently_shrink_or_duplicate():
                 }, f"{kind}:{case['id']} has invalid note_kind {note_kind!r}"
         for case in non_english:
             assert isinstance(case.get("note"), str) and case["note"].strip(), (
-                f"{kind}:{case['id']} must state whether it is a positive trigger "
-                "or an intentional English-only boundary"
+                f"{kind}:{case['id']} must state whether it is supported, an "
+                "intentional boundary, or a known gap"
             )
-            assert (
-                case.get("note_kind") == "boundary"
-            ), f"{kind}:{case['id']} non-English boundary needs note_kind=boundary"
+            if _is_positive(kind, case):
+                assert case.get("note_kind") == "supported", (
+                    f"{kind}:{case['id']} positive non-English coverage needs "
+                    "note_kind=supported"
+                )
+            else:
+                assert case.get("note_kind") in {"boundary", "known_gap"}, (
+                    f"{kind}:{case['id']} negative non-English coverage needs "
+                    "note_kind=boundary or known_gap"
+                )
 
         ids = [case["id"] for case in cases]
         assert len(ids) == len(set(ids)), f"duplicate ids in {kind}"

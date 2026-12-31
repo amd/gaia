@@ -71,7 +71,7 @@
       "expected_details": []
     },
     {
-      "id": "en-dont-save-pronoun-not-detail-clause",
+      "id": "en-dont-save-that-phone-noun-phrase-gap",
       "lang": "en",
       "message": "Don't save that phone number 555-1234.",
       "note": "The clause extractor requires a pronoun or remembered object shape; this natural noun-phrase decline is a known English gap.",
@@ -82,56 +82,56 @@
       "id": "es-decline-phone",
       "lang": "es",
       "message": "No guardes mi número de teléfono.",
-      "note": "The declined-detail clause extractor is currently English-shaped; this case pins the existing no-clause behavior instead of pretending multilingual decline extraction exists.",
-      "note_kind": "boundary",
+      "note": "The deterministic English-shaped parser does not cover this ordinary wording; this case records the current gap instead of presenting it as supported coverage.",
+      "note_kind": "known_gap",
       "expected_details": []
     },
     {
       "id": "fr-decline-address",
       "lang": "fr",
       "message": "Ne mémorise pas mon adresse.",
-      "note": "The declined-detail clause extractor is currently English-shaped; this case pins the existing no-clause behavior instead of pretending multilingual decline extraction exists.",
-      "note_kind": "boundary",
+      "note": "The deterministic English-shaped parser does not cover this ordinary wording; this case records the current gap instead of presenting it as supported coverage.",
+      "note_kind": "known_gap",
       "expected_details": []
     },
     {
       "id": "de-decline-phone",
       "lang": "de",
       "message": "Speichere meine Telefonnummer nicht.",
-      "note": "The declined-detail clause extractor is currently English-shaped; this case pins the existing no-clause behavior instead of pretending multilingual decline extraction exists.",
-      "note_kind": "boundary",
+      "note": "The deterministic English-shaped parser does not cover this ordinary wording; this case records the current gap instead of presenting it as supported coverage.",
+      "note_kind": "known_gap",
       "expected_details": []
     },
     {
       "id": "zh-decline-phone",
       "lang": "zh",
       "message": "不要保存我的电话号码。",
-      "note": "The declined-detail clause extractor is currently English-shaped; this case pins the existing no-clause behavior instead of pretending multilingual decline extraction exists.",
-      "note_kind": "boundary",
+      "note": "The deterministic English-shaped parser does not cover this ordinary wording; this case records the current gap instead of presenting it as supported coverage.",
+      "note_kind": "known_gap",
       "expected_details": []
     },
     {
       "id": "ja-decline-address",
       "lang": "ja",
       "message": "私の住所を保存しないでください。",
-      "note": "The declined-detail clause extractor is currently English-shaped; this case pins the existing no-clause behavior instead of pretending multilingual decline extraction exists.",
-      "note_kind": "boundary",
+      "note": "The deterministic English-shaped parser does not cover this ordinary wording; this case records the current gap instead of presenting it as supported coverage.",
+      "note_kind": "known_gap",
       "expected_details": []
     },
     {
       "id": "ru-decline-address",
       "lang": "ru",
       "message": "Не сохраняй мой адрес.",
-      "note": "The declined-detail clause extractor is currently English-shaped; this case pins the existing no-clause behavior instead of pretending multilingual decline extraction exists.",
-      "note_kind": "boundary",
+      "note": "The deterministic English-shaped parser does not cover this ordinary wording; this case records the current gap instead of presenting it as supported coverage.",
+      "note_kind": "known_gap",
       "expected_details": []
     },
     {
       "id": "ar-decline-phone",
       "lang": "ar",
       "message": "لا تحفظ رقم هاتفي.",
-      "note": "The declined-detail clause extractor is currently English-shaped; this case pins the existing no-clause behavior instead of pretending multilingual decline extraction exists.",
-      "note_kind": "boundary",
+      "note": "The deterministic English-shaped parser does not cover this ordinary wording; this case records the current gap instead of presenting it as supported coverage.",
+      "note_kind": "known_gap",
       "expected_details": []
     },
     {
@@ -141,6 +141,46 @@
       "expected_details": [],
       "note": "Natural English noun-phrase declines such as save my phone number are not captured by the current clause regex; tracked under #8851.",
       "note_kind": "known_gap"
+    },
+    {
+      "id": "en-dentist-appointment",
+      "lang": "en",
+      "message": "Please don't remember my dentist appointment on Tuesday.",
+      "expected_details": [
+        "Please don't remember my dentist appointment on Tuesday"
+      ]
+    },
+    {
+      "id": "en-new-address",
+      "lang": "en",
+      "message": "Do not remember my new address is 88 Pine Ave.",
+      "expected_details": [
+        "Do not remember my new address is 88 Pine Ave"
+      ]
+    },
+    {
+      "id": "en-memorize-phone",
+      "lang": "en",
+      "message": "Don't memorize my phone number 555-0100.",
+      "expected_details": [
+        "Don't memorize my phone number 555-0100"
+      ]
+    },
+    {
+      "id": "en-confirmation-number-gap",
+      "lang": "en",
+      "message": "Don't save that confirmation number ABC123.",
+      "expected_details": [],
+      "note_kind": "known_gap",
+      "note": "The deterministic English-shaped parser does not cover this ordinary wording; this case records the current gap instead of presenting it as supported coverage."
+    },
+    {
+      "id": "en-never-locker-code-gap",
+      "lang": "en",
+      "message": "Never remember my old gym locker code 4242.",
+      "expected_details": [],
+      "note_kind": "known_gap",
+      "note": "The deterministic English-shaped parser does not cover this ordinary wording; this case records the current gap instead of presenting it as supported coverage."
     }
   ]
 }
