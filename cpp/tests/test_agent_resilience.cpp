@@ -5692,7 +5692,9 @@ TEST(AgentHeadlessChecks, ACheckThatChangesNothingDeliversTheAnswerItChecked) {
 TEST(AgentHeadlessChecks, AFileCheckAloneDoesNotReplaceTheRequestedDetails) {
     const std::string answer = "first.txt uses port 8080. second.txt uses port 9090.";
     const std::string correction = "Verified: first.txt uses port 8080. second.txt uses port 8081.";
-    for (const std::string receipt : {"Verified: both files exist.", "Verified: the file exists", "Checked and confirmed"}) {
+    for (const std::string receipt : {"Verified: both files exist.", "Verified: the file exists", "Checked and confirmed",
+                                      "Looks good.", "All good!", "Everything checks out.", "No changes needed.",
+                                      "No corrections are needed.", "Confirmed.", "Verified.", "Both files exist."}) {
         for (const std::string& reply : {std::string("ANSWER STANDS"), correction, receipt}) {
             bench::MockLlmServer mock;
             mock.pushResponse(call("c1", "add", R"({"a":1})"));
@@ -5717,6 +5719,8 @@ TEST(AgentHeadlessChecks, AFileCheckAloneDoesNotReplaceTheRequestedDetails) {
 
 TEST(AgentHeadlessChecks, ACorrectionAfterTheCheckIsDelivered) {
     for (const std::string reply : {"The total is 43, not 42.", "My answer stands corrected: 43.",
+                                    "Looks good, except the second port is 8181.", "Confirmed: total is 43.",
+                                    "No.", "Correct.", "Both files are empty.", "Both files exist, but one is blank.",
                                     "Verified: only one file exists.", "Verified: the file exists, but it is empty."}) {
         bench::MockLlmServer mock;
         mock.pushResponse(call("c1", "add", R"({"a":1})"));

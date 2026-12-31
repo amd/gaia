@@ -2902,11 +2902,14 @@ CheckVerdict readCheckVerdict(const std::string& reply) {
         return words;
     };
     if (wordsOf(reply) == kAnswerStands) return CheckVerdict::Stands;
-    // Some models answer the private check with just a receipt. It could be a correction,
-    // so ask once instead of dropping either message. Never match a named file or new value.
+    // Some models answer the private check with just a receipt. Ask once
+    // instead of dropping either message. Only accept a whole confirmation:
+    // "Looks good, except ..." or a new value may be a correction.
     if (reply.size() <= 96) {
         static const std::regex confirmation(
-            R"(^\s*(?:(?:verified|checked|confirmed)\s*:\s*(?:the file exists|(?:the|both|all) files exist)|checked and confirmed)[.!]?\s*$)",
+            R"(^\s*(?:(?:(?:verified|checked|confirmed)\s*:\s*)?(?:the file exists|(?:the|both|all) files exist)|)"
+            R"(verified|checked|confirmed|checked and confirmed|looks good|all good|everything checks out|)"
+            R"(no (?:changes|corrections) (?:are )?needed)[.!]?\s*$)",
             std::regex::icase);
         if (std::regex_match(reply, confirmation)) return CheckVerdict::Confirmation;
     }
