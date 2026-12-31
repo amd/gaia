@@ -7,8 +7,8 @@ Agent UI to answer its permission prompts, and each one would wait out the
 product's 10-minute bound. :class:`ScenarioBackend` plays that user: it
 watches the scenario's turns through the same turn control the Agent UI MCP
 server exposes (``answer_prompt``) and answers every prompt at once under the
-scenario's ``setup.approve_prompts`` (deny unless the scenario says the user
-would allow the tool).
+scenario's policy. A tool can be approved for the whole scenario or for
+a particular scripted turn. Other prompts are denied.
 
 When the driver stops, for any reason, it also stops whatever the scenario
 left running on the backend and waits for the chat slot to free up, so the
@@ -52,15 +52,15 @@ def approved_tools(scenario_data: dict) -> List[str]:
     return list((scenario_data.get("setup") or {}).get("approve_prompts") or [])
 
 
-def validate_approve_prompts(value: Any) -> Optional[str]:
-    """Why ``setup.approve_prompts`` is malformed, or None when it is fine."""
+def validate_approve_prompts(value: Any, owner: str = "setup") -> Optional[str]:
+    """Explain why a scenario or turn approval list is malformed."""
     if value is None:
         return None
     if not isinstance(value, list) or not all(
         isinstance(t, str) and t.strip() for t in value
     ):
         return (
-            "setup.approve_prompts must be a list of tool names whose permission "
+            f"{owner}.approve_prompts must be a list of tool names whose permission "
             "prompts the simulated user approves, e.g. ['write_file']; every "
             "other prompt is denied"
         )
@@ -81,6 +81,15 @@ class ScenarioBackend:
         self.backend_url = backend_url.rstrip("/")
         self.scenario_id = scenario_data["id"]
         self.approve = approved_tools(scenario_data)
+        self._turn_approvals = {
+            turn["turn"]: (turn["user_message"], turn["approve_prompts"])
+            for turn in scenario_data.get("turns", [])
+            if turn.get("approve_prompts")
+        }
+        self._turn_tools = {
+            tool for _, tools in self._turn_approvals.values() for tool in tools
+        }
+        self._approval_error: Optional[str] = None
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
@@ -167,12 +176,54 @@ class ScenarioBackend:
             if pending.get("confirm_id"):
                 self._answer(session_id, pending)
 
+    def _decision(self, session_id: str, tool: str) -> tuple:
+        if tool not in self._turn_tools:
+            return decide(tool, self.approve)
+
+        # Count user messages, not prompts. A turn can have no prompts,
+        # several prompts, or a retry of the same prompt.
+        if (
+            session_id in self._sessions_before
+            or self._title(session_id) != f"{EVAL_SESSION_PREFIX}{self.scenario_id}"
+        ):
+            return DENY, "the prompt belongs to a different evaluation session"
+        try:
+            page = self._get(f"/sessions/{session_id}/messages", limit=10000)
+        except requests.RequestException as exc:
+            self._approval_error = (
+                f"Could not verify the turn for {tool} ({type(exc).__name__})"
+            )
+            return DENY, self._approval_error
+
+        messages = page.get("messages") if isinstance(page, dict) else None
+        if (
+            not isinstance(messages, list)
+            or not messages
+            or len(messages) != page.get("total")
+            or not all(isinstance(m, dict) and m.get("role") for m in messages)
+            or messages[-1]["role"] != "user"
+        ):
+            self._approval_error = f"Incomplete turn history for {tool}"
+            return DENY, self._approval_error
+
+        number = sum(m["role"] == "user" for m in messages)
+        rule = self._turn_approvals.get(number)
+        if not rule or tool not in rule[1]:
+            return DENY, f"the scenario does not approve {tool} on turn {number}"
+        if messages[-1].get("content") != rule[0]:
+            self._approval_error = (
+                f"Turn {number} did not match the scripted request for {tool}"
+            )
+            return DENY, self._approval_error
+        return ALLOW, f"the scenario's user approves {tool} on turn {number}"
+
     def _answer(self, session_id: str, pending: Dict[str, Any]) -> None:
         confirm_id = pending["confirm_id"]
         with self._lock:
             record = self._by_confirm_id.get(confirm_id)
-            if record is None:
-                decision, reason = decide(pending.get("tool") or "", self.approve)
+        if record is None:
+            decision, reason = self._decision(session_id, pending.get("tool") or "")
+            with self._lock:
                 record = {
                     "session_id": session_id,
                     "tool": pending.get("tool"),
@@ -185,8 +236,8 @@ class ScenarioBackend:
                 }
                 self._by_confirm_id[confirm_id] = record
                 self._prompts.append(record)
-            elif record["delivered"] or record.get("gone"):
-                return
+        elif record["delivered"] or record.get("gone"):
+            return
         reply = self._registry.answer_prompt(session_id, confirm_id, record["decision"])
         with self._lock:
             if reply.get("status") == "ok":
@@ -249,6 +300,9 @@ class ScenarioBackend:
                 "scenario measured the harness, not the agent. Check that the "
                 "backend accepts POST /api/chat/confirm-tool."
             )
+        elif self._approval_error:
+            result["status"] = "INFRA_ERROR"
+            result["error"] = self._approval_error
         if not result.get("turns") and result.get("status") not in ("PASS", "FAIL"):
             self._recover_turns(result)
 

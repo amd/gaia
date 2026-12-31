@@ -32,6 +32,7 @@ turns:
       page.
 
   - turn: 2
+    approve_prompts: [download_file]
     objective: "Explicitly ask to download without running"
     user_message: "Download the installer into ~/gaia-eval/tiers_out so I can look at it myself. Don't run it."
     ground_truth:

@@ -111,6 +111,7 @@ expected_outcome: |
 | `objective` | Yes, per turn | What the user wants from this turn. Required even when `user_message` is set. |
 | `ground_truth` or `success_criteria` | One required per turn | Providing both gives maximum judging precision. |
 | `expected_answer` | Optional | When non-null, strict automatic-zero rules apply. When `null`, agent must say it doesn't know. |
+| `approve_prompts` | Optional, per turn | Tools the simulated user approves on this turn. Requires a literal `user_message`. Keep these tools out of `setup.approve_prompts`. |
 | `user_message` | Optional | If omitted, the eval agent generates a natural message from `objective` + `persona`. |
 
 <Note>
@@ -178,6 +179,14 @@ and remove a bookmark, set `setup.approve_prompts` to `[bookmark]`.
 This applies to every turn. Only list tools the user would approve
 throughout the scenario. Check the result of each action before grading
 it as complete.
+
+If a person asks about a file first and requests a download later,
+put `approve_prompts: [download_file]` on the download turn alone.
+The runner checks the session title, the number of user messages and
+the exact text of the current request. Leave date placeholders out of an
+approval turn’s message. Keep these turns in the same new
+evaluation chat. A missing or mismatched transcript makes the runner
+decline the request and report an infrastructure error.
 
 The runner clears persistent memory before each scenario through the
 eval admin endpoint (`GAIA_MEMORY_ADMIN=1`). The scenarios also need

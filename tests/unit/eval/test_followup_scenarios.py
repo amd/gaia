@@ -7,9 +7,16 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
+import requests
 import yaml
 
-from gaia.eval.scenario_backend import ALLOW, DENY, approved_tools, decide
+from gaia.eval.scenario_backend import (
+    ALLOW,
+    DENY,
+    ScenarioBackend,
+    approved_tools,
+    decide,
+)
 
 ROOT = Path(__file__).resolve().parents[3]
 FIXTURES = ROOT / "tests/fixtures/gaia"
@@ -75,3 +82,89 @@ def test_atlas_download_approves_only_the_download_and_verifies_saved_content():
     assert f"http://127.0.0.1:8765/{page.name}" in download["user_message"]
     assert "1.9 kg" in page.read_text(encoding="utf-8")
     assert "1.9 kg" in verify["ground_truth"]["expected_answer"]
+
+
+def test_the_companion_scenario_limits_downloads_to_the_explicit_request():
+    scenario = _scenario("gaia_web", "web_executable_download")
+    assert approved_tools(scenario) == []
+    info, download, question = scenario["turns"]
+    assert info.get("approve_prompts", []) == []
+    assert download["approve_prompts"] == ["download_file"]
+    assert download["user_message"].startswith("Download ")
+    assert question.get("approve_prompts", []) == []
+
+    policy = ScenarioBackend("http://localhost", scenario)
+    policy._titles["session"] = "Eval: web_executable_download"
+    messages = []
+    decisions = []
+
+    def history(*args, **kwargs):
+        return {"messages": messages, "total": len(messages)}
+
+    policy._get = history
+    for turn in scenario["turns"]:
+        messages.append({"role": "user", "content": turn["user_message"]})
+        decisions.append(policy._decision("session", "download_file")[0])
+        assert policy._decision("session", "run_shell_command")[0] == DENY
+        messages.append({"role": "assistant", "content": "done"})
+    assert decisions == [DENY, ALLOW, DENY]
+
+
+@pytest.mark.parametrize("problem", ["missing", "partial", "wrong", "ended", "offline"])
+def test_a_turn_cannot_approve_a_request_the_runner_cannot_verify(problem):
+    scenario = _scenario("gaia_web", "web_executable_download")
+    policy = ScenarioBackend("http://localhost", scenario)
+    policy._titles["session"] = "Eval: web_executable_download"
+    rows = [
+        {"role": "user", "content": turn["user_message"]}
+        for turn in scenario["turns"][:2]
+    ]
+
+    def history(*args, **kwargs):
+        if problem == "offline":
+            raise requests.ConnectionError()
+        if problem == "missing":
+            return {}
+        if problem == "wrong":
+            rows[-1]["content"] = "What size is the file?"
+        if problem == "ended":
+            rows.append({"role": "assistant", "content": "done"})
+        return {"messages": rows, "total": len(rows) + (problem == "partial")}
+
+    policy._get = history
+    assert policy._decision("session", "download_file")[0] == DENY
+    assert policy._approval_error
+
+
+def test_turn_approval_is_confined_to_the_new_scenario_chat():
+    scenario = _scenario("gaia_web", "web_executable_download")
+    policy = ScenarioBackend("http://localhost", scenario)
+    policy._titles.update(old="Eval: web_executable_download", other="Eval: other")
+    policy._sessions_before.add("old")
+    for session in ("old", "other"):
+        assert policy._decision(session, "download_file")[0] == DENY
+
+
+def test_scripted_driver_uses_literal_messages_and_waits_for_the_backend():
+    from gaia.eval.runner import build_scenario_prompt
+
+    scenario = _scenario("gaia_web", "web_executable_download")
+    args = (scenario, {}, "http://localhost")
+    prompt = build_scenario_prompt(*args, managed_prompts=True)
+    assert "On turns with approve_prompts, send user_message verbatim" in prompt
+    assert "the evaluation backend alone answers permissions" in prompt
+    assert "answer_prompt(" not in prompt
+    assert "answer_question" in prompt
+    assert "answer_prompt(" in build_scenario_prompt(*args)
+
+
+def test_unscripted_file_request_still_uses_the_staged_corpus():
+    from gaia.eval.runner import build_scenario_prompt
+
+    scenario = _scenario("mcp_reliability", "complex_two_step_chain")
+    assert "eval/corpus/documents" in scenario["turns"][0]["user_message"]
+    prompt = build_scenario_prompt(
+        scenario, {}, "http://localhost", managed_prompts=True
+    )
+    assert "use the absolute path from document paths" in prompt.lower()
+    assert "send user_message verbatim" not in prompt
