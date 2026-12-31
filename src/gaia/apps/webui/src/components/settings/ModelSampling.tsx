@@ -16,7 +16,7 @@ const FIELDS: Record<keyof SamplingValues, number | undefined> = {
 const keys = Object.keys(FIELDS) as (keyof SamplingValues)[];
 
 interface Props {
-    values: SamplingValues;
+    values?: SamplingValues;
     defaults?: SamplingValues;
     busy: boolean;
     hasThinkingChoice: boolean;
@@ -29,6 +29,9 @@ export function ModelSampling({ values, defaults, busy, hasThinkingChoice, onSav
     const t = useT();
     const [draft, setDraft] = useState<Partial<Record<keyof SamplingValues, string>>>({});
     const edited = Object.keys(draft).length > 0;
+    // A server restart can temporarily remove support. Keep only unsaved
+    // inputs while waiting for fresh settings and hide an empty form.
+    if (!values && !edited) return null;
     const save = async (changes: SamplingValues | null) => {
         if (await onSave(changes)) setDraft({});
     };
@@ -56,7 +59,7 @@ export function ModelSampling({ values, defaults, busy, hasThinkingChoice, onSav
                             id={`sampling-${key}`} name={key} aria-describedby="sampling-hint"
                             min={0} max={FIELDS[key]} step={key === 'top_k' ? 1 : 'any'}
                             placeholder={String(defaults?.[key] ?? t.bare('settings.sampling.auto'))}
-                            value={draft[key] ?? values[key] ?? ''}
+                            value={draft[key] ?? values?.[key] ?? ''}
                             disabled={busy}
                             onChange={(e) => {
                                 setDraft({ ...draft, [key]: e.target.value });
@@ -75,7 +78,7 @@ export function ModelSampling({ values, defaults, busy, hasThinkingChoice, onSav
                 <button
                     type="button" className="btn-secondary" onClick={() => void save(null)}
                     title={t('settings.sampling.resetHint')}
-                    disabled={busy || (!edited && !hasThinkingChoice && !Object.keys(values).length)}
+                    disabled={busy || (!edited && !hasThinkingChoice && !Object.keys(values ?? {}).length)}
                 >
                     {t('runMode.settings.reset')}
                 </button>

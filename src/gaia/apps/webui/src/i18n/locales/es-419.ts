@@ -4788,6 +4788,7 @@ const messages: Messages = {
     'settings.think.level.max': "Máximo",
     'settings.sampling.auto': 'Auto',
     'settings.sampling.resetHint': 'Restablecer el razonamiento y el muestreo de este modelo',
+    'settings.sampling.unavailable': "El servidor de GAIA no devolvió los ajustes de muestreo. Actualiza y reinicia GAIA.",
     'settings.sampling.title': "Muestreo",
     'settings.sampling.temperature': "Temperatura",
     'settings.sampling.top_p': "Top-p",

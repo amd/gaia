@@ -1088,7 +1088,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Models, control and privacy › Choose a model › The model in use › The model in use, in full",
-        "Under **Sampling**, a lower **Temperature** makes answers more predictable.\n**Top-p**, **Top-k** and **Min-p** narrow the choice of the next token.\nA **Repeat penalty** above 1 discourages repetition. Leave a field blank for\nits default, then press **Save sampling**. A zero is an explicit choice.\n\nGAIA remembers these choices per model across restarts. They apply from the\nnext message in the Agent UI, the terminal UI and local `gaiacpp -p` runs.\n**Reset to defaults** clears both thinking and sampling for this model.\nIt leaves the context size, context cap and other models alone.",
+        "Under **Sampling**, a lower **Temperature** makes answers more predictable.\n**Top-p**, **Top-k** and **Min-p** narrow the choice of the next token.\nA **Repeat penalty** above 1 discourages repetition. Leave a field blank for\nits default, then press **Save sampling**. A zero is an explicit choice.\n\nGAIA remembers these choices per model across restarts. They apply from the\nnext message in the Agent UI, the terminal UI and local `gaiacpp -p` runs.\n**Reset to defaults** clears both thinking and sampling for this model.\nIt leaves the context size, context cap and other models alone.\n\nIf you see **Thinking level** without **Sampling**, update and restart GAIA,\nthen reload the app. If the server did not return the settings, **Try again**\nchecks for them without changing your saved choices.",
     ),
     (
         "agent_ui",

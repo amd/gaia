@@ -14,7 +14,7 @@ import { readFileSync } from 'node:fs';
 
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
-import { ANSWER_SESSION, AUTOMATIONS, CHAT_CONTEXT_FIT, CHAT_PERFORMANCE, DEVICE_STATES, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, USAGE_REPORT, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDevices, withDiscord, withMemory, withModelPage, runModes, withSettingsPanes, withoutFlagship, answersLike, withAgentPrograms, withResourceStrip, harness, withHarness, AUTO_LIGHT_16GB, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
+import { ANSWER_SESSION, AUTOMATIONS, CHAT_CONTEXT_FIT, CHAT_PERFORMANCE, DEVICE_STATES, DISCORD_STATES, MESSAGES, MODEL_LIST, MODEL_THINKING, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, USAGE_REPORT, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDevices, withDiscord, withMemory, withModelPage, runModes, withSettingsPanes, withoutFlagship, answersLike, withAgentPrograms, withResourceStrip, harness, withHarness, AUTO_LIGHT_16GB, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
 import { ARABIC_DOCUMENT_TEXT, DOCUMENT_PATH, DOCUMENT_TEXT, GROUP_DOCUMENTS, WRAPPED_DOCUMENT_TEXT, declineDraft, holdOnDraft, withDocument, withDocumentGroup } from './document-scenes';
 import { ENGINE_FAILED, NARROW_SCENES, PLAN_COLD, SETUP_SCENES, scene, withSetup } from './setup-scenes';
 import { CHAT_ICONS, type ChatIconName } from '../src/utils/chatIcons';
@@ -6827,14 +6827,16 @@ interface ModelPageOptions {
     fireworks?: Record<string, unknown>;
     localOnly?: boolean;
     agent?: AgentProgramsAnswers;
+    before?: BeforeOpen;
     /** Settings › Models (the agent, the model in use, its context and thinking) or Model provider. */
     section?: 'agent' | 'model';
 }
 
-async function openModelPage(page: Page, locale: string, { models = MODEL_LIST, status, theme = 'light', fireworks, localOnly = false, agent, section = 'model' }: ModelPageOptions = {}): Promise<void> {
+async function openModelPage(page: Page, locale: string, { models = MODEL_LIST, status, theme = 'light', fireworks, localOnly = false, agent, before, section = 'model' }: ModelPageOptions = {}): Promise<void> {
     await open(page, '', locale, async (p) => {
         await withModelPage(p, models, SETUP_PLAN, status, fireworks, localOnly);
         if (agent) await withAgentPrograms(p, agent);
+        await before?.(p);
     }, theme);
     await showSidebar(page);
     await page.getByRole('button', { name: /Settings/ }).first().click();
@@ -6935,6 +6937,36 @@ for (const locale of ['ar', 'en']) {
             await expect(failed.getByRole('button')).toBeVisible();
             await shot(page, `model-${locale}-agent-download-failed`);
             expect(await audit(page)).toEqual([]);
+        });
+
+        test('an older server keeps thinking usable through a failed retry and recovery', async ({ page }) => {
+            const requests: string[] = [];
+            await openModelPage(page, locale, {
+                section: 'agent',
+                before: p => p.route(url => url.pathname === '/api/providers/local/thinking', route => {
+                    requests.push(route.request().method());
+                    if (requests.length === 2) return route.fulfill({ status: 503, json: { detail: 'Connection refused' } });
+                    return route.fulfill({ json: {
+                        ...MODEL_THINKING, chosen: 'low', sampling: requests.length === 1 ? undefined : {},
+                    } });
+                }),
+            });
+            const level = page.locator('#thinking-level');
+            const retry = page.locator('.model-in-use [role="status"] button.link-btn');
+            await expect(level).toHaveValue('low');
+            await expect(page.locator('.model-sampling')).toHaveCount(0);
+            await retry.scrollIntoViewIfNeeded();
+            await shot(page, `model-${locale}-sampling-unavailable`);
+            expect(await audit(page)).toEqual([]);
+            await retry.click();
+            await expect(page.locator('.model-in-use [role="alert"]')).toBeVisible();
+            await expect(level).toHaveValue('low');
+            await expect(level).toBeEnabled();
+            await retry.click();
+            await expect(page.locator('.model-sampling input')).toHaveCount(5);
+            await expect(level).toHaveValue('low');
+            await expect(retry).toHaveCount(0);
+            expect(requests).toEqual(['GET', 'GET', 'GET']);
         });
 
         test('Settings › Models shows the model in use with its context and thinking controls in view', async ({ page }) => {
