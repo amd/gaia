@@ -558,6 +558,20 @@ class TestSetupConnect:
         assert cloud_providers.find("venice") is None
         assert keyring == {}
 
+    def test_a_blank_key_adds_a_provider_the_server_has_and_changes_nothing_there(
+        self, client, users_server, keyring
+    ):
+        users_server.providers = [
+            {**_provider("venice"), "base_url": self.ADD["base_url"]}
+        ]
+        r = client.post("/api/providers", json={**self.ADD, "api_key": ""})
+        assert r.status_code == 200, r.text
+        assert r.json()["models_discovered"]
+        assert users_server.setup_writes() == []
+        assert _yeses() == []
+        assert cloud_providers.find("venice") is not None
+        assert keyring == {}
+
     def test_a_yes_adds_the_provider_on_the_users_server(
         self, client, users_server, keyring
     ):

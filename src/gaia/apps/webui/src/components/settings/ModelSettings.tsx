@@ -571,7 +571,7 @@ export function ModelSettings() {
                                         placeholder={replacingKey ? t('settings.key.pasteNew') : t('settings.key.paste')}
                                         aria-label={t('settings.key.fieldAria', { name: provider.name })}
                                     />
-                                    <button type="submit" className="btn-primary" disabled={busy !== null || !key}>
+                                    <button type="submit" className="btn-primary" disabled={busy !== null || (!key && (replacingKey || !provider.custom))}>
                                         {busy === 'connect' ? <Loader2 size={13} className="spin" /> : null}
                                         {replacingKey ? t('settings.key.save') : t('settings.key.connect')}
                                     </button>

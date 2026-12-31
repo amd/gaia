@@ -320,7 +320,10 @@ The form asks for:
 - **Name** — shown on the provider's tab, for example `Venice`.
 - **API address** — the API's base URL, which must start with `https://`, for
   example `https://api.venice.ai/api/v1`.
-- **API key** — kept in your OS credential store, like a Fireworks key.
+- **API key** — kept in your OS credential store, like a Fireworks key. Leave it
+  blank if Lemonade already has the provider's key, for example from
+  `LEMONADE_MISTRAL_API_KEY` in its environment for a provider named `Mistral`.
+  Use the name and address Lemonade knows the provider by.
 - **Key header** (optional) — most APIs take `Authorization` with the prefix
   `Bearer `; change these only if the provider's docs say so.
 
@@ -338,7 +341,9 @@ server only, and **Remove provider** takes the provider and the yes back off it.
 GAIA hasn't tested providers you add, so some of their models may not call tools
 reliably, and no prices are shown for them. Only chat models are listed.
 Providers you add are saved in `~/.gaia/config.json` under `cloud_providers`
-(never the key), and GAIA registers them again on a Lemonade that lost them.
+(never the key), and GAIA registers them again on a Lemonade that lost them. If
+GAIA has no saved key for one, open its tab and press **Connect** with the key
+left blank.
 
 ## Keep every AI request off the cloud
 

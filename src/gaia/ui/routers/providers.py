@@ -2147,12 +2147,21 @@ def _connect_here(provider: str, body: ConnectRequest, key: str) -> Dict[str, An
     if not view["models_discovered"]:
         raise HTTPException(
             status_code=401,
-            detail=(
-                f"{_name(provider)} is registered but discovered no models. "
-                "Paste a valid API key."
-            ),
+            detail=_blank_key_failure(provider, view),
         )
     return {**view, "remembered": remembered, "remember_error": remember_error}
+
+
+def _blank_key_failure(provider: str, view: Dict[str, Any]) -> str:
+    """Why connecting without a pasted key listed no models, and what to do."""
+    name = _name(provider)
+    no_key = view["key_source"] is None and view["key_state"] == "read"
+    if view["custom"] and no_key:
+        return (
+            f"Lemonade has no key for {name}. Paste its API key, or set "
+            f"{view['env_var']} where Lemonade runs and restart it."
+        )
+    return f"{name} is registered but discovered no models. Paste a valid API key."
 
 
 def _use_known_models(provider: str, key: str, *, persist_key: bool = True) -> None:
@@ -2347,6 +2356,7 @@ class AddProviderRequest(BaseModel):
 
     name: str
     base_url: str
+    # Blank uses the key Lemonade already holds for this provider.
     api_key: str
     auth_header_name: Optional[str] = None
     auth_header_prefix: Optional[str] = None
@@ -2358,7 +2368,8 @@ class AddProviderRequest(BaseModel):
 def add_provider(body: AddProviderRequest, request: Request) -> Dict[str, Any]:
     """Save, register and connect an OpenAI-compatible provider.
 
-    Nothing is kept unless its key lists models, so a typo leaves no dead tab.
+    A blank key uses the one Lemonade already holds. Nothing is kept unless the
+    key lists models, so a typo leaves no dead tab.
     """
     from gaia.config import GaiaConfigError
     from gaia.llm import cloud_providers
@@ -2375,11 +2386,6 @@ def add_provider(body: AddProviderRequest, request: Request) -> Dict[str, Any]:
             status_code=403,
             detail="Add providers on the PC running GAIA, not over mobile access.",
         )
-    if not key:
-        raise HTTPException(
-            status_code=422,
-            detail=f"Paste {name}'s API key; GAIA connects with it to list its models.",
-        )
     try:
         entry = cloud_providers.new_entry(
             body.name, body.base_url, body.auth_header_name, body.auth_header_prefix
@@ -2394,7 +2400,10 @@ def add_provider(body: AddProviderRequest, request: Request) -> Dict[str, Any]:
                 "another name, or remove that one first."
             ),
         )
-    consented = _consent_to_add_on_users_server(entry, body.allow_server_change)
+    served = not key and _served_with_held_key(entry)
+    consented = not served and _consent_to_add_on_users_server(
+        entry, body.allow_server_change
+    )
     try:
         cloud_providers.save(entry)
     except cloud_providers.CloudProviderError as e:
@@ -2416,6 +2425,34 @@ def add_provider(body: AddProviderRequest, request: Request) -> Dict[str, Any]:
         # Not an answer the route words itself: take the provider back, then let it surface.
         _undo_add(entry["id"], consented)
         raise
+
+
+def _served_with_held_key(entry: Dict[str, Any]) -> bool:
+    """Whether Lemonade already serves *entry* with a key of its own.
+
+    Raises when that key belongs to another address: registering *entry* would
+    send it there.
+    """
+    from gaia.credential_shapes import redact_url_userinfo
+    from gaia.llm.cloud_keys import provider_usable
+
+    try:
+        held = _cloud_entry(entry["id"])
+    except ProviderError as e:
+        _raise(e)
+    if not held or not (held.get("env_var_set") or held.get("runtime_key_set")):
+        return False
+    address = str(held.get("base_url") or "").strip().rstrip("/")
+    if address and address != entry["base_url"]:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Lemonade already has a key for {entry['name']} at "
+                f"{redact_url_userinfo(address)}, not at the address you entered. "
+                "Enter that address to use its key, or paste a key for yours."
+            ),
+        )
+    return provider_usable(held)
 
 
 def _consent_to_add_on_users_server(entry: Dict[str, Any], allow_change: bool) -> bool:

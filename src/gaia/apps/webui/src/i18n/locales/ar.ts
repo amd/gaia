@@ -4938,6 +4938,7 @@ const messages: Messages = {
     'settings.providers.name': 'الاسم',
     'settings.providers.baseUrl': 'عنوان واجهة البرمجة',
     'settings.providers.key': 'مفتاح واجهة البرمجة',
+    'settings.providers.keyBlank': 'اترك الحقل فارغًا إذا كان المفتاح موجودًا بالفعل على Lemonade Server لديك.',
     'settings.providers.advanced': 'ترويسة المفتاح',
     'settings.providers.advancedHint': 'تأخذ معظم الواجهات المفتاح في ترويسة Authorization بعد كلمة Bearer. إذا اخترت ترويسة أخرى، فاترك النص فارغًا للواجهات التي تأخذ المفتاح وحده. لا تغيّر هذين الحقلين إلا إذا ذكر توثيق المزوّد غير ذلك.',
     'settings.providers.headerName': 'اسم الترويسة',

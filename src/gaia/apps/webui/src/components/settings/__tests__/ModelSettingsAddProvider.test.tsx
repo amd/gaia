@@ -116,7 +116,7 @@ describe('ModelSettings add provider', () => {
         expect(within(card).queryByLabelText('Name')).toBeNull();
         expect(within(card).getByText('https://api.venice.ai/api/v1')).toBeVisible();
         const add = within(card).getByRole('button', { name: /Add and connect/ });
-        expect(add).toBeDisabled();
+        expect(add).toBeEnabled();
 
         fireEvent.change(within(card).getByLabelText('API key'), { target: { value: 'vk_test_000' } });
         withProviders(VENICE);
@@ -160,6 +160,31 @@ describe('ModelSettings add provider', () => {
         await waitFor(() => expect(mockedProviders.addProvider).toHaveBeenCalledWith({
             name: 'Acme', base_url: 'https://api.acme.test/v1', api_key: 'k',
         }));
+    });
+
+    it('adds a provider whose key Lemonade already has, with the key left blank', async () => {
+        mockedProviders.addProvider.mockResolvedValue({ ...VENICE, id: 'mistral', name: 'Mistral', remembered: false, remember_error: null });
+        render(<ModelSettings />);
+        fireEvent.click(await screen.findByRole('radio', { name: /Add provider/ }));
+        const card = await screen.findByRole('region', { name: 'Add a cloud provider' });
+        fireEvent.change(within(card).getByLabelText('Provider'), { target: { value: 'other' } });
+        const add = within(card).getByRole('button', { name: /Add and connect/ });
+        fireEvent.change(within(card).getByLabelText('Name'), { target: { value: 'Mistral' } });
+        expect(add).toBeDisabled();
+        fireEvent.change(within(card).getByLabelText('API address'), { target: { value: 'https://api.mistral.ai/v1' } });
+        expect(within(card).getByLabelText('API key')).toHaveAccessibleDescription('Leave it blank if your Lemonade Server already has the key.');
+        fireEvent.click(add);
+        await waitFor(() => expect(mockedProviders.addProvider).toHaveBeenCalledWith({
+            name: 'Mistral', base_url: 'https://api.mistral.ai/v1', api_key: '',
+        }));
+    });
+
+    it('reconnects an added provider Lemonade lost without a key', async () => {
+        withProviders({ ...VENICE, registered: false, models_discovered: false, key_source: null, key_state: 'read' });
+        render(<ModelSettings />);
+        fireEvent.click(await screen.findByRole('radio', { name: /Venice/ }));
+        const card = await screen.findByRole('region', { name: 'Venice' });
+        expect(within(card).getByRole('button', { name: 'Connect' })).toBeEnabled();
     });
 
     it("asks before adding to the user's own Lemonade Server, then adds with the yes", async () => {

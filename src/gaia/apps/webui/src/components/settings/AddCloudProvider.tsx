@@ -52,7 +52,7 @@ export function AddCloudProvider({ taken, onAdded, startOn }: {
         }
     }, [fields, key, onAdded, preset]);
 
-    const ready = customReady(preset, fields, key);
+    const ready = customReady(preset, fields);
     const name = preset ? preset.name : fields.name.trim();
 
     return (
@@ -93,7 +93,9 @@ export function AddCloudProvider({ taken, onAdded, startOn }: {
                 readOnly={busy}
                 onChange={(e) => setKey(e.target.value)}
                 placeholder={t('settings.key.paste')}
+                aria-describedby="add-provider-key-hint"
             />
+            <p className="settings-hint" id="add-provider-key-hint">{t('settings.providers.keyBlank')}</p>
             <div className="settings-row">
                 <button type="submit" className="btn-primary" disabled={busy || !ready}>
                     {busy ? <Loader2 size={13} className="spin" /> : null} {t('settings.providers.connect')}

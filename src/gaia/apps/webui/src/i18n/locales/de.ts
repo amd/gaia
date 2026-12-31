@@ -4556,6 +4556,7 @@ const messages: Messages = {
     'settings.providers.name': 'Name',
     'settings.providers.baseUrl': 'API-Adresse',
     'settings.providers.key': 'API-Schlüssel',
+    'settings.providers.keyBlank': 'Lass das Feld leer, wenn dein Lemonade Server den Schlüssel schon hat.',
     'settings.providers.advanced': 'Schlüssel-Header',
     'settings.providers.advancedHint': 'Die meisten APIs erwarten den Schlüssel im Authorization-Header nach dem Wort Bearer. Wenn du einen anderen Header festlegst, lass den Text für APIs leer, die nur den Schlüssel erwarten. Ändere das nur, wenn die Doku des Anbieters etwas anderes sagt.',
     'settings.providers.headerName': 'Header-Name',

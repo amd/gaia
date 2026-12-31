@@ -3614,6 +3614,72 @@ def test_a_key_that_lists_no_models_keeps_nothing(client, lemonade, keys):
     assert keys["remembered"] == []
 
 
+def _lemonade_holds_an_env_key(lemonade, monkeypatch, keyed="venice"):
+    """Like Lemonade: a registered provider reports its key, a pasted one is a 409."""
+    real = lemonade.request
+
+    def request(method, url, json=None, **kwargs):
+        resp = real(method, url, json=json, **kwargs)
+        if url.endswith("/install") and json["provider"] == keyed:
+            lemonade.cloud[keyed].update(env_var_set=True, models_discovered=True)
+        return resp
+
+    monkeypatch.setattr(providers.requests, "request", request)
+    lemonade.answers[("POST", "cloud/auth")] = (409, {"error": {"message": "env"}})
+    lemonade.answers[("POST", "uninstall")] = (200, {"status": "success"})
+
+
+def test_a_blank_key_adds_a_provider_lemonade_has_a_key_for(
+    client, lemonade, keys, monkeypatch
+):
+    _lemonade_holds_an_env_key(lemonade, monkeypatch)
+    pasted = client.post("/api/providers", json=ADD_BODY)
+    assert pasted.status_code == 409
+    assert "Leave the key blank" in pasted.json()["detail"]
+
+    lemonade.cloud.clear()
+    lemonade.calls.clear()
+    resp = client.post("/api/providers", json={**ADD_BODY, "api_key": " "})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["key_source"] == "environment"
+    assert resp.json()["models_discovered"] is True
+    assert "cloud/auth" not in lemonade.paths("POST")
+    assert keys["remembered"] == []
+    assert [e["id"] for e in _saved_config()["cloud_providers"]] == ["venice"]
+
+
+def test_a_blank_key_lemonade_lacks_keeps_nothing_and_names_the_fix(
+    client, lemonade, keys
+):
+    keys["ensure_result"] = False
+    lemonade.answers[("POST", "uninstall")] = (200, {"status": "success"})
+    resp = client.post("/api/providers", json={**ADD_BODY, "api_key": ""})
+    assert resp.status_code == 401
+    assert "Lemonade has no key for Venice" in resp.json()["detail"]
+    assert "LEMONADE_VENICE_API_KEY" in resp.json()["detail"]
+    assert "uninstall" in lemonade.paths("POST")
+    assert "cloud_providers" not in _saved_config()
+
+
+def test_a_blank_key_never_sends_lemonades_key_to_another_address(
+    client, lemonade, keys
+):
+    lemonade.cloud["venice"] = {
+        "name": "venice",
+        "base_url": "https://api.venice.ai/api/v1",
+        "runtime_key_set": True,
+        "models_discovered": True,
+    }
+    resp = client.post(
+        "/api/providers",
+        json={**ADD_BODY, "base_url": "https://elsewhere.test/v1", "api_key": ""},
+    )
+    assert resp.status_code == 409
+    assert "https://api.venice.ai/api/v1" in resp.json()["detail"]
+    assert {c["method"] for c in lemonade.calls} == {"GET"}
+    assert "cloud_providers" not in _saved_config()
+
+
 def test_add_refuses_a_name_already_in_the_list(client, lemonade, keys):
     assert client.post("/api/providers", json=ADD_BODY).status_code == 200
     again = client.post("/api/providers", json={**ADD_BODY, "name": "venice"})

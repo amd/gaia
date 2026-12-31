@@ -44,9 +44,9 @@ export function addProviderBody(preset: ProviderPreset | null, fields: CustomFie
     };
 }
 
-/** Enough typed to try: a key, and for a custom provider its name and address. */
-export function customReady(preset: ProviderPreset | null, fields: CustomFields, key: string): boolean {
-    return !!key.trim() && (!!preset || (!!fields.name.trim() && !!fields.baseUrl.trim()));
+/** Enough typed to try. The key may be blank: Lemonade can already hold one. */
+export function customReady(preset: ProviderPreset | null, fields: CustomFields): boolean {
+    return !!preset || (!!fields.name.trim() && !!fields.baseUrl.trim());
 }
 
 /** Name, address and key header of a provider GAIA has no preset for. */
