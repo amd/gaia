@@ -911,8 +911,8 @@ jobs:
 
             ## Auto-fix branches are read-only in this job
             Before proposing code changes, inspect the PR head with
-            `gh pr view ${{ github.event.pull_request.number }} --json headRefName,headRepositoryOwner`.
-            If the head repository is `${{ github.repository }}` and the branch starts with `autofix/`,
+            `gh pr view ${{ github.event.pull_request.number }} --json headRefName,headRepository`.
+            If `headRepository.nameWithOwner` equals `${{ github.repository }}` and the branch starts with `autofix/`,
             this review-comment job has `contents: read` and cannot push commits. Do not say that you
             changed, committed, or pushed code. Explain that the request was understood, but this handler
             cannot update the auto-fix branch. Say that a maintainer can apply the requested change
@@ -1142,8 +1142,8 @@ jobs:
 
             ## Auto-fix PR branches are read-only in this job
             When `IS PR CONVERSATION` is true, inspect the PR head with
-            `gh pr view ${{ github.event.issue.number }} --json headRefName,headRepositoryOwner`.
-            If the head repository is `${{ github.repository }}` and the branch starts with `autofix/`,
+            `gh pr view ${{ github.event.issue.number }} --json headRefName,headRepository`.
+            If `headRepository.nameWithOwner` equals `${{ github.repository }}` and the branch starts with `autofix/`,
             this job has `contents: read` and cannot push commits. Do not claim to have changed,
             committed, or pushed code. Reply with a clear explanation that the request was understood,
             but this handler cannot update the auto-fix branch. Say that a maintainer can apply the
