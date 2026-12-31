@@ -1744,7 +1744,7 @@ private:
         Stems all;
         bool assistant = false;
         Stems question;  // only the final question in an assistant turn
-        std::string askedAbout;  // explicit subject of a question about the user
+        std::string askedAbout;  // subject of a direct question in this chat
         bool userQuestion = false;
         Stems explicitTargets;  // only subjects of a request to forget
 
@@ -2213,6 +2213,31 @@ private:
         return !words.empty() && shared(fact, words) == words;
     }
 
+    // The word index omits pronouns. Do not let "the mascot for
+    // their festival" become a new answer about "the festival mascot".
+    static bool sharedTopic(const std::string& topic) {
+        static const std::regex owner(
+            R"(\b(?:their|theirs|they|them|his|her|hers|him|she|its|my|your|our|yours|ours)\b|(?:'|’)s\b)",
+            std::regex::icase);
+        return !std::regex_search(topic, owner);
+    }
+
+    // A change from "under" to "behind" corrects the same item's
+    // location. Capture the item first and its preposition separately.
+    static bool privateDetail(std::string::const_iterator first, std::string::const_iterator last, std::smatch& m) {
+        static const std::regex request = detail::longTextRegex(
+            R"(^\s*(?:please\s+)?(?:remember|store|save)(?:\s+that)?\s+)", std::regex::icase);
+        static const std::regex topic = detail::longTextRegex(
+            R"(^\s*the\s+([\w-]+(?:\s+[\w-]+){0,5}?)\s+(?:is|are)\s+)", std::regex::icase);
+        static const std::regex place = detail::longTextRegex(
+            R"(^\s*(?:now\s+)?I\s+(?:now\s+)?(keep\s+(?:my|our)\s+[^,;:!?=]{1,96}?)\s+)"
+            R"((under|in|on|behind|inside|beside|at|beneath|above)\s+(?:the\s+)?)", std::regex::icase);
+        constexpr auto start = std::regex_constants::match_continuous;
+        if (std::regex_search(first, last, m, request, start)) first = m[0].second;
+        if (std::regex_search(first, last, m, topic, start)) return sharedTopic(m.str(1));
+        return std::regex_search(first, last, m, place, start);
+    }
+
     static bool privateStatement(const Fact& fact, std::string::const_iterator first, std::string::const_iterator last,
                                  std::smatch& m, bool correction = false) {
         // A first-person naming statement can give the value again. Capture
@@ -2233,7 +2258,8 @@ private:
                std::regex_search(first, last, m, setPrivateValue(), atStart) ||
                std::regex_search(first, last, m, owned, atStart) || std::regex_search(first, last, m, named, atStart) ||
                std::regex_search(first, last, m, renamed, atStart) || std::regex_search(first, last, m, inUse, atStart) ||
-               (std::regex_search(first, last, m, call, atStart) && givesName(fact, m, last, correction));
+               (std::regex_search(first, last, m, call, atStart) && givesName(fact, m, last, correction)) ||
+               privateDetail(first, last, m);
     }
 
     // A location or description can follow the value in the same turn.
@@ -2390,6 +2416,14 @@ private:
             const auto name = m.str(1);
             auto words = privateSubject(fact, name);
             if (words.empty()) continue;
+            // Only the location form has a second capture. The word
+            // index discards "in", "on" and "at", so those can correct
+            // a previous location but cannot establish the old one.
+            if (m[2].matched) {
+                const auto relation = comparedStems(m.str(2));
+                if (relation.empty() || shared(fact, relation) != relation) return false;
+                words = joined(words, relation);
+            }
             const std::string value(start, next.empty() ? line.cend() : next[0].first);
             if (!subject.empty()) {
                 if (describesPrivateSubject(literal, m.str(), value)) continue;
@@ -2797,11 +2831,16 @@ private:
             if (text->assistant) text->question = comparedStems(parts.back());
             static const std::regex personal = detail::longTextRegex(
                 R"(^\s*(?:(?:can|could|would)\s+you\s+(?:please\s+)?tell\s+me\s+)?(?:what|which))"
-                R"((?:(?:'|’)s|\s+(?:is|was|are|were))\s+(your|our|my)\s+([^?]+)\?\s*$)", std::regex::icase);
+                R"((?:(?:'|’)s|\s+(?:is|was|are|were))\s+(your|our|my|the)\s+([^?]+)\?\s*$)", std::regex::icase);
             std::smatch m;
             if (std::regex_search(parts.back(), m, personal)) {
                 const auto owner = detail::lowerAscii(m.str(1));
-                if (owner == "our" || owner == (text->assistant ? "your" : "my")) text->askedAbout = m.str(2);
+                // Only a question GAIA asked can invite a short reply
+                // about a shared subject such as "the festival mascot".
+                if (owner == "our" || owner == (text->assistant ? "your" : "my") ||
+                    (text->assistant && owner == "the" && sharedTopic(m.str(2)))) {
+                    text->askedAbout = m.str(2);
+                }
             }
         }
         if (texts_.size() >= 512) texts_.clear();

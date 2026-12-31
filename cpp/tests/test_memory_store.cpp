@@ -3257,6 +3257,94 @@ TEST(ForgottenTurns, OnlyADirectStatementCanGiveThePrivateNameAgain) {
     }
 }
 
+TEST(ForgottenTurns, RepeatingAPrivateLocationRequiresTheSamePersonPlaceAndValue) {
+    for (const auto& answer : std::vector<std::pair<std::string, bool>>{
+             {"I keep my key under the 'blue pot'.", true},
+             {"I keep my key under the 'blue pot', please remember it.", true},
+             {"Remember that I keep my key under the 'blue pot'.", true},
+             {"Please remember I keep my key under the 'blue pot'.", true},
+             {"I keep my key under the blue pot.", true},
+             {"They keep my key under the 'blue pot'.", false},
+             {"I keep their key under the 'blue pot'.", false},
+             {"Remember that I keep their key under the 'blue pot'.", false},
+             {"I do not keep my key under the 'blue pot'.", false},
+             {"I keep my key beside the 'blue pot'.", false},
+             {"I keep my spare key under the 'blue pot'.", false},
+             {"I keep my key under the 'blue box'.", false},
+             {"Do you remember that I keep my key under the 'blue pot'?", false},
+             {"I keep my key under the 'blue pot'. Forget it.", false},
+             {"I keep my key under the 'blue pot'. Actually I keep my key under the 'red pot'.", false},
+             {"I keep my key under the 'blue pot'. Actually I keep my key behind the 'red box'.", false},
+             {"I keep my key under the 'blue pot'. I keep my key beside the 'red pot'.", false},
+             {"I keep my key under the 'blue pot'. I keep my key on the 'table'.", false},
+             {"I keep my key under the 'blue pot'. I keep my wallet behind the 'red box'.", true},
+             {"I keep my key under the 'blue pot'. I now keep my key in the 'kitchen'.", false},
+         }) {
+        SCOPED_TRACE(answer.first);
+        ForgetCase c;
+        c.before("old", "assistant", "I was told you keep your key under the 'blue pot'.");
+        c.forget("I keep my key under the 'blue pot'", true);
+        c.after("new", "user", answer.first);
+        c.after("new", "assistant", "You keep your key under the 'blue pot'.");
+        for (const auto& found : {c.find("blue"), c.all()}) {
+            EXPECT_FALSE(has(found, "I was told")) << found;
+            EXPECT_EQ(has(found, "You keep your key"), answer.second) << found;
+            if (answer.second) {
+                EXPECT_TRUE(has(found, answer.first)) << found;
+            }
+        }
+    }
+}
+
+TEST(ForgottenTurns, ALocationNeedsAPrepositionTheWordIndexCanDistinguish) {
+    ForgetCase c;
+    c.forget("I keep my key in the 'blue box'", true);
+    c.after("new", "user", "I keep my key on the 'blue box'.");
+    c.after("new", "assistant", "You keep your key in the 'blue box'.");
+    for (const auto& found : {c.find("blue"), c.all()}) {
+        EXPECT_FALSE(has(found, "You keep your key")) << found;
+    }
+}
+
+TEST(ForgottenTurns, ASharedTopicCanBeStatedOrAnsweredWithoutAPossessive) {
+    struct Example {
+        std::string question;
+        std::string statement;
+        bool given;
+    };
+    for (const auto& entry : std::vector<Example>{
+             {"", "The festival mascot is 'blue sky'.", true},
+             {"", "Please remember that the festival mascot is 'blue sky'.", true},
+             {"", "Their festival mascot is 'blue sky'.", false},
+             {"", "The festival mascot is not 'blue sky'.", false},
+             {"", "The festival mascot is 'blue sky'. The festival mascot is green.", false},
+             {"", "The festival mascot is 'blue sky'. Forget it.", false},
+             {"What is the festival mascot?", "Blue sky.", true},
+             {"What is their festival mascot?", "Blue sky.", false},
+             {"What is the festival color?", "Blue sky.", false},
+             {"What is the festival mascot?", "Red sky.", false},
+             {"What is the festival mascot?", "Their mascot is blue sky.", false},
+             {"", "The mascot for their festival is blue sky.", false},
+             {"What is the mascot for their festival?", "Blue sky.", false},
+             {"What is the mascot for her festival?", "Blue sky.", false},
+         }) {
+        SCOPED_TRACE(entry.question + " " + entry.statement);
+        ForgetCase c;
+        c.before("old", "assistant", "Originally, the festival mascot is 'blue sky'.");
+        c.forget("The festival mascot is 'blue sky'", true);
+        if (!entry.question.empty()) c.after("new", "assistant", entry.question);
+        c.after("new", "user", entry.statement);
+        c.after("new", "assistant", "Now the festival mascot is 'blue sky'.");
+        for (const auto& found : {c.find("blue"), c.all()}) {
+            EXPECT_FALSE(has(found, "Originally,")) << found;
+            EXPECT_EQ(has(found, "Now the festival mascot"), entry.given) << found;
+            if (entry.given) {
+                EXPECT_TRUE(has(found, entry.statement)) << found;
+            }
+        }
+    }
+}
+
 TEST(ForgottenTurns, APhoneCallDoesNotChangeANameGivenAgain) {
     for (const auto& answer : std::vector<std::pair<std::string, bool>>{
              {"My sister is Ana. I called my sister yesterday.", true},
