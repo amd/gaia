@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { act, fireEvent, render, screen } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { InfoBubble } from '../InfoBubble';
 
 describe('InfoBubble', () => {
@@ -34,6 +34,37 @@ describe('InfoBubble', () => {
         expect(screen.getByRole('tooltip')).toBeInTheDocument();
         fireEvent.blur(icon);
         expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+    });
+
+    it('keeps open help beside a visible icon when a phone turns sideways', () => {
+        const icon = show();
+        const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect');
+        try {
+            vi.stubGlobal('innerWidth', 390);
+            vi.stubGlobal('innerHeight', 844);
+            rect.mockImplementation(function (this: HTMLElement) {
+                if (this === icon) {
+                    return window.innerWidth === 390
+                        ? new DOMRect(140, 580, 24, 24)
+                        : new DOMRect(560, 300, 24, 24);
+                }
+                return new DOMRect(0, 0, 280, 160);
+            });
+
+            tap(icon);
+            const tip = screen.getByRole('tooltip');
+            expect(parseFloat(tip.style.top)).toBeGreaterThan(390);
+            vi.stubGlobal('innerWidth', 844);
+            vi.stubGlobal('innerHeight', 390);
+            fireEvent.resize(window);
+
+            expect(tip).toBeVisible();
+            expect(parseFloat(tip.style.top) + 160).toBeLessThanOrEqual(390);
+            expect(parseFloat(tip.style.left) + 280).toBeLessThanOrEqual(844);
+        } finally {
+            rect.mockRestore();
+            vi.unstubAllGlobals();
+        }
     });
 
     it('opens for the keyboard, and Escape closes it', () => {

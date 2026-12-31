@@ -64,8 +64,13 @@ export function InfoBubble({ label, warning, children, id: givenId, pinned = fal
         setPos({ left, top: Math.min(Math.max(EDGE, top), vh - EDGE - b.height) });
     };
     useLayoutEffect(() => {
-        if (open) place();
-        else setPos(null);
+        if (!open) {
+            setPos(null);
+            return;
+        }
+        place();
+        window.addEventListener('resize', place);
+        return () => window.removeEventListener('resize', place);
     }, [open]);
 
     useEffect(() => {
