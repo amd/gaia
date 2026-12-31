@@ -3198,6 +3198,42 @@ TEST(ForgottenTurns, AShortNameCanAnswerTheSameQuestionBeforeADescription) {
     }
 }
 
+TEST(ForgottenTurns, OnlyADirectStatementCanGiveThePrivateNameAgain) {
+    for (const auto& answer : std::vector<std::pair<std::string, bool>>{
+             {"I have a marker called 'blue sky'.", true},
+             {"I named my marker 'blue sky'.", true},
+             {"I renamed my marker to 'blue sky'.", true},
+             {"The marker I use is 'blue sky'.", true},
+             {"Before I named my marker 'blue sky', it was red.", false},
+             {"Did I name my marker 'blue sky'?", false},
+             {"If I named my marker 'blue sky', would you remember?", false},
+             {"My friend named their marker 'blue sky'.", false},
+             {"I never named my marker 'blue sky'.", false},
+             {"I have a marker called 'blue sky'. Forget it.", false},
+             {"I named my marker 'blue sky'. I renamed my marker to 'green'.", false},
+             {"I named my marker 'blue sky'. I renamed it to 'green'.", false},
+             {"I named my marker 'blue sky' and I renamed it to 'green'.", false},
+             {"The marker I use is 'blue sky'. I now call it 'green'.", false},
+             {"I named my marker 'blue sky'. My pen is red. I renamed it to 'green'.", true},
+             {"I named my marker 'blue sky'. I renamed it to 'blue sky'.", true},
+             {"The marker I use is not 'blue sky'.", false},
+         }) {
+        SCOPED_TRACE(answer.first);
+        ForgetCase c;
+        c.before("old", "assistant", "Your marker is blue sky.");
+        c.forget("My marker is 'blue sky'", true);
+        c.after("new", "user", answer.first);
+        c.after("new", "assistant", "Now your marker is blue sky.");
+        for (const auto& found : {c.find("blue sky"), c.all()}) {
+            EXPECT_FALSE(has(found, "Your marker is blue sky.")) << found;
+            EXPECT_EQ(has(found, "Now your marker is blue sky."), answer.second) << found;
+            if (answer.second) {
+                EXPECT_TRUE(has(found, answer.first)) << found;
+            }
+        }
+    }
+}
+
 TEST(ForgottenTurns, OnlyAnOpeningCourtesyCanPrecedeAShortAnswer) {
     const std::string question = "What is your marker?";
     for (const auto& answer : std::vector<std::pair<std::string, bool>>{

@@ -2155,9 +2155,22 @@ private:
     }
 
     static bool privateStatement(std::string::const_iterator first, std::string::const_iterator last, std::smatch& m) {
+        // A first-person naming statement can give the value again. Capture
+        // just the subject so that the same matching, correction and
+        // withdrawal rules apply as for "my marker is ...".
+        static const std::regex owned = detail::longTextRegex(
+            R"(^\s*I\s+(?:have|own|use)\s+an?\s+([^,;:!?=]{1,96}?)\s+(?:named|called)\s+)", std::regex::icase);
+        static const std::regex named = detail::longTextRegex(
+            R"(^\s*I\s+(?:named|call|called)\s+my\s+([^,;:!?=]{1,96}?(?=\s+['"])|[\w-]{1,48})\s+)", std::regex::icase);
+        static const std::regex renamed = detail::longTextRegex(
+            R"(^\s*I\s+renamed\s+my\s+([^,;:!?=]{1,96}?)\s+to\s+)", std::regex::icase);
+        static const std::regex inUse = detail::longTextRegex(
+            R"(^\s*the\s+([^,;:!?=]{1,96}?)\s+I\s+(?:use|own)\s+is\s+)", std::regex::icase);
         constexpr auto atStart = std::regex_constants::match_continuous;
         return std::regex_search(first, last, m, privateAssignment(), atStart) ||
-               std::regex_search(first, last, m, setPrivateValue(), atStart);
+               std::regex_search(first, last, m, setPrivateValue(), atStart) ||
+               std::regex_search(first, last, m, owned, atStart) || std::regex_search(first, last, m, named, atStart) ||
+               std::regex_search(first, last, m, renamed, atStart) || std::regex_search(first, last, m, inUse, atStart);
     }
 
     // A location or description can follow the value in the same turn.
@@ -2237,6 +2250,7 @@ private:
             R"(^\s*(?:(?:sorry|no|actually|wait|correction)[,;:]?\s+(?:it|that)(?:(?:'|’)s|\s+is)\s+|)"
             R"((?:it|that)(?:(?:'|’)s|\s+is)\s+actually\s+|)"
             R"((?:(?:sorry|no|actually|wait|correction)[,;:]?\s+)?(?:I\s+(?:mean|meant)\s+|)"
+            R"(I\s+(?:(?:actually|now|just)\s+)?(?:renamed\s+(?:it|that)\s+to|call(?:ed)?\s+(?:it|that))\s+|)"
             R"((?:never\s*mind|I\s+(?:was|am)\s+(?:wrong|mistaken|kidding|joking))\b[.!]*\s*$)))",
             std::regex::icase);
         std::smatch fix;
@@ -2293,7 +2307,10 @@ private:
                 R"((?:am|was)\s+(?:(?:only|just)\s+)?(?:wrong|joking|kidding|mistaken))\b)", std::regex::icase);
             if (!direct) {
                 const auto end = next.empty() ? line.cend() : next[0].first;
-                if (std::regex_search(first, end, privateRetraction()) || std::regex_search(first, end, correction)) {
+                // Apply the same correction to "and I renamed it ..." as to a new sentence.
+                if ((!subject.empty() && correctsPrevious(fact, std::string(line.cbegin(), first),
+                                                         std::string(first, end), literal)) ||
+                    std::regex_search(first, end, privateRetraction()) || std::regex_search(first, end, correction)) {
                     return false;
                 }
             }
