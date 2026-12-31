@@ -683,11 +683,12 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 12
-    strategy: {fail-fast: false, matrix: {n: [1, 2, 3, 4, 5, 6]}}
+    strategy: {fail-fast: false, matrix: {n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]}}
     steps:
       - uses: actions/checkout@v7
       - run: |
-          echo "== daemon.json"; cat /etc/docker/daemon.json; echo; grep nameserver /etc/resolv.conf
+          echo "== daemon.json"; cat /etc/docker/daemon.json || true; echo; grep nameserver /etc/resolv.conf || true
+          echo "== as delivered"; pgrep -a dockerd; systemctl cat docker | grep -iE "ExecStart|dns|Drop" || true; python3 util/terminal_bench.py network && echo "GOOD" || echo "BAD"
           (cat /etc/docker/daemon.json 2>/dev/null || echo '{}') | jq '.dns=["168.63.129.16"]' > d.json; sudo install -m 644 d.json /etc/docker/daemon.json; sudo systemctl restart docker
           echo "== forced bad"; python3 util/terminal_bench.py network && echo "NOT CAUGHT" || echo "caught"
       # Some hosted machines name a DNS server for Docker, which then asks it from
