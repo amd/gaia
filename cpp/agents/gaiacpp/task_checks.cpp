@@ -1457,7 +1457,7 @@ std::string actionWords(const std::string& clause) {
 // file. A later sentence about a different change is independent.
 const std::regex& approvalWords() {
     static const std::regex consent = detail::longTextRegex(
-        R"(\b(?:approv\w*|accept(?:s|ed|ing)?|permissions?|authori[sz]\w*|confirm\w*|consent|agree\w*|decide\w*|go[- ]ahead|)"
+        R"(\b(?:approv\w*|accept(?:s|ed|ing)?|permissions?|authori[sz]\w*|confirm\w*|consent|agree\w*|decide\w*|go[- ]ahead|green[- ]light|)"
         R"(sign(?:s|ed)?[- ]off|says?\s+(?:yes|ok(?:ay)?|so)|ask(?:s|ed)?)\b)", std::regex::icase);
     return consent;
 }
@@ -1475,15 +1475,17 @@ bool forbids(const std::string& clause, const std::string& after = {}, bool sour
     if (std::regex_search(clause, no)) {
         if (std::regex_search(clause, yes)) return false;
         if (!sourceLocation) return true;
-        // A negated predicate can describe a defect. Only accept a
-        // passive requirement about program output. "Ensure the header
-        // is not replaced in a.py" still protects the source.
+        // Negation can describe program behavior or a missing path.
+        // Keep the subject narrow when the same verb could also refer
+        // to the source: "the cache" may be cleared, "my notes" may not.
         static const std::regex requirement = detail::longTextRegex(
             R"((?:(?:never|do\s+not|don't)\s+log(?:\s+[\w-]+){1,4}|)"
+            R"(create\s+(?:(?:a|the)\s+)?(?:folder|directory|file)\s+if\s+it\s+(?:does\s+not|doesn't)\s+exist|)"
+            R"((?:make\s+sure|ensure)\s+(?:the\s+)?cache\s+(?:is\s+(?:not|never)|isn't)\s+cleared|)"
             R"((?:(?:make\s+sure|ensure)\s+((?:[\w-]+\s+){1,5})|)"
             R"((?:fix|repair|correct)\s+((?:[\w-]+\s+){1,5})(?:that|which|(?:where|if|when)\s+(?:[\w-]+\s+){1,5})))"
             R"(\s*(?:(?:does\s+not|doesn't)(?!\s+get\s+[\w-]+ed\b)(?:\s+[\w-]+){1,4}|)"
-            R"((?:is|are)(?:\s+(?:not|never)|n't)\s+(?:logged|printed|stored|swallowed|shown|sent|repeated|(accepted)))"
+            R"((?:is|are)(?:\s+(?:not|never)|n't)\s+(?:logged|printed|stored|leaked|swallowed|shown|sent|repeated|(accepted)))"
             R"((?:\s+[\w-]+){0,4})))"
             R"(\s+(?:in|inside|within|under)\s+(?:the\s+)?)", std::regex::icase);
         static const std::regex editor(
@@ -1756,6 +1758,7 @@ bool requiresEditApproval(const std::string& condition, bool fault) {
     // "Once approved" has an implied subject. "Once an order is approved" does not.
     static const std::regex impliedEdit = detail::longTextRegex(
         R"(\b(?:(?:approve|accept|confirm|agree|consent|decide|authori[sz]e)s?|ask(?:s|ed)?|go[- ]ahead)$|)"
+        R"(\bgreen[- ]light\b|)"
         R"(\b(?:(?:approve|accept|confirm|authori[sz]e)s?\s+(?:it|this|that|them|in\s+writing)|)"
         R"(sign(?:s|ed)?[- ]off|says?\s+(?:yes|ok(?:ay)?|so)|to\s+proceed)\b|)"
         R"(\b(?:if|when|after|once|upon|before|until|)"
@@ -1847,14 +1850,27 @@ const std::regex& repairLocation() {
     return location;
 }
 
+// In "write the header if the file is empty in a.py", a.py
+// implements the write. "Write a report about the file in a.py"
+// does not. Use this distinction again when locating the output.
+bool programFileAction(const std::string& action) {
+    static const std::regex fileAction = detail::longTextRegex(
+        R"((?:create\s+(?:(?:a|the)\s+)?(?:folder|directory|file)|write\s+(?:(?:a|the)\s+)?header)\s+)",
+        std::regex::icase);
+    return std::regex_match(action, fileAction);
+}
+
 // Use the same distinction on either side of a file name. A program
 // can retry a request when a check fails. "Edit a.py if the check fails"
 // makes the edit itself conditional.
 bool programAction(const std::string& action) {
     static const std::regex operation(
-        R"((?:return|raise|throw|validate|close|log|add|use|show|display|print|retry|skip|send|cache|cancel|ensure|make\s+sure)\b)",
+        R"((?:return|raise|throw|validate|close|log|add|use|show|display|print|retry|skip|send|cache|cancel|ensure|make\s+sure|)"
+        R"((?:set|enable|disable|clear)\s+(?!(?:(?:a|the)\s+)?(?:tests?|patch|code|changes?)\b)[\w-]+)\b)",
         std::regex::icase);
     std::smatch m;
+    // The generic verb matcher also consumes "the folder" as a path prefix.
+    if (programFileAction(action)) return true;
     // Naming a source location does not turn "add a test in" into
     // an operation to perform at runtime.
     if (std::regex_match(action, changeRequest())) return false;
@@ -1870,12 +1886,23 @@ const std::regex& applicationCheckFailure() {
     return appCheck;
 }
 
-bool userEvent(const std::string& condition) {
+// Require a program event. "After login" can describe a fault.
+// An unrecognized time still leaves the edit on hold.
+bool programEvent(const std::string& condition) {
     static const std::regex event = detail::longTextRegex(
-        R"(after\s+(?:(?:the|a)\s+)?users?\s+(?:(?:sign|log)s?\s+(?:in|out)|)"
-        R"((?:clicks?|press(?:es)?|taps?|selects?|opens?|closes?)\s+(?:[\w-]+\s+){0,2}[\w-]+))",
+        R"((?:after|once)\s+(?:(?:the|an?)\s+)?(?:)"
+        R"(users?\s+(?:(?:sign|log)s?\s+(?:in|out)|)"
+        R"((?:clicks?|press(?:es)?|taps?|selects?|opens?|closes?|submits?|uploads?|changes?)\s+(?:[\w-]+\s+){0,2}[\w-]+)|)"
+        R"((?:[\w-]+\s+){1,4}(?:(?:restart|start|expire|exit|drop|close|drain|load|overflow|disconnect|time)s?(?:\s+out)?|)"
+        R"((?:is|are)\s+(?:full|empty|missing|opened|closed|invalid|locked|loaded))|)"
+        R"((?:reconnecting|restarting|logging|signing|opening|closing|uploading)(?:\s+[\w-]+){0,3}|)"
+        R"((?:[\w-]+\s+){0,2}(?:log(?:in|out)|sign[- ](?:in|out)|idle\s+period)|)"
+        R"((?:repeated|two|multiple|several)\s+[\w-]+s))", std::regex::icase);
+    static const std::regex timing = detail::longTextRegex(
+        R"(\b(?:I|we|you|they|my|our|their|your|QA|CI|builds?|tests?|checks?|reviews?|)"
+        R"(meetings?|deadlines?|minutes?|hours?|days?|weeks?|tomorrow)\b)",
         std::regex::icase);
-    return std::regex_match(condition, event) && !namesProposedEdit(condition);
+    return std::regex_match(condition, event) && !std::regex_search(condition, timing) && !namesProposedEdit(condition);
 }
 
 // The subject of a condition can be part of the program ("the review
@@ -1889,6 +1916,8 @@ bool editPrerequisite(const std::string& condition, const std::string& action = 
         R"((?:when|if)\s+(?:I|we)\s+(?:click|press|tap|select)\s+[\w-]+|)"
         R"((?:if|when|after|before|once|upon|unless|until)\s+(?:[\w-]+\s+){0,4})"
         R"((?:ready|reviewers?|testing|reviewing|rebasing|)"
+        R"((?:team|customer|manager|maintainer|user|owner|they|we|I|you)\s+(?:repl(?:y|ies)|responds?|gets?\s+back|reviews?)|)"
+        R"((?:comments?|feedback|reviews?)\s+(?:arrives?|comes?|returns?)|)"
         R"((?:checks?|reviews?)\s+(?:the|our|my|your|these)\s+(?:changes?|updates?|patch|code|work|tests?)|)"
         R"((?:tests?|checks?|builds?|CI|suites?|pipelines?|reviews?)\s+)"
         R"((?:(?:(?:is|are|has|have|do|does|did)(?:n't)?|all|both|not|turns?|go(?:es)?|been|successfully)\s+){0,4})"
@@ -1917,13 +1946,14 @@ bool approvalClause(const std::string& text, const std::string& edit, bool postp
     // "After the tests pass" makes permission depend on their result.
     if (!std::regex_search(condition, approvalWords())) {
         static const std::regex step = detail::longTextRegex(
-            R"((?:once\s+(?:done|finished|complete)|after\s+(?:(?:running|executing)\s+(?:the\s+)?(?:tests?|checks?)|)"
+            R"((?:once\s+(?:done|finished|complete)|unless\s+(?:you\s+(?:have|need)\s+to|(?:really\s+)?(?:needed|necessary))|)"
+            R"(after\s+(?:all|(?:running|executing)\s+(?:the\s+)?(?:tests?|checks?)|)"
             R"(my\s+last\s+change|(?:reading|saving|fixing|you\s+read)(?:\s+(?!(?:and|then|or|if|when)\b)[\w-]+){0,4})))",
             std::regex::icase);
         if (postponed) return true;
         if (std::regex_match(condition, step)) return false;
-        // A time given for doing the work still applies even if the
-        // event is unspecified ("once the meeting ends"). An if/when
+        // A time given for doing the work still applies even when
+        // described as an event ("once the meeting ends"). An if/when
         // following a direct edit has no described behavior to qualify.
         static const std::regex delay(R"((?:after|once|upon|until|unless)\b)", std::regex::icase);
         static const std::regex depends(R"((?:if|when)\b)", std::regex::icase);
@@ -1933,7 +1963,7 @@ bool approvalClause(const std::string& text, const std::string& edit, bool postp
         const bool leading = edit.empty() && !rest.empty() && rest.front() == ',';
         const auto action = actionWords(leading ? joinedClauses(rest.substr(1) + " ").back() : edit);
         if (editPrerequisite(condition, inSource ? action : std::string{})) return true;
-        if (matchesAtStart(condition, m, delay)) return !inSource || !userEvent(condition) || !programAction(action);
+        if (matchesAtStart(condition, m, delay)) return !inSource || !programEvent(condition) || !programAction(action);
         if (!matchesAtStart(condition, m, depends)) return false;
         static const std::regex subject(R"(\b(?:patch|edits?|diff|changes?)\b)", std::regex::icase);
         return std::regex_search(condition, subject) || std::regex_match(action, changeRequest()) ||
@@ -2012,16 +2042,16 @@ bool runtimeCondition(const std::string& clause, const std::smatch& marker) {
     static const std::regex gate = detail::longTextRegex(
         R"(\b(?:I|we|you|my|our|your|reviewers?|maintainers?|needed|necessary|required|possible|available|)"
         R"(provided|uploaded|received|ok(?:ay)?|allowed|permitted|testing|reviewing|editing|committing|merging|)"
-        R"(team|customer|manager|feedback|comments?|go[- ]ahead)\b)",
+        R"(go[- ]ahead)\b)",
         std::regex::icase);
     std::smatch m;
     if (std::regex_search(clause, approvalWords()) || std::regex_search(condition, gate) ||
         namesProposedEdit(condition)) return false;
     const auto word = detail::lowerAscii(marker.str());
-    if (word == "before" || word == "after") {
+    if (word == "before" || word == "after" || word == "once") {
         if (std::regex_match(actionWords(clause), sequence)) return true;
-        if (word != "after" || !std::regex_search(condition, m, repairLocation())) return false;
-        return programAction(action) && userEvent(detail::trim(word + m.prefix().str()));
+        if (word == "before" || !std::regex_search(condition, m, repairLocation())) return false;
+        return programAction(action) && programEvent(detail::trim(word + m.prefix().str()));
     }
     return (word == "when" || word == "if") && programAction(action) && std::regex_match(condition, state);
 }
@@ -2889,7 +2919,12 @@ OtherFiles relativeTargets(std::string text, const std::vector<std::pair<size_t,
             // A direct creation or an edit inside the file names its target
             // here. Otherwise the output parser locates the destination.
             const bool creating = testInput || createsFile(words) || namedDeliverable(words, out.mentioned[group.first]);
-            if (!creating && !matchesAtStart(words, match, inPlace)) continue;
+            // grantsChange already checked the condition. Only carry a
+            // program operation through for a complete source location.
+            static const std::regex trigger(R"(\b(?:if|when)\b)", std::regex::icase);
+            const bool inProgram = sourceLocation && std::regex_search(words, match, trigger) &&
+                                   programFileAction(match.prefix().str());
+            if (!creating && !inProgram && !matchesAtStart(words, match, inPlace)) continue;
             if (i + 1 < groups.size() && !(creating && matchesAtStart(after, match, subjectOfFile)) &&
                 !std::regex_search(text.substr(group.end, next - group.end), newClause)) {
                 continue;
