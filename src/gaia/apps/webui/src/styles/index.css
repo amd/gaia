@@ -403,6 +403,7 @@ html, body, #root {
 :where(th) { font-weight: var(--fw-text); }
 
 button { cursor: pointer; border: none; background: none; font: inherit; color: inherit; }
+select { font-family: inherit; }
 input, textarea { font: inherit; color: var(--text-primary); background: var(--bg-input); }
 a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }

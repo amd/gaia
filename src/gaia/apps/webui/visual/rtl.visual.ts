@@ -643,6 +643,12 @@ const auditOnce = async (page: Page): Promise<string[]> => {
             seen.add(label(el));
         }
 
+        // Browsers give a dropdown their own font unless it is told to use the page's.
+        for (const menu of document.querySelectorAll('select')) {
+            const family = getComputedStyle(menu).fontFamily;
+            if (shown(menu) && !/mono/i.test(family) && family !== getComputedStyle(menu.parentElement!).fontFamily) problems.push(`dropdown in the browser's font (${family}): ${label(menu)}`);
+        }
+
         // index.css mirrors direction arrows once, by class. A second flip points them backwards.
         for (const arrow of document.querySelectorAll('svg:is(.lucide-chevron-right, .lucide-chevron-left, .lucide-arrow-left, .lucide-arrow-right):dir(rtl)')) {
             const { scale, transform, rotate } = getComputedStyle(arrow);
