@@ -2877,6 +2877,8 @@ constexpr const char* kConnectedLookupRule =
     "- For current facts, use a suitable tool if available or say you can't verify them. Never give a current figure from memory.\n";
 constexpr const char* kRestrictedBrowserRule =
     "Use only the available GAIA Browser tools. If the task needs an unavailable action, tell the user. "
+    "Decline optional cookies before other work on a page; never Accept all unless the user agreed to it for this site, "
+    "and if accepting is the only way in, ask the user. "
     "Never invent credentials, ask for passwords in chat, or use the shell or external tools to open a browser.";
 }  // namespace
 
@@ -3267,7 +3269,8 @@ Lead with the result. Name files you actually created or changed this turn. Omit
                       "password, Google/GitHub SSO, or passkey). It hands control over and returns immediately "
                       "while they sign in: never invent placeholder credentials and never ask the user to type "
                       "passwords into chat; let them know the login page is waiting and resume once they tell "
-                      "you they are signed in. Use browser_open "
+                      "you they are signed in. When you act on a page yourself, decline optional cookies from any cookie consent box before other work on the page and never Accept all to get past it (see browser_snapshot), unless the user agreed to accept cookies for this site, in which case say so in the browser_browse goal. "
+                      "If browser_browse stops because a cookie box that only offers accepting optional cookies blocks the page, ask the user instead of retrying or accepting. Use browser_open "
                       "only to open a single known page or reveal a blank pane (omit url only to open "
                       "a blank pane). Use browser_scroll to page through feeds and browser_batch to "
                       "chain steps on an already-approved site. When taking multiple browser steps "
@@ -13550,7 +13553,8 @@ Rules:
 6. If a sign-up or login popup blocks a public page you are trying to read, click its Close/X button to dismiss it (never click Sign Up, Email, or Continue).
 7. If the user's goal is to log in / sign in, OR a page requires credentials, SSO, passkey, or 2FA to proceed, navigate to the login page and IMMEDIATELY emit {"action":"wait_for_login","note":"<short reason>"} so GAIA can hand control to the user to sign in directly in the browser pane. NEVER invent placeholder emails or passwords (such as your-email@example.com or password123), and NEVER try to dismiss the login page itself.
 8. Once on a post or thread page (e.g. /comments/...), read the page text and use "scroll" to read comments — do NOT click "Go to comments", "Add a comment", "Reply", or "Log In" (they open sign-up popups).
-9. Never click the same button or toggle repeatedly on the same URL. Stop with action "done" once you have gathered enough verified facts to answer the goal.)";
+9. Never click the same button or toggle repeatedly on the same URL. Stop with action "done" once you have gathered enough verified facts to answer the goal.
+10. If a cookie consent box shows on a page you are driving for the goal, click the choice that declines optional cookies by meaning in the page's language (Reject, Decline, Necessary only, or the same meaning) before other work on that page; if that choice is behind the box's settings, open them. Never click Accept all or an equivalent to get past the box unless the goal says the user agreed to it for this site. If the box offers only accepting but you can still read and use the page, leave it and carry on. If it blocks the page, stop with done and say in the summary that a cookie box blocks the page and offers only acceptance, so the user must decide. Do not touch a cookie box on a page the user is browsing by hand outside this goal.)";
 
 } // namespace
 

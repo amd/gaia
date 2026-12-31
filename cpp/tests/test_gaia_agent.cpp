@@ -328,6 +328,10 @@ TEST(GaiaAgentTest, ASmallModelIsGivenThePageOpenerTogetherWithTheClickTool) {
     agent.processQuery("Hello");
     const json body = json::parse(mock.receivedBodies().at(0));
     ASSERT_NE(body["messages"][0]["content"].get<std::string>().find("## Rules"), std::string::npos) << "the short prompt";
+    const std::string prompt = body["messages"][0]["content"].get<std::string>();
+    EXPECT_NE(prompt.find("Decline optional cookies"), std::string::npos) << "compact cookie rule";
+    EXPECT_NE(prompt.find("never Accept all unless the user agreed"), std::string::npos);
+    EXPECT_NE(prompt.find("if accepting is the only way in, ask the user"), std::string::npos);
     for (const char* name : {"browser_open", "browser_snapshot", "browser_click"}) {
         EXPECT_TRUE(agent.toolRegistry().isListed(name)) << name;
     }

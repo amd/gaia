@@ -2958,7 +2958,8 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
         info.description =
             "Open a URL in GAIA's built-in side browser pane and return a page snapshot. "
             "Always pass url when visiting a website (e.g. https://www.reddit.com/r/Bitcoin). "
-            "Omit url ONLY when the user explicitly asked to reveal a blank preview pane with no website.";
+            "Omit url ONLY when the user explicitly asked to reveal a blank preview pane with no website. "
+            "If the opened page shows a cookie consent box and you are acting on it for the task, first click the choice that declines optional cookies, by meaning in the page's language (such as Reject, Decline, or Necessary only), before other work on the page. Never click Accept all or an equivalent to get past the box unless the user has agreed to accept cookies for this site; if accepting optional cookies is the only way in and the box blocks the page, stop and ask the user. Leave the box alone when the user is browsing by hand.";
         info.parameters = {
             {"url", ToolParamType::STRING, false,
              "Full URL to open (e.g. https://www.reddit.com/r/Bitcoin or http://localhost:5173). "
@@ -2987,7 +2988,10 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
         ToolInfo info;
         const auto frameSite = [](const json& args) { return detail::trimAllSpace(args.value("frame_site", "")); };
         info.name = "browser_snapshot";
-        info.description = "Read the active page in GAIA's side browser pane and return its interactive element refs and visible text.";
+        info.description = "Read the active page in GAIA's side browser pane and return its interactive element refs and visible text. "
+                           "If a cookie consent box is showing and you are acting on this page for the task, first click the choice that declines optional cookies, "
+                           "by meaning in the page's language (such as Reject, Decline, or Necessary only), before other work on the page. Never click Accept all or an "
+                           "equivalent to get past the box unless the user has agreed to accept cookies for this site; if accepting optional cookies is the only way in and the box blocks the page, stop and ask the user. If you can still read and use the page, leave it and carry on. Leave the box alone when the user is browsing by hand.";
         info.parameters = {
             {"frame_site", ToolParamType::STRING, false,
              "Only to also read an embedded page that an earlier result listed as not read: its address, "

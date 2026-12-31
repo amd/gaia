@@ -4293,6 +4293,28 @@ TEST(BrowserPaneFrameTest, AnEmbeddedSitesCardCoversReadingAndIsSkippedOnceAlway
     EXPECT_TRUE(tool->needsConfirm({{"frame_site", "https://other.example"}}));
 }
 
+TEST(BrowserPaneToolGuidanceTest, SnapshotToolTellsTheAgentToDeclineOptionalCookies) {
+    auto session = std::make_shared<gaia::BrowserPaneSession>("chat-cookie-guidance");
+    gaia::ToolRegistry reg;
+    gaia::BrowserPaneSession::registerTools(reg, session, [](const std::string&) { return false; });
+    const gaia::ToolInfo* tool = reg.findTool("browser_snapshot");
+    ASSERT_NE(tool, nullptr);
+    EXPECT_NE(tool->description.find("cookie consent box"), std::string::npos);
+    EXPECT_NE(tool->description.find("declines optional cookies"), std::string::npos);
+    EXPECT_NE(tool->description.find("Necessary only"), std::string::npos);
+    EXPECT_NE(tool->description.find("Never click Accept all"), std::string::npos);
+    EXPECT_NE(tool->description.find("ask the user"), std::string::npos);
+    EXPECT_NE(tool->description.find("browsing by hand"), std::string::npos);
+    EXPECT_NE(tool->description.find("unless the user has agreed"), std::string::npos);
+    const gaia::ToolInfo* open = reg.findTool("browser_open");
+    ASSERT_NE(open, nullptr);
+    EXPECT_NE(open->description.find("cookie consent box"), std::string::npos);
+    EXPECT_NE(open->description.find("declines optional cookies"), std::string::npos);
+    EXPECT_NE(open->description.find("Never click Accept all"), std::string::npos);
+    EXPECT_NE(open->description.find("unless the user has agreed"), std::string::npos);
+    EXPECT_NE(open->description.find("ask the user"), std::string::npos);
+}
+
 TEST(BrowserPaneFrameTest, LettingGaiaReadAnEmbeddedSiteDoesNotLetItActThere) {
     RefusalRig rig;
     rig.embeddedSites = {"https://pay.example"};
