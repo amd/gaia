@@ -24,6 +24,13 @@ std::string oneCommandFamily(const ShellPart& part, bool& chatOnly);
 bool isRunner(std::string name);
 bool mayStoreInput(const std::string& family, bool posixShell);
 
+bool familyDeletes(const std::string& family) {
+    static const std::set<std::string> deletes = {"rm",          "del",           "rmdir",     "git clean",
+                                                  "git reset",   "git restore",   "git push",  "git branch",
+                                                  "git stash",   "git checkout"};
+    return deletes.count(family) > 0;
+}
+
 // The commands of a line, or false when they can't all be told apart.
 bool shellParts(const std::string& command, bool posixShell, std::vector<ShellPart>& parts) {
     if (posixShell) {
@@ -44,6 +51,17 @@ bool shellParts(const std::string& command, bool posixShell, std::vector<ShellPa
 }
 }  // namespace
 
+bool shellScopeDeletes(const std::string& scope) {
+    if (scope.rfind("cmd:", 0) != 0) return false;
+    const std::string families = scope.substr(4);
+    for (size_t from = 0; from <= families.size();) {
+        const size_t end = (std::min)(families.find(", ", from), families.size());
+        if (familyDeletes(families.substr(from, end - from))) return true;
+        from = end + 2;
+    }
+    return false;
+}
+
 std::string shellCommandScope(const std::string& command, bool posixShell) {
     const std::string cmd = detail::trim(command);
     // Approved only as written, as the user saw it.
@@ -53,9 +71,6 @@ std::string shellCommandScope(const std::string& command, bool posixShell) {
     // A line grants every program in it, like Full-featured, and a delete in a line is never granted.
     // cd and a read filter (| head) are left out only where that part would run without asking on its own.
     static const std::set<std::string> filters = {"cd", "head", "tail", "grep", "wc", "cat", "echo"};
-    static const std::set<std::string> deletes = {"rm",          "del",           "rmdir",     "git clean",
-                                                  "git reset",   "git restore",   "git push",  "git branch",
-                                                  "git stash",   "git checkout"};
     // They may be given a brace list of plain names.
     static const std::set<std::string> fileCommands = {"mkdir", "touch", "cp", "mv", "ls", "cat", "head", "tail", "wc", "rmdir"};
     // They change nothing and read nothing. None is built into cmd.exe, which would run a file by that name.
@@ -75,7 +90,7 @@ std::string shellCommandScope(const std::string& command, bool posixShell) {
         bool code = false;
         const std::string family = quiet ? program : oneCommandFamily(part, code);
         // A delete's grant covers one plain command, never a line or a quoted word.
-        if (deletes.count(family) && (parts.size() > 1 || cmd.find_first_of("\"'\\") != std::string::npos)) return exact;
+        if (familyDeletes(family) && (parts.size() > 1 || cmd.find_first_of("\"'\\") != std::string::npos)) return exact;
         if (family.empty()) return exact;
         const bool reads = quiet || isReadOnlyShellCommand(part.text, posixShell);
         if (part.fed && !reads && mayStoreInput(family, posixShell)) {

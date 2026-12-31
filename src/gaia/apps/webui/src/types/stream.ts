@@ -3,6 +3,7 @@
 
 /** Events streamed over SSE during a chat turn. */
 
+import type { SkillCard } from './skillCard';
 import type { AutoApprovalMode, StageStatus, Document, InferenceStats, MCPServerStatus, McpOutput, TurnSummary } from './index';
 
 /** Extended SSE event types for agent communication. */
@@ -33,6 +34,7 @@ export type StreamEventType =
     | 'followup_unavailable' // The running turn can't take a message mid-turn
     | 'context_usage'     // What this turn's model call holds, by kind
     | 'draft'             // A tool call's text so far, while the model writes it
+    | 'token_removed'     // A pasted token went to a skill's setup; `text` is the message without it
     | 'speed';            // How fast a local model is writing, while it writes
 
 /** One thing found in a recording section, before the whole recording is read. */
@@ -61,7 +63,7 @@ export interface StreamEvent {
     retryable?: boolean;
     /** On a failed `done` or an `error`: a failure that shouldn't happen, so feedback is offered. */
     unexpected?: boolean;
-    /** On `followup_taken`: the message the running turn took. */
+    /** On `followup_taken`: the message the running turn took. On `token_removed`: the message as saved. */
     text?: string;
     /** On `draft`: the file the text is for, when the tool names one. */
     target?: string;
@@ -124,8 +126,11 @@ export interface StreamEvent {
     narration?: string;
     /** The narration is the model's own words for the step (tool_start, tool_args): shown as written. */
     model_title?: boolean;
-    /** The skill a turn runs on (skill_use). */
-    skill?: string;
+    /**
+     * The skill a turn runs on (skill_use, a name); or the added skill a command belongs to
+     * (permission_request) and how it ended (tool_result).
+     */
+    skill?: string | SkillCard;
     /** How that skill came to be loaded (skill_use): 'model', 'user' (typed /name), 'auto' or 'loaded'. */
     how?: 'model' | 'user' | 'auto' | 'loaded';
     /** Every skill now loaded in the chat (skill_use). */
@@ -167,6 +172,8 @@ export interface StreamEvent {
     always_label?: string;
     /** The wider "changes to files in <folder>" the same prompt also offers. */
     changes_scope?: string;
+    /** What a command does in words, and whose words they are (for permission_request events). */
+    in_words?: { text: string; by: 'review' | 'model'; label?: string; show_command?: boolean };
     /** The tool in plain words, e.g. "writing file" (for permission_request events). */
     tool_label?: string;
     /** A re-run of a call the user declined: what the card asks (#9855). */

@@ -158,6 +158,10 @@ type SSEClient struct {
 	opts    SSEOptions
 	// cancelHTTP is the short-timeout client for the cancel POST.
 	cancelHTTP *http.Client
+	// skillLevels are this chat's own levels for added skills; guarded by mu.
+	skillLevels map[string]string
+
+	skillsDaemon
 
 	// done is closed by Close(). It is the only way to unblock a consume()
 	// goroutine whose consumer has stopped reading and whose buffer is full —
@@ -239,6 +243,8 @@ func NewSSEClient(agentID string, dc *daemon.Client, opts SSEOptions) *SSEClient
 		model:      opts.Model,
 		done:       make(chan struct{}),
 		cancelHTTP: &http.Client{Timeout: cancelTimeout},
+
+		skillsDaemon: skillsDaemon{dc: dc},
 	}
 	if opts.Workspace {
 		s.startInWorkspace()
@@ -283,6 +289,9 @@ type queryRequest struct {
 	// Turns is the whole chat, so the agent may summarize the older ones. Sent
 	// only with Turns and SessionID, to a peer that takes it (negotiate.go).
 	TurnsComplete bool `json:"turns_complete,omitempty"`
+	// This chat's own levels for added skills, sent only to a peer that says it
+	// applies them.
+	SkillLevels map[string]string `json:"skill_levels,omitempty"`
 }
 
 // Send starts one turn. The returned channel carries the canonical event types
@@ -358,6 +367,10 @@ func (s *SSEClient) Send(ctx context.Context, query string) (<-chan interface{},
 		return nil, err
 	}
 
+	skillLevels, err := s.skillLevelsForQuery(peer)
+	if err != nil {
+		return nil, err
+	}
 	sampling, effort, err := s.turnSampling(peer, model)
 	if err != nil {
 		return nil, err
@@ -390,6 +403,7 @@ func (s *SSEClient) Send(ctx context.Context, query string) (<-chan interface{},
 		WorkspaceFolders:   workspaceFolders,
 		Turns:              turns,
 		TurnsComplete:      peer.supportsCompleteTurns,
+		SkillLevels:        skillLevels,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("could not encode the '%s' query request: %w", s.agentID, err)
@@ -1411,6 +1425,10 @@ func (s *SSEClient) Supports(c Capability) (supported, known bool) {
 		// flagship has a memory store, and it has one at every version. Deliberately NOT gated on the contract floor — see
 		// the doc comment.
 		return s.agentID == memoryAgentID, true
+	case CapabilityChatSkillLevels:
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.peer.chatSkillLevels, s.peerProbed && s.peer.answered
 	default:
 		// Not (false, true): claiming to KNOW a capability this build has
 		// never heard of would hide it on whichever transport was not taught

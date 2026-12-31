@@ -12,6 +12,8 @@ import { useT } from '@/i18n/useT';
 import { Disclosure, Icon, Notice, Row, ScrollBox, Spinner, Stack, Text } from '@/ui';
 import { Ban, CircleAlert } from '@/ui/icons';
 
+import { SkillNotDone } from '@/features/skills/SkillNotDone';
+
 import { CodeBlock } from '../markdown/CodeBlock';
 import { ChunksView, FileListView } from './SourceLists';
 import { TerminalOutput } from './TerminalOutput';
@@ -149,6 +151,7 @@ export function ToolStepRow({ step, awaitingUser = false, now, testID }: ToolSte
             {step.needsModel === 'vision' && !step.active ? (
                 <Notice tone="info" message={t('activity.visionNeeded')} testID="vision-offer" />
             ) : null}
+            {step.skillNotDone && !step.active ? <SkillNotDone skill={step.skillNotDone} /> : null}
         </Stack>
     );
 }

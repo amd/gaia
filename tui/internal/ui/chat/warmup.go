@@ -114,7 +114,7 @@ func (m *ChatModel) finishWarmUp(answer string) {
 		ready := "[✓] Ready — " + model + " is loaded and has read its instructions (" + elapsed.String() + ")."
 		m.readyTail = ""
 		if len(m.queued) == 0 && !m.hasUserMessage() {
-			m.readyTail = readyTail(m.starters)
+			m.readyTail = m.readyTailNow()
 			ready += m.readyTail
 		}
 		m.messages = append(m.messages, Message{Role: RoleStatus, Content: ready})

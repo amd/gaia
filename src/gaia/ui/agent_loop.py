@@ -38,7 +38,7 @@ from gaia.llm.hybrid import is_hybrid_model
 from gaia.ui import spending
 from gaia.ui.agent_threads import run_in_own_thread, wait_until_off_the_model
 from gaia.ui.run_manager import run_manager
-from gaia.ui.session_environment import held_internet_off
+from gaia.ui.session_environment import held_internet_off, held_skill_levels
 from gaia.ui.session_environment import load as load_environment
 from gaia.ui.turn_queue import turn_queue
 
@@ -619,6 +619,9 @@ class AgentLoop:
                         internet_off=env["internet_off"],
                         hold_internet_off=functools.partial(
                             held_internet_off, db, session_id
+                        ),
+                        hold_skill_levels=functools.partial(
+                            held_skill_levels, db, session_id
                         ),
                     )
                 finally:

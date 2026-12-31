@@ -113,6 +113,7 @@ def audit_skill_object(
                 skill.gaia.requirements.node_dependencies,
                 analysis,
                 local_modules=_local_modules(directory),
+                modules_beside=_modules_beside(directory),
             )
         )
         digest = content_digest(directory)
@@ -212,6 +213,23 @@ def _local_modules(directory: Path) -> list[str]:
         top = relative.parts[0]
         modules.append(Path(top).stem if len(relative.parts) == 1 else top)
     return modules
+
+
+def _modules_beside(directory: Path) -> dict[str, list[str]]:
+    """Per folder, the modules a script in that folder can import from beside it.
+
+    Python puts a script's own folder first on its path, so ``scripts/run.py``
+    can import ``scripts/_client.py`` or the package ``scripts/helpers/``.
+    """
+    beside: dict[str, list[str]] = {}
+    for path in python_sources(directory):
+        relative = path.relative_to(directory)
+        folder = relative.parent.as_posix()
+        beside.setdefault("" if folder == "." else folder, []).append(path.stem)
+        if path.name == "__init__.py" and len(relative.parts) >= 3:
+            parent = relative.parent.parent.as_posix()
+            beside.setdefault(parent, []).append(relative.parent.name)
+    return beside
 
 
 def _empty_analysis():

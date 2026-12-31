@@ -4,14 +4,15 @@
 import type { ComponentType } from 'react';
 
 import type { LucideIcon } from '@/ui/icons';
-import { Bell, Info, SlidersHorizontal } from '@/ui/icons';
+import { Bell, Info, SlidersHorizontal, Sparkles } from '@/ui/icons';
 
 import About from './panes/About';
 import General from './panes/General';
 import Notifications from './panes/Notifications';
+import Skills from './panes/Skills';
 
 /** The web's settings sections the phone shows, in its nav order. */
-export type SectionId = 'general' | 'notifications' | 'about';
+export type SectionId = 'general' | 'notifications' | 'skills' | 'about';
 
 export interface SettingsSectionEntry {
     titleKey: `settings.section.${SectionId}`;
@@ -22,6 +23,7 @@ export interface SettingsSectionEntry {
 export const SETTINGS_SECTIONS: Record<SectionId, SettingsSectionEntry> = {
     general: { titleKey: 'settings.section.general', icon: SlidersHorizontal, pane: General },
     notifications: { titleKey: 'settings.section.notifications', icon: Bell, pane: Notifications },
+    skills: { titleKey: 'settings.section.skills', icon: Sparkles, pane: Skills },
     about: { titleKey: 'settings.section.about', icon: Info, pane: About },
 };
 

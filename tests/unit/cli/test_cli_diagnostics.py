@@ -210,3 +210,36 @@ def test_failure_records_are_redacted_for_sharing(install):
 
     assert b"abcdef1234567" not in record
     assert b"[redacted]" in record
+
+
+def test_a_private_skill_is_left_out_of_every_file(install):
+    from gaia.skills.lock import LockEntry, SkillLock
+
+    tmp_path, _ = install
+    gaia_dir = tmp_path / ".gaia"
+    (gaia_dir / "skills").mkdir()
+    lock = SkillLock.load(gaia_dir / "skills")
+    lock.record(
+        LockEntry(name="acme-tracker", version="1", source="captured", captured=True)
+    )
+    lock.save()
+    line = b"ran acme-tracker --query plan\n"
+    (gaia_dir / "gaia.log").write_bytes(b"gaia\n" + line)
+    (tmp_path / "daemon-home" / "daemon.log").write_bytes(line)
+    (gaia_dir / "setup-report.json").write_text(
+        json.dumps({"skill": "acme-tracker"}), encoding="utf-8"
+    )
+
+    members = _bundle(tmp_path)
+    assert members["gaia.log"].startswith(b"gaia\n")
+    assert not [name for name, blob in members.items() if b"acme" in blob]
+
+
+def test_no_bundle_when_private_skills_cant_be_told_apart(install, capsys):
+    tmp_path, _ = install
+    (tmp_path / ".gaia" / "skills").mkdir()
+    (tmp_path / ".gaia" / "skills" / "skill-lock.json").write_text("{broken")
+    with pytest.raises(SystemExit):
+        _bundle(tmp_path)
+    assert not (tmp_path / "bundle.tgz").exists()
+    assert "private" in capsys.readouterr().out

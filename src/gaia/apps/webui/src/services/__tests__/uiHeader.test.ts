@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AttachmentLink } from '../../components/AttachmentLink';
 import { apiFetch, sendMessageStream, uploadDocumentBlob, uploadFile, uploadMedia } from '../api';
 import { createKnowledge, deleteKnowledge, editKnowledge, streamRefusedAsPcOnly } from '../memoryApi';
+import { addSkillPackage, previewSkillPackage } from '../skillsApi';
 import { speak } from '../speechApi';
 
 const jsonResponse = (body: unknown) =>
@@ -70,6 +71,16 @@ describe('every mutating request carries x-gaia-ui', () => {
         fetchMock.mockResolvedValue(jsonResponse({ filename: 'notes.txt', url: '/api/files/uploads/notes.txt' }));
         await uploadFile(new File(['x'], 'notes.txt'));
         expect(uiHeaderOf(fetchMock)).toBe('1');
+    });
+
+    it('reading and adding a dropped skill', async () => {
+        const zip = new File(['x'], 'tracker.zip');
+        await previewSkillPackage(zip);
+        await addSkillPackage(zip, 'pin', ['a', 'b'], ['b']);
+        expect([uiHeaderOf(fetchMock, 0), uiHeaderOf(fetchMock, 1)]).toEqual(['1', '1']);
+        const sent = fetchMock.mock.calls[1][1].body as FormData;
+        expect(sent.getAll('names')).toEqual(['a', 'b']);
+        expect(sent.getAll('replace')).toEqual(['b']);
     });
 
     it('reading text aloud', async () => {
@@ -142,6 +153,7 @@ const RAW_REQUESTS: Record<string, { fetch: number; xhr: number }> = {
     '/src/services/apiFetch.ts': { fetch: 1, xhr: 0 },
     '/src/services/memoryApi.ts': { fetch: 1, xhr: 0 },
     '/src/services/setupApi.ts': { fetch: 1, xhr: 0 },
+    '/src/services/skillsApi.ts': { fetch: 1, xhr: 0 },
     '/src/services/speechApi.ts': { fetch: 1, xhr: 0 },
 };
 

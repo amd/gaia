@@ -329,7 +329,9 @@ auto names = store.allAllowed();                 // list
 
 The store is global — all GAIA agents on the machine share one allowed set.
 
-A grant is keyed on what the call can do. A tool with a `grantScope` is granted for that scope only; a connector (MCP) tool is granted by its server and tool for this chat only; a tool with `allowAlways = false` (such as `generate_image`) is never granted, so its "always" answer allows that one call and the next call asks again. `offersAlways(tool, args)` in `<gaia/tool_registry.h>` says whether a card should offer "always" at all. The GAIA agent (`gaiacpp`) keeps its grants in memory, for one run only, and never reads this file.
+A grant is keyed on what the call can do. A tool with a `grantScope` is granted for that scope only; a connector (MCP) tool is granted by its server and tool for this chat only; a tool with `allowAlways = false` (such as `generate_image`) is never granted, so its "always" answer allows that one call and the next call asks again. `offersAlways(tool, args)` in `<gaia/tool_registry.h>` says whether a card should offer that grant.
+
+A host can also let "always" cover one exact call, for any tool: `ToolRegistry::keepExactAnswers()` turns it on, `offersExactAnswers()` says whether to offer it, and the callback returns `ToolConfirmResult::ALWAYS_EXACT`. It is off by default, applies to the same arguments and the same risk note only, and is never used while `personPresent` says nobody could answer, or for a shell command that is approved one time only (`git push`, `gh auth token`). The GAIA agent (`gaiacpp`) keeps its grants in memory, for one run only, and never reads this file.
 
 <Warning>
   **Known limitation:** Permissions are stored by tool name only, with no per-agent namespacing. If two agents both register a tool named `read_file`, a user's "Always Allow" decision for one agent applies to both. Use distinct tool names if you need per-agent permission boundaries.

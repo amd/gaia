@@ -5,6 +5,7 @@ import { isPlaceholderTitle } from '@webui/utils/sessionTitle';
 
 import { useSession } from '@/data';
 import { ScreenHeader } from '@/features/nav/ScreenHeader';
+import { SkillsChip } from '@/features/skills/SkillsChip';
 import { useT } from '@/i18n/useT';
 import { Text } from '@/ui';
 
@@ -22,5 +23,5 @@ export function ChatHeader({ sessionId }: ChatHeaderProps) {
             {isPlaceholderTitle(title) ? t('sidebar.newChat') : title}
         </Text>
     ) : undefined;
-    return <ScreenHeader titleNode={titleNode} />;
+    return <ScreenHeader titleNode={titleNode} end={<SkillsChip sessionId={sessionId} />} />;
 }

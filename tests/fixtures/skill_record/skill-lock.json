@@ -1,0 +1,82 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-14T12:00:00+00:00",
+  "written_by": "a newer GAIA",
+  "skills": {
+    "web-research": {
+      "name": "web-research",
+      "version": "1.2.0",
+      "source": "hub",
+      "installed_tier": "community",
+      "code_trusted": true,
+      "content_digest": "sha256:1111"
+    },
+    "pasted-notes": {
+      "name": "pasted-notes",
+      "version": "unversioned",
+      "source": "captured",
+      "captured": true,
+      "code_trusted": false,
+      "origin": "pasted-text"
+    },
+    "acme-tracker": {
+      "name": "acme-tracker",
+      "version": "1.4.0",
+      "source": "captured",
+      "captured": true,
+      "code_trusted": true,
+      "code_digest": "sha256:2222",
+      "content_digest": "sha256:2222",
+      "installed_tier": "experimental",
+      "access": "read-only",
+      "setup_state": "done",
+      "commands": [
+        {
+          "id": "ticket.list",
+          "program": "scripts/list_tickets.py",
+          "program_sha256": "sha256:3333",
+          "kind": "read",
+          "label": "List tickets",
+          "template": "Lists tickets matching {--query}",
+          "flags": ["--query", "--limit"]
+        },
+        {
+          "id": "ticket.comment",
+          "program": "/opt/acme/bin/acme",
+          "program_sha256": "sha256:4444",
+          "subcommand": ["ticket", "comment"],
+          "kind": "change",
+          "label": "Add a comment",
+          "template": "Posts this comment on {1}: {--body}",
+          "flags": ["--body"]
+        },
+        {
+          "id": "ticket.delete",
+          "program": "/opt/acme/bin/acme",
+          "subcommand": ["ticket", "delete"],
+          "kind": "irreversible",
+          "label": "Delete a ticket"
+        }
+      ],
+      "safety": {
+        "result": "passed",
+        "scripted": "passed",
+        "review": "passed",
+        "model": "example-model",
+        "checklist": "1",
+        "digest": "sha256:2222",
+        "checked_at": "2026-12-14T12:00:00+00:00"
+      },
+      "always_run": [
+        {"action": "ticket.comment", "command_digest": "sha256:4444", "via": "desktop"},
+        {"all_changes": true, "via": "tui"}
+      ],
+      "file_digests": {
+        "SKILL.md": "sha256:5555",
+        "scripts/list_tickets.py": "sha256:3333"
+      },
+      "sign_in_files": ["~/.acme/token.json"],
+      "future_field": {"kept": true}
+    }
+  }
+}

@@ -34,6 +34,9 @@ func (m ChatModel) ControlSnapshot() control.Snapshot {
 	if m.developerPanel != nil {
 		snap.Overlay = "developer"
 	}
+	if m.skillPanelOpen {
+		snap.Overlay = "skills"
+	}
 	if m.modelSetup != nil && m.modelSetupOpen {
 		snap.Overlay = "setup-" + m.modelSetup.Screen()
 	}
@@ -101,7 +104,7 @@ func (m ChatModel) controlSessionCost() *control.SessionCost {
 // as the answer to a question of its own.
 func (m ChatModel) Idle() bool {
 	return !m.streaming && strings.TrimSpace(m.input.Value()) == "" &&
-		m.providerPanel == nil && m.agentsPanel == nil && m.developerPanel == nil && !m.modelSetupOpen && !m.help.Open
+		m.providerPanel == nil && m.agentsPanel == nil && m.developerPanel == nil && !m.skillPanelOpen && !m.modelSetupOpen && !m.help.Open
 }
 
 // ReplaceStatus rewrites the newest status line reading prev to next, so a

@@ -121,9 +121,10 @@ export function TextField({
                 onSubmitEditing={onSubmitEditing}
                 submitBehavior={multiline ? 'newline' : 'blurAndSubmit'}
                 secureTextEntry={secureTextEntry && !revealed}
+                autoComplete={secureTextEntry ? 'off' : undefined}
                 autoFocus={autoFocus}
-                autoCapitalize={url ? 'none' : undefined}
-                autoCorrect={url ? false : undefined}
+                autoCapitalize={url || secureTextEntry ? 'none' : undefined}
+                autoCorrect={url || secureTextEntry ? false : undefined}
                 accessibilityLabel={accessibilityLabel ?? label}
                 accessibilityHint={accessibilityHint}
                 onFocus={() => {

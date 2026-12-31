@@ -225,7 +225,7 @@ const std::vector<std::string>& StdioServer::controlVerbs() {
 const std::vector<std::string>& StdioServer::hostVerbs() {
     static const std::vector<std::string> verbs = {
         "question_answer", "post_event", "process_events", "load_skill", "unload_skill", "list_tools",
-        "reindex_file", "stop_watching"};
+        "reindex_file", "stop_watching", "skill_levels"};
     return verbs;
 }
 
@@ -242,6 +242,11 @@ std::string StdioServer::surfaceFromEnv() {
 
 const std::vector<std::string>& StdioServer::decisions() {
     static const std::vector<std::string> answers = {"allow", "deny", "always", "timeout"};
+    return answers;
+}
+
+const std::vector<std::string>& StdioServer::hostDecisions() {
+    static const std::vector<std::string> answers = {"always_changes"};
     return answers;
 }
 
@@ -274,7 +279,7 @@ StdioServer::StdioServer(GaiaAgent& agent, std::istream& in, std::ostream& out, 
             }));
     }
     if (!options_.apiRequest) {
-        agent_.toolRegistry().setSandboxExecutor([this](const ToolInfo&, const json& args) -> std::optional<json> {
+        agent_.setSandboxExecutor([this](const ToolInfo&, const json& args) -> std::optional<json> {
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 if (!workspace_ || fullAccess_ || cancelled_ || inputClosed_ || hostGone_) return std::nullopt;
@@ -288,7 +293,7 @@ StdioServer::~StdioServer() {
     agent_.setSkillFullAccess({});
     agent_.setFullAccessCheck({});
     if (options_.questions) agent_.toolRegistry().removeTool("request_user_input");
-    agent_.toolRegistry().setSandboxExecutor({});
+    agent_.setSandboxExecutor({});
     if (reader_.joinable()) reader_.join();
 }
 
@@ -304,11 +309,29 @@ void StdioServer::write(const json& event) {
     // Before the line goes out, so a host that has already left still finds the turn's outcome on disk.
     listing([&event](SessionIndex& index) { index.observe(event); });
     if (hostGone_) return;
+    json sent = event;
+    const std::string tool = type == "tool_result" ? event.value("tool", "")
+                             : type == "needs_confirmation" ? event.value("action", "") : "";
+    if (isShellTool(tool)) {
+        if (type == "needs_confirmation" && inWords_.is_object()) {
+            sent["in_words"] = inWords_;
+            // A card with only an exact "always" was flagged, or is no one plain command.
+            if (event.contains("always_exact")) sent["in_words"]["show_command"] = true;
+        }
+        if (const json skill = agent_.skillCard(); skill.is_object()) {
+            sent["skill"] = skill;
+            const bool named = event.contains("always_scope") && !event.contains("always_exact");
+            if (named && skill.contains("always_label")) sent["always_scope"] = skill["always_label"];
+            if (type == "needs_confirmation" && skill.contains("always_changes_label")) {
+                sent["changes_scope"] = skill["always_changes_label"];
+            }
+        }
+    }
     bool failed = false;
     {
         std::lock_guard<std::mutex> lock(outMutex_);
         try {
-            out_ << dumps(event) << "\n";
+            out_ << dumps(sent) << "\n";
             out_.flush();
             failed = !out_;
         } catch (const std::ios_base::failure&) {
@@ -434,7 +457,8 @@ json StdioServer::statusEvent() {
                   {"document_controls", documentControls()},
                   {"tool_catalog", true},
                   {"permission_modes", json::array({"ask", "accept_edits", "workspace", "full_access"})},
-                  {"commands_ask", workspaceCommandsAsk()}};
+                  {"commands_ask", workspaceCommandsAsk()},
+                  {"capabilities", {{"skill_access", GaiaAgent::skillCapabilities()}}}};
     if (provider == "claude") return event;  // No Lemonade health endpoint.
     // Its own short-lived client: a server that doesn't answer must not hold up the first line.
     try {
@@ -582,6 +606,9 @@ void StdioServer::applyControl(const json& message) {
     } else if (verb == "accept_edits") {
         acceptEdits_ = controlFlag(message, "enabled");
         note(std::string("accept edits ") + (acceptEdits_ ? "ENABLED" : "disabled"));
+    } else if (verb == "skill_levels") {
+        agent_.chatSkillLevels().replace(parseSkillLevels(message.value("levels", json())));
+        note("this chat's skill levels were set");
     } else if (verb == "workspace") {
         workspace_ = controlFlag(message, "enabled");
         note(!workspace_ ? "workspace disabled" : workspaceCommandsAsk().is_null()
@@ -650,13 +677,16 @@ void StdioServer::applyControl(const json& message) {
             throw;
         }
         const auto& known = decisions();
-        if (std::find(known.begin(), known.end(), decision) == known.end()) {
+        const auto& own = hostDecisions();
+        if (std::find(known.begin(), known.end(), decision) == known.end() &&
+            std::find(own.begin(), own.end(), decision) == own.end()) {
             note("unknown tool decision '" + decision + "', denying");
             decision = "deny";
         }
         // A yes needs the card's id (a late one must not approve the next card), and the first answer stands.
         std::string why;
-        if (events_->answerConfirmation(id, decision, &why)) {
+        // Kept on the agent's thread, in decide(); the card itself is answered with a plain yes.
+        if (events_->answerConfirmation(id, decision == "always_changes" ? "allow" : decision, &why)) {
             answered_ = decision;
         } else {
             const bool refusal = decision == "deny" || decision == "timeout";
@@ -790,9 +820,17 @@ ToolConfirmResult StdioServer::decide(const std::string& tool, const json& args,
     }
     // The library gives up the NPU for a tool's card; the folder prompt is this server's own.
     if (pathAccess) agent_.releaseNpu();
+    inWords_ = agent_.commandInWords(tool, args);
     const ToolConfirmResult result = ask();
-    std::lock_guard<std::mutex> lock(mutex_);
+    inWords_ = nullptr;
+    std::unique_lock<std::mutex> lock(mutex_);
     --openCards_;
+    if (result == ToolConfirmResult::ALLOW_ONCE && answered_ == "always_changes") {
+        lock.unlock();
+        const bool kept = shell && agent_.allowAllSkillChanges();
+        lock.lock();
+        if (!kept) note("'always_changes' was not offered for " + tool + ": allowed this one call");
+    }
     if (result == ToolConfirmResult::ALLOW_ONCE && answered_ == "always" && !pathAccess && agent_.fileCard().grant.empty()) {
         note("'always' was not offered for " + tool + ": allowed this one call");
     } else if (result == ToolConfirmResult::UNATTENDED) {

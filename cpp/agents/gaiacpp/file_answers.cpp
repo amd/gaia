@@ -362,7 +362,14 @@ ToolConfirmResult GaiaAgent::putFileCard(const ToolInfo& tool, const json& args,
         }
         answer = ToolConfirmResult::ALLOW_ONCE;
     }
-    if (answer == ToolConfirmResult::ALLOW_ONCE || answer == ToolConfirmResult::ALWAYS_ALLOW) {
+    if (answer == ToolConfirmResult::ALWAYS_EXACT) {
+        for (const auto& call : othersAsked) {
+            const std::string key = toolRegistry().exactAnswerKey("file_write", call);
+            if (!key.empty()) allowedToolsStore()->addAlwaysAllowed(key);
+        }
+    }
+    if (answer == ToolConfirmResult::ALLOW_ONCE || answer == ToolConfirmResult::ALWAYS_ALLOW ||
+        answer == ToolConfirmResult::ALWAYS_EXACT) {
         listedYes_.insert(listedYes_.end(), others.begin(), others.end());
         if (outside) outsideFile_->answered = true;
     } else if (answer == ToolConfirmResult::DENY) {

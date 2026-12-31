@@ -728,6 +728,13 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"agent_ui",
+     "What you can do \342\200\272 Ask and get answers \342\200\272 Skills from your organization",
+     "Drop a skill's zip or folder into GAIA. It checks the files, helps you sign in, and starts read-only until you let it make changes. Start in **Settings \342\206\222 Abilities \342\206\222 Skills**.\n"
+         "\n"
+         "**Good for:** the tools your team already has a skill for. \302\267 Add a skill from a file",
+     "",
+     "settings.skills"},
+    {"agent_ui",
      "What you can do \342\200\272 Ask and get answers \342\200\272 Pictures, music and read aloud",
      "Create an image, a piece of music or a sound effect and it shows right in the answer. Point GAIA at a recording for a transcript. A voice on your PC reads any reply aloud (Windows and Linux).\n"
          "\n"
@@ -2499,7 +2506,7 @@ constexpr SectionEntry kSections[] = {
          "| Install a skill | Use an interactive chat with web access and the skill service available. |\n"
          "| Save skill corrections | Choose a larger model and enable learning in a saved chat. |\n"
          "\n"
-         "Smaller models can mix up tools. Check important answers against the source documents. For account and permission options, see Settings.",
+         "Smaller models can mix up tools. Check important answers against the source documents. For account and permission options, see Settings. Only the **Fast and light** agent (gaiacpp) runs skills added from a file.",
      "",
      ""},
     {"agent_ui",
@@ -3278,6 +3285,79 @@ constexpr SectionEntry kSections[] = {
          "See Starter Skills and Add skills from a link.",
      "",
      "settings.skills"},
+    {"agent_ui",
+     "Connect and extend \342\200\272 Skills \342\200\272 Add a skill from a file",
+     "Have a skill from your organization or a colleague\? Open **Settings \342\206\222 Abilities \342\206\222 Skills** and drop the skill's zip or folder on the box. GAIA checks it, says what it can do, and walks you through installing and signing in. These skills run on the **Fast and light** agent (gaiacpp).\n"
+         "\n"
+         "Dropping one there also turns on **Add skills from a file or folder**, which is off by default while this is new. With it on, you can drop a skill on a chat too.",
+     "",
+     "settings.skills"},
+    {"agent_ui",
+     "Connect and extend \342\200\272 Skills \342\200\272 Add a skill from a file \342\200\272 What GAIA checks before it adds a skill",
+     "GAIA first looks through the files for known harmful patterns. Then the chat's model reads the instructions and scripts. The card says which model did it and whether that model runs in the cloud. The stricter answer wins:\n"
+         "\n"
+         "- **Something harmful:** the skill can't be added.\n"
+         "- **A concern, or no clear answer:** the skill is added with its scripts off, and the card says why. GAIA can follow its instructions but not run its programs.\n"
+         "- **Passed:** the button reads **Add skill**, and its scripts are turned on.\n"
+         "\n"
+         "`Qwen4-35B-A3B-GGUF` is the only model that has passed GAIA's tests for this check, so choose it before you add a skill that brings its own scripts. With any other model, those scripts stay off. If you switch to it later, GAIA checks the skill again after its next answer. To do it at once, or to turn on scripts you haven't agreed to yet, click **Check scripts** on the skill's page. The check can take a few minutes, and the page then says why if the scripts stay off. A skill that drives a separate program isn't affected by that.\n"
+         "\n"
+         "A new skill starts **Read-only**. **Details** lists each command as something it looks up or something it can change. A command the check didn't list counts as a change.",
+     "",
+     ""},
+    {"agent_ui",
+     "Connect and extend \342\200\272 Skills \342\200\272 Add a skill from a file \342\200\272 What GAIA checks before it adds a skill",
+     "To update a skill, add its newer file. GAIA takes it for a new version when the file has the same name apart from a version or copy number, such as `tracker.zip` and `tracker-1.2.zip`, and keeps your settings and sign-in. If a skill with the same name came from anywhere else, GAIA keeps yours unless you choose **Replace**. A replacement starts over: **Read-only**, nothing set to **Always run**, and the old skill's saved tokens and the sign-in files its setup created deleted. Sign-in files its setup didn't create stay on this PC.\n"
+         "\n"
+         "A check isn't a guarantee. Only add skills from people you trust.",
+     "",
+     ""},
+    {"agent_ui",
+     "Connect and extend \342\200\272 Skills \342\200\272 Add a skill from a file \342\200\272 Setup, sign-in and access tokens",
+     "**Set up** lists what the skill still needs and moves on by itself: a program to install, a sign-in, an access token, then **Check that it works** with a real request.\n"
+         "\n"
+         "- **Installs** show the exact commands first. Nothing is installed until you click **Install**.\n"
+         "- **Sign-in** shows the code to type, if there is one, and opens the page in your browser.\n"
+         "- **Access tokens** are saved in this PC's keychain. GAIA never shows a token or puts it in a chat. Paste it in the setup box. If you paste it in a chat while a skill waits for one, GAIA takes it out before the message is saved or sent, and gives it to that skill's setup. If GAIA can't tell whether it is a token, or which skill it is for, it doesn't send the message and says why. With no skill waiting, a chat message is sent as you typed it.\n"
+         "\n"
+         "You can close setup and come back. **Continue setup** picks up where you left it.",
+     "",
+     ""},
+    {"agent_ui",
+     "Connect and extend \342\200\272 Skills \342\200\272 Add a skill from a file \342\200\272 What a skill may do: Off, Read-only, Read and write",
+     "Click **Manage** on a skill to set **What it may do**:\n"
+         "\n"
+         "| Level | What happens |\n"
+         "|---|---|\n"
+         "| **Off** | GAIA doesn't use the skill |\n"
+         "| **Read-only** | It looks things up. Anything that would change something isn't done, and the chat says so |\n"
+         "| **Read and write** | It can also make changes. GAIA asks before each one, unless you choose **Always run** |\n"
+         "\n"
+         "Raising a skill to **Read and write** asks you to confirm. The level applies to every chat from the skill's next command. To lower it in one chat only, use the **Skills** chip under the message box.\n"
+         "\n"
+         "If GAIA sorted a command wrongly, change it under **What each command does**.",
+     "",
+     ""},
+    {"agent_ui",
+     "Connect and extend \342\200\272 Skills \342\200\272 Add a skill from a file \342\200\272 Approving a skill's command",
+     "The card says in plain words what the command will do; **Show command** reveals the command itself. A change that can't be undone, or a command with hidden characters, always shows it. Choose:\n"
+         "\n"
+         "- **Allow once**, or **Always run** for that action. **Always run** counts in every chat until you choose **Ask again** on the skill's page under **Runs without asking**.\n"
+         "- **Always run every change from** the skill, to stop all its questions.\n"
+         "- **Deny**, and GAIA goes on without it.\n"
+         "\n"
+         "A command that shows or changes a sign-in is asked about every time.\n"
+         "\n"
+         "If the skill was signed out meanwhile, the card offers **Sign in again** and GAIA picks up where it stopped.",
+     "",
+     ""},
+    {"agent_ui",
+     "Connect and extend \342\200\272 Skills \342\200\272 Add a skill from a file \342\200\272 See whether a skill works and what it did",
+     "Each added skill shows one word: **Working**, **Needs setup**, **Signed out**, **Not working**, **Scripts off** or **Off**. **Manage** shows the checks behind it, with **Check again**, and **What it did** lists its commands, including those started from a phone.\n"
+         "\n"
+         "**Remove** deletes its files, its saved tokens and its settings from this PC. A skill you added is private: GAIA refuses to export or publish it and leaves it out of diagnostics bundles.",
+     "",
+     ""},
     {"agent_ui",
      "Connect and extend \342\200\272 Connectors",
      "A connector gives GAIA access to an account or service, such as Google, Microsoft, GitHub or web search. Open **More tools \342\206\222 Connectors** in the sidebar (**Settings \342\206\222 Connectors**) to set one up. GAIA still asks before it acts for you.\n"
@@ -4341,7 +4421,7 @@ constexpr SectionEntry kSections[] = {
      "settings.permissions"},
     {"agent_ui",
      "Settings and troubleshooting \342\200\272 Settings \342\200\272 Skills",
-     "What GAIA can load and where each skill came from, with **Try it**, **Add skills** and **Remove** for a skill you added. See Skills.",
+     "What GAIA can load and where each skill came from, with **Try it**, **Add skills** and **Remove** for a skill you added. Drop a skill's zip or folder on the box to add it. **Add skills from a file or folder** lets you drop one on a chat too, and **Manage** opens an added skill's setup, checks and what it may do. See Skills.",
      "settings.skills",
      "settings.skills"},
     {"agent_ui",
@@ -5694,9 +5774,9 @@ constexpr SectionEntry kSections[] = {
      "Terminal UI \342\200\272 The boot sequence \342\200\272 Saying something while the agent is still working",
      "| `/sampling` | Show the current local model's settings. Use `/sampling levels` to check the loaded model's thinking options. Try `/sampling temperature 0.7`, `/sampling top_p 0.9`, `/sampling top_k 20`, `/sampling min_p 0.05`, `/sampling repeat_penalty 1.1` or `/sampling thinking off`. Thinking accepts on, off or a level the model supports. Use `auto` for a single default or `/sampling reset` for all six. Choices persist across restarts and are shared with Settings \342\206\222 Models and gaiacpp. |\n"
          "| `/model` | Switch the flagship agent's live model with `/model <id>`. Bare `/model` lists what you can switch to; it opens the provider picker, which shows only tested models |\n"
-         "| `/skills` | List installed skills. `/skills add <link>` shows what a GitHub repo, skills.sh page or `.zip` holds and what each skill may do, with a security warning; `/skills add <link> confirm` adds that version (a `confirm` with no preview previews first) (`--allow-code` to include skills that ship scripts). In the default session, where the agent runs behind GAIA's background service, `/skills` lists the skills the chat can run and cannot add one yet: add it in the Agent UI under Settings \342\200\272 Abilities \342\200\272 Skills, then type `/skills` again to see it |",
+         "| `/skills` | List installed skills. `/skills add <link>` shows what a GitHub repo, skills.sh page or `.zip` holds and what each skill may do, with a security warning; `/skills add <link> confirm` adds that version (a `confirm` with no preview previews first) (`--allow-code` to include skills that ship scripts). In the default session, where the agent runs behind GAIA's background service, `/skills add` also takes a `.zip` or skill folder on this PC (type its path, or drop the file on the terminal). An update shows both versions, and a skill you already have from somewhere else is kept unless you add `--replace`. More on your own skills |",
      "",
-     "settings.skills"},
+     ""},
     {"tui",
      "Terminal UI \342\200\272 The boot sequence \342\200\272 Saying something while the agent is still working",
      "| `/research <topic>` | Research a topic: GAIA searches the web, reads the sources and writes a report that cites each page it read. `/research-report <topic>` does the same. Bare `/research` switches research mode on, so every message is researched until you type `/research` again or `/clear` (a `/<skill>` command for an installed skill still runs that skill); the header shows `research` while it is on. A message you type while GAIA is still answering steers that answer and is not researched on its own. See Deep research |\n"
@@ -5897,7 +5977,13 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"tui",
      "Terminal UI \342\200\272 The boot sequence \342\200\272 When the agent asks first",
-     "A command GAIA doesn't run unasked \342\200\224 `python script.py`, `git commit`, `npm test`\n"
+     "For a command of a skill you added from a file, the box says\n"
+         "what it does in plain words first. `e` allows it in every chat. When the box also\n"
+         "offers all of the skill's changes, `c` allows them for this session and the command\n"
+         "is always shown; otherwise `c` shows or hides the command. When the skill is\n"
+         "signed out, the box offers to sign in again and the step waits for you.\n"
+         "\n"
+         "A command GAIA doesn't run unasked \342\200\224 `python script.py`, `git commit`, `npm test`\n"
          "with no skill loaded for it \342\200\224 gets this prompt rather than an error. `a` covers\n"
          "that one command family (`git commit`, `python (any script)`) for the session and\n"
          "nothing wider, until `/clear` starts the conversation over or `/sessions`\n"
@@ -5912,9 +5998,12 @@ constexpr SectionEntry kSections[] = {
          "a Git configuration that runs a program, `gh api` writes and `git push`.\n"
          "The `github-triage` skill blocks unbounded writes and commands such as\n"
          "`gh pr merge` and `gh issue close` while loaded. Routine commands such as\n"
-         "`git fetch`, `git pull` and `gh pr checkout` keep the `a` option.\n"
-         "\n"
-         "The prompt shows the exact line. When GAIA can't check what the command does, a\n"
+         "`git fetch`, `git pull` and `gh pr checkout` keep the `a` option.",
+     "",
+     ""},
+    {"tui",
+     "Terminal UI \342\200\272 The boot sequence \342\200\272 When the agent asks first",
+     "The prompt shows the exact line. When GAIA can't check what the command does, a\n"
          "line under it says so. The agent also can't wait on a command that is asked about\n"
          "every time, since a wait runs it over and over.\n"
          "\n"
@@ -5924,12 +6013,9 @@ constexpr SectionEntry kSections[] = {
          " in ~/work/proj\n"
          " Sends your commits to the remote repository.\n"
          " y once \302\267 n/esc deny\n"
-         "```",
-     "",
-     ""},
-    {"tui",
-     "Terminal UI \342\200\272 The boot sequence \342\200\272 When the agent asks first",
-     "In `ask`, GAIA asks before running a command to delete a file in your\n"
+         "```\n"
+         "\n"
+         "In `ask`, GAIA asks before running a command to delete a file in your\n"
          "working folder. Check the file name, then press `y` to run the command\n"
          "once or `n` to deny it. If you choose `a` for a plain `rm` command, later\n"
          "`rm` commands in the same scope can delete other files without asking again\n"
@@ -6045,6 +6131,27 @@ constexpr SectionEntry kSections[] = {
     {"tui",
      "Terminal UI \342\200\272 The boot sequence \342\200\272 When the agent asks first \342\200\272 Workspace mode",
      "For direct Claude access, launch the TUI with `--use-claude` and set `ANTHROPIC_API_KEY` in its environment.",
+     "",
+     ""},
+    {"tui",
+     "Terminal UI \342\200\272 The boot sequence \342\200\272 Skills from a file",
+     "A skill from your organization or a colleague comes as a zip or folder. Turn this on\n"
+         "once with `gaia config set skill_files true`; the review screen offers to turn it on\n"
+         "too. These skills run on `gaiacpp`.\n"
+         "\n"
+         "| Command | What it does |\n"
+         "|---|---|\n"
+         "| `/skills` | Your skills, whether each works, and its level |\n"
+         "| `/skills add <zip, folder or link>` | Check a skill, then add it |\n"
+         "| `/skills show <name>` | One skill: its level, its checks and what it did |\n"
+         "| `/skills setup <name>` | Install, sign in and test. `Esc` leaves, and setup goes on where it was |\n"
+         "| `/skills access <name> off\\|read-only\\|read-write` | What it may do in every chat |\n"
+         "| `/skills here <name> <level>` or `reset` | Lower it in this chat only |\n"
+         "| `/skills remove <name>` | Delete it, its saved tokens and its settings |\n"
+         "| `/skills secret` | Enter the token a setup step waits for, hidden as you type. One pasted in the chat box while a skill waits goes to its setup too, and never into the chat |\n"
+         "\n"
+         "Never type a token in the message box. What the check looks at and what each level\n"
+         "allows is in Add a skill from a file.",
      "",
      ""},
     {"tui",

@@ -3,12 +3,15 @@
 
 #include "gaia/tool_registry.h"
 #include "gaia/file_changes.h"
+#include "gaia/file_tools.h"
 #include "gaia/json_utils.h"
 #include "gaia/utf8.h"
 
 #include "gaia/ignore.h"
 #include "gaia/process.h"
 #include "gaia/security.h"
+#include "gaia/utf8.h"
+#include "sha256.h"
 #include "tool_limits.h"
 #include "text_util.h"
 
@@ -221,6 +224,38 @@ json ToolRegistry::callIdentity(const std::string& name, const json& args) const
     json out = tool->validateArgs || tool->parameters.empty() ? args : coerceArgsToSchema(tool->parameters, args);
     for (const auto& key : tool->displayOnlyArgs) out.erase(key);
     return out;
+}
+
+bool ToolRegistry::offersExactAnswers(const std::string& name, const json& args) const {
+    if (!allowedStore_ || !exactAnswers_ || !exactAnswers_->personPresent || !exactAnswers_->personPresent()) return false;
+    if (exactAnswers_->asksEachTime && exactAnswers_->asksEachTime(name, args)) return false;
+    if (!isShellTool(name) || !args.is_object() || !args.contains("command") || !args["command"].is_string()) return true;
+    const std::string command = args["command"].get<std::string>();
+    return !approvedOneTimeOnly(command, true) && !approvedOneTimeOnly(command, false);
+}
+
+std::string ToolRegistry::exactAnswerKey(const std::string& name, const json& args) const {
+    if (!offersExactAnswers(name, args)) return "";
+    const ToolInfo* tool = findTool(name);
+    if (!tool) return "";
+    json call = callIdentity(name, args);
+    // A file's note says only whether the file was there; the same write is still the same write.
+    if (tool->grantFamily == FileIOTools::kFileChangeFamily && call.is_object()) call.erase("_risk_note");
+    const std::string context = exactAnswers_->context ? exactAnswers_->context(*tool, call) : "";
+    const std::string text = json::array({name, call, context}).dump(-1, ' ', false, json::error_handler_t::replace);
+    Sha256 sha;
+    sha.update(text.data(), text.size());
+    // What the person reads when they look through their answers.
+    std::string words = isShellTool(name) && call.is_object() && call.contains("command") && call["command"].is_string()
+                            ? call["command"].get<std::string>()
+                            : "";
+    if (words.size() > 200) words = utf8Clip(words, 200) + "…";
+    return std::string(kExactAnswerPrefix) + sha.hex() + ":" + name + ":" + words;
+}
+
+std::string ToolRegistry::exactAnswerId(const std::string& name, const json& args) const {
+    const std::string key = exactAnswerKey(name, args);
+    return key.substr(0, key.find(':', std::strlen(kExactAnswerPrefix)));
 }
 
 bool ToolRegistry::hasTool(const std::string& name) const {
@@ -835,8 +870,9 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
             (!grantKey.empty() && allowedStore_ &&
              (chatOnlyGrant ? allowedStore_->isChatGrant(grantKey)
                             : (allowedStore_->covers(grantKey) ||
-                               // This very command, allowed before its programs had a name.
-                               (isShellTool(tool->name) &&
+                               // This very command, allowed before its programs had a name. An added skill's
+                               // answer also names the code it was given for, so the text alone is not it, and a wait's its folder.
+                               (isShellTool(tool->name) && !effectiveArgs.contains("working_directory") && grantKey.rfind(tool->name + ":skill:", 0) != 0 &&
                                 allowedStore_->isAlwaysAllowed(tool->name + ":exact:" + detail::trim(effectiveArgs.value("command", ""))))))))) {
             // proceed
         } else {
@@ -847,20 +883,26 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
 
             if (auto refused = declinedRefusal(resolvedName, callArgs)) return *refused;
 
-            const bool preApproved = !forceAsk && preApproval_ && preApproval_(*tool, cardArgs);
-            ToolConfirmResult decision = ToolConfirmResult::ALLOW_ONCE;
-            const auto put = [&](const json& shown) {
-                return confirmRoute_ ? confirmRoute_(*tool, shown, confirmCallback_)
-                                     : confirmCallback_(resolvedName, shown);
-            };
-            if (!preApproved && riskNote.empty()) {
-                decision = put(cardArgs);
-            } else if (!preApproved) {
-                json shown = cardArgs.is_object() ? cardArgs : json{{"args", cardArgs}};
+            json shown = cardArgs;
+            if (!riskNote.empty()) {
+                if (!shown.is_object()) shown = json{{"args", cardArgs}};
                 shown["_risk_note"] = riskNote;
-                decision = put(shown);
-                // A grant can't cover what a later call will carry.
-                if (decision == ToolConfirmResult::ALWAYS_ALLOW) decision = ToolConfirmResult::ALLOW_ONCE;
+            }
+            const std::string exactKey = allowedStore_ ? exactAnswerKey(resolvedName, shown) : "";
+            const bool exactYes = !forceAsk && !exactKey.empty() && allowedStore_->isAlwaysAllowed(exactKey);
+            if (exactYes && exactAnswers_->used) exactAnswers_->used(*tool, effectiveArgs);
+
+            const bool preApproved = exactYes || (!forceAsk && preApproval_ && preApproval_(*tool, cardArgs));
+            ToolConfirmResult decision = ToolConfirmResult::ALLOW_ONCE;
+            if (!preApproved) {
+                decision = confirmRoute_ ? confirmRoute_(*tool, shown, confirmCallback_)
+                                         : confirmCallback_(resolvedName, shown);
+                // A wider grant can't cover what a later call will carry.
+                if (!riskNote.empty() && decision == ToolConfirmResult::ALWAYS_ALLOW) decision = ToolConfirmResult::ALLOW_ONCE;
+            }
+            if (decision == ToolConfirmResult::ALWAYS_EXACT) {
+                if (!exactKey.empty()) allowedStore_->addAlwaysAllowed(exactKey);
+                decision = ToolConfirmResult::ALLOW_ONCE;
             }
             if (decision == ToolConfirmResult::ALWAYS_ALLOW || decision == ToolConfirmResult::ALLOW_ONCE) {
                 noteApproved(resolvedName, callArgs);
@@ -1570,6 +1612,24 @@ bool negatedAsk(const std::string& text) {
     return false;
 }
 
+// Whether *text* names an item *shown* acts on by its id, such as ACME-2: with a skill, the
+// person knows the ticket and never sees the command. Not in a message that says no.
+bool namesItsItem(const std::string& text, const std::string& shown) {
+    for (const char* no : {"don't", "dont", "do not", "never", "not", "leave", "stop", "cancel"}) {
+        if (hasPhrase(text, no)) return false;
+    }
+    const auto alnum = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0; };
+    const auto digit = [](char c) { return std::isdigit(static_cast<unsigned char>(c)) != 0; };
+    for (size_t dash = text.find('-'); dash != std::string::npos; dash = text.find('-', dash + 1)) {
+        size_t start = dash, end = dash + 1;
+        while (start > 0 && alnum(text[start - 1])) --start;
+        while (end < text.size() && digit(text[end])) ++end;
+        if (start == dash || digit(text[start]) || end == dash + 1 || (end < text.size() && alnum(text[end]))) continue;
+        if (hasPhrase(shown, text.substr(start, end - start))) return true;
+    }
+    return false;
+}
+
 json notRun(const std::string& shown, const std::string& error) {
     return json{{"status", "denied"},
                 {"not_executed", true},
@@ -1614,12 +1674,13 @@ void ToolRegistry::beginTurn(const std::string& userMessage) {
         return;
     }
     bool retry = false;
-    for (const char* again : {"try again", "retry", "run it", "do it", "go ahead", "again"}) {
+    for (const char* again : {"try again", "retry", "run it", "do it", "go ahead", "again", "changed my mind"}) {
         if (hasPhrase(text, again)) retry = true;
     }
     // A wrong guess only puts the call to the user again; it never runs anything.
     for (auto it = declinedCalls_.begin(); it != declinedCalls_.end();) {
-        if (retry || (!it->second.empty() && text.find(detail::lowerAscii(it->second)) != std::string::npos)) {
+        const std::string shown = detail::lowerAscii(it->second);
+        if (retry || (!shown.empty() && text.find(shown) != std::string::npos) || namesItsItem(text, shown)) {
             it = declinedCalls_.erase(it);
         } else {
             ++it;

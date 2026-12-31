@@ -17,7 +17,7 @@ export interface ChoiceOption {
 
 type Single = { multiple?: false; value?: string; onChange: (value: string) => void };
 type Multiple = { multiple: true; value: string[]; onChange: (value: string[]) => void };
-export type ChoiceListProps = { options: ChoiceOption[]; accessibilityLabel?: string; testID?: string } & (Single | Multiple);
+export type ChoiceListProps = { options: ChoiceOption[]; accessibilityLabel?: string; disabled?: boolean; testID?: string } & (Single | Multiple);
 
 // Radio rows pick one; checkbox rows pick several. The mark's shape differs, not just its color.
 export function ChoiceList(props: ChoiceListProps) {
@@ -36,6 +36,7 @@ export function ChoiceList(props: ChoiceListProps) {
                     <Pressable
                         key={o.value}
                         onPress={() => toggle(o.value)}
+                        disabled={props.disabled}
                         accessibilityRole={multiple ? 'checkbox' : 'radio'}
                         accessibilityLabel={o.description ? `${o.label}. ${o.description}` : o.label}
                         accessibilityState={{ checked: on }}

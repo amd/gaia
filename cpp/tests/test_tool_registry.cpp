@@ -454,6 +454,70 @@ TEST_F(ToolRegistryTest, AlwaysOnACallWithNoScopeGrantsNothing) {
     EXPECT_EQ(asked, 4);
 }
 
+// "Always" for one exact call: opt-in, for that call and place only, never with nobody there.
+TEST_F(ToolRegistryTest, AnExactAlwaysCoversThatCallOnly) {
+    auto store = std::make_shared<AllowedToolsStore>("");
+    registry.setAllowedToolsStore(store);
+    int asked = 0;
+    registry.setConfirmCallback([&](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::ALWAYS_EXACT;
+    });
+    ToolInfo info;
+    info.name = "send";
+    info.policy = ToolPolicy::CONFIRM;
+    info.allowAlways = false;
+    info.displayOnlyArgs = {"title"};
+    info.callback = [](const json&) -> json { return json{{"ran", true}}; };
+    registry.registerTool(std::move(info));
+    const auto call = [&](const json& args) {
+        EXPECT_EQ(registry.executeTool("send", args).value("ran", false), true);
+        return std::exchange(asked, 0);
+    };
+
+    // Off by default: the answer is a plain yes.
+    EXPECT_FALSE(registry.offersExactAnswers("send", json::object()));
+    EXPECT_EQ(call({{"to", "a"}}), 1);
+    EXPECT_EQ(call({{"to", "a"}}), 1);
+    EXPECT_TRUE(store->allAllowed().empty());
+
+    bool present = true;
+    std::string place = "/one", note = "";
+    ToolRegistry::ExactAnswers host;
+    host.personPresent = [&] { return present; };
+    host.context = [&](const ToolInfo&, const json&) { return place; };
+    registry.keepExactAnswers(std::move(host));
+    registry.setCallGate([&](const ToolInfo&, const json&) { return note; });
+    EXPECT_EQ(call({{"to", "a"}}), 1);
+    EXPECT_EQ(call({{"to", "a"}, {"title", "reworded"}}), 0) << "a reworded title is the same call";
+    EXPECT_EQ(call({{"to", "b"}}), 1);
+    place = "/two";
+    EXPECT_EQ(call({{"to", "a"}}), 1) << "another place is another call";
+    place = "/one";
+    note = "This carries text from your mail.";
+    EXPECT_EQ(call({{"to", "a"}}), 1) << "a new warning is asked about";
+    EXPECT_EQ(call({{"to", "a"}}), 0) << "the flagged call was approved for good";
+    present = false;
+    EXPECT_EQ(call({{"to", "a"}}), 1) << "an answer must not be used with nobody there";
+
+    // An app keeps an answer under the id, which holds no words and fits no other call.
+    present = true;
+    const std::string id = registry.exactAnswerId("send", {{"to", "a"}});
+    EXPECT_EQ(id.rfind(kExactAnswerPrefix, 0), 0u) << id;
+    EXPECT_EQ(id.find("send"), std::string::npos) << id;
+    EXPECT_EQ(id, registry.exactAnswerId("send", {{"to", "a"}}));
+    EXPECT_NE(id, registry.exactAnswerId("send", {{"to", "b"}}));
+
+    // A push or a printed sign-in is approved one time only, so it has no exact "always" either.
+    present = true;
+    EXPECT_TRUE(registry.offersExactAnswers("bash_execute", {{"command", "make"}}));
+    for (const char* once : {"git push", "gh auth token", "make && gh pr merge 1"}) {
+        EXPECT_FALSE(registry.offersExactAnswers("bash_execute", {{"command", once}})) << once;
+        EXPECT_FALSE(registry.offersExactAnswers("wait_for_condition", {{"command", once}})) << once;
+        EXPECT_TRUE(registry.exactAnswerKey("bash_execute", {{"command", once}}).empty()) << once;
+    }
+}
+
 TEST_F(ToolRegistryTest, ExecuteToolConfirmPolicy_Denied) {
     registry.setConfirmCallback([](const std::string&, const json&) {
         return ToolConfirmResult::DENY;

@@ -35,9 +35,10 @@ engine that produces the verdict the hub gate checks
 **capture** (`capture_skill` from pasted text / URL / folder, code inert until
 `gaia skill promote` — see [Capture](#capture-code-inert-until-promoted)).
 
-**Still proposed:** the local-capability permission **sandbox**, and installing
-or removing skills from the Agent UI. The `/api/skills` router and the Skills
-settings panel are shipped.
+**Behind a setting:** [skills added from a file](#skills-added-from-a-file), off by
+default (`skill_files`).
+
+**Still proposed:** the local-capability permission **sandbox**.
 
 This spec defines the **architecture and integration model** for skills. The
 on-disk `SKILL.md` schema (full field reference, permission grammar, tier
@@ -428,6 +429,121 @@ stand in for that step. Trust binds to the
 audited bytes: editing a promoted skill re-defers its code, and a failed
 re-promote revokes the earlier trust. An instruction-only capture has nothing
 to defer and simply loads.
+
+### Skills added from a file
+
+With `skill_files` on, a person can add a skill from a `.zip`, a folder or a lone
+`SKILL.md` in the Agent UI, the terminal UI or on a paired phone. Only a person can:
+GAIA's own tools can't add one, raise its level or trust its code. These skills run on
+`gaiacpp`.
+
+**Safety check.** Two checks run and the stricter answer wins. The scripted audit comes
+first; a `BLOCK` refuses the skill. Then the chat's model reads the package's text and
+scripts and answers a fixed set of questions. The package is data to that model: text
+in it can't change the questions or the answer format, and an unreadable answer is not
+a pass. `code_trusted` is set only when both pass and the model is on the list of
+models proven at this check, today only `Qwen4-35B-A3B-GGUF`. Otherwise the skill lands
+with its code off. When only a proven model was missing and the chat's model is one
+now, the check runs again: after its next answer, or at once with "Check scripts".
+A pass turns the code on if the person agreed to it.
+
+**What was reviewed is what runs.** `skill-lock.json` keeps a digest of every file.
+`gaiacpp` reads the record again before each command, and a changed, added or missing
+file stops the skill until it is added again. Folders the check doesn't read (`.git` and
+tool caches such as `.ruff_cache`) are left out when a skill is added.
+
+**Levels.** Each added skill is `off`, `read-only` (the start) or `read-write`. A chat
+can lower a level for itself, never raise it. Commands are sorted `read`, `change` or
+`irreversible`; one that isn't on the list, or is written in a form the list doesn't
+cover, counts as a change.
+
+| Level | Read | Change |
+|---|---|---|
+| `off` | Not done | Not done |
+| `read-only` | Runs | Not done, and the chat says so |
+| `read-write` | Runs | Asks, unless the person chose "Always run" |
+
+Anything run from inside a skill's folder is that skill's, listed or not: `python -m x`
+there loads the skill's own code. A form the list doesn't have counts as a change.
+
+"Always run" on a form the list doesn't have covers those exact words in that folder,
+while the files they name stay as they were. When GAIA can't tell which files a line
+runs, or the chat's shell has set a variable like those below, it asks each time.
+
+A variable the chat's own shell set can change what a command runs or where it
+connects. `PATH` and the like make no command a listed one, and nor does a proxy,
+certificate or address variable for a skill that GAIA gives a sign-in.
+
+While `skill-lock.json` can't be read, no added skill's code runs, and neither do the
+programs it last named since GAIA started.
+
+A program the skill's list names, such as its service's own command-line tool, is held
+to the skill's level in every chat. Everyday programs with no account, such as `git`,
+`curl`, `ffmpeg` or `jq`, never are: they keep GAIA's ordinary rules.
+
+GAIA's fixed rules come first at every level: a command that prints or changes a
+sign-in still asks each time, and one that reads GAIA's own data is refused.
+
+**The list of commands.** An author can ship `gaia-commands.json` beside `SKILL.md`;
+without it the reviewing model drafts one. Either way GAIA checks it: an entry is kept
+only when its command appears word for word elsewhere in the package, and a `read` is
+moved to the changes when the command's own verb writes, or the script does, counting
+the functions it uses from the package's other files.
+
+**Updates and replacements.** A file or folder updates an added skill of the same name
+when its own name is the same too, apart from a version or copy mark: `tracker-1.2.zip`,
+`tracker_v2.zip` and `tracker (1).zip` all update `tracker.zip`. A lone `SKILL.md` has no
+name of its own, so it never counts as an update. An update keeps the level, the sign-in
+and what the person chose for a command that didn't change. When any of the package's
+code changed, "Always run" on its scripts and a script moved to the reads are dropped,
+because a script does whatever its helpers do.
+
+A skill of the same name from any other source needs the person to choose **Replace**,
+and nothing carries over: the new one starts `read-only` with its setup open, and the
+old one's "Always run"s, sorted commands, saved tokens, activity and the sign-in files its
+setup created are deleted first. Sign-in files the setup didn't create stay on the PC,
+since other programs may use them. Another skill's tokens are never touched, but one that
+used a deleted sign-in file asks for its sign-in again. If a token or file can't be
+deleted, the old skill stays. `gaia skill install --force` over a skill that was added
+from anywhere else does the same, and only a person can run it.
+
+| Field | Meaning |
+|---|---|
+| `commands[].command` | The command as the skill's own text gives it |
+| `commands[].kind` | `read`, `change` or `irreversible`; anything else is a change |
+| `commands[].label` | What it does, up to 80 characters |
+| `commands[].template` | The sentence on the approval card; blanks such as `{ID}` are filled from the command |
+| `setup[].kind` | `install`, `sign_in`, `token` or `skill` |
+| `setup[].command` | The command for the step; required for `install` and `sign_in` |
+| `setup[].program` | The program an `install` adds |
+| `setup[].status` | A read-only command that says whether the sign-in worked |
+| `setup[].variable` | The environment variable a `token` is passed in |
+| `setup[].url` | An `https` page the person is sent to |
+| `setup[].skill` | Another skill this one needs |
+| `setup[].text` | A short name for the step |
+
+**Setup and health.** The daemon runs one setup at a time per skill and keeps the
+finished steps on the record. A token goes to the operating system's keychain under
+that skill's name and is passed only to that skill's commands. Health is four checks:
+the files are unchanged, the program runs, the sign-in is there, and one real read
+worked. Signing out forgets the skill's tokens and deletes the files its sign-in
+created in a folder of its own; a file that was there before, or in another program's
+folder, stays. Signing out or turning the skill off also ends a sign-in that is under
+way. A skill that is off is neither checked nor tested.
+
+**Activity.** `~/.gaia/skills/skill-activity.jsonl` lists what added skills ran and who
+changed their settings. Removing a skill removes its lines.
+
+**Kinds of package.** GAIA accepts instructions, Python scripts and a command-line
+program the instructions drive. A package that adds its own tools, ships a ready-built
+program or runs other scripts is refused unless `experimental_skill_shapes` is on, and
+is then tagged **Untested**.
+
+<Warning>
+These are checks on commands, not a sandbox. A skill's script runs with your
+permissions once its code is on, and a script that works out a private file's name
+while running isn't caught by the check on its command.
+</Warning>
 
 ### Bundled skills: code trusted by provenance
 
@@ -1173,7 +1289,8 @@ immutability rules ([#2467](https://github.com/amd/gaia/issues/2467)).
   `gaia skill publish`. Off-hub, `gaia skill import <folder|zip|https-url>` copies
   a skill in after the same audit and consent checks (always stamped
   `experimental` — no hub provenance to trust) and
-  `gaia skill export <name>` produces the bundle. See
+  `gaia skill export <name>` produces the bundle. A skill added this way is
+  private: export and publish refuse it until `gaia skill private <name> --off`. See
   [Skill Format → CLI](/plans/skill-format#cli).
 - **Bundled** inside an agent package's `skills/` directory — version-pinned to
   that agent, no separate install. Shipped: the agent points `SKILL_DIRS` at it and

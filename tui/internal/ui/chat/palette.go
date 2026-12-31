@@ -48,7 +48,7 @@ var paletteCommands = []paletteCommand{
 	{"/mode", "Run chat on this PC or in the cloud: /mode local, /mode cloud; alone, shows both"},
 	{samplingCommand, "Show or set local thinking and sampling, e.g. /sampling temperature 0.7 or /sampling reset"},
 	{"/model", "Switch the model this session runs on (gaia flagship agent only)"},
-	{"/skills", "List skills, or add one or a library: /skills add <GitHub or skills.sh link>"},
+	{"/skills", "Your skills: /skills add <zip, folder or link>, set one up, and choose what it may do"},
 	{"/research", "Research a topic on the web for a cited report: /research <topic>; alone, switches research mode"},
 	{"/provider", "Choose Local, Fireworks AI, or AMD LLM Gateway; configure a key"},
 	{"/gateway", "Connect GAIA to the AMD LLM gateway and pick its models"},
@@ -205,6 +205,10 @@ type commandPalette struct {
 // narrowed to what this session's agent actually supports (availability.go).
 func (m ChatModel) paletteFiltered() []paletteCommand {
 	value := m.input.Value()
+	if _, ok := m.client.(client.SkillManager); ok && strings.HasPrefix(strings.ToLower(value), skillsPalettePrefix) &&
+		m.supportsModelCommand() {
+		return filterSkillsCommands(value)
+	}
 	out := filterPaletteCommands(value, m.availableCommandSet())
 	if m.skillsListOnly() {
 		for i := range out {
@@ -371,11 +375,20 @@ func (m ChatModel) handlePaletteKey(msg tea.KeyMsg) (ChatModel, tea.Cmd, bool) {
 func (m ChatModel) runPaletteRow(name string) (tea.Model, tea.Cmd) {
 	m.palette.open = false
 	m.input.Reset()
+	if strings.HasSuffix(name, " ") {
+		// It needs an argument: go on typing it.
+		m.input.SetValue(name)
+		m.syncComposerHeight()
+		return m, nil
+	}
 	m.syncComposerHeight()
 	// Mirrors the plain Enter path in handleKey: a selection made mid-turn
 	// queues behind it rather than running immediately, and submit() is the
 	// same dispatcher a typed command goes through — this must never post as
 	// a chat message (see TestPaletteEnterRunsTheSelectedCommandNotTheTypedText).
+	if len(m.checking) > 0 {
+		return m.send(name, nil)
+	}
 	if m.streaming || m.setupChecking || m.setupRunning {
 		m.queued = append(m.queued, name)
 		m.updateViewport()

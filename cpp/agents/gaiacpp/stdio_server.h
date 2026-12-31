@@ -127,6 +127,8 @@ public:
     static std::string surfaceFromEnv();
     /// Every `tool_decision` answer it accepts.
     static const std::vector<std::string>& decisions();
+    /// Decisions only this program reads: "always_changes" keeps a skill card's `changes_scope`.
+    static const std::vector<std::string>& hostDecisions();
 
 private:
     struct Item {
@@ -202,6 +204,7 @@ private:
 
     // Permission state, shared between the turn thread and the stdin reader.
     std::shared_ptr<AllowedToolsStore> grants_;
+    json inWords_;  // the open shell card's words; the agent's thread sets it and writes the card
     bool fullAccess_;
     bool acceptEdits_;
     bool workspace_;

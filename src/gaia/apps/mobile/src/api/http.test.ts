@@ -137,6 +137,14 @@ describe('createHttpClient requests', () => {
             { session_id: 's1', approved: true, always: true },
         ],
         [
+            'confirmTool, always run every change',
+            (c) => c.confirmTool({ session_id: 's1', approved: true, always: true, changes: true, confirm_id: 'c1' }),
+            'POST',
+            '/api/chat/confirm-tool',
+            JSON_HEADERS,
+            { session_id: 's1', approved: true, always: true, changes: true, confirm_id: 'c1' },
+        ],
+        [
             'sendUserInput',
             (c) => c.sendUserInput({ session_id: 's1', request_id: 'r1', value: 'Paris' }),
             'POST',

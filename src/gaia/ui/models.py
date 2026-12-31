@@ -896,6 +896,14 @@ class McpOutputResponse(BaseModel):
     truncated: bool = False
 
 
+class SkillNotDone(BaseModel):
+    """A change an added skill's level stopped: which skill, what, and why."""
+
+    name: str
+    sentence: str = ""
+    why: str = ""
+
+
 class AgentStepResponse(BaseModel):
     """A single step in the agent's execution (persisted)."""
 
@@ -957,6 +965,8 @@ class AgentStepResponse(BaseModel):
     kept: Optional[bool] = None
     # A model the call needed and didn't find; a reopened chat still offers it.
     needsModel: Optional[str] = None
+    # A change an added skill's level stopped; a reopened chat still says so.
+    skillNotDone: Optional[SkillNotDone] = None
 
 
 class TurnRouteResponse(BaseModel):

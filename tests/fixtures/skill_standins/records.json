@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "skills": {
+    "acme-tracker": {
+      "name": "acme-tracker",
+      "version": "1.0.0",
+      "source": "captured",
+      "captured": true,
+      "code_trusted": true,
+      "installed_tier": "experimental",
+      "setup_state": "done",
+      "commands": [
+        {"id": "tickets.list", "program": "scripts/list_tickets.py", "kind": "read", "label": "List tickets", "template": "Lists tickets matching {--query}", "flags": ["--query", "--limit"]},
+        {"id": "tickets.show", "program": "scripts/show_ticket.py", "kind": "read", "label": "Show a ticket", "template": "Shows ticket {1} and its comments"},
+        {"id": "meeting.show", "program": "{acmecal}", "subcommand": ["events", "show"], "kind": "read", "label": "Show the linked meeting", "template": "Shows calendar event {1}"},
+        {"id": "tickets.comment", "program": "scripts/add_comment.py", "kind": "change", "label": "Add a comment", "template": "Posts this comment on {1}: {--body}", "flags": ["--body"]},
+        {"id": "tickets.close", "program": "scripts/close_ticket.py", "kind": "change", "label": "Close a ticket", "template": "Closes {1}, giving the reason: {--reason}", "flags": ["--reason"]},
+        {"id": "tickets.delete", "program": "scripts/delete_ticket.py", "kind": "irreversible", "label": "Delete a ticket", "template": "Deletes {1}. This cannot be undone."}
+      ],
+      "sign_in_files": ["~/.acme-tracker/token.json"]
+    },
+    "acme-calendar": {
+      "name": "acme-calendar",
+      "version": "1.0.0",
+      "source": "captured",
+      "captured": true,
+      "code_trusted": true,
+      "installed_tier": "experimental",
+      "setup_state": "done",
+      "commands": [
+        {"id": "events.list", "program": "{acmecal}", "subcommand": ["events", "list"], "kind": "read", "label": "List events", "template": "Lists events from {--from} to {--to}", "flags": ["--from", "--to"]},
+        {"id": "events.show", "program": "{acmecal}", "subcommand": ["events", "show"], "kind": "read", "label": "Show an event", "template": "Shows calendar event {1}"},
+        {"id": "events.create", "program": "{acmecal}", "subcommand": ["events", "create"], "kind": "change", "label": "Add an event", "template": "Adds \"{--title}\" to your calendar at {--at}", "flags": ["--title", "--at"]},
+        {"id": "events.cancel", "program": "{acmecal}", "subcommand": ["events", "cancel"], "kind": "irreversible", "label": "Cancel an event", "template": "Cancels calendar event {1}. This cannot be undone."}
+      ],
+      "sign_in_files": ["~/.acmecal/credentials.json"]
+    }
+  }
+}

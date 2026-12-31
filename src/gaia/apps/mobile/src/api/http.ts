@@ -47,6 +47,7 @@ import {
     STREAM_IDLE_MS,
     UI_HEADERS,
 } from './constants';
+import { createSkillsClient } from './skills';
 import { parseSseStream } from './sse';
 
 export interface HttpClientConfig {
@@ -100,11 +101,11 @@ export function createHttpClient(config: HttpClientConfig): GaiaClient {
     const base = normalizeBaseUrl(config.baseUrl);
     const { token, fetch } = config;
 
-    function headers(hasBody: boolean): Record<string, string> {
+    function headers(json: boolean): Record<string, string> {
         return {
             ...UI_HEADERS,
             ...(token ? { Authorization: `Bearer ${token}` } : {}),
-            ...(hasBody ? { 'Content-Type': 'application/json' } : {}),
+            ...(json ? { 'Content-Type': 'application/json' } : {}),
         };
     }
 
@@ -116,10 +117,12 @@ export function createHttpClient(config: HttpClientConfig): GaiaClient {
         headerLimit?: HeaderLimit,
     ): Promise<FetchResponseLike> {
         const url = `${base}${path}`;
+        // The transport names a form's boundary, so it sets that content type itself.
+        const form = body instanceof FormData ? body : null;
         const init: FetchRequestInit = {
             method,
-            headers: headers(body !== undefined),
-            ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+            headers: headers(body !== undefined && !form),
+            ...(body === undefined ? {} : { body: form ?? JSON.stringify(body) }),
             ...(signal ? { signal } : {}),
         };
         let res: FetchResponseLike;
@@ -287,6 +290,7 @@ export function createHttpClient(config: HttpClientConfig): GaiaClient {
                 session_id: request.session_id,
                 approved: request.approved,
                 always: request.always ?? false,
+                ...(request.always && request.changes ? { changes: true } : {}),
                 ...(request.confirm_id ? { confirm_id: request.confirm_id } : {}),
             };
             return postJson<ConfirmToolResult>(ENDPOINTS.chatConfirmTool, body, options?.signal);
@@ -316,5 +320,7 @@ export function createHttpClient(config: HttpClientConfig): GaiaClient {
         getSystemStatus(options) {
             return getJson<SystemStatus>(ENDPOINTS.systemStatus, options?.signal);
         },
+
+        skills: createSkillsClient(async (method, path, body, signal) => readJson(await request(method, path, body, signal), path)),
     };
 }

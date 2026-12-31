@@ -8,6 +8,7 @@ import { ChatView } from './components/ChatView';
 import { NewChat, type ChatOrigin } from './components/NewChat';
 import { enqueueFirst } from './utils/messageQueue';
 import { ModelNeededDialog } from './components/ModelNeededDialog';
+import { SkillDialog } from './components/skills/SkillDialog';
 import { LogsDialog } from './components/LogsDialog';
 import { FeedbackDialog } from './components/FeedbackDialog';
 import { FeedbackPrompt } from './components/FeedbackPrompt';
@@ -16,6 +17,7 @@ import { SetupScreen } from './components/SetupScreen';
 import { GoBackOffer } from './components/setup/GoBackOffer';
 import { getUpdaterBridge } from './hooks/useUpdateStatus';
 import { ensureModel } from './stores/modelNeededStore';
+import { useSkillDialogStore } from './stores/skillDialogStore';
 import { SettingsDialog } from './components/settings/SettingsDialog';
 import { buildPersonalizePrompt, PERSONALIZE_EVENT, type PersonalizeRequest } from './utils/connectorPersonalize';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -577,6 +579,8 @@ function App() {
     useEffect(() => runWhileVisible(statusPoller.start), [statusPoller]);
     // A window loaded hidden still has to learn GAIA is up, or its queued messages wait until someone looks.
     useEffect(() => { void checkSystemStatus(); }, [checkSystemStatus]);
+    // Known before the first drop, which can't wait for an answer.
+    useEffect(() => { void useSkillDialogStore.getState().readFilesOn(); }, []);
     // The desktop app restarts a crashed backend on a new port; re-check once it's back.
     useEffect(() => followBackendLifecycle(() => {
         void checkSystemStatus();
@@ -1274,6 +1278,7 @@ function App() {
                     onClose={close}
                 />
                 <ModelNeededDialog />
+                <SkillDialog onTry={useSkill} />
                 <UpdateIndicator />
             </div>
         );
@@ -1434,6 +1439,7 @@ function App() {
             )}
             {settingsSection && <SettingsDialog onUseSkill={useSkill} />}
             <ModelNeededDialog />
+            <SkillDialog onTry={useSkill} />
             <LogsDialog />
             <FeedbackPrompt />
             <FeedbackDialog />

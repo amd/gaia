@@ -17,6 +17,8 @@ export interface ApiSchemas {
   ActiveRunsResponse: ActiveRunsResponse;
   ActiveSkill: ActiveSkill;
   AddProviderRequest: AddProviderRequest;
+  AddedSkill: AddedSkill;
+  AddedSkills: AddedSkills;
   AdminClearRequest: AdminClearRequest;
   AdminSeedItem: AdminSeedItem;
   AdminSeedRequest: AdminSeedRequest;
@@ -43,6 +45,8 @@ export interface ApiSchemas {
   AutomationOrigin: AutomationOrigin;
   AutomationRow: AutomationRow;
   BackendOption: BackendOption;
+  Body_add_skill_package_api_skills_package_add_post: BodyAddSkillPackageApiSkillsPackageAddPost;
+  Body_preview_skill_package_api_skills_package_preview_post: BodyPreviewSkillPackageApiSkillsPackagePreviewPost;
   Body_upload_document_blob_api_documents_upload_post: BodyUploadDocumentBlobApiDocumentsUploadPost;
   Body_upload_file_api_files_upload_post: BodyUploadFileApiFilesUploadPost;
   BrowseResponse: BrowseResponse;
@@ -329,6 +333,7 @@ export interface ApiSchemas {
   SessionResponse: SessionResponse;
   SessionSearchResponse: SessionSearchResponse;
   SessionSearchResult: SessionSearchResult;
+  SessionSkillLevels: SessionSkillLevels;
   SettingsResponse: SettingsResponse;
   SettingsUpdateRequest: SettingsUpdateRequest;
   SetupBackend: SetupBackend;
@@ -359,8 +364,22 @@ export interface ApiSchemas {
   SetupStepView: SetupStepView;
   SetupSystem: SetupSystem;
   SetupTestRow: SetupTestRow;
+  SkillAccess: SkillAccess;
+  SkillActivity: SkillActivity;
+  SkillActivityLine: SkillActivityLine;
+  SkillAlwaysRun: SkillAlwaysRun;
+  SkillAlwaysRunRequest: SkillAlwaysRunRequest;
+  SkillCheckState: SkillCheckState;
+  SkillCodeTrust: SkillCodeTrust;
+  SkillCommandEntry: SkillCommandEntry;
   SkillFeaturedLibrary: SkillFeaturedLibrary;
   SkillFeaturedResponse: SkillFeaturedResponse;
+  SkillFilesRequest: SkillFilesRequest;
+  SkillFilesSetting: SkillFilesSetting;
+  SkillHealth: SkillHealth;
+  SkillHealthCheck: SkillHealthCheck;
+  SkillKindRequest: SkillKindRequest;
+  SkillLastCheck: SkillLastCheck;
   SkillLinkAddRequest: SkillLinkAddRequest;
   SkillLinkAddResponse: SkillLinkAddResponse;
   SkillLinkAdded: SkillLinkAdded;
@@ -369,10 +388,21 @@ export interface ApiSchemas {
   SkillLinkPreviewResponse: SkillLinkPreviewResponse;
   SkillLinkRequest: SkillLinkRequest;
   SkillListEntry: SkillListEntry;
+  SkillNotDone: SkillNotDone;
   SkillPreferences: SkillPreferences;
   SkillPreferencesList: SkillPreferencesList;
   SkillPreferencesReset: SkillPreferencesReset;
   SkillRemoved: SkillRemoved;
+  SkillReviewModel: SkillReviewModel;
+  SkillSafety: SkillSafety;
+  SkillSafetyConcern: SkillSafetyConcern;
+  SkillSafetyNote: SkillSafetyNote;
+  SkillSetup: SkillSetup;
+  SkillSetupRequest: SkillSetupRequest;
+  SkillSetupStep: SkillSetupStep;
+  SkillSortedCommand: SkillSortedCommand;
+  SkillStepLive: SkillStepLive;
+  SkillUseInsteadRequest: SkillUseInsteadRequest;
   SkillsListResponse: SkillsListResponse;
   SkipModelRequest: SkipModelRequest;
   SkippedFile: SkippedFile;
@@ -438,7 +468,9 @@ export interface ApiSchemas {
   WarmUpStatus: WarmUpStatus;
   WindowVisibility: WindowVisibility;
   WorkInProgress: WorkInProgress;
+  gaia__ui__routers__environment__SkillLevelRequest: Gaia_Ui_Routers_Environment__SkillLevelRequest;
   gaia__ui__routers__setup__DownloadModelRequest: Gaia_Ui_Routers_Setup__DownloadModelRequest;
+  gaia__ui__routers__skills__SkillLevelRequest: Gaia_Ui_Routers_Skills__SkillLevelRequest;
   gaia__ui__routers__system__DownloadModelRequest: Gaia_Ui_Routers_System__DownloadModelRequest;
 }
 /**
@@ -579,6 +611,31 @@ export interface AddProviderRequest {
   auth_header_prefix?: string | null;
   base_url: string;
   name: string;
+}
+/**
+ * One added skill, as a row shows it.
+ */
+export interface AddedSkill {
+  checked_at: string;
+  detail: string;
+  level: "" | "off" | "read-only" | "read-write";
+  name: string;
+  status:
+    | "off"
+    | "scripts_off"
+    | "waiting_for_skill"
+    | "needs_setup"
+    | "setup_failed"
+    | "not_checked"
+    | "working"
+    | "signed_out"
+    | "not_working";
+  [k: string]: unknown | undefined;
+}
+export interface AddedSkills {
+  agent: string;
+  skills: AddedSkill[];
+  [k: string]: unknown | undefined;
 }
 /**
  * Request body for the eval-only :func:`admin_clear` endpoint.
@@ -722,6 +779,7 @@ export interface AgentStepResponse {
   render?: string | null;
   result?: string | null;
   ruleIds?: string[] | null;
+  skillNotDone?: SkillNotDone | null;
   skipped?: boolean | null;
   stageStatuses?: ("pending" | "in_progress" | "completed")[] | null;
   success?: boolean | null;
@@ -757,6 +815,14 @@ export interface FileListResponse {
 export interface McpOutputResponse {
   text?: string;
   truncated?: boolean;
+}
+/**
+ * A change an added skill's level stopped: which skill, what, and why.
+ */
+export interface SkillNotDone {
+  name: string;
+  sentence?: string;
+  why?: string;
 }
 /**
  * The server is up.
@@ -899,6 +965,18 @@ export interface BackendOption {
   name: string;
   state: string;
   tested?: boolean;
+}
+export interface BodyAddSkillPackageApiSkillsPackageAddPost {
+  allow_code?: boolean;
+  file?: string | null;
+  names?: string[] | null;
+  path?: string | null;
+  pin: string;
+  replace?: string[] | null;
+}
+export interface BodyPreviewSkillPackageApiSkillsPackagePreviewPost {
+  file?: string | null;
+  path?: string | null;
 }
 export interface BodyUploadDocumentBlobApiDocumentsUploadPost {
   file: string;
@@ -4034,6 +4112,16 @@ export interface SessionSearchResult {
   title: string;
 }
 /**
+ * The added skills this chat has set to a level of its own.
+ */
+export interface SessionSkillLevels {
+  session_id: string;
+  skill_levels: {
+    [k: string]: "off" | "read-only" | "read-write" | undefined;
+  };
+  [k: string]: unknown | undefined;
+}
+/**
  * Current user settings.
  */
 export interface SettingsResponse {
@@ -4560,6 +4648,162 @@ export interface SetupTestRow {
   [k: string]: unknown | undefined;
 }
 /**
+ * What an added skill may do; ``level`` is empty for one nobody reviewed.
+ */
+export interface SkillAccess {
+  always_run: SkillAlwaysRun[];
+  code_on: boolean;
+  commands: SkillSortedCommand[];
+  level: "" | "off" | "read-only" | "read-write";
+  name: string;
+  overlaps: string[];
+  safety: SkillLastCheck;
+  used_instead: boolean;
+  [k: string]: unknown | undefined;
+}
+/**
+ * One "Always run" kept for every chat; an empty ``action`` covers every change.
+ */
+export interface SkillAlwaysRun {
+  action: string;
+  all_changes: boolean;
+  granted_at: string;
+  label: string;
+  via: string;
+  [k: string]: unknown | undefined;
+}
+/**
+ * One command of an added skill, as it is sorted now.
+ */
+export interface SkillSortedCommand {
+  command: string;
+  id: string;
+  kind: "read" | "change" | "irreversible";
+  label: string;
+  sorted_by_person: boolean;
+  template: string;
+  [k: string]: unknown | undefined;
+}
+/**
+ * The last safety check of an added skill; ``result`` is empty with none.
+ */
+export interface SkillLastCheck {
+  checked_at: string;
+  detail: string;
+  model: string;
+  result: "" | "passed" | "review" | "blocked";
+  why: string;
+  [k: string]: unknown | undefined;
+}
+export interface SkillActivity {
+  lines: SkillActivityLine[];
+  name: string;
+  [k: string]: unknown | undefined;
+}
+/**
+ * One command a skill ran, or one change a person made to the skill.
+ */
+export interface SkillActivityLine {
+  action: string;
+  at: string;
+  by: string;
+  chat: string;
+  kind: "read" | "change" | "irreversible" | "setting";
+  outcome: "ran" | "failed" | "not_approved" | "not_done";
+  signed_out: boolean;
+  skill: string;
+  text: string;
+  why: string;
+  [k: string]: unknown | undefined;
+}
+/**
+ * One reviewed ``action`` with the ``command_digest`` its card showed, or
+ * ``all_changes``.
+ */
+export interface SkillAlwaysRunRequest {
+  action?: string;
+  all_changes?: boolean;
+  command_digest?: string;
+}
+/**
+ * A review's progress; ``safety`` is what is known so far.
+ */
+export interface SkillCheckState {
+  check_id: string;
+  done: boolean;
+  safety: SkillSafety;
+  [k: string]: unknown | undefined;
+}
+/**
+ * The two-tier safety check: the stricter of the scripted check and the review.
+ *
+ * ``why`` is a code from :mod:`gaia.skills.safety` when ``result`` isn't
+ * ``passed``; ``detail`` is its plain-text reason. ``model`` read the package's
+ * files, outside this PC when ``hosted``.
+ */
+export interface SkillSafety {
+  commands: SkillCommandEntry[];
+  concerns: SkillSafetyConcern[];
+  detail: string;
+  drafted_by: "" | "author" | "gaia";
+  hosted: boolean;
+  model: string;
+  result: "passed" | "review" | "blocked";
+  review: string;
+  scripted: "passed" | "review" | "blocked";
+  scripted_notes: SkillSafetyNote[];
+  setup: {
+    [k: string]: string | undefined;
+  }[];
+  unsorted: string[];
+  why: string;
+  [k: string]: unknown | undefined;
+}
+/**
+ * One command of the skill, and whether it reads or changes something.
+ */
+export interface SkillCommandEntry {
+  command: string;
+  flagged: string;
+  id: string;
+  kind: "read" | "change" | "irreversible";
+  label: string;
+  template: string;
+  [k: string]: unknown | undefined;
+}
+/**
+ * One question of the review whose answer wasn't "ok".
+ */
+export interface SkillSafetyConcern {
+  check: string;
+  file: string;
+  line: number;
+  result: string;
+  why: string;
+  [k: string]: unknown | undefined;
+}
+/**
+ * One thing the scripted check noticed.
+ */
+export interface SkillSafetyNote {
+  file: string;
+  line: number;
+  message: string;
+  severity: string;
+  [k: string]: unknown | undefined;
+}
+/**
+ * Whether the skill's own scripts may run now, and what the check said if not.
+ */
+export interface SkillCodeTrust {
+  findings: string[];
+  name: string;
+  reason: string;
+  trusted: boolean;
+  verdict: string;
+  [k: string]: unknown | undefined;
+}
+/**
  * A skills library offered as a one-click add.
  */
 export interface SkillFeaturedLibrary {
@@ -4575,6 +4819,35 @@ export interface SkillFeaturedLibrary {
 export interface SkillFeaturedResponse {
   libraries: SkillFeaturedLibrary[];
   [k: string]: unknown | undefined;
+}
+export interface SkillFilesRequest {
+  enabled: boolean;
+}
+/**
+ * Whether a person may add a skill from a file on this PC.
+ */
+export interface SkillFilesSetting {
+  enabled: boolean;
+  [k: string]: unknown | undefined;
+}
+export interface SkillHealth {
+  checked_at: string;
+  checks: SkillHealthCheck[];
+  state: "" | "working" | "signed_out" | "not_working";
+  [k: string]: unknown | undefined;
+}
+export interface SkillHealthCheck {
+  detail: string;
+  id: "files" | "program" | "sign_in" | "test";
+  ok: boolean;
+  [k: string]: unknown | undefined;
+}
+/**
+ * ``confirmed`` is the person's second yes, needed to call a command a read.
+ */
+export interface SkillKindRequest {
+  confirmed?: boolean;
+  kind: "read" | "change" | "irreversible";
 }
 export interface SkillLinkAddRequest {
   allow_code?: boolean;
@@ -4602,6 +4875,7 @@ export interface SkillLinkAdded {
   has_code: boolean;
   name: string;
   path: string;
+  safety?: SkillSafety | null;
   updated: boolean;
   verdict: string;
   [k: string]: unknown | undefined;
@@ -4610,17 +4884,23 @@ export interface SkillLinkAdded {
  * One skill found behind a pasted link, and what its audit said.
  */
 export interface SkillLinkEntry {
+  check_id?: string;
   description: string;
   error: string | null;
   findings: string[];
   has_code: boolean;
   installed: boolean;
+  installed_from: string;
+  installed_version: string;
   name: string;
   path: string;
   permissions: SkillLinkPermission[];
   permissions_unreadable: boolean;
+  safety?: SkillSafety | null;
+  untested?: string[] | null;
   update: boolean;
   verdict: string;
+  version: string;
   [k: string]: unknown | undefined;
 }
 /**
@@ -4687,6 +4967,89 @@ export interface SkillPreferencesReset {
 export interface SkillRemoved {
   removed: string;
   [k: string]: unknown | undefined;
+}
+/**
+ * The model that reads a dropped skill's files; ``hosted`` means off this PC.
+ */
+export interface SkillReviewModel {
+  hosted: boolean;
+  model: string;
+  [k: string]: unknown | undefined;
+}
+/**
+ * An added skill's checklist and the last look at whether it works.
+ */
+export interface SkillSetup {
+  health: SkillHealth;
+  name: string;
+  setup_state: "" | "needed" | "done" | "failed";
+  status:
+    | "off"
+    | "scripts_off"
+    | "waiting_for_skill"
+    | "needs_setup"
+    | "setup_failed"
+    | "not_checked"
+    | "working"
+    | "signed_out"
+    | "not_working";
+  steps: SkillSetupStep[];
+  [k: string]: unknown | undefined;
+}
+/**
+ * One step of the checklist; ``state`` is empty while it is open.
+ */
+export interface SkillSetupStep {
+  approval: string;
+  can_run: boolean;
+  commands: string[];
+  detail: string;
+  id: string;
+  kind: "runtime" | "program" | "skill" | "sign_in" | "token" | "test";
+  live: SkillStepLive | null;
+  path: string;
+  program: string;
+  read_only: boolean;
+  shared_with: string[];
+  skill: string;
+  skill_added: boolean;
+  state: "" | "done" | "skipped" | "failed";
+  text: string;
+  url: string;
+  variable: string;
+  [k: string]: unknown | undefined;
+}
+/**
+ * What is happening on a step right now.
+ */
+export interface SkillStepLive {
+  ask_when_done: boolean;
+  code: string;
+  link: string;
+  note: string;
+  phase: "installing" | "starting" | "waiting" | "checking";
+  [k: string]: unknown | undefined;
+}
+/**
+ * One click on the checklist.
+ *
+ * ``look`` ticks off what is already on this PC, ``test`` checks the skill now, and
+ * ``disconnect`` forgets its sign-in; the others act on ``step``. ``install`` needs
+ * the ``approval`` its step showed. ``installed`` takes an optional ``path``.
+ */
+export interface SkillSetupRequest {
+  action:
+    "look" | "install" | "installed" | "sign_in" | "finished" | "cancel" | "token" | "skip" | "test" | "disconnect";
+  approval?: string;
+  path?: string;
+  step?: string;
+  token?: string;
+}
+/**
+ * ``chosen`` uses the added skill instead of GAIA's own for the same service.
+ */
+export interface SkillUseInsteadRequest {
+  chosen: boolean;
 }
 /**
  * Installed skills, and any folder that failed to parse (path to message).
@@ -5145,10 +5508,24 @@ export interface WorkInProgress {
   indexing: RunningIndexJob[];
   setup?: boolean;
 }
+/**
+ * ``level`` null goes back to the skill's own level.
+ */
+export interface Gaia_Ui_Routers_Environment__SkillLevelRequest {
+  level?: ("off" | "read-only" | "read-write") | null;
+  skill: string;
+}
 export interface Gaia_Ui_Routers_Setup__DownloadModelRequest {
   acknowledge_low_disk?: boolean;
   keep_trying?: boolean;
   model_id: string;
+}
+/**
+ * ``confirmed`` is the person's second yes, needed to raise to read-write.
+ */
+export interface Gaia_Ui_Routers_Skills__SkillLevelRequest {
+  confirmed?: boolean;
+  level: "off" | "read-only" | "read-write";
 }
 export interface Gaia_Ui_Routers_System__DownloadModelRequest {
   acknowledge_low_disk?: boolean;

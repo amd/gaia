@@ -118,6 +118,8 @@ export interface AgentStep {
     data?: unknown;
     /** A model the call needed and didn't find, so the row offers it (for type='tool'). */
     needsModel?: 'vision';
+    /** A change an added skill's level stopped: which skill, what, and why (for type='tool'). */
+    skillNotDone?: { name: string; sentence: string; why: string };
 }
 
 /** The text an MCP tool returned, capped by the server. */

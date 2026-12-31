@@ -1,7 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useMemo, useState, type ReactNode } from 'react';
 import { ChevronRight, ShieldQuestion } from 'lucide-react';
 import {
     useNotificationStore,
@@ -14,11 +14,10 @@ import {
     alwaysCommandScopeRef,
     alwaysScopeRef,
     alwaysScopeText,
-    type PermissionDecision,
 } from '../stores/notificationStore';
 import { useChatStore } from '../stores/chatStore';
 import type { GaiaNotification } from '../types/agent';
-import { isEscapeClaimed } from '../hooks/useEscapeToClose';
+import { usePromptAnswer } from '../hooks/usePromptAnswer';
 import {
     CalendarApproval, CALENDAR_WRITE_TOOLS, IsolatedRuns, unseen, unseenCommand, unseenStrict, visibleCommand, visibleStrict, visibleText,
 } from './CalendarApproval';
@@ -47,6 +46,7 @@ import { ChangePreview, fileChange } from './PermissionChangePreview';
 import { FilesApproval, FilesCover, PathList } from './PermissionFiles';
 import { askedFiles, askedFilesText, askedPaths } from '../utils/permissionFiles.core';
 import { isForwardedNote, riskNoteText } from './riskNote';
+import { SkillSignInPrompt } from './skills/SkillSignInPrompt';
 import './PermissionPrompt.css';
 
 /** Auto's fixed reasons, shown in the user's language; the model's own is shown as written. */
@@ -414,6 +414,14 @@ function saveEverywhere(on: boolean): void {
     }
 }
 
+/** What an added skill's card asks, by what its command does; one its review doesn't list is said to be that. */
+const SKILL_HEADING: Record<'read' | 'change' | 'irreversible' | 'unlisted', MessageKey> = {
+    read: 'skill.ask.read',
+    change: 'skill.ask.change',
+    irreversible: 'skill.ask.irreversible',
+    unlisted: 'skill.ask.unlisted',
+};
+
 /** Lines of code a prompt shows before "Show all". */
 export const CODE_PREVIEW_LINES = PROMPT_CODE_PREVIEW_LINES;
 
@@ -465,6 +473,7 @@ export function PermissionPrompt({ sessionId }: { sessionId: string }) {
     const selector = useMemo(() => selectSessionPermissionPrompt(sessionId), [sessionId]);
     const prompt = useNotificationStore(selector);
     if (!prompt) return null;
+    if (prompt.skill?.sign_in) return <SkillSignInPrompt key={prompt.id} notification={prompt} />;
     return <PromptCard key={prompt.id} notification={prompt} />;
 }
 
@@ -474,30 +483,22 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
     const autoReason = autoKey
         ? t(autoKey, { detail: notification.autoReasonDetail ?? '' })
         : notification.autoReason;
-    const respond = useNotificationStore((s) => s.respondToPermission);
     // Where the command runs; until the backend has said, this device, which the desktop app shares with it.
     const onWindows = useChatStore((s) => (s.systemStatus?.host_os
         ? s.systemStatus.host_os === 'windows'
         : /Win/i.test(navigator.platform)));
-    const [busy, setBusy] = useState(false);
-    const [error, setError] = useState<string | null>(null);
+    const [showCommand, setShowCommand] = useState(false);
     const [showArgs, setShowArgs] = useState(false);
     const [showMore, setShowMore] = useState(false);
-    const hasTimeout = notification.timeoutSeconds != null && notification.timeoutSeconds > 0;
-    // A deadline, not a tick count: background tabs throttle timers, and the
-    // backend denies at its own deadline regardless of how often we ticked.
-    // A prompt replayed after a reload keeps the deadline it was asked with.
-    const deadline = useRef(hasTimeout ? notification.expiresAt ?? Date.now() + notification.timeoutSeconds! * 1000 : null);
-    const [remaining, setRemaining] = useState<number | null>(
-        deadline.current === null ? null : Math.max(0, Math.ceil((deadline.current - Date.now()) / 1000)),
-    );
-    const cardRef = useRef<HTMLElement>(null);
+    const { cardRef, busy, error, remaining, expired, answer } = usePromptAnswer(notification);
     const freshConsent = requiresFreshConsent(notification.tool);
     const scope = offeredScope(notification);
     // Opens a folder outside the chat's own, so it ends with the chat: "Keep for every chat" isn't offered on it.
     const chatOnly = chatOnlyScope(scope);
     const chatOnlyAnswer = isChatOnlyGrant(notification);
-    const changesFolder = notification.changesScope && alwaysScopeRef({ ...notification, alwaysScope: visibleStrict(notification.changesScope) }, shortPath);
+    const changesFolder = notification.changesScope && (notification.skill
+        ? notification.changesScope
+        : alwaysScopeRef({ ...notification, alwaysScope: visibleStrict(notification.changesScope) }, shortPath));
     // Shell scopes are already the command itself, so only file and skill grants carry a label.
     // It names a file or skill the model chose, so its hidden characters show as codes.
     const markedScope = notification.alwaysScope && visibleStrict(notification.alwaysScope);
@@ -523,7 +524,8 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
     const codeOnly = chatOnlyCommand(scope);
     const [keepEverywhere, setEverywhere] = useState(readEverywhere);
     const everywhere = keepEverywhere && !codeOnly;
-    const scopeEverywhere = everywhere && !chatOnlyAnswer;
+    // An added skill's grant already covers every chat.
+    const scopeEverywhere = everywhere && !chatOnlyAnswer && !notification.skill;
     const onEverywhere = (on: boolean) => {
         setEverywhere(on);
         saveEverywhere(on);
@@ -589,46 +591,11 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
 
     const calendar = CALENDAR_WRITE_TOOLS.has(notification.tool ?? '');
 
-    // Take focus from the composer so its Enter can't land on a button here.
-    useEffect(() => { cardRef.current?.focus({ preventScroll: true }); }, []);
-
-    // The backend denies on its own when the wait runs out; this only shows it.
-    useEffect(() => {
-        if (deadline.current === null) return;
-        const t = setInterval(() => {
-            const left = Math.max(0, Math.ceil((deadline.current! - Date.now()) / 1000));
-            setRemaining(left);
-            if (left === 0) clearInterval(t);
-        }, 1000);
-        return () => clearInterval(t);
-    }, []);
-
-    const answer = useCallback(async (decision: PermissionDecision) => {
-        setBusy(true);
-        setError(null);
-        try {
-            await respond(notification.id, decision);
-        } catch (err) {
-            setError(err instanceof Error ? err.message : String(err));
-            setBusy(false);
-        }
-    }, [notification.id, respond]);
-
-    // Esc denies. Enter is deliberately unbound — only a focused button approves.
-    // Capture phase, so this runs before ChatView's Escape-stops-the-reply.
-    useEffect(() => {
-        const onKey = (e: KeyboardEvent) => {
-            if (e.key !== 'Escape' || isEscapeClaimed(e)) return;
-            if (remaining !== null && remaining <= 0) return;
-            // Claimed even mid-answer: a second Esc would otherwise stop the whole reply.
-            e.preventDefault();
-            if (!busy) void answer('deny');
-        };
-        window.addEventListener('keydown', onKey, true);
-        return () => window.removeEventListener('keydown', onKey, true);
-    }, [answer, busy, remaining]);
-
-    const expired = remaining !== null && remaining <= 0;
+    const skill = notification.skill;
+    const words = notification.inWords;
+    // The words may stand in for a command only when nothing about it needs a closer look.
+    const canFold = !!words && !words.showCommand && !riskNote && !hidden && !decoded;
+    const folded = canFold && !showCommand;
     const everywhereBox = (
         <label className="perm-card-everywhere">
             <input
@@ -653,8 +620,19 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                 <ShieldQuestion size={16} className="perm-card-icon" aria-hidden="true" />
                 <div className="perm-card-text">
                     <h2 id={`perm-${notification.id}`} className="perm-card-title">
-                        <MarkedText text={heading} />
+                        {skill ? <bdi>{t(SKILL_HEADING[(skill.label && skill.kind) || 'unlisted'], { name: skill.name })}</bdi> : <MarkedText text={heading} />}
                     </h2>
+                    {words && (
+                        <p className="perm-card-detail perm-card-words" data-testid="perm-in-words">
+                            {words.by === 'model' && <>{t('prompt.inWords.model')} </>}<bdi>{visibleText(words.text, false)}</bdi>
+                        </p>
+                    )}
+                    {canFold && (
+                        <button type="button" className="perm-card-args-toggle" onClick={() => setShowCommand((v) => !v)} aria-expanded={showCommand} data-testid="perm-show-command">
+                            <ChevronRight size={13} className={showCommand ? 'is-open' : ''} aria-hidden="true" />
+                            {t('prompt.inWords.show')}
+                        </button>
+                    )}
                     {/* Said first: why this call is unusual, before what it would run.
                         Its blank lines are kept: the backend sets the call off that
                         way, and run together it reads as the tail of the sentence
@@ -674,7 +652,7 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                         </p>
                     )}
                     {detail && riskNote && <pre dir="ltr" className="perm-card-pre perm-card-exact">{shownDetail}</pre>}
-                    {detail && !riskNote && <p className="perm-card-detail"><code dir="ltr" className="perm-card-command">{shownDetail}</code></p>}
+                    {detail && !riskNote && !folded && <p className="perm-card-detail"><code dir="ltr" className="perm-card-command">{shownDetail}</code></p>}
                     {folder && <p className="perm-card-detail">{t.bare('prompt.in')} <code dir="ltr">{visibleStrict(folder)}</code></p>}
                     {riskNote && (
                         <p className="perm-card-risk" role="note">
@@ -699,13 +677,13 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                     {mail?.before && <pre dir="ltr" className="perm-card-pre perm-card-exact">{mail.before}</pre>}
                     {mail && <MailFacts header={mail} />}
                     {exactText && <pre dir="ltr" className="perm-card-pre perm-card-exact" data-testid="perm-exact-text">{mail ? mail.body : exactText}</pre>}
-                    {relayed && <pre dir="ltr" className="perm-card-pre perm-card-exact">{visibleCommand(relayed.command)}</pre>}
+                    {relayed && !folded && <pre dir="ltr" className="perm-card-pre perm-card-exact">{visibleCommand(relayed.command)}</pre>}
                     {decoded && <p className="perm-card-detail">{t('prompt.decodedCommand')}</p>}
                     {decoded && <pre dir="ltr" className="perm-card-pre perm-card-exact" data-testid="perm-decoded">{visibleCommand(decoded)}</pre>}
-                    {reading && reading !== command && <p className="perm-card-detail">{t('prompt.cmdReading')}</p>}
-                    {reading && reading !== command && <pre dir="ltr" className="perm-card-pre perm-card-exact" data-testid="perm-cmd-reading">{visibleCommand(reading)}</pre>}
+                    {reading && reading !== command && !folded && <p className="perm-card-detail">{t('prompt.cmdReading')}</p>}
+                    {reading && reading !== command && !folded && <pre dir="ltr" className="perm-card-pre perm-card-exact" data-testid="perm-cmd-reading">{visibleCommand(reading)}</pre>}
                     {hidden && <p className="perm-card-risk" role="note" data-testid="perm-hidden-note"><bdi>{t('prompt.hiddenChars')}</bdi></p>}
-                    {relayed?.folder && <p className="perm-card-detail">{t.bare('prompt.in')} <code dir="ltr">{visibleStrict(relayed.folder)}</code></p>}
+                    {relayed?.folder && !folded && <p className="perm-card-detail">{t.bare('prompt.in')} <code dir="ltr">{visibleStrict(relayed.folder)}</code></p>}
                     {relayed?.extras && <p className="perm-card-detail"><bdi>{visibleText(relayed.extras, false)}</bdi></p>}
                     {relayed?.note && <p className="perm-card-risk" role="note"><bdi>{relayed.note}</bdi></p>}
                     {calendar && hasArgs && <CalendarApproval tool={notification.tool!} args={args} />}
@@ -725,7 +703,7 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                 )}
             </div>
             {(asked || chatOnly) && !expired && <FilesCover asked={asked} folder={chatOnly ? visibleStrict(shortPath(chatOnly.folder)) : undefined} />}
-            {hasArgs && !exactText && (
+            {hasArgs && !exactText && !folded && (
                 <div className="perm-card-args">
                     <button
                         type="button"
@@ -739,7 +717,7 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                     {showArgs && <pre dir="ltr" className="perm-card-pre"><IsolatedRuns text={visibleText(argsText(detailArgs), true)} /></pre>}
                 </div>
             )}
-            {suggestAlways && !chatOnlyAnswer && !expired && (
+            {suggestAlways && !skill && !chatOnlyAnswer && !expired && (
                 <p className="perm-card-hint">
                     <MarkedText
                         text={t.compose((say) => `${say(pluralKey('prompt.repeated', repeats), { n: repeats })} ${say(scopeEverywhere ? 'prompt.alwaysHintEverywhere' : 'prompt.alwaysHint', { scope: alwaysHintScope })}`)}
@@ -747,24 +725,24 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                 </p>
             )}
             {codeOnly && !expired && <p className="perm-card-hint" data-testid="perm-code-reach">{t('prompt.always.codeReach')}</p>}
-            {scope && !chatOnlyAnswer && !codeOnly && !expired && everywhereBox}
+            {scope && !skill && !chatOnlyAnswer && !codeOnly && !expired && everywhereBox}
             {changesFolder && !expired && (
                 <div className="perm-card-more">
                     <button type="button" className="perm-card-args-toggle" onClick={() => setShowMore((v) => !v)} aria-expanded={showMore}>
                         <ChevronRight size={13} className={showMore ? 'is-open' : ''} aria-hidden="true" />
                         {t('prompt.files.more')}
                     </button>
-                    {showMore && everywhereBox}
+                    {showMore && !skill && everywhereBox}
                     {showMore && (
                         <button
                             type="button"
                             className="perm-btn is-lasting"
-                            onClick={() => answer(everywhere ? 'always_changes_everywhere' : 'always_changes')}
+                            onClick={() => answer(everywhere && !skill ? 'always_changes_everywhere' : 'always_changes')}
                             disabled={busy}
                             title={visibleStrict(notification.changesScope!)}
                             data-testid="perm-always-changes"
                         >
-                            <span className="perm-btn-label"><MarkedText text={t(everywhere ? 'prompt.alwaysAllowEverywhere' : 'prompt.alwaysAllow', { scope: changesFolder })} /></span>
+                            <span className="perm-btn-label">{skill ? t('skill.ask.alwaysAll', { name: skill.name }) : <MarkedText text={t(everywhere ? 'prompt.alwaysAllowEverywhere' : 'prompt.alwaysAllow', { scope: changesFolder })} />}</span>
                         </button>
                     )}
                 </div>
@@ -783,14 +761,14 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                             className={`perm-btn is-lasting${suggestAlways ? ' is-suggested' : ''}`}
                             onClick={() => answer(scopeEverywhere ? 'always_everywhere' : 'always')}
                             disabled={busy}
-                            title={scopeText}
+                            title={skill ? skill.always_label : scopeText}
                             data-testid="perm-always"
                         >
-                            <span className="perm-btn-label"><MarkedText
+                            <span className="perm-btn-label">{skill ? t(skill.kind === 'irreversible' ? 'skill.ask.alwaysIrreversible' : 'skill.ask.always') : <MarkedText
                                 text={chatOnly
                                     ? t(chatOnly.kind === 'new' ? 'prompt.files.allowFolder' : 'prompt.files.allowReading', { folder: markLtr(visibleStrict(shortPath(chatOnly.folder))) })
                                     : t(scopeEverywhere ? 'prompt.alwaysAllowEverywhere' : 'prompt.alwaysAllow', { scope: alwaysButtonScope })}
-                            /></span>
+                            />}</span>
                         </button>
                     )}
                     <button type="button" className="perm-btn" onClick={() => answer('deny')} disabled={busy}>

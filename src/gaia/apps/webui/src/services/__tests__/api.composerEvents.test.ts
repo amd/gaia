@@ -29,10 +29,11 @@ describe('composer stream events and calls', () => {
     beforeEach(() => { vi.stubGlobal('fetch', vi.fn()); });
     afterEach(() => { vi.unstubAllGlobals(); });
 
-    it('routes followup_taken, followup_returned and context_usage to onAgentEvent', async () => {
+    it('routes followup_taken, followup_returned, token_removed and context_usage to onAgentEvent', async () => {
         (fetch as ReturnType<typeof vi.fn>).mockResolvedValue(sseResponse([
             { type: 'context_usage', window: 32768, used: 9000 },
             { type: 'followup_taken', text: 'also this' },
+            { type: 'token_removed', text: 'use [token removed]' },
             { type: 'followup_returned', texts: ['too late'] },
             { type: 'done', content: 'ok' },
         ]));
@@ -44,7 +45,7 @@ describe('composer stream events and calls', () => {
         await waitFor(() => expect(onDone).toHaveBeenCalled());
 
         expect(onAgentEvent.mock.calls.map(([e]) => e.type)).toEqual([
-            'context_usage', 'followup_taken', 'followup_returned',
+            'context_usage', 'followup_taken', 'token_removed', 'followup_returned',
         ]);
     });
 

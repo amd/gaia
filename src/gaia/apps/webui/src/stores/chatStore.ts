@@ -6,6 +6,7 @@
 import type { HeldPane } from './browserPaneStore';
 import { interruptedDrafts, type Interrupted } from '../utils/interruptedDrafts';
 import type { ElementChipState } from './pickedElementsStore';
+import { mayHoldToken } from '../utils/mayHoldToken';
 import { isResearchMessage } from '../utils/research';
 import { nextActivity } from '../utils/runActivity';
 import { create } from 'zustand';
@@ -169,7 +170,8 @@ function writeQueues(queues: Record<string, QueuedMessage[]>, sessions: Session[
     const saved: Record<string, QueuedMessage[]> = {};
     for (const [id, queue] of Object.entries(queues)) {
         if (memoryOnlyQueues.has(id) || chatPrivacy.get(id)) continue;
-        const kept = chatPrivacy.has(id) ? queue : queue.filter((m) => savedMessageIds.has(m.id));
+        // A message that may hold a token waits in memory only.
+        const kept = queue.filter((m) => !mayHoldToken(m.text) && (chatPrivacy.has(id) || savedMessageIds.has(m.id)));
         if (kept.length) saved[id] = kept;
     }
     writePref(QUEUES_KEY, JSON.stringify(saved));

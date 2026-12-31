@@ -313,6 +313,11 @@ GAIA_API std::string rewriteCmdNullRedirects(const std::string& command);
 /// slashes. "" when HOME is set or neither folder exists, and always "" off Windows.
 GAIA_API std::string shellHomeFallback();
 
+/// What `python3` must run in a shell on Windows when the first one on PATH only opens the Store:
+/// "python" or "py -3", or for a batch file (`fullPath`) the same by quoted full path. "" when `python3` is a
+/// real program, or no other Python is there. `path` is the PATH to look on; "" is this process's.
+GAIA_API std::string pythonForStoreStub(bool fullPath = false, const std::string& path = "");
+
 /// Windows: the full path of a bare program name found in an absolute PATH folder, trying
 /// .com, .exe, .bat and .cmd in each folder unless the name has an extension. Never the working
 /// folder, which may hold a planted copy. "" when absent, and always "" off Windows.

@@ -75,6 +75,20 @@ describe('useSavedDraft', () => {
         }
     });
 
+    it('keeps a browser request that may hold a token on screen and off disk', () => {
+        const opening = 'open the page with Zq81LmPx77RtYv02KdHs94Wb';
+        const { result, rerender } = renderHook(({ id, first }) => useChatDraft(id, false, first), {
+            initialProps: { id: 'notes', first: opening },
+        });
+        act(() => result.current[1]('then read it'));
+        expect(result.current[0]).toBe('then read it');
+        expect(localStorage.getItem('gaia:draft:chat:notes')).toBeNull();
+        rerender({ id: 'other', first: '' });
+        rerender({ id: 'notes', first: '' });
+        expect(result.current[0]).toBe(`${opening}\n\nthen read it`);
+        clearSavedDraft(chatDraftKey('notes'));
+    });
+
     it('forgets an unsent private draft when its chat is deleted', () => {
         const first = renderHook(() => useChatDraft('temporary', true));
         act(() => first.result.current[1]('make slides'));

@@ -875,6 +875,12 @@ class SSEOutputHandler(OutputHandler):
     _relay_tool: Optional[str] = None
     _relay_always_label: Optional[str] = None
 
+    #: The scope a saved grant is matched on where the wording can't name the call.
+    _relay_always_key: Optional[str] = None
+
+    #: The added skill whose command that prompt is about, as the sidecar sent it.
+    _relay_skill: Optional[Dict[str, Any]] = None
+
     #: Answers that prompt "timeout" when the confirm window runs out.
     _relay_confirm_timer: Optional[threading.Timer] = None
 
@@ -899,6 +905,9 @@ class SSEOutputHandler(OutputHandler):
     #: The sidecar session a relayed run keeps in step with the chat's Internet
     #: switch; ``None`` when no relayed run is doing so.
     active_relay_internet_session: Optional[str] = None
+
+    #: The sidecar session a mid-turn change to the chat's skill levels is sent to.
+    active_relay_skill_session: Optional[str] = None
 
     #: A relayed run is going whose agent is too old to be told the Internet
     #: switch, so turning it off has to end the run instead.
@@ -1018,6 +1027,8 @@ class SSEOutputHandler(OutputHandler):
         self._relay_always_label = None
         self._relay_changes_scope = None
         self._relay_warned = False
+        self._relay_always_key = None
+        self._relay_skill = None
         # A relayed needs_input question the sidecar run is parked on.
         self._relay_question_id: Optional[str] = None
         # What the sidecar measured fills its context, from its ``final`` event.
@@ -3670,6 +3681,8 @@ class SSEOutputHandler(OutputHandler):
         always_label: Optional[str] = None,
         changes_scope: Optional[str] = None,
         warned: bool = False,
+        always_key: Optional[str] = None,
+        skill: Optional[Dict[str, Any]] = None,
     ) -> None:
         """Record (or clear, with ``None``) the sidecar prompt now pending.
 
@@ -3679,6 +3692,8 @@ class SSEOutputHandler(OutputHandler):
         *path_access* is the paths a path-access prompt asks to open, and
         *changes_scope* the wider "always" the same prompt offers, if any.
         *warned* says it carries a risk note, so no saved grant answers it.
+        *always_key* names the call exactly where *always_scope* is only wording,
+        and *skill* is the added skill the command belongs to.
         """
         with self._confirm_lock:
             self._relay_confirm_id = confirm_id
@@ -3688,6 +3703,8 @@ class SSEOutputHandler(OutputHandler):
             self._relay_always_label = always_label if confirm_id else None
             self._relay_changes_scope = changes_scope if confirm_id else None
             self._relay_warned = warned if confirm_id else False
+            self._relay_always_key = always_key if confirm_id else None
+            self._relay_skill = skill if confirm_id else None
             if self._relay_confirm_timer is not None:
                 self._relay_confirm_timer.cancel()
                 self._relay_confirm_timer = None
@@ -3750,7 +3767,25 @@ class SSEOutputHandler(OutputHandler):
                 return None
             if changes:
                 return tool, scope, changes_label(scope)
-            return tool, scope, self._relay_always_label or scope
+            label = self._relay_always_label or scope
+            return tool, self._relay_always_key or scope, label
+
+    def relay_skill(self, confirm_id: Optional[str] = None) -> Dict[str, Any]:
+        """The added skill the pending prompt is about, or ``{}``."""
+        with self._confirm_lock:
+            if self._relay_confirm_id is None or (
+                confirm_id is not None and confirm_id != self._relay_confirm_id
+            ):
+                return {}
+            return dict(self._relay_skill or {})
+
+    def deny_relay_for_skill(self, name: str) -> bool:
+        """Deny the pending prompt if it is about skill *name*."""
+        with self._confirm_lock:
+            confirm_id = self._relay_confirm_id
+            if not confirm_id or (self._relay_skill or {}).get("name") != name:
+                return False
+        return self.resolve_relay_confirmation(False, confirm_id)
 
     def relay_warned(self, confirm_id: Optional[str]) -> bool:
         """Whether the pending prompt *confirm_id* carries a risk note."""

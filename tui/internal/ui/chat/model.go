@@ -29,6 +29,7 @@ import (
 	"github.com/amd/gaia/tui/internal/ui/modelsetup"
 	"github.com/amd/gaia/tui/internal/ui/preflight"
 	"github.com/amd/gaia/tui/internal/ui/providers"
+	"github.com/amd/gaia/tui/internal/ui/skillpanel"
 	"github.com/amd/gaia/tui/internal/ui/theme"
 	"github.com/amd/gaia/tui/third_party/textarea"
 )
@@ -171,6 +172,17 @@ type ChatModel struct {
 	agentsPanel *agents.Model
 	// developerPanel is the in-chat "/developer" screen (nil unless open).
 	developerPanel *developer.Model
+	// skillPanel is the /skills view, kept after esc so its work is not lost.
+	skillPanel     *skillpanel.Model
+	skillPanelOpen bool
+	// chatSkillLevels is whether the agent said it applies this chat's own skill
+	// levels, and chatLevels the ones set here.
+	chatSkillLevels bool
+	chatLevels      map[string]string
+	// notDone are the skipped skill steps this turn already said.
+	notDone map[string]bool
+	// skillHint adds the line about skills from an organization to the first screen.
+	skillHint bool
 	// hubClient feeds agentsPanel — injected by the host rather than built
 	// here, so a test can stub which agents "/agents" sees without a real
 	// daemon. Nil only in a ChatModel nothing ever called WithHubClient on;
@@ -262,6 +274,9 @@ type ChatModel struct {
 	// skillCommands are the installed skills the agent reported; the "/"
 	// palette lists each as /<name>, which the agent runs on that skill.
 	skillCommands []event.SkillCommand
+	// skillPreviews are the sources `/skills add` showed and has not added yet,
+	// so a confirm adds exactly what was shown.
+	skillPreviews map[string]client.SkillPreview
 	skillReview   *skillLinkReview
 	skillPending  *skillLinkRequest
 
@@ -552,6 +567,14 @@ type ChatModel struct {
 	// answer lives in `gaia slack decline`; this only stops a duplicate inside
 	// one run.
 	slackOffered bool
+	// unchecked is a line whose token check failed; the same line again is sent as it is.
+	unchecked string
+	// checking holds typed lines until no token is left in them; see pastedtoken.go.
+	checking  []checkedLine
+	nextCheck int
+	// givenBack is the unsent text last put back in the composer.
+	givenBack string
+
 	// discordSetup is the in-flight Discord setup: the token prompt, then the
 	// pairing step it watches. Nil when no setup is open.
 	discordSetup *discordSetupState
@@ -726,6 +749,7 @@ func (m ChatModel) Init() tea.Cmd {
 		loadReadAloudAutoCmd,
 	}
 	if m.suggests {
+		cmds = append(cmds, m.skillHintCmd())
 		cmds = append(cmds, m.listSkillsCmd())
 	}
 	if m.agentID == setupAgentID {
@@ -822,7 +846,7 @@ func (m ChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	if len(next.queued) == 0 || next.streaming || next.startup.pending || next.relayedSwitching ||
 		next.setupChecking || next.setupRunning ||
-		next.providerPanel != nil || next.agentsPanel != nil || next.developerPanel != nil {
+		next.panelOpen() {
 		return next, cmd
 	}
 	// A mid-turn message still in flight settles within one loopback
@@ -854,6 +878,11 @@ func (m ChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return sent, tea.Batch(cmd, sendCmd)
 }
 
+// panelOpen reports whether a full-screen panel covers the chat.
+func (m ChatModel) panelOpen() bool {
+	return m.providerPanel != nil || m.agentsPanel != nil || m.developerPanel != nil || m.skillPanelOpen
+}
+
 // queuedSendWatchdog schedules queuedSendStalledMsg for the turn identified by
 // turnSeq. Delivered late (the turn already settled, or a newer one started),
 // it is a no-op — see the queuedSendStalledMsg handling in update().
@@ -868,6 +897,10 @@ func queuedSendWatchdogAfter(turnSeq int, d time.Duration) tea.Cmd {
 }
 
 func (m ChatModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	// Before any open panel could swallow it: the line it holds would be lost.
+	if checked, ok := msg.(tokenCheckedMsg); ok {
+		return m.handleTokenChecked(checked)
+	}
 	if next, cmd, handled := m.handleReadAloudMsg(msg); handled {
 		return next, cmd
 	}
@@ -930,6 +963,10 @@ func (m ChatModel) updateChat(msg tea.Msg) (tea.Model, tea.Cmd) {
 		panel := updated.(developer.Model)
 		m.developerPanel = &panel
 		return m, cmd
+	}
+
+	if next, cmd, handled := m.updateSkillPanel(msg); handled {
+		return next, cmd
 	}
 
 	if m.agentsPanel != nil {
@@ -1192,13 +1229,9 @@ func (m ChatModel) updateChat(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.updateViewport()
 			return m.handleDiscordSetupAnswer(msg.RequestID, msg.Value)
 		}
-		m.messages = append(m.messages, Message{
-			Role:    RoleUser,
-			Content: q.AnswerLabel(msg.Value),
-		})
 		m.question = nil
 		m.updateViewport()
-		return m, m.answerQuestion(msg.RequestID, msg.Value)
+		return m.send(msg.Value, q)
 
 	case questionFailedMsg:
 		m.messages = append(m.messages, Message{
@@ -1231,6 +1264,21 @@ func (m ChatModel) updateChat(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case components.ConfirmationSignInMsg:
+		return m.signInForCard(msg)
+
+	case skillLevelMsg:
+		return m.showSkillLevel(msg)
+
+	case chatLevelMsg:
+		return m.showChatLevel(msg)
+
+	case skillHintMsg:
+		m.skillHint = msg.show
+		m.refreshReadyLine()
+		m.updateViewport()
+		return m, nil
+
 	case components.ConfirmationDecidedMsg:
 		if m.confirmation == nil || m.confirmation.RunID() != msg.RunID || m.confirmation.Seq() != msg.Seq {
 			// Stale — a decision for a confirmation that is no longer up (already
@@ -1244,6 +1292,11 @@ func (m ChatModel) updateChat(msg tea.Msg) (tea.Model, tea.Cmd) {
 		word := "declined by you"
 		if msg.Approved {
 			word = "approved"
+		}
+		if msg.notKept != nil {
+			m.messages = append(m.messages, Message{Role: RoleStatus,
+				Content: "[!] Approved this once. It couldn't be kept for every chat: " + sanitizeErrorText(msg.notKept.Error())})
+			m.updateViewport()
 		}
 		// Delivered is the expected case and says nothing the step's
 		// "approved" does not; only a failure earns a line.
@@ -1337,6 +1390,9 @@ func (m ChatModel) updateChat(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case skillsCommandListedMsg:
 		return m.showListedSkills(msg)
+
+	case skillsAddMsg:
+		return m.showSkillsAdd(msg)
 
 	case capabilitiesProbedMsg:
 		if msg.err != nil {
@@ -1602,40 +1658,12 @@ func (m ChatModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.syncComposerHeight()
 
 		// Copying and reading aloud are local: there is no reason to make
-		// them wait for the turn to end.
-		if isCopyCommand(query) || isReadAloudCommand(query) || isVoiceCommand(query) {
+		// them wait for the turn to end. Nor may a line that could hold a token
+		// sit on screen in the queue.
+		if isCopyCommand(query) || isReadAloudCommand(query) || isVoiceCommand(query) || isSkillsSecret(query) {
 			return m.submit(query)
 		}
-
-		// The agent is still working. Where this goes depends on what the
-		// agent on the other end can take:
-		//
-		//   - a peer that accepts mid-turn input gets it NOW, on the running
-		//     turn, and folds it in at its next step boundary. A follow-up
-		//     during a five-minute turn is answered in that turn.
-		//   - anything else holds it locally until the turn settles (below).
-		//
-		// Slash commands are never sent mid-turn either way — /clear means
-		// "clear once the turn it belongs to is over", and the agent has no
-		// idea what to do with the word "/clear" folded into its context.
-		//
-		// The first-boot gate (setupChecking) and a `gaia init` run
-		// (setupRunning) always hold: there is nothing running to send to.
-		if m.streaming && !m.warming && !m.setupChecking && !m.setupRunning &&
-			!isSlashCommand(query) && m.followUpSupported() {
-			m.sending = append(m.sending, query)
-			m.updateViewport()
-			return m, m.sendFollowUp(query)
-		}
-		// The opening /model turn goes first: a question sent before it would
-		// run on whatever model the agent happened to start on.
-		if m.streaming || m.setupChecking || m.setupRunning || m.startup.pending || m.relayedSwitching {
-			m.queued = append(m.queued, query)
-			m.updateViewport()
-			return m, nil
-		}
-
-		return m.submit(query)
+		return m.send(query, nil)
 
 	case tea.KeyCtrlT:
 		return m.toggleAppMouse()
@@ -1767,6 +1795,7 @@ func (m ChatModel) requestCancel() (tea.Model, tea.Cmd) {
 	// firing it anyway is the opposite of what Esc means. It stays in the
 	// composer so nothing typed is lost.
 	m.restoreQueuedToComposer()
+	m.stopChecking()
 	m.messages = append(m.messages, Message{
 		Role:    RoleStatus,
 		Content: cancellingNotice + m.cancelHint(),
@@ -1834,6 +1863,7 @@ func (m ChatModel) forceLocalAbort() (tea.Model, tea.Cmd) {
 	m.switchTarget = ""
 	m.endStartupTurn("you stopped it")
 	m.commitWork()
+	m.stopChecking()
 	abandoned := m.queued
 	m.queued = nil
 	content := "gave up waiting locally — the run may still be finishing on the server; " +
@@ -1861,7 +1891,8 @@ func (m *ChatModel) restoreQueuedToComposer() {
 	if len(m.queued) == 0 {
 		return
 	}
-	m.restoreToComposer(strings.Join(m.queued, "\n"))
+	m.givenBack = strings.Join(m.queued, "\n")
+	m.restoreToComposer(m.givenBack)
 	m.queued = nil
 }
 
@@ -1875,6 +1906,39 @@ func (m *ChatModel) restoreToComposer(text string) {
 	m.input.SetValue(text)
 	m.input.CursorEnd()
 	m.syncComposerHeight()
+}
+
+// dispatch sends a typed line now, hands it to the running turn, or queues it.
+func (m ChatModel) dispatch(query string) (tea.Model, tea.Cmd) {
+	// The agent is still working. Where this goes depends on what the
+	// agent on the other end can take:
+	//
+	//   - a peer that accepts mid-turn input gets it NOW, on the running
+	//     turn, and folds it in at its next step boundary. A follow-up
+	//     during a five-minute turn is answered in that turn.
+	//   - anything else holds it locally until the turn settles (below).
+	//
+	// Slash commands are never sent mid-turn either way — /clear means
+	// "clear once the turn it belongs to is over", and the agent has no
+	// idea what to do with the word "/clear" folded into its context.
+	//
+	// The first-boot gate (setupChecking) and a `gaia init` run
+	// (setupRunning) always hold: there is nothing running to send to.
+	if m.streaming && !m.warming && !m.setupChecking && !m.setupRunning &&
+		!isSlashCommand(query) && m.followUpSupported() {
+		m.sending = append(m.sending, query)
+		m.updateViewport()
+		return m, m.sendFollowUp(query)
+	}
+	// The opening /model turn goes first: a question sent before it would
+	// run on whatever model the agent happened to start on.
+	if m.streaming || m.setupChecking || m.setupRunning || m.startup.pending || m.relayedSwitching {
+		m.queued = append(m.queued, query)
+		m.updateViewport()
+		return m, nil
+	}
+
+	return m.submit(query)
 }
 
 // submit routes one composed line: a slash command runs locally, anything else
@@ -2218,6 +2282,7 @@ func (m ChatModel) startTurn(query string) (tea.Model, tea.Cmd) {
 	m.cancelFn = cancel
 
 	m.turnSeq++
+	m.notDone = nil
 	seq := m.turnSeq
 
 	c := m.client
@@ -2926,6 +2991,9 @@ func (m ChatModel) renderWelcome() string {
 	agent := lipgloss.NewStyle().
 		Foreground(theme.Text).
 		Render("Connected to: " + m.agentIdentity() + m.coreVersionSuffix())
+	if m.skillHint {
+		hint += "\n" + activityStyle.Render(ansi.Truncate(skillHintText, max(m.width-2, 20), "…"))
+	}
 	if list := m.renderSuggestions(); list != "" {
 		return title + "\n" + agent + "\n\n" + list + "\n\n" + hint
 	}
@@ -3632,6 +3700,9 @@ func (m ChatModel) View() string {
 	}
 	if m.developerPanel != nil {
 		return m.developerPanel.View()
+	}
+	if m.skillPanelOpen {
+		return m.skillPanel.View()
 	}
 	if m.width == 0 {
 		return m.renderWelcome()

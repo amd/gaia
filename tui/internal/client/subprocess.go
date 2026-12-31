@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/amd/gaia/tui/internal/daemon"
 	"github.com/amd/gaia/tui/internal/event"
 	"github.com/amd/gaia/tui/internal/lemonade"
 )
@@ -242,6 +243,8 @@ type SubprocessClient struct {
 	// no turn is running.
 	turnDone   chan struct{}
 	questionID string // live native clarification, guarded by mu
+	// changesID is the last prompt that offered every change of a skill, guarded by mu.
+	changesID string
 	// fullAccess is the permission mode the SESSION is in, which is not necessarily
 	// the one the child was launched with. A respawn rebuilds argv from this, so
 	// a `/full-access off` typed before a hard cancel cannot come back on by itself.
@@ -262,6 +265,11 @@ type SubprocessClient struct {
 	turnCtx context.Context
 	// exitGrace is agentExitGrace; a field so tests need not wait it out.
 	exitGrace time.Duration
+	// skillLevels are this chat's own levels for added skills; a respawned child
+	// is told them again before its first query.
+	skillLevels map[string]string
+
+	skillsDaemon
 }
 
 // NewSubprocessClient creates a client for an agent binary and its arguments.
@@ -277,6 +285,7 @@ func NewSubprocessClient(path string, args []string, debug bool) *SubprocessClie
 		debug:     debug,
 		exitGrace: agentExitGrace,
 	}
+	c.skillsDaemon = skillsDaemon{dc: daemon.New(daemon.Options{Logf: c.debugf})}
 	c.fullAccess = c.FullAccessAtLaunch()
 	c.workspace = c.WorkspaceAtLaunch()
 	return c
@@ -514,13 +523,22 @@ func (s *SubprocessClient) awaitAbandonedTurn() {
 func (s *SubprocessClient) Send(ctx context.Context, query string) (<-chan interface{}, error) {
 	s.awaitAbandonedTurn()
 	s.mu.Lock()
+	fresh := !s.started
 	st, err := s.startLocked()
 	if err == nil {
 		s.turnCtx = ctx
 	}
+	levels := s.skillLevels
 	s.mu.Unlock()
 	if err != nil {
 		return nil, err
+	}
+	if fresh && len(levels) > 0 {
+		if err := s.writeControl(skillLevelsControl(levels)); err != nil {
+			s.resetDeadChild(st.proc)
+			close(st.turnDone)
+			return nil, fmt.Errorf("the agent was not told this chat's skill levels, so nothing was sent: %w", err)
+		}
 	}
 
 	// JSON-wrapped, never raw: the agent reads stdin a LINE at a time, so a
@@ -809,6 +827,13 @@ func (s *SubprocessClient) clearQuestion() {
 
 func (s *SubprocessClient) trackQuestion(evt interface{}) {
 	switch e := evt.(type) {
+	case event.CanonicalNeedsConfirmationEvent:
+		s.mu.Lock()
+		s.changesID = ""
+		if s.native && e.ChangesScope != "" {
+			s.changesID = e.ConfirmID
+		}
+		s.mu.Unlock()
 	case event.CanonicalNeedsInputEvent:
 		s.mu.Lock()
 		if s.native && slices.Contains(s.args, "--stdio-questions") && !e.Sensitive {
@@ -846,7 +871,12 @@ func (s *SubprocessClient) Respond(ctx context.Context, requestID, value string)
 // agent thread parked on the prompt.
 func (s *SubprocessClient) RespondToolPermission(confirmID string, decision PermissionDecision) error {
 	if decision == PermissionAlwaysChanges {
-		return fmt.Errorf("the folder changes grant requires the HTTP sidecar, nothing was sent")
+		s.mu.Lock()
+		offered := confirmID != "" && s.changesID == confirmID
+		s.mu.Unlock()
+		if !offered {
+			return fmt.Errorf("the folder changes grant requires the HTTP sidecar, nothing was sent")
+		}
 	}
 	fields := map[string]interface{}{
 		controlKey: "tool_decision",

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { editInterrupted, forgetInterrupted, interruptedDrafts, keepInterrupted, updateEditing, type Interrupted } from '../interruptedDrafts';
 import {
     chatDraftKey, clearSavedDraft, draftKeys, hasUnsavedDrafts, keepDraft, moveNewChatDraft,
-    NEW_CHAT_DRAFT_KEY, readDraft, takeNewChatDraft, updateDraftChoices, watchUnsavedDrafts,
+    NEW_CHAT_DRAFT_KEY, readDraft, takeNewChatDraft, updateDraftChoices, watchUnsavedDrafts, writeSavedDraft,
 } from '../savedDraft';
 
 const message: Interrupted = {
@@ -140,5 +140,66 @@ describe('recovering a failed first message', () => {
         } finally {
             off();
         }
+    });
+});
+
+describe('text that may hold a token', () => {
+    const TOKEN = 'Zq81LmPx77RtYv02KdHs94Wb';
+    const withToken = `my token is ${TOKEN}`;
+    const onDisk = () => Object.keys(localStorage).map((key) => localStorage.getItem(key)).join('\n');
+
+    it('never writes an interrupted message, but keeps it to restore in this window', () => {
+        const kept = keepInterrupted({ ...message, text: withToken });
+        expect(kept).toMatchObject({ text: withToken });
+        expect(kept.saved).toBeUndefined();
+        expect(interruptedDrafts()).toEqual([]);
+    });
+
+    it('takes a restored draft off disk when a token is typed, and saves it again once it is gone', () => {
+        editInterrupted(keepInterrupted(message));
+        keepDraft(NEW_CHAT_DRAFT_KEY, withToken);
+        expect(readDraft(NEW_CHAT_DRAFT_KEY)).toBe(withToken);
+        expect(interruptedDrafts()).toEqual([]);
+        // A change of settings writes the text again, so it is checked too.
+        updateDraftChoices({ ...message.choices, draftFolder: '/new' });
+        expect(onDisk()).not.toContain(TOKEN);
+        expect(readDraft(NEW_CHAT_DRAFT_KEY)).toBe(withToken);
+        expect(hasUnsavedDrafts()).toBe(false);
+        keepDraft(NEW_CHAT_DRAFT_KEY, 'Edited');
+        expect(interruptedDrafts()).toMatchObject([{ text: 'Edited', choices: { draftFolder: '/new' } }]);
+    });
+
+    it('moves a follow-up to its new chat in memory, with its draft mark', () => {
+        keepDraft(NEW_CHAT_DRAFT_KEY, withToken);
+        moveNewChatDraft('first', false, 'refused message', takeNewChatDraft());
+        expect(readDraft(NEW_CHAT_DRAFT_KEY)).toBe('');
+        expect(readDraft(chatDraftKey('first'))).toBe(`refused message\n\n${withToken}`);
+        expect(draftKeys().has(chatDraftKey('first'))).toBe(true);
+        expect(onDisk()).not.toContain(TOKEN);
+    });
+
+    it('stays in memory when the chat turns private and back', () => {
+        const key = chatDraftKey('first');
+        keepDraft(key, withToken);
+        keepDraft(key, withToken, true);
+        keepDraft(key, withToken);
+        expect(readDraft(key)).toBe(withToken);
+        expect(onDisk()).not.toContain(TOKEN);
+        clearSavedDraft(key);
+        expect(readDraft(key)).toBe('');
+    });
+
+    it('is not written when the disk was full before it', () => {
+        const key = chatDraftKey('first');
+        const writes = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+            throw new DOMException('Storage full', 'QuotaExceededError');
+        });
+        keepDraft(key, 'plain words');
+        expect(hasUnsavedDrafts()).toBe(true);
+        writes.mockClear();
+        expect(writeSavedDraft(key, withToken)).toBe(true);
+        expect(writes).not.toHaveBeenCalled();
+        expect(readDraft(key)).toBe(withToken);
+        expect(hasUnsavedDrafts()).toBe(false);
     });
 });

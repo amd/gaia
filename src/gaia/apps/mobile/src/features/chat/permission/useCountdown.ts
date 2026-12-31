@@ -1,7 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 
 function secondsLeft(deadline: number): number {
@@ -48,4 +48,20 @@ export function useCountdown(expiresAt: number | undefined, timeoutSeconds: numb
     }, [end]);
 
     return left;
+}
+
+/** A prompt's countdown, reporting once when it runs out. */
+export function useDeadline(
+    prompt: { expiresAt?: number; timeoutSeconds?: number },
+    onExpired?: () => void,
+): { left: number | null; expired: boolean } {
+    const left = useCountdown(prompt.expiresAt, prompt.timeoutSeconds);
+    const expired = left !== null && left <= 0;
+    const fired = useRef(false);
+    useEffect(() => {
+        if (!expired || fired.current) return;
+        fired.current = true;
+        onExpired?.();
+    }, [expired, onExpired]);
+    return { left, expired };
 }

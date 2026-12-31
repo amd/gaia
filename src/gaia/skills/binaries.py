@@ -2727,7 +2727,7 @@ def _bare_word(token: str) -> str:
 #: agent code when imported and called.
 TRUST_MODULES = re.compile(
     r"^gaia\.(?:cli|__main__|project_trust|project_trust_cli|skills\.(?:cli|capture|"
-    r"install|signing|drift|publish|link|migrate|human_only)|hub\.installer|"
+    r"install|signing|drift|publish|link|package|private|access|safety|reviewed|overlap|setup|health|package_command|migrate|human_only)|hub\.installer|"
     r"installer\.export_import)(?!\w)"
 )
 

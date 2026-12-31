@@ -9,7 +9,9 @@
 
 #include <gaia/mcp_client.h>
 #include <gaia/agent.h>
+#include <gaia/approval_text.h>
 #include <gaia/history_summary.h>
+#include <gaia/process.h>
 #include <gaia/memory_store.h>
 #include <httplib.h>
 
@@ -47,6 +49,7 @@
 #include "gaia/memory_store.h"
 #include "gaia/types.h"
 #include "support/child_process.h"
+#include "support/skill_standin.h"
 #include "support/mock_llm_server.h"
 #include "support/mock_mcp_tools_server.h"
 #include "support/pdf_with_damaged_pages.h"
@@ -485,6 +488,7 @@ TEST_F(GaiacppSidecar, EveryTokenRouteRefusesAMissingOrWrongToken) {
         {"POST", "/v1/gaia/sessions/s1/bypass"},
         {"POST", "/v1/gaia/sessions/s1/workspace"},
         {"POST", "/v1/gaia/sessions/s1/internet"},
+        {"POST", "/v1/gaia/sessions/s1/skill_levels"},
         {"GET", "/v1/gaia/sessions/s1/grants"},
         {"DELETE", "/v1/gaia/sessions/s1/grants"},
         {"GET", "/v1/gaia/sessions/s1/tools"},
@@ -1033,6 +1037,88 @@ TEST_F(GaiacppSidecar, StreamedReasoningReachesATurnThatAsksForIt) {
     EXPECT_EQ(streamText(unasked.events(), "reasoning"), "") << unasked.describe();
 }
 
+// A skill whose service signed the person out holds its step on a card, and the turn carries on.
+TEST_F(GaiacppSidecar, ALostSkillSignInIsACardTheTurnWaitsOn) {
+    if (gaia::ProcessRunner::run("python --version", 60000).exitCode != 0) GTEST_SKIP() << "no python on PATH";
+    const fs::path tracker = testsupport::installTracker(root_ / "home", "read-only");
+    const fs::path signedIn = root_ / "signed-in";
+    testsupport::rewriteTrackerScript(tracker, "list_tickets.py",
+                                      "import os, sys\nif not os.path.exists('" + signedIn.generic_u8string() +
+                                          "'):\n    print('Not signed in')\n    sys.exit(1)\nprint('ACME-1 is open')\n");
+    mock().pushResponse(
+        toolReply("bash_execute", {{"command", testsupport::trackerCommand(tracker, "list_tickets.py", "--query open")}}));
+    mock().pushResponse(answerReply("One open ticket."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    Turn t(port_, queryBody("run-signin", "list", {{"session_id", "chat-signin"}, {"allowed_paths", json::array({work_.string()})}}));
+    const auto card = t.waitType("needs_confirmation", seconds(120));
+    ASSERT_TRUE(card) << t.describe();
+    EXPECT_EQ((*card)["action"], gaia::kSkillSignInPrompt) << card->dump();
+    EXPECT_EQ((*card)["skill"], (json{{"name", "acme-tracker"}, {"sign_in", true}})) << card->dump();
+    EXPECT_FALSE(card->contains("always_scope")) << card->dump();
+    std::ofstream(signedIn) << "yes";
+    decideFor("run-signin", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(t.waitDone(seconds(120))) << t.describe();
+    EXPECT_NE(t.raw().find("ACME-1 is open"), std::string::npos) << t.describe();
+}
+
+// A turn carries the chat's skill levels; a change between turns applies too, and a bad one is refused.
+TEST_F(GaiacppSidecar, AChatsSkillLevelsTravelWithItsTurnsAndNeverRaiseASkill) {
+    const fs::path tracker = testsupport::installTracker(root_ / "home", "read-write");
+    const std::string comment = testsupport::trackerCommand(tracker, "add_comment.py", "ACME-1 --body hi");
+    const std::string list = testsupport::trackerCommand(tracker, "list_tickets.py", "--query open");
+    for (const std::string& command : {comment, comment, list}) {
+        mock().pushResponse(toolReply("bash_execute", {{"command", command}}));
+        mock().pushResponse(answerReply("done"));
+    }
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const json chat = {{"session_id", "chat-skill"}, {"allowed_paths", json::array({work_.string()})}};
+
+    auto version = send("GET", "/v1/gaia/version", bearer());
+    ASSERT_TRUE(version && version->status == 200);
+    EXPECT_EQ(json::parse(version->body)["capabilities"]["skill_access"]["chat_levels"], true) << version->body;
+
+    Turn asks(port_, queryBody("run-skill-1", "comment", chat));
+    const auto card = asks.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << asks.describe();
+    ASSERT_TRUE(card->contains("skill")) << card->dump();
+    EXPECT_EQ((*card)["skill"]["label"], "Add a comment");
+    EXPECT_EQ((*card)["always_label"], (*card)["skill"]["always_label"]);
+    // What an app keeps "Always run" under: the state of the code, never the wording.
+    EXPECT_NE(card->value("always_key", "").find("@"), std::string::npos) << card->dump();
+    EXPECT_EQ((*card)["skill"].value("command_digest", "").rfind("sha256:", 0), 0u) << card->dump();
+    decideFor("run-skill-1", "deny", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(asks.waitDone()) << asks.describe();
+
+    json lowered = chat;
+    lowered["skill_levels"] = {{"acme-tracker", "read-only"}};
+    Turn refused(port_, queryBody("run-skill-2", "comment again", lowered));
+    ASSERT_TRUE(refused.waitDone()) << refused.describe();
+    EXPECT_LT(indexOf(refused.events(), "needs_confirmation"), 0) << refused.describe();
+    const int at = indexOf(refused.events(), "tool_result");
+    ASSERT_GE(at, 0) << refused.describe();
+    EXPECT_EQ(refused.events()[static_cast<size_t>(at)]["skill"]["outcome"], "not_done") << refused.describe();
+
+    auto off = send("POST", "/v1/gaia/sessions/chat-skill/skill_levels", bearer(), R"({"skill_levels":{"acme-tracker":"off"}})");
+    ASSERT_TRUE(off && off->status == 200);
+    EXPECT_EQ(json::parse(off->body)["skill_levels"]["acme-tracker"], "off");
+    Turn turnedOff(port_, queryBody("run-skill-3", "list", chat));
+    ASSERT_TRUE(turnedOff.waitDone()) << turnedOff.describe();
+    const int offAt = indexOf(turnedOff.events(), "tool_result");
+    ASSERT_GE(offAt, 0) << turnedOff.describe();
+    EXPECT_EQ(turnedOff.events()[static_cast<size_t>(offAt)]["skill"]["outcome"], "not_done") << turnedOff.describe();
+
+    for (const char* bad : {R"({})", R"({"skill_levels":{"acme-tracker":"on"}})", R"({"skill_levels":[]})"}) {
+        auto r = send("POST", "/v1/gaia/sessions/chat-skill/skill_levels", bearer(), bad);
+        ASSERT_TRUE(r);
+        EXPECT_EQ(r->status, 422) << bad;
+    }
+    json badTurn = chat;
+    badTurn["skill_levels"] = {{"acme-tracker", 1}};
+    auto r = send("POST", "/v1/gaia/query", bearer(), queryBody("run-skill-4", "x", badTurn).dump());
+    ASSERT_TRUE(r);
+    EXPECT_EQ(r->status, 422);
+}
+
 // The Agent UI's document pane fills from these while the model is still writing the call.
 TEST_F(GaiacppSidecar, AFileBeingWrittenStreamsAsADraftNamingItsFile) {
     const fs::path target = work_ / "plan.md";
@@ -1377,7 +1463,7 @@ TEST_F(GaiacppSidecar, WhileIdleACorrectionTheUserTypedBecomesASuggestionOnlyThe
     const std::string summary = card->value("summary", "");
     EXPECT_NE(summary.find("replace \"--limit 20\" with \"--limit 50\"?"), std::string::npos) << summary;
     EXPECT_EQ(summary.find('\n'), std::string::npos) << summary;
-    EXPECT_FALSE(card->contains("always_scope")) << "a learned change is approved one at a time";
+    EXPECT_FALSE(card->contains("always_scope")) << "a learned change is approved one at a time: " << card->dump();
     EXPECT_TRUE(learnedRows(home, "active").empty());
     auto decided = decide("learn-3", "allow", card->value("confirm_id", ""));
     ASSERT_TRUE(decided && decided->status == 200);
@@ -2733,11 +2819,12 @@ TEST_F(GaiacppSidecar, AlwaysOnAFileWriteCoversChangesInThatFolderOnly) {
     ASSERT_FALSE(runTurn(*this, port_, "run-w2", "chat-write", allowed, ""));
     EXPECT_EQ(readFile(second), "todo");
 
-    // A file where a write can run code asks, and offers no folder grant.
+    // A file where a write can run code asks, and offers no folder grant: only this same write.
     auto again = runTurn(*this, port_, "run-w3", "chat-write", allowed, "deny");
     ASSERT_TRUE(again) << "a dot-folder file must show its own card";
     EXPECT_EQ((*again)["args"]["path"], hook.string());
-    EXPECT_FALSE(again->contains("always_scope")) << again->dump();
+    EXPECT_EQ(again->value("always_scope", ""), "this exact step (file_write)") << again->dump();
+    EXPECT_EQ(again->value("always_exact", false), true) << again->dump();
     EXPECT_FALSE(fs::exists(hook));
 }
 
@@ -2758,11 +2845,12 @@ TEST_F(GaiacppSidecar, ACredentialCommandsCardOffersNoAlways) {
 }
 
 #ifndef _WIN32
-// The desktop card for "mkdir a && rm -rf b" must not offer "Always allow Run `mkdir b`".
-TEST_F(GaiacppSidecar, ALineOfSeveralCommandsIsNotOfferedAlways) {
+// "Always" on "mkdir a && rm -rf b" covers that line as written, never `mkdir` or `rm`.
+TEST_F(GaiacppSidecar, AlwaysOnALineThatDeletesCoversThatLineOnly) {
     const std::string chained = "mkdir " + (work_ / "made1").string() + " && rm -rf " + (work_ / "made3").string();
-    for (int i = 0; i < 2; ++i) {
-        mock().pushResponse(toolReply("bash_execute", {{"command", chained}}));
+    const std::string wider = "mkdir " + (work_ / "made1").string() + " && rm -rf " + (work_ / "keep").string();
+    for (const std::string& command : {chained, chained, wider}) {
+        mock().pushResponse(toolReply("bash_execute", {{"command", command}}));
         mock().pushResponse(answerReply("ok"));
     }
     mock().pushResponse(toolReply("bash_execute", {{"command", "mkdir 'one && two'"}}));
@@ -2770,18 +2858,25 @@ TEST_F(GaiacppSidecar, ALineOfSeveralCommandsIsNotOfferedAlways) {
     ASSERT_NO_FATAL_FAILURE(startSidecar());
     const json allowed = json::array({work_.string()});
     fs::create_directories(work_ / "made3");
+    fs::create_directories(work_ / "keep");
 
-    // "always" is sent anyway, as a host that still drew the button would.
     auto card = runTurn(*this, port_, "run-ch1", "chat-chain", allowed, "always");
     ASSERT_TRUE(card);
     EXPECT_EQ((*card)["args"]["command"], chained) << "the card shows the whole line";
-    EXPECT_FALSE(card->contains("always_scope")) << card->dump();
-    EXPECT_FALSE(card->contains("always_label")) << card->dump();
-    EXPECT_TRUE(json::parse(send("GET", "/v1/gaia/sessions/chat-chain/grants", bearer())->body)["grants"].empty());
+    EXPECT_EQ(card->value("always_label", ""), "Run `" + chained + "` exactly as written") << card->dump();
+    EXPECT_EQ(card->value("always_exact", false), true) << card->dump();
+    const json kept = json::parse(send("GET", "/v1/gaia/sessions/chat-chain/grants", bearer())->body)["grants"];
+    ASSERT_EQ(kept.size(), 1u) << kept.dump();
+    EXPECT_EQ(kept[0]["label"], (*card)["always_label"]);
+    EXPECT_EQ(card->value("always_key", "").rfind("exact-call:", 0), 0u) << card->dump();
 
-    // Nothing was granted: the same line asks again.
+    // The same line runs unasked; one that deletes another folder is asked about.
     fs::remove_all(work_ / "made1");
-    ASSERT_TRUE(runTurn(*this, port_, "run-ch2", "chat-chain", allowed, "deny")) << "the same chained line must ask again";
+    fs::create_directories(work_ / "made3");
+    EXPECT_FALSE(runTurn(*this, port_, "run-ch2", "chat-chain", allowed, "")) << "the same line asked again";
+    EXPECT_FALSE(fs::exists(work_ / "made3"));
+    ASSERT_TRUE(runTurn(*this, port_, "run-ch2b", "chat-chain", allowed, "deny")) << "another line ran on that answer";
+    EXPECT_TRUE(fs::exists(work_ / "keep"));
 
     // One command whose words hold an operator in quotes keeps its offer.
     auto single = runTurn(*this, port_, "run-ch3", "chat-chain", allowed, "deny");
@@ -4467,7 +4562,7 @@ TEST_F(FewerCards, ABroadOrPrivateFolderIsNeverOffered) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"HOME", home.string()}, {"USERPROFILE", home.string()}}));
     for (int i = 0; i < 2 * n; ++i) {
         for (const auto& c : run("r" + std::to_string(i), kDeny)) {
-            EXPECT_FALSE(c.contains("always_scope")) << c.dump();
+            EXPECT_TRUE(!c.contains("always_scope") || c.value("always_exact", false)) << "a whole folder was offered: " << c.dump();
             EXPECT_FALSE(c.contains("changes_scope")) << c.dump();
         }
     }
@@ -5212,6 +5307,29 @@ TEST_F(GaiacppSidecar, FullAccessOpensAnOutsidePathWithoutAsking) {
     const int result = indexOf(events, "tool_result");
     ASSERT_GE(result, 0) << t.describe();
     EXPECT_NE(events[result]["data"].dump().find("outside secret 4471"), std::string::npos) << events[result].dump();
+}
+
+// A picture leaving for a messaging chat is asked about even then.
+TEST_F(GaiacppSidecar, FullAccessStillAsksBeforeAFileGoesToAMessagingChat) {
+    mock().pushResponse(answerReply("Hello."));
+    mock().pushResponse(toolReply("generate_image", {{"prompt", "a red kite"}}));
+    mock().pushResponse(answerReply("Not sent."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_FEATURE_TIER", std::string("full")}}));
+    const json chat = {{"session_id", "chat-phone"}, {"surface", "messaging"}, {"allowed_paths", json::array({work_.string()})}};
+    {
+        Turn t(port_, queryBody("run-phone-1", "hello", chat));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+    }
+    auto bypass = send("POST", "/v1/gaia/sessions/chat-phone/bypass", bearer(), R"({"enabled":true})");
+    ASSERT_TRUE(bypass && bypass->status == 200) << (bypass ? bypass->body : "no reply");
+
+    Turn t(port_, queryBody("run-phone-2", "send me a picture of a kite", chat));
+    const auto card = t.waitType("needs_confirmation");
+    ASSERT_TRUE(card.has_value()) << "full access sent it without asking: " << t.describe();
+    EXPECT_EQ(card->value("action", ""), "generate_image");
+    auto denied = decide("run-phone-2", "deny", card->value("confirm_id", ""));
+    ASSERT_TRUE(denied && denied->status == 200);
+    ASSERT_TRUE(t.waitDone()) << t.describe();
 }
 
 // Full-featured notes in the step that full access skipped the question; the UI words the action.

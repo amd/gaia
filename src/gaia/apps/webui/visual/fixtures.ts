@@ -470,6 +470,8 @@ const ROUTES: Record<string, unknown> = {
         ],
     },
     'GET /skills': { skills: [] },
+    'GET /skills/files': { enabled: false },
+    'GET /skills/added': { skills: [] },
     'GET /skills/featured': { libraries: [{ id: 'pstack', name: 'pstack', url: 'https://github.com/michael-denyer/pstack-claude', description: 'Engineering workflows: design, review, CI fixes, TDD, PR hygiene (MIT)' }] },
     'GET /system/resources': RESOURCES,
     'GET /usage': USAGE_REPORT,

@@ -100,6 +100,7 @@ const SETTINGS: SearchEntry[] = [
     { label: 'settings.permissions.startIn', section: 'permissions', target: pick('full-access-default'), also: ['settings.permissions.autoOn', 'perm.autoNote'], words: 'settings.search.words.fullAccess' },
     { label: 'settings.permissions.chats', section: 'permissions', also: ['settings.permissions.revoke'], words: 'settings.search.words.fullAccess' },
 
+    { label: 'skill.files.title', section: 'skills', also: ['skill.files.hint', 'skill.drop.title'], words: 'settings.search.words.skills' },
     { label: 'settings.skills.link.title', section: 'skills', words: 'settings.search.words.skills' },
 
     { label: 'settings.messaging.discord', section: 'messaging', also: ['settings.messaging.tokenLabel'], words: 'settings.search.words.messaging' },

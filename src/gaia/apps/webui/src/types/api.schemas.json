@@ -549,6 +549,80 @@
     "title": "AddProviderRequest",
     "type": "object"
   },
+  "AddedSkill": {
+    "additionalProperties": true,
+    "description": "One added skill, as a row shows it.",
+    "properties": {
+      "checked_at": {
+        "title": "Checked At",
+        "type": "string"
+      },
+      "detail": {
+        "title": "Detail",
+        "type": "string"
+      },
+      "level": {
+        "enum": [
+          "",
+          "off",
+          "read-only",
+          "read-write"
+        ],
+        "title": "Level",
+        "type": "string"
+      },
+      "name": {
+        "title": "Name",
+        "type": "string"
+      },
+      "status": {
+        "enum": [
+          "off",
+          "scripts_off",
+          "waiting_for_skill",
+          "needs_setup",
+          "setup_failed",
+          "not_checked",
+          "working",
+          "signed_out",
+          "not_working"
+        ],
+        "title": "Status",
+        "type": "string"
+      }
+    },
+    "required": [
+      "name",
+      "status",
+      "detail",
+      "level",
+      "checked_at"
+    ],
+    "title": "AddedSkill",
+    "type": "object"
+  },
+  "AddedSkills": {
+    "additionalProperties": true,
+    "properties": {
+      "agent": {
+        "title": "Agent",
+        "type": "string"
+      },
+      "skills": {
+        "items": {
+          "$ref": "#/components/schemas/AddedSkill"
+        },
+        "title": "Skills",
+        "type": "array"
+      }
+    },
+    "required": [
+      "skills",
+      "agent"
+    ],
+    "title": "AddedSkills",
+    "type": "object"
+  },
   "AdminClearRequest": {
     "description": "Request body for the eval-only :func:`admin_clear` endpoint.\n\n``scope`` selects which subset of memory to wipe.  Defaults to ``all``.",
     "properties": {
@@ -1247,6 +1321,16 @@
         ],
         "title": "Ruleids"
       },
+      "skillNotDone": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/SkillNotDone"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
       "skipped": {
         "anyOf": [
           {
@@ -1894,6 +1978,104 @@
       "state"
     ],
     "title": "BackendOption",
+    "type": "object"
+  },
+  "Body_add_skill_package_api_skills_package_add_post": {
+    "properties": {
+      "allow_code": {
+        "default": false,
+        "title": "Allow Code",
+        "type": "boolean"
+      },
+      "file": {
+        "anyOf": [
+          {
+            "contentMediaType": "application/octet-stream",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "File"
+      },
+      "names": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Names"
+      },
+      "path": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Path"
+      },
+      "pin": {
+        "title": "Pin",
+        "type": "string"
+      },
+      "replace": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Replace"
+      }
+    },
+    "required": [
+      "pin"
+    ],
+    "title": "Body_add_skill_package_api_skills_package_add_post",
+    "type": "object"
+  },
+  "Body_preview_skill_package_api_skills_package_preview_post": {
+    "properties": {
+      "file": {
+        "anyOf": [
+          {
+            "contentMediaType": "application/octet-stream",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "File"
+      },
+      "path": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Path"
+      }
+    },
+    "title": "Body_preview_skill_package_api_skills_package_preview_post",
     "type": "object"
   },
   "Body_upload_document_blob_api_documents_upload_post": {
@@ -15162,6 +15344,34 @@
     "title": "SessionSearchResult",
     "type": "object"
   },
+  "SessionSkillLevels": {
+    "additionalProperties": true,
+    "description": "The added skills this chat has set to a level of its own.",
+    "properties": {
+      "session_id": {
+        "title": "Session Id",
+        "type": "string"
+      },
+      "skill_levels": {
+        "additionalProperties": {
+          "enum": [
+            "off",
+            "read-only",
+            "read-write"
+          ],
+          "type": "string"
+        },
+        "title": "Skill Levels",
+        "type": "object"
+      }
+    },
+    "required": [
+      "session_id",
+      "skill_levels"
+    ],
+    "title": "SessionSkillLevels",
+    "type": "object"
+  },
   "SettingsResponse": {
     "description": "Current user settings.",
     "properties": {
@@ -18161,6 +18371,328 @@
     "title": "SetupTestRow",
     "type": "object"
   },
+  "SkillAccess": {
+    "additionalProperties": true,
+    "description": "What an added skill may do; ``level`` is empty for one nobody reviewed.",
+    "properties": {
+      "always_run": {
+        "items": {
+          "$ref": "#/components/schemas/SkillAlwaysRun"
+        },
+        "title": "Always Run",
+        "type": "array"
+      },
+      "code_on": {
+        "title": "Code On",
+        "type": "boolean"
+      },
+      "commands": {
+        "items": {
+          "$ref": "#/components/schemas/SkillSortedCommand"
+        },
+        "title": "Commands",
+        "type": "array"
+      },
+      "level": {
+        "enum": [
+          "",
+          "off",
+          "read-only",
+          "read-write"
+        ],
+        "title": "Level",
+        "type": "string"
+      },
+      "name": {
+        "title": "Name",
+        "type": "string"
+      },
+      "overlaps": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Overlaps",
+        "type": "array"
+      },
+      "safety": {
+        "$ref": "#/components/schemas/SkillLastCheck"
+      },
+      "used_instead": {
+        "title": "Used Instead",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "name",
+      "level",
+      "always_run",
+      "commands",
+      "code_on",
+      "overlaps",
+      "used_instead",
+      "safety"
+    ],
+    "title": "SkillAccess",
+    "type": "object"
+  },
+  "SkillActivity": {
+    "additionalProperties": true,
+    "properties": {
+      "lines": {
+        "items": {
+          "$ref": "#/components/schemas/SkillActivityLine"
+        },
+        "title": "Lines",
+        "type": "array"
+      },
+      "name": {
+        "title": "Name",
+        "type": "string"
+      }
+    },
+    "required": [
+      "name",
+      "lines"
+    ],
+    "title": "SkillActivity",
+    "type": "object"
+  },
+  "SkillActivityLine": {
+    "additionalProperties": true,
+    "description": "One command a skill ran, or one change a person made to the skill.",
+    "properties": {
+      "action": {
+        "title": "Action",
+        "type": "string"
+      },
+      "at": {
+        "title": "At",
+        "type": "string"
+      },
+      "by": {
+        "title": "By",
+        "type": "string"
+      },
+      "chat": {
+        "title": "Chat",
+        "type": "string"
+      },
+      "kind": {
+        "enum": [
+          "read",
+          "change",
+          "irreversible",
+          "setting"
+        ],
+        "title": "Kind",
+        "type": "string"
+      },
+      "outcome": {
+        "enum": [
+          "ran",
+          "failed",
+          "not_approved",
+          "not_done"
+        ],
+        "title": "Outcome",
+        "type": "string"
+      },
+      "signed_out": {
+        "title": "Signed Out",
+        "type": "boolean"
+      },
+      "skill": {
+        "title": "Skill",
+        "type": "string"
+      },
+      "text": {
+        "title": "Text",
+        "type": "string"
+      },
+      "why": {
+        "title": "Why",
+        "type": "string"
+      }
+    },
+    "required": [
+      "at",
+      "skill",
+      "action",
+      "kind",
+      "text",
+      "outcome",
+      "why",
+      "chat",
+      "by",
+      "signed_out"
+    ],
+    "title": "SkillActivityLine",
+    "type": "object"
+  },
+  "SkillAlwaysRun": {
+    "additionalProperties": true,
+    "description": "One \"Always run\" kept for every chat; an empty ``action`` covers every change.",
+    "properties": {
+      "action": {
+        "title": "Action",
+        "type": "string"
+      },
+      "all_changes": {
+        "title": "All Changes",
+        "type": "boolean"
+      },
+      "granted_at": {
+        "title": "Granted At",
+        "type": "string"
+      },
+      "label": {
+        "title": "Label",
+        "type": "string"
+      },
+      "via": {
+        "title": "Via",
+        "type": "string"
+      }
+    },
+    "required": [
+      "action",
+      "all_changes",
+      "label",
+      "granted_at",
+      "via"
+    ],
+    "title": "SkillAlwaysRun",
+    "type": "object"
+  },
+  "SkillAlwaysRunRequest": {
+    "description": "One reviewed ``action`` with the ``command_digest`` its card showed, or\n``all_changes``.",
+    "properties": {
+      "action": {
+        "default": "",
+        "title": "Action",
+        "type": "string"
+      },
+      "all_changes": {
+        "default": false,
+        "title": "All Changes",
+        "type": "boolean"
+      },
+      "command_digest": {
+        "default": "",
+        "title": "Command Digest",
+        "type": "string"
+      }
+    },
+    "title": "SkillAlwaysRunRequest",
+    "type": "object"
+  },
+  "SkillCheckState": {
+    "additionalProperties": true,
+    "description": "A review's progress; ``safety`` is what is known so far.",
+    "properties": {
+      "check_id": {
+        "title": "Check Id",
+        "type": "string"
+      },
+      "done": {
+        "title": "Done",
+        "type": "boolean"
+      },
+      "safety": {
+        "$ref": "#/components/schemas/SkillSafety"
+      }
+    },
+    "required": [
+      "check_id",
+      "done",
+      "safety"
+    ],
+    "title": "SkillCheckState",
+    "type": "object"
+  },
+  "SkillCodeTrust": {
+    "additionalProperties": true,
+    "description": "Whether the skill's own scripts may run now, and what the check said if not.",
+    "properties": {
+      "findings": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Findings",
+        "type": "array"
+      },
+      "name": {
+        "title": "Name",
+        "type": "string"
+      },
+      "reason": {
+        "title": "Reason",
+        "type": "string"
+      },
+      "trusted": {
+        "title": "Trusted",
+        "type": "boolean"
+      },
+      "verdict": {
+        "title": "Verdict",
+        "type": "string"
+      }
+    },
+    "required": [
+      "name",
+      "trusted",
+      "verdict",
+      "reason",
+      "findings"
+    ],
+    "title": "SkillCodeTrust",
+    "type": "object"
+  },
+  "SkillCommandEntry": {
+    "additionalProperties": true,
+    "description": "One command of the skill, and whether it reads or changes something.",
+    "properties": {
+      "command": {
+        "title": "Command",
+        "type": "string"
+      },
+      "flagged": {
+        "title": "Flagged",
+        "type": "string"
+      },
+      "id": {
+        "title": "Id",
+        "type": "string"
+      },
+      "kind": {
+        "enum": [
+          "read",
+          "change",
+          "irreversible"
+        ],
+        "title": "Kind",
+        "type": "string"
+      },
+      "label": {
+        "title": "Label",
+        "type": "string"
+      },
+      "template": {
+        "title": "Template",
+        "type": "string"
+      }
+    },
+    "required": [
+      "id",
+      "command",
+      "kind",
+      "label",
+      "template",
+      "flagged"
+    ],
+    "title": "SkillCommandEntry",
+    "type": "object"
+  },
   "SkillFeaturedLibrary": {
     "additionalProperties": true,
     "description": "A skills library offered as a one-click add.",
@@ -18207,6 +18739,162 @@
       "libraries"
     ],
     "title": "SkillFeaturedResponse",
+    "type": "object"
+  },
+  "SkillFilesRequest": {
+    "properties": {
+      "enabled": {
+        "title": "Enabled",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "enabled"
+    ],
+    "title": "SkillFilesRequest",
+    "type": "object"
+  },
+  "SkillFilesSetting": {
+    "additionalProperties": true,
+    "description": "Whether a person may add a skill from a file on this PC.",
+    "properties": {
+      "enabled": {
+        "title": "Enabled",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "enabled"
+    ],
+    "title": "SkillFilesSetting",
+    "type": "object"
+  },
+  "SkillHealth": {
+    "additionalProperties": true,
+    "properties": {
+      "checked_at": {
+        "title": "Checked At",
+        "type": "string"
+      },
+      "checks": {
+        "items": {
+          "$ref": "#/components/schemas/SkillHealthCheck"
+        },
+        "title": "Checks",
+        "type": "array"
+      },
+      "state": {
+        "enum": [
+          "",
+          "working",
+          "signed_out",
+          "not_working"
+        ],
+        "title": "State",
+        "type": "string"
+      }
+    },
+    "required": [
+      "state",
+      "checked_at",
+      "checks"
+    ],
+    "title": "SkillHealth",
+    "type": "object"
+  },
+  "SkillHealthCheck": {
+    "additionalProperties": true,
+    "properties": {
+      "detail": {
+        "title": "Detail",
+        "type": "string"
+      },
+      "id": {
+        "enum": [
+          "files",
+          "program",
+          "sign_in",
+          "test"
+        ],
+        "title": "Id",
+        "type": "string"
+      },
+      "ok": {
+        "title": "Ok",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "id",
+      "ok",
+      "detail"
+    ],
+    "title": "SkillHealthCheck",
+    "type": "object"
+  },
+  "SkillKindRequest": {
+    "description": "``confirmed`` is the person's second yes, needed to call a command a read.",
+    "properties": {
+      "confirmed": {
+        "default": false,
+        "title": "Confirmed",
+        "type": "boolean"
+      },
+      "kind": {
+        "enum": [
+          "read",
+          "change",
+          "irreversible"
+        ],
+        "title": "Kind",
+        "type": "string"
+      }
+    },
+    "required": [
+      "kind"
+    ],
+    "title": "SkillKindRequest",
+    "type": "object"
+  },
+  "SkillLastCheck": {
+    "additionalProperties": true,
+    "description": "The last safety check of an added skill; ``result`` is empty with none.",
+    "properties": {
+      "checked_at": {
+        "title": "Checked At",
+        "type": "string"
+      },
+      "detail": {
+        "title": "Detail",
+        "type": "string"
+      },
+      "model": {
+        "title": "Model",
+        "type": "string"
+      },
+      "result": {
+        "enum": [
+          "",
+          "passed",
+          "review",
+          "blocked"
+        ],
+        "title": "Result",
+        "type": "string"
+      },
+      "why": {
+        "title": "Why",
+        "type": "string"
+      }
+    },
+    "required": [
+      "result",
+      "why",
+      "detail",
+      "model",
+      "checked_at"
+    ],
+    "title": "SkillLastCheck",
     "type": "object"
   },
   "SkillLinkAddRequest": {
@@ -18304,6 +18992,16 @@
         "title": "Path",
         "type": "string"
       },
+      "safety": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/SkillSafety"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
       "updated": {
         "title": "Updated",
         "type": "boolean"
@@ -18329,6 +19027,11 @@
     "additionalProperties": true,
     "description": "One skill found behind a pasted link, and what its audit said.",
     "properties": {
+      "check_id": {
+        "default": "",
+        "title": "Check Id",
+        "type": "string"
+      },
       "description": {
         "title": "Description",
         "type": "string"
@@ -18359,6 +19062,14 @@
         "title": "Installed",
         "type": "boolean"
       },
+      "installed_from": {
+        "title": "Installed From",
+        "type": "string"
+      },
+      "installed_version": {
+        "title": "Installed Version",
+        "type": "string"
+      },
       "name": {
         "title": "Name",
         "type": "string"
@@ -18378,12 +19089,40 @@
         "title": "Permissions Unreadable",
         "type": "boolean"
       },
+      "safety": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/SkillSafety"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "untested": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Untested"
+      },
       "update": {
         "title": "Update",
         "type": "boolean"
       },
       "verdict": {
         "title": "Verdict",
+        "type": "string"
+      },
+      "version": {
+        "title": "Version",
         "type": "string"
       }
     },
@@ -18392,11 +19131,14 @@
       "description",
       "path",
       "has_code",
+      "version",
       "permissions",
       "permissions_unreadable",
       "verdict",
       "findings",
       "installed",
+      "installed_version",
+      "installed_from",
       "update",
       "error"
     ],
@@ -18557,6 +19299,30 @@
     "title": "SkillListEntry",
     "type": "object"
   },
+  "SkillNotDone": {
+    "description": "A change an added skill's level stopped: which skill, what, and why.",
+    "properties": {
+      "name": {
+        "title": "Name",
+        "type": "string"
+      },
+      "sentence": {
+        "default": "",
+        "title": "Sentence",
+        "type": "string"
+      },
+      "why": {
+        "default": "",
+        "title": "Why",
+        "type": "string"
+      }
+    },
+    "required": [
+      "name"
+    ],
+    "title": "SkillNotDone",
+    "type": "object"
+  },
   "SkillPreferences": {
     "additionalProperties": true,
     "description": "A skill's saved preferences, keyed as its preferences schema names them.",
@@ -18628,6 +19394,520 @@
       "removed"
     ],
     "title": "SkillRemoved",
+    "type": "object"
+  },
+  "SkillReviewModel": {
+    "additionalProperties": true,
+    "description": "The model that reads a dropped skill's files; ``hosted`` means off this PC.",
+    "properties": {
+      "hosted": {
+        "title": "Hosted",
+        "type": "boolean"
+      },
+      "model": {
+        "title": "Model",
+        "type": "string"
+      }
+    },
+    "required": [
+      "model",
+      "hosted"
+    ],
+    "title": "SkillReviewModel",
+    "type": "object"
+  },
+  "SkillSafety": {
+    "additionalProperties": true,
+    "description": "The two-tier safety check: the stricter of the scripted check and the review.\n\n``why`` is a code from :mod:`gaia.skills.safety` when ``result`` isn't\n``passed``; ``detail`` is its plain-text reason. ``model`` read the package's\nfiles, outside this PC when ``hosted``.",
+    "properties": {
+      "commands": {
+        "items": {
+          "$ref": "#/components/schemas/SkillCommandEntry"
+        },
+        "title": "Commands",
+        "type": "array"
+      },
+      "concerns": {
+        "items": {
+          "$ref": "#/components/schemas/SkillSafetyConcern"
+        },
+        "title": "Concerns",
+        "type": "array"
+      },
+      "detail": {
+        "title": "Detail",
+        "type": "string"
+      },
+      "drafted_by": {
+        "enum": [
+          "",
+          "author",
+          "gaia"
+        ],
+        "title": "Drafted By",
+        "type": "string"
+      },
+      "hosted": {
+        "title": "Hosted",
+        "type": "boolean"
+      },
+      "model": {
+        "title": "Model",
+        "type": "string"
+      },
+      "result": {
+        "enum": [
+          "passed",
+          "review",
+          "blocked"
+        ],
+        "title": "Result",
+        "type": "string"
+      },
+      "review": {
+        "title": "Review",
+        "type": "string"
+      },
+      "scripted": {
+        "enum": [
+          "passed",
+          "review",
+          "blocked"
+        ],
+        "title": "Scripted",
+        "type": "string"
+      },
+      "scripted_notes": {
+        "items": {
+          "$ref": "#/components/schemas/SkillSafetyNote"
+        },
+        "title": "Scripted Notes",
+        "type": "array"
+      },
+      "setup": {
+        "items": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "title": "Setup",
+        "type": "array"
+      },
+      "unsorted": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Unsorted",
+        "type": "array"
+      },
+      "why": {
+        "title": "Why",
+        "type": "string"
+      }
+    },
+    "required": [
+      "result",
+      "why",
+      "detail",
+      "scripted",
+      "scripted_notes",
+      "review",
+      "model",
+      "hosted",
+      "concerns",
+      "commands",
+      "unsorted",
+      "drafted_by",
+      "setup"
+    ],
+    "title": "SkillSafety",
+    "type": "object"
+  },
+  "SkillSafetyConcern": {
+    "additionalProperties": true,
+    "description": "One question of the review whose answer wasn't \"ok\".",
+    "properties": {
+      "check": {
+        "title": "Check",
+        "type": "string"
+      },
+      "file": {
+        "title": "File",
+        "type": "string"
+      },
+      "line": {
+        "title": "Line",
+        "type": "integer"
+      },
+      "result": {
+        "title": "Result",
+        "type": "string"
+      },
+      "why": {
+        "title": "Why",
+        "type": "string"
+      }
+    },
+    "required": [
+      "check",
+      "result",
+      "file",
+      "line",
+      "why"
+    ],
+    "title": "SkillSafetyConcern",
+    "type": "object"
+  },
+  "SkillSafetyNote": {
+    "additionalProperties": true,
+    "description": "One thing the scripted check noticed.",
+    "properties": {
+      "file": {
+        "title": "File",
+        "type": "string"
+      },
+      "line": {
+        "title": "Line",
+        "type": "integer"
+      },
+      "message": {
+        "title": "Message",
+        "type": "string"
+      },
+      "severity": {
+        "title": "Severity",
+        "type": "string"
+      }
+    },
+    "required": [
+      "file",
+      "line",
+      "message",
+      "severity"
+    ],
+    "title": "SkillSafetyNote",
+    "type": "object"
+  },
+  "SkillSetup": {
+    "additionalProperties": true,
+    "description": "An added skill's checklist and the last look at whether it works.",
+    "properties": {
+      "health": {
+        "$ref": "#/components/schemas/SkillHealth"
+      },
+      "name": {
+        "title": "Name",
+        "type": "string"
+      },
+      "setup_state": {
+        "enum": [
+          "",
+          "needed",
+          "done",
+          "failed"
+        ],
+        "title": "Setup State",
+        "type": "string"
+      },
+      "status": {
+        "enum": [
+          "off",
+          "scripts_off",
+          "waiting_for_skill",
+          "needs_setup",
+          "setup_failed",
+          "not_checked",
+          "working",
+          "signed_out",
+          "not_working"
+        ],
+        "title": "Status",
+        "type": "string"
+      },
+      "steps": {
+        "items": {
+          "$ref": "#/components/schemas/SkillSetupStep"
+        },
+        "title": "Steps",
+        "type": "array"
+      }
+    },
+    "required": [
+      "name",
+      "status",
+      "setup_state",
+      "steps",
+      "health"
+    ],
+    "title": "SkillSetup",
+    "type": "object"
+  },
+  "SkillSetupRequest": {
+    "description": "One click on the checklist.\n\n``look`` ticks off what is already on this PC, ``test`` checks the skill now, and\n``disconnect`` forgets its sign-in; the others act on ``step``. ``install`` needs\nthe ``approval`` its step showed. ``installed`` takes an optional ``path``.",
+    "properties": {
+      "action": {
+        "enum": [
+          "look",
+          "install",
+          "installed",
+          "sign_in",
+          "finished",
+          "cancel",
+          "token",
+          "skip",
+          "test",
+          "disconnect"
+        ],
+        "title": "Action",
+        "type": "string"
+      },
+      "approval": {
+        "default": "",
+        "title": "Approval",
+        "type": "string"
+      },
+      "path": {
+        "default": "",
+        "title": "Path",
+        "type": "string"
+      },
+      "step": {
+        "default": "",
+        "title": "Step",
+        "type": "string"
+      },
+      "token": {
+        "default": "",
+        "title": "Token",
+        "type": "string"
+      }
+    },
+    "required": [
+      "action"
+    ],
+    "title": "SkillSetupRequest",
+    "type": "object"
+  },
+  "SkillSetupStep": {
+    "additionalProperties": true,
+    "description": "One step of the checklist; ``state`` is empty while it is open.",
+    "properties": {
+      "approval": {
+        "title": "Approval",
+        "type": "string"
+      },
+      "can_run": {
+        "title": "Can Run",
+        "type": "boolean"
+      },
+      "commands": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Commands",
+        "type": "array"
+      },
+      "detail": {
+        "title": "Detail",
+        "type": "string"
+      },
+      "id": {
+        "title": "Id",
+        "type": "string"
+      },
+      "kind": {
+        "enum": [
+          "runtime",
+          "program",
+          "skill",
+          "sign_in",
+          "token",
+          "test"
+        ],
+        "title": "Kind",
+        "type": "string"
+      },
+      "live": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/SkillStepLive"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "path": {
+        "title": "Path",
+        "type": "string"
+      },
+      "program": {
+        "title": "Program",
+        "type": "string"
+      },
+      "read_only": {
+        "title": "Read Only",
+        "type": "boolean"
+      },
+      "shared_with": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Shared With",
+        "type": "array"
+      },
+      "skill": {
+        "title": "Skill",
+        "type": "string"
+      },
+      "skill_added": {
+        "title": "Skill Added",
+        "type": "boolean"
+      },
+      "state": {
+        "enum": [
+          "",
+          "done",
+          "skipped",
+          "failed"
+        ],
+        "title": "State",
+        "type": "string"
+      },
+      "text": {
+        "title": "Text",
+        "type": "string"
+      },
+      "url": {
+        "title": "Url",
+        "type": "string"
+      },
+      "variable": {
+        "title": "Variable",
+        "type": "string"
+      }
+    },
+    "required": [
+      "id",
+      "kind",
+      "text",
+      "state",
+      "detail",
+      "program",
+      "path",
+      "variable",
+      "url",
+      "skill",
+      "skill_added",
+      "read_only",
+      "commands",
+      "can_run",
+      "approval",
+      "live",
+      "shared_with"
+    ],
+    "title": "SkillSetupStep",
+    "type": "object"
+  },
+  "SkillSortedCommand": {
+    "additionalProperties": true,
+    "description": "One command of an added skill, as it is sorted now.",
+    "properties": {
+      "command": {
+        "title": "Command",
+        "type": "string"
+      },
+      "id": {
+        "title": "Id",
+        "type": "string"
+      },
+      "kind": {
+        "enum": [
+          "read",
+          "change",
+          "irreversible"
+        ],
+        "title": "Kind",
+        "type": "string"
+      },
+      "label": {
+        "title": "Label",
+        "type": "string"
+      },
+      "sorted_by_person": {
+        "title": "Sorted By Person",
+        "type": "boolean"
+      },
+      "template": {
+        "title": "Template",
+        "type": "string"
+      }
+    },
+    "required": [
+      "id",
+      "command",
+      "kind",
+      "label",
+      "template",
+      "sorted_by_person"
+    ],
+    "title": "SkillSortedCommand",
+    "type": "object"
+  },
+  "SkillStepLive": {
+    "additionalProperties": true,
+    "description": "What is happening on a step right now.",
+    "properties": {
+      "ask_when_done": {
+        "title": "Ask When Done",
+        "type": "boolean"
+      },
+      "code": {
+        "title": "Code",
+        "type": "string"
+      },
+      "link": {
+        "title": "Link",
+        "type": "string"
+      },
+      "note": {
+        "title": "Note",
+        "type": "string"
+      },
+      "phase": {
+        "enum": [
+          "installing",
+          "starting",
+          "waiting",
+          "checking"
+        ],
+        "title": "Phase",
+        "type": "string"
+      }
+    },
+    "required": [
+      "phase",
+      "code",
+      "link",
+      "note",
+      "ask_when_done"
+    ],
+    "title": "SkillStepLive",
+    "type": "object"
+  },
+  "SkillUseInsteadRequest": {
+    "description": "``chosen`` uses the added skill instead of GAIA's own for the same service.",
+    "properties": {
+      "chosen": {
+        "title": "Chosen",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "chosen"
+    ],
+    "title": "SkillUseInsteadRequest",
     "type": "object"
   },
   "SkillsListResponse": {
@@ -21534,6 +22814,38 @@
     "title": "WorkInProgress",
     "type": "object"
   },
+  "gaia__ui__routers__environment__SkillLevelRequest": {
+    "description": "``level`` null goes back to the skill's own level.",
+    "properties": {
+      "level": {
+        "anyOf": [
+          {
+            "enum": [
+              "off",
+              "read-only",
+              "read-write"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Level"
+      },
+      "skill": {
+        "maxLength": 128,
+        "minLength": 1,
+        "title": "Skill",
+        "type": "string"
+      }
+    },
+    "required": [
+      "skill"
+    ],
+    "title": "SkillLevelRequest",
+    "type": "object"
+  },
   "gaia__ui__routers__setup__DownloadModelRequest": {
     "properties": {
       "acknowledge_low_disk": {
@@ -21555,6 +22867,30 @@
       "model_id"
     ],
     "title": "DownloadModelRequest",
+    "type": "object"
+  },
+  "gaia__ui__routers__skills__SkillLevelRequest": {
+    "description": "``confirmed`` is the person's second yes, needed to raise to read-write.",
+    "properties": {
+      "confirmed": {
+        "default": false,
+        "title": "Confirmed",
+        "type": "boolean"
+      },
+      "level": {
+        "enum": [
+          "off",
+          "read-only",
+          "read-write"
+        ],
+        "title": "Level",
+        "type": "string"
+      }
+    },
+    "required": [
+      "level"
+    ],
+    "title": "SkillLevelRequest",
     "type": "object"
   },
   "gaia__ui__routers__system__DownloadModelRequest": {

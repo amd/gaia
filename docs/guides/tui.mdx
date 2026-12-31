@@ -806,7 +806,7 @@ the clipboard directly.
 | `/mode` | Switch where chat runs: `/mode local` or `/mode cloud`. Each mode remembers its own chat model, and switching runs that model through `/model`. Bare `/mode` lists both modes and the model each uses. Cloud moves chat—and reading images when the selected cloud model can read them: it carries the `vision` label in the model catalog or, for a provider you added, the provider's own model list says it accepts images (unless a local `vision_model` is pinned); other cloud models still read images locally, and speech, image creation and documents stay on this PC. The Agent UI's Local/Cloud switch saves the same choice, so the two stay in step. See [Choose where GAIA runs](/guides/agent-ui/control#choose-where-gaia-runs) |
 | `/sampling` | Show the current local model's settings. Use `/sampling levels` to check the loaded model's thinking options. Try `/sampling temperature 0.7`, `/sampling top_p 0.9`, `/sampling top_k 20`, `/sampling min_p 0.05`, `/sampling repeat_penalty 1.1` or `/sampling thinking off`. Thinking accepts on, off or a level the model supports. Use `auto` for a single default or `/sampling reset` for all six. Choices persist across restarts and are shared with Settings → Models and gaiacpp. |
 | `/model` | Switch the flagship agent's live model with `/model <id>`. Bare `/model` lists what you can switch to; it opens the provider picker, which shows only tested models |
-| `/skills` | List installed skills. `/skills add <link>` shows what a GitHub repo, skills.sh page or `.zip` holds and what each skill may do, with a security warning; `/skills add <link> confirm` adds that version (a `confirm` with no preview previews first) (`--allow-code` to include skills that ship scripts). In the default session, where the agent runs behind GAIA's background service, `/skills` lists the skills the chat can run and cannot add one yet: add it in the Agent UI under Settings › Abilities › Skills, then type `/skills` again to see it |
+| `/skills` | List installed skills. `/skills add <link>` shows what a GitHub repo, skills.sh page or `.zip` holds and what each skill may do, with a security warning; `/skills add <link> confirm` adds that version (a `confirm` with no preview previews first) (`--allow-code` to include skills that ship scripts). In the default session, where the agent runs behind GAIA's background service, `/skills add` also takes a `.zip` or skill folder on this PC (type its path, or drop the file on the terminal). An update shows both versions, and a skill you already have from somewhere else is kept unless you add `--replace`. More on [your own skills](#skills-from-a-file) |
 | `/research <topic>` | Research a topic: GAIA searches the web, reads the sources and writes a report that cites each page it read. `/research-report <topic>` does the same. Bare `/research` switches research mode on, so every message is researched until you type `/research` again or `/clear` (a `/<skill>` command for an installed skill still runs that skill); the header shows `research` while it is on. A message you type while GAIA is still answering steers that answer and is not researched on its own. See [Deep research](/guides/gaia#deep-research) |
 | `/provider` | Choose where chat runs — Local, Fireworks AI, or the AMD LLM Gateway — and set its key. Under Local, **Ctrl+A** adds a model from a Hugging Face link. With [Local only](/reference/cli#local-only) on, connecting a cloud provider is refused. See [AI providers](/guides/ai-providers) |
 | `/gateway` | Connect the AMD LLM Gateway and pick which of its models GAIA uses. See [LLM gateway](/guides/llm-gateway) |
@@ -971,6 +971,12 @@ middle marked as cut. The `in …` line also appears when an earlier `cd` left t
 session in another folder. A `WRITE` or `RUNS CODE` command gets one plain line
 saying what it can do.
 
+For a command of a skill you [added from a file](#skills-from-a-file), the box says
+what it does in plain words first. `e` allows it in every chat. When the box also
+offers all of the skill's changes, `c` allows them for this session and the command
+is always shown; otherwise `c` shows or hides the command. When the skill is
+signed out, the box offers to sign in again and the step waits for you.
+
 A command GAIA doesn't run unasked — `python script.py`, `git commit`, `npm test`
 with no skill loaded for it — gets this prompt rather than an error. `a` covers
 that one command family (`git commit`, `python (any script)`) for the session and
@@ -1102,6 +1108,26 @@ chat. On that connection `Shift+Tab` cycles through ask, workspace and
 full access.
 
 For [direct Claude access](/reference/harnesses#direct-claude-sessions), launch the TUI with `--use-claude` and set `ANTHROPIC_API_KEY` in its environment.
+
+### Skills from a file
+
+A skill from your organization or a colleague comes as a zip or folder. Turn this on
+once with `gaia config set skill_files true`; the review screen offers to turn it on
+too. These skills run on `gaiacpp`.
+
+| Command | What it does |
+|---|---|
+| `/skills` | Your skills, whether each works, and its level |
+| `/skills add <zip, folder or link>` | Check a skill, then add it |
+| `/skills show <name>` | One skill: its level, its checks and what it did |
+| `/skills setup <name>` | Install, sign in and test. `Esc` leaves, and setup goes on where it was |
+| `/skills access <name> off\|read-only\|read-write` | What it may do in every chat |
+| `/skills here <name> <level>` or `reset` | Lower it in this chat only |
+| `/skills remove <name>` | Delete it, its saved tokens and its settings |
+| `/skills secret` | Enter the token a setup step waits for, hidden as you type. One pasted in the chat box while a skill waits goes to its setup too, and never into the chat |
+
+Never type a token in the message box. What the check looks at and what each level
+allows is in [Add a skill from a file](/guides/agent-ui/extend#add-a-skill-from-a-file).
 
 ## What a session costs
 

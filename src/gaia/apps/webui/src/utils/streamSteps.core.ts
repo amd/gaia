@@ -93,7 +93,7 @@ export function agentEventToStep(event: StreamEvent, stepIdRef: { current: numbe
         case 'skill_use':
             return {
                 id, type: 'tool', label: t('tool.default.active'), tool: 'use_skill',
-                detail: event.skill, narration: `Using skill: ${event.skill}`,
+                detail: typeof event.skill === 'string' ? event.skill : undefined, narration: `Using skill: ${event.skill}`,
                 active: false, success: true, timestamp: ts,
             };
         case 'plan':

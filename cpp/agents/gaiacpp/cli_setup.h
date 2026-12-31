@@ -23,6 +23,7 @@
 #include <string>
 #include <vector>
 
+#include <gaia/approval_text.h>
 #include <gaia/process.h>
 #include <gaia/types.h>
 
@@ -98,7 +99,7 @@ inline bool needsPersonToApprove(const std::string& tool, const json& args = nul
     // A starter skill's own check says which of its calls only a person may answer.
     if (tool == "run_skill_tool" && args.is_object() && args.contains("_shown"))
         return args["_shown"].value("_needs_person", false);
-    return tool == "bookmark" || isScratchpadTool(tool) || modifiesSkillLibrary(tool) || tool == "run_skill_tool" ||
+    return tool == kSkillSignInPrompt || tool == "bookmark" || isScratchpadTool(tool) || modifiesSkillLibrary(tool) || tool == "run_skill_tool" ||
            tool == "install_cli" || tool == "sign_in_cli" || tool == "browser_upload" || changesLearnedSkills(tool) ||
            tool == "share_engineering_context" || tool == "append_engineering_context" ||
            tool == "approve_engineering_code" || tool == "start_gaia_fix" ||

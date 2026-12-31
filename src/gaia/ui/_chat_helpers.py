@@ -124,9 +124,17 @@ from . import spending
 from .database import PLACEHOLDER_TITLES, SESSION_DEFAULT_MODEL, ChatDatabase
 from .generated_media import media_card
 from .models import ChatRequest
-from .session_environment import apply_environment, folders_refusal, held_internet_off
+from .session_environment import (
+    apply_environment,
+    folders_refusal,
+    held_internet_off,
+    held_skill_levels,
+)
 from .session_environment import load as load_environment
-from .session_environment import with_folder_note, withheld_refusal
+from .session_environment import (
+    with_folder_note,
+    withheld_refusal,
+)
 from .sse_handler import _clean_answer_json, clean_reply_text
 from .turn_insights import with_timed_speeds
 from .turn_summary import upload_display_names
@@ -218,6 +226,13 @@ def _spawn_background(coro) -> asyncio.Task:
     task.add_done_callback(_background_tasks.discard)
     task.add_done_callback(_log_background_failure)
     return task
+
+
+def _finish_owed_skill_checks() -> None:
+    """The model is loaded after a turn, so a skill added without one can be checked."""
+    from gaia.skills.reviewed import finish_owed_checks
+
+    finish_owed_checks()
 
 
 def _log_background_failure(task: asyncio.Task) -> None:
@@ -3688,6 +3703,7 @@ def relay_one_prompt(
     withheld: list | None = None,
     internet_off: bool = False,
     hold_internet_off: Callable[[], ContextManager[bool]] | None = None,
+    hold_skill_levels: Callable[[], ContextManager[dict]] | None = None,
 ) -> str | None:
     """One prompt through *agent_type*'s installed binary, optionally carrying goal history.
 
@@ -3699,7 +3715,8 @@ def relay_one_prompt(
 
     *allowed_paths*, *folders*, *withheld*, *internet_off* and
     *hold_internet_off* hold the run to a chat's scope and Internet switch, as
-    :func:`_dispatch_sidecar_query` does for a chat turn.
+    :func:`_dispatch_sidecar_query` does for a chat turn. *hold_skill_levels*
+    does the same for the chat's own skill levels.
     """
     from gaia.agents.base.history import transcript_turns
 
@@ -3717,6 +3734,7 @@ def relay_one_prompt(
         memory=memory,
         internet_off=internet_off,
         hold_internet_off=hold_internet_off,
+        hold_skill_levels=hold_skill_levels,
         max_steps=max_steps,
     )
     # Drained only after the turn ends: safe because event_queue is unbounded.
@@ -3786,6 +3804,34 @@ def _relayed_thinking_level(proxy, agent_type: str, model_id: str | None) -> str
             "of the agent can't apply. Choose Automatic under Settings › Models, or update GAIA."
         )
     return level
+
+
+class SkillLevelsNotTakenError(RuntimeError):
+    """The chat changed an added skill's level and its agent can't apply that."""
+
+
+def _takes_skill_levels(proxy, agent_type: str, hold_skill_levels) -> bool:
+    """Whether this turn's agent applies the chat's own skill levels.
+
+    Raises:
+        SkillLevelsNotTakenError: it can't, and the chat has set some.
+    """
+    from gaia.daemon.sidecars import fetch
+
+    if hold_skill_levels is None:
+        return False
+    if _turn_program(agent_type) == fetch.NATIVE_FLAGSHIP:
+        found = proxy.capabilities().get("skill_access")
+        if isinstance(found, dict) and found.get("chat_levels") is True:
+            return True
+    with hold_skill_levels() as levels:
+        if levels:
+            raise SkillLevelsNotTakenError(
+                f"This chat changed what {', '.join(sorted(levels))} may do, but the "
+                "agent running now can't apply that. Update GAIA and use the default "
+                "agent, or set those skills back to their usual level for this chat."
+            )
+    return False
 
 
 def _relayed_sampling(
@@ -3887,6 +3933,7 @@ def _dispatch_sidecar_query(
     record_followup: Callable[[str], None] | None = None,
     internet_off: bool = False,
     hold_internet_off: Callable[[], ContextManager[bool]] | None = None,
+    hold_skill_levels: Callable[[], ContextManager[dict]] | None = None,
     recording: TurnRecording | None = None,
     max_steps: int | None = None,
     turns: list | None = None,
@@ -3920,6 +3967,9 @@ def _dispatch_sidecar_query(
     is stopped rather than sent to a sidecar that could go online because it is
     too old to be told not to. *hold_internet_off* re-reads it once the turn has
     started (``relay_query``), so a switch flipped meanwhile still reaches it.
+
+    *hold_skill_levels* reads the chat's own levels for added skills. A chat that
+    set any is stopped rather than sent to an agent that can't apply them.
 
     *recording* is the turn's undo recording. A sidecar that takes it records
     its own file changes under a turn of this chat, which is where Changes,
@@ -4084,6 +4134,12 @@ def _dispatch_sidecar_query(
     )
 
     proxy = handle.proxy()
+
+    try:
+        takes_skill_levels = _takes_skill_levels(proxy, agent_type, hold_skill_levels)
+    except (SkillLevelsNotTakenError, SidecarError) as exc:
+        sse_handler._emit({"type": "agent_error", "content": plain_error(exc)})
+        return
 
     # Before /init: a cloud model whose key Lemonade forgot reads as "not present".
     if not _replay_cloud_key_for_relay(sse_handler, model_id):
@@ -4512,6 +4568,7 @@ def _dispatch_sidecar_query(
             hold_internet_off=(
                 hold_internet_off if relayed_internet_off is not None else None
             ),
+            hold_skill_levels=hold_skill_levels if takes_skill_levels else None,
             changes_turn_id=(
                 recording.relay()
                 if recording is not None
@@ -4582,6 +4639,18 @@ def _skipped(event: dict) -> bool:
     """Whether a ``tool_result`` reports a call that refused to act ("skipped"); a relayed one nests it in ``data``."""
     data = event.get("data") if isinstance(event.get("data"), dict) else {}
     return event.get("status", data.get("status")) == "skipped"
+
+
+def _skill_not_done(event: dict) -> Optional[Dict[str, str]]:
+    """The change an added skill's level stopped, from its ``tool_result``."""
+    skill = event.get("skill")
+    if not isinstance(skill, dict) or skill.get("outcome") != "not_done":
+        return None
+    return {
+        "name": str(skill.get("name") or ""),
+        "sentence": str(skill.get("sentence") or skill.get("label") or ""),
+        "why": str(skill.get("why") or ""),
+    }
 
 
 def _needed_model(event: dict) -> Optional[str]:
@@ -6650,6 +6719,9 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                         hold_internet_off=functools.partial(
                             held_internet_off, db, session_id
                         ),
+                        hold_skill_levels=functools.partial(
+                            held_skill_levels, db, session_id
+                        ),
                         recording=recording,
                         turns=relay_turns,
                     )
@@ -7205,6 +7277,8 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                         # Kept so a reopened chat still offers the download.
                         if _needed_model(event):
                             tool_step["needsModel"] = _needed_model(event)
+                        if _skill_not_done(event):
+                            tool_step["skillNotDone"] = _skill_not_done(event)
                         # Persist the call's time, measured by the handler
                         # when it sent one, else from the step's own stamps so
                         # a reopened chat shows it instead of nothing.
@@ -7811,6 +7885,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                 ),
                 request.session_id,
             )
+            _finish_owed_skill_checks()
             yield _sse(saved_event)
         else:
             # Log details to help diagnose: cold start, empty LLM response, filtered artifacts

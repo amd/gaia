@@ -56,6 +56,7 @@ import { localizeCommandTitle, localizeLiveStatus, localizeNarration, splitToolA
 import { warningText } from '../utils/streamSteps';
 import { ensureModel } from '../stores/modelNeededStore';
 import { commandArg } from '../utils/commandArg';
+import { SkillNotDone } from './skills/SkillNotDone';
 import './AgentActivity.css';
 import { StatusRing, type RingStatus } from './StatusRing';
 import { MoodHostContext, StepGlyph } from './StepGlyph';
@@ -977,6 +978,8 @@ interface AgentActivityProps {
 
 const needsVision = (step: AgentStep) => step.type === 'tool' && step.needsModel === 'vision' && !step.active;
 
+const skillStopped = (step: AgentStep) => step.type === 'tool' && !!step.skillNotDone && !step.active;
+
 /** The download an image step needs, offered where the user is looking. */
 function VisionOffer() {
     const t = useT();
@@ -1028,7 +1031,7 @@ const EARLIER_STAGE = -1;
 /** A stage as the checklist marks it: the turn waiting on the user shows on the stage under way. */
 type StageMark = PlanItemStatus | 'waiting';
 
-/** What never hides behind a folded line: errors, blocks, warnings, and the download an image step asked for. */
+/** What never hides behind a folded line: errors, blocks, warnings, a needed download, and a skill's change that wasn't done. */
 function FoldedAlerts({ rows }: { rows: ActivityRow[] }) {
     return (
         <>
@@ -1037,6 +1040,7 @@ function FoldedAlerts({ rows }: { rows: ActivityRow[] }) {
                 : r.type === 'policy_alert' ? <FlowPolicyAlert key={r.id} step={r} />
                 : <FlowWarning key={r.id} step={r} />)}
             {rows.some(needsVision) && <VisionOffer />}
+            {rows.map((r) => (skillStopped(r) ? <SkillNotDone key={r.id} skill={r.skillNotDone!} /> : null))}
         </>
     );
 }
@@ -1794,6 +1798,7 @@ function FlowToolCard({ step, isExpanded, onToggle, now, awaitingUser = false, s
             {step.active && !waiting && <LiveOutput lines={step.liveOutput} />}
 
             {step.needsModel === 'vision' && !step.active && <VisionOffer />}
+            {skillStopped(step) && <SkillNotDone skill={step.skillNotDone!} />}
 
             {isExpanded && <StepBody step={step} thoughtMs={thoughtMs} failed={failed} reason={failed && step.result ? failureText(step, t) : ''} autoNote={autoNote} />}
         </div>

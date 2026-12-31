@@ -68,6 +68,20 @@ logger = logging.getLogger(__name__)
 router = APIRouter(tags=["chat"])
 
 
+async def _without_token(text: str, http_request: Request) -> str:
+    """*text*, its token given to the skill setup waiting for one, if any is."""
+    from starlette.concurrency import run_in_threadpool
+
+    from gaia.skills.pasted_token import may_hold_token
+
+    from .skill_setup import take_pasted_token
+
+    if not may_hold_token(text):
+        return text
+    taken = await run_in_threadpool(take_pasted_token, text, http_request)
+    return taken.text if taken else text
+
+
 def _notify_loop(session_id: str) -> None:
     """Notify the AgentLoop that a user message was processed.
 
@@ -173,20 +187,27 @@ async def send_message(
             detail="A chat request is already in progress for this session. "
             "Please wait for it to finish.",
         )
-    # The transcript keeps the browser link; the agent gets the file's path,
-    # and any elements picked in the browser pane as one block of page data.
-    # Built before the lock is taken: a failure here must not leave it held.
-    agent_request = request.model_copy(
-        update={
-            "message": resolve_upload_links(
-                with_page_elements(request.message, request.page_elements)
-            ),
-            "page_elements": None,
-        }
-    )
-    picked = page_elements_json(request.page_elements or [])
-
+    # Held from here, so another message can't take the chat once this one's token
+    # is handed over.
     await session_lock.acquire()
+    try:
+        # Before the message is stored, logged or sent anywhere.
+        typed = request.message
+        request.message = await _without_token(typed, http_request)
+        # The transcript keeps the browser link; the agent gets the file's path,
+        # and any elements picked in the browser pane as one block of page data.
+        agent_request = request.model_copy(
+            update={
+                "message": resolve_upload_links(
+                    with_page_elements(request.message, request.page_elements)
+                ),
+                "page_elements": None,
+            }
+        )
+        picked = page_elements_json(request.page_elements or [])
+    except BaseException:
+        session_lock.release()
+        raise
 
     # Foreground local work takes precedence over autonomous background goals.
     # Resolve once so a settings change cannot disagree with the later queue check.
@@ -300,6 +321,8 @@ async def send_message(
                         )
                         return
                     _set_provisional_title(db, request.session_id, request.message)
+                    if request.message != typed:
+                        yield _sse({"type": "token_removed", "text": request.message})
                     # The detached lifecycle owns producer + persistence;
                     # this subscriber only relays buffered and live events.
                     async for chunk in srv._stream_chat_response(
@@ -651,6 +674,9 @@ async def _confirm_relayed_tool(
             status_code=409,
             detail="You can allow this action for this chat only.",
         )
+    skill = handler.relay_skill(request.confirm_id) if everywhere else {}
+    if skill and (changes or skill.get("action")):
+        return await _keep_for_skill(handler, request, skill, changes, stale)
     undo_id = None
     # A saved grant never answers a warned card, so this chat's agent needs it too.
     in_agent = (
@@ -729,6 +755,73 @@ async def _confirm_relayed_tool(
         "status": "ok",
         "approved": request.approved,
         "granted": scope if always else None,
+    }
+
+
+async def _keep_for_skill(
+    handler,
+    request: ToolConfirmRequest,
+    skill: Dict[str, Any],
+    changes: bool,
+    stale: HTTPException,
+):
+    """Keep "Always run" in the added skill's own record, then allow this call.
+
+    The agent reads that record before every command, in every chat and app, and
+    the entry lapses when the command is reviewed differently.
+    """
+    from starlette.concurrency import run_in_threadpool
+
+    from gaia.daemon.sidecars.errors import SidecarError
+    from gaia.skills.access import drop_always_run, keep_always_run
+    from gaia.skills.errors import SkillError
+    from gaia.skills.manager import user_skills_dir
+
+    name = str(skill.get("name") or "")
+    action = "" if changes else str(skill["action"])
+
+    async def undo() -> None:
+        await run_in_threadpool(
+            drop_always_run,
+            user_skills_dir(),
+            name,
+            action=action or None,
+            all_changes=changes,
+        )
+
+    try:
+        await run_in_threadpool(
+            keep_always_run,
+            user_skills_dir(),
+            name,
+            action=action,
+            command_digest=str(skill.get("command_digest") or ""),
+            all_changes=changes,
+            via="desktop",
+        )
+    except (SkillError, OSError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    try:
+        delivered = await run_in_threadpool(
+            handler.resolve_relay_confirmation, True, request.confirm_id
+        )
+    except SidecarError as exc:
+        await undo()
+        raise HTTPException(
+            status_code=409, detail=f"Could not deliver the decision: {exc}"
+        ) from exc
+    if not delivered:
+        await undo()
+        raise stale
+    run = run_manager.get(request.session_id)
+    if run is not None:
+        run.resolve_permission(request.confirm_id, approved=True)
+    label = skill.get("always_changes_label" if changes else "always_label")
+    return {
+        "status": "ok",
+        "approved": True,
+        "granted": str(label or name),
+        "everywhere": True,
     }
 
 
@@ -1179,7 +1272,7 @@ class UserInputResponse(WireModel):
     response_model=UserInputResponse,
     response_model_exclude_unset=True,
 )
-async def user_input(request: UserInputRequest):
+async def user_input(request: UserInputRequest, http_request: Request):
     """Answer a mid-run ``needs_input`` question from the agent (#2595).
 
     Two run shapes can be waiting on this: an in-process agent blocked in
@@ -1196,6 +1289,7 @@ async def user_input(request: UserInputRequest):
     handler = _active_sse_handlers.get(request.session_id)
     if not handler:
         raise HTTPException(status_code=404, detail=_QUESTION_TURN_ENDED)
+    request.value = await _without_token(request.value, http_request)
     delivered = handler.resolve_user_input(request.request_id, request.value)
     if not delivered:
         try:
@@ -1435,6 +1529,8 @@ async def send_followup(request: FollowUpRequest):
 
     from gaia.daemon.sidecars.errors import SidecarError
 
+    from .skill_setup import token_waited_for
+
     text = request.text.strip()
     if not text:
         raise HTTPException(status_code=422, detail="A follow-up needs some text.")
@@ -1442,6 +1538,14 @@ async def send_followup(request: FollowUpRequest):
         raise HTTPException(
             status_code=404,
             detail="No reply is running in this chat; send it as a new message.",
+        )
+    if await run_in_threadpool(token_waited_for, text):
+        # The chat matches this message by its text, so it goes as its own message,
+        # where the token is taken out.
+        raise HTTPException(
+            status_code=409,
+            detail="This message holds a token for a skill's setup; it is sent as "
+            "the next message once the reply ends.",
         )
     try:
         # Off the event loop: a relayed turn's delivery is an HTTP round trip.

@@ -99,6 +99,17 @@ async function startTurn() {
 
 const userBubbles = () => useChatStore.getState().messages.filter((m) => m.role === 'user').map((m) => m.content);
 
+describe('a pasted token', () => {
+    it('leaves the chat once a skill took it', async () => {
+        await renderLoaded();
+        await type('use tok-SECRET-1');
+        expect(userBubbles()).toEqual(['use tok-SECRET-1']);
+        act(() => current().onAgentEvent({ type: 'token_removed', text: 'use [token removed]' } as StreamEvent));
+        expect(userBubbles()).toEqual(['use [token removed]']);
+        expect(screen.queryByText(/tok-SECRET-1/)).toBeNull();
+    });
+});
+
 describe('messages typed during a reply', () => {
     it('three messages sent back to back each get their own answer, in order (#5248)', async () => {
         await renderLoaded();

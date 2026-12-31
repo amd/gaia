@@ -3,9 +3,10 @@
 
 """One short side question to a chat's model, beside its conversation.
 
-Chat titles and Auto checks share a model lease and use the side slot when
-available. Only a confirmed local engine crash warrants a second request, and
-only for a caller that can wait for the restart.
+Shared by the chat title, Auto mode's check and the skill safety review: a
+model lease, and the model's side slot when it has one. It never loads a model
+that isn't loaded unless the caller asks. Only a confirmed local engine crash
+warrants a second request, and only for a caller that can wait for the restart.
 """
 
 from __future__ import annotations
@@ -131,6 +132,7 @@ def ask_resident_model(
     temperature: float,
     timeout: float,
     priority: Optional[str] = None,
+    load: bool = False,
     resend: bool = True,
 ) -> Optional[Dict[str, Any]]:
     """Send *prompt* to *model_id* and return the ``chat_completions`` reply.
@@ -145,7 +147,8 @@ def ask_resident_model(
     local request fails as soon as its engine stops, and no request is sent
     again after a reconnect, for a caller with someone waiting on the answer.
 
-    Returns None when local *model_id* isn't loaded. Errors from the client or
+    Returns None when local *model_id* isn't loaded; with *load* it is loaded first,
+    and None means it isn't downloaded. Errors from the client or
     the broker (``LemonadeClientError``, ``BrokerUnavailableError``,
     ``OSError``) propagate to the caller.
     """
@@ -207,6 +210,11 @@ def ask_resident_model(
     lease = model_lease(model_id, priority=priority) if local else nullcontext()
     with lease_wait_limit(timeout), lease:
         if local:
+            if load:
+                client.health_check()  # raises when the server is down
+                if not client.check_model_available(model_id):
+                    return None
+                client._ensure_model_loaded(model_id)
             # slot_count reads health too. Check residency and record the PID
             # last, in case the user switched models during that first read.
             remaining()

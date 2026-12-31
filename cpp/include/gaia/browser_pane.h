@@ -154,6 +154,9 @@ public:
     /// Query the active tab's current origin (empty if blank or no page).
     std::string currentOrigin();
 
+    /// The page and its elements as last seen, for telling whether a ref still names the same thing.
+    std::string pageState() const;
+
     /// Accessible label for a ref from the latest snapshot (empty if unknown).
     std::string labelForRef(const std::string& ref) const;
 

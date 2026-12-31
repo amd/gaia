@@ -24,7 +24,27 @@ export const ENDPOINTS = {
     chatConfirmTool: '/api/chat/confirm-tool',
     chatUserInput: '/api/chat/user-input',
     systemStatus: '/api/system/status',
+    skill: '/api/skills/{name}',
+    skillsAdded: '/api/skills/added',
+    skillFiles: '/api/skills/files',
+    skillReviewer: '/api/skills/package/reviewer',
+    skillPreview: '/api/skills/package/preview',
+    skillCheck: '/api/skills/package/checks/{check_id}',
+    skillAdd: '/api/skills/package/add',
+    skillSetup: '/api/skills/{name}/setup',
+    skillAccess: '/api/skills/{name}/access',
+    skillActivity: '/api/skills/{name}/activity',
+    skillAlwaysRun: '/api/skills/{name}/always-run',
+    skillCommand: '/api/skills/{name}/commands/{command_id}',
+    skillUseInstead: '/api/skills/{name}/use-instead',
+    skillTrustCode: '/api/skills/{name}/trust-code',
+    sessionSkills: '/api/sessions/{session_id}/environment/skills',
 } as const;
+
+/** The endpoint with each `{part}` filled in, encoded. */
+export function fillPath(endpoint: string, parts: Record<string, string>): string {
+    return endpoint.replace(/\{(\w+)\}/g, (_, part: string) => encodeURIComponent(parts[part]!));
+}
 
 export function scheduleResultsPath(name: string, limit: number): string {
     return `${ENDPOINTS.scheduleResults.replace('{name:path}', encodeURIComponent(name))}?limit=${limit}`;
@@ -74,6 +94,7 @@ export const AGENT_EVENT_TYPES: ReadonlySet<string> = new Set([
     'tool_start', 'tool_end', 'tool_result', 'tool_args', 'tool_confirm', 'skill_use', 'agent_error',
     'permission_request', 'permission_resolved', 'needs_confirmation', 'needs_input', 'policy_alert',
     'followup_taken', 'followup_returned', 'followup_unavailable', 'context_usage', 'draft', 'speed',
+    'token_removed',
 ]);
 
 /** Once the run reaches one of these, a permission prompt or question before it is no longer waiting. */

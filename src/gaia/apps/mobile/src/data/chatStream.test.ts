@@ -44,6 +44,19 @@ const IDLE: Partial<View> = { status: 'idle', liveText: '', events: [], permissi
 
 const cases: [string, Step[]][] = [
     [
+        'a pasted token leaves the screen when a skill takes it',
+        [
+            { send: 'use tok-SECRET-1' },
+            { events: [{ type: 'token_removed', text: 'use [token removed]' }] },
+            { expect: { status: 'streaming', transcript: ['use [token removed]'], events: [] } },
+            { events: [{ type: 'chunk', content: 'Done.' }] },
+            { saved: ['use [token removed]', 'Done.'] },
+            { events: [{ type: 'done', message_id: 2, content: 'Done.' }] },
+            { end: true },
+            { expect: { ...IDLE, transcript: ['use [token removed]', 'Done.'] } },
+        ],
+    ],
+    [
         'a normal answer',
         [
             { send: 'What is in notes.txt?' },

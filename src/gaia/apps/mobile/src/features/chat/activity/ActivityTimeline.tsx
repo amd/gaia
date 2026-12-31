@@ -8,6 +8,7 @@ import {
 } from '@webui/utils/agentActivity.core';
 import { useEffect, useMemo, useState } from 'react';
 
+import { SkillNotDone } from '@/features/skills/SkillNotDone';
 import { useT } from '@/i18n/useT';
 import { Disclosure, Notice, Stack, Text } from '@/ui';
 
@@ -124,7 +125,14 @@ export function ActivityTimeline({ steps, running = false, awaitingUser = false,
                                 testID="steps-summary"
                             />
                         )}
-                        {open ? <Stack paddingX="md">{visible.filter(keep).map(renderRow)}</Stack> : visible.filter(isWarning).map(renderRow)}
+                        {open ? (
+                            <Stack paddingX="md">{visible.filter(keep).map(renderRow)}</Stack>
+                        ) : (
+                            <>
+                                {visible.filter(isWarning).map(renderRow)}
+                                {visible.map((r) => (r.skillNotDone && !r.active ? <SkillNotDone key={r.id} skill={r.skillNotDone} /> : null))}
+                            </>
+                        )}
                     </Stack>
                 );
             })}

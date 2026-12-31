@@ -248,7 +248,11 @@ ENV_VARS: dict[str, EnvVar] = {
     "GAIA_DAEMON_HOME": EnvVar(
         "`$GAIA_HOME/host`",
         "The GAIA daemon's folder, read to ask a running daemon to start a stopped "
-        "model server",
+        "model server and to keep the agent away from the daemon's own port and token",
+    ),
+    "GAIA_DAEMON_SUPERVISED": EnvVar(
+        "-",
+        "Set by the GAIA daemon: `1` also keeps shell commands off the Agent UI's port",
     ),
     "GAIA_ENGINEERING_TOKEN": EnvVar("-", _DAEMON_SECRET),
     "GAIA_EVICT_KEEP": EnvVar(
@@ -441,6 +445,10 @@ ENV_VARS: dict[str, EnvVar] = {
         "quarter on a local model). Read at each turn's start",
     ),
     "GAIA_TURN_LOG": EnvVar("-", "File that `-p` appends one JSON line per run to"),
+    "GAIA_UI_TOKEN_FILE": EnvVar(
+        "`$GAIA_HOME/agent-ui-token`",
+        "The Agent UI's token file, which no tool or shell command may open",
+    ),
     "GAIA_VAULT_FILE": EnvVar(
         "`~/.gaia/connectors/vault.enc`",
         "GAIA's encrypted credential store, where a saved key is read from",

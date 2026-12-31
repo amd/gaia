@@ -81,6 +81,9 @@ GAIA_API std::string standingGrantKey(const ToolInfo& tool, const json& args);
 /// Whether a prompt for this call may offer "always allow".
 inline bool offersAlways(const ToolInfo& tool, const json& args) { return !standingGrantKey(tool, args).empty(); }
 
+/// Starts the key of an "always" for one exact call: "exact-call:<sha256>:<tool>:<command, if any>".
+inline constexpr const char* kExactAnswerPrefix = "exact-call:";
+
 /// The grant a card's "always" records, or "" when it offers none.
 GAIA_API std::string alwaysOffer(const ToolInfo* tool, const json& args, const std::string& riskNote);
 
@@ -333,8 +336,39 @@ public:
     /// If no callback is set and policy is CONFIRM, the tool is denied (fail-closed).
     void setConfirmCallback(ToolConfirmCallback cb);
 
+    /// Put a card of the host's own to the person, outside any call's approval. UNATTENDED with no callback.
+    ToolConfirmResult askPerson(const std::string& prompt, const json& args) const {
+        return confirmCallback_ ? confirmCallback_(prompt, args) : ToolConfirmResult::UNATTENDED;
+    }
+
     /// Install (or clear, with {}) what stands between a gated call and the confirm callback.
     void setConfirmRoute(ToolConfirmRoute route) { confirmRoute_ = std::move(route); }
+
+    /// What keeping an "always" for one exact call needs from its host. The answer goes in the
+    /// AllowedToolsStore, so use a store that lives as long as the answer should.
+    struct ExactAnswers {
+        /// Whether somebody could answer now. An exact answer is never used without one.
+        std::function<bool()> personPresent;
+        /// Whether the host puts this call to a person every time.
+        std::function<bool(const std::string& name, const json& args)> asksEachTime;
+        /// What the call's meaning depends on beside its arguments: the shell's folder, the open page.
+        std::function<std::string(const ToolInfo& tool, const json& args)> context;
+        /// Told of a call about to run on an earlier exact answer.
+        std::function<void(const ToolInfo& tool, const json& args)> used;
+    };
+    /// Let a card with no narrower "always" offer one for the exact call it shows, a flagged
+    /// call or one with allowAlways = false included. Off by default: ALWAYS_EXACT is then ALLOW_ONCE.
+    void keepExactAnswers(ExactAnswers host) { exactAnswers_ = std::move(host); }
+
+    /// Whether a card may offer an "always" for the exact call it shows. Never for a call that
+    /// needs a person, nor a command approvedOneTimeOnly() names (`gh auth token`, `git push`).
+    bool offersExactAnswers(const std::string& name, const json& args) const;
+
+    /// The key an exact "always" for this call is kept under; `args` may carry the card's
+    /// `_risk_note`, which is part of the key. "" when exact answers are off or nobody is present.
+    std::string exactAnswerKey(const std::string& name, const json& args) const;
+    /// The same key without the words a person reads, for a card.
+    std::string exactAnswerId(const std::string& name, const json& args) const;
 
     /// Set the default policy for tools registered without an explicit policy.
     void setDefaultPolicy(ToolPolicy policy);
@@ -395,6 +429,7 @@ private:
     std::string lastDeclinedKey_;                       // its key in declinedCalls_
     std::set<std::string> approvedCalls_;               // calls the user approved in this chat
     std::string unattendedRemedy_;
+    std::optional<ExactAnswers> exactAnswers_;
     std::function<std::string(const std::string&)> missingToolHint_;
 
     ToolPreCheck preCheck_;

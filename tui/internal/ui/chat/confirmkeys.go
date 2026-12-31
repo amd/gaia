@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -17,7 +18,7 @@ var confirmAnswerHold = 200 * time.Millisecond
 type answerGuard struct {
 	// seq is the prompt the fields below belong to.
 	seq uint64
-	// held is the y or n waiting out confirmAnswerHold; id names its timer.
+	// held is the y, n or c waiting out confirmAnswerHold; id names its timer.
 	held string
 	id   int
 	// armed is the letter that highlighted a session grant, kept so it can be
@@ -64,14 +65,14 @@ func (m ChatModel) handleConfirmationKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		switch text {
 		case "y", "Y", "n", "N":
-			m.answer.held = text
-			m.answer.id++
-			hold := confirmHoldMsg{seq: m.answer.seq, id: m.answer.id}
-			return m, tea.Tick(confirmAnswerHold, func(time.Time) tea.Msg { return hold })
-		case "a", "A", "c", "C":
+			return m.holdAnswer(text)
+		case "a", "A", "c", "C", "e", "E":
 			if m.confirmation.OffersGrant(text) {
 				m.answer.armed = text
 				return m.forwardToConfirmation(msg)
+			}
+			if strings.EqualFold(text, "c") && m.confirmation.OffersC() {
+				return m.holdAnswer(text)
 			}
 		case "j", "k", " ":
 			if m.confirmation.Scrolls() {
@@ -105,6 +106,14 @@ func (m ChatModel) handleConfirmationKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	m.answer.held, m.answer.armed = "", ""
 	return m.forwardToConfirmation(msg)
+}
+
+// holdAnswer keeps an answer letter until no more typing follows it.
+func (m ChatModel) holdAnswer(text string) (tea.Model, tea.Cmd) {
+	m.answer.held = text
+	m.answer.id++
+	hold := confirmHoldMsg{seq: m.answer.seq, id: m.answer.id}
+	return m, tea.Tick(confirmAnswerHold, func(time.Time) tea.Msg { return hold })
 }
 
 // typedText is the text a key types into the composer, if it types any.

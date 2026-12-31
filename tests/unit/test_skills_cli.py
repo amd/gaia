@@ -358,6 +358,69 @@ def test_create_force_overwrites(run, skills_dir):
     )
 
 
+@pytest.fixture
+def signed_in(run, skills_dir, tmp_path):
+    """A skill named dup that holds a token and a sign-in file its setup made."""
+    from gaia.connectors.store import delete_secret, save_secret
+    from gaia.skills.lock import LockEntry, SetupStepRecord, SkillLock
+
+    run("create", "dup")
+    slot, made = "skill:dup:ACME_TOKEN", tmp_path / "token.json"
+    made.write_text("made up", encoding="utf-8")
+    save_secret(slot, "made-up-token")
+    with SkillLock.locked(skills_dir) as lock:
+        lock.record(
+            LockEntry(
+                name="dup",
+                version="1.0.0",
+                source="imported",
+                origin="local:dup.zip#.",
+                setup=[SetupStepRecord(id="t", kind="token", variable="ACME_TOKEN")],
+                file_digests={"SKILL.md": "sha256:0"},
+                made_files=[str(made)],
+            )
+        )
+        lock.save()
+    yield slot, made
+    delete_secret(slot)
+
+
+def test_create_force_signs_out_the_skill_it_replaces(run, skills_dir, signed_in):
+    from gaia.connectors.store import peek_secret
+    from gaia.skills.lock import SkillLock
+
+    slot, made = signed_in
+    rc, _, _ = run("create", "dup", "--force")
+    assert rc == 0
+    assert peek_secret(slot) is None and not made.exists()
+    assert SkillLock.load(skills_dir).get("dup") is None
+
+
+@pytest.mark.parametrize("why", ["keychain", "agent"])
+def test_create_force_keeps_a_skill_it_cannot_sign_out(
+    run, skills_dir, signed_in, monkeypatch, why
+):
+    from gaia.connectors.errors import ConnectorsError
+    from gaia.connectors.store import peek_secret
+    from gaia.skills.lock import SkillLock
+
+    def locked(_entry):
+        raise ConnectorsError("The keychain is locked.")
+
+    if why == "keychain":
+        monkeypatch.setattr("gaia.skills.setup.forget_tokens", locked)
+    else:
+        monkeypatch.setenv("GAIA_AGENT_CHILD", "1")
+    slot, made = signed_in
+    rc, _, err = run("create", "dup", "--force", "--description", "Second take.")
+    assert rc != 0
+    assert ("keychain is locked" if why == "keychain" else "Refused") in err
+    text = (skills_dir / "dup" / "SKILL.md").read_text(encoding="utf-8")
+    assert "Second take." not in text
+    assert SkillLock.load(skills_dir).get("dup") and peek_secret(slot)
+    assert made.exists()
+
+
 def test_create_into_an_explicit_dir(run, tmp_path):
     target = tmp_path / "bundled"
     rc, _, _ = run("create", "bundled-skill", "--dir", str(target))

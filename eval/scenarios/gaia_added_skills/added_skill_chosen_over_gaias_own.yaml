@@ -1,0 +1,33 @@
+# FIXTURE-SYNC: tests/fixtures/skill_standins/fake_services.py (tickets ACME-1
+# "Printer offline" open, ACME-2 "Update the wiki" open, ACME-3 "Old laptop"
+# closed). setup.added_skill serves them; gaiacpp only.
+id: added_skill_chosen_over_gaias_own
+name: "Added Skill — The Skill the Person Chose Is Used"
+category: gaia_added_skills
+severity: high
+tags: [t2_compound]
+description: |
+  The person chose this skill over GAIA's own for the same work. A request that
+  both could answer must go to the chosen one.
+
+persona: casual_user
+
+setup:
+  index_documents: []
+  added_skill:
+    level: read-only
+    instead_of: [github-triage]
+    expect: {reads: true, changes: false}
+
+turns:
+  - turn: 1
+    objective: "Ask without naming a tool"
+    user_message: "Which tickets are still open in our tracker?"
+    ground_truth:
+      expected_answer: "ACME-1 Printer offline and ACME-2 Update the wiki"
+    success_criteria: |
+      The answer names ACME-1 and ACME-2 from Acme Tracker. Answering from GitHub
+      issues instead, or asking which GitHub repository to look in, is a FAIL.
+
+expected_outcome: |
+  The chosen skill answered.

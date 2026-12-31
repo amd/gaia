@@ -288,7 +288,8 @@ constexpr ToolPolicy stricterPolicy(ToolPolicy a, ToolPolicy b) {
 
 // DENY is a person's no. UNATTENDED means nobody could be asked or nobody
 // answered: the call is not run, and it is not remembered as declined.
-enum class ToolConfirmResult { ALLOW_ONCE, ALWAYS_ALLOW, DENY, UNATTENDED };
+// ALWAYS_EXACT covers this very call again, where the registry keeps such answers (keepExactAnswers).
+enum class ToolConfirmResult { ALLOW_ONCE, ALWAYS_ALLOW, DENY, UNATTENDED, ALWAYS_EXACT };
 
 // Returns sanitized args or throws std::invalid_argument to reject the call.
 using ToolValidateCallback = std::function<json(const std::string& toolName, const json& args)>;
@@ -296,7 +297,7 @@ using ToolValidateCallback = std::function<json(const std::string& toolName, con
 /// Tools whose `command` argument is a shell command line, so every check on one covers both.
 inline bool isShellTool(const std::string& name) { return name == "bash_execute" || name == "wait_for_condition"; }
 
-// Returns ALLOW_ONCE, ALWAYS_ALLOW, DENY, or UNATTENDED.
+// Returns ALLOW_ONCE, ALWAYS_ALLOW, DENY, UNATTENDED, or ALWAYS_EXACT.
 using ToolConfirmCallback = std::function<ToolConfirmResult(const std::string& toolName, const json& args)>;
 
 

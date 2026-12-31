@@ -25,14 +25,11 @@ func isSkillsCommand(query string) bool {
 		strings.HasPrefix(trimmed, skillsCommandPrefix+" ")
 }
 
-// Over the daemon relay the agent has no route that adds a skill, so `/skills`
-// only lists there: the palette says so, and the other forms answer with what
-// does work.
+// Over the daemon relay, a transport that can't add skills only lists them: the
+// palette says so, and the other forms answer with what does work.
 const (
 	skillsListOnlyDesc  = "List the skills this chat can run"
 	skillsListOnlyUsage = "/skills lists the skills this chat can run. Type /<skill-name> to run one."
-	skillsAddElsewhere  = "Adding a skill from a link isn't available in this chat yet. " +
-		"Add it in the Agent UI under Settings › Abilities › Skills, then type /skills here to see it."
 )
 
 // skillsListOnly reports a chat where `/skills` lists and cannot add.
@@ -41,7 +38,8 @@ func (m ChatModel) skillsListOnly() bool {
 		return false
 	}
 	_, lists := m.client.(client.SkillLister)
-	return lists
+	_, adds := m.client.(client.SkillAdder)
+	return lists && !adds
 }
 
 // skillsCommandListedMsg answers a bare `/skills` over the daemon relay.
@@ -54,6 +52,11 @@ type skillsCommandListedMsg struct {
 // refuses visibly so the line never ships as a literal question.
 func (m ChatModel) submitSkillsCommand(query string) (tea.Model, tea.Cmd) {
 	line := strings.TrimSpace(query)
+	if mgr, ok := m.client.(client.SkillManager); ok && m.supportsModelCommand() {
+		if next, cmd, handled := m.runSkillsCommand(mgr, line); handled {
+			return next, cmd
+		}
+	}
 	refuse := ""
 	if !m.supportsModelCommand() {
 		refuse = m.agentName + " does not manage skills (/skills) — only the gaia flagship agent does."
@@ -70,9 +73,13 @@ func (m ChatModel) submitSkillsCommand(query string) (tea.Model, tea.Cmd) {
 				return skillsCommandListedMsg{skills: skills, err: err}
 			}
 		}
-		refuse = skillsListOnlyUsage
-		if args := strings.Fields(line[len(skillsCommandPrefix):]); len(args) > 0 && args[0] == "add" {
-			refuse = skillsAddElsewhere
+		if adder, ok := m.client.(client.SkillAdder); ok {
+			if req, isAdd := parseSkillsAdd(line); isAdd {
+				return m.submitSkillsAdd(adder, line, req)
+			}
+			refuse = skillsAddUsage
+		} else {
+			refuse = skillsListOnlyUsage
 		}
 	} else if m.nativeAgent() {
 		// The native status already includes the catalog. A command must

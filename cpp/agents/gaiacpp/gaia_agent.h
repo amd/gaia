@@ -27,6 +27,7 @@
 #include <gaia/memory_store.h>
 #include <gaia/process.h>
 #include <gaia/shell_guard.h>
+#include <gaia/skill_gate.h>
 #include <gaia/skill_library.h>
 #include <gaia/tool_access.h>
 #include <gaia/web_tools.h>
@@ -97,6 +98,9 @@ public:
         bool operatorApproved = false;
         // --mcp: a pre-approval switch never runs a command GAIA can't check; only fullAccess does.
         bool uncheckedNeedsFullAccess = false;
+        // A skill in the user skills folder with no skill-lock.json record can't run its
+        // scripts until a person reviews it. Off until the apps offer that review.
+        bool holdUnreviewedSkills = false;
         bool documents = true;       // index_document / query_documents
         bool documentsOff = false;   // the user switched document search off: calls and the prompt say so
         size_t mcpToolLimit = 0;  // Zero leaves the configured tool set intact.
@@ -127,6 +131,7 @@ public:
         std::shared_ptr<ShellSession> shell;
         // Read on every call, so a chat can flip them mid-turn. Unset = on.
         std::shared_ptr<std::atomic<bool>> internetOff;    // nothing that goes online runs
+        std::shared_ptr<ChatSkillLevels> skillLevels;      // the chat's own skill levels; null = this agent's own
         std::shared_ptr<std::atomic<bool>> memoryOff;      // memory neither read nor written
         std::shared_ptr<std::atomic<bool>> memoryPrivate;  // memory read, nothing saved
         // delegate_task: -1 = as many helpers at once as the model serves, 0 = no such tool,
@@ -237,6 +242,34 @@ public:
 
     /// Private scratch folder created for this agent, or "" when disabled, unusable, or excluded by GAIA_ALLOWED_PATHS.
     const std::string& scratchDir() const { return scratchDir_; }
+
+    /// Lowers an added skill's level for this chat only; it never rises above the skill's own
+    /// level. Unset clears the chat's choice.
+    void setChatSkillLevel(const std::string& skill, SkillAccess level);
+    /// The chat's levels as they stand; ChatSkillLevels::replace takes a whole new set.
+    ChatSkillLevels& chatSkillLevels() const { return *options_.skillLevels; }
+
+    /// The added skill's command being checked or just run, for the apps' cards: `name`, `kind`,
+    /// `label`, `sentence`, `action`, `always_label`, `always_changes_label`, and once it is over an `outcome` (`ran`,
+    /// `failed`, `not_done` or `not_approved`) with `why`. Null for any other call.
+    json skillCard() const;
+    /// What a shell command does, for its card: `text`, `by` ("review": the skill's checked wording,
+    /// filled in from this command; "model": GAIA's own reading, with a `label` saying so) and
+    /// `show_command`, true where the command itself must stay open. Null when there are no words for it.
+    json commandInWords(const std::string& tool, const json& args) const;
+    /// "Always run all changes from this skill": keeps that answer for the command on the card.
+    /// False when the card offered none.
+    bool allowAllSkillChanges();
+    /// What this agent supports for added skills, for the apps to read before they rely on it.
+    static json skillCapabilities();
+
+    /// What happens to a shell command that runs an added skill's code, read from
+    /// <GAIA home>/skills/skill-lock.json as the command is checked.
+    SkillCommandDecision skillCommandDecision(const std::string& command, const std::string& cwd) const;
+
+    /// The host's sandboxed shell. An added skill's command never goes to it: its level, card and
+    /// sign-in belong to the skill's own runner.
+    void setSandboxExecutor(ToolPreCheck run);
 
     /// Files the user took off this chat; the prompt names them so the model leaves them alone.
     void setRemovedDocuments(std::vector<std::string> paths);
@@ -866,6 +899,9 @@ private:
     bool savedPreferenceWantsShort() const;
     bool memoryPrivate() const { return options_.memoryPrivate && options_.memoryPrivate->load(); }
 
+    /// The skill gate's inputs as they stand now: records read fresh, this chat's levels.
+    SkillGateSettings skillGateSettings() const;
+
     void enforceMcpToolLimit();
     void snapshotMissingOutputs(const std::string& folder);
     void snapshotShellTargets(const std::string& command, const std::string& folder);
@@ -883,6 +919,32 @@ private:
     std::vector<std::string> turnChangedFiles(bool offLimitsOnly) const;
     std::vector<std::string> namedTaskFiles() const;
     Options options_;
+    void noteSkillCommand(const SkillCommandDecision& decision, const std::string& command = "",
+                          const std::string& cwd = "");
+    /// The decision for this call: the one its check made, while the same call is being asked about.
+    SkillCommandDecision skillDecisionOnce(const std::string& command, const std::string& cwd) const;
+    /// `run`, with a skill's command checked once more and kept from writing into the skill's folder.
+    ToolCallback skillCommandRunner(ToolCallback run);
+    /// Whether the person signed in to `skill` again when its service had signed them out.
+    bool waitForSkillSignIn(const std::string& skill);
+    /// Checks the skill's code again as the approved command is about to run. "" = as it was judged.
+    std::string skillChangedSinceCheck() const;
+    struct CheckedSkillCommand {
+        std::string command, cwd;
+        SkillCommandDecision decision;
+    };
+    std::optional<CheckedSkillCommand> skillChecked_;  // this call's, guarded by skillCardMu_
+    std::string noBytecodeDir_;  // a folder that never exists: a skill's Python neither writes nor reads a cache
+    void noteSkillOutcome(const json& result);
+    void logSkillCommand(bool signedOut) const;  // with skillCardMu_ held
+    mutable std::mutex skillCardMu_;
+    json skillCard_;
+    bool skillCardLogged_ = false;
+    std::string skillChangesScope_;  // what "all changes" on that card is kept under, "" when not offered
+    /// False on a run nobody watches, and where a switch answers every prompt.
+    bool personPresent() const;
+    /// Lets every card offer an "always" for at least the exact call it shows.
+    void keepExactAnswers();
     std::set<std::string> timedOutSuiteFolders_;  // optional broad checks stopped this turn, by shell folder
     struct PartialSummary {
         std::string label;

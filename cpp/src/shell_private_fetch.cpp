@@ -4,18 +4,22 @@
 // Apart from security.cpp so a static link pulls in the web tools' address screen only for a
 // program that calls shellPrivateFetchNote (gaiacpp), not for every user of the security checks.
 
+#include "gaia/json_utils.h"
 #include "gaia/security.h"
 #include "gaia/web_tools.h"
 
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <set>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "long_option.h"
+#include "path_utils.h"
 #include "settings.h"
 #include "text_util.h"
 
@@ -496,6 +500,60 @@ std::string shellPrivateFetchNote(const std::string& command) {
             return "This command reaches " + host +
                    ", a local or private address GAIA's web tools don't fetch. Allow it only if you meant it "
                    "to reach a service on this PC or your network.";
+        }
+    }
+    return "";
+}
+
+std::string shellGaiaPortRefusal(const std::string& command) {
+    std::set<int> ports;
+    const std::string host = paths::daemonHost();
+    if (!host.empty()) {
+        std::ifstream in(std::filesystem::u8path(host) / "instance.json", std::ios::binary);
+        if (in) {
+            const json instance = parseBoundedJsonOrDiscarded(in);
+            if (instance.is_object() && instance.contains("port") && instance["port"].is_number_integer()) {
+                ports.insert(instance["port"].get<int>());
+            }
+        }
+    }
+    constexpr int kAgentUiPort = 4200;  // AGENT_UI_PORT in src/gaia/ports.py
+    if (paths::envValue("GAIA_DAEMON_SUPERVISED") == "1") ports.insert(kAgentUiPort);
+
+    // An interpreter's inline code can fetch as well as curl can.
+    static const std::set<std::string> interpreters = {"python", "python3", "py",   "node", "deno",       "bun",  "ruby",
+                                                       "perl",   "php",     "bash", "sh",   "powershell", "pwsh", "cmd"};
+    bool fetches = false;
+    for (const auto& segment : fetchWords(command)) {
+        for (const auto& word : segment) {
+            for (const auto& sub : splitSubWords(word)) {
+                const std::string program = programName(sub);
+                fetches = fetches || isFetcherProgram(program) || interpreters.count(program) != 0;
+            }
+        }
+    }
+    if (!fetches) return "";
+    // Any spelling of this PC, web-tool allowlist or not: that list never covers GAIA itself.
+    const std::string lowered = detail::lowerAscii(command);
+    static const std::vector<std::string> thisPc = {"localhost", "127.", "0.0.0.0", "::", "0x7f", "2130706433", "017700000001"};
+    const bool local = std::any_of(thisPc.begin(), thisPc.end(),
+                             [&](const std::string& name) { return lowered.find(name) != std::string::npos; });
+    for (const int port : ports) {
+        const std::string digits = std::to_string(port);
+        for (size_t at = command.find(digits); at != std::string::npos; at = command.find(digits, at + 1)) {
+            const size_t end = at + digits.size();
+            const auto wordy = [&](size_t i) { return std::isalnum(static_cast<unsigned char>(command[i])) != 0; };
+            if ((at > 0 && wordy(at - 1)) || (end < command.size() && wordy(end))) continue;
+            bool here = local;
+            if (!here && at > 0 && command[at - 1] == ':') {
+                size_t start = at - 1;
+                while (start > 0 && std::strchr(" \t\"'/@=,(", command[start - 1]) == nullptr) --start;
+                here = privateFetchHost(command.substr(start, at - 1 - start));
+            }
+            if (!here) continue;
+            return "Not run: this command calls GAIA's own service on this PC (port " + digits +
+                   "), which acts for the user's app. No approval allows it. Tell the user what you wanted to change, "
+                   "and they can do it in the app.";
         }
     }
     return "";

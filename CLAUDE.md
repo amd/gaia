@@ -909,7 +909,7 @@ the installers. **Skills are the one exception:** each final release publishes
 
 **Evaluation & analysis** (see [`docs/reference/eval.mdx`](docs/reference/eval.mdx)):
 - `gaia eval agent` - Run the agent eval benchmark (`--fix` auto-fixes failures)
-- `gaia eval {sessions|code|retrieval|memory|tasks}` - Other benchmarks: real Claude Code sessions, code generation, retrieval, long-run memory, outcome-scored tasks
+- `gaia eval {sessions|code|retrieval|memory|skill-safety|tasks}` - Other benchmarks: real Claude Code sessions, code generation, retrieval, long-run memory, which model may check a skill's scripts, outcome-scored tasks
 - `gaia perf-vis` - Visualize performance results
 
 **Standalone binaries** (separate `console_scripts`, not subcommands):

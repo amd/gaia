@@ -104,6 +104,40 @@ type CanonicalStatusEvent struct {
 	// PC ("unsupported_os", "not_installed", "blocked"); empty when they run
 	// in the sandbox, or when not reported.
 	CommandsAsk string `json:"commands_ask,omitempty"`
+	// Capabilities is what the agent says it can do with added skills; nil from
+	// one that doesn't say.
+	Capabilities *struct {
+		SkillAccess struct {
+			ChatLevels bool `json:"chat_levels"`
+		} `json:"skill_access"`
+	} `json:"capabilities,omitempty"`
+}
+
+// SkillCard is the added skill whose command a prompt or a result is about.
+// Kind is read, change or irreversible; Sentence is empty for a command the
+// skill's review does not know.
+type SkillCard struct {
+	Name          string `json:"name"`
+	Kind          string `json:"kind,omitempty"`
+	Label         string `json:"label,omitempty"`
+	Sentence      string `json:"sentence,omitempty"`
+	Action        string `json:"action,omitempty"`
+	CommandDigest string `json:"command_digest,omitempty"`
+	AlwaysLabel   string `json:"always_label,omitempty"`
+	// SignIn marks the card that waits while the person signs in again.
+	SignIn bool `json:"sign_in,omitempty"`
+	// Outcome is on a result: ran, failed, not_approved, or not_done with Why.
+	Outcome string `json:"outcome,omitempty"`
+	Why     string `json:"why,omitempty"`
+}
+
+// InWords says what a command does. By is "review" for a skill's checked
+// sentence and "model" for the model's own reading, which Label names.
+type InWords struct {
+	Text        string `json:"text"`
+	By          string `json:"by"`
+	Label       string `json:"label,omitempty"`
+	ShowCommand bool   `json:"show_command,omitempty"`
 }
 
 // PlanState is a plan as the agent runs it.
@@ -250,6 +284,7 @@ type CanonicalToolResultEvent struct {
 	Render  string          `json:"render,omitempty"`
 	Data    json.RawMessage `json:"data,omitempty"`
 	Preview string          `json:"preview,omitempty"`
+	Skill   *SkillCard      `json:"skill,omitempty"`
 	// ChatAttachment marks generated media for messaging clients. The terminal never uploads it.
 	ChatAttachment bool `json:"chat_attachment,omitempty"`
 }
@@ -269,11 +304,14 @@ type CanonicalNeedsConfirmationEvent struct {
 	// Empty means this call has no scope narrow enough to grant, so the client
 	// must not offer the choice — the agent decides that, not the renderer.
 	AlwaysScope string `json:"always_scope,omitempty"`
+	// AlwaysExact says the grant covers only the exact call shown.
+	AlwaysExact bool `json:"always_exact,omitempty"`
 	// AlwaysLabel is the grant in words ("Run `gh issue list`"), from an agent
 	// whose AlwaysScope is its own key (bash_execute:exact:…). Empty otherwise.
 	AlwaysLabel string `json:"always_label,omitempty"`
-	// ChangesScope is the separate, wider folder grant offered over HTTP.
-	ChangesScope string `json:"-"`
+	// ChangesScope is a second, wider answer: every change in a folder (HTTP only),
+	// or every change from one added skill.
+	ChangesScope string `json:"changes_scope,omitempty"`
 	// Risk is what the agent read the call as doing: read, write, execute or
 	// destructive. Empty from an older agent; the client then labels by tool.
 	Risk       string `json:"risk,omitempty"`
@@ -288,7 +326,9 @@ type CanonicalNeedsConfirmationEvent struct {
 	// FullSummary is Summary with nothing cut, sent only when Summary cuts
 	// something (long code, a long command). The card shows it and asks for it
 	// to be read to the end before y counts.
-	FullSummary string `json:"full_summary,omitempty"`
+	FullSummary string     `json:"full_summary,omitempty"`
+	InWords     *InWords   `json:"in_words,omitempty"`
+	Skill       *SkillCard `json:"skill,omitempty"`
 }
 
 // CanonicalNeedsInputEvent — the run pauses on a QUESTION and resumes on this

@@ -51,6 +51,11 @@ SAVED_STEPS = [
         "commandOutput": {"command": "dir", "stdout": "a.txt", "return_code": 0},
         "fileList": {"files": [{"name": "a.txt"}], "total": 1},
         "render": "email_pre_scan",
+        "skillNotDone": {
+            "name": "acme-tracker",
+            "sentence": "Add a comment to ACME-7",
+            "why": "read-only",
+        },
         "data": {"count": 1},
         "timedOut": True,
         "active": False,

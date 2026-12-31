@@ -127,6 +127,38 @@ TEST(DeclinedCalls, ARewordedDescriptionIsTheSameDeclinedCall) {
     EXPECT_EQ(registry.callIdentity("shell", {{"command", "ls"}, {"description", "x"}}), json({{"command", "ls"}}));
 }
 
+// With a skill the person names the ticket, not the command: asking again shows the card again.
+TEST(DeclinedCalls, NamingTheSameTicketAsksAgain) {
+    const json close = {{"command", "python scripts/close_ticket.py ACME-2 --reason Done"}};
+    const auto cardsAfter = [&close](const std::string& message) {
+        ToolRegistry registry;
+        int asked = 0;
+        ToolInfo info;
+        info.name = "shell";
+        info.description = "Run a command";
+        info.parameters = {{"command", ToolParamType::STRING, true, "The command"}};
+        info.callback = [](const json&) { return json{{"status", "success"}}; };
+        info.policy = ToolPolicy::CONFIRM;
+        registry.registerTool(info);
+        registry.setConfirmCallback([&asked](const std::string&, const json&) {
+            ++asked;
+            return ToolConfirmResult::DENY;
+        });
+        registry.beginTurn("close ACME-2");
+        registry.executeTool("shell", close);
+        registry.beginTurn(message);
+        registry.executeTool("shell", close);
+        return asked;
+    };
+    for (const char* yes : {"Please do close ACME-2 now, the reason is Done.", "close acme-2", "I changed my mind"}) {
+        EXPECT_EQ(cardsAfter(yes), 2) << yes;
+    }
+    for (const char* no : {"Don't close ACME-2", "Leave ACME-2 open", "close ACME-20", "close XACME-2",
+                           "Which tickets are open?", "I changed my mind, don't do it"}) {
+        EXPECT_EQ(cardsAfter(no), 1) << no;
+    }
+}
+
 // The release-test turn: one denied rm, then the same thing by eight other routes.
 TEST(DeclinedCalls, ADeniedCommandIsNotAskedAgainByOtherRoutes) {
     bench::MockLlmServer mock;

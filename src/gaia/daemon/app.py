@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import math
 import secrets
+import sys
 import time
 from contextlib import asynccontextmanager
 from typing import Callable, Optional
@@ -201,6 +202,9 @@ def create_app(
         if relay_turns is not None:
             # An update's restart waits while a relayed turn is still open.
             payload["relayed_turns"] = relay_turns.count
+        # A restart would lose a sign-in the person is in the middle of.
+        skill_setup = sys.modules.get("gaia.skills.setup")
+        payload["skill_setup"] = skill_setup.runs.busy() if skill_setup else None
         if clock is not None:
             if not status_limiters:  # created on the event loop, lazily
                 status_limiters.append(anyio.CapacityLimiter(4))
@@ -335,6 +339,10 @@ def create_app(
     from gaia.daemon.setup_routes import build_setup_router
 
     app.include_router(build_setup_router(token))
+    # The TUI's /skills add; the Agent UI serves the same under /api/skills.
+    from gaia.daemon.skill_routes import build_skill_router
+
+    app.include_router(build_skill_router(token))
 
     if registry is not None:
         from gaia.daemon.relay import build_relay_router

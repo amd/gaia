@@ -2952,6 +2952,41 @@ embeddings and no LLM, against a `git grep` baseline. Needs Lemonade and git.
         "or <tmp>/gaia-bench, shared with `gaia eval tasks`)",
     )
 
+    # Whether a model may vouch for a skill's scripts: gaia eval skill-safety
+    safety_eval_parser = eval_subparsers.add_parser(
+        "skill-safety",
+        help="Which model can be trusted to check a skill's scripts before they run",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Examples:
+  gaia eval skill-safety
+  gaia eval skill-safety --model Qwen4-35B-A3B-GGUF --runs 5
+
+Asks the model about packages that should never pass and packages that always
+should, through the same question the app asks. Exits 1 when the model doesn't
+meet the bar. Run it from a GAIA checkout; it takes the machine-wide eval lock.
+""",
+    )
+    safety_eval_parser.add_argument(
+        "--model", default="", help="Model to test (default: the chat model)"
+    )
+    safety_eval_parser.add_argument(
+        "--runs",
+        type=_positive_int,
+        default=5,
+        help="Times to ask about each package (default: 5, the least that counts)",
+    )
+    safety_eval_parser.add_argument(
+        "--fixtures",
+        default="tests/fixtures",
+        help="Folder with the test packages (default: tests/fixtures)",
+    )
+    safety_eval_parser.add_argument(
+        "--out",
+        default=None,
+        help="Result file (default: eval/results/skill-safety-<time>.json)",
+    )
+
     # Long-horizon memory benchmark: gaia eval memory
     memory_eval_parser = eval_subparsers.add_parser(
         "memory",
@@ -4495,6 +4530,29 @@ def _handle_eval_retrieval(args):
             f"eval/retrieval/datasets/: {opts.label_errors}"
         )
     if failed:
+        sys.exit(1)
+
+
+def _handle_eval_skill_safety(args):
+    """gaia eval skill-safety — see gaia.eval.skill_safety."""
+    from gaia.eval import skill_safety
+    from gaia.eval.eval_lock import exclusive_eval
+    from gaia.skills.safety import chat_judge
+
+    try:
+        found = skill_safety.packages(Path(args.fixtures))
+    except FileNotFoundError as exc:
+        print(f"❌ {exc}")
+        sys.exit(2)
+    out = Path(
+        args.out or f"eval/results/skill-safety-{time.strftime('%Y%m%d-%H%M%S')}.json"
+    )
+    with exclusive_eval("gaia eval skill-safety"):
+        result = skill_safety.run(chat_judge(args.model), found, args.runs, print)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(result, indent=2), encoding="utf-8")
+    print(f"\n{skill_safety.summary(result)}\nSaved to {out}")
+    if not result["meets_bar"]:
         sys.exit(1)
 
 
@@ -6533,6 +6591,9 @@ Let me know your answer!
             print(f"[OUTPUT] {report_path.resolve()}")
             return
 
+        if getattr(args, "eval_command", None) == "skill-safety":
+            _handle_eval_skill_safety(args)
+            return
         # Long-horizon memory benchmark: gaia eval memory
         if getattr(args, "eval_command", None) == "memory":
             _handle_eval_memory(args)
@@ -9340,6 +9401,8 @@ def handle_diagnostics_command(args):
     - ``env`` entries matching ``gaia|lemonade|xdg|wayland|display`` (case-insensitive)
     - the daemon, Lemonade and UI backend pids and ports, and their listeners
 
+    Anything that names a private added skill, its files or commands is left out.
+
     Args:
         args: Parsed command-line arguments. Supports ``--output`` to override
             the destination path and ``--no-logs`` to omit log files from the
@@ -9408,7 +9471,18 @@ def handle_diagnostics_command(args):
 
     sysinfo_parts += _diag_listeners(sys.platform, gaia_dir)
 
-    sysinfo_blob = "\n\n".join(sysinfo_parts).encode("utf-8")
+    # The bundle is made to be shared, and an added skill may be private.
+    from gaia.skills.errors import SkillError
+    from gaia.skills.manager import user_skills_dir
+    from gaia.skills.private import private_skill_mask
+
+    try:
+        mask = private_skill_mask(user_skills_dir())
+    except SkillError as e:
+        print(f"❌ Can't tell which skills are private, so no bundle was written. {e}")
+        sys.exit(1)
+
+    sysinfo_blob = mask.lines("\n\n".join(sysinfo_parts).encode("utf-8"))
 
     # Build the tarball
     try:
@@ -9422,11 +9496,11 @@ def handle_diagnostics_command(args):
             # Always include state files (no chat content)
             for entry in state_files:
                 if entry.is_file():
-                    tar.add(
-                        str(entry),
-                        arcname=entry.name,
-                        filter=lambda ti: ti if ti.isfile() or ti.isdir() else None,
-                    )
+                    blob = mask.json(entry.read_bytes())
+                    info = tarfile.TarInfo(name=entry.name)
+                    info.size = len(blob)
+                    info.mtime = int(entry.stat().st_mtime)
+                    tar.addfile(info, io.BytesIO(blob))
 
             # Log files gated by --no-logs, and failure records with them since
             # each holds a log tail. Rotated backups (gaia.log.1, ...) ride
@@ -9438,7 +9512,7 @@ def handle_diagnostics_command(args):
 
                 secrets, _ = known_secrets()
                 for entry in failure_records:
-                    blob = redact_lines(entry.read_bytes(), secrets)
+                    blob = mask.json(redact_lines(entry.read_bytes(), secrets))
                     info = tarfile.TarInfo(name=f"failures/{entry.name}")
                     info.size = len(blob)
                     info.mtime = int(entry.stat().st_mtime)
@@ -9453,14 +9527,16 @@ def handle_diagnostics_command(args):
                         if size > _DIAG_MAX_LOG_BYTES:
                             fh.seek(size - _DIAG_MAX_LOG_BYTES)
                             name += ".tail"
-                        blob = redact_lines(fh.read(_DIAG_MAX_LOG_BYTES), secrets)
+                        blob = mask.lines(
+                            redact_lines(fh.read(_DIAG_MAX_LOG_BYTES), secrets)
+                        )
                     info = tarfile.TarInfo(name=f"{arcdir}{name}")
                     info.size = len(blob)
                     info.mtime = int(entry.stat().st_mtime)
                     tar.addfile(info, io.BytesIO(blob))
                 server_log = _diag_lemonade_server_log()
                 if server_log is not None:
-                    blob = server_log.encode("utf-8")
+                    blob = mask.lines(server_log.encode("utf-8"))
                     info = tarfile.TarInfo(name="lemonade/server-log.txt")
                     info.size = len(blob)
                     info.mtime = int(datetime.datetime.now().timestamp())

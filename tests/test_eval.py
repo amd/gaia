@@ -282,6 +282,7 @@ class TestAgentEvalRunner:
             "gaia_skills_tasks",
             "gaia_skills_selection",
             "gaia_skills_capture",
+            "gaia_added_skills",
             "gaia_honesty",
             "gaia_tool_selection",
             "gaia_code",

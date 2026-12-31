@@ -4,6 +4,7 @@
 import type { DraftBrowser, DraftChoices } from '../stores/chatStore';
 import type { UploadedAttachment } from '../types';
 import { log } from './logger';
+import { mayHoldToken } from './mayHoldToken';
 
 const PREFIX = 'gaia:interrupted:v1:';
 
@@ -17,7 +18,7 @@ export type Interrupted = DraftBrowser & {
 
 /** Only ordinary drafts can outlive their window. Tabs and uploads are live resources. */
 export function keepInterrupted(item: Interrupted): Interrupted {
-    if (item.privateChat || item.files.length || item.elements || item.pane || !item.text) return item;
+    if (item.privateChat || item.files.length || item.elements || item.pane || !item.text || mayHoldToken(item.text)) return item;
     try {
         const key = PREFIX + crypto.randomUUID();
         localStorage.setItem(key, JSON.stringify({ text: item.text, choices: item.choices, at: Date.now() }));
@@ -89,6 +90,8 @@ export function updateEditing(text: string, choices = editing?.choices): boolean
         return removed;
     }
     editing = { ...editing, text, choices };
+    // Off disk but still in the box; the next edit without a token is saved again.
+    if (mayHoldToken(text)) return forgetInterrupted(editing);
     try {
         localStorage.setItem(editing.saved!, JSON.stringify({ text, choices, at: Date.now() }));
         window.gaiaWindow?.draftsChanged?.();

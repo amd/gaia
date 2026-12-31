@@ -52,6 +52,9 @@ public:
     /// A new session in `dir` ("" = the process's folder) using detectShell().
     static std::shared_ptr<ShellSession> newSession(const std::string& dir = "");
 
+    /// One spelling for a folder: on Windows Git Bash reports C:\x as /c/x, and case doesn't count.
+    static std::string comparableFolder(std::string folder);
+
     /// The process-wide session bashExecute() runs in.
     static ShellSession& defaultSession();
 

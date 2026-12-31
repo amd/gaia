@@ -18,6 +18,7 @@ export function ScrollBox({ maxHeight, children, testID }: ScrollBoxProps) {
     return (
         <ScrollView
             nestedScrollEnabled
+            keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator
             style={{
                 maxHeight,

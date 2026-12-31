@@ -2,16 +2,23 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/secrets.h"
+#include "gaia/ignore.h"
+#include "gaia/skill.h"
+#include "gaia/skill_record.h"
 
 #include "path_utils.h"
+#include "share_lookups.h"
 #include "windows_name.h"
 #include "text_util.h"
 
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <chrono>
 #include <cstring>
 #include <filesystem>
+#include <memory>
+#include <mutex>
 #include <regex>
 #include <set>
 #include <string_view>
@@ -1971,8 +1978,274 @@ std::string credentialFolderOf(const std::string& path, bool bySpelling) {
     return "";
 }
 
+namespace {
+struct PrivateFile {
+    std::string key;     // as comparablePath() spells it
+    std::string name;    // the file's own name, lower case
+    std::string why;
+    bool signIn = false;
+};
+
+std::vector<PrivateFile> readPrivateFiles(const std::string& skills, const std::string& host, const std::string& home,
+                                          const std::vector<std::string>& tokenFiles,
+                                          const std::vector<PrivateFile>* before) {
+    namespace fs = std::filesystem;
+    std::vector<PrivateFile> out;
+    const auto add = [&out](const fs::path& p, const std::string& why, bool signIn = false) {
+        std::error_code ec;
+        const fs::path full = fs::absolute(p, ec);
+        if (ec) return;
+        const std::string name = lowerCopy(full.filename().u8string());
+        out.push_back({comparablePath(full), name, why, signIn});
+        const fs::path real = fs::weakly_canonical(full, ec);
+        if (!ec && comparablePath(real) != out.back().key) out.push_back({comparablePath(real), name, why, signIn});
+    };
+    const std::string token = "holds a token that lets a program act as the user's own GAIA app";
+    if (!host.empty()) add(fs::u8path(host) / "instance.json", token);
+    if (!home.empty()) {
+        add(fs::u8path(home) / "agent-ui-token", token);
+        add(fs::u8path(home) / "agent-ui-mcp-token", token);
+    }
+    for (const auto& file : tokenFiles) add(fs::u8path(file), token);
+    if (skills.empty()) return out;
+    const std::string record = "is GAIA's record of what each added skill may do. The user changes it in Skills";
+    add(fs::u8path(skills) / kSkillRecordFile, record);
+    add(fs::u8path(skills) / (std::string(kSkillRecordFile) + ".lock"), record);
+    const std::string activity = "is GAIA's list of what each added skill did";
+    add(fs::u8path(skills) / kSkillActivityFile, activity);
+    add(fs::u8path(skills) / (std::string(kSkillActivityFile) + ".1"), activity);
+    try {
+        for (const auto& [name, r] : loadSkillRecords(skills)) {
+            for (const auto& file : r.signInFiles) {
+                fs::path p = fs::u8path(paths::normalize(file));
+                if (p.is_relative()) p = fs::u8path(skills) / fs::u8path(name) / p;
+                add(p, "holds the sign-in of the skill '" + name + "'", true);
+            }
+        }
+    } catch (const SkillError&) {
+        // An unreadable record already stops every added skill; the sign-ins it last named stay closed.
+        for (const auto& file : before ? *before : std::vector<PrivateFile>{}) {
+            if (file.signIn) out.push_back(file);
+        }
+    }
+    return out;
+}
+
+// Read again when the record or the folders change; a walk asks this once per file.
+std::shared_ptr<const std::vector<PrivateFile>> privateFiles() {
+    namespace fs = std::filesystem;
+    static std::mutex mu;
+    static std::string builtFor;
+    static std::chrono::steady_clock::time_point checked;
+    static std::shared_ptr<const std::vector<PrivateFile>> files;
+    const std::string skills = paths::userSkills();
+    const std::string host = paths::daemonHost();
+    const std::string home = paths::gaiaHome();
+    std::vector<std::string> tokenFiles;
+    for (const char* var : {"GAIA_UI_TOKEN_FILE", "GAIA_GAIA_SIDECAR_TOKEN_FILE", "GAIA_MODEL_BROKER_TOKEN_FILE"}) {
+        const std::string file = paths::normalize(paths::envValue(var));
+        if (!file.empty()) tokenFiles.push_back(file);
+    }
+    std::string places = skills + "\n" + host + "\n" + home;
+    for (const auto& file : tokenFiles) places += "\n" + file;
+
+    std::lock_guard<std::mutex> lock(mu);
+    const auto now = std::chrono::steady_clock::now();
+    const bool samePlaces = files && builtFor.compare(0, places.size() + 1, places + "|") == 0;
+    if (samePlaces && now - checked < std::chrono::milliseconds(200)) return files;
+    std::error_code ec;
+    const fs::path record = fs::u8path(skills) / kSkillRecordFile;
+    std::string stamp;
+    if (!skills.empty()) {
+        const auto written = fs::last_write_time(record, ec);
+        if (!ec) stamp = std::to_string(static_cast<long long>(written.time_since_epoch().count()));
+        const auto size = fs::file_size(record, ec);
+        if (!ec) stamp += ":" + std::to_string(static_cast<unsigned long long>(size));
+    }
+    const std::string wanted = places + "|" + stamp;
+    if (!files || builtFor != wanted) {
+        files = std::make_shared<const std::vector<PrivateFile>>(
+            readPrivateFiles(skills, host, home, tokenFiles, samePlaces ? files.get() : nullptr));
+        builtFor = wanted;
+    }
+    checked = now;
+    return files;
+}
+
+std::string privateWhy(const std::string& name, const std::string& why) {
+    return "'" + name + "' " + why + ", so the agent may not read or change it, whatever anyone approves.";
+}
+}  // namespace
+
+std::string gaiaPrivateFileReason(const std::string& path, bool bySpelling) {
+    namespace fs = std::filesystem;
+    if (path.empty()) return "";
+    std::error_code ec;
+    const fs::path given = fs::absolute(fs::u8path(paths::expandUser(path)), ec);
+    if (ec) return "";
+    std::vector<std::string> forms = {comparablePath(given)};
+    // //localhost/c$/x is this PC's own c:/x.
+    const std::string written = forms.front();
+    const auto drive = paths::namesShare(written) ? written.find("$/") : std::string::npos;
+    if (drive != std::string::npos && drive >= 2 && written[drive - 2] == '/') {
+        forms.push_back(written.substr(drive - 1, 1) + ":" + written.substr(drive + 1));
+    }
+    if (!bySpelling) {
+        if (const auto& watch = detail::beforeShellLookup()) watch(given.u8string());
+        const fs::path real = fs::weakly_canonical(given, ec);
+        if (!ec) forms.push_back(comparablePath(real));
+    }
+    for (const auto& file : *privateFiles()) {
+        for (const auto& form : forms) {
+            if (isWithin(form, file.key)) return privateWhy(given.filename().u8string(), file.why);
+        }
+    }
+    return "";
+}
+
+bool isGaiaPrivateFile(const std::filesystem::path& file) {
+    std::error_code ec;
+    const std::string key = comparablePath(file.is_absolute() ? file : std::filesystem::absolute(file, ec));
+    const auto files = privateFiles();
+    return std::any_of(files->begin(), files->end(), [&](const PrivateFile& f) { return isWithin(key, f.key); });
+}
+
+std::string shellPrivateFileRefusal(const std::string& written, const std::string& cwd, bool posixShell,
+                                    const std::function<bool(const std::string&)>& outsideShare) {
+    namespace fs = std::filesystem;
+    const auto offLimits = [&](const fs::path& p) { return detail::offLimitsShare(p.u8string(), cwd, outsideShare); };
+    const std::string command = paths::expandEnv(written);
+    // Read loosely, quotes dropped: `python -c "open('...')"` names a file as surely as `cat` does.
+    std::vector<std::string> words;
+    std::set<std::string> seen;
+    const auto split = [&](const std::string& text) {
+        const auto keep = [&](std::string& word) {
+            if (!word.empty() && seen.insert(word).second) words.push_back(word);
+            word.clear();
+        };
+        // Both readings of a quote: `a"b"` is the word ab to a shell, and r'a' holds a in Python.
+        std::string word, quoted;
+        for (const char c : text + " ") {
+            if (std::strchr(" \t\r\n;&|()<>`,=@{}[]", c) != nullptr) {
+                keep(word);
+                keep(quoted);
+            } else if (c == '"' || c == '\'') {
+                keep(quoted);
+            } else if (c != '^' || posixShell) {
+                word += c;
+                quoted += c;
+            }
+        }
+    };
+    split(command);
+    // `agent-ui-[t]oken`, `{a,b}` and `$F` stand for some name, as a * does.
+    std::string starred;
+    for (size_t i = 0; i < command.size(); ++i) {
+        const char c = command[i];
+        const size_t end = c == '[' || c == '{' ? command.find_first_of(c == '[' ? "] /\n" : "} /\n", i) : std::string::npos;
+        const bool group = end != std::string::npos && (command[end] == ']' || command[end] == '}');
+        if (group) {
+            starred += '*';
+            i = end;
+        } else if (c == '$' && i + 1 < command.size()) {
+            size_t name = i + 1;
+            while (name < command.size() && (std::isalnum(static_cast<unsigned char>(command[name])) || command[name] == '_')) {
+                ++name;
+            }
+            starred += name > i + 1 ? '*' : c;
+            i = name > i + 1 ? name - 1 : i;
+        } else {
+            starred += c;
+        }
+    }
+    if (starred != command) split(starred);
+    const auto files = privateFiles();
+    const auto refusal = [](const PrivateFile& f) {
+        return "Not run: " + privateWhy(f.name, f.why) + " Tell the user, and don't reach it another way.";
+    };
+    const auto spelled = [posixShell](const std::string& w) {
+#ifdef _WIN32
+        if (posixShell) return paths::expandUser(paths::fromShellPath(w));
+#endif
+        (void)posixShell;
+        return paths::expandUser(w);
+    };
+    // Programs that take in or change a folder's files without naming them.
+    static const std::set<std::string> sweepers = {
+        "cat", "chmod", "chown", "compress-archive", "copy", "copy-item", "cp", "del", "egrep", "fgrep", "find",
+        "gc", "get-content", "grep", "icacls", "ln", "mklink", "move", "move-item", "mv", "rd", "remove-item",
+        "rg", "rm", "rmdir", "robocopy", "rsync", "sed", "select-string", "tar", "xargs", "xcopy", "zip", "7z"};
+    bool sweeps = false;
+    // Where a relative word may start: the shell's folder, and any private file's folder the line enters.
+    std::vector<fs::path> bases;
+    if (!cwd.empty()) bases.push_back(fs::u8path(cwd));
+    std::vector<fs::path> entered;
+    for (const auto& w : words) {
+        std::string program = lowerCopy(w.substr(w.find_last_of("/\\") + 1));
+        if (program.size() > 4 && program.compare(program.size() - 4, 4, ".exe") == 0) program.resize(program.size() - 4);
+        sweeps = sweeps || sweepers.count(program) != 0;
+        for (const auto& base : bases) {
+            fs::path p = fs::u8path(spelled(w));
+            if (p.is_relative()) p = base / p;
+            std::error_code ec;
+            fs::path real = p;
+            if (!offLimits(p)) {
+                if (const auto& watch = detail::beforeShellLookup()) watch(p.u8string());
+                real = fs::weakly_canonical(p, ec);
+            }
+            const std::string key = comparablePath(ec ? p : real);
+            const bool holds = std::any_of(files->begin(), files->end(), [&](const PrivateFile& f) {
+                return f.key != key && isWithin(f.key, key) && !fs::path(key).relative_path().empty();
+            });
+            if (holds) entered.push_back(ec ? p : real);
+        }
+    }
+    bases.insert(bases.end(), entered.begin(), entered.end());
+    const std::string gaiaHome = paths::gaiaHome();
+    const std::string homeKey = gaiaHome.empty() ? "" : comparablePath(fs::u8path(gaiaHome));
+    if (sweeps && !homeKey.empty()) {
+        for (const auto& folder : entered) {
+            const std::string key = comparablePath(folder);
+            if (!isWithin(key, homeKey)) continue;
+            for (const auto& f : *files) {
+                std::error_code ec;
+                if (isWithin(f.key, key) && fs::exists(fs::u8path(f.key), ec)) return refusal(f);
+            }
+        }
+    }
+    GlobOptions options;
+    options.pathMode = true;
+    for (const auto& w : words) {
+        const std::string path = spelled(w);
+        const bool glob = w.find_first_of("*?") != std::string::npos;
+        std::string tail = lowerCopy(w);
+        std::replace(tail.begin(), tail.end(), '\\', '/');
+        tail = tail.substr(tail.find_last_of('/') + 1);
+        for (const auto& base : bases) {
+            fs::path p = fs::u8path(path);
+            if (p.is_relative()) p = base / p;
+            if (glob) {
+                const std::string pattern = comparablePath(p);
+                for (const auto& f : *files) {
+                    if (globMatch(pattern, f.key, options)) return refusal(f);
+                }
+                continue;
+            }
+            const std::string why = gaiaPrivateFileReason(p.u8string(), offLimits(p));
+            if (!why.empty()) return "Not run: " + why + " Tell the user, and don't reach it another way.";
+        }
+        // Behind a variable for its folder, the file's own name is all there is to go by.
+        const bool variable = w.find_first_of("$%") != std::string::npos;
+        for (const auto& f : *files) {
+            if (variable && tail == f.name && tail.size() < w.size()) return refusal(f);
+        }
+    }
+    return "";
+}
+
 std::string credentialFileReason(const std::string& path, bool bySpelling) {
     namespace fs = std::filesystem;
+    if (const std::string own = gaiaPrivateFileReason(path, bySpelling); !own.empty()) return own;
     const fs::path given = fs::u8path(path);
     std::error_code ec;
     const fs::path real = bySpelling ? given : fs::weakly_canonical(given, ec);

@@ -187,3 +187,24 @@ func TestNativeSkillLinkRejectsInvalidCLIOutput(t *testing.T) {
 		}
 	}
 }
+
+func TestNativeSkillLinkReplacesOnlyAfterThatReview(t *testing.T) {
+	const line = "/skills add acme/project"
+	m := gaiacppChat(t)
+	updated, _ := m.submit(line + " --replace --allow-code")
+	pending := updated.(ChatModel)
+	text, pin, err := pending.skillPending.render([]byte(`{"source":"acme","pin":"commit:abc","warning":"trust","skills":[{"name":"example","installed":true}]}`))
+	if err != nil || !strings.Contains(text, "Replaces the copy") || !strings.Contains(text, line+" --allow-code --replace confirm") {
+		t.Fatal(text, err)
+	}
+	updated, _ = pending.Update(skillLinkMsg{request: pending.skillPending, text: text, pin: pin})
+	reviewed := updated.(ChatModel)
+	if _, cmd := reviewed.submit(line + " --allow-code confirm"); cmd != nil {
+		t.Fatal("accepted settings that were not reviewed")
+	}
+	updated, _ = reviewed.submit(line + " --allow-code --replace confirm")
+	want := []string{"skill", "add", "acme/project", "--json", "--allow-code", "--force", "--yes", "--pin=commit:abc"}
+	if args := updated.(ChatModel).skillPending.args(); !slices.Equal(args, want) {
+		t.Fatal(args)
+	}
+}

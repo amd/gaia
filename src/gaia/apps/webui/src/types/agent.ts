@@ -3,6 +3,7 @@
 
 /** Notification types, and the slice of the Electron preload API the UI uses. */
 
+import type { SkillCard } from './skillCard';
 import type { GaiaBrowserPaneAPI } from '../../services/browser-pane/contract';
 
 import type { AutomationDelivery } from '../services/automationsApi';
@@ -43,6 +44,10 @@ export interface GaiaNotification {
   alwaysLabel?: string;
   /** The wider "changes to files in <folder>" the same card also offers. */
   changesScope?: string;
+  /** The added skill whose command this is, or whose sign-in was lost. */
+  skill?: SkillCard;
+  /** What the command does, in the skill's reviewed words or the model's own. */
+  inWords?: { text: string; by: 'review' | 'model'; showCommand: boolean };
   /** The tool in plain words, e.g. "writing file". */
   toolLabel?: string;
   /** The connector an MCP call reaches: its raw id, display label and the server's tool name. */

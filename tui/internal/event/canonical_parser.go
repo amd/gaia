@@ -65,17 +65,11 @@ func parseCanonical(data []byte, http bool) interface{} {
 	case CanonicalTypeToolResult:
 		return decodeCanonical[CanonicalToolResultEvent](data, probe.Type)
 	case CanonicalTypeNeedsConfirmation:
-		if !http {
-			return decodeCanonical[CanonicalNeedsConfirmationEvent](data, probe.Type)
-		}
-		type httpConfirmation struct {
-			CanonicalNeedsConfirmationEvent
-			ChangesScope string `json:"changes_scope"`
-		}
-		decoded := decodeCanonical[httpConfirmation](data, probe.Type)
-		if e, ok := decoded.(httpConfirmation); ok {
-			e.CanonicalNeedsConfirmationEvent.ChangesScope = e.ChangesScope
-			return e.CanonicalNeedsConfirmationEvent
+		decoded := decodeCanonical[CanonicalNeedsConfirmationEvent](data, probe.Type)
+		if e, ok := decoded.(CanonicalNeedsConfirmationEvent); ok && !http && e.Skill == nil {
+			// Over stdio the agent keeps this answer for an added skill only.
+			e.ChangesScope = ""
+			return e
 		}
 		return decoded
 	case CanonicalTypeNeedsInput:

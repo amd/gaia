@@ -10,6 +10,7 @@ import { QueuedMessages } from '@/features/composer/QueuedMessages';
 import { ScreenHeader } from '@/features/nav/ScreenHeader';
 import { useT } from '@/i18n/useT';
 import { useLastChatStore } from '@/state/lastChat';
+import { useNewChatPromptStore } from '@/state/newChatPrompt';
 import { useRouteNoticeStore } from '@/state/routeNotice';
 import { IconButton, Notice, ProgressLine, Row, Screen, Stack, Surface, Text } from '@/ui';
 import { DotGrid } from '@/ui/controls/DotGrid';
@@ -27,9 +28,11 @@ export interface NewChatScreenProps {
     // Opens the chat once its first message is under way.
     onOpen: (sessionId: string) => void;
     initialText?: string;
+    /** Puts the prompt another screen left for a new chat into the box. */
+    takesPrompt?: boolean;
 }
 
-export function NewChatScreen({ onOpen, initialText = '' }: NewChatScreenProps) {
+export function NewChatScreen({ onOpen, initialText = '', takesPrompt = true }: NewChatScreenProps) {
     const t = useT();
     const status = useSystemStatus().data;
     const createSession = useCreateSession();
@@ -84,6 +87,14 @@ export function NewChatScreen({ onOpen, initialText = '' }: NewChatScreenProps) 
         },
         [setText],
     );
+
+    const prompt = useNewChatPromptStore((s) => s.prompt);
+    useEffect(() => {
+        if (!takesPrompt || prompt === null) return;
+        // The same prompt still in the box isn't pasted twice.
+        setText((draft) => withExample(draft, prompt, prompt));
+        useNewChatPromptStore.getState().leave(null);
+    }, [takesPrompt, prompt, setText]);
 
     const failedSetup = setupError(status);
     const warming = warmUpProgress(status?.warm_up);

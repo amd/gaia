@@ -118,7 +118,7 @@ const (
 	PermissionDeny PermissionDecision = "deny"
 	// PermissionAlways grants the prompt's always_scope for this session.
 	PermissionAlways PermissionDecision = "always"
-	// PermissionAlwaysChanges grants the HTTP prompt's changes_scope instead.
+	// PermissionAlwaysChanges grants the card's changes_scope instead.
 	PermissionAlwaysChanges PermissionDecision = "always_changes"
 	// PermissionTimeout refuses this call because nobody answered in time. The
 	// agent reports it as a timeout, never as the user saying no.
@@ -196,6 +196,17 @@ type Capability string
 // CapabilityMemory gates the /memory command: whether this session can fetch
 // the agent's stored memory dump.
 const CapabilityMemory Capability = "memory"
+
+// CapabilityChatSkillLevels gates `/skills here`: whether the agent applies a
+// level for an added skill that covers one chat only.
+const CapabilityChatSkillLevels Capability = "chat_skill_levels"
+
+// ChatSkillLevelSetter is implemented by a transport that can lower an added
+// skill for this chat, from its next command.
+type ChatSkillLevelSetter interface {
+	// SetChatSkillLevels replaces the chat's own levels; nil or empty clears them.
+	SetChatSkillLevels(levels map[string]string) error
+}
 
 // CapabilityReporter is implemented by transports that can answer, WITHOUT
 // blocking or probing, which optional commands this session supports right
