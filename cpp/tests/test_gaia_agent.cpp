@@ -4997,7 +4997,7 @@ TEST(GaiaAgentTest, ASmallModelStartsWithAShortPromptAndAFewTools) {
             EXPECT_EQ(system.find(gone), std::string::npos) << gone << " isn't offered, yet the prompt names it";
         }
     }
-    EXPECT_LE(chars(sent("Qwen4-35B-A3B-GGUF", "hi")), 51000u);
+    EXPECT_LE(chars(sent("Qwen4-35B-A3B-GGUF", "hi")), 46000u);
 }
 
 // Held back is not gone: the request that needs a tool is told its name and arguments.
