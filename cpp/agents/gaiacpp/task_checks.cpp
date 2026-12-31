@@ -1893,7 +1893,8 @@ bool programAction(const std::string& action) {
     // source file. Keep the edit itself conditional when its object
     // is the source, a project artifact or the proposed change.
     static const std::regex behaviorWithObject = detail::longTextRegex(
-        R"((?:retry\s*$|(?!(?:edit|modify|touch|rewrite|overwrite|refactor|rename|generate|create|write|)"
+        R"((?:retry(?:\s+(?:in|inside|within|under)(?:\s+the)?)?\s*$|)"
+        R"((?!(?:edit|modify|touch|rewrite|overwrite|refactor|rename|generate|create|write|)"
         R"(undo|revert|delay|wait|defer|postpone|hold|pause|ask|only|maybe|perhaps|please)\b))"
         R"((?!(?:if|when|after|before|once|unless|until)\b))"
         R"((?![\w-]+\s+(?:(?:an?|the|my|this|our|your)\s+)?(?:app|tests?|patch|code|comments?|edits?|changes?|source)\b))"
