@@ -77,6 +77,11 @@ GITHUB_ISSUE_PR_RE = re.compile(
     r"^https?://github\.com/([^/]+)/([^/]+)/(?:issues|pull)/(\d+)(?:[/?#].*)?$"
 )
 
+# A page of our own site. The docs under /docs/ are a separate site.
+SITE_PAGE_RE = re.compile(
+    r"^https://amd-gaia\.ai/(?!docs(?:/|$))([\w.-]+)/?(?:[?#].*)?$"
+)
+
 # Number of extra attempts for a result classified as "warning" (transient /
 # unverifiable), so a single blip doesn't need a whole extra CI run to clear.
 EXTERNAL_LINK_RETRIES = 2
@@ -218,6 +223,19 @@ def check_internal_link(
             continue
 
     return "broken", f"file not found: {clean_url}"
+
+
+def site_page_source(url: str, repo_root: Path) -> Optional[Path]:
+    """The source of an amd-gaia.ai page built from this checkout, if there is one."""
+    m = SITE_PAGE_RE.match(url)
+    if not m:
+        return None
+    pages = repo_root / "website" / "src" / "pages"
+    for suffix in (".astro", ".ts"):
+        source = pages / f"{m.group(1)}{suffix}"
+        if source.is_file():
+            return source
+    return None
 
 
 def github_api_equivalent(url: str) -> Optional[str]:
@@ -496,6 +514,12 @@ def check_links(
         checked = prefetch_github_refs(
             list(external_urls), os.environ.get("GITHUB_TOKEN")
         )
+
+        # A page added in the same change is not live until it merges.
+        for url in external_urls:
+            source = site_page_source(url, root)
+            if source:
+                checked[url] = ("ok", str(source.relative_to(root)))
 
         def _check(url: str) -> Tuple[str, str, str]:
             time.sleep(0.1)  # Basic rate limiting
