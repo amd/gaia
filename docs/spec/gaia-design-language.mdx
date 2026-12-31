@@ -172,35 +172,28 @@ instantly.
 
 ## The website
 
-amd-gaia.ai is where people decide whether to install GAIA, not where they work
-with it, so it carries AMD's brand rather than the assistant's working palette.
-It is **dark-only**: black ground, white type, AMD red as the single accent, and
-AMD orange for release candidates and nothing else.
+amd-gaia.ai is where people decide whether to install GAIA. It is **dark-only**:
+black ground, white type, and brass as the single accent, so the site and the
+desktop app look like one product.
 
 | Role | Value | Used for |
 |---|---|---|
 | Canvas | Black `#000000` | The page, and the starfield behind it |
-| Brand red | AMD red `#ED1C24` | Display-size type, the wordmark mark, section rules, the starfield's haze |
-| Accent | Lifted red `#FF4B51` | Links, small marks, the focus ring, the code panel's `$` |
-| Accent fill | Deep red `#D3121A` | The one filled primary action |
-| Release candidate | AMD orange `#F26522` | RC badges and the RC line under the download |
+| Accent | Brass `#D9B77C` | The headline, links, small marks, section rules, the focus ring, the code panel's `$` |
+| Accent hover | Pale brass `#E7D1AB` | Hover states, and release candidates |
+| Accent fill | Brass `#D9B77C` | The one filled primary action, with dark text |
 
-AMD red `#ED1C24` measures **4.01:1** on the raised surfaces, below the 4.5:1 text
-floor, so it is held to the 3:1 large-text floor and used only at display size.
-Text-size red is lifted to `#FF4B51` instead. The filled button is
-deepened to `#D3121A`, which carries white at **5.42:1**; the brand red itself
-carries white at only 4.38:1.
-
-Red is the brand here, not a status. That does not break "a hue that carries a
-status meaning is not available for decoration": the site shows no status
-outside a code panel, and inside one, danger keeps its own `#F2787C`, a
-distinctly pinker red than the brand.
+Site brass `#D9B77C` measures **9.21:1** at its lowest on the site's surfaces. It is
+brighter than the app's own brass because it sits on black. The filled button
+carries `#20201E` text at **8.56:1**. Red is not used as an accent: on this page it
+read as an error.
 
 What still matches the other two surfaces: the roles and their floors, and the
 status hues inside a code panel (`cross-surface.test.ts` holds green, amber and
 danger equal to the Agent UI's). What does not: the accent, the grounds, and the
 typography — Antonio, a tall condensed face, for headings, buttons and figures,
 and Titillium Web for body text (it stands in for Klavika, AMD's licensed face).
+The GAIA logo is the pixel robot head, in its own fixed colours on every surface.
 The AMD logo is never drawn, imitated or used as a pattern; "AMD" appears as text.
 
 **Motion is allowed on the website, within limits.** The site has one ambient
@@ -209,8 +202,8 @@ settles to a cruise, and speeds up as the visitor scrolls. Its stars take natura
 colours and Hubble's diffraction spikes, and real Hubble galaxies and clusters turn
 slowly far behind them. On top of it go entrance and scroll reveals, a headline
 that resolves once on load out of old writing systems in date order (Ice Age signs
-to code) on the starfield's own braking clock, a red glow on the primary action and
-a slow one on the hero's red phrase, and a breathing dot on the release-candidate line.
+to code) on the starfield's own braking clock, a brass glow on the primary action and
+a slow one on the hero's brass phrase, and a breathing dot on the release-candidate line.
 Nothing else moves. Every one of these stops under `prefers-reduced-motion`,
 which gets a single static frame, and the footer carries a control that pauses
 the background, the glow and the dot for good, and settles a headline still resolving. Below the hero the field dims, so body text
@@ -222,7 +215,7 @@ never sits on a full-strength streak. The "no glow" and
 The brand motif moves off green; **status does not**. Success stays green,
 warning amber, danger red, information blue. A terminal that paints a failed
 check in copper to stay on-brand is a worse terminal. The plan's "no green motif"
-governs the accent, mascot, and brand marks — not whether a passing check looks
+governs the accent and brand marks — not whether a passing check looks
 like a passing check.
 
 Status must never depend on colour alone. Every state carries a word or an icon
@@ -249,7 +242,7 @@ everywhere so a role cannot be legible in the browser and marginal in the termin
 |---|---|---|
 | Text | 4.5:1 | WCAG 2.1 AA body text |
 | Recessive text | 3.0:1 | WCAG AA large text; always duplicates something on the same row |
-| Chrome (rules, bar tracks, mascot) | 1.5:1 | Carries no information; only has to stay visible |
+| Chrome (rules, bar tracks) | 1.5:1 | Carries no information; only has to stay visible |
 | Text on a filled button | 4.5:1 | The pair covers the background, so it is judged against itself |
 
 Measured minimums for the roles above, against their own canvas and raised

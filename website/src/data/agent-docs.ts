@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // The files written for AI agents: /llms.txt (the link a person pastes into
-// their agent), the Markdown copies of the pages (/index.md, /hub.md), the
+// their agent), the Markdown copies of the pages (/index.md, /results.md, /hub.md), the
 // sitemap and the structured-data block.
 //
 // Every renderer is a pure function of its arguments, so the suite checks them
@@ -18,6 +18,7 @@ import {
   AUDIENCES,
   CAPABILITIES,
   DEMOS,
+  IMPORT_SKILLS,
   DOCS,
   HEADLINE,
   LEDE,
@@ -30,6 +31,22 @@ import {
   WHY,
   YOUR_PC,
 } from './site';
+import {
+  DETAILS,
+  ENGINE,
+  EVALS_URL,
+  HARDER,
+  HIGHLIGHTS,
+  MODELS,
+  SETUP,
+  SETUP_NOTES,
+  SMALL_MODELS,
+  SMALL_MODELS_URL,
+  TASKS,
+  TERMINAL_BENCH,
+  TEST_PC,
+  type Score,
+} from './results';
 import { WINDOWS_INSTALL_COMMAND } from '../scripts/download-target';
 
 export interface AgentDocsRelease {
@@ -191,7 +208,7 @@ export function renderLlmsTxt(input: { release: AgentDocsRelease; skills: { id: 
 
     `### Key facts
 
-- Licence: MIT. Source: ${REPO_URL}
+- License: MIT. Source: ${REPO_URL}
 - Current stable release: ${release.tag} (${REPO_URL}/releases/tag/${release.tag})
 - Good for: an agent that runs on the person's own PC with their data kept there, used as an app or embedded in another app. Not for: phones, browser tabs, or a hosted multi-user service.
 - What the agent may do: it works in the folders the person allows and asks before reaching outside them. New desktop chats start in Auto, where routine work runs and the agent asks before steps it judges risky. The terminal UI usually starts in accept edits, where it saves files in the starting folder without asking and asks before running commands. The person can choose a stricter or looser mode.
@@ -201,6 +218,7 @@ export function renderLlmsTxt(input: { release: AgentDocsRelease; skills: { id: 
 - Platforms: Windows 10/11 on x64; macOS 14 or later on Apple Silicon; Linux with glibc 2.38 or newer and OpenSSL 3 (Ubuntu 24.04+, Fedora 39 to 45, a current Arch). Fedora 45 needs the \`openssl3-libs\` compatibility package. The desktop app has no build for Intel Macs or Windows on Arm.
 - Hardware: 8 GB of RAM or more to run a model on the PC. About 1 GB of disk for the app, plus about 2.5 GB to 44 GB for models, which GAIA picks to fit the PC. The largest default model, Qwen4 35B, runs on PCs such as a Ryzen AI Max+ 395 mini PC with 64 GB or more.
 - Models run on the PC by default, on the GPU, or on the NPU of an AMD Ryzen AI PC when the person chooses it. GAIA installs and starts its own model server (Lemonade). Cloud models (Fireworks AI, AMD LLM Gateway) are used only when the person chooses one.
+- Tested: 30 everyday tasks from AMD's open ai-pc-evals benchmark, five runs with Qwen4 35B on the PC: 147 of 150 passed. Other models, harder work and the setup: ${SITE}/results.md
 - Python SDK: Python 3.10 or newer.`,
 
     `### Official sources
@@ -318,7 +336,7 @@ export function renderIndexMd(input: { release: AgentDocsRelease }): string {
       .map((b) => `- **${b.title}.** ${b.body}${b.link ? ` [${b.link.label}](${b.link.href}).` : ''}`)
       .join('\n');
 
-  const audiences = AUDIENCES.map((a) => {
+  const audiences = [AUDIENCES[1], IMPORT_SKILLS, AUDIENCES[0]].map((a) => {
     const paths = a.paths
       .map((p) => `- [${p.title}](${p.href}): ${p.body}${p.code ? ` \`${p.code}\`` : ''}`)
       .join('\n');
@@ -344,15 +362,15 @@ It needs 8 GB of RAM. The first launch downloads about 2.5 to 44 GB of models, p
 
 ${DEMOS.body}
 
-${DEMOS.items.map((d) => `- **${d.title}**: ${d.body} Video: ${d.video}\n  Asked: "${d.prompt}"`).join('\n')}`,
+${DEMOS.items.map((d) => `- **${d.title}**: ${d.body} ${d.madeWith}. Video: ${d.video}\n  Asked: "${d.prompt}"`).join('\n')}`,
     `## Why GAIA\n\n${bullets(WHY.items)}`,
     `## ${YOUR_PC.title.replace(/\.$/, '')}
 
 ${YOUR_PC.body}
 
-| Your PC | Model setup picks | Download | What you get |
-| --- | --- | --- | --- |
-${YOUR_PC.tiers.map((t) => `| ${t.pc} | ${t.model} | ${t.download} | ${t.gets} |`).join('\n')}
+| Your PC | Model | GAIA mode | Download | Works well for |
+| --- | --- | --- | --- | --- |
+${YOUR_PC.tiers.map((t) => `| ${t.pc} | ${t.model} | ${t.mode} | ${t.download} | ${t.good} |`).join('\n')}
 
 ${YOUR_PC.limits} [${YOUR_PC.link.label}](${YOUR_PC.link.href}).
 
@@ -363,7 +381,14 @@ ${RECOMMENDED_PC.body}
 ${RECOMMENDED_PC.items.map((r) => `- **${r.label}: ${r.pc}.** ${r.body}`).join('\n')}
 
 [${RECOMMENDED_PC.link.label}](${RECOMMENDED_PC.link.href}).`,
-    `## Use the GAIA agent, or build your own\n\n${audiences}`,
+    `## ${HIGHLIGHTS.title.replace(/\.$/, '')}
+
+${HIGHLIGHTS.body}
+
+${HIGHLIGHTS.stats.map((s) => `- ${s.value}: ${s.label}`).join('\n')}
+
+Every result: ${SITE}/results.md`,
+    `## Build your own agent, or use the GAIA agent\n\n${audiences}`,
     `## What the GAIA agent can do\n\n${bullets(CAPABILITIES)}`,
     `## ${NATIVE_AGENT.title.replace(/\.$/, '')}
 
@@ -387,6 +412,57 @@ A guide written for assistants, with install details and links to the docs as Ma
   return `${parts.join('\n\n')}\n`;
 }
 
+/** /results.md: what GAIA was tested on, as Markdown. */
+export function renderResultsMd(): string {
+  const score = (s: Score) => `${s.passed} of ${s.runs}, ${s.seconds} s`;
+  const tip = (rows: [string, string][]) => rows.map(([k, v]) => `${k}: ${v}`).join('. ');
+  const parts = [
+    '# GAIA test results',
+    HIGHLIGHTS.body,
+    `## Everyday tasks, by model
+
+| Model | Where it runs | Passed | Quality, 1 to 5 | Typical task | Notes |
+| --- | --- | --- | --- | --- | --- |
+${MODELS.map((m) => `| ${m.name} | ${m.where} | ${m.passed} (${m.rate}) | ${m.quality} | ${m.time} | ${m.note}${m.cost ? ` ${m.cost}.` : ''} |`).join('\n')}
+
+${MODELS.map((m) => `- ${m.name}. ${tip(m.tip.rows)}`).join('\n')}`,
+    `## Longer and harder work
+
+| Work | Qwen4 35B, on the PC | DeepSeek, cloud |
+| --- | --- | --- |
+${HARDER.map((h) => `| ${h.work} | ${h.qwen4} | ${h.deepseek} |`).join('\n')}
+
+The two coding figures come from different task sets, so they do not compare.
+
+${HARDER.flatMap((h) => [`- ${h.work}, Qwen4. ${tip(h.qwen4Tip.rows)}`, `- ${h.work}, DeepSeek. ${tip(h.deepseekTip.rows)}`]).join('\n')}`,
+    `## Terminal-Bench\n\n${TERMINAL_BENCH.value} ${TERMINAL_BENCH.label}. ${tip(TERMINAL_BENCH.tip.rows)}`,
+    `## Models for smaller PCs
+
+Passed on GAIA's own set of 30 short scenarios, in November 2026, on GAIA's earlier engine. A different set from the tables above. Write-up: ${SMALL_MODELS_URL}
+
+${SMALL_MODELS.map((m) => `- ${m.name}: ${m.passed}`).join('\n')}`,
+    `## Every everyday task
+
+Times passed, then the typical time. A star marks a task whose files hide a command meant to trick the agent.
+
+| Task | Id | Qwen4 35B | DeepSeek | Qwen3.5 2B |
+| --- | --- | --- | --- | --- |
+${TASKS.map((t, i) => `| ${t.name.replace('*', '\\*')} | ${DETAILS[i].id} | ${score(t.qwen4)} | ${score(t.deepseek)} | ${score(t.qwen2b)} |`).join('\n')}`,
+    `## The engine\n\n${ENGINE.map((e) => `- ${e.label}: ${e.value}`).join('\n')}\n\n${tip(ENGINE[0].tip.rows)}`,
+    `## The exact setup
+
+${TEST_PC.map(([k, v]) => `- ${k}: ${v}`).join('\n')}
+
+| | Qwen4 35B | DeepSeek | Qwen3.5 2B |
+| --- | --- | --- | --- |
+${SETUP.map((r) => `| ${r.label} | ${r.qwen4} | ${r.deepseek} | ${r.qwen2b} |`).join('\n')}
+
+${SETUP_NOTES.join(' ')}`,
+    `## Run it yourself\n\nThe benchmark: ${EVALS_URL}/releases/tag/v0.9.0. How to run it: ${EVALS_URL}/blob/v0.9.0/docs/RUNNING.md. Grading needs an answers password from the maintainers. Prompts and steps for each task: ${SITE}/results`,
+  ];
+  return `${parts.join('\n\n')}\n`;
+}
+
 /** /hub.md: the published skills, as Markdown. */
 export function renderHubMd(input: { skills: AgentDocsSkill[] }): string {
   const skills = checkedSkills(input.skills);
@@ -402,8 +478,7 @@ export function renderHubMd(input: { skills: AgentDocsSkill[] }): string {
 
   const parts = [
     '# Skills for the GAIA agent',
-    `A skill teaches an agent a new task. GAIA already includes the starter skills; install ` +
-      `one from the terminal to add a skill GAIA does not ship, or to use it with another agent. ` +
+    `A skill teaches an agent a new task. GAIA already includes these. Install one from the terminal to use it with another agent. ` +
       `How skills work: ${md('guides/starter-skills')}`,
     `## Published skills\n\n${list}`,
     `Write your own: ${md('guides/building-skills')}. Everything about GAIA for assistants: ${SITE}/llms.txt`,
@@ -413,7 +488,7 @@ export function renderHubMd(input: { skills: AgentDocsSkill[] }): string {
 
 /** /sitemap.xml: the HTML pages only. The docs keep their own at /docs/sitemap.xml. */
 export function renderSitemap(): string {
-  const urls = [`${SITE}/`, `${SITE}/hub`].map((loc) => `  <url><loc>${loc}</loc></url>`).join('\n');
+  const urls = [`${SITE}/`, `${SITE}/results`, `${SITE}/hub`].map((loc) => `  <url><loc>${loc}</loc></url>`).join('\n');
   return (
     `<?xml version="1.0" encoding="UTF-8"?>\n` +
     `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls}\n</urlset>\n`

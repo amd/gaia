@@ -15,9 +15,11 @@ import {
   renderIndexMd,
   renderJsonLd,
   renderLlmsTxt,
+  renderResultsMd,
   renderSitemap,
   sanitizeSkillDescription,
 } from './agent-docs';
+import { DETAILS, HARDER, MODELS, SETUP, TASKS, TERMINAL_BENCH } from './results';
 import { AGENT_GUIDE, AGENT_GUIDE_MD, AGENT_PROMPT, AUDIENCES, CAPABILITIES, LEDE, RECOMMENDED_PC, SUMMARY, UNIX_INSTALL_COMMAND } from './site';
 import { WINDOWS_INSTALL_COMMAND } from '../scripts/download-target';
 
@@ -208,6 +210,28 @@ describe('/index.md', () => {
   });
 });
 
+describe('/results.md', () => {
+  const md = renderResultsMd();
+
+  it('carries every score, task and setup detail the page shows', () => {
+    for (const m of MODELS) expect(md).toContain(`${m.passed} (${m.rate})`);
+    for (const h of HARDER) expect(md).toContain(`| ${h.work} | ${h.qwen4} | ${h.deepseek} |`);
+    for (const d of DETAILS) expect(md).toContain(`| ${d.id} |`);
+    for (const r of SETUP) expect(md).toContain(`| ${r.label} | ${r.qwen4} |`);
+    expect(md).toContain(TERMINAL_BENCH.value);
+  });
+
+  it('agrees with the per-task counts, as /llms.txt and /index.md do', () => {
+    const passed = TASKS.reduce((n, t) => n + t.qwen4.passed, 0);
+    const runs = TASKS.reduce((n, t) => n + t.qwen4.runs, 0);
+    for (const text of [md, llms, renderIndexMd({ release })]) expect(text).toContain(`${passed} of ${runs}`);
+  });
+
+  it('names no personal folder', () => {
+    expect(md + JSON.stringify(DETAILS)).not.toMatch(/[A-Z]:\\+Users/i);
+  });
+});
+
 describe('/hub.md', () => {
   it('lists each skill with its install command', () => {
     const page = renderHubMd({ skills });
@@ -242,6 +266,7 @@ describe('/sitemap.xml', () => {
     expect(xml.startsWith('<?xml version="1.0" encoding="UTF-8"?>')).toBe(true);
     expect([...xml.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1])).toEqual([
       'https://amd-gaia.ai/',
+      'https://amd-gaia.ai/results',
       'https://amd-gaia.ai/hub',
     ]);
   });
@@ -297,13 +322,15 @@ describe('static server config', () => {
     // `serve` matches header rules against the file it serves, not the URL.
     expect(headerFor('index.html', 'Link')).toContain('</llms.txt>; rel="describedby"');
     expect(headerFor('index.html', 'Link')).toContain('</index.md>; rel="alternate"; type="text/markdown"');
+    expect(headerFor('results/index.html', 'Link')).toContain('</results.md>; rel="alternate"; type="text/markdown"');
     expect(headerFor('hub/index.html', 'Link')).toContain('</hub.md>; rel="alternate"; type="text/markdown"');
   });
 
   it('points each Markdown copy back at its page, so search engines index the page', () => {
     expect(headerFor('index.md', 'Link')).toBe('<https://amd-gaia.ai/>; rel="canonical"');
+    expect(headerFor('results.md', 'Link')).toBe('<https://amd-gaia.ai/results>; rel="canonical"');
     expect(headerFor('hub.md', 'Link')).toBe('<https://amd-gaia.ai/hub>; rel="canonical"');
-    for (const file of ['index.md', 'hub.md', 'llms.txt']) {
+    for (const file of ['index.md', 'results.md', 'hub.md', 'llms.txt']) {
       expect(headerFor(file, 'X-Content-Type-Options')).toBe('nosniff');
     }
   });

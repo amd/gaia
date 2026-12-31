@@ -44,8 +44,7 @@ export interface ReleaseStats {
   releases: ReleaseSummary[];
   // Main releases only: an RC is a preview of a release, not one.
   totalReleaseCount: number;
-  // Sum of download_count across every release asset the API returns,
-  // INCLUDING sub-package/prerelease tags — a download counts regardless of
+  // Installable downloads across every release, INCLUDING sub-package/prerelease tags — a download counts regardless of
   // which tag it shipped under. This is a deliberate asymmetry with
   // `releases`/`totalReleaseCount` (main tags only): don't "fix" it into
   // false consistency.
@@ -216,15 +215,15 @@ export interface ReleaseCandidate {
 // package families follow INSTALLER_CTA_LABELS (src/scripts/download-target.ts).
 // Raw terminal binaries and the wheel are one click away on the release page.
 const RC_DOWNLOADS: { label: string; match: RegExp }[] = [
-  { label: 'Windows — desktop app, terminal, or both (.exe)', match: /^gaia-\d[^/]*-win-x64-setup\.exe$/ },
-  { label: 'Windows — desktop app only (.exe)', match: /^gaia-agent-ui-.+-x64-setup\.exe$/ },
-  { label: 'macOS (Apple Silicon) — desktop app (.dmg)', match: /^gaia-agent-ui-.+-arm64\.dmg$/ },
-  { label: 'macOS (Apple Silicon) — terminal app (.pkg)', match: /^gaia-\d[^/]*-darwin-arm64\.pkg$/ },
-  { label: 'macOS (Intel) — terminal app (.pkg)', match: /^gaia-\d[^/]*-darwin-x64\.pkg$/ },
-  { label: 'Linux — desktop app (.AppImage)', match: /^gaia-agent-ui-.+-x86_64\.AppImage$/ },
-  { label: 'Debian / Ubuntu — desktop app (.deb)', match: /^gaia-agent-ui-.+-amd64\.deb$/ },
-  { label: 'Debian / Ubuntu — terminal app (.deb)', match: /^gaia_\d[^/]*_amd64\.deb$/ },
-  { label: 'Fedora / RHEL / SUSE — terminal app (.rpm)', match: /^gaia-\d[^/]*\.x86_64\.rpm$/ },
+  { label: 'Windows: desktop app, terminal, or both (.exe)', match: /^gaia-\d[^/]*-win-x64-setup\.exe$/ },
+  { label: 'Windows: desktop app only (.exe)', match: /^gaia-agent-ui-.+-x64-setup\.exe$/ },
+  { label: 'macOS (Apple Silicon): desktop app (.dmg)', match: /^gaia-agent-ui-.+-arm64\.dmg$/ },
+  { label: 'macOS (Apple Silicon): terminal app (.pkg)', match: /^gaia-\d[^/]*-darwin-arm64\.pkg$/ },
+  { label: 'macOS (Intel): terminal app (.pkg)', match: /^gaia-\d[^/]*-darwin-x64\.pkg$/ },
+  { label: 'Linux: desktop app (.AppImage)', match: /^gaia-agent-ui-.+-x86_64\.AppImage$/ },
+  { label: 'Debian / Ubuntu: desktop app (.deb)', match: /^gaia-agent-ui-.+-amd64\.deb$/ },
+  { label: 'Debian / Ubuntu: terminal app (.deb)', match: /^gaia_\d[^/]*_amd64\.deb$/ },
+  { label: 'Fedora / RHEL / SUSE: terminal app (.rpm)', match: /^gaia-\d[^/]*\.x86_64\.rpm$/ },
 ];
 
 // Numeric parts of a main tag ("v0.24.1" or "v0.15.4.1"), padded to four so
@@ -629,8 +628,8 @@ export async function getReleaseStats(): Promise<ReleaseStats> {
     const latest = latestStable(all);
     return {
       releases: streamReleases(all),
-      totalReleaseCount: nonDraft.filter((r) => isMainReleaseTag(r.tag_name)).length,
-      totalDownloadCount: sumAssetDownloads(nonDraft.flatMap((r) => r.assets)),
+      totalReleaseCount: nonDraft.filter((r) => !r.prerelease && isMainReleaseTag(r.tag_name)).length,
+      totalDownloadCount: sumInstallDownloads(nonDraft.flatMap((r) => r.assets)),
       latestRelease: latest
         ? { tag: latest.tag_name, installDownloads: sumInstallDownloads(latest.assets) }
         : null,

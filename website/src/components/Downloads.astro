@@ -263,7 +263,7 @@ const DOWNLOAD_ICON = `<svg class="h-4 w-4 flex-none" fill="none" stroke="curren
               >
                 <span class="text-g-accent-text" aria-hidden="true">↓</span>
                 <span>
-                  {PLATFORM_LABELS['win-x64']} — Installer (.exe) · {formatBytes(windowsSetup.sizeBytes)}
+                  {PLATFORM_LABELS['win-x64']}: Installer (.exe) · {formatBytes(windowsSetup.sizeBytes)}
                 </span>
               </a>
             </li>
@@ -285,7 +285,7 @@ const DOWNLOAD_ICON = `<svg class="h-4 w-4 flex-none" fill="none" stroke="curren
                 >
                   <span class="text-g-accent-text" aria-hidden="true">↓</span>
                   <span>
-                    {PLATFORM_LABELS[row.platform]} — {desktopListLabel(row.platform)} ·{' '}
+                    {PLATFORM_LABELS[row.platform]}: {desktopListLabel(row.platform)} ·{' '}
                     {formatBytes(row.artifact.sizeBytes)}
                   </span>
                 </a>
@@ -299,7 +299,7 @@ const DOWNLOAD_ICON = `<svg class="h-4 w-4 flex-none" fill="none" stroke="curren
                 >
                   <span class="text-g-accent-text" aria-hidden="true">↓</span>
                   <span>
-                    {PLATFORM_LABELS[row.platform]} — {row.label} · {formatBytes(row.artifact.sizeBytes)}
+                    {PLATFORM_LABELS[row.platform]}: {row.label} · {formatBytes(row.artifact.sizeBytes)}
                   </span>
                 </a>
               </li>

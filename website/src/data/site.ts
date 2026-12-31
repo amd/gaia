@@ -61,8 +61,8 @@ export interface Audience {
 export const AUDIENCES: Audience[] = [
   {
     id: 'use',
-    title: 'Use GAIA',
-    lede: 'Install the ready-made GAIA agent and give it work over your files, data and code.',
+    title: 'Use the GAIA agent',
+    lede: 'No building needed. Install it and ask it to work on your files, documents and code.',
     paths: [
       {
         title: 'Desktop app guide',
@@ -77,7 +77,7 @@ export const AUDIENCES: Audience[] = [
       },
       {
         title: 'Ready-made skills',
-        body: 'Add a published skill to teach the agent a new task. Each one is signed and checked on install.',
+        body: 'GAIA comes with the skills AMD publishes. Install one to use it with another agent. Each is signed and checked on install.',
         code: 'gaia skill install <name>',
         href: `${SITE}/hub`,
       },
@@ -85,30 +85,58 @@ export const AUDIENCES: Audience[] = [
   },
   {
     id: 'build',
-    title: 'Build with GAIA',
-    lede: 'Make your own agent, or put one inside your app, with the skills, tests and SDKs that built the GAIA agent.',
+    title: 'Build it yourself',
+    lede: 'Prefer to write it yourself? Start with one of these.',
     paths: [
       {
-        title: 'Skills',
-        body: 'Teach an agent a new task with a SKILL.md file. No code required.',
+        title: 'Write a skill',
+        body: 'A skill is a text file, SKILL.md, that teaches the agent a new task. You do not need to write code.',
         code: 'gaia skill create <name>',
         href: `${DOCS}/guides/building-skills`,
       },
       {
         title: 'Python and C++ SDKs',
-        body: 'A base agent class that runs the tool loop, state and error recovery. A minimal agent is a prompt and some tools.',
+        body: 'Write your own agent from a prompt and a few tools. The SDK runs the loop and handles errors.',
         code: 'pip install amd-gaia',
         href: `${DOCS}/sdk`,
       },
       {
         title: 'Embed it in your own app',
-        body: 'Run gaiacpp, the native agent, beside your app and call it from any OpenAI client or over MCP. It adds about 10 MB to your download.',
-        code: 'gaiacpp serve --server-key-env SERVE_KEY',
+        body: 'Run gaiacpp, the native agent, next to your app and call it from any OpenAI client. It adds about 10 MB to your download. Replace my-key with your own key. This is the macOS, Linux and Git Bash form.',
+        code: 'SERVE_KEY=my-key gaiacpp serve --server-key-env SERVE_KEY',
         href: `${DOCS}/guides/embed`,
       },
     ],
   },
 ];
+
+// Skills written for other agents use the same SKILL.md file. All three commands
+// were run against the published package; code in a skill is refused by default.
+export const IMPORT_SKILLS: Audience = {
+  id: 'import-skills',
+  title: 'Bring skills you already have',
+  lede: 'GAIA uses the same SKILL.md format as Claude Code, Codex and other agents, so you can add their skills too.',
+  paths: [
+    {
+      title: 'From a GitHub link',
+      body: 'Link to a whole repository or one skill folder. GAIA shows you what is in it before adding anything.',
+      code: 'gaia skill add https://github.com/anthropics/skills/tree/main/skills/internal-comms',
+      href: `${DOCS}/guides/starter-skills#add-skills-from-a-link`,
+    },
+    {
+      title: 'From a folder on your PC',
+      body: 'Point to the folder that holds the SKILL.md file.',
+      code: 'gaia skill import ~/.claude/skills/my-skill',
+      href: `${DOCS}/guides/starter-skills#from-a-checkout-or-a-local-folder`,
+    },
+    {
+      title: 'From a zip file',
+      body: 'Use a file on your PC or an https link to one. GAIA checks every skill first and leaves out any that contain code unless you allow it.',
+      code: 'gaia skill import my-skill.zip',
+      href: `${DOCS}/guides/starter-skills#add-skills-from-a-link`,
+    },
+  ],
+};
 
 export interface Bullet {
   title: string;
@@ -123,11 +151,11 @@ export const WHY = {
   items: [
     {
       title: 'Private by default',
-      body: 'With a local model, your chats and documents stay on your PC. There is no usage tracking, and one setting blocks cloud models. Once set up, everything but the web, mail and calendar works offline.',
+      body: 'With a local model, your chats and documents stay on your PC. There is no usage tracking, and one setting blocks cloud models. After setup it works offline, except for the web, mail and calendar.',
     },
     {
-      title: 'No meter running',
-      body: 'A local model has no message limit, no subscription and no price per word. Leave it on a long job without watching a bill.',
+      title: 'No usage fees',
+      body: 'A local model has no message limits and no subscription, and you do not pay per use.',
     },
     {
       title: 'Runs on the PC you have',
@@ -135,16 +163,16 @@ export const WHY = {
     },
     {
       title: 'Sets itself up',
-      body: 'No API key to find. Setup picks a model that fits your memory, downloads it and runs it on your PC with',
+      body: 'You do not need an API key. Setup picks a model that fits your memory, downloads it and runs it on your PC with',
       link: { label: 'Lemonade', href: 'https://lemonade-server.ai/', emoji: '🍋' },
     },
     {
-      title: 'Asks when it matters',
-      body: 'In the desktop app, routine work runs, and GAIA asks before steps it judges risky, such as deleting data or sending a message. Smaller models ask more often. You choose how strict it is.',
+      title: 'Asks before risky steps',
+      body: 'In the desktop app, GAIA does routine work on its own and asks you first before risky steps, such as deleting data or sending a message. Smaller models ask more often. You can change this in Settings.',
     },
     {
-      title: 'Yours to open up',
-      body: 'MIT-licensed and developed in public. Read how it works, change it, teach it new skills or put it inside your own app.',
+      title: 'Open source',
+      body: 'GAIA has an MIT license and is developed in public. You can read the code, change it, add skills or use it in your own app.',
     },
   ] as Bullet[],
 };
@@ -152,42 +180,49 @@ export const WHY = {
 export interface PcTier {
   pc: string;
   model: string;
+  /** GAIA's mode on that PC, and what it turns on. */
+  mode: string;
   download: string;
-  gets: string;
+  good: string;
 }
 
 // What setup picks, from docs/reference/cli.mdx "Choosing models" and the
 // download sizes in docs/guides/install.mdx. What starts switched off comes
-// from src/gaia/harness_modes.json. 18 and 20 GB are where model_fit.py's 10 GB
-// reserve for other apps stops Gemma fitting, and starts to let it.
+// from src/gaia/harness_modes.json. `good` lists only work the model passed in
+// tests: Qwen4 and Qwen3.5 2B on /results, Gemma in
+// tests/fixtures/eval_baselines/gaia-flagship and small_models_2026-11.md.
 export const YOUR_PC = {
   title: 'What to expect on your PC.',
   body:
-    'Setup picks the model for you, and you can change it. A graphics card with its own memory can change the pick.',
+    'Setup picks a model that fits your memory and turns on the parts of GAIA that model can handle. You can change both.',
   tiers: [
     {
-      pc: '8 to 18 GB of RAM',
+      pc: '8 or 16 GB of RAM',
       model: 'Qwen3.5 2B',
+      mode: 'Light: chat, files and the web',
       download: 'About 2.5 GB',
-      gets: 'Chat, files, code and the web. Good for short, simple jobs. Memory and document search start switched off.',
+      good: 'Summarizing a short report, finding facts on a web page, and simple questions about a small sales file. It passed about one in three of our everyday test runs, so check its answers. It is too small for coding and large spreadsheets.',
     },
     {
-      pc: '20 GB of RAM or more',
+      pc: '32 GB of RAM',
       model: 'Gemma 4 E4B',
+      mode: 'Balanced: adds document search, reading pictures, memory and skills',
       download: 'About 6 GB',
-      gets: 'Adds answers from your documents, pictures it can read, memory and skills.',
+      good: 'Answering questions from your documents, including long ones, looking things up on the web, and reading text in pictures.',
     },
     {
-      pc: '64 GB or more with a large integrated GPU, such as Ryzen™ AI Max, or a 48 GB graphics card',
+      pc: '64 or 128 GB of RAM, with a large integrated GPU such as Ryzen™ AI Max',
       model: 'Qwen4 35B',
+      mode: 'Full: everything, including mail, calendar and helper agents',
       download: 'About 44 GB',
-      gets: 'Adds mail, calendar and spreadsheets, and suits longer jobs, like the two in the videos.',
+      good: 'Cleaning up spreadsheets, fixing code, working through long documents, and building simple websites like the ones in the videos. For long office jobs, such as a full workbook or slide deck, use a cloud model.',
     },
   ] as PcTier[],
   limits:
-    'A model on your PC is usually slower and less capable than the largest cloud models, and small models make more mistakes, ' +
-    'so check answers that matter. For a harder job you can choose a cloud model with your own key. Your chat then goes to that ' +
-    'provider, and GAIA only switches when you do.',
+    'A 24 GB PC gets the same as a 32 GB one. A 64 GB PC without a large integrated GPU gets Gemma 4 E4B, and a graphics card ' +
+    'with its own memory can change the model. Local models are usually slower and less capable than the largest cloud ' +
+    'models, and small ones make more mistakes, so check answers that matter. You can also use a cloud model with your own key. ' +
+    'Your chat then goes to that provider. GAIA never switches to a cloud model unless you choose one.',
   link: { label: 'Local and cloud models', href: `${DOCS}/guides/ai-providers` },
 };
 
@@ -200,12 +235,12 @@ export const RECOMMENDED_PC = {
     {
       label: 'Best',
       pc: 'Ryzen™ AI Max+ 395 mini PC with 128 GB',
-      body: 'The kind of PC both videos ran on. It runs Qwen4 35B with the most room for long chats, big documents and your other apps.',
+      body: 'The PC in both videos and in our tests. It runs Qwen4 35B with the most room for long chats, big documents and your other apps.',
     },
     {
       label: 'Good',
       pc: 'Ryzen™ AI Max PC with 64 GB',
-      body: 'Runs the same model with less room for long chats. The GPU needs about 42 GB of the memory.',
+      body: 'Runs the same model with less room for long chats. The GPU needs about 42 GB of the memory. You may have to raise its share first.',
     },
     {
       label: 'Everyday',
@@ -228,7 +263,7 @@ export const CAPABILITIES: Bullet[] = [
   },
   {
     title: 'Works on your files and code',
-    body: 'Reads, edits and runs commands in the folders you allow. Reaching outside them asks first.',
+    body: 'Reads, edits and runs commands in the folders you allow. In a chat, it asks before it reaches outside them, unless you give it full access.',
   },
   {
     title: 'Looks things up on the web',
@@ -240,7 +275,7 @@ export const CAPABILITIES: Bullet[] = [
   },
   {
     title: 'More with a larger model',
-    body: 'Mail, calendar and spreadsheets work with a large local model or a cloud model.',
+    body: 'Mail, calendar and large spreadsheets need a large local model or a cloud model.',
   },
   {
     title: 'Shows its work',
@@ -253,28 +288,32 @@ export interface Demo {
   /** The first message, word for word. */
   prompt: string;
   body: string;
+  /** Which build of the model made it, as the video itself shows. */
+  madeWith: string;
   video: string;
   poster: string;
 }
 
-// Filmed on GAIA v0.28.2 with Qwen4-35B-A3B on a Strix Halo PC (128 GB); waiting is sped up and labelled in the videos.
+// Filmed on GAIA v0.28.2 on a Strix Halo PC (128 GB); waiting is sped up and labelled in the videos.
 export const DEMOS = {
-  title: 'Ask in plain words. Watch it work.',
-  body: 'Two real jobs, done by a local model (Qwen4 35B) on one Ryzen™ AI Max PC with 128 GB of memory. Waiting is sped up, and the videos say by how much. Smaller PCs run smaller models, which suit shorter jobs.',
+  title: 'See what GAIA can do.',
+  body: 'GAIA v0.28.2 did both jobs with Qwen4 35B, a model running on the PC itself: a Ryzen™ AI Max+ 395 with 128 GB. Waiting is sped up, and the videos show by how much. Smaller PCs run smaller models, which suit shorter jobs.',
   items: [
     {
       title: 'A solar system you can fly through',
       prompt:
         'Build me a 3D solar system that looks like the opening of a space movie. Fly me past the planets with some chill space music, then let me explore on my own. Make it gorgeous, and show me when it\'s ready!',
       body: 'One message, 11 minutes. GAIA wrote the page and its music, watched its own tour in the built-in browser and fixed the timing.',
+      madeWith: 'Made with Qwen4 35B on Loom, an experimental option you can choose',
       video: 'https://assets.amd-gaia.ai/videos/solar-system.mp4',
       poster: '/demos/solar-system.jpg',
     },
     {
       title: "A coffee shop's website, tested like a customer",
-      prompt: 
+      prompt:
         "Build a one-page website for Harbor Coffee from the files in this folder: our story, the full menu, and this month's best sellers. Make it warm and inviting, save it in a folder called site, then open it in the browser beside this chat.",
-      body: 'Two messages, a little over three minutes. GAIA read the notes, prices and sales, built the site, then clicked through it and added the menu it was missing.',
+      body: 'Two messages. GAIA read the notes, prices and sales, built the site, then clicked through it and added the menu it was missing.',
+      madeWith: 'Made with the standard Qwen4 35B',
       video: 'https://assets.amd-gaia.ai/videos/coffee-shop-website.mp4',
       poster: '/demos/coffee-shop.jpg',
     },
@@ -296,11 +335,11 @@ export const NATIVE_AGENT = {
   title: 'gaiacpp: the whole agent in under 35 MB.',
   body:
     'gaiacpp is the GAIA agent as one native program: files, shell, code, documents, web search and memory, ' +
-    'with no Python runtime. The memory it saves goes to your model and your other apps. The model and the ' +
+    'with no Python runtime. That leaves more memory for your model and your other apps. The model and the ' +
     'desktop window run separately and need their own.',
   stats: [
-    { value: '< 35 MB', label: 'The whole engine, on any platform' },
-    { value: '50 ms', label: 'To start and list its tools' },
+    { value: '< 35 MB', label: 'The engine, on every platform' },
+    { value: '< 50 ms', label: 'To start and list its tools' },
     { value: '17 MB', label: 'Median peak memory' },
     { value: '47 MB', label: 'Most it used in 388 tasks' },
   ] as Stat[],

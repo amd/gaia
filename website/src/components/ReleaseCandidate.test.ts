@@ -40,7 +40,7 @@ describe('ReleaseCandidate.astro', () => {
     expect(html.match(/<details/g)).toHaveLength(1);
     // Collapsed: `open` would put it on equal footing with the stable downloads.
     expect(html).not.toMatch(/<details[^>]*\sopen[\s>=]/);
-    expect(html).toMatch(/v0\.25\.0-rc1<\/span>\s*<span[^>]*>release candidate<span[^>]*> — try it early<\/span><\/span>/);
+    expect(html).toMatch(/v0\.25\.0-rc1<\/span>\s*<span[^>]*>release candidate<span[^>]*>: try it early<\/span><\/span>/);
 
     expect(html).toContain(`href="${CANDIDATE.downloads[0].url}"`);
     expect(html).toContain(`href="${CANDIDATE.htmlUrl}"`);

@@ -24,15 +24,18 @@ export function burstsFor(length: number, seed: number): Burst[] {
   for (let i = 0; shown < length; i++) {
     shown = Math.min(length, shown + 1 + Math.floor(hash(i + seed, 1) * 6));
     out.push({ shown, at });
-    at += 35 + hash(i + seed, 2) * 50 + (hash(i + seed, 3) > 0.92 ? 180 : 0);
+    at += 22 + hash(i + seed, 2) * 34 + (hash(i + seed, 3) > 0.92 ? 140 : 0);
   }
   return out;
 }
 
-/** Types `el` in. Returns a stop function that shows the rest at once. */
-export function mountTypewriter(el: HTMLElement): () => void {
+/** Types `el` in, then calls `done`. Returns a stop function that shows the rest at once. */
+export function mountTypewriter(el: HTMLElement, done: () => void = () => {}): () => void {
   const still = matchMedia('(prefers-reduced-motion: reduce)').matches || document.documentElement.dataset.motion === 'paused';
-  if (still || warpElapsed() >= ARRIVE_S) return () => {};
+  if (still || warpElapsed() >= ARRIVE_S) {
+    done();
+    return () => {};
+  }
 
   // Each text node becomes its typed part and a transparent rest.
   const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
@@ -76,6 +79,7 @@ export function mountTypewriter(el: HTMLElement): () => void {
       if (next > from) show(bursts[next - 1].shown);
     }
     if (next < bursts.length) raf = requestAnimationFrame(frame);
+    else done();
   };
   const stop = () => {
     cancelAnimationFrame(raf);

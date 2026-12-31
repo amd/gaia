@@ -30,11 +30,11 @@ On Windows, one installer offers the desktop app, the terminal, or both. The [in
 
 ## See it work
 
-Two real jobs, done by a local model (Qwen4 35B) on one Ryzen AI Max PC with 128 GB of memory. Waiting is sped up, and the videos say by how much. Smaller PCs run smaller models, which suit shorter jobs.
+GAIA v0.28.2 did both jobs with Qwen4 35B, a model running on the PC itself: a Ryzen AI Max+ 395 with 128 GB. Waiting is sped up, and the videos show by how much. Smaller PCs run smaller models, which suit shorter jobs.
 
 | [![A solar system you can fly through](https://raw.githubusercontent.com/amd/gaia/a6078f9b475512e1a88e0d9046d0465d9a776960/website/public/demos/solar-system.jpg)](https://assets.amd-gaia.ai/videos/solar-system.mp4) | [![A coffee shop's website](https://raw.githubusercontent.com/amd/gaia/a6078f9b475512e1a88e0d9046d0465d9a776960/website/public/demos/coffee-shop.jpg)](https://assets.amd-gaia.ai/videos/coffee-shop-website.mp4) |
 |---|---|
-| **[A solar system you can fly through](https://assets.amd-gaia.ai/videos/solar-system.mp4).** One message, 11 minutes. GAIA wrote the page and its music, watched its own tour and fixed the timing. | **[A coffee shop's website, tested like a customer](https://assets.amd-gaia.ai/videos/coffee-shop-website.mp4).** Two messages, a little over three minutes. GAIA built the site from a folder of notes, clicked through it and added the menu it was missing. |
+| **[A solar system you can fly through](https://assets.amd-gaia.ai/videos/solar-system.mp4).** One message, 11 minutes. GAIA wrote the page and its music, watched its own tour and fixed the timing. Made with Qwen4 35B on Loom, an experimental option you can choose. | **[A coffee shop's website, tested like a customer](https://assets.amd-gaia.ai/videos/coffee-shop-website.mp4).** Two messages. GAIA built the site from a folder of notes, clicked through it and added the menu it was missing. Made with the standard Qwen4 35B. |
 
 ---
 
@@ -42,24 +42,26 @@ Two real jobs, done by a local model (Qwen4 35B) on one Ryzen AI Max PC with 128
 
 | Reason | What it means |
 |---|---|
-| **Private by default** | With a local model, your chats and documents stay on your PC. There is no usage tracking, and one setting blocks cloud models. Once set up, everything but the web, mail and calendar works offline. |
-| **No meter running** | A local model has no message limit, no subscription and no price per word. |
+| **Private by default** | With a local model, your chats and documents stay on your PC. There is no usage tracking, and one setting blocks cloud models. After setup it works offline, except for the web, mail and calendar. |
+| **No usage fees** | A local model has no message limits and no subscription, and you do not pay per use. |
 | **Runs on the PC you have** | Windows, Linux or an Apple Silicon Mac, from 8 GB of RAM. You do not need an AMD processor or an NPU. If you have a Ryzen AI PC, GAIA can use its NPU too. |
-| **Sets itself up** | No API key to find. Setup picks a model that fits your memory, downloads it and runs it on your PC with [Lemonade](https://lemonade-server.ai/). |
-| **Asks when it matters** | In the desktop app, routine work runs, and GAIA asks before steps it judges risky, such as deleting data or sending a message. Smaller models ask more often. You choose how strict it is. |
-| **Yours to open up** | Read how it works, change it, teach it new skills or put it inside your own app. |
+| **Sets itself up** | You do not need an API key. Setup picks a model that fits your memory, downloads it and runs it on your PC with [Lemonade](https://lemonade-server.ai/). |
+| **Asks before risky steps** | In the desktop app, GAIA does routine work on its own and asks you first before risky steps, such as deleting data or sending a message. Smaller models ask more often. You can change this in Settings. |
+| **Open source** | You can read the code, change it, add skills or use it in your own app. |
 
 ## What to expect on your PC
 
-Setup picks the model for you, and you can change it. A graphics card with its own memory can change the pick.
+Setup picks a model that fits your memory and turns on the parts of GAIA that model can handle. You can change both.
 
-| Your PC | Model setup picks | Download | What you get |
-|---|---|---|---|
-| 8 to 18 GB of RAM | Qwen3.5 2B | About 2.5 GB | Chat, files, code and the web. Good for short, simple jobs. Memory and document search start switched off. |
-| 20 GB of RAM or more | Gemma 4 E4B | About 6 GB | Adds answers from your documents, pictures it can read, memory and skills. |
-| 64 GB or more with a large integrated GPU, such as Ryzen AI Max, or a 48 GB graphics card | Qwen4 35B | About 44 GB | Adds mail, calendar and spreadsheets, and suits longer jobs, like the two in the videos. |
+| Your PC | Model | GAIA mode | Download | Works well for |
+|---|---|---|---|---|
+| 8 or 16 GB of RAM | Qwen3.5 2B | Light: chat, files and the web | About 2.5 GB | Summarizing a short report, finding facts on a web page, and simple questions about a small sales file. It passed about one in three of our everyday test runs, so check its answers. It is too small for coding and large spreadsheets. |
+| 32 GB of RAM | Gemma 4 E4B | Balanced: adds document search, reading pictures, memory and skills | About 6 GB | Answering questions from your documents, including long ones, looking things up on the web, and reading text in pictures. |
+| 64 or 128 GB of RAM, with a large integrated GPU such as Ryzen AI Max | Qwen4 35B | Full: everything, including mail, calendar and helper agents | About 44 GB | Cleaning up spreadsheets, fixing code, working through long documents, and building simple websites like the ones in the videos. For long office jobs, such as a full workbook or slide deck, use a cloud model. |
 
-A model on your PC is usually slower and less capable than the largest cloud models, and small models make more mistakes, so check answers that matter. For a harder job you can choose a cloud model (Fireworks AI or the AMD LLM Gateway) with your own key. Your chat then goes to that provider, and GAIA only switches when you do. See [AI providers](docs/guides/ai-providers.mdx).
+In tests of 30 everyday tasks, run five times each, GAIA with Qwen4 35B on a PC passed 147 of 150 runs. [See every result](https://amd-gaia.ai/results), including smaller and cloud models.
+
+A 24 GB PC gets the same as a 32 GB one. A 64 GB PC without a large integrated GPU gets Gemma 4 E4B, and a graphics card with its own memory can change the model. Local models are usually slower and less capable than the largest cloud models, and small ones make more mistakes, so check answers that matter. You can also use a cloud model (Fireworks AI or the AMD LLM Gateway) with your own key. Your chat then goes to that provider. GAIA never switches to a cloud model unless you choose one. See [AI providers](docs/guides/ai-providers.mdx).
 
 To block cloud models entirely, run `gaia config set network_policy local_ai_only`.
 
@@ -71,8 +73,8 @@ You can start on the PC you have. If you are choosing one for local AI, look for
 
 | | PC | Why |
 |---|---|---|
-| **Best** | Ryzen AI Max+ 395 mini PC with 128 GB | The kind of PC both videos ran on. It runs Qwen4 35B with the most room for long chats, big documents and your other apps. |
-| **Good** | Ryzen AI Max PC with 64 GB | Runs the same model with less room for long chats. The GPU needs about 42 GB of the memory ([give it more](https://amd-gaia.ai/docs/guides/ai-providers#give-the-gpu-more-memory)). |
+| **Best** | Ryzen AI Max+ 395 mini PC with 128 GB | The PC in both videos and in our tests. It runs Qwen4 35B with the most room for long chats, big documents and your other apps. |
+| **Good** | Ryzen AI Max PC with 64 GB | Runs the same model with less room for long chats. The GPU needs about 42 GB of the memory. You may have to raise its share first ([how](https://amd-gaia.ai/docs/guides/ai-providers#give-the-gpu-more-memory)). |
 | **Everyday** | Any PC with 32 GB | Runs Gemma 4 E4B for questions, documents and shorter jobs, with memory left for your other apps. |
 
 ## What it can do
@@ -101,6 +103,26 @@ You can start on the PC you have. If you are choosing one for local AI, look for
 | **Test and improve an agent** with scored scenarios | [Agent evals](https://amd-gaia.ai/docs/guides/eval), [Composing skills](https://amd-gaia.ai/docs/guides/composing-skills) |
 
 ## Build with GAIA
+
+GAIA comes with a ready-made agent you can use right away. You can also build your own, with the same skills and SDKs we used to make it.
+
+**The easiest way is with Claude Code or Codex.** Paste this prompt into it, or into another coding agent:
+
+```text
+Read https://amd-gaia.ai/llms.txt and https://amd-gaia.ai/docs/guides/custom-agent.md, then help me build my first local GAIA agent. Ask me before running anything.
+```
+
+**Bring skills you already have.** GAIA uses the same `SKILL.md` format as Claude Code, Codex and other agents:
+
+```bash
+gaia skill add https://github.com/anthropics/skills/tree/main/skills/internal-comms   # a GitHub link
+gaia skill import ~/.claude/skills/my-skill                                            # a folder on your PC
+gaia skill import my-skill.zip                                                         # a zip file, or an https link to one
+```
+
+GAIA checks every skill first and leaves out any that contain code unless you allow it. See [Add skills from a link](https://amd-gaia.ai/docs/guides/starter-skills#add-skills-from-a-link).
+
+**Or write the agent yourself:**
 
 ```bash
 pip install amd-gaia
@@ -156,7 +178,7 @@ and `gaiapy.Session` for conversation, approvals and cancellation. See the
 
 ## C++ Framework
 
-`gaiacpp` is built on a C++17 port of the GAIA base agent framework, under [`cpp/`](cpp/README.md). It implements the same agent loop, tool registry, and MCP client interface without any Python dependency — suitable for embedding in native applications or resource-constrained environments.
+`gaiacpp` is built on a C++17 port of the GAIA base agent framework, under [`cpp/`](cpp/README.md). It implements the same agent loop, tool registry and MCP client. It needs no Python, so you can build it into a native app.
 
 ```cpp
 #include <gaia/agent.h>

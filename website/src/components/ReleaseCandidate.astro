@@ -11,6 +11,7 @@
 // The links are the GitHub pre-release's own assets, as the stable buttons
 // above link the stable release's.
 
+import CopyButton from './CopyButton.astro';
 import { formatBytes, type ReleaseCandidate } from '../data/github';
 
 interface Props {
@@ -28,14 +29,14 @@ const COMMANDS = ['pip install --pre amd-gaia', 'npm i -g @amd-gaia/agent-ui@nex
     <summary class="inline-flex cursor-pointer list-none items-center gap-2.5 border border-g-rc-dim bg-g-bg2/90 px-3.5 py-2 font-mono text-[13px] text-g-muted transition-colors hover:border-g-rc hover:text-g-text [&::-webkit-details-marker]:hidden">
       <span class="h-1.5 w-1.5 flex-none animate-g-breathe rounded-full bg-g-rc" aria-hidden="true"></span>
       <span class="whitespace-nowrap text-g-rc">{candidate.tag}</span>
-      <span>release candidate<span class="hidden sm:inline"> — try it early</span></span>
+      <span>release candidate<span class="hidden sm:inline">: try it early</span></span>
       <span class="transition-transform group-open:rotate-90" aria-hidden="true">→</span>
     </summary>
 
     <div class="mt-4 space-y-3 border border-g-border bg-g-bg2 p-5 text-left">
       <p class="g-body text-[14px]">
-        A pre-release of v{candidate.version} for testing before it ships. Expect rough
-        edges — the download above is the stable release.
+        A pre-release of v{candidate.version} for testing before it ships. It may have
+        bugs. The download above is the stable release.
       </p>
 
       {candidate.downloads.length > 0 && (
@@ -56,9 +57,12 @@ const COMMANDS = ['pip install --pre amd-gaia', 'npm i -g @amd-gaia/agent-ui@nex
 
       <div class="space-y-1.5">
         {COMMANDS.map((cmd) => (
-          <div tabindex="0" role="region" aria-label={`Command: ${cmd}`} class="g-cmd-plain overflow-x-auto text-[12.5px]">
-            <span class="text-g-code-accent" aria-hidden="true">$</span>
-            <code class="whitespace-nowrap bg-transparent p-0">{cmd}</code>
+          <div class="g-cmd-plain justify-between gap-2 py-2 pr-2 text-[12.5px]">
+            <div tabindex="0" role="region" aria-label={`Command: ${cmd}`} data-copy-text class="flex min-w-0 items-center gap-2 overflow-x-auto">
+              <span class="select-none text-g-code-accent" aria-hidden="true">$</span>
+              <code class="whitespace-nowrap bg-transparent p-0">{cmd}</code>
+            </div>
+            <CopyButton text={cmd} what={`the command: ${cmd}`} />
           </div>
         ))}
       </div>

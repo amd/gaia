@@ -9,8 +9,8 @@
 //
 // This reads the other two surfaces' token files from the repo and compares the
 // literals directly, because "same assistant" is a claim about equality, not
-// about contrast. The website's accent is AMD red, not the copper — see "The
-// website" in docs/spec/gaia-design-language.mdx — so only its status hues are
+// about contrast. The website's accent is a brighter brass than the
+// app's — see "The website" in docs/spec/gaia-design-language.mdx — so only its status hues are
 // paired here.
 
 import { readdirSync, readFileSync, statSync } from 'node:fs';
@@ -45,7 +45,7 @@ const WEBSITE_SRC = resolve(fileURLToPath(new URL('../', import.meta.url)));
  * code panel. A green "ok" means the same thing in the browser and in the app,
  * so it is the same green. The syntax-only colours (purple, cyan) and the info
  * blue have no Agent UI counterpart by design (the app has no terminal pane to
- * paint info lines in), and the accent differs on purpose (AMD red on the site).
+ * paint info lines in), and the accent differs on purpose (the site's brass sits on black).
  */
 const SHARED: Record<string, string> = {
   '--g-code-green': '--code-success',

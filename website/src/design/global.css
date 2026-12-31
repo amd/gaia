@@ -88,7 +88,7 @@
   .g-eyebrow {
     @apply font-mono text-[13px] font-medium uppercase tracking-[0.14em] text-g-muted;
   }
-  /* Section label: light grey, led by a short red rule. Red text this small and
+  /* Section label: light grey, led by a short brass rule. Coloured text this small and
      this widely tracked is hard to read, so the colour goes on the rule. */
   .g-kicker {
     @apply flex items-center gap-3 font-mono text-[13px] font-medium uppercase tracking-[0.14em] text-g-muted;
@@ -114,7 +114,7 @@
     @apply rounded-g-card border border-g-border bg-g-bg2/95 transition-[background-color,border-color,box-shadow,transform] duration-[350ms] ease-g-out;
   }
   /* The one shape motif: a 45-degree cut. The primary button has two opposite
-     corners cut; a card wears it as a red tick in its top-right corner, because
+     corners cut; a card wears it as a brass tick in its top-right corner, because
      clipping the card itself would cut its border and focus ring off too. */
   .g-corner {
     @apply relative;
@@ -148,8 +148,7 @@
   .g-btn {
     @apply inline-flex items-center justify-center gap-2 rounded-g-btn px-5 py-2.5 font-display text-[16px] font-semibold uppercase tracking-[0.08em] transition-[background-color,border-color,color,box-shadow,transform,filter] duration-[250ms] ease-g-out;
   }
-  /* The deepened red carries white; --g-accent is a text colour and white on
-     it is below 4.5:1. The fill is a chamfered ::before and the glow an
+  /* The fill is a chamfered ::before and the glow an
      unclipped ::after, because a clip-path on the button itself would cut the
      glow off with the corners. */
   .g-btn-primary {
@@ -168,6 +167,56 @@
   }
   .g-btn-primary:hover::after {
     @apply opacity-100;
+  }
+
+  /* The button's entrance, in hard steps like a 90s installer: a dashed outline
+     marches in, the fill loads in blocks, the label blinks on. The same outline
+     marches on hover (button-arrival.ts). `wait` and `arrive` sit on the button's
+     parent, so its caption comes in with it. */
+  .g-btn-ants {
+    @apply pointer-events-none absolute inset-0 h-full w-full overflow-visible;
+  }
+  .g-btn-ants polygon {
+    fill: none;
+    stroke: rgb(var(--g-on-accent));
+    stroke-width: 3;
+    stroke-dasharray: 10 6;
+    animation: g-btn-march 0.32s steps(4) infinite;
+  }
+  .g-btn-wait > .g-btn > :not(.g-btn-ants),
+  .g-btn-wait > .g-btn::before,
+  .g-btn-wait > .g-btn::after,
+  .g-btn-wait > p {
+    opacity: 0;
+  }
+  .g-btn-arrive > .g-btn::before {
+    animation: g-btn-load 0.9s steps(14) 0.5s both;
+  }
+  .g-btn-arrive > .g-btn::after,
+  .g-btn-arrive > p {
+    animation: g-btn-hold 1.5s step-end both;
+  }
+  .g-btn-arrive > .g-btn > :not(.g-btn-ants) {
+    animation: g-btn-blink 0.6s step-end 1.4s both;
+  }
+  @keyframes g-btn-march {
+    to { stroke-dashoffset: -16; }
+  }
+  @keyframes g-btn-load {
+    from {
+      clip-path: polygon(0 0, 0 0, 0 calc(100% - 12px), 0 100%, 0 100%, 0 12px);
+      mask-image: repeating-linear-gradient(90deg, rgb(var(--g-bg)) 0 12px, transparent 12px 15px);
+    }
+    to {
+      mask-image: repeating-linear-gradient(90deg, rgb(var(--g-bg)) 0 12px, transparent 12px 15px);
+    }
+  }
+  @keyframes g-btn-hold {
+    from { opacity: 0; }
+  }
+  @keyframes g-btn-blink {
+    0%, 50% { opacity: 0; }
+    25%, 75% { opacity: 1; }
   }
   .g-btn-secondary {
     @apply border border-g-border2 text-g-text hover:-translate-y-0.5 hover:border-g-accent-dim hover:text-g-accent-text;
@@ -225,21 +274,21 @@
     transform: none;
   }
 
-  /* The hero's red phrase: a size up from its line, with a slow glow. */
+  /* The hero's brass phrase: a size up from its line, with a slow glow. */
   .g-hero-lead {
     font-size: var(--g-hero-lead, 1em);
   }
   /* From sm up the lead line stays on one line: it is 9.5em wide in Antonio. */
   @media (min-width: 640px) {
     .g-hero-lead,
-    .g-hero-red {
+    .g-hero-accent {
       --g-hero-lead: min(1em, calc((min(100vw, 1200px) - 3.5rem) / 9.8));
     }
     .g-hero-lead {
       white-space: nowrap;
     }
   }
-  .g-hero-red {
+  .g-hero-accent {
     font-size: calc(var(--g-hero-lead, 1em) * 1.28);
     margin-top: 0.06em;
     text-shadow: 0 0 0.2em rgb(var(--g-brand) / 0.32);
@@ -250,7 +299,7 @@
     50% { text-shadow: 0 0 0.34em rgb(var(--g-brand) / 0.5), 0 0 0.8em rgb(var(--g-brand) / 0.16); }
   }
   @media (prefers-reduced-motion: reduce) {
-    .g-hero-red { animation: none; }
+    .g-hero-accent { animation: none; }
   }
 
   /* The intro typing in (typewriter.ts): the untyped rest keeps its place. */
@@ -277,6 +326,124 @@
     50% { opacity: 0; }
   }
 
+  /* The task list on /results: each row opens to its details. */
+  .g-task-cols {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 4px 16px;
+  }
+  @media (min-width: 768px) {
+    .g-task-cols {
+      grid-template-columns: minmax(0, 1fr) 130px 130px 140px;
+    }
+  }
+  .g-task > summary,
+  .g-more > summary {
+    cursor: pointer;
+    list-style: none;
+    position: relative;
+  }
+  .g-task > summary::-webkit-details-marker,
+  .g-more > summary::-webkit-details-marker {
+    display: none;
+  }
+  .g-task > summary::after {
+    content: '+';
+    position: absolute;
+    right: 4px;
+    top: 10px;
+    color: rgb(var(--g-brand));
+  }
+  .g-task[open] > summary::after {
+    content: '\2212';
+  }
+  .g-task > summary:hover {
+    color: rgb(var(--g-text));
+    background: rgb(var(--g-text) / 0.04);
+  }
+  .g-more > summary {
+    @apply mt-3 w-fit text-g-text;
+  }
+  .g-more > summary::before {
+    content: '+';
+    margin-inline-end: 8px;
+    color: rgb(var(--g-brand));
+  }
+  .g-more[open] > summary::before {
+    content: '\2212';
+  }
+  pre.g-more-text {
+    white-space: pre-wrap;
+  }
+  .g-more-text {
+    @apply mt-2 break-words border-l-2 border-g-border pl-4 font-sans text-[15px] leading-relaxed text-g-text;
+  }
+
+  /* A figure that shows its source (Tip.astro). On a phone the source opens as a
+     sheet at the bottom, so it can't run off the screen. */
+  .g-tip {
+    position: relative;
+    display: inline-block;
+  }
+  .g-tip-btn {
+    cursor: help;
+    font: inherit;
+    color: inherit;
+    letter-spacing: inherit;
+    text-align: start;
+  }
+  .g-tip-i {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    margin-inline-start: 7px;
+    vertical-align: middle;
+    border: 1px solid currentColor;
+    border-radius: 50%;
+    @apply font-sans text-[11px] font-semibold leading-none tracking-normal text-g-muted;
+  }
+  .g-tip:hover .g-tip-i,
+  .g-tip:focus-within .g-tip-i {
+    @apply text-g-accent;
+  }
+  .g-tip-pop {
+    position: fixed;
+    inset-inline: 16px;
+    bottom: 16px;
+    z-index: 60;
+    display: none;
+    max-height: calc(100dvh - 100px);
+    overflow-y: auto;
+    @apply rounded-g-card border border-g-border bg-g-bg2 p-4 text-left font-sans text-[14px] font-normal normal-case leading-normal tracking-normal text-g-text shadow-g-card;
+  }
+  .g-tip:hover .g-tip-pop,
+  .g-tip:focus-within .g-tip-pop {
+    display: block;
+  }
+  .g-tip.is-closed .g-tip-pop {
+    display: none;
+  }
+  .g-tip-row {
+    display: grid;
+    grid-template-columns: 84px 1fr;
+    gap: 10px;
+    padding-block: 3px;
+  }
+  @media (min-width: 768px) {
+    .g-tip-pop {
+      position: absolute;
+      inset-inline: 0 auto;
+      top: 100%;
+      bottom: auto;
+      width: 400px;
+    }
+    .g-tip.is-end .g-tip-pop {
+      inset-inline: auto 0;
+    }
+  }
+
   /* The headline scramble (scramble.ts): a glyph sits over each letter, which keeps its place. */
   .g-scr-word {
     white-space: nowrap;
@@ -301,7 +468,7 @@
     color: rgb(var(--g-text));
     pointer-events: none;
   }
-  .g-hero-red .g-scr-glyph {
+  .g-hero-accent .g-scr-glyph {
     color: rgb(var(--g-brand));
   }
   .g-scr-inner {
@@ -323,7 +490,7 @@
   /* Paused from the footer: the starfield holds a still frame (starfield.ts)
      and nothing else loops either. */
   html[data-motion='paused'] .animate-g-breathe,
-  html[data-motion='paused'] .g-hero-red {
+  html[data-motion='paused'] .g-hero-accent {
     animation: none;
   }
 

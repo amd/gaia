@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
-import { DEMOS, HEADLINE, RECOMMENDED_PC, SUMMARY, WHY, YOUR_PC } from './site';
+import { AGENT_PROMPT, DEMOS, IMPORT_SKILLS, HEADLINE, RECOMMENDED_PC, SUMMARY, WHY, YOUR_PC } from './site';
 
 const plain = (text: string) => text.replace(/\*\*|\u2122/g, '').replace(/\s+/g, ' ');
 const readme = plain(readFileSync(fileURLToPath(new URL('../../../README.md', import.meta.url)), 'utf8'));
@@ -29,7 +29,7 @@ describe('README.md', () => {
 
   it('gives the same model, download and limits for each PC', () => {
     for (const t of YOUR_PC.tiers) {
-      expect(readme, t.pc).toContain(plain(`| ${t.pc} | ${t.model} | ${t.download} | ${t.gets} |`));
+      expect(readme, t.pc).toContain(plain(`| ${t.pc} | ${t.model} | ${t.mode} | ${t.download} | ${t.good} |`));
     }
   });
 
@@ -39,8 +39,16 @@ describe('README.md', () => {
     }
   });
 
+  it('gives the same prompt and skill commands', () => {
+    expect(readme).toContain(AGENT_PROMPT);
+    for (const p of IMPORT_SKILLS.paths) expect(readme).toContain(p.code);
+  });
+
   it('links the same demos, and says what PC they ran on', () => {
     expect(readme).toContain(plain(DEMOS.body));
-    for (const demo of DEMOS.items) expect(readme).toContain(demo.video);
+    for (const demo of DEMOS.items) {
+      expect(readme).toContain(demo.video);
+      expect(readme).toContain(plain(demo.madeWith));
+    }
   });
 });

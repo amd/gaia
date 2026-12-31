@@ -480,7 +480,7 @@ describe('Downloads.astro with the one Windows setup', () => {
     // With no setup line to contrast with, the desktop file is not "only" anything.
     const listNames = descendants(theList()).filter((e) => e.tag === 'a').map(textOf);
     expect(listNames.filter((n) => n.includes('Desktop app only'))).toEqual([]);
-    expect(listNames).toContain('Windows (x64) — Installer (.exe) · 94.2 MB');
+    expect(listNames).toContain('Windows (x64): Installer (.exe) · 94.2 MB');
   });
 });
 

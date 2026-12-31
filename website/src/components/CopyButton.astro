@@ -1,0 +1,64 @@
+---
+// Copyright(C) 2024-2026 Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: MIT
+
+// The copy icon beside a command or prompt. If the browser refuses the
+// clipboard, the text next to it is selected instead and the button says so.
+interface Props {
+  text: string;
+  /** What is copied, for screen readers: "Copy <what>". */
+  what: string;
+  class?: string;
+}
+const { text, what, class: className = '' } = Astro.props;
+---
+
+<button
+  type="button"
+  data-copy={text}
+  data-copy-what={what}
+  aria-label={`Copy ${what}`}
+  title="Copy"
+  class:list={['inline-flex h-8 w-8 flex-none items-center justify-center rounded-g-btn border border-g-border text-g-code-faint transition-colors hover:border-g-code-accent/45 hover:text-g-code-text', className]}
+>
+  <svg data-icon-copy class="h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true">
+    <rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+  </svg>
+  <svg data-icon-done class="hidden h-3.5 w-3.5 text-g-code-green" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true">
+    <path d="M20 6 9 17l-5-5"/>
+  </svg>
+</button>
+
+<script>
+  const live = document.createElement('p');
+  live.setAttribute('role', 'status');
+  live.className = 'sr-only';
+  document.body.append(live);
+
+  document.querySelectorAll<HTMLButtonElement>('[data-copy]').forEach((btn) => {
+    let timer = 0;
+    const flip = (ok: boolean) => {
+      btn.querySelector('[data-icon-copy]')?.classList.toggle('hidden', ok);
+      btn.querySelector('[data-icon-done]')?.classList.toggle('hidden', !ok);
+      btn.title = ok ? 'Copied' : 'Copy';
+    };
+    btn.addEventListener('click', async () => {
+      clearTimeout(timer);
+      try {
+        await navigator.clipboard.writeText(btn.dataset.copy ?? '');
+      } catch {
+        const beside = btn.parentElement?.querySelector('[data-copy-text]');
+        if (beside) getSelection()?.selectAllChildren(beside);
+        btn.title = 'Copy failed. Press Ctrl+C or Cmd+C.';
+        live.textContent = 'Copy failed. The text is selected: press Ctrl+C or Cmd+C.';
+        return;
+      }
+      flip(true);
+      live.textContent = 'Copied';
+      timer = window.setTimeout(() => {
+        flip(false);
+        live.textContent = '';
+      }, 1600);
+    });
+  });
+</script>

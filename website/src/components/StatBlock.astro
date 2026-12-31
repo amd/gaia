@@ -3,8 +3,11 @@
 // SPDX-License-Identifier: MIT
 
 // Row of figures: a 44px Antonio numeral over a 12.5px uppercase label.
+import type { Source } from '../data/results';
+import Tip from './Tip.astro';
+
 interface Props {
-  stats: { value: string; label: string }[];
+  stats: { value: string; label: string; tip?: Source }[];
   class?: string;
 }
 
@@ -15,7 +18,7 @@ const { stats, class: className = '' } = Astro.props;
   {stats.map((stat) => (
     <div>
       <div class="font-display text-[36px] font-semibold leading-none tracking-[0.01em] text-g-text sm:text-[44px]">
-        {stat.value}
+        {stat.tip ? <Tip tip={stat.tip} id={`tip-${stat.label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`}>{stat.value}</Tip> : stat.value}
       </div>
       <div class="g-label mt-[7px]">{stat.label}</div>
     </div>

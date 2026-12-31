@@ -2,11 +2,9 @@
 /* SPDX-License-Identifier: MIT */
 
 /* GAIA website design tokens — the site's single source of truth.
-   The website is dark-only and carries AMD's brand palette: black ground, white
-   type, AMD red as the one accent, AMD orange for release candidates only. See
-   "The website" in docs/spec/gaia-design-language.mdx for why it departs from
-   the copper the Agent UI and the TUI share, and what it still shares with them
-   (the status hues inside a code panel).
+   The website is dark-only: black ground, white type, and the desktop app's
+   brass as the one accent. See "The website" in
+   docs/spec/gaia-design-language.mdx.
 
    Contrast floors (spec): text 4.5:1, recessive text 3.0:1, display-size type
    3.0:1, chrome 1.5:1, and text on a filled button 4.5:1.
@@ -38,25 +36,21 @@
   --g-muted: 189 189 189;       /* #BDBDBD — 9.3:1 floor */
   --g-faint: 148 148 148;       /* #949494 — 5.8:1, so the smallest labels still read */
 
-  /* --- Accent: AMD red, split by job ---------------------------------------- */
-  /* The brand red itself. 4.0:1 on the raised surfaces is below the text floor,
-     so it paints display-size type and graphics only (3:1, WCAG large text). */
-  --g-brand: 237 28 36;           /* #ED1C24 AMD red */
-  /* The same hue lifted to clear 4.5:1 everywhere: links, labels, small marks. */
-  --g-accent: 255 75 81;          /* #FF4B51 */
-  --g-accent2: 255 125 129;       /* #FF7D81 hover step */
-  --g-accent-text: 255 75 81;     /* #FF4B51 */
-  --g-accent-dim: rgba(237, 28, 36, 0.45);
+  /* --- Accent: brass -------------------------------------------------------- */
+  --g-brand: 217 183 124;         /* #D9B77C headline, section rules, corner ticks */
+  --g-accent: 217 183 124;        /* #D9B77C links, labels, small marks */
+  --g-accent2: 231 209 171;       /* #E7D1AB hover step */
+  --g-accent-text: 217 183 124;   /* #D9B77C */
+  --g-accent-dim: rgba(217, 183, 124, 0.45);
 
-  /* Fill: the one filled primary action. Deepened so it carries white text. */
-  --g-accent-fill: 211 18 26;     /* #D3121A — white 5.42:1 */
-  --g-accent-fill2: 184 15 22;    /* #B80F16 hover — white rises to 6.74:1 */
-  --g-on-accent: 255 255 255;
+  /* Fill: the one filled primary action. It carries dark text. */
+  --g-accent-fill: 217 183 124;   /* #D9B77C */
+  --g-accent-fill2: 231 209 171;  /* #E7D1AB hover */
+  --g-on-accent: 32 32 30;        /* #20201E the app's canvas */
 
-  /* Release candidates, and nothing else, wear AMD orange — so "pre-release"
-     reads at a glance without borrowing a status hue. */
-  --g-rc: 242 101 34;             /* #F26522 AMD orange — 5.6:1 */
-  --g-rc-dim: rgba(242, 101, 34, 0.45);
+  /* Release candidates: a paler brass. The word "RC" is what marks one. */
+  --g-rc: 231 209 171;            /* #E7D1AB */
+  --g-rc-dim: rgba(231, 209, 171, 0.45);
 
   /* --- Starfield (StarField.astro) ------------------------------------------ */
   /* Star colours by temperature, hottest first, as a deep Hubble field shows them. */
@@ -67,22 +61,22 @@
   --g-sky-g: 255 228 200;         /* yellow, like the Sun */
   --g-sky-k: 255 204 160;         /* orange */
   --g-sky-m: 255 176 140;         /* red giant */
-  --g-sky-hot: 237 28 36;         /* the red haze behind the headline */
+  --g-sky-hot: 217 183 124;       /* the brass haze behind the headline */
 
   /* --- Elevation ------------------------------------------------------------ */
   --g-shadow-card: 0 24px 60px -24px rgba(0, 0, 0, 0.8),
-                   0 0 0 1px rgba(237, 28, 36, 0.18);
-  --g-shadow-btn: 0 0 28px -4px rgba(237, 28, 36, 0.55);
+                   0 0 0 1px rgba(217, 183, 124, 0.18);
+  --g-shadow-btn: 0 0 28px -4px rgba(217, 183, 124, 0.45);
   --g-shadow-terminal: 0 30px 80px -30px rgba(0, 0, 0, 0.9);
 
   /* Focus ring — the accent, which clears 3:1 (SC 1.4.11) on every surface. */
-  --g-focus: 255 75 81;           /* #FF4B51 */
+  --g-focus: 217 183 124;         /* #D9B77C */
 
   /* --- Code panel ----------------------------------------------------------- */
   --g-code-bg: 11 11 13;        /* #0b0b0d */
   --g-code-text: 217 217 212;   /* #d9d9d4 — 13.88:1 */
   --g-code-faint: 138 138 146;  /* #8a8a92 — 5.74:1 */
-  --g-code-accent: 255 75 81;   /* #FF4B51 the `$` prompt — the site's red */
+  --g-code-accent: 217 183 124; /* #D9B77C the `$` prompt */
   /* Status hues keep their conventional meaning inside a code panel (the design
      language's "status keeps its hue" rule). Green, amber and danger are the Agent
      UI's dark semantic set verbatim — cross-surface.test.ts holds them equal, so a
