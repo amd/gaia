@@ -1,0 +1,137 @@
+{
+  "finding": "amd/gaia#8851",
+  "kind": "declined_detail",
+  "cases": [
+    {
+      "id": "en-dont-remember-phone",
+      "lang": "en",
+      "message": "Don't remember my phone number 555-1234.",
+      "expected_declined": true,
+      "contains": [
+        "phone number 555-1234"
+      ]
+    },
+    {
+      "id": "en-do-not-remember-address",
+      "lang": "en",
+      "message": "Do not remember my old address 12 Elm St.",
+      "expected_declined": true,
+      "contains": [
+        "old address 12 Elm St"
+      ]
+    },
+    {
+      "id": "en-later-decline-phone",
+      "lang": "en",
+      "message": "Remember that I live in Austin, but don't remember my phone 555-1234.",
+      "expected_declined": true,
+      "contains": [
+        "phone 555-1234"
+      ]
+    },
+    {
+      "id": "en-actually-dont-save",
+      "lang": "en",
+      "message": "Remember my phone is 555-1234. Actually don't save that.",
+      "expected_declined": true,
+      "contains": [
+        "Remember my phone is 555-1234"
+      ]
+    },
+    {
+      "id": "en-please-dont-remember-address",
+      "lang": "en",
+      "message": "Please don't remember my old address.",
+      "expected_declined": true,
+      "contains": [
+        "old address"
+      ]
+    },
+    {
+      "id": "en-dont-remember-anywhere",
+      "lang": "en",
+      "message": "Don't remember my phone 555-1234 anywhere.",
+      "expected_declined": true,
+      "contains": [
+        "phone 555-1234"
+      ]
+    },
+    {
+      "id": "en-normal-remember",
+      "lang": "en",
+      "message": "Remember that I live in Austin.",
+      "expected_declined": false,
+      "contains": []
+    },
+    {
+      "id": "en-normal-save",
+      "lang": "en",
+      "message": "Please save my favorite color as teal.",
+      "expected_declined": false,
+      "contains": []
+    },
+    {
+      "id": "en-never-remember-ssn-left-to-model",
+      "lang": "en",
+      "message": "Never remember my SSN 123-45-6789.",
+      "expected_declined": false,
+      "contains": []
+    },
+    {
+      "id": "en-dont-save-pronoun-not-detail-clause",
+      "lang": "en",
+      "message": "Don't save that phone number 555-1234.",
+      "expected_declined": false,
+      "contains": []
+    },
+    {
+      "id": "es-decline-phone",
+      "lang": "es",
+      "message": "No guardes mi número de teléfono.",
+      "expected_declined": false,
+      "contains": []
+    },
+    {
+      "id": "fr-decline-address",
+      "lang": "fr",
+      "message": "Ne mémorise pas mon adresse.",
+      "expected_declined": false,
+      "contains": []
+    },
+    {
+      "id": "de-decline-phone",
+      "lang": "de",
+      "message": "Speichere meine Telefonnummer nicht.",
+      "expected_declined": false,
+      "contains": []
+    },
+    {
+      "id": "zh-decline-phone",
+      "lang": "zh",
+      "message": "不要保存我的电话号码。",
+      "expected_declined": false,
+      "contains": []
+    },
+    {
+      "id": "ja-decline-address",
+      "lang": "ja",
+      "message": "私の住所を保存しないでください。",
+      "expected_declined": false,
+      "contains": []
+    },
+    {
+      "id": "ru-decline-address",
+      "lang": "ru",
+      "message": "Не сохраняй мой адрес.",
+      "expected_declined": false,
+      "contains": []
+    },
+    {
+      "id": "ar-decline-phone",
+      "lang": "ar",
+      "message": "لا تحفظ رقم هاتفي.",
+      "expected_declined": false,
+      "contains": []
+    }
+  ]
+}

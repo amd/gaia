@@ -1,0 +1,21 @@
+# Wording corpus
+
+These files hold ordinary user wording for small agent checks that decide
+behavior from the exact message. The unit harness in
+`tests/unit/agents/test_wording_corpus.py` replays the cases without a model.
+
+Each JSON file covers one surface:
+
+- `declined_reask/`: later messages after a declined call, replayed by
+  `test_declined_reask_corpus.py`.
+- `memory_fact_to_keep.json`: forced memory-save shapes.
+- `memory_declined_detail.json`: clauses the user asked not to keep.
+- `skill_topic_question.json`: lone topic questions that should not load a
+  task skill.
+- `save_file_type_before_file.json`: file formats such as `.txt file` versus
+  real file names.
+
+Add ordinary phrasings, non-English messages and unrelated negatives as data.
+If a new case exposes a product gap, keep the expectation honest and make the
+small production fix in the same PR, or mark the gap explicitly for follow-up
+instead of weakening the case.

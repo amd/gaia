@@ -1,0 +1,180 @@
+{
+  "finding": "amd/gaia#8851",
+  "kind": "fact_to_keep",
+  "cases": [
+    {
+      "id": "en-remember-dog",
+      "lang": "en",
+      "message": "Remember that my dog's name is Rex.",
+      "expected": "my dog's name is Rex"
+    },
+    {
+      "id": "en-please-remember-colour",
+      "lang": "en",
+      "message": "Please remember my favourite colour is teal",
+      "expected": "my favourite colour is teal"
+    },
+    {
+      "id": "en-keep-in-mind-nights",
+      "lang": "en",
+      "message": "Keep in mind that I work nights.",
+      "expected": "I work nights"
+    },
+    {
+      "id": "en-keep-in-mind-austin",
+      "lang": "en",
+      "message": "Please keep in mind that I am in Austin",
+      "expected": "I am in Austin"
+    },
+    {
+      "id": "en-birthday-then-remember",
+      "lang": "en",
+      "message": "My birthday is March 3. Please remember that.",
+      "expected": "My birthday is March 3"
+    },
+    {
+      "id": "en-dog-please-remember",
+      "lang": "en",
+      "message": "My dog is Rex please remember this",
+      "expected": "My dog is Rex"
+    },
+    {
+      "id": "en-router-page",
+      "lang": "en",
+      "message": "Please remember the router admin page is 192.168.1.1.",
+      "expected": "the router admin page is 192.168.1.1"
+    },
+    {
+      "id": "en-build",
+      "lang": "en",
+      "message": "remember my build is v2.5",
+      "expected": "my build is v2.5"
+    },
+    {
+      "id": "en-kids",
+      "lang": "en",
+      "message": "Remember that my kids are Sam and Lee!",
+      "expected": "my kids are Sam and Lee"
+    },
+    {
+      "id": "en-car-colon",
+      "lang": "en",
+      "message": "Remember this for later: my car is a blue Civic.",
+      "expected": "my car is a blue Civic"
+    },
+    {
+      "id": "en-locker-colon",
+      "lang": "en",
+      "message": "Remember this: my locker is 42.",
+      "expected": "my locker is 42"
+    },
+    {
+      "id": "en-leading-ok",
+      "lang": "en",
+      "message": "ok then just remember the router admin page is 192.168.1.1",
+      "expected": ""
+    },
+    {
+      "id": "en-mid-sentence",
+      "lang": "en",
+      "message": "I work at AMD, remember that.",
+      "expected": ""
+    },
+    {
+      "id": "en-save-to-memory",
+      "lang": "en",
+      "message": "Save this to your memory: I like tea.",
+      "expected": ""
+    },
+    {
+      "id": "en-colon-remember",
+      "lang": "en",
+      "message": "remember: I prefer metric units",
+      "expected": ""
+    },
+    {
+      "id": "en-second-action",
+      "lang": "en",
+      "message": "Please remember my dog is Rex, and then list my Downloads folder",
+      "expected": ""
+    },
+    {
+      "id": "en-semicolon-action",
+      "lang": "en",
+      "message": "Remember my build is v2.5; then run the tests.",
+      "expected": ""
+    },
+    {
+      "id": "en-second-question",
+      "lang": "en",
+      "message": "Remember that my wife's name is Anna. Also what's 2+2?",
+      "expected": ""
+    },
+    {
+      "id": "en-email",
+      "lang": "en",
+      "message": "Remember that my email is me@example.com",
+      "expected": ""
+    },
+    {
+      "id": "en-too-short-fact",
+      "lang": "en",
+      "message": "Remember that Rex.",
+      "expected": ""
+    },
+    {
+      "id": "en-remember-this-only",
+      "lang": "en",
+      "message": "remember this",
+      "expected": ""
+    },
+    {
+      "id": "en-question-about-memory",
+      "lang": "en",
+      "message": "What do you remember about me?",
+      "expected": ""
+    },
+    {
+      "id": "es-remember-dog",
+      "lang": "es",
+      "message": "Recuerda que mi perro se llama Rex.",
+      "expected": ""
+    },
+    {
+      "id": "fr-remember-dog",
+      "lang": "fr",
+      "message": "Rappelle-toi que mon chien s'appelle Rex.",
+      "expected": ""
+    },
+    {
+      "id": "de-remember-dog",
+      "lang": "de",
+      "message": "Bitte merke dir, dass mein Hund Rex heisst.",
+      "expected": ""
+    },
+    {
+      "id": "zh-remember-dog",
+      "lang": "zh",
+      "message": "记住我的狗叫雷克斯。",
+      "expected": ""
+    },
+    {
+      "id": "ja-remember-dog",
+      "lang": "ja",
+      "message": "覚えておいて、私の犬の名前はレックスです。",
+      "expected": ""
+    },
+    {
+      "id": "ru-remember-dog",
+      "lang": "ru",
+      "message": "Помни, мою собаку зовут Рекс.",
+      "expected": ""
+    },
+    {
+      "id": "ar-remember-dog",
+      "lang": "ar",
+      "message": "تذكر أن اسم كلبي ريكس.",
+      "expected": ""
+    }
+  ]
+}

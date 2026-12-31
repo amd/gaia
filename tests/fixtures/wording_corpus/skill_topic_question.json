@@ -1,0 +1,138 @@
+{
+  "finding": "amd/gaia#8851",
+  "kind": "topic_question",
+  "cases": [
+    {
+      "id": "en-what-is-rss",
+      "lang": "en",
+      "message": "What is RSS?",
+      "expected_topic": true
+    },
+    {
+      "id": "en-rss-and-feeds",
+      "lang": "en",
+      "message": "What is RSS and how do RSS feeds work?",
+      "expected_topic": true
+    },
+    {
+      "id": "en-mortgages",
+      "lang": "en",
+      "message": "How do mortgages work?",
+      "expected_topic": true
+    },
+    {
+      "id": "en-big-o",
+      "lang": "en",
+      "message": "What does O(n log n) mean?",
+      "expected_topic": true
+    },
+    {
+      "id": "en-log-rotation",
+      "lang": "en",
+      "message": "Why do log files get rotated?",
+      "expected_topic": true
+    },
+    {
+      "id": "en-explain-triage",
+      "lang": "en",
+      "message": "Explain how GitHub issue triage works",
+      "expected_topic": true
+    },
+    {
+      "id": "en-mutex",
+      "lang": "en",
+      "message": "What's the difference between a mutex and a semaphore?",
+      "expected_topic": true
+    },
+    {
+      "id": "en-pull-request",
+      "lang": "en",
+      "message": "What is a pull request?",
+      "expected_topic": true
+    },
+    {
+      "id": "en-answer-format",
+      "lang": "en",
+      "message": "What is RSS? Answer in two sentences.",
+      "expected_topic": true
+    },
+    {
+      "id": "en-can-you-explain-dns",
+      "lang": "en",
+      "message": "Can you explain how DNS works to me?",
+      "expected_topic": true
+    },
+    {
+      "id": "es-what-is-rss",
+      "lang": "es",
+      "message": "¿Qué es RSS?",
+      "expected_topic": false
+    },
+    {
+      "id": "fr-what-is-rss",
+      "lang": "fr",
+      "message": "Qu'est-ce que RSS ?",
+      "expected_topic": false
+    },
+    {
+      "id": "de-what-is-rss",
+      "lang": "de",
+      "message": "Was ist RSS?",
+      "expected_topic": false
+    },
+    {
+      "id": "zh-what-is-rss",
+      "lang": "zh",
+      "message": "什么是 RSS？",
+      "expected_topic": false
+    },
+    {
+      "id": "ja-what-is-rss",
+      "lang": "ja",
+      "message": "RSSとは何ですか？",
+      "expected_topic": false
+    },
+    {
+      "id": "ru-what-is-rss",
+      "lang": "ru",
+      "message": "Что такое RSS?",
+      "expected_topic": false
+    },
+    {
+      "id": "ar-what-is-rss",
+      "lang": "ar",
+      "message": "ما هو RSS؟",
+      "expected_topic": false
+    },
+    {
+      "id": "en-server-logs",
+      "lang": "en",
+      "message": "Why did the server fall over? Here are the nginx and app logs",
+      "expected_topic": false
+    },
+    {
+      "id": "en-report-file",
+      "lang": "en",
+      "message": "What does report.md say about pricing?",
+      "expected_topic": false
+    },
+    {
+      "id": "en-chart-csv",
+      "lang": "en",
+      "message": "How do I make a chart of sales.csv?",
+      "expected_topic": false
+    },
+    {
+      "id": "en-fetch-feeds",
+      "lang": "en",
+      "message": "Fetch the latest posts from my RSS feeds",
+      "expected_topic": false
+    },
+    {
+      "id": "en-budget-xlsx",
+      "lang": "en",
+      "message": "What is in budget.xlsx?",
+      "expected_topic": false
+    }
+  ]
+}

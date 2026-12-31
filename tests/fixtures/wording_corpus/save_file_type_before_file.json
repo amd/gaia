@@ -1,0 +1,162 @@
+{
+  "finding": "amd/gaia#8851",
+  "kind": "save_obligations",
+  "cases": [
+    {
+      "id": "en-txt-format",
+      "lang": "en",
+      "message": "Write a haiku and save it as a .txt file",
+      "expected_paths": [],
+      "expected_requested": false
+    },
+    {
+      "id": "en-md-format",
+      "lang": "en",
+      "message": "Save it as a .md file in notes",
+      "expected_paths": [],
+      "expected_requested": false
+    },
+    {
+      "id": "en-csv-format",
+      "lang": "en",
+      "message": "Export the report as a .csv file",
+      "expected_paths": [],
+      "expected_requested": false
+    },
+    {
+      "id": "en-dotenv",
+      "lang": "en",
+      "message": "Save it to .env",
+      "expected_paths": [
+        ".env"
+      ],
+      "expected_requested": true
+    },
+    {
+      "id": "en-plural-txt",
+      "lang": "en",
+      "message": "Save them as .txt files",
+      "expected_paths": [],
+      "expected_requested": false
+    },
+    {
+      "id": "en-dotenv-file",
+      "lang": "en",
+      "message": "Save it to the .env file",
+      "expected_paths": [
+        ".env"
+      ],
+      "expected_requested": true
+    },
+    {
+      "id": "en-gitignore",
+      "lang": "en",
+      "message": "Write it to the .gitignore file",
+      "expected_paths": [
+        ".gitignore"
+      ],
+      "expected_requested": true
+    },
+    {
+      "id": "en-notes-txt",
+      "lang": "en",
+      "message": "Save notes.txt file",
+      "expected_paths": [
+        "notes.txt"
+      ],
+      "expected_requested": true
+    },
+    {
+      "id": "en-file-txt",
+      "lang": "en",
+      "message": "Save it as file.txt",
+      "expected_paths": [
+        "file.txt"
+      ],
+      "expected_requested": true
+    },
+    {
+      "id": "es-txt-format",
+      "lang": "es",
+      "message": "Guárdalo como un archivo .txt",
+      "expected_paths": [],
+      "expected_requested": false
+    },
+    {
+      "id": "fr-md-format",
+      "lang": "fr",
+      "message": "Enregistre-le sous forme de fichier .md",
+      "expected_paths": [],
+      "expected_requested": false
+    },
+    {
+      "id": "de-csv-format",
+      "lang": "de",
+      "message": "Speichere es als .csv-Datei",
+      "expected_paths": [],
+      "expected_requested": false
+    },
+    {
+      "id": "zh-txt-format",
+      "lang": "zh",
+      "message": "保存为 .txt 文件",
+      "expected_paths": [],
+      "expected_requested": false
+    },
+    {
+      "id": "ja-txt-format",
+      "lang": "ja",
+      "message": ".txt ファイルとして保存して",
+      "expected_paths": [],
+      "expected_requested": false
+    },
+    {
+      "id": "ru-md-format",
+      "lang": "ru",
+      "message": "Сохрани как .md файл",
+      "expected_paths": [],
+      "expected_requested": false
+    },
+    {
+      "id": "ar-csv-format",
+      "lang": "ar",
+      "message": "احفظه كملف .csv",
+      "expected_paths": [],
+      "expected_requested": false
+    },
+    {
+      "id": "en-code-no-save",
+      "lang": "en",
+      "message": "Write a Node.js server that returns hello",
+      "expected_paths": [],
+      "expected_requested": false
+    },
+    {
+      "id": "en-summary-md",
+      "lang": "en",
+      "message": "Write a summary of the meeting to summary.md",
+      "expected_paths": [
+        "summary.md"
+      ],
+      "expected_requested": true
+    },
+    {
+      "id": "en-actions-json",
+      "lang": "en",
+      "message": "Put them in actions.json",
+      "expected_paths": [
+        "actions.json"
+      ],
+      "expected_requested": true
+    },
+    {
+      "id": "en-notes-not-other",
+      "lang": "en",
+      "message": "Save the summary to summary.md, not to notes.md",
+      "expected_paths": [
+        "summary.md"
+      ],
+      "expected_requested": true
+    }
+  ]
+}
