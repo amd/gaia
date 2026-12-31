@@ -17,6 +17,7 @@ goes back to a stand-in for the binary:
 """
 
 import importlib.util
+import json
 import re
 import subprocess
 import sys
@@ -134,6 +135,27 @@ def test_every_scripted_reply_has_a_handler(chaos):
     assert not missing, f"FAULTS names replies the server cannot send: {missing}"
 
 
+def test_every_fixed_script_uses_replies_the_server_can_send(chaos):
+    for name, scenario in chaos.SCENARIOS.items():
+        unknown = {*scenario.steps, scenario.then} - set(chaos.FAULTS)
+        assert not unknown, f"scenario {name} names unknown replies: {unknown}"
+        assert chaos.Script(name).steps == scenario.steps
+
+
+def test_a_cut_off_reply_and_a_refused_retry_are_always_tried(chaos):
+    # The seeded runs only say an ending is allowed; these say which ending is right.
+    sent = {reply for s in chaos.SCENARIOS.values() for reply in (*s.steps, s.then)}
+    assert {
+        "stream_cut",
+        "stream_drop",
+        "stream_error",
+        "stream_fragments",
+        "quoted_numbers",
+        "outage",
+    } <= sent
+    assert "success" not in chaos.SCENARIOS["always-cut"].status
+
+
 def test_the_script_is_reproducible_from_its_seed(chaos):
     assert chaos.Script(42).steps == chaos.Script(42).steps
     assert chaos.Script(42).steps != chaos.Script(43).steps
@@ -193,6 +215,198 @@ def test_the_job_summary_table_holds_both_kinds_of_row(chaos, tmp_path, monkeypa
     assert "Seeds 1..3: 1 passed, 1 failed, 1 flaky" in text
     assert "| 2 | FAIL | last stdout line is not JSON: 'a\\|b' | `--seed 2` |" in text
     assert "| 3 | flaky | slow | `--seed 3` |" in text
+
+
+def _fake_run(chaos, monkeypatch, problems):
+    calls = []
+
+    def run(binary, key, timeout, keep):
+        calls.append(key)
+        result = problems[key].pop(0) if key in problems else []
+        return result, {"served": [], "status": "error" if result else "success"}
+
+    monkeypatch.setattr(chaos, "run_once", run)
+    return calls
+
+
+def test_replay_one_scenario_without_seeds(chaos, tmp_path, monkeypatch, capsys):
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    calls = _fake_run(chaos, monkeypatch, {"always-cut": [["accepted half an answer"]]})
+    rc = chaos.main(
+        [
+            "--binary",
+            sys.executable,
+            "--scenario",
+            "always-cut",
+            "--replay-failures",
+            "1",
+        ]
+    )
+    assert rc == 1
+    assert calls == ["always-cut"]
+    assert "--scenario always-cut" in capsys.readouterr().out
+    text = summary.read_text()
+    assert "accepted half an answer" in text and "--scenario always-cut" in text
+    assert "Seeds " not in text
+
+
+def test_fixed_failures_and_seed_replays_have_separate_verdicts(
+    chaos, tmp_path, monkeypatch, capsys
+):
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    calls = _fake_run(
+        chaos,
+        monkeypatch,
+        {
+            "cut-then-answer": [["no retry"]],
+            1: [["slow"], []],
+            2: [["exit 3"], ["exit 3"]],
+        },
+    )
+    rc = chaos.main(
+        ["--binary", sys.executable, "--runs", "3", "--replay-failures", "1"]
+    )
+    assert rc == 1
+    assert calls.count("cut-then-answer") == 1 and calls[-2:] == [1, 2]
+    out = capsys.readouterr().out
+    assert "FAIL scenario cut-then-answer" in out and "FLAKY seed 1" in out
+    text = summary.read_text()
+    assert "Seeds 1..3: 1 passed, 1 failed, 1 flaky" in text
+    assert "--scenario cut-then-answer" in text and "--seed 2" in text
+
+
+def test_a_broken_worker_cannot_make_an_empty_run_green(chaos, monkeypatch):
+    def error(*args):
+        raise OSError("server failed to start")
+
+    monkeypatch.setattr(chaos, "run_once", error)
+    with pytest.raises(OSError, match="server failed to start"):
+        chaos.main(["--binary", sys.executable, "--seed", "9"])
+
+
+@pytest.mark.parametrize("record", ["[]", "null", '"success"'])
+def test_a_json_value_without_a_status_is_a_failure(chaos, monkeypatch, record):
+    def reply(*args, **kwargs):
+        return SimpleNamespace(stdout=record.encode(), stderr=b"", returncode=0)
+
+    monkeypatch.setattr(chaos.subprocess, "run", reply)
+    problems, _ = chaos.run_once(sys.executable, 7, 5, False)
+    assert any("JSON object" in p for p in problems)
+
+
+def test_a_success_status_does_not_prove_the_retry_or_answer(chaos):
+    key = "cut-then-answer"
+    script = chaos.Script(key)
+    script.served = ["stream_cut"]
+    rejected = chaos.scenario_problems(key, script, "success", "I could not continue.")
+    assert any("answer" in s for s in rejected)
+    script.served.append("answer")
+    assert chaos.scenario_problems(key, script, "success", "An unrelated answer.")
+    assert not chaos.scenario_problems(key, script, "success", chaos.FINAL_ANSWER)
+
+
+def test_an_outage_must_really_span_the_retries(chaos):
+    key = "outage-then-answer"
+    script = chaos.Script(key)
+    script.served = ["outage", "answer"]
+    assert chaos.scenario_problems(key, script, "success", chaos.FINAL_ANSWER)
+    script.served = ["outage"] * chaos.OUTAGE_REQUESTS + ["answer"]
+    assert not chaos.scenario_problems(key, script, "success", chaos.FINAL_ANSWER)
+
+
+def test_a_streaming_check_requires_a_stream_request(chaos):
+    name = "cut-then-answer"
+    script = chaos.Script(name)
+    script.next(stream=False)
+    script.next(stream=True)
+    errors = chaos.scenario_problems(name, script, "success", chaos.FINAL_ANSWER)
+    assert any("stream" in s for s in errors)
+
+
+def test_a_completed_retry_must_also_use_the_stream(chaos):
+    key = "cut-then-answer"
+    script = chaos.Script(key)
+    script.next(stream=True)
+    script.next(stream=False)
+    problems = chaos.scenario_problems(key, script, "success", chaos.FINAL_ANSWER)
+    assert any("stream" in s for s in problems)
+
+
+def test_a_second_request_after_a_refused_key_fails_the_check(chaos):
+    key = "refused-key"
+    script = chaos.Script(key)
+    script.served = ["http_401"]
+    assert not chaos.scenario_problems(key, script, "error", "Refused")
+    script.served.append("http_401")
+    assert chaos.scenario_problems(key, script, "error", "Refused")
+
+
+def test_quoted_line_numbers_must_select_only_the_middle_line(chaos):
+    key = "numbers-sent-as-text"
+    script = chaos.Script(key)
+    script.served = ["quoted_numbers", "answer"]
+    script.tool_results = [chaos.NOTES.strip()]
+    assert not chaos.scenario_problems(key, script, "success", chaos.FINAL_ANSWER)
+    for extra in (chaos.BEFORE_NOTE, chaos.AFTER_NOTE):
+        script.tool_results = [chaos.NOTES + extra]
+        assert chaos.scenario_problems(key, script, "success", chaos.FINAL_ANSWER)
+
+
+def test_outage_retries_do_not_consume_later_steps(chaos):
+    script = chaos.Script(1)
+    script.steps = ["outage", "tool_ok", "stream_fragments"]
+    responses = [script.next(stream=True) for _ in range(chaos.OUTAGE_REQUESTS + 3)]
+    assert responses == ["outage"] * chaos.OUTAGE_REQUESTS + [
+        "tool_ok",
+        "stream_fragments",
+        "answer",
+    ]
+    assert script.served == responses
+
+
+def test_fragmented_tool_call_splits_a_filename_codepoint(chaos):
+    handler = chaos.Handler.__new__(chaos.Handler)
+    handler.stream = True
+    parts = []
+    handler._open_stream = parts.extend
+    handler._stream_fragments()
+    assert any(
+        left.endswith(b"\xc3") and right.startswith(b"\xa9")
+        for left, right in zip(parts, parts[1:])
+    )
+    arguments = []
+    for line in b"".join(parts).decode().splitlines():
+        if not line.startswith("data: {"):
+            continue
+        delta = json.loads(line[6:])["choices"][0]["delta"]
+        for call in delta.get("tool_calls", []):
+            arguments.append(call["function"]["arguments"])
+    assert json.loads("".join(arguments)) == {"path": "caf\u00e9.txt"}
+
+
+def test_a_fixture_exception_is_not_an_expected_disconnect(chaos):
+    with chaos.QuietServer(("127.0.0.1", 0), chaos.Handler) as server:
+        for error in (BrokenPipeError(), ValueError("bad fixture")):
+            try:
+                raise error
+            except (BrokenPipeError, ValueError):
+                server.handle_error(None, None)
+        assert len(server.errors) == 1
+        assert "bad fixture" in server.errors[0]
+
+
+def test_fixed_cases_alone_are_counted_even_with_no_random_seeds(
+    chaos, tmp_path, monkeypatch, capsys
+):
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    calls = _fake_run(chaos, monkeypatch, {})
+    assert chaos.main(["--binary", sys.executable, "--runs", "0"]) == 0
+    assert sorted(calls) == sorted(chaos.SCENARIOS)
+    assert "0 seeded" in capsys.readouterr().out
+    assert "Fixed scenarios" in summary.read_text()
 
 
 def test_the_unit_batch_replays_failures_before_failing():
