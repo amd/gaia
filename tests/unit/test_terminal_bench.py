@@ -579,6 +579,14 @@ def test_a_pull_request_runs_only_the_free_check():
         assert "needs.plan.outputs.run == 'true'" in JOBS[name]["if"]
 
 
+def test_the_pipeline_check_leaves_time_for_its_task():
+    run = steps("pipeline")["Run one task with a stand-in model"]["run"]
+    minutes = int(re.search(r"--minutes (\d+)", run)[1])
+    # regex-log's own limits: 900 s for the agent and 900 s for the grader.
+    needed = 900 + 900 + tb.OVERHEAD_SECONDS
+    assert needed < minutes * 60 < JOBS["pipeline"]["timeout-minutes"] * 60
+
+
 def test_only_the_attach_job_can_write_and_it_runs_no_agent():
     assert WORKFLOW["permissions"] == {"contents": "read"}
     writers = [

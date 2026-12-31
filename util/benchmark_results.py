@@ -336,7 +336,8 @@ def check(data: Any) -> dict[str, Any]:
         for a in task["attempts"]:
             if a["status"] not in STATUSES:
                 raise ResultsError(f"{task['id']} has an unknown status.")
-            _explained(a, a, "attempt") if a["status"] in MEASURED else None
+            if a["status"] in MEASURED:
+                _explained(a, a, "attempt")
             for key in ATTEMPT_NUMBERS:
                 v = a.get(key)
                 if v is not None and (

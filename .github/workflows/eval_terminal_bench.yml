@@ -552,7 +552,7 @@ jobs:
     name: Pipeline check (no model, no cost)
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 100
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -602,7 +602,7 @@ jobs:
           export LEMONADE_BASE_URL="http://127.0.0.1:$(cat port.txt)/api/v1" LEMONADE_API_KEY="$key"
           python util/terminal_bench.py plan --checkout terminal-bench --tasks regex-log --attempts 1 --budget 1 --out plan.json
           python util/terminal_bench.py run --checkout terminal-bench --plan plan.json --shard 1 \
-            --binary "release/$BINARY" --minutes 35 --out out
+            --binary "release/$BINARY" --minutes 80 --out out
           python util/terminal_bench.py check out/share-1.json
 
       - name: Write the results file
