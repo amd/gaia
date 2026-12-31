@@ -104,6 +104,12 @@ GENERATORS: List[Generator] = [
         [PY, "util/build_app_help.py", "--check"],
     ),
     Generator(
+        "env-reference",
+        "util/gen_env_reference.py",
+        "python util/gen_env_reference.py",
+        [PY, "util/gen_env_reference.py", "--check"],
+    ),
+    Generator(
         "release-versions",
         "util/release_versions.py",
         "python util/release_versions.py --stamp",
