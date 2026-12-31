@@ -43,7 +43,8 @@ GAIA_API std::string redactCredentials(const std::string& text);
 GAIA_API std::string redactFileText(const std::string& text);
 
 /// Settings file text with named secret values hidden before chunking and embedding.
-GAIA_API std::string redactConfigSecrets(const std::string& text);
+/// @p keepLines puts kHiddenRest on each further line of a value, so line numbers stay right.
+GAIA_API std::string redactConfigSecrets(const std::string& text, bool keepLines = false);
 
 /// True when redactFileText() would change @p text.
 GAIA_API bool holdsCredentials(const std::string& text);
@@ -61,6 +62,9 @@ GAIA_API bool isCredentialSettingsFile(const std::string& path);
 
 /// What stands in for a value credentialSettingNames() leaves out.
 GAIA_API extern const char* const kHiddenValue;
+
+/// What stands in for each further line of a hidden value that runs over several lines.
+GAIA_API extern const char* const kHiddenRest;
 
 /// @p text with its setting names and section headings kept and every value and every line it
 /// doesn't recognize hidden. One line out for each line in; line breaks come back as "\n".

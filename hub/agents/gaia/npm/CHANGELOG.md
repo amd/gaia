@@ -15,7 +15,8 @@ Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
   similar files are now treated like `.env`. `file_read` shows the setting names
   in these files with every value hidden, instead of refusing `.env` outright, and
   `file_edit` can change a setting without losing the hidden ones. Key and token
-  files stay closed.
+  files stay closed. A password in an ordinary settings file such as `app.yaml`
+  can now be changed too, and content search hides the same values as `file_read`.
 - **Internet setting.** The API reference now explains that `internet_off`
   filters recognised online tool calls. Scripts can still use the network.
 - **One native engine.** Chat, terminal and Python sessions now run on

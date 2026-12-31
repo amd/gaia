@@ -1863,7 +1863,7 @@ std::string maskFlagValues(const std::string& masked) {
 
 }  // namespace
 
-std::string redactConfigSecrets(const std::string& text) {
+std::string redactConfigSecrets(const std::string& text, bool keepLines) {
     const std::string masked = maskFlagValues(redactFileText(text));
     const View input(masked);
     std::string out;
@@ -1965,6 +1965,12 @@ std::string redactConfigSecrets(const std::string& text) {
             if (present || last.next != current.next) {
                 out += line.substr(0, item.start);
                 out += kRedacted;
+                for (size_t at = current.next; keepLines && at < last.next;) {
+                    const auto rest = settingLine(input, at);
+                    out += current.ending;
+                    out += kHiddenRest;
+                    at = rest.next;
+                }
             } else {
                 out += line;
             }
@@ -2003,6 +2009,7 @@ bool isCredentialSettingsName(const std::string& name) {
 }
 
 const char* const kHiddenValue = "[hidden]";
+const char* const kHiddenRest = "[rest of value hidden]";
 
 namespace {
 constexpr const char* kHiddenSettingLine = "[line hidden]";
@@ -2081,11 +2088,11 @@ std::string credentialSettingNames(const std::string& text) {
         }
         if (!openQuote.empty()) {
             if (closesQuote(line, openQuote)) openQuote.clear();
-            out += kHiddenSettingLine;
+            out += kHiddenRest;
             continue;
         }
         if (blockIndent != std::string::npos && indent > blockIndent) {
-            out += kHiddenSettingLine;
+            out += kHiddenRest;
             continue;
         }
         blockIndent = std::string::npos;
@@ -2118,7 +2125,7 @@ std::string credentialSettingNames(const std::string& text) {
             // A value cut with a backslash goes on below, whatever the indent.
             while (openQuote.empty() && !lines[i].empty() && lines[i].back() == '\\' && i + 1 < lines.size()) {
                 ++i;
-                out += std::string("\n") + kHiddenSettingLine;
+                out += std::string("\n") + kHiddenRest;
             }
             continue;
         }

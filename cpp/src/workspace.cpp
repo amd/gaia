@@ -2214,7 +2214,7 @@ FolderWideRead folderWideCredentialRead(const std::vector<std::string>& words, c
         const fs::path parent = at.parent_path();
         if (name.find_first_of("*?[") == std::string::npos) {
             // dir*/.env: the name is spelled out, whichever folders the wildcard picks.
-            if (isCredentialFileName(name)) {
+            if (isCredentialFileName(name) || isCredentialSettingsName(name)) {
                 out.file = w;
                 return out;
             }

@@ -207,7 +207,7 @@ TEST(CredentialReadGuards, EverySpellingThatReachesACredentialFileAsks) {
         "cat i*", "cat [[:alpha:]]erver.key", "cat **", "cat .e*", "cat .[e]nv", "cat ?env", "cat *env",
         "cat SERVER.KE?", "cat sub/*", "cat sub/*.pem", "cat sub/d*", "head sub/deploy.p?m", "cat */.env",
         "cat */*", "cat s*/*", "cat */*.pem", "head s*/.env", "tail -n 1 s?b/deploy.pem", "cat [s]ub/.env",
-        "grep PASSWORD */*", "cat */*/*", "cat s*/", "cat su*/", "cat ./*/.env",
+        "cat */kubeconfig", "grep PASSWORD */*", "cat */*/*", "cat s*/", "cat su*/", "cat ./*/.env",
         "cat notes.txt server.ke?", "grep PASSWORD *", "grep PASSWORD sub/*", "grep -h PASSWORD .en?",
         // Recursive searches.
         "grep -rh PASSWORD .", "grep -r PASSWORD", "grep -R PASSWORD .", "grep -rn PASSWORD sub",
