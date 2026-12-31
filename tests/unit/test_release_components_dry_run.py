@@ -14,8 +14,10 @@ resolving to the approval-gated one on a real run.
 from __future__ import annotations
 
 import copy
+import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -159,6 +161,43 @@ def test_a_dispatch_never_waits_hours_for_a_missing_release(workflow):
         if s.get("name") == "Attach the installers and their checksums"
     )
     assert "steps.release.outputs.exists == 'true'" in attach["if"]
+
+
+@pytest.mark.skipif(shutil.which("jq") is None, reason="the release filters require jq")
+@pytest.mark.parametrize("job", ["version", "github-release-installers"])
+def test_only_a_published_final_counts_as_a_release(workflow, job):
+    steps = workflow["jobs"][job]["steps"]
+    script = next(s["run"] for s in steps if s.get("id") == "release")
+    query = re.search(r"--jq\s+'([^']+)'", script)
+    assert query, script
+
+    def check(response):
+        return subprocess.run(
+            ["jq", "-r", query.group(1)],
+            input=json.dumps(response),
+            text=True,
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+
+    for draft, prerelease, expected in [
+        (True, False, "false"),
+        (False, True, "false"),
+        (False, False, "true"),
+    ]:
+        release = {"isDraft": draft, "isPrerelease": prerelease}
+        if job == "version":
+            release = {"data": {"repository": {"release": release}}}
+        result = check(release)
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == expected
+
+    if job == "version":
+        missing = check({"data": {"repository": {"release": None}}})
+        assert missing.returncode == 0, missing.stderr
+        assert missing.stdout.strip() == "false"
+        assert check({"data": {"repository": None}}).returncode != 0
 
 
 @pytest.mark.parametrize(
