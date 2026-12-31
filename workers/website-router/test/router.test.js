@@ -329,3 +329,135 @@ describe("Markdown for agents that ask for it", () => {
     assert.equal(calls[0].url, "https://amd-gaia.ai/docs");
   });
 });
+
+describe("Install one-liner (/install.sh)", () => {
+  const REF = "v0.28.2";
+  const INSTALL_ENV = { ...ENV, INSTALL_SCRIPT_REF: REF };
+  const SCRIPT = "#!/bin/sh\necho gaia\n";
+
+  async function getInstall(init = {}, env = INSTALL_ENV) {
+    const c = ctx();
+    const res = await router.fetch(
+      new Request("https://amd-gaia.ai/install.sh", init),
+      env,
+      c
+    );
+    await c.settle();
+    return res;
+  }
+
+  beforeEach(() => {
+    reply = () =>
+      new Response(SCRIPT, {
+        status: 200,
+        headers: { "content-type": "text/plain; charset=utf-8" },
+      });
+  });
+
+  it("serves the script from the pinned tag, never from main", async () => {
+    const res = await getInstall();
+    assert.equal(res.status, 200);
+    assert.equal(calls.length, 1);
+    assert.equal(
+      calls[0].url,
+      `https://raw.githubusercontent.com/amd/gaia/${REF}/installer/scripts/install.sh`
+    );
+    assert.ok(!calls[0].url.includes("/main/"));
+    assert.equal(await res.text(), SCRIPT);
+    assert.equal(res.headers.get("cache-control"), "public, max-age=60");
+    assert.deepEqual(cache.puts, []);
+  });
+
+  it("does not read the edge cache for the install script", async () => {
+    cache.match = () => assert.fail("/install.sh must not read the cache");
+    const res = await getInstall();
+    assert.equal(res.status, 200);
+  });
+
+  it("answers HEAD with the same policy", async () => {
+    const res = await getInstall({ method: "HEAD" });
+    assert.equal(res.status, 200);
+    assert.equal(calls[0].method, "HEAD");
+    assert.equal(res.headers.get("cache-control"), "public, max-age=60");
+  });
+
+  it("refuses other methods without calling any origin", async () => {
+    const res = await getInstall({ method: "POST", body: "x" });
+    assert.equal(res.status, 405);
+    assert.equal(res.headers.get("allow"), "GET, HEAD");
+    assert.equal(res.headers.get("cache-control"), "no-store");
+    assert.equal(calls.length, 0);
+  });
+
+  it("is a no-store 502 naming the var when INSTALL_SCRIPT_REF is missing", async () => {
+    const res = await getInstall({}, { WEBSITE_ORIGIN: ORIGIN });
+    assert.equal(res.status, 502);
+    assert.equal(res.headers.get("cache-control"), "no-store");
+    assert.match(await res.text(), /INSTALL_SCRIPT_REF is not set/);
+    assert.equal(calls.length, 0);
+  });
+
+  for (const bad of ["https://evil.example/x", "v1; rm -rf /", "v 1", "../main"]) {
+    it(`rejects a malformed ref ${JSON.stringify(bad)}`, async () => {
+      const res = await getInstall({}, { ...ENV, INSTALL_SCRIPT_REF: bad });
+      assert.equal(res.status, 502);
+      assert.equal(res.headers.get("cache-control"), "no-store");
+      assert.match(await res.text(), /INSTALL_SCRIPT_REF must be a plain tag/);
+      assert.equal(calls.length, 0);
+    });
+  }
+
+  it("marks an upstream 404 no-store", async () => {
+    reply = () => new Response("not found", { status: 404 });
+    const res = await getInstall();
+    assert.equal(res.status, 404);
+    assert.equal(res.headers.get("cache-control"), "no-store");
+  });
+
+  it("turns an upstream 503 into a no-store 502 naming GitHub raw", async () => {
+    reply = () => new Response("down", { status: 503 });
+    const res = await getInstall();
+    assert.equal(res.status, 502);
+    assert.equal(res.headers.get("cache-control"), "no-store");
+    assert.match(await res.text(), /GitHub raw \(tagged installer\)/);
+  });
+
+  it("does not need WEBSITE_ORIGIN to serve the script", async () => {
+    const res = await getInstall({}, { INSTALL_SCRIPT_REF: REF });
+    assert.equal(res.status, 200);
+    assert.equal(
+      calls[0].url,
+      `https://raw.githubusercontent.com/amd/gaia/${REF}/installer/scripts/install.sh`
+    );
+  });
+
+  it("serves the PowerShell one-liner from the same pinned tag", async () => {
+    const c = ctx();
+    const res = await router.fetch(
+      new Request("https://amd-gaia.ai/install.ps1"),
+      INSTALL_ENV,
+      c
+    );
+    await c.settle();
+    assert.equal(res.status, 200);
+    assert.equal(
+      calls[0].url,
+      `https://raw.githubusercontent.com/amd/gaia/${REF}/installer/scripts/install.ps1`
+    );
+  });
+
+  it("does not forward visitor headers to GitHub", async () => {
+    const c = ctx();
+    const res = await router.fetch(
+      new Request("https://amd-gaia.ai/install.sh", {
+        headers: { cookie: "session=secret", authorization: "Bearer secret" },
+      }),
+      INSTALL_ENV,
+      c
+    );
+    await c.settle();
+    assert.equal(res.status, 200);
+    assert.equal(calls[0].headers.get("cookie"), null);
+    assert.equal(calls[0].headers.get("authorization"), null);
+  });
+});

@@ -1308,11 +1308,11 @@ jobs:
           Installs this candidate's Python CLI, terminal and GAIA agent together:
 
           ```bash
-          curl -fsSL https://amd-gaia.ai/install.sh | GAIA_RELEASE_TAG=@TAG_NAME@ sh
+          curl -fsSL https://raw.githubusercontent.com/amd/gaia/@TAG_NAME@/installer/scripts/install.sh | GAIA_RELEASE_TAG=@TAG_NAME@ sh
           ```
 
           ```powershell
-          $env:GAIA_RELEASE_TAG = "@TAG_NAME@"; irm https://amd-gaia.ai/install.ps1 | iex
+          $env:GAIA_RELEASE_TAG = "@TAG_NAME@"; irm https://raw.githubusercontent.com/amd/gaia/@TAG_NAME@/installer/scripts/install.ps1 | iex
           ```
 
           ### Python CLI
@@ -1622,11 +1622,11 @@ jobs:
           Installs this candidate's Python CLI, terminal and GAIA agent together:
 
           ```bash
-          curl -fsSL https://amd-gaia.ai/install.sh | GAIA_RELEASE_TAG=@TAG_NAME@ sh
+          curl -fsSL https://raw.githubusercontent.com/amd/gaia/@TAG_NAME@/installer/scripts/install.sh | GAIA_RELEASE_TAG=@TAG_NAME@ sh
           ```
 
           ```powershell
-          $env:GAIA_RELEASE_TAG = "@TAG_NAME@"; irm https://amd-gaia.ai/install.ps1 | iex
+          $env:GAIA_RELEASE_TAG = "@TAG_NAME@"; irm https://raw.githubusercontent.com/amd/gaia/@TAG_NAME@/installer/scripts/install.ps1 | iex
           ```
 
           ### Python CLI

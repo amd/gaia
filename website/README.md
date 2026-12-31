@@ -148,6 +148,7 @@ traffic by path:
 | Path      | Origin                       |
 | --------- | ---------------------------- |
 | `/docs*`  | Mintlify (the docs site)     |
+| `/install.sh`, `/install.ps1` | GitHub raw, at the release tag in `INSTALL_SCRIPT_REF` |
 | everything else | Railway (this Astro site) |
 
 **Deploying this site alone does not put it on `amd-gaia.ai`.** Railway serves it

@@ -503,7 +503,7 @@ Show the user the run URL, the **release PR number** (`#$RELEASE_PR`), and the *
 
    The one-line installers take a candidate too: `GAIA_RELEASE_TAG=v<version>-rc1` makes them install `amd-gaia==<version>rc1`, that pre-release's terminal binary, and the agent frozen on it — the same set an RC core uses (installer/README.md). The RC release notes print both commands. Run them only on a test machine or a throwaway account; they install for real.
    ```bash
-   curl -fsSL https://amd-gaia.ai/install.sh | GAIA_RELEASE_TAG=v<version>-rc1 sh
+   curl -fsSL https://raw.githubusercontent.com/amd/gaia/v<version>-rc1/installer/scripts/install.sh | GAIA_RELEASE_TAG=v<version>-rc1 sh
    ```
 
    If this candidate is the first to ship a new installer asset, refresh the PR release fixture now (Phase 6, step 3), or PRs that expect the asset keep failing.
@@ -611,7 +611,24 @@ Ask: **"`v<version>-rcN` passed testing on `<sha>`. Tag the final `v<version>` o
    ```
    Open a PR with the result.
 
-4. **Draft the Discord announcement.** Read the just-shipped release notes (`docs/releases/v<version>.mdx`) to populate the highlight list — reuse the `What's New` bullets near-verbatim plus any Bug Fix worth surfacing. Same *Notes format* rules apply: bullets, plain, factual, no emoji.
+4. **Pin the install one-liners to this release.** Set `INSTALL_SCRIPT_REF` in
+   `workers/website-router/wrangler.toml` to `v<version>`, redeploy the router,
+   and verify both one-liners serve this tag's scripts in full (the first line
+   is identical across versions, so compare the whole file):
+   ```bash
+   cd workers/website-router   # set INSTALL_SCRIPT_REF = "v<version>" first
+   npx wrangler deploy
+   for f in install.sh install.ps1; do
+     diff <(curl -fsSL "https://amd-gaia.ai/$f") \
+       <(curl -fsSL "https://raw.githubusercontent.com/amd/gaia/v<version>/installer/scripts/$f") \
+       && echo "$f OK"
+   done
+   ```
+   If either diff is non-empty, the pin was not bumped or the zone redirect
+   rule is still in front of the Worker — deploy the Worker first, then remove
+   that rule (router README). Open a PR with the pin change, as in step 3.
+
+5. **Draft the Discord announcement.** Read the just-shipped release notes (`docs/releases/v<version>.mdx`) to populate the highlight list — reuse the `What's New` bullets near-verbatim plus any Bug Fix worth surfacing. Same *Notes format* rules apply: bullets, plain, factual, no emoji.
 
    **The template and format rules live in**
    [`reference/discord-announcement.md`](reference/discord-announcement.md) — read it and
