@@ -11160,6 +11160,27 @@ TEST(GaiaAgentTest, AMissingPathDoesNotExcuseAnUnlookedFact) {
     EXPECT_TRUE(sentBack("`policy.md` does not exist.", {shellCall("ls policy.md", 0, "policy.md\n")}));
 }
 
+// After the folder, which differs per chat, it stops a local server reusing what it read for the last one.
+TEST(GaiaAgentTest, TheRuleToCheckADocumentComesBeforeTheFolder) {
+    for (const char* model : {"Qwen4-35B-A3B-GGUF", "Gemma-4-E4B-it-GGUF"}) {
+        Workdir w;
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer("Hi."));
+        AgentConfig c = cfgFor(mock);
+        c.modelId = model;
+        GaiaAgent agent(c, optionsFor(w));
+        agent.processQuery("Hello");
+        const std::string prompt = json::parse(mock.receivedBodies().at(0))["messages"][0]["content"];
+        const size_t rule = prompt.find("check it against itself and today's date"), folder = prompt.find("- Working folder: ");
+        ASSERT_NE(folder, std::string::npos);
+        if (std::string(model).rfind("Gemma", 0) == 0) {
+            EXPECT_EQ(rule, std::string::npos) << "small models don't gain from it";
+        } else {
+            EXPECT_LT(rule, folder);
+        }
+    }
+}
+
 TEST(GaiaAgentTest, ACorrectNotThereAnswerIsAcceptedThroughTheAgent) {
     Workdir w;
     std::ofstream(w.path / "blank.csv") << "region,rep\n";

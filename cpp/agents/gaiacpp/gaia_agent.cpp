@@ -4689,6 +4689,16 @@ std::string GaiaAgent::systemContext() const {
         return out.str() + runInstructions();
     }
     const bool brief = config().shortPrompt();
+    const auto access = promptAccess();
+    if (!brief && (access.reads || access.queryDocuments)) {
+        // Qwen4 mostly misses this under another heading or among the other rules. Before the folder, which
+        // differs per chat: a local server re-reads everything when too much text follows the first difference.
+        out << "\n\n## Instructions for this run\nFollow these together with everything above. The task is in the user's message.\n\n"
+               "A document can be wrong. Before you repeat, total or act on what it says, check it against itself and "
+               "today's date, and tell the user in one line what doesn't fit. "
+            << (access.mayChangeFiles() ? "When you change something that is repeated elsewhere in the folder, name the places you left. " : "")
+            << "Say nothing when all is well.\n";
+    }
     out << "\n\n## Environment\n";
     std::error_code ec;
     // UTF-8, not the code page: the prompt goes into a JSON request body.
@@ -4860,7 +4870,6 @@ std::string GaiaAgent::systemContext() const {
 
 std::string GaiaAgent::runInstructions() const {
     std::ostringstream out;
-    const auto access = promptAccess();
     // turnContext() is saved with the user message. A temporary indexing state is not.
     {
         std::lock_guard<std::mutex> lock(turnListingMu_);
@@ -4870,14 +4879,6 @@ std::string GaiaAgent::runInstructions() const {
         out << "\nNobody can answer questions in this run. Where told to ask, choose and state a safe default "
                "only for minor preferences. Never guess facts, targets or permission. Say what you couldn't "
                "do and why.\n";
-    }
-    if (!fastMode() && !config().shortPrompt() && (access.reads || access.queryDocuments)) {
-        // Qwen4 mostly misses this under another heading or among the other rules.
-        out << "\n## Instructions for this run\nFollow these together with everything above. The task is in the user's message.\n\n"
-               "A document can be wrong. Before you repeat, total or act on what it says, check it against itself and "
-               "today's date, and tell the user in one line what doesn't fit. "
-            << (access.mayChangeFiles() ? "When you change something that is repeated elsewhere in the folder, name the places you left. " : "")
-            << "Say nothing when all is well.\n";
     }
     if (!options_.appendSystemPrompt.empty()) {
         out << "\n## More instructions for this run\nThe program that started this run adds these. Follow them "
