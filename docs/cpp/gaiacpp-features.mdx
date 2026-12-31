@@ -20,7 +20,7 @@ gaiacpp is the agent behind the GAIA desktop app, the terminal app and `gaiacpp 
 | Switch models | Changes the model without starting over | Yes | Yes | One per run, with `-m` | All |
 | Tune the model | Sets how long it thinks and how varied its answers are, where the model allows it | Yes | Yes | With flags such as `--effort` | All |
 | Compare two models | Answers the same question with another model, side by side | Yes | No | No | All |
-| Several chats at once | Open chats answer at the same time. Chats on different local models take turns | Yes | Yes | No | All |
+| Several chats at once | Start another chat while one works. In the desktop app, chats on a local model take turns and chats on a cloud model answer at the same time | Yes | In separate windows | No | All |
 | Add to a running job | Takes a message while it works and reads it at the next step | Yes | Yes | No | All |
 | Private chat | Keeps a chat out of memory | Yes | No | With `--no-memory` | All |
 | See the cost of cloud models | Shows what a chat has cost, at list price | Yes, and you can set a monthly limit | Yes | Token counts only | All |
@@ -96,9 +96,9 @@ These work with `gaiacpp -p`. [Headless runs](/cpp/gaia-agent#headless-runs) has
 | Add your own standing instructions | `--append-system-prompt` |
 | Limit time, tokens or steps | `--time-limit`, `--max-turn-tokens`, `--max-steps` |
 | Choose which tools it may use | `--allowed-tools`, `--disallowed-tools` |
-| Hold it to some folders | `--allow-dir` |
-| Let it edit files but refuse everything else that needs approval | `--accept-edits` |
-| Leave whole features out | `--no-web`, `--no-memory`, `--no-documents`, `--no-skills`, or `--bare` for all of these and image reading |
+| Hold it to the working folder and the ones you name | `--allow-dir`. Scripts and programs it runs, such as `python`, [aren't held to them](/cpp/gaia-agent#where-the-agent-may-work) |
+| Let it edit files in the working folder, and stop at anything else that needs approval | `--accept-edits` |
+| Leave whole features out | `--no-web`, `--no-memory`, `--no-documents`, `--no-skills`. `--bare` drops the web tools, memory, documents, skills and image reading, but commands can still go online unless you add `--no-web` |
 
 ## Which models get what
 
