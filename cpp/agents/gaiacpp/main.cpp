@@ -380,7 +380,7 @@ void printUsage() {
         "                            ~/.config/gaiacpp/config.json when present;\n"
         "                            %APPDATA%\\gaiacpp\\config.json on Windows)\n"
         "  --no-web                  Omit web tools and block recognized web requests in shell commands.\n"
-        "                            Package installs and other programs can still go online.\n"
+        "                            Package installs, MCP servers and other programs can still go online.\n"
         "  --no-skills               Leave out installed SKILL.md skills (a skill set named by\n"
         "                            --skill-manifest / --skill-set still loads)\n"
         "  --skill-manifest FILE     A gaia-agent.yaml whose skills: and skill_sets: load at start\n"

@@ -22,7 +22,7 @@ gaiacpp is the agent behind the GAIA desktop app, the terminal app and `gaiacpp 
 | Compare two models | Answers the same question with another model, side by side | Yes | No | No | All |
 | Several chats at once | Start another chat while one works. In the desktop app, chats on a local model take turns and chats on a cloud model answer at the same time | Yes | In separate windows | No | All |
 | Add to a running job | Takes a message while it works and reads it at the next step | Yes | Yes | No | All |
-| Private chat | Keeps a chat out of memory | Yes | No | `--no-memory` turns off recall and saving facts. Add `--no-session-persistence` to keep the conversation out of session history too | All |
+| Private chat | Saves nothing from the chat to memory. In the desktop app it stays in your chat list and can still use earlier memories | Yes | No | `--no-memory` turns off recall and saving facts. Add `--no-session-persistence` to keep the conversation out of session history too | All |
 | See the cost of cloud models | Shows what a chat has cost, at list price | Yes, and you can set a monthly limit | Yes | Token counts only | All |
 | **Files and commands** | | | | | |
 | Find and read files | Finds files by name or content and reads them | Yes | Yes | Yes | All |
@@ -98,7 +98,7 @@ These work with `gaiacpp -p`. [Headless runs](/cpp/gaia-agent#headless-runs) has
 | Choose which tools it may use | `--allowed-tools`, `--disallowed-tools` |
 | Hold it to the working folder and the ones you name | `--allow-dir`. Scripts and programs it runs, such as `python`, [aren't held to them](/cpp/gaia-agent#where-the-agent-may-work) |
 | Let it edit files in the working folder, and stop at anything else that needs approval | `--accept-edits` |
-| Leave whole features out | `--no-web`, `--no-memory`, `--no-documents`, `--no-skills`. `--bare` drops web tools, memory, documents, installed skills and image reading. A configured skill set still loads. It leaves shell access on. Add `--no-web` to block web requests GAIA recognizes. Package installs and other programs can still go online. |
+| Leave whole features out | `--no-web`, `--no-memory`, `--no-documents`, `--no-skills`. `--bare` drops web tools, memory, documents, installed skills and image reading. A configured skill set still loads. It leaves shell access on. Add `--no-web` to block web requests GAIA recognizes. Package installs, connected MCP servers and other programs can still go online. |
 
 ## Which models get what
 
@@ -136,7 +136,7 @@ In the desktop and terminal apps, GAIA picks one of three settings from the PC's
 | Separate browser | Python with GAIA, Playwright and Chromium. [Setup](/reference/harnesses#browser-sessions) |
 | Images, music, speech and transcription | The model for that job, downloaded |
 | Skills that run code, spreadsheets, mail and adding skills | The rest of GAIA. The `gaiacpp` program on its own doesn't have them |
-| Searching the web, mail and downloads | Web access. `--no-web` turns off the web tools and blocks recognized shell requests. |
+| Searching the web, mail and downloads | Web access. `--no-web` removes these tools and blocks web requests GAIA recognizes in shell commands. It doesn't cut the network. |
 | Memory and past chats | A chat that isn't private, with memory on |
 
 ## Permissions and privacy
@@ -148,7 +148,7 @@ In the desktop and terminal apps, GAIA picks one of three settings from the PC's
 | **Folders** | Works in the chat's folder and the ones you add. [Where the agent may work](/cpp/gaia-agent#where-the-agent-may-work) |
 | **Outside text** | Warns the model when a page or file contains instructions aimed at an AI |
 | **Passwords and keys** | Hides access tokens it recognizes in tool results before the model sees them |
-| **Local only** | A [setting](/reference/cli#local-only) that blocks cloud models |
+| **Local only** | A [setting](/reference/cli#local-only) that blocks cloud models. Web tools and connectors still go online, and your own server on another PC counts as local |
 | **Usage data** | Sends none. See the [FAQ](/reference/faq) |
 | **Offline** | Works without a network on a local model, apart from the features that need the web |
 
@@ -162,7 +162,7 @@ In the desktop and terminal apps, GAIA picks one of three settings from the PC's
 | OpenAI-compatible server | `gaiacpp serve` |
 | MCP server for another agent | `gaiacpp --mcp` |
 | The engine's own chat, in any terminal | `gaiacpp` |
-| Slack or Discord | [Slack](/guides/slack) and [Discord](/guides/discord) reach the full agent on your PC. [Telegram](/guides/telegram-adapter) only answers questions |
+| Slack or Discord | [Slack](/guides/slack) and [Discord](/guides/discord) reach the agent on your PC for files, commands, documents and web search. Mail, calendar, the browser, downloads and adding skills aren't available there. [Telegram](/guides/telegram-adapter) only answers questions |
 | Editors such as Zed | `gaiacpp acp` |
 | Your own program | `gaiacpp --stdio`, or the [Python package](/reference/harnesses#calling-the-engine-from-python) |
 
