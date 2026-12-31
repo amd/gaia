@@ -659,3 +659,19 @@ def test_silence_posts_nothing_and_adds_no_marker(tmp_path):
     )
     assert res.returncode == 0, res.stderr
     assert not body.exists() and not log.exists()
+
+
+def test_autofix_branch_requests_get_a_read_only_push_explanation():
+    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    jobs = workflow["jobs"]
+
+    for job_name in ("pr-comment", "issue-handler"):
+        job = jobs[job_name]
+        assert job["permissions"]["contents"] == "read"
+        prompt = job["with"]["prompt"]
+        assert "autofix/" in prompt
+        assert "cannot push commits" in prompt
+        assert (
+            "Do not say that you" in prompt or "Do not claim to have changed" in prompt
+        )
+        assert "re-run auto-fix" in prompt
