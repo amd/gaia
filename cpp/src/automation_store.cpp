@@ -421,19 +421,36 @@ bool tokenizeCommand(const std::string& command, std::vector<std::string>& out) 
     return !out.empty();
 }
 
-std::string deliveryNote(const Automation& item, bool paired, bool app) {
-    if (!app) {
-        return paired ? " It arrives in your Discord DM."
-                      : " But nothing here can deliver it yet: the GAIA desktop app, which shows these, has never been "
-                        "opened with this data folder, and Discord isn't connected. Tell the user it is saved but "
-                        "won't reach them until the GAIA desktop app is opened.";
+// What delivers automations for one data folder.
+struct Places {
+    bool app;
+    bool discord;
+    bool slack;
+};
+
+std::string deliveryNote(const Automation& item, const Places& places) {
+    std::vector<std::string> where;
+    if (places.app) where.push_back(item.sessionId.empty() ? "in the GAIA desktop app" : "in this chat");
+    if (places.discord) where.push_back("in your Discord DM");
+    if (places.slack) where.push_back("in your Slack DM");
+    if (where.empty()) {
+        return " But nothing here can deliver it yet: the GAIA desktop app, which shows these, has never been "
+               "opened with this data folder, and neither Discord nor Slack is connected. Tell the user it is saved "
+               "but won't reach them until the GAIA desktop app is opened.";
     }
-    const std::string where = item.sessionId.empty() ? "in the GAIA desktop app" : "in this chat";
-    return " It arrives " + where + (paired ? " and in your Discord DM" : "") +
-           ". If the app is closed when it is due, it shows the next time you open it.";
+    std::string note = " It arrives " + where.front();
+    for (std::size_t i = 1; i < where.size(); ++i) note += (i + 1 == where.size() ? " and " : ", ") + where[i];
+    note += ".";
+    if (places.app) {
+        note += " If the app is closed when it is due, it shows the next time you open it.";
+    } else if (!places.discord) {
+        // Unlike Discord's, the Slack bridge does not run what is due itself.
+        note += " For that, GAIA's background service has to be running when it is due: `gaia daemon start`.";
+    }
+    return note;
 }
 
-std::string creationMessage(const Automation& item, double nowEpoch, bool paired, bool app) {
+std::string creationMessage(const Automation& item, double nowEpoch, const Places& places) {
     const std::string quiet = item.quiet.empty() ? "" : ", quiet " + item.quiet;
     std::string msg;
     if (item.kind == kKindReminder) {
@@ -457,8 +474,8 @@ std::string creationMessage(const Automation& item, double nowEpoch, bool paired
               AutomationStore::formatInterval(item.everySeconds) + quiet + ", first at " +
               AutomationStore::formatShortWhen(item.nextAt, nowEpoch) + ".";
     }
-    if (app) msg += " It also shows under Scheduled in the Agent UI.";
-    return msg + deliveryNote(item, paired, app);
+    if (places.app) msg += " It also shows under Scheduled in the Agent UI.";
+    return msg + deliveryNote(item, places);
 }
 
 // Check before approval and again when writing, since the target can change.
@@ -1359,7 +1376,9 @@ std::string AutomationStore::confirmSummaryNamed(const std::string& tool, const 
     return confirmSummary(tool, shown);
 }
 
-bool AutomationStore::reachesDiscord() const { return discordPaired(resolvePath()); }
+bool AutomationStore::reachesDiscord() const { return bridgeServes(resolvePath(), "discord", "owner_id"); }
+
+bool AutomationStore::reachesSlack() const { return bridgeServes(resolvePath(), "slack", "member_id"); }
 
 bool AutomationStore::reachesDesktopApp() const { return desktopAppUsed(resolvePath()); }
 
@@ -1369,15 +1388,15 @@ bool AutomationStore::desktopAppUsed(const std::string& storePath) {
     return fs::exists(home / "chat" / "gaia_chat.db", ec) || fs::exists(home / "electron-install-state.json", ec);
 }
 
-bool AutomationStore::discordPaired(const std::string& storePath) const {
-    const fs::path bridge = fs::u8path(storePath).parent_path().parent_path() / "discord" / "bridge.json";
+bool AutomationStore::bridgeServes(const std::string& storePath, const char* app, const char* userKey) {
+    const fs::path bridge = fs::u8path(storePath).parent_path().parent_path() / app / "bridge.json";
     std::error_code ec;
     if (!fs::is_regular_file(bridge, ec)) return false;
     std::ifstream in(bridge, std::ios::binary);
     if (!in) return false;
     const json j = parseBoundedJsonOrDiscarded(in);
-    if (!j.is_object() || !j.contains("owner_id") || !j["owner_id"].is_string()) return false;
-    return !gaia::detail::trim(j["owner_id"].get<std::string>()).empty();
+    if (!j.is_object() || !j.contains(userKey) || !j[userKey].is_string()) return false;
+    return !gaia::detail::trim(j[userKey].get<std::string>()).empty();
 }
 
 void AutomationStore::dropWaitingFor(const std::string& storePath, const std::string& automationId) {
@@ -1995,14 +2014,14 @@ void AutomationStore::registerTools(ToolRegistry& registry) {
             req.sessionId = this->chatSession_;
             const double now = nowSeconds();
             const Automation created = this->create(req, now);
-            const bool paired = this->discordPaired(this->resolvePath());
-            const bool app = desktopAppUsed(this->resolvePath());
+            const Places places{this->reachesDesktopApp(), this->reachesDiscord(), this->reachesSlack()};
             return {
                 {"status", "success"},
                 {"automation", describe(created)},
-                {"message", creationMessage(created, now, paired, app)},
-                {"discord", paired},
-                {"desktop_app", app},
+                {"message", creationMessage(created, now, places)},
+                {"discord", places.discord},
+                {"slack", places.slack},
+                {"desktop_app", places.app},
             };
         } catch (const std::exception& e) {
             return {{"status", "error"}, {"error", e.what()}};
