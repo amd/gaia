@@ -3332,7 +3332,7 @@ const messages: Messages = {
     'notifications.devices.openChat': 'فتح المحادثة',
     'notifications.devices.denyFailed': 'تعذّر إلغاء إقران هذا الجهاز، وما زال مقترنًا. حاول مرة أخرى أو أزِله من الإعدادات › الموصلات › الهواتف والأجهزة اللوحية.',
     'settings.section.automations': 'المهام التلقائية',
-    'settings.automations.lede': 'التذكيرات والملخصات والتنبيهات والمشغّلات التي ينفّذها GAIA بنفسه. تصلك في المحادثة التي أعددتها فيها أو في الإشعارات، وكذلك في رسائلك المباشرة على Discord بعد ربطه. لإضافة واحدة أو تغيير ما تفعله، اطلب ذلك من GAIA في المحادثة.',
+    'settings.automations.lede': 'التذكيرات والملخصات والتنبيهات والمشغّلات التي ينفّذها GAIA بنفسه. تصلك في المحادثة التي أعددتها فيها أو في الإشعارات، وكذلك في رسائلك المباشرة على Discord أو Slack بعد الربط. لإضافة واحدة أو تغيير ما تفعله، اطلب ذلك من GAIA في المحادثة.',
     'settings.automations.openMessaging': 'فتح المراسلة',
     'settings.automations.loadFailed': 'تعذّر تحميل مهامك التلقائية: {error}',
     'settings.automations.retry': 'إعادة المحاولة',

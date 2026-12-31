@@ -3286,7 +3286,7 @@ const messages: Messages = {
     'notifications.devices.openChat': 'Abrir conversa',
     'notifications.devices.denyFailed': 'Não foi possível desparear este dispositivo. Ele continua pareado. Tente de novo ou remova-o em Configurações › Conectores › Celulares e tablets.',
     'settings.section.automations': 'Automações',
-    'settings.automations.lede': 'Lembretes, resumos, alertas e gatilhos que o GAIA executa por conta própria. Eles chegam na conversa em que você os criou ou em Notificações, e também na sua DM do Discord quando ele estiver conectado. Para adicionar um ou mudar o que ele faz, peça ao GAIA na conversa.',
+    'settings.automations.lede': 'Lembretes, resumos, alertas e gatilhos que o GAIA executa por conta própria. Eles chegam na conversa em que você os criou ou em Notificações, e também na sua DM do Discord ou do Slack quando estiverem conectados. Para adicionar um ou mudar o que ele faz, peça ao GAIA na conversa.',
     'settings.automations.openMessaging': 'Abrir Mensagens',
     'settings.automations.loadFailed': 'Não foi possível carregar suas automações: {error}',
     'settings.automations.retry': 'Tentar novamente',

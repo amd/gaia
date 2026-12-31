@@ -3334,7 +3334,7 @@ export const enMessages = {
     'notifications.devices.openChat': 'Open chat',
     'notifications.devices.denyFailed': 'Could not unpair this device. It is still paired. Try again, or remove it in Settings › Connectors › Phones and tablets.',
     'settings.section.automations': 'Automations',
-    'settings.automations.lede': 'Reminders, summaries, alerts and triggers that GAIA runs on its own. They arrive in the chat you set them up in, or in Notifications, and in your Discord DM once it is connected. To add one or change what it does, ask GAIA in chat.',
+    'settings.automations.lede': 'Reminders, summaries, alerts and triggers that GAIA runs on its own. They arrive in the chat you set them up in, or in Notifications, and in your Discord or Slack DM once connected. To add one or change what it does, ask GAIA in chat.',
     'settings.automations.openMessaging': 'Open Messaging',
     'settings.automations.loadFailed': 'Could not load your automations: {error}',
     'settings.automations.retry': 'Try again',
