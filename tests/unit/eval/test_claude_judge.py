@@ -7,20 +7,21 @@ Tests cover: init validation, cost calculation, get_completion,
 get_completion_with_usage, and count_tokens.
 """
 
+import sys
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
 # ---------------------------------------------------------------------------
-# Shared mocks — we need anthropic importable before importing ClaudeClient
+# Shared mocks
 # ---------------------------------------------------------------------------
 
 
-def _make_mock_anthropic():
-    """Build a mock anthropic module with an Anthropic client constructor."""
+def _mock_anthropic(monkeypatch):
+    """Stub the SDK where the judge imports it on first use."""
     mock_module = MagicMock()
-    mock_module.Anthropic = MagicMock()
+    monkeypatch.setitem(sys.modules, "anthropic", mock_module)
     return mock_module
 
 
@@ -32,7 +33,7 @@ def _build_client(monkeypatch, temperature=None, model="claude-sonnet-4-6"):
     just an explicit ``temperature=None``.
     """
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
-    monkeypatch.setattr("gaia.eval.claude.anthropic", _make_mock_anthropic())
+    _mock_anthropic(monkeypatch)
     from gaia.eval.claude import ClaudeClient
 
     kwargs = {"model": model}
@@ -49,7 +50,7 @@ def _build_client(monkeypatch, temperature=None, model="claude-sonnet-4-6"):
 class TestClaudeClientInit:
     def test_raises_on_missing_api_key(self, monkeypatch):
         monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-        monkeypatch.setattr("gaia.eval.claude.anthropic", _make_mock_anthropic())
+        _mock_anthropic(monkeypatch)
 
         from gaia.eval.claude import ClaudeClient
 
@@ -57,17 +58,29 @@ class TestClaudeClientInit:
             ClaudeClient()
 
     def test_raises_on_missing_anthropic(self, monkeypatch):
-        monkeypatch.setattr("gaia.eval.claude.anthropic", None)
+        monkeypatch.setitem(sys.modules, "anthropic", None)
 
         from gaia.eval.claude import ClaudeClient
 
-        with pytest.raises(ImportError, match="anthropic"):
+        with pytest.raises(ImportError, match="uv pip install anthropic"):
             ClaudeClient()
+
+    def test_missing_sdk_dependency_is_preserved(self, tmp_path, monkeypatch):
+        from gaia.eval.claude import ClaudeClient
+
+        (tmp_path / "anthropic.py").write_text(
+            "import missing_sdk_dependency\n", encoding="utf-8"
+        )
+        monkeypatch.syspath_prepend(str(tmp_path))
+        monkeypatch.delitem(sys.modules, "anthropic", raising=False)
+
+        with pytest.raises(ModuleNotFoundError) as exc:
+            ClaudeClient()
+        assert exc.value.name == "missing_sdk_dependency"
 
     def test_success_with_valid_env(self, monkeypatch):
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-123")
-        mock_anthropic = _make_mock_anthropic()
-        monkeypatch.setattr("gaia.eval.claude.anthropic", mock_anthropic)
+        mock_anthropic = _mock_anthropic(monkeypatch)
 
         from gaia.eval.claude import ClaudeClient
 
@@ -95,7 +108,7 @@ class TestClaudeClientInit:
         else:
             monkeypatch.setitem(gaia._PRE_DOTENV_ENVIRON, "ANTHROPIC_API_KEY", secret)
             monkeypatch.setenv("ANTHROPIC_API_KEY", secret)
-        monkeypatch.setattr("gaia.eval.claude.anthropic", _make_mock_anthropic())
+        _mock_anthropic(monkeypatch)
 
         from gaia.eval.claude import ClaudeClient
 
@@ -114,11 +127,7 @@ class TestClaudeClientInit:
 class TestCalculateCost:
     @pytest.fixture()
     def client(self, monkeypatch):
-        monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
-        monkeypatch.setattr("gaia.eval.claude.anthropic", _make_mock_anthropic())
-        from gaia.eval.claude import ClaudeClient
-
-        return ClaudeClient(model="claude-sonnet-4-6")
+        return _build_client(monkeypatch)
 
     def test_known_model_pricing(self, client):
         cost = client.calculate_cost(1_000_000, 1_000_000)
@@ -133,12 +142,8 @@ class TestCalculateCost:
         assert cost["output_cost"] == pytest.approx(50 / 1_000_000 * 15.0, abs=1e-6)
 
     def test_unknown_model_is_refused_before_any_call(self, monkeypatch):
-        monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
-        monkeypatch.setattr("gaia.eval.claude.anthropic", _make_mock_anthropic())
-        from gaia.eval.claude import ClaudeClient
-
         with pytest.raises(ValueError, match="claude-future-9000"):
-            ClaudeClient(model="claude-future-9000")
+            _build_client(monkeypatch, model="claude-future-9000")
 
 
 # ---------------------------------------------------------------------------
@@ -149,13 +154,7 @@ class TestCalculateCost:
 class TestGetCompletion:
     @pytest.fixture()
     def client(self, monkeypatch):
-        monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
-        mock_anthropic = _make_mock_anthropic()
-        monkeypatch.setattr("gaia.eval.claude.anthropic", mock_anthropic)
-        from gaia.eval.claude import ClaudeClient
-
-        c = ClaudeClient(model="claude-sonnet-4-6")
-        return c
+        return _build_client(monkeypatch)
 
     def test_returns_content(self, client):
         mock_content = [SimpleNamespace(text="Hello world")]
@@ -180,11 +179,7 @@ class TestGetCompletion:
 class TestGetCompletionWithUsage:
     @pytest.fixture()
     def client(self, monkeypatch):
-        monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
-        monkeypatch.setattr("gaia.eval.claude.anthropic", _make_mock_anthropic())
-        from gaia.eval.claude import ClaudeClient
-
-        return ClaudeClient(model="claude-sonnet-4-6")
+        return _build_client(monkeypatch)
 
     def test_returns_usage_and_cost(self, client):
         mock_msg = SimpleNamespace(
@@ -210,11 +205,7 @@ class TestGetCompletionWithUsage:
 class TestCountTokens:
     @pytest.fixture()
     def client(self, monkeypatch):
-        monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
-        monkeypatch.setattr("gaia.eval.claude.anthropic", _make_mock_anthropic())
-        from gaia.eval.claude import ClaudeClient
-
-        return ClaudeClient(model="claude-sonnet-4-6")
+        return _build_client(monkeypatch)
 
     def test_delegates_to_sdk(self, client):
         client.client.messages.count_tokens.return_value = SimpleNamespace(

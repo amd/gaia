@@ -3,12 +3,6 @@
 
 import logging
 
-try:
-    import anthropic
-except ImportError:
-    anthropic = None
-
-
 from gaia.env import load_env
 from gaia.eval.claude_credential import announce, api_key_credential
 from gaia.eval.config import DEFAULT_EVAL_MODEL, claude_pricing
@@ -35,8 +29,11 @@ class ClaudeClient:
                 Leave it unset for current models: they reject sampling params
                 with a 400, so pinning a value fails the call outright.
         """
-        # Check for required dependencies
-        if anthropic is None:
+        try:
+            import anthropic  # pylint: disable=import-outside-toplevel
+        except ModuleNotFoundError as exc:
+            if exc.name != "anthropic":
+                raise
             error_msg = (
                 "\n❌ Error: Missing required package 'anthropic'\n\n"
                 "Please install the eval dependencies:\n"
@@ -44,7 +41,7 @@ class ClaudeClient:
                 "Or install anthropic directly:\n"
                 "  uv pip install anthropic\n"
             )
-            raise ImportError(error_msg)
+            raise ImportError(error_msg) from exc
 
         if model is None:
             model = DEFAULT_EVAL_MODEL
