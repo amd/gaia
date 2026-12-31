@@ -242,7 +242,9 @@ def _workflow_dir_names(
             response, "status_code", None
         )
         rate_limited = bool(getattr(exc, "rate_limited", False))
-        if status == 404 or (status == 403 and not rate_limited):
+        if status == 404:
+            return set()
+        if status == 403 and not rate_limited:
             return None
         raise
     if not isinstance(payload, list):
