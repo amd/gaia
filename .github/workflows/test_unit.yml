@@ -801,7 +801,7 @@ jobs:
           # one is needed. A missing one skips files that Linux runs.
           uv pip install --system pytest pytest-asyncio pytest-mock pytest-timeout pytest-xdist \
                                   pyfakefs keyring httpx respx matplotlib "pypdfium2>=5,<6" cvss responses \
-                                  pypdf python-docx python-pptx openpyxl reportlab slack-sdk
+                                  pypdf python-docx python-pptx openpyxl reportlab slack-sdk coverage
           uv pip install --system -e ".[api]"
           # The flagship package installs with the unit deps (#8866): tests that
           # import it must run here, not skip wholesale or per-test.
