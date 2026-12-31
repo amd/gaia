@@ -1506,15 +1506,16 @@ bool forbids(const std::string& clause, const std::string& after = {}, bool sour
         std::smatch predicate;
         if (!std::regex_match(action, predicate, requirement) || std::regex_search(action, editor) ||
             (std::regex_search(action, approvalWords()) && !predicate[3].matched)) return true;
-        // An unqualified plural ("users are not deleted") describes
-        // behavior in the program. Keep a named object ("the page") or
-        // a part of the source ("existing functions") protected.
+        // A generic object can describe program data, regardless of
+        // number. A named object or part of the source still belongs
+        // to the instruction to preserve it.
         static const std::regex deletion(R"(\b(?:removed|deleted)\b)", std::regex::icase);
         static const std::regex data = detail::longTextRegex(
-            R"(^(?!(?:the|this|that|these|those|a|an)\b))"
-            R"((?!(?:[\w-]+\s+){0,4}(?:functions?|methods?|classes|variables?|comments?|lines?|)"
-            R"(docstrings?|decorators?|imports?|parameters?|constants?|files?\s+in|folders?|scripts?|modules?|paths?)\b))"
-            R"((?:[\w-]+\s+){0,4}[\w-]+s\s*$)", std::regex::icase);
+            R"((?!(?:the|this|that|these|those|a|an)\b))"
+            R"((?!(?:[\w-]+\s+){0,4}(?:source|code|functions?|methods?|class(?:es)?|variables?|tests?|)"
+            R"(docstrings?|decorators?|imports?|parameters?|constants?|scripts?|modules?|paths?)\b))"
+            R"((?:user\s+comments?|blank\s+lines?|)"
+            R"((?!(?:[\w-]+\s+){0,4}(?:comments?|lines?)\b)(?:[\w-]+\s+){0,4}[\w-]+)\s*)", std::regex::icase);
         const auto subject = predicate[1].matched ? predicate.str(1) : predicate.str(2);
         return namesProposedEdit(subject) ||
                (std::regex_search(action, deletion) && !std::regex_match(subject, data));
@@ -1927,17 +1928,21 @@ const std::regex& workSchedule() {
         R"(\b(?:I|we|you|they|my|our|their|your|QA|CI|builds?|tests?|)"
         R"(checks?(?!\s+(?:out|(?:(?:a|the)\s+)?(?:check\s*)?box)\b)|reviews?|)"
         R"(meetings?|deadlines?|sprints?|tickets?|releases?|milestones?|branches|branch|deployments?|)"
-        R"(pipelines?|workflows?|audits?|demos?|sec(?:ond)?s?|min(?:ute)?s?|hrs?|hours?|days?|weeks?|months?|)"
-        R"(years?|yrs?|quarters?|shifts?|moments?|while|chances?|tomorrow|next|today|tonight|)"
+        R"(pipelines?|workflows?|audits?|demos?|secs?|seconds|second(?!\s+[\w-])|min(?:ute)?s?|hrs?|hours?|days?|weeks?|months?|)"
+        R"(years?|yrs?|quarters?|shifts?(?!\s+keys?\b)|moments?|while|chances?|tomorrow|next|today|tonight|)"
         R"((?:(?:after|once|before|until|lift|end|remove)\s+(?:(?:the|a|our|my|temporary|current)\s+){0,3}|)"
         R"((?:code|edit|editing|change|work|project|deployment|merge|release|development)\s+)(?:bans?|moratoriums?|embargo(?:es)?|prohibitions?)|)"
         R"(holds?|freezes?|blockers?|restrictions?|pause|later|lunch|dinner|morning|afternoon|evening|)"
         R"((?:mon|tues|wednes|thurs|fri|satur|sun)day|weekends?|weekdays?|\d+\s*(?:am|pm)|noon|midnight|)"
+        R"(january|february|march|april|may|june|july|august|september|october|november|december|)"
+        R"(\d{4}-\d{1,2}-\d{1,2}|\d+(?:st|nd|rd|th)(?=\s*$|\s+of\b)|)"
+        R"((?:the|of)\s+\d+(?=\s*$)|)"
         R"(holidays?|vacation|break|leave|feedback|repl(?:y|ies)|reviewers?|)"
         R"((?:customer|client|owner|team|reviewer)\s+(?:responds?|says?|gets?\s+back)|)"
         R"((?:comments?|response|message|answer)\s+(?:(?:arrives?|comes?|returns?)\s+)?from|)"
         R"((?:code|work|project|editing)\s+blocks?|)"
-        R"(word|hearing\s+back|discuss\w*|sign[- ]off|owner|maintainers?|manager|team|)"
+        R"(word|hearing\s+back|discuss\w*|sign[- ]?off|call(?=\s*(?:$|(?:with|from|ends?|finishes?)\b))|)"
+        R"(wait|defer|postpone|hold\s+off|not\s+yet|owner|maintainers?|manager|team|)"
         R"(merg\w+|rebas\w+|committing|packaging|reviewing|testing|waiting|ready|only|until|unless)\b)",
         std::regex::icase);
     return timing;
@@ -1947,12 +1952,11 @@ bool programEvent(const std::string& condition) {
     // Require an action, a state, or a named event. A bare date or
     // other unknown time doesn't tell us when to start editing.
     static const std::regex event = detail::longTextRegex(
-        R"((?:before|after|once)\s+(?:an?\s+[\w-]+|\d+\s+(?:[\w-]+\s+){0,2}[\w-]+s|)"
-        R"((?:(?:an?|the)\s+)?(?:)"
+        R"((?:before|after|once)\s+(?:(?:an?|the)\s+(?:[\w-]+\s+){0,8}[\w-]+|)"
         R"((?:failed|repeated|successful|cancelled|canceled|interrupted)\s+(?:[\w-]+\s+){0,2}[\w-]+|)"
-        R"([\w-]+ing(?:\s+[\w-]+){0,6}|)"
+        R"(\d+\s+(?:[\w-]+\s+){0,2}[\w-]+s|[\w-]+ing(?:\s+[\w-]+){0,6}|)"
         R"((?:[\w-]+\s+){1,6}(?:is|are|was|were|has|have|gets?|[\w-]+s)(?:\s+[\w-]+){0,4}|)"
-        R"((?:[\w-]+\s+){0,3}(?:login|logout|sign[- ](?:in|out)|refresh|upgrade|reboot|startup|shutdown|timeout|idle\s+period))))",
+        R"((?:[\w-]+\s+){0,3}(?:login|logout|sign[- ](?:in|out)|refresh|upgrade|reboot|startup|shutdown|timeout|idle\s+period)))",
         std::regex::icase);
     return std::regex_match(condition, event) && !std::regex_search(condition, workSchedule()) &&
            !namesProposedEdit(condition);
@@ -2019,11 +2023,15 @@ bool approvalClause(const std::string& text, const std::string& edit, bool postp
                 R"(\s*when\s+I\s+([\w-]+(?:\s+[\w-]+){0,8})\s*(?:$|[.!?](?:\s|$)))",
                 std::regex::icase);
             static const std::regex permission = detail::longTextRegex(
-                R"(\b(?:say|give|tell|request|return|finish|complete|respond|allow|grant|)"
-                R"((?:send|check)\s+(?:(?:a|an|the|my|our|your|this)\s+)?(?:word|it|you|code|tests?|changes?|feedback|work|results?|files?|patch)|)"
+                R"(\b(?:say|tell|request|finish|complete|respond|allow|grant|)"
+                R"((?:send|check)\s+it|give(?!\s+(?:it|(?:the|a)\s+[\w-]+)\s+an?\b)|)"
+                R"((?:send|check)\s+(?:(?:the|my|our|your|this)\s+)?(?:word|you|code|tests?|changes?|feedback|work|results?|files?|patch)|)"
+                R"(am\s+(?:(?:at|in)\s+(?:the\s+)?)?(?:home|work|office|back|away)|)"
                 R"((?:am|have)\s+(?:done|finished|free|time|available|through|checked|sent|reviewed|decided)|)"
+                R"(return(?!\s+to\b)|(?:come|get)\s+(?:home|back(?!\s+to\b))|)"
+                R"(to\s+(?:the\s+)?(?:work|office|meeting)|)"
                 R"(unlock\s+(?:(?:the|this|your)\s+)?(?:file|project|repo\w*)|)"
-                R"((?:come|get|am)\s+back|go[- ]ahead|review\w*|wait|decide|agree|want|ready|and|then)\b)",
+                R"(go[- ]ahead|review\w*|decide|agree|want|ready)\b)",
                 std::regex::icase);
             static const std::regex only(R"(\bonly\b)", std::regex::icase);
             const auto fault = actionWords(edit);
@@ -2229,13 +2237,20 @@ bool asksForInformation(const std::string& action) {
 
 // A control or a triggering event can specify a program response.
 // "Show the warning in a.py" alone still asks to read the file.
-bool describesProgramResponse(const std::string& text, size_t at, const std::string& action, bool sourceLocation) {
+// A named source location and an event distinguish a display change
+// from a request to show the user or reviewer information about a file.
+bool describesDisplay(const std::string& action) {
     static const std::regex response = detail::longTextRegex(
         R"((?:show|display|print)\s+(?:an?\s+(?:start|stop)\s+(?:[\w-]+\s+)?(?:prompt|sign|button)|)"
-        R"((?:an?|the)\s+(?:warning|message|error|count)\s+(?:if|when)\s+(?:starting|stopping|online|offline|(?:[\w'-]+\s+){1,8}[\w'-]+)))"
+        R"((?:(?!(?:me|us|my|our|you|diff|source|code|files?|changes?|edits?|patch|if|when)\b)[\w-]+\s+){1,5})"
+        R"((?:if|when)\s+(?:starting|stopping|online|offline|(?:[\w'-]+\s+){1,8}[\w'-]+)))"
         R"(\s+(?:in|inside|within)\s+(?:the\s+)?)",
         std::regex::icase);
-    if (sourceLocation && std::regex_match(action, response)) return true;
+    return std::regex_match(action, response);
+}
+
+bool describesProgramResponse(const std::string& text, size_t at, const std::string& action, bool sourceLocation) {
+    if (sourceLocation && describesDisplay(action)) return true;
     static const std::regex warning(
         R"((?:show|display|print)\s+an?\s+(?:friendly\s+)?(?:warning|message|error)\s+(?:in|inside|within)\s+)",
         std::regex::icase);
@@ -2254,6 +2269,7 @@ bool describesProgramResponse(const std::string& text, size_t at, const std::str
 }
 
 bool specifiesResponse(const std::string& action) {
+    if (describesDisplay(action)) return true;
     // "Tell me" asks for information. A different recipient and an
     // event in a named file describe a notification by the program.
     static const std::regex showError = detail::longTextRegex(

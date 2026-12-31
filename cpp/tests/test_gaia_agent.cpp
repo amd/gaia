@@ -8368,6 +8368,83 @@ TEST(GaiaAgentTest, SourceBehaviorCanVaryWhileTheEditStillWaitsForPermission) {
     }
 }
 
+TEST(GaiaAgentTest, OtherFilesRuleRecognizesNamedFaultsAndExplicitHolds) {
+    for (const auto* request : {
+             "Fix the crash in src/a.py after the restart.",
+             "Fix the crash in src/a.py after failed authentication.",
+             "Fix the crash in src/a.py after the 15th upload.",
+             "Fix the bug in src/a.py when I am logged in.",
+             "Fix the bug in src/a.py when I am signed out.",
+             "Fix the crash in src/a.py after successful registration.",
+             "Fix the crash in src/a.py after repeated validation errors.",
+             "Fix the crash in src/a.py after the upload.",
+             "Fix the crash in src/a.py after the second click.",
+             "Fix the crash in src/a.py after the first message.",
+             "Fix the crash in src/a.py after a network error.",
+             "Fix the crash in src/a.py after a page reload.",
+             "Fix the crash in src/a.py after a long session.",
+             "Fix the bug in src/a.py when I return to the page.",
+             "Fix the bug in src/a.py when I give it an empty list.",
+             "Fix the bug in src/a.py when I select a row and press Delete.",
+             "Fix the bug in src/a.py when I send a file.",
+             "Fix the bug in src/a.py after the shift key is pressed.",
+             "Make sure user data is not deleted in src/a.py.",
+             "Make sure children are not deleted in src/a.py.",
+             "Make sure user comments are not deleted in src/a.py.",
+             "Make sure blank lines are not deleted in src/a.py.",
+             "Make sure folders are not deleted in src/a.py.",
+             "Show the total when the cart changes in src/a.py.",
+             "Show the user an error when the login fails in src/a.py.",
+             "Fix the crash in src/a.py after a slow database query.",
+             "Fix the crash in src/a.py after the third failed attempt.",
+             "Fix the crash in src/a.py after the Alt key is pressed.",
+             "Fix the crash in src/a.py after a call fails.",
+             "Fix the bug in src/a.py when I pick a folder then click Save.",
+             "Ensure order history is not deleted in src/a.py.",
+             "Display the price when the session expires in src/a.py.",
+             "Fix the bug in src/a.py when I send a file and press Enter.",
+             "Display the order total if the cart changes in src/a.py.",
+         }) {
+        checkOtherFiles(request, "src/", {"src/a.py"});
+    }
+    for (const auto* request : {
+             "Fix the crash in src/a.py after a call.",
+             "Fix the crash in src/a.py after the restart but wait for me.",
+             "Fix the crash in src/a.py after the 15th of May.",
+             "Fix the crash in src/a.py after the 15th.",
+             "Fix the crash in src/a.py after the first of June.",
+             "Fix the crash in src/a.py after the 2027-01-01.",
+             "Fix the crash in src/a.py when I give the signal.",
+             "Fix the crash in src/a.py after the phone call with Sam.",
+             "Fix the crash in src/a.py after a call from the customer.",
+             "Fix the crash in src/a.py after the restart but hold off.",
+             "Fix the crash in src/a.py when I am back at work.",
+             "Fix the crash in src/a.py after a signoff.",
+             "Fix the crash in src/a.py when I am home.",
+             "Fix the crash in src/a.py after the end of the shift.",
+             "Fix the crash in src/a.py after a network error, but only after I approve.",
+             "Fix the bug in src/a.py when I send the file.",
+             "Fix the bug in src/a.py when I send the files.",
+             "Ensure these folders are not deleted in src/a.py.",
+             "Ensure my data is not deleted in src/a.py.",
+             "Ensure source lines are not deleted in src/a.py.",
+             "Ensure existing comments are not deleted in src/a.py.",
+             "Show me a warning when the session expires in src/a.py.",
+             "Show us the total when the session expires in src/a.py.",
+             "Show me the user list when the session expires in src/a.py.",
+             "Print the source code when the session expires in src/a.py.",
+             "Fix the crash in src/a.py when I send it.",
+             "Fix the crash in src/a.py when I return to work.",
+             "Fix the crash in src/a.py when I give the all clear.",
+             "Fix the crash in src/a.py when I get to the office.",
+             "Fix the crash in src/a.py after a phone call.",
+             "Fix the crash in src/a.py after a file upload, but wait until I confirm.",
+             "Show the actual changes if the job fails in src/a.py.",
+         }) {
+        checkOtherFiles(request, "src/", {});
+    }
+}
+
 TEST(GaiaAgentTest, OtherFilesRuleHandlesDelayedFaultsWithoutSkippingReview) {
     for (const auto* request : {
              "Fix the crash in src/a.py when I tap Save.",
