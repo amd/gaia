@@ -1522,6 +1522,14 @@ Automation proposedAutomation(const AutomationStore::CreateRequest& req, double 
     if (name.empty()) {
         throw std::invalid_argument("name is empty; give it a short name.");
     }
+    // Guide a retry without discarding the requested days or repeat interval.
+    constexpr const char* repeatText =
+        "Leave out 'say' and pass 'prompt'. For a reminder, use 'Reply only: ' followed by the message.";
+    if (every.empty() && !days.empty()) {
+        throw std::invalid_argument(
+            std::string("'days' requires 'every'. Keep the days and time. To run once on each selected day, "
+                        "add every='1d'. For other intervals use the requested interval. ") + repeatText);
+    }
     if (every.empty() && at.empty()) {
         throw std::invalid_argument(
             "Say when: pass 'at' for once (10m, 17:30, 5pm, tomorrow 9am), 'every' to repeat, "
@@ -1541,10 +1549,6 @@ Automation proposedAutomation(const AutomationStore::CreateRequest& req, double 
         if (prompt.empty() && say.empty()) {
             throw std::invalid_argument("A reminder needs its message: put what the user will read in 'say'.");
         }
-        if (!days.empty()) {
-            throw std::invalid_argument("'days' needs a repeat: add every='1d' to run on those days, or leave out "
-                                        "'days' for a one-time reminder.");
-        }
         item.kind = kKindReminder;
         item.prompt = prompt;
         item.say = say;
@@ -1553,10 +1557,10 @@ Automation proposedAutomation(const AutomationStore::CreateRequest& req, double 
     } else {
         const std::int64_t seconds = AutomationStore::parseInterval(every);
         if (!say.empty()) {
-            throw std::invalid_argument("'say' is for a one-time reminder (pass 'at' without 'every').");
+            throw std::invalid_argument(std::string("For a repeat, keep 'every'. ") + repeatText);
         }
         if (prompt.empty()) {
-            throw std::invalid_argument("prompt is empty; say what GAIA should do.");
+            throw std::invalid_argument(std::string("A repeat needs a prompt. ") + repeatText);
         }
         if (!check.empty() && req.alert) {
             throw std::invalid_argument("Use 'check' or 'alert', not both.");

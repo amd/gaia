@@ -642,9 +642,29 @@ TEST(AutomationStoreTest, WeekdayReminderGuidanceMatchesAnApprovedRepeat) {
     int cards = 0;
     reg.setConfirmCallback([&](const std::string&, const json&) { ++cards; return ToolConfirmResult::ALLOW_ONCE; });
     json request = {{"name", "Timesheet"}, {"at", "5pm"}, {"days", "mon-fri"}, {"say", "Send your timesheet."}};
-    EXPECT_EQ(reg.executeTool("create_automation", request).value("status", ""), "error");
+    const auto missingInterval = reg.executeTool("create_automation", request);
+    EXPECT_EQ(missingInterval.value("status", ""), "error");
+    const auto advice = missingInterval.value("error", "");
+    EXPECT_NE(advice.find("add every='1d'"), std::string::npos) << missingInterval;
+    EXPECT_NE(advice.find("Leave out 'say'"), std::string::npos) << missingInterval;
+    EXPECT_NE(advice.find("'prompt'"), std::string::npos) << missingInterval;
+
     request["every"] = "1d";
-    EXPECT_EQ(reg.executeTool("create_automation", request).value("status", ""), "error");
+    const auto repeatWithSay = reg.executeTool("create_automation", request);
+    EXPECT_EQ(repeatWithSay.value("status", ""), "error");
+    const auto fix = repeatWithSay.value("error", "");
+    EXPECT_NE(fix.find("keep 'every'"), std::string::npos) << repeatWithSay;
+    EXPECT_NE(fix.find("Reply only: "), std::string::npos) << repeatWithSay;
+    EXPECT_EQ(fix.find("without 'every'"), std::string::npos) << repeatWithSay;
+
+    // Missing time or text must not trigger approval for a different schedule.
+    const json noMessage = {{"name", "Walk"}, {"days", "mon-fri"}};
+    const auto incomplete = reg.executeTool("create_automation", noMessage);
+    EXPECT_NE(incomplete.value("error", "").find("add every='1d'"), std::string::npos) << incomplete;
+    const json noPrompt = {{"name", "Walk"}, {"every", "2h"}, {"days", "mon-fri"}};
+    const auto missingPrompt = reg.executeTool("create_automation", noPrompt);
+    EXPECT_NE(missingPrompt.value("error", "").find("'prompt'"), std::string::npos) << missingPrompt;
+    EXPECT_EQ(missingPrompt.value("error", "").find("1d"), std::string::npos) << missingPrompt;
     EXPECT_EQ(cards, 0);
     EXPECT_TRUE(store.list().empty());
 
