@@ -1958,12 +1958,15 @@ bool isCredentialFile(const fs::path& file) {
     if (isCredentialFileName(file.filename().u8string())) return true;
     std::error_code ec;
     const fs::path real = fs::canonical(file, ec);
-    return !ec && isCredentialFileName(real.filename().u8string());
+    if (ec) return false;
+    const std::string name = real.filename().u8string();
+    return isCredentialFileName(name) || isCredentialSettingsName(name);
 }
 
 bool namesCredentialFile(const fs::directory_entry& entry) {
-    if (isCredentialFileName(entry.path().filename().u8string())) return true;
+    const std::string name = entry.path().filename().u8string();
     std::error_code ec;
+    if (isCredentialFileName(name) || (isCredentialSettingsName(name) && entry.is_regular_file(ec))) return true;
     return entry.is_symlink(ec) && isCredentialFile(entry.path());
 }
 
@@ -2211,7 +2214,7 @@ FolderWideRead folderWideCredentialRead(const std::vector<std::string>& words, c
         const fs::path parent = at.parent_path();
         if (name.find_first_of("*?[") == std::string::npos) {
             // dir*/.env: the name is spelled out, whichever folders the wildcard picks.
-            if (isCredentialFileName(name)) {
+            if (isCredentialFileName(name) || isCredentialSettingsName(name)) {
                 out.file = w;
                 return out;
             }

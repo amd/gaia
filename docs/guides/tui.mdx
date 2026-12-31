@@ -1007,8 +1007,10 @@ once or `n` to deny it. If you choose `a` for a plain `rm` command, later
 in this session. A line combining a delete with another command has no `a`
 option.
 
-GAIA [refuses to read credential files](/cpp/gaia-agent#where-the-agent-may-work)
-such as `.env`. It gives you no approval card for these reads.
+GAIA [handles sensitive files differently](/cpp/gaia-agent#where-the-agent-may-work).
+It keeps key and token files closed. In a recognized settings file such as `.env`,
+GAIA can list the setting names without showing the values. Listing names does
+not require an approval card. You can still ask GAIA to change or add a setting.
 
 | Key | What it does |
 |---|---|

@@ -126,6 +126,26 @@ TEST(CredentialReadGuards, SortUniqSedAndQuotedBackslashesKeepTheFolderAndCreden
     fs::remove_all(other);
 }
 
+TEST(CredentialReadGuards, TheWholeFamilyOfANameIsGuarded) {
+    const fs::path dir = freshDir("family");
+    const Workspace ws(std::vector<std::string>{dir.u8string()});
+    const std::string cwd = dir.u8string();
+    put(dir / "app" / "credentials" / "readme.md", "how to sign in\n");
+    for (const std::string name : {".env.staging", ".vault-token", "secrets.yaml", "main.tfstate", "credentials",
+                                   "kubeconfig"}) {
+        put(dir / name, "x=hunter2\n");
+        EXPECT_FALSE(runsWithoutAsking("cat " + name, cwd, ws)) << name;
+        EXPECT_NE(shellCredentialReadRefusal("cat " + name, cwd), "") << name;
+        EXPECT_NE(shellFolderWideCredentialRefusal("cat *", cwd), "") << name;
+        fs::remove(dir / name);
+    }
+    put(dir / ".env.example", "x=\n");
+    EXPECT_EQ(shellCredentialReadRefusal("cat .env.example", cwd), "");
+    EXPECT_EQ(shellCredentialReadRefusal("grep -n credentials notes.txt", cwd), "");
+    EXPECT_EQ(shellFolderWideCredentialRefusal("grep -r x app", cwd), "") << "a folder called credentials";
+    fs::remove_all(dir);
+}
+
 TEST(CredentialReadGuards, AWildcardThatMatchesACredentialFileAsks) {
     const fs::path dir = freshDir("glob");
     put(dir / "server.key", "KEY-MATERIAL\n");
@@ -187,7 +207,7 @@ TEST(CredentialReadGuards, EverySpellingThatReachesACredentialFileAsks) {
         "cat i*", "cat [[:alpha:]]erver.key", "cat **", "cat .e*", "cat .[e]nv", "cat ?env", "cat *env",
         "cat SERVER.KE?", "cat sub/*", "cat sub/*.pem", "cat sub/d*", "head sub/deploy.p?m", "cat */.env",
         "cat */*", "cat s*/*", "cat */*.pem", "head s*/.env", "tail -n 1 s?b/deploy.pem", "cat [s]ub/.env",
-        "grep PASSWORD */*", "cat */*/*", "cat s*/", "cat su*/", "cat ./*/.env",
+        "cat */kubeconfig", "grep PASSWORD */*", "cat */*/*", "cat s*/", "cat su*/", "cat ./*/.env",
         "cat notes.txt server.ke?", "grep PASSWORD *", "grep PASSWORD sub/*", "grep -h PASSWORD .en?",
         // Recursive searches.
         "grep -rh PASSWORD .", "grep -r PASSWORD", "grep -R PASSWORD .", "grep -rn PASSWORD sub",
