@@ -294,15 +294,33 @@ def tui_jobs() -> dict:
     return _workflow("tui_installers.yml")["jobs"]
 
 
-def test_a_tag_without_packages_never_fetches_a_release_that_does_not_exist_yet(
-    tui_jobs,
+@pytest.mark.parametrize(
+    "event, release_exists, packages",
+    [
+        ("workflow_dispatch", "false", False),
+        ("workflow_dispatch", "true", True),
+        ("push", "true", False),
+        ("push", "false", False),
+    ],
+)
+def test_only_rebuilding_existing_packages_fetches_published_gaiacpp(
+    tui_jobs, event, release_exists, packages
 ):
-    # release_components.yml runs on a final tag before publish.yml has made
-    # the v<version> release; only its dispatch builds packages.
     condition = tui_jobs["gaiacpp"]["if"]
     assert "(inputs.installers || inputs.gaiacpp != 'release')" in condition
-    tui = _workflow("release_components.yml")["jobs"]["tui"]["with"]
-    assert tui["installers"] == "${{ github.event_name == 'workflow_dispatch' }}"
+    tui = _workflow("release_components.yml")["jobs"]["tui"]
+    assert "release_exists" not in tui["if"]
+    assert tui["with"]["gaiacpp"] == "release"
+    expr = tui["with"]["installers"].removeprefix("${{ ").removesuffix(" }}")
+    expr = expr.replace("github.event_name", repr(event)).replace(
+        "needs.version.outputs.release_exists", repr(release_exists)
+    )
+    terms = expr.split(" && ")
+    assert all(re.fullmatch(r"'[a-z_]+' == '[a-z_]+'", t) for t in terms)
+    assert (
+        all(left == right for left, right in (t.split(" == ") for t in terms))
+        is packages
+    )
 
 
 def test_gaiacpp_is_verified_before_any_package_is_built(tui_jobs):

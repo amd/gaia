@@ -1387,9 +1387,11 @@ TEST(BashToolsTest, ATimedOutCommandSaysHowToAskForMoreTime) {
     EXPECT_NE(r.value("note", "").find("time limit of 1500 ms"), std::string::npos) << r.dump();
     EXPECT_NE(r.value("note", "").find("allow more time with timeout_ms"), std::string::npos) << r.dump();
     EXPECT_EQ(r.value("note", "").find("run it again"), std::string::npos) << r.dump();
+    EXPECT_NE(r.value("note", "").find("if file_search is available, use it with largest: true"), std::string::npos) << r.dump();
     auto suite = r;
     BashTools::noteUnfinishedSuite(suite);
     EXPECT_EQ(suite.value("note", "").find("timeout_ms"), std::string::npos);
+    EXPECT_EQ(suite.value("note", "").find("file_search"), std::string::npos);
     EXPECT_NE(suite.value("note", "").find("time limit of 1500 ms"), std::string::npos);
     EXPECT_NE(suite.value("note", "").find("full suite did not finish"), std::string::npos);
 }

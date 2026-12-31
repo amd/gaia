@@ -1133,6 +1133,8 @@ TEST(DocumentIndexTest, ToolsIndexFolderQueryAndRespectPathCheck) {
     const std::string note = none["note"].get<std::string>();
     EXPECT_EQ(note.find("Call index_document"), std::string::npos) << "a removed document must not be re-indexed";
     EXPECT_NE(note.find("isn't attached"), std::string::npos) << note;
+    EXPECT_NE(note.find("index_document only when the user names it"), std::string::npos)
+        << "a small model isn't given index_document up front: " << note;
 
     json refused = reg.executeTool("index_document", json{{"path", "/etc"}});
     EXPECT_EQ(refused["status"], "error");

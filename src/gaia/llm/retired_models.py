@@ -37,7 +37,7 @@ MODEL_KEYS = (
 #: Keys that map a run mode to ``{"chat": model id}``.
 PROFILE_KEYS = ("run_profiles", "remote_profiles")
 #: Keys that map a model id to its setting.
-PER_MODEL_KEYS = ("context_sizes", "thinking_levels")
+PER_MODEL_KEYS = ("context_sizes", "thinking_levels", "chat_sampling")
 
 FIREWORKS_PATH = "fireworks.accounts/fireworks/models/"
 

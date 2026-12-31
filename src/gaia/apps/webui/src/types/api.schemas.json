@@ -14562,6 +14562,17 @@
         },
         "title": "Decline Commands",
         "type": "array"
+      },
+      "decline_commands_times": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Decline Commands Times"
       }
     },
     "title": "ScriptedUserRequest",
@@ -19732,7 +19743,8 @@
     "type": "object"
   },
   "ThinkingRequest": {
-    "description": "``level`` None returns the model to its own default.",
+    "additionalProperties": false,
+    "description": "Replace one group at a time. Empty sampling resets only that group.",
     "properties": {
       "level": {
         "anyOf": [
@@ -19748,6 +19760,23 @@
       "model": {
         "title": "Model",
         "type": "string"
+      },
+      "reset": {
+        "default": false,
+        "title": "Reset",
+        "type": "boolean"
+      },
+      "sampling": {
+        "anyOf": [
+          {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Sampling"
       }
     },
     "required": [

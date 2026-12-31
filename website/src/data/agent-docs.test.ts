@@ -18,7 +18,7 @@ import {
   renderSitemap,
   sanitizeSkillDescription,
 } from './agent-docs';
-import { AGENT_GUIDE, AGENT_PROMPT, ARCHITECTURE, AUDIENCES, CAPABILITIES, LEDE, SUMMARY, UNIX_INSTALL_COMMAND } from './site';
+import { AGENT_GUIDE, AGENT_GUIDE_MD, AGENT_PROMPT, ARCHITECTURE, AUDIENCES, CAPABILITIES, LEDE, SUMMARY, UNIX_INSTALL_COMMAND } from './site';
 import { WINDOWS_INSTALL_COMMAND } from '../scripts/download-target';
 
 const DOCS_JSON = fileURLToPath(new URL('../../../docs/docs.json', import.meta.url));
@@ -261,16 +261,22 @@ describe('structured data', () => {
 describe('the prompt a visitor pastes into their agent', () => {
   it('points at the live guides and asks for consent before building', () => {
     expect(AGENT_PROMPT).toContain('https://amd-gaia.ai/llms.txt');
-    expect(AGENT_PROMPT).toContain(AGENT_GUIDE);
+    expect(AGENT_PROMPT).toContain(AGENT_GUIDE_MD);
     expect(AGENT_PROMPT).toContain('help me build my first local GAIA agent');
     expect(AGENT_PROMPT).toContain('Ask me before running anything.');
     expect(AGENT_PROMPT).not.toMatch(/\binstall it\b|\bset it up\b|\binstalling it\b/i);
   });
 
   it('links a custom-agent guide that exists in the docs navigation', () => {
-    const path = new URL(AGENT_GUIDE).pathname.replace(/^\/docs\//, '');
+    const path = new URL(AGENT_GUIDE_MD).pathname.replace(/^\/docs\//, '').replace(/\.md$/, '');
     const pages = docsNavPages();
     expect(pages.has(path) || pages.has(`${path}/index`)).toBe(true);
+  });
+
+  it('keeps the human-facing link on the HTML page and the prompt on the Markdown variant', () => {
+    expect(AGENT_GUIDE.endsWith('.md')).toBe(false);
+    expect(AGENT_GUIDE_MD).toBe(`${AGENT_GUIDE}.md`);
+    expect(AGENT_PROMPT.replaceAll(AGENT_GUIDE_MD, '')).not.toContain(AGENT_GUIDE);
   });
 });
 

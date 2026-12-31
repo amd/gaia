@@ -14,7 +14,7 @@ import { readFileSync } from 'node:fs';
 
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
-import { ANSWER_SESSION, AUTOMATIONS, CHAT_CONTEXT_FIT, CHAT_PERFORMANCE, DEVICE_STATES, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, USAGE_REPORT, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDevices, withDiscord, withMemory, withModelPage, runModes, withSettingsPanes, withoutFlagship, answersLike, withAgentPrograms, withResourceStrip, harness, withHarness, AUTO_LIGHT_16GB, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
+import { ANSWER_SESSION, AUTOMATIONS, CHAT_CONTEXT_FIT, CHAT_PERFORMANCE, DEVICE_STATES, DISCORD_STATES, MESSAGES, MODEL_LIST, MODEL_THINKING, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, USAGE_REPORT, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDevices, withDiscord, withMemory, withModelPage, runModes, withSettingsPanes, withoutFlagship, answersLike, withAgentPrograms, withResourceStrip, harness, withHarness, AUTO_LIGHT_16GB, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
 import { ARABIC_DOCUMENT_TEXT, DOCUMENT_PATH, DOCUMENT_TEXT, GROUP_DOCUMENTS, WRAPPED_DOCUMENT_TEXT, declineDraft, holdOnDraft, withDocument, withDocumentGroup } from './document-scenes';
 import { ENGINE_FAILED, NARROW_SCENES, PLAN_COLD, SETUP_SCENES, scene, withSetup } from './setup-scenes';
 import { CHAT_ICONS, type ChatIconName } from '../src/utils/chatIcons';
@@ -467,7 +467,17 @@ async function expectMenuAboveSidebarButton(menu: Locator) {
     })).toBe('clear');
 }
 
+/** Gives a cut title's fade a second to appear: a busy browser starts it a few frames late. */
 const audit = async (page: Page): Promise<string[]> => {
+    let problems = await auditOnce(page);
+    for (let n = 0; n < 10 && problems.some((p) => p.startsWith('cut off with no fade')); n++) {
+        await page.waitForTimeout(100);
+        problems = await auditOnce(page);
+    }
+    return problems;
+};
+
+const auditOnce = async (page: Page): Promise<string[]> => {
     await nextFrames(page);
     // A state that just landed (a fetch resolving) is mid-transition, and an inherited
     // colour starts a second one on the child; audit where they all end.
@@ -1194,6 +1204,8 @@ for (const locale of ['en', 'ar']) {
         await open(page, '', locale);
         const box = page.locator('.new-chat textarea').first();
         await expect(box).toBeVisible();
+        // The line about library files loads after the box and moves it once.
+        await expect(page.locator('.new-chat-note')).toBeVisible();
         const before = (await box.boundingBox())!;
         await box.fill('h');
         await shot(page, `new-chat-typed-${locale}`);
@@ -3764,10 +3776,14 @@ function holdOnReading(): void {
         const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
         if (!url.includes('/api/chat/send')) return realFetch(input, init);
         const event = { type: 'status', status: 'working', phase: 'reading', message: 'Reading your request' };
+        let beat: ReturnType<typeof setInterval> | undefined;
         const body = new ReadableStream<Uint8Array>({
             start(controller) {
                 controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`));
+                // As the backend does. After 30 s of silence the app would reconnect.
+                beat = setInterval(() => controller.enqueue(new TextEncoder().encode(': keepalive\n\n')), 5000);
             },
+            cancel() { clearInterval(beat); },
         });
         return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
     };
@@ -6817,14 +6833,16 @@ interface ModelPageOptions {
     fireworks?: Record<string, unknown>;
     localOnly?: boolean;
     agent?: AgentProgramsAnswers;
+    before?: BeforeOpen;
     /** Settings › Models (the agent, the model in use, its context and thinking) or Model provider. */
     section?: 'agent' | 'model';
 }
 
-async function openModelPage(page: Page, locale: string, { models = MODEL_LIST, status, theme = 'light', fireworks, localOnly = false, agent, section = 'model' }: ModelPageOptions = {}): Promise<void> {
+async function openModelPage(page: Page, locale: string, { models = MODEL_LIST, status, theme = 'light', fireworks, localOnly = false, agent, before, section = 'model' }: ModelPageOptions = {}): Promise<void> {
     await open(page, '', locale, async (p) => {
         await withModelPage(p, models, SETUP_PLAN, status, fireworks, localOnly);
         if (agent) await withAgentPrograms(p, agent);
+        await before?.(p);
     }, theme);
     await showSidebar(page);
     await page.getByRole('button', { name: /Settings/ }).first().click();
@@ -6927,10 +6945,44 @@ for (const locale of ['ar', 'en']) {
             expect(await audit(page)).toEqual([]);
         });
 
+        test('an older server keeps thinking usable through a failed retry and recovery', async ({ page }) => {
+            const requests: string[] = [];
+            await openModelPage(page, locale, {
+                section: 'agent',
+                before: p => p.route(url => url.pathname === '/api/providers/local/thinking', route => {
+                    requests.push(route.request().method());
+                    if (requests.length === 2) return route.fulfill({ status: 503, json: { detail: 'Connection refused' } });
+                    return route.fulfill({ json: {
+                        ...MODEL_THINKING, chosen: 'low', sampling: requests.length === 1 ? undefined : {},
+                    } });
+                }),
+            });
+            const level = page.locator('#thinking-level');
+            const retry = page.locator('.model-in-use [role="status"] button.link-btn');
+            await expect(level).toHaveValue('low');
+            await expect(page.locator('.model-sampling')).toHaveCount(0);
+            await retry.scrollIntoViewIfNeeded();
+            await shot(page, `model-${locale}-sampling-unavailable`);
+            expect(await audit(page)).toEqual([]);
+            await retry.click();
+            await expect(page.locator('.model-in-use [role="alert"]')).toBeVisible();
+            await expect(level).toHaveValue('low');
+            await expect(level).toBeEnabled();
+            await retry.click();
+            await expect(page.locator('.model-sampling input')).toHaveCount(5);
+            await expect(level).toHaveValue('low');
+            await expect(retry).toHaveCount(0);
+            expect(requests).toEqual(['GET', 'GET', 'GET']);
+        });
+
         test('Settings › Models shows the model in use with its context and thinking controls in view', async ({ page }) => {
             await openModelPage(page, locale, { section: 'agent' });
             await expect(page.locator('#ctx-size')).toBeVisible();
             await expect(page.locator('#thinking-level')).toBeVisible();
+            await expect(page.locator('.model-sampling input')).toHaveCount(5);
+            await page.locator('#sampling-temperature').fill('0');
+            await expect(page.locator('.model-sampling .btn-primary')).toBeEnabled();
+            await scrollPane(page, 'top');
             const pane = await page.locator('.settings-scroll').boundingBox();
             const context = await page.locator('#ctx-size').boundingBox();
             expect(context!.y + context!.height).toBeLessThan(pane!.y + pane!.height);
@@ -7631,7 +7683,7 @@ test.describe('arrivals ease in (en)', () => {
         await expect(page.locator(PAGE_TITLE)).toBeVisible();
     };
 
-    // The section's height sampled every few ms for 300ms after its summary is
+    // The section's height sampled every few ms once its summary is
     // clicked. Wall-clock sampling, not rAF counting: a loaded runner drops
     // frames, and frame-counted samples then miss the heights in between
     // even though the section still grows instead of jumping.
@@ -7639,9 +7691,14 @@ test.describe('arrivals ease in (en)', () => {
         new Promise<number[]>((done) => {
             const heights: number[] = [];
             (el.querySelector('summary') as HTMLElement).click();
+            const start = performance.now();
+            let changed = start;
+            // Until it has opened and come to rest: a busy machine can start the growth late.
             const timer = setInterval(() => {
+                const now = performance.now();
                 heights.push(el.getBoundingClientRect().height);
-                if (heights.length >= 60) {
+                if (heights.length > 1 && heights[heights.length - 1] !== heights[heights.length - 2]) changed = now;
+                if ((changed > start && now - changed > 700) || now - start > 6000) {
                     clearInterval(timer);
                     done(heights);
                 }
@@ -7650,10 +7707,12 @@ test.describe('arrivals ease in (en)', () => {
 
     test('a section grows open over several frames instead of jumping', async ({ page }) => {
         await openSkills(page, 'no-preference');
+        // Slowed down, since a busy machine can drop half a second of frames.
+        await page.locator('.settings-pane').evaluate((el) => (el as HTMLElement).style.setProperty('--duration-slow', '2s'));
         const heights = await openFrames(page);
         const full = heights[heights.length - 1];
-        const between = heights.filter((h) => h > heights[0] + 1 && h < full - 1);
-        expect(between.length, `heights: ${heights.map(Math.round).join(' ')}`).toBeGreaterThanOrEqual(3);
+        const between = new Set(heights.filter((h) => h > heights[0] + 1 && h < full - 1));
+        expect(between.size, `heights: ${heights.map(Math.round).join(' ')}`).toBeGreaterThanOrEqual(3);
     });
 
     test('with reduced motion a section opens at once', async ({ page }) => {
@@ -14026,12 +14085,12 @@ for (const locale of ['en', 'de', 'ar'] as const) {
             const header = page.locator('.task-header');
             await expect(header.locator('.task-header-private')).toHaveCount(1);
             if (isPrivate) await expect(header.locator('.task-header-private[data-private="true"]')).toBeVisible();
-            await nextFrames(page);
-            const outside = await header.locator('.task-header-right button').evaluateAll((els) => els.filter((el) => {
+            // The document's own button joins the row late, and the row is fitted again after it.
+            await expect(header.locator('.task-header-right button:visible')).toHaveCount(6);
+            await expect.poll(() => header.locator('.task-header-right button').evaluateAll((els) => els.filter((el) => {
                 const r = el.getBoundingClientRect();
                 return r.left < 0 || r.right > innerWidth;
-            }).map((el) => el.getAttribute('aria-label')));
-            expect(outside).toEqual([]);
+            }).map((el) => el.getAttribute('aria-label')))).toEqual([]);
         });
     }
 }

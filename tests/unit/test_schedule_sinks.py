@@ -164,6 +164,43 @@ class TestTelegramSink:
         assert url == f"{sinks.TELEGRAM_API}/bottok/sendMessage"
         assert kwargs["json"] == {"chat_id": "42", "text": "hello"}
 
+    @pytest.mark.parametrize(
+        "output, parts",
+        [
+            ("x" * 4096, 1),
+            ("\n".join(f"line {n} of the report" for n in range(400)), 3),
+            # Telegram counts an emoji as two characters.
+            ("\U0001f600" * 3000, 2),
+        ],
+        ids=["at-the-limit", "long-report", "emoji"],
+    )
+    def test_long_output_arrives_whole_in_order(self, mocker, output, parts):
+        sleep = mocker.patch("gaia.schedule.sinks.time.sleep")
+        mock_requests = mocker.patch(_REQUESTS)
+        mock_requests.post.return_value.status_code = 200
+
+        sinks.dispatch("telegram", {"token": "tok", "to": "42"}, output)
+
+        bodies = [call.kwargs["json"] for call in mock_requests.post.call_args_list]
+        assert len(bodies) == parts
+        assert all(body["chat_id"] == "42" for body in bodies)
+        assert all(len(b["text"].encode("utf-16-le")) // 2 <= 4096 for b in bodies)
+        assert "".join(body["text"] for body in bodies) == output
+        assert sleep.call_count == parts - 1
+
+    def test_failure_partway_names_the_part_and_stops(self, mocker):
+        mocker.patch("gaia.schedule.sinks.time.sleep")
+        mock_requests = mocker.patch(_REQUESTS)
+        mock_requests.post.side_effect = [
+            SimpleNamespace(status_code=200, text="ok"),
+            SimpleNamespace(status_code=429, text="Too Many Requests"),
+        ]
+
+        with pytest.raises(RuntimeError, match="HTTP 429.*part 2 of 3"):
+            sinks.dispatch("telegram", {"token": "tok", "to": "42"}, "word " * 2000)
+
+        assert mock_requests.post.call_count == 2
+
     def test_non_200_raises_runtime_error(self, mocker):
         mock_requests = mocker.patch(_REQUESTS)
         resp = mock_requests.post.return_value

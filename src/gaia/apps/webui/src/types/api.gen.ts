@@ -3881,6 +3881,7 @@ export interface ScopeEntry {
  */
 export interface ScriptedUserRequest {
   decline_commands?: string[];
+  decline_commands_times?: number | null;
 }
 /**
  * Text around a search hit, split so the UI can highlight ``match``.
@@ -4887,11 +4888,15 @@ export interface TaskStatusUpdate {
   status: string;
 }
 /**
- * ``level`` None returns the model to its own default.
+ * Replace one group at a time. Empty sampling resets only that group.
  */
 export interface ThinkingRequest {
   level?: string | null;
   model: string;
+  reset?: boolean;
+  sampling?: {
+    [k: string]: unknown | undefined;
+  } | null;
 }
 /**
  * Request body for the tool confirmation endpoint.

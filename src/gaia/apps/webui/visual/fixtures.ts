@@ -373,7 +373,7 @@ export const CONTEXT_CAP = {
 
 export const MODEL_THINKING = {
     model: 'Gemma-4-E4B-it-GGUF', display_name: 'Gemma 4 E4B (Multimodal)', chosen: null, stale: null,
-    options: ['low', 'high', 'xhigh'],
+    options: ['low', 'high', 'xhigh'], sampling: {}, defaults: {},
 };
 
 const ROUTES: Record<string, unknown> = {

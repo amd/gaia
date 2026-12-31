@@ -77,6 +77,10 @@ const SETTINGS: SearchEntry[] = [
     { label: 'settings.ctx.label', section: 'agent', target: '#ctx-size', words: 'settings.search.words.context' },
     { label: 'settings.cap.label', section: 'agent', target: '#ctx-cap', also: ['settings.cap.hint'], words: 'settings.search.words.context' },
     { label: 'settings.think.label', section: 'agent', target: '#thinking-level', words: 'settings.search.words.thinking' },
+    { label: 'settings.sampling.temperature', section: 'agent', target: '#sampling-title', also: [
+        'settings.sampling.title', 'settings.sampling.top_p', 'settings.sampling.top_k',
+        'settings.sampling.min_p', 'settings.sampling.repeat_penalty',
+    ] },
     { label: 'runMode.settings.title', section: 'model', target: '.run-mode-settings', also: ['runMode.local', 'runMode.gateway', 'runMode.cloud'], words: 'settings.search.words.switchModel' },
     { label: 'settings.key.title', section: 'model', target: pick('cloud-key'), provider: 'fireworks', also: ['settings.setup.cloudKeys'], words: 'settings.search.words.apiKey' },
     { label: 'settings.providers.addTitle', section: 'model', target: ADD_PROVIDER_TARGET, provider: 'local', also: ['settings.providers.addHint', 'settings.providers.baseUrl'], words: 'settings.search.words.provider' },

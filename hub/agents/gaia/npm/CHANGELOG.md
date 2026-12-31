@@ -43,6 +43,9 @@ Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
 
 ### Fixed
 
+- **A mistyped `GAIA_GAIACPP_PATH` is an error.** `gaia run`, `gaia fetch` and
+  `gaia serve` ignored it and used or downloaded another copy of the engine. They now
+  stop with a `BinaryNotFoundError` that names the path.
 - **A forgotten memory no longer comes back from an earlier chat.** `gaiacpp`'s
   `search_past_conversations` returned the old messages that stated it. It now leaves
   them out, along with replies that repeat it or only its value ("Saved: B7K2X9"),
@@ -50,6 +53,12 @@ Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
   result says when messages were left out. The Python agent now also leaves out earlier
   messages that give only a code or number from it.
   Private memories are covered too, but have no Undo.
+- **The first word comes sooner on a small PC.** `gaiacpp` now starts Gemma 4 E4B and
+  the Qwen3.5 models with a short set of rules and the core tools: about 5,000 tokens
+  to read instead of 11,000. Larger and cloud models start with fewer tools too. The
+  rest are found with `search_tools`. `--prompt-size full` brings the long rules back.
+- **A long chat no longer re-reads old tool results on every message.** Shortened
+  results stay shortened and keep one id, so a local model can reuse what it has read.
 - **A new chat on a local model starts without reading the whole prompt again.**
   `gaiacpp` added tools to its list to match the first request, so most new chats
   waited while the model read about 15,000 tokens. The list now stays the same, and the
@@ -61,6 +70,8 @@ Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
   before every message. It now asks that only before a chat's first reply.
 - **A long paste no longer delays the first reply twice.** That question about stages
   read the whole message. It now gets the first and last 1,500 characters, in every mode.
+- **Ctrl+C while `gaia serve` is starting stops the agent too.** On Linux and macOS
+  the agent kept running and held its port, so the next `gaia serve` failed.
 - **`gaia serve` reports an agent that stopped on its own.** It ended silently with
   exit code 0, so a supervisor set to restart on failure never did. It now prints the
   agent's exit code or signal and exits 1.
