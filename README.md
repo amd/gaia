@@ -77,7 +77,7 @@ GAIA runs on Windows 10/11 (x64), macOS 14 or later (Apple Silicon) and Linux wi
 - **Looks things up on the web:** searches and reads pages, with no search key
 - **Works while you are away:** reminders, alerts and scheduled summaries, in the desktop app and on Discord ([guide](https://amd-gaia.ai/docs/guides/automations))
 - **Mail and calendar:** Gmail or Outlook, with a large local model or a cloud model ([guide](https://amd-gaia.ai/docs/guides/email))
-- **Voice and pictures:** talk to it, transcribe recordings and create images ([guide](https://amd-gaia.ai/docs/guides/talk))
+- **Voice and pictures:** talk to it and transcribe recordings, or create images with a larger model ([guide](https://amd-gaia.ai/docs/guides/talk))
 - **Learns new tasks:** add a skill, or write one in a `SKILL.md` with no code ([guide](https://amd-gaia.ai/docs/guides/starter-skills))
 - **Connects to other tools:** any MCP server ([guide](https://amd-gaia.ai/docs/integrations/mcp))
 
