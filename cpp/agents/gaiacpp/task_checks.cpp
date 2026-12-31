@@ -1498,33 +1498,38 @@ bool forbids(const std::string& clause, const std::string& after = {}, bool sour
             R"(\b(?:you|my|our|your|agent|assistant|GAIA|edit|changes?|modify|touch|updates?|write|rewrite|delete|remove|)"
             R"(notes?|tests?|imports?|source|code|examples?|contents?|original|)"
             R"(changed|edited|modified|touched|altered|rewritten|reformatted|reordered|replaced|renamed|)"
-            R"(moved|updated|headers?|licenses?|sections?|definitions?|fixtures?|)"
+            R"(moved|updated|headers?|licenses?|copyrights?|shebangs?|sections?|definitions?|fixtures?|)"
             R"((?:the|this|existing|current|these)\s+(?:[\w-]+\s+){0,4}(?:is|are)(?:n't)?\s+)"
             R"((?:(?:not|never)\s+)?overwritten)\b)",
             std::regex::icase);
         const auto action = actionWords(clause);
         std::smatch predicate;
-        // In "test data" and "source files", the first word describes
-        // the application's data. Never drop the guard on "these source
-        // files", "my test data" or an instruction to preserve the code.
-        static const std::regex keepData = detail::longTextRegex(
-            R"((?:make\s+sure|ensure)\s+(?:(?:the\s+)?(?:(?:cache|database|log)\s+is|logs\s+are|)"
-        R"(temp(?:orary)?\s+files?\s+(?:is|are))|test\s+data\s+(?:is|are)|source\s+files\s+are))"
-            R"(\s+(?:not|never)\s+(?:removed|deleted)\s+(?:in|inside|within|under)\s+(?:the\s+)?)",
-            std::regex::icase);
-        if (std::regex_match(action, keepData)) return false;
-        if (!std::regex_match(action, predicate, requirement) || std::regex_search(action, editor) ||
-            (std::regex_search(action, approvalWords()) && !predicate[3].matched)) return true;
-        // A generic object can describe program data, regardless of
-        // number. A named object or part of the source still belongs
-        // to the instruction to preserve it.
+        // A generic object can describe program data. Keep protection for
+        // the source code and for specific objects the user wants to keep.
         static const std::regex deletion(R"(\b(?:removed|deleted)\b)", std::regex::icase);
         static const std::regex data = detail::longTextRegex(
             R"((?!(?:the|this|that|these|those|a|an)\b))"
             R"((?!(?:[\w-]+\s+){0,4}(?:source|code|functions?|methods?|class(?:es)?|variables?|tests?|)"
-            R"(docstrings?|decorators?|imports?|parameters?|constants?|scripts?|modules?|paths?)\b))"
+            R"(docstrings?|decorators?|annotations?|signatures?|namespaces?|packages?|)"
+            R"(imports?|parameters?|constants?|scripts?|modules?|paths?)\b))"
             R"((?:user\s+comments?|blank\s+lines?|)"
             R"((?!(?:[\w-]+\s+){0,4}(?:comments?|lines?)\b)(?:[\w-]+\s+){0,4}[\w-]+)\s*)", std::regex::icase);
+        // In "make sure the file is not overwritten in a.py", a.py
+        // implements the behavior. Check the data noun on its own, so
+        // "the function" and "the license" stay protected.
+        static const std::regex keepData = detail::longTextRegex(
+            R"((?:make\s+sure|ensure)\s+(?:(?:the\s+)?(?:logs\s+are|temp(?:orary)?\s+files?\s+(?:is|are))|)"
+            R"(test\s+data\s+(?:is|are)|source\s+files\s+are|)"
+            R"(the\s+(?:(?:original|input|output)\s+file|((?!pages?\b)(?:user\s+)?[\w-]+))\s+is))"
+            R"(\s+(?:not|never)\s+(?:removed|deleted|overwritten)\s+(?:in|inside|within|under)\s+(?:the\s+)?)",
+            std::regex::icase);
+        if (std::regex_match(action, predicate, keepData)) {
+            if (!predicate[1].matched) return false;
+            const auto item = predicate.str(1);
+            return !std::regex_match(item, data) || std::regex_search(item, editor) || namesProposedEdit(item);
+        }
+        if (!std::regex_match(action, predicate, requirement) || std::regex_search(action, editor) ||
+            (std::regex_search(action, approvalWords()) && !predicate[3].matched)) return true;
         const auto subject = predicate[1].matched ? predicate.str(1) : predicate.str(2);
         return namesProposedEdit(subject) ||
                (std::regex_search(action, deletion) && !std::regex_match(subject, data));
@@ -1990,7 +1995,7 @@ bool editPrerequisite(const std::string& condition, const std::string& action = 
         R"(\b(?:only\s+(?:when|if|after|before|once|upon)|)"
         R"((?:if|when)\s+(?:[\w-]+\s+){0,3}(?:reviews?|(?:tests?|ci|build)\s+run)\s+)"
         R"((?:is|are|was|were|has|have|comes?|finish(?:es)?|ends?|returns?)\b|)"
-        R"((?:when|if)\s+(?:I|we)\s+(?:click|press|tap|select)\s+[\w-]+|)"
+        R"((?:when|if)\s+(?:I|we)\s+(?:(?:click|press|tap|select)\s+[\w-]+|finish|complete)|)"
         R"((?:if|when|after|before|once|upon|unless|until)\s+(?:(?:[\w-]+\s+){0,4}freezes?|)"
         R"((?:(?:the|a|our|my|temporary|current)\s+){0,3})"
         R"((?:(?:code|edit|editing|change|work|release|project|deployment|merge|development)\s+){0,2})"
@@ -2049,7 +2054,7 @@ bool approvalClause(const std::string& text, const std::string& edit, bool postp
                 R"(\b(?:tell|respond|grant|call\s*$|)"
                 R"((?:allow|finish)(?:\s*$|\s+(?:you|it|the\s+(?:work|change|edit))\b)|)"
                 R"(say(?!\s+(?:hello|hi|hey)\b)|(?:request|complete|finish)\s+it|)"
-                R"((?:allow|give|request)\s+(?:[\w-]+\s+){0,4}updates?|)"
+                R"((?:allow|give|request(?!\s+an\s+update\s*$))\s+(?:[\w-]+\s+){0,4}updates?|)"
                 R"((?:allow|give|request|complete|finish)(?:\s*$|\s+(?:you|it\s*$|(?:[\w-]+\s+){0,4})"
                 R"((?:changes?|edits?|editing|instructions?|permission|consent|nod|spec(?:ification)?s?|drafts?|)"
                 R"(all[- ]clear|signals?|green[- ]light|ok(?:ay)?)))|)"
@@ -2081,23 +2086,40 @@ bool approvalClause(const std::string& text, const std::string& edit, bool postp
         // previous file's repair as permission for an unrelated edit.
         const bool leading = edit.empty() && !rest.empty() && rest.front() == ',';
         const auto action = actionWords(leading ? joinedClauses(rest.substr(1) + " ").back() : edit);
+        // A condition can describe a fault instead of the timing of an
+        // edit. Only use this reading with a specific symptom, a source
+        // location and a complete trailing event. Keep project deadlines,
+        // leading conditions and ordinary edit requests gated.
+        static const std::regex endOfEvent = detail::longTextRegex(
+            R"(\s*(?:$|[.!?](?:\s|$)|,\s*(?:do\s+not|don't|never)\s+change\s+anything\s+else\b))",
+            std::regex::icase);
+        static const std::regex elapsed = detail::longTextRegex(
+            R"(after\s+(?:the\s+(?:test\s+finishes|user\s+replies)|(?:a\s+few|one|two|several|\d+)\s+(?:seconds?|minutes?|hours?|days?)))", std::regex::icase);
+        static const std::regex symptom = detail::longTextRegex(
+            R"(\b(?:leak|crash|freeze|hang|timeout|failure|error)\s+(?:in|inside|under|within)\s+(?:the\s+)?$)",
+            std::regex::icase);
+        static const std::regex trigger = detail::longTextRegex(
+            R"((?:after\s+(?:merging\s+((?:[\w-]+\s+){0,3}[\w-]+)|(?:the\s+)?merge\s+step|)"
+            R"(a\s+client\s+call|(?:a|the)\s+(?:(?:client|network|api|function|method)\s+)?call\s+)"
+            R"((?:fails?|times?\s+out|(?:returns?|throws?)(?:\s+[\w-]+){0,3}|)"
+            R"(with\s+(?:[\w-]+\s+){1,3}(?:arguments?|parameters?)|from\s+(?:the\s+)?(?:worker|thread|process)))|)"
+            R"(when\s+(?:the|an?)\s+(?:test\s+fails|([\w-]+)\s+is\s+(?:not\s+)?ready)))",
+            std::regex::icase);
+        static const std::regex projectPhase = detail::longTextRegex(
+            R"(\b(?:work|changes?|updates?|code|drafts?|spec(?:ification)?s?|milestones?|project|patch|pull|requests?|)"
+            R"(to|into|from|main|master|production|staging|reports?|)"
+            R"(repository|repo|files?|customer|client|user|author|editor|developer|person)\b)", std::regex::icase);
+        const bool complete = matchesAtStart(rest, m, endOfEvent);
+        if (!leading && inSource && complete && matchesAtStart(action, m, repairAction()) &&
+            std::regex_search(action, symptom) && programAction(action)) {
+            if (std::regex_match(condition, elapsed)) return false;
+            if (std::regex_match(condition, m, trigger) && !namesProposedEdit(condition)) {
+                const auto object = m[1].matched ? m.str(1) : m.str(2);
+                if (!std::regex_search(object, workSchedule()) && !std::regex_search(object, projectPhase)) return false;
+            }
+        }
         if (matchesAtStart(condition, m, delay)) {
-            if (!inSource || !programAction(action)) return true;
-            // The qualifier ends at a comma. A later clause could still
-            // require review, even after a perfectly valid bug report.
-            static const std::regex endOfEvent = detail::longTextRegex(
-                R"(\s*(?:$|[.!?](?:\s|$)|,\s*(?:do\s+not|don't|never)\s+change\s+anything\s+else\b))",
-                std::regex::icase);
-            if (!leading && !matchesAtStart(rest, m, endOfEvent)) return true;
-            // A trailing trigger can say when a named fault occurs.
-            // Leading conditions and deadlines for the edit still apply.
-            static const std::regex elapsed = detail::longTextRegex(
-                R"(after\s+(?:the\s+(?:test\s+finishes|user\s+replies)|(?:a\s+few|one|two|several|\d+)\s+(?:seconds?|minutes?|hours?|days?)))", std::regex::icase);
-            static const std::regex symptom = detail::longTextRegex(
-                R"(\b(?:leak|crash|freeze|hang|timeout|failure|error)\s+(?:in|inside|under|within)\s+(?:the\s+)?$)",
-                std::regex::icase);
-            if (!leading && std::regex_match(condition, elapsed) && matchesAtStart(action, m, repairAction()) &&
-                std::regex_search(action, symptom)) return false;
+            if (!inSource || !programAction(action) || (!leading && !complete)) return true;
             return editPrerequisite(condition, action) || !programEvent(condition);
         }
         if (editPrerequisite(condition, inSource ? action : std::string{})) return true;
