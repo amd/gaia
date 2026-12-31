@@ -339,15 +339,17 @@ def is_late(delivery: Delivery, now: float) -> bool:
     return (delivery.started_at or now) - delivery.due_at >= LATE_SECONDS
 
 
-def late_note(delivery: Delivery, now: float, bridge: str = "Discord") -> str:
-    """*bridge*'s line saying the message is late, or "" when it is on time."""
+def late_note(
+    delivery: Delivery, now: float, stopped: str = "this PC or the Discord bridge"
+) -> str:
+    """A bridge's line saying the message is late, or "" when it is on time.
+
+    *stopped* names what may not have been running.
+    """
     if not is_late(delivery, now):
         return ""
     when = time.strftime("%a %H:%M", time.localtime(delivery.due_at))
-    return (
-        f"-# Due {when}; sent late because this PC or the {bridge} bridge "
-        "wasn't running."
-    )
+    return f"-# Due {when}; sent late because {stopped} wasn't running."
 
 
 def answer_filter(delivery: Delivery) -> Optional[AnswerFilter]:

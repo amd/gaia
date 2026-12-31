@@ -388,11 +388,14 @@ def run_decline(*, never: bool = False, emit: Callable[[str], None] = print) -> 
     from gaia.automations.files import StateFileError
     from gaia.messaging.slack import state as bridge_state
 
-    bridge_state.clear_config()
     try:
-        outbox.drop_place(outbox.TO_SLACK)
-    except StateFileError as e:
-        log.error("Could not drop what waits for Slack: %s", e)
+        if bridge_state.config_path().exists():
+            bridge_state.clear_config()
+            outbox.drop_place(outbox.TO_SLACK)
+            emit("Automations no longer go to Slack.")
+    except (StateFileError, OSError) as e:
+        emit(f"❌ Could not stop sending automations to Slack: {e}")
+        return 1
     detected = onboarding.detect_slack()
     state = onboarding.STATE_NEVER if never else onboarding.STATE_SKIPPED
     onboarding.record_decision(state, detected=detected)

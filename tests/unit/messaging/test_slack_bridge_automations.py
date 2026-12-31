@@ -191,7 +191,21 @@ def test_due_while_the_bridge_was_off_it_arrives_late_and_says_so(bridge):
     ad = bridge()
     (text,) = _texts(ad)
     assert text.startswith("⏰ *Stretch*\n_Due ")
-    assert "this PC or the Slack bridge wasn't running._" in text
+    assert "this PC, GAIA or the Slack bridge wasn't running._" in text
+
+
+def test_a_long_message_is_split_not_cut(bridge):
+    _linked()
+    lines = "\n".join(f"line {n} " + "x" * 90 for n in range(80))
+    _reminder(time.time() - 3600, say="Stretch")
+    _daemon()
+    (waiting,) = _waiting(outbox.TO_SLACK)
+    outbox.remove(waiting.id)
+    waiting.text = lines
+    outbox.enqueue(waiting)
+    texts = _texts(bridge())
+    assert len(texts) == 3 and "truncated" not in "".join(texts)
+    assert "line 79 " in texts[-1] and "sent late" in texts[-1]
 
 
 def test_a_message_slack_refuses_stays_queued(bridge):
@@ -265,28 +279,35 @@ def test_a_summary_runs_in_slack_and_its_answer_reaches_every_place(bridge):
 
     ad._on_agent_event({"type": "tool_call", "tool": "search_web"}, turn)
     ad._on_agent_event({"type": "final", "answer": "3 merged."}, turn)
+    ad.deliver_automations()
     assert [(d.to, d.text) for d in outbox.pending()] == [
         (outbox.TO_APP, "3 merged."),
         (outbox.TO_DISCORD, "🗓️ **Digest**\n3 merged."),
-        (outbox.TO_SLACK, "🗓️ **Digest**\n3 merged."),
     ]
-    ad.deliver_automations()
     assert _texts(ad) == ["🗓️ *Digest*\n3 merged."]
 
 
-def test_streamed_text_is_the_answer_when_the_final_event_has_none(bridge):
+@pytest.mark.parametrize(
+    "event, why",
+    [
+        ({"type": "error", "detail": "The model stopped."}, "The model stopped."),
+        ({"type": "final", "answer": ""}, "The agent stopped without an answer."),
+        (
+            {"type": "needs_input", "question": "Which repo?"},
+            "It asked a question: Which repo?",
+        ),
+    ],
+)
+def test_a_turn_that_gets_no_answer_says_why_in_every_place(bridge, event, why):
     ad = bridge()
     turn = _running(ad)
-    for event in (
-        {"type": "token", "delta": "Let me look."},
-        {"type": "tool_call", "tool": "search_web"},
-        {"type": "token", "delta": "3 "},
-        {"type": "token", "delta": "merged."},
-        {"type": "final", "answer": ""},
-    ):
-        ad._on_agent_event(event, turn)
+    ad._on_agent_event({"type": "token", "delta": "Looking at"}, turn)
+    ad._on_agent_event(event, turn)
+    ad._on_agent_event({"type": "final", "answer": ""}, turn)
     ad.deliver_automations()
-    assert _texts(ad) == ["🗓️ *Digest*\n3 merged."]
+    (app,) = outbox.pending()
+    assert (app.to, app.text, app.failed) == (outbox.TO_APP, why, True)
+    assert _texts(ad) == [f"⚠️ Digest could not run: {why}"]
 
 
 def test_an_alert_speaks_only_when_it_has_news(bridge):
@@ -295,16 +316,6 @@ def test_an_alert_speaks_only_when_it_has_news(bridge):
     ad._on_agent_event({"type": "final", "answer": runner.NOTHING}, turn)
     ad.deliver_automations()
     assert _texts(ad) == [] and outbox.pending() == []
-
-
-def test_a_turn_that_fails_says_why_in_every_place(bridge):
-    ad = bridge()
-    turn = _running(ad)
-    ad._on_agent_event({"type": "error", "detail": "The model stopped."}, turn)
-    (app,) = _waiting(outbox.TO_APP)
-    assert (app.text, app.failed) == ("The model stopped.", True)
-    ad.deliver_automations()
-    assert _texts(ad) == ["⚠️ Digest could not run: The model stopped."]
 
 
 def test_one_turn_runs_at_a_time(bridge):
@@ -341,13 +352,44 @@ def test_a_turn_the_agent_refuses_stays_queued_and_holds_up_no_message(
     assert len(ad._agent().turns) == 1, "it runs once the agent answers again"
 
 
-def test_a_bridge_closed_mid_turn_gives_the_turn_back(bridge):
+@pytest.mark.parametrize("answer", ["", "too late"])
+def test_a_turn_that_ends_while_the_bridge_closes_runs_again(bridge, answer):
+    # Ctrl-C stops the agent child too, which may end its turn before close().
     ad = bridge()
     turn = _running(ad)
+    ad._on_agent_event({"type": "final", "answer": answer}, turn)
+    ad._closing.set()
+    ad.deliver_automations()
     ad.close()
-    ad._on_agent_event({"type": "final", "answer": "too late"}, turn)
+    ad._on_agent_event({"type": "final", "answer": answer}, turn)
     (queued,) = outbox.pending()
     assert (queued.kind, queued.claimed_by) == (outbox.KIND_TURN, "")
+
+
+def test_an_answer_that_could_not_be_saved_is_saved_later(bridge, monkeypatch):
+    ad = bridge()
+    turn = _running(ad)
+    ad._on_agent_event({"type": "final", "answer": "3 merged."}, turn)
+
+    def full(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(outbox, "finish_turn", full)
+        with pytest.raises(OSError, match="disk full"):
+            ad.deliver_automations()
+    ad.deliver_automations()
+    assert _texts(ad) == ["🗓️ *Digest*\n3 merged."]
+    assert len(ad._agent().turns) == 1
+
+
+def test_a_refused_tool_names_the_automation(bridge):
+    ad = bridge(deny_gated_tools=True)
+    turn = _running(ad)
+    ad._on_agent_event(
+        {"type": "needs_confirmation", "action": "write_file", "confirm_id": "c"}, turn
+    )
+    assert _texts(ad)[0].startswith("_Asked by the automation_ 🗓️ *Digest*\n_Refused")
 
 
 def test_an_automation_removed_while_it_ran_says_nothing(bridge):
@@ -450,12 +492,24 @@ def test_declining_slack_stops_its_copies_and_drops_what_waits(bridge):
     _reminder(time.time() - 1)
     _repeating(time.time() - 1)
     _daemon()
-    cli.run_decline(emit=lambda _line: None)
+    said = []
+    assert cli.run_decline(emit=said.append) == 0
+    assert "Automations no longer go to Slack." in said
     ad.deliver_automations()
     ad._handle_event(dm_event(channel=SLACK_DM))
     assert not state.load_config().linked
     assert ad._web.posted[0]["text"] == "_Thinking…_", "only the user's own message"
     assert sorted(d.to for d in outbox.pending()) == [outbox.TO_APP, outbox.TO_EITHER]
+
+
+def test_a_turn_running_when_slack_is_declined_still_reaches_the_app(bridge):
+    ad = bridge()
+    turn = _running(ad)
+    cli.run_decline(emit=lambda _line: None)
+    ad._on_agent_event({"type": "final", "answer": "3 merged."}, turn)
+    ad.deliver_automations()
+    assert [(d.to, d.text) for d in outbox.pending()] == [(outbox.TO_APP, "3 merged.")]
+    assert _texts(ad) == []
 
 
 def test_a_connected_bridge_delivers_on_its_own(monkeypatch):
@@ -488,7 +542,8 @@ def test_a_failure_that_repeats_is_logged_once(monkeypatch, caplog):
 
     def look():
         looks.append(1)
-        ad._closing = len(looks) == 3
+        if len(looks) == 3:
+            ad._closing.set()
         raise SlackPostError("no network")
 
     monkeypatch.setattr(ad, "deliver_automations", look)

@@ -56,6 +56,7 @@ from gaia.messaging.bridge import (
     StreamThrottle,
     Turn,
     attachment_path,
+    split_reply,
     stage_line,
     wrapped_tool_name,
     written_file_path,
@@ -153,6 +154,10 @@ CONFIRM_TIMEOUT_SECONDS = 600
 AUTOMATION_POLL_SECONDS = 5.0
 AUTOMATION_RETRY_SECONDS = 60.0
 
+#: How long a turn that ended with no answer waits to see whether the bridge is
+#: closing: Ctrl-C reaches the agent child too, and may stop it first.
+CLOSING_GRACE_SECONDS = 0.5
+
 _UNSAFE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
 
 #: Domains a shared file may be fetched from. The bot token rides along as a
@@ -235,10 +240,8 @@ class ReplyTarget:
     pending_upload: str = ""
     last_tool: str = ""
     wrapped_tool: str = ""
-    #: The queued automation this turn runs; "" thread and no placeholder then.
+    #: The queued automation this turn runs; no thread and no placeholder then.
     automation: Optional[outbox.Delivery] = None
-    #: An automation's answer so far, used when the final event carries none.
-    text: str = ""
 
 
 def _escape(text: str) -> str:
@@ -369,8 +372,10 @@ class SlackAdapter:
         self._delivery_lock: Optional[BridgeLock] = None
         #: The automation turn that is running; one at a time.
         self._automation_turn = ""
+        #: What it ended with, until that is queued: (turn, text, failed).
+        self._automation_result: Optional[tuple[outbox.Delivery, str, bool]] = None
         self._automation_problem = ""
-        self._closing = False
+        self._closing = threading.Event()
         self._wake = threading.Event()
         self._automations: Optional[threading.Thread] = None
         audit.info(
@@ -492,7 +497,7 @@ class SlackAdapter:
 
     def close(self) -> None:
         """Disconnect and stop the agent child."""
-        self._closing = True
+        self._closing.set()
         self._wake.set()
         if self._automations is not None:
             self._automations.join(timeout=5)
@@ -515,7 +520,7 @@ class SlackAdapter:
     # ------------------------------------------------------------------
 
     def _automations_loop(self) -> None:
-        while not self._closing:
+        while not self._closing.is_set():
             self._wake.clear()
             try:
                 self.deliver_automations()
@@ -527,7 +532,7 @@ class SlackAdapter:
                     log.error("Automations could not be delivered to Slack: %s", e)
                 self._automation_problem = str(e)
                 pause = AUTOMATION_RETRY_SECONDS
-            if not self._closing:
+            if not self._closing.is_set():
                 self._wake.wait(pause)
 
     def _start_delivering(self) -> bool:
@@ -578,6 +583,7 @@ class SlackAdapter:
     def _stop_delivering(self) -> None:
         with self._lock:
             unfinished, self._automation_turn = self._automation_turn, ""
+            self._automation_result = None
         try:
             if unfinished:
                 outbox.unclaim(unfinished)  # It runs again, here or in the app.
@@ -588,16 +594,19 @@ class SlackAdapter:
             self._delivery_lock = None
 
     def deliver_automations(self) -> None:
-        """Post what waits for Slack, and start the next queued turn.
+        """Queue a finished turn's answer, post what waits, start the next turn.
 
         Raises:
             RuntimeError: Something could not be sent or started; it stays queued.
         """
-        if not self._start_delivering() or not daemon_tick.slack_linked():
+        if not self._start_delivering():
             return
+        self._save_result()
+        if not daemon_tick.slack_linked():
+            return  # Declined while this bridge runs.
         problem: Optional[RuntimeError] = None
         for delivery in outbox.pending(outbox.TO_SLACK):
-            if self._closing:
+            if self._closing.is_set():
                 return
             try:
                 if delivery.kind == outbox.KIND_TURN:
@@ -610,9 +619,14 @@ class SlackAdapter:
             raise problem
 
     def _post_automation(self, delivery: outbox.Delivery) -> None:
-        note = outbox.late_note(delivery, time.time(), "Slack")
+        note = outbox.late_note(
+            delivery, time.time(), "this PC, GAIA or the Slack bridge"
+        )
         text = f"{delivery.text}\n{note}" if note else delivery.text
-        self._post(self._member_id, automation_mrkdwn(text))
+        # Split, not cut: another place may have run it, so the agent here could
+        # not be asked for the rest.
+        for part in split_reply(automation_mrkdwn(text), SLACK_MESSAGE_LIMIT):
+            self._post(self._member_id, part)
         outbox.remove(delivery.id)
 
     def _start_automation(self, delivery: outbox.Delivery) -> None:
@@ -639,14 +653,37 @@ class SlackAdapter:
     def _finish_automation(
         self, turn: outbox.Delivery, text: str, *, failed: bool
     ) -> None:
-        """Queue the answer for every place; this bridge then posts Slack's copy."""
+        """Hand what the turn ended with to the automations loop."""
         with self._lock:
-            if self._automation_turn != turn.id:
-                return  # Given back while closing: it runs again.
-            self._automation_turn = ""
+            if self._automation_turn != turn.id or self._automation_result:
+                return  # Given back while closing, or already ended.
+            self._automation_result = (turn, text, failed)
+        self._wake.set()
+
+    def _save_result(self) -> None:
+        """Queue a finished turn's answer for every place, this DM included.
+
+        Until that is saved the turn stays claimed, so a failed write is tried
+        again on the next look, and closing gives the turn back to run again.
+        """
+        result = self._automation_result
+        if result is None:
+            return
+        turn, text, failed = result
+        if self._closing.wait(CLOSING_GRACE_SECONDS if failed else 0):
+            return
         bridges = daemon_tick.connected_bridges()
         outbox.answer_turn(turn, text, bridges=bridges, failed=failed)
-        self._wake.set()
+        with self._lock:
+            self._automation_turn, self._automation_result = "", None
+
+    @staticmethod
+    def _asked_by(target: ReplyTarget) -> str:
+        """Which automation asks, when no message of the user's led here."""
+        if target.automation is None:
+            return ""
+        heading = automation_mrkdwn(target.automation.heading)
+        return f"_Asked by the automation_ {heading}\n"
 
     # ------------------------------------------------------------------
     # Inbound
@@ -940,12 +977,10 @@ class SlackAdapter:
             # Nothing shows while it runs: it may end in silence, and only a new
             # message, not an edit, notifies the phone.
             if etype == "token":
-                target.text += str(event.get("delta") or "")
                 return
-            failed = etype == "error"
-            text = str(event.get("detail" if failed else "answer") or "")
-            text = text or ("The agent failed." if failed else target.text)
-            self._finish_automation(target.automation, text, failed=failed)
+            answer = str(event.get("answer") or "").strip()
+            why = str(event.get("detail") or "The agent stopped without an answer.")
+            self._finish_automation(target.automation, answer or why, failed=not answer)
         elif etype == "token":
             if target.throttle is not None:
                 target.throttle.add(str(event.get("delta") or ""))
@@ -958,7 +993,6 @@ class SlackAdapter:
             self._note_stage(target, event.get("args"))
         elif etype == "tool_call":
             tool = str(event.get("tool") or "a tool")
-            target.text = ""  # What came before a tool call is not the answer.
             self._remember_written_file(target, tool, event.get("args"))
             self._note_tool(target, target.wrapped_tool or tool)
         elif etype == "tool_result" and event.get("tool") == PLAN_TOOL:
@@ -1006,7 +1040,7 @@ class SlackAdapter:
             self._agent().decide(DECISION_DENY, confirm_id or None)
             self._post(
                 target.channel,
-                f"_Refused *{action}* — this Slack bridge is running read-only "
+                f"{self._asked_by(target)}_Refused *{action}* — this Slack bridge is running read-only "
                 f"(`--deny-gated-tools`)._",
                 thread_ts=target.thread_ts,
             )
@@ -1015,13 +1049,11 @@ class SlackAdapter:
             audit.warning("Denied %r: the approval request carried no id", action)
             self._agent().decide(DECISION_DENY, None)
             return
-        asked_by = ""
-        if target.automation is not None:
-            # No message of the user's led here: say which automation asks.
-            heading = automation_mrkdwn(target.automation.heading)
-            asked_by = f"_Asked by the automation_ {heading}\n"
         blocks = confirmation_blocks(
-            action, summary, str(event.get("always_scope") or ""), asked_by
+            action,
+            summary,
+            str(event.get("always_scope") or ""),
+            self._asked_by(target),
         )
         for block in blocks:
             if block.get("type") != "actions":
@@ -1077,6 +1109,13 @@ class SlackAdapter:
         Slack. Cancelling keeps the conversation, so a reply continues it.
         """
         question = str(event.get("question") or "GAIA needs more information.")
+        if target.automation is not None:
+            # Said as why it stopped, so every place hears it, not only this one.
+            self._finish_automation(
+                target.automation, f"It asked a question: {question}", failed=True
+            )
+            self._agent().cancel()
+            return
         lines = [f"*GAIA asked:* {question}"]
         for option in event.get("options") or []:
             if isinstance(option, dict):
