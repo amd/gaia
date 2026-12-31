@@ -132,13 +132,29 @@ bool precededByGpio(const std::string& text, std::size_t pos) {
     return before == "gpio ";
 }
 
-// Whether the word around @p pos is a path: C:/x, /x, ./x, ../x or ~/x.
+// Whether @p pos is in a folder name of a path: C:/x, /x, ./x, ../x or ~/x. Anything unclear is not.
 bool insidePath(const std::string& text, std::size_t pos) {
-    if (pos == 0) return false;
-    const std::size_t before = text.find_last_of(" \t\r\n\"'`()<>=", pos - 1);
-    const std::size_t start = before == std::string::npos ? 0 : before + 1;
-    // "./notes.txt:3:CODE": the path ended before the code. A drive's own colon is part of it.
-    if (text.find_first_of(":,;|", start + 2) < pos) return false;
+    constexpr std::size_t kLongestPath = 1024;
+    std::size_t start = pos, slashAt = std::string::npos;
+    while (start > 0 && std::strchr(" \t\r\n\"'`()<>=", text[start - 1]) == nullptr) {
+        --start;
+        if (pos - start > kLongestPath) return false;
+        const char c = text[start];
+        if (slashAt == std::string::npos) {
+            // "./notes.txt-3-CODE": only letters may lead up to it, so the name before is a folder's.
+            if (c == '/' || c == '\\') slashAt = start;
+            else if (std::isalpha(static_cast<unsigned char>(c)) == 0 && c != '-' && c != '_') return false;
+        }
+        // "./notes.txt:3:CODE": the path ended before the code. A drive's own colon is part of it.
+        if (std::strchr(":,;|", c) != nullptr) {
+            const bool drive = c == ':' && start > 0 && std::isalpha(static_cast<unsigned char>(text[start - 1])) != 0 &&
+                               (start == 1 || std::strchr(" \t\r\n\"'`()<>=", text[start - 2]) != nullptr);
+            if (!drive) return false;
+        }
+    }
+    if (slashAt == std::string::npos) return false;
+    // In JSON text "\nCODE" is a line break and a code, not a folder.
+    if (text[slashAt] == '\\' && slashAt + 1 < text.size() && std::strchr("nrtu", text[slashAt + 1]) != nullptr) return false;
     const std::string word = text.substr(start, 4);
     const auto slash = [&word](std::size_t i) { return i < word.size() && (word[i] == '/' || word[i] == '\\'); };
     if (word.size() > 2 && std::isalpha(static_cast<unsigned char>(word[0])) != 0 && word[1] == ':') return slash(2);

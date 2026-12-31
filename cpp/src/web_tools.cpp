@@ -1728,6 +1728,8 @@ ToolInfo WebTools::webSearch(std::shared_ptr<SearchPatience> patience) {
         {"num_results", ToolParamType::INTEGER, false,
          "Number of results to return (default 5, max 10)."},
     };
+    // Models often use this name; the callback reads it as num_results.
+    info.withheldArgs = {"max_results"};
     info.callback = [patience](const json& args) {
         SearchPatience own;
         return withFailedSearchAdvice(doWebSearch(args, patience ? *patience : own));

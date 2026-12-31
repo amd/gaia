@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 #include <gaia/tool_registry.h>
 #include <gaia/security.h>
+#include <gaia/web_tools.h>
 
 #include <filesystem>
 #include <string>
@@ -62,6 +63,15 @@ TEST_F(ToolRegistryTest, AnArgumentTheToolDoesNotHaveIsNamedNotDropped) {
     });
     EXPECT_EQ(registry.executeTool("read", {{"path", "a.txt"}, {"scope", "saved"}}).value("error", ""),
               "Saved tables need memory enabled");
+}
+
+TEST_F(ToolRegistryTest, WebSearchStillTakesMaxResults) {
+    ToolInfo tool = WebTools::webSearch();
+    tool.policy = ToolPolicy::ALLOW;
+    tool.callback = [](const json& args) { return args; };
+    registry.registerTool(tool);
+    const json ran = registry.executeTool("web_search", {{"query", "tea"}, {"max_results", 3}});
+    EXPECT_EQ(ran.value("max_results", 0), 3) << ran.dump();
 }
 
 TEST_F(ToolRegistryTest, AConnectorsServerDecidesWhatItAccepts) {

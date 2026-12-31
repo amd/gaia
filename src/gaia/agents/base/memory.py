@@ -5652,14 +5652,26 @@ class MemoryMixin(ProceduralMemoryMixin):
     #: The start of a path: C:/x, /x, ./x, ../x or ~/x.
     _PATH_START: ClassVar["re.Pattern"] = re.compile(r"(?:[A-Za-z]:|~|\.{0,2})[/\\]")
 
+    #: A longer word is not looked back through, so one huge line stays quick.
+    _LONGEST_PATH: ClassVar[int] = 1024
+
     @classmethod
     def _inside_path(cls, text: str, pos: int) -> bool:
-        """Whether the word around *pos* is a path, so a folder name is not a secret."""
+        """Whether *pos* is in a folder name of a path. Anything unclear is not."""
         start = pos
         while start and text[start - 1] not in " \t\r\n\"'`()<>=":
             start -= 1
+            if pos - start > cls._LONGEST_PATH:
+                return False
         # "./notes.txt:3:CODE": the path ended before the code. A drive's own colon is part of it.
         if any(c in ":,;|" for c in text[start + 2 : pos]):
+            return False
+        # "./notes.txt-3-CODE": only letters may lead up to it, so the name before is a folder's.
+        # In JSON text "\\nCODE" is a line break and a code, not a folder.
+        slash = max(text.rfind("/", start, pos), text.rfind("\\", start, pos))
+        if slash < 0 or not re.fullmatch(r"[A-Za-z_-]*", text[slash + 1 : pos]):
+            return False
+        if text[slash] == "\\" and text[slash + 1 : slash + 2] in tuple("nrtu"):
             return False
         return cls._PATH_START.match(text, start) is not None
 
