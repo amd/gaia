@@ -8114,6 +8114,76 @@ TEST(GaiaAgentTest, OtherFilesRuleSeparatesRuntimeBehaviorFromCancelledFileOpera
     }
 }
 
+TEST(GaiaAgentTest, OtherFilesRuleKeepsProgramEventsSeparateFromWhenToEdit) {
+    for (const auto* request : {
+             "When the account is locked, show a message in src/a.py.",
+             "Fix the crash in src/a.py when the review status is empty.",
+             "Fix the crash when the review status is empty in src/a.py.",
+             "Fix the crash in src/a.py after the user signs in.",
+             "Fix the crash after the user logs out in src/a.py.",
+             "When the version check fails, retry the request in src/a.py.",
+             "Show an error if the health check fails in src/a.py.",
+             "Fix the crash when the server returns an error in src/a.py.",
+             "Retry the request if the server is down in src/a.py.",
+             "Make sure passwords are not stored in plain text in src/a.py.",
+             "Make sure invalid tokens are not accepted in src/a.py.",
+             "Ensure user IDs are never logged in src/a.py.",
+             "Fix the bug where the page is not shown in src/a.py.",
+             "Fix the crash after the user signs in in src/a.py.",
+             "Fix the crash when the user logs out in src/a.py.",
+             "Fix the crash when the file has no header in src/a.py.",
+             "Return early if the list has no items in src/a.py.",
+             "Skip the row if the value is missing in src/a.py.",
+             "Send an email when the order is shipped in src/a.py.",
+             "Make sure errors are not swallowed in src/a.py.",
+             "Don't log passwords in src/a.py.",
+             "When the version check fails, show an error in src/a.py.",
+             "If the version check fails, retry the request in src/a.py.",
+             "Do not log the access token in src/a.py.",
+             "Show a warning when the disk fills up in src/a.py.",
+             "Retry if the request times out in src/a.py."}) {
+        checkOtherFiles(request, "src/", {"src/a.py"});
+    }
+    for (const auto* request : {
+             "Fix the crash in src/a.py after the user reviews it.",
+             "If the version check fails, add a unit test in src/a.py.",
+             "Add a unit test in src/a.py if the version check fails.",
+             "If the version check fails, add a note to src/notes.txt.",
+             "If the version check fails, fix src/a.py and edit src/b.py.",
+             "After running tests and code review, edit src/a.py.",
+             "After saving the file and the review, edit src/a.py.",
+             "If my check fails, update src/a.py.",
+             "If the lint check fails, update src/a.py.",
+             "If the version check fails, edit src/a.py.",
+             "If the health check fails, edit src/a.py.",
+             "When the version check fails, show me the error in src/a.py.",
+             "After the user signs in, update src/a.py.",
+             "Fix the crash in src/a.py after the user checks the patch.",
+             "Fix the crash in src/a.py once the review comes back.",
+             "Fix the crash in src/a.py after my comments arrive.",
+             "Only change src/a.py after the team has checked it.",
+             "When the review comes back, fix the crash in src/a.py.",
+             "Fix src/a.py if the server is down.",
+             "Fix src/a.py once the meeting ends.",
+             "Only fix the crash when I say so in src/a.py.",
+             "Fix the crash in src/a.py after the CI run.",
+             "Fix the crash in src/a.py after the test run.",
+             "Fix the crash in src/a.py after the reviews.",
+             "Fix the crash in src/a.py once the tests are in place.",
+             "Fix the crash in src/a.py if the review comes back.",
+             "Fix the crash in src/a.py when the CI run ends.",
+             "When the CI check fails, fix the crash in src/a.py.",
+             "After the customer replies, fix the crash in src/a.py.",
+             "Make sure the imports are never reordered in src/a.py.",
+             "Do not rename the variables in src/a.py.",
+             "When I say so, fix the crash in src/a.py.",
+             "Fix src/a.py when the server comes back.",
+             "When the build check fails, fix the crash in src/a.py.",
+             "Edit the file if the version check fails in src/a.py."}) {
+        checkOtherFiles(request, "src/", {});
+    }
+}
+
 TEST(GaiaAgentTest, OtherFilesRuleSeparatesProgramPredicatesFromEditPrerequisites) {
     for (const auto* request : {
              "If the review queue is empty, show a friendly message in src/a.py.",
