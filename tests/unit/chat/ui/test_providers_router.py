@@ -3956,11 +3956,12 @@ def test_a_blank_add_works_without_a_credential_store(
     assert "cloud/auth" not in lemonade.paths("POST")
 
 
+@pytest.mark.parametrize("backend", [FailKeyring, NullKeyring])
 def test_a_blank_add_is_refused_when_the_vault_cannot_be_opened(
-    client, lemonade, real_store
+    client, lemonade, real_store, backend
 ):
     """A vault file may hold an old key, so no store is not the same as no key."""
-    real_store(FailKeyring()).write_bytes(b"sealed")
+    real_store(backend()).write_bytes(b"sealed")
     _lemonade_has(lemonade, env_var_set=True, models_discovered=1)
     resp = client.post("/api/providers", json=BLANK_ADD)
     assert resp.status_code == 503

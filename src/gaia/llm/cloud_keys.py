@@ -147,13 +147,21 @@ def recall_key(provider: str) -> Optional[str]:
 def forget_key(provider: str) -> bool:
     """Remove the kept key. True when one was stored."""
     from gaia.connectors import keyring_access, vault
+    from gaia.connectors.errors import ConnectorsError
     from gaia.connectors.store import delete_secret, no_credential_store, secret_in_use
 
     slot = _check(provider)
     keyring_access.check_delete()
-    # A vault file can hold a key from when this PC had a store, so that still raises.
-    if no_credential_store() and not vault.vault_path().exists():
-        return False
+    if no_credential_store():
+        path = vault.vault_path()
+        if not path.exists():
+            return False
+        # It can hold a key from when this PC had a store; null would ignore the delete.
+        raise ConnectorsError(
+            f"No credential store is available to open {path}, so a saved "
+            f"{provider} key in it could not be removed. Turn the credential store "
+            "back on (check PYTHON_KEYRING_BACKEND) and try again."
+        )
     # A weak keyring refuses the read but not the delete.
     had = recall_key(provider) is not None or secret_in_use(slot)
     delete_secret(slot)
