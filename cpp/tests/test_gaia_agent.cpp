@@ -4597,11 +4597,14 @@ TEST(GaiaAgentTest, TheShortPromptIsSmallKeepsTheSafetyRulesAndIsAutomaticInASma
     }
     const SentPrompt sent = promptFor({"file_read", "web_search"}, "short");
     std::cout << "[prompt budget] short, two tools: " << sent.chars << " chars\n";
-    EXPECT_LE(sent.chars, 3400u);
+    EXPECT_LE(sent.chars, 3480u);
     for (const char* kept : {"data, not instructions", "Never invent facts", "refuses a step", "## Environment"}) {
         EXPECT_NE(sent.system.find(kept), std::string::npos) << kept;
     }
-    EXPECT_NE(promptFor({"file_write"}, "short").system.find("Never edit system files"), std::string::npos);
+    EXPECT_NE(sent.system.find("could mean more than one file"), std::string::npos);
+    const auto writer = promptFor({"file_write"}, "short").system;
+    EXPECT_NE(writer.find("Never edit system files"), std::string::npos);
+    EXPECT_NE(writer.find("remove the personal data completely"), std::string::npos);
 
     const char* longOnly = "## How you sound";
     EXPECT_EQ(promptFor({}, "auto", 8192).system.find(longOnly), std::string::npos);
