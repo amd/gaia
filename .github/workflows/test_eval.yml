@@ -17,6 +17,10 @@ on:
       - 'eval/prompts/**'
       - 'tests/test_eval.py'
       - 'tests/unit/eval/test_skill_scenario_coverage.py'
+      - 'tests/unit/eval/test_followup_scenarios.py'
+      - 'tests/fixtures/gaia/tiers_documents/csv/transactions_large.csv'
+      - 'tests/fixtures/gaia/tiers_files_shell/projects/**'
+      - 'tests/fixtures/gaia/web/atlas.html'
       - 'tests/unit/conftest.py'
       - 'tests/unit/eval/conftest.py'
       - 'src/gaia/agents/tools/skill_library_tools.py'
@@ -37,6 +41,10 @@ on:
       - 'eval/prompts/**'
       - 'tests/test_eval.py'
       - 'tests/unit/eval/test_skill_scenario_coverage.py'
+      - 'tests/unit/eval/test_followup_scenarios.py'
+      - 'tests/fixtures/gaia/tiers_documents/csv/transactions_large.csv'
+      - 'tests/fixtures/gaia/tiers_files_shell/projects/**'
+      - 'tests/fixtures/gaia/web/atlas.html'
       - 'tests/unit/conftest.py'
       - 'tests/unit/eval/conftest.py'
       - 'src/gaia/agents/tools/skill_library_tools.py'
@@ -88,10 +96,11 @@ jobs:
         run: |
           pytest tests/test_eval.py -v --cov=src/gaia/eval --cov-report=term-missing
 
-      # Scenario-only PRs skip test_unit.yml, so the skill coverage guard runs here.
-      - name: Check every hub skill still has eval scenarios
-        run: |
-          pytest tests/unit/eval/test_skill_scenario_coverage.py -q
+      # Scenario-only PRs skip test_unit.yml. Run both checks here.
+      - name: Check skill coverage and multi-turn scenarios
+        run: >-
+          pytest -q tests/unit/eval/test_skill_scenario_coverage.py
+          tests/unit/eval/test_followup_scenarios.py
 
       - name: Test eval CLI commands
         run: |

@@ -167,12 +167,21 @@ that sets `agent_type`. Fixture values they
 assert are pinned in `eval/scenarios/GAIA_FIXTURE_VALUES.md`; fixtures live
 under `tests/fixtures/gaia/` and are staged to `~/gaia-eval/` at run time
 (the flagship sandboxes file access to the home directory — user messages
-reference only staged paths). The eval transport runs with
-`GAIA_AUTO_APPROVE_TOOLS=1` (gated actions execute; scenarios assert
-outcomes, modal semantics belong to the TUI lane) and the runner clears
-persistent memory before each scenario through the eval admin endpoint
-(`GAIA_MEMORY_ADMIN=1`). They
-also need memory switched on in the backend under test — it is on by default,
+reference only staged paths).
+
+The fixture runs use `GAIA_AUTO_APPROVE_TOOLS=1` for routine actions.
+GAIA still asks before adding or removing bookmarks, downloading files
+or installing skills. See `needsPersonToApprove` in
+`cpp/agents/gaiacpp/cli_setup.h` for the full list. The simulated user
+denies unlisted prompts. For a scenario where the user wants to add
+and remove a bookmark, set `setup.approve_prompts` to `[bookmark]`.
+This applies to every turn. Only list tools the user would approve
+throughout the scenario. Check the result of each action before grading
+it as complete.
+
+The runner clears persistent memory before each scenario through the
+eval admin endpoint (`GAIA_MEMORY_ADMIN=1`). The scenarios also need
+memory switched on in the backend under test — it is on by default,
 and the runner refuses to start a memory scenario while
 `GET /api/memory/settings` reports `{"memory_enabled": false}` —
 GAIA_FIXTURE_VALUES.md carries the full conventions. Tier tags (`t1_basic` → `t4_adversarial`) grade

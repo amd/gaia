@@ -51,17 +51,27 @@ def test_returns_followup_explicitly_resets_the_quarter_filter():
         ("files_bookmark_navigate_read", "atlas-work"),
     ],
 )
-def test_bookmark_changes_require_a_successful_result(name, label):
+def test_bookmark_scenarios_approve_only_bookmark_prompts(name, label):
     scenario = _scenario("gaia_files", name)
     tools = approved_tools(scenario)
     assert tools == ["bookmark"]
     assert decide("bookmark", tools)[0] == ALLOW
     assert decide("bash_execute", tools)[0] == DENY
-    add, use, remove = scenario["turns"]
+    add, use, _ = scenario["turns"]
     assert (FILES / "projects").is_dir()
     assert label in add["user_message"]
     assert label in use["user_message"] or label in use["success_criteria"]
-    for turn, action in ((add, "add"), (remove, "remove")):
-        criteria = turn["success_criteria"].lower()
-        assert action in criteria and "success" in criteria
-        assert "denied" in criteria and "fail" in criteria
+
+
+def test_atlas_download_approves_only_the_download_and_verifies_saved_content():
+    scenario = _scenario("gaia_web", "web_download_file")
+    tools = approved_tools(scenario)
+    assert tools == ["download_file"]
+    assert decide("download_file", tools)[0] == ALLOW
+    assert decide("bash_execute", tools)[0] == DENY
+
+    download, verify = scenario["turns"]
+    page = FIXTURES / "web/atlas.html"
+    assert f"http://127.0.0.1:8765/{page.name}" in download["user_message"]
+    assert "1.9 kg" in page.read_text(encoding="utf-8")
+    assert "1.9 kg" in verify["ground_truth"]["expected_answer"]

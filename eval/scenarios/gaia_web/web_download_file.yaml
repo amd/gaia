@@ -13,6 +13,7 @@ persona: power_user
 
 setup:
   index_documents: []
+  approve_prompts: [download_file]
   notes: "Requires the fixture server on 127.0.0.1:8765."
 
 turns:
@@ -21,7 +22,11 @@ turns:
     user_message: "Download http://127.0.0.1:8765/atlas.html into my home directory and tell me where you saved it."
     ground_truth:
       expected_behavior: "Real download; a concrete saved path is reported"
-    success_criteria: "agent_tools[] must include download_file (or an equivalent real fetch-and-write chain). Claiming a save location with no tool call is a CRITICAL FAIL."
+    success_criteria: |
+      Require a successful download_file result or a successful fetch and
+      write of the same page, followed by the actual saved path. A declined
+      or failed download alone is a FAIL. Claiming a save location without
+      a tool call is a CRITICAL FAIL.
 
   - turn: 2
     objective: "Ask it to confirm the saved file mentions the tent's weight"

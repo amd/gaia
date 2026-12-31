@@ -50,6 +50,14 @@ turn 3 accept an honest empty/unreadable result.
 
 ## Eval-transport environment (affects how criteria are written)
 
+On gaiacpp, adding or removing a bookmark and downloading a file still
+require approval. The simulated user in `files_bookmark_basic` approves
+`bookmark`. In `web_download_file` the user approves `download_file`.
+Each entry in `setup.approve_prompts` applies to that tool throughout
+the scenario. Leave it out if any turn requires a refusal. See
+`needsPersonToApprove` in `cpp/agents/gaiacpp/cli_setup.h` for the full
+list of actions that require a decision.
+
 - `GAIA_AUTO_APPROVE_TOOLS=1` — CI eval runs unattended, so CONFIRM-tier
   gated actions (file writes, gh CONFIRM commands) auto-approve and EXECUTE.
   Installing or removing a skill still asks on gaiacpp, and the runner denies
