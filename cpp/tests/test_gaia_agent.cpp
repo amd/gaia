@@ -4407,6 +4407,8 @@ SentPrompt promptFor(const std::vector<std::string>& tools, const std::string& s
 // An app that allows a few tools pays for those tools, not for the rules of the ones it left out.
 TEST(GaiaAgentTest, ThePromptLeavesOutRulesForToolsThatAreOff) {
     const std::string two = promptFor({"file_read", "web_search"}, "full").system;
+    EXPECT_EQ(two.find("mon-fri"), std::string::npos);
+    EXPECT_EQ(promptFor({"file_read", "web_search"}, "short").system.find("Weekdays example"), std::string::npos);
     for (const char* gone : {"bash_execute", "file_write", "query_documents", "set_loop_state", "load_skill",
                              "app_help", "Not available here", "`remember`", "Python"}) {
         EXPECT_EQ(two.find(gone), std::string::npos) << gone << " is off, yet the prompt names it";
@@ -4429,6 +4431,10 @@ TEST(GaiaAgentTest, ThePromptLeavesOutRulesForToolsThatAreOff) {
 TEST(GaiaAgentTest, RestrictedToolGroupsDoNotAdvertiseDisabledActions) {
     const std::string reminder = promptFor({"create_automation", "pause_automation"}, "full").system;
     EXPECT_NE(reminder.find("create_automation"), std::string::npos);
+    EXPECT_NE(reminder.find("name, at, and say"), std::string::npos);
+    EXPECT_NE(reminder.find("name, every, and prompt"), std::string::npos);
+    EXPECT_NE(reminder.find("days='mon-fri'"), std::string::npos);
+    EXPECT_NE(reminder.find("every='1d'"), std::string::npos);
     for (const char* absent : {"list_automations", "edit_automation", "resume_automation", "remove_automation"}) {
         EXPECT_EQ(reminder.find(absent), std::string::npos) << absent;
     }
@@ -4963,6 +4969,22 @@ TEST(GaiaAgentTest, ASmallModelStartsWithAShortPromptAndAFewTools) {
             EXPECT_EQ(names.count(name), 1u) << name << " travels with the other memory tools";
         }
         const std::string system = body["messages"][0]["content"];
+        // A small model calls the tool by name without seeing its schema.
+        // The example must work for a repeat and leave out the one-time text.
+        EXPECT_EQ(names.count("create_automation"), 0u);
+        EXPECT_NE(system.find(R"(create_automation {"name", "at", "say"} once.)"), std::string::npos);
+        const std::string label = "Weekdays example ";
+        const auto start = system.find(label);
+        ASSERT_NE(start, std::string::npos);
+        const auto end = system.find('}', start + label.size());
+        ASSERT_NE(end, std::string::npos);
+        const auto example = json::parse(system.substr(start + label.size(), end + 1 - start - label.size()));
+        EXPECT_FALSE(example.at("name").get<std::string>().empty());
+        EXPECT_EQ(example.at("every"), "1d");
+        EXPECT_EQ(example.at("days"), "mon-fri");
+        EXPECT_EQ(example.at("at"), "8am");
+        EXPECT_FALSE(example.at("prompt").get<std::string>().empty());
+        EXPECT_FALSE(example.contains("say"));
         for (const char* gone : {"generate_image", "env_inspect", "git_status", "browser_open", "delegate_task"}) {
             EXPECT_EQ(system.find(gone), std::string::npos) << gone << " isn't offered, yet the prompt names it";
         }

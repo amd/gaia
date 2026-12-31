@@ -2965,7 +2965,10 @@ std::string GaiaAgent::shortSystemPrompt() const {
         std::string held;
         for (const auto& [name, use] : {std::pair{"recall", " {\"query\"} finds what the user told you before"},
                                         std::pair{"remember", " {\"fact\"} saves something new"},
-                                        std::pair{"create_automation", " {\"name\", \"at\", \"say\"} sets a one-time reminder"},
+                                        std::pair{"create_automation",
+                                                  R"( {"name", "at", "say"} once. Repeats use prompt instead of say. )"
+                                                  R"(Weekdays example {"name":"Stretch","every":"1d","days":"mon-fri",)"
+                                                  R"("at":"8am","prompt":"Reply only: Time to stretch"})"},
                                         std::pair{"index_document", " {\"path\"} opens a file for query_documents"},
                                         std::pair{"analyze_image", " {\"path\", \"question\"} sees a picture"},
                                         std::pair{"browser_open", " {\"url\"} opens a page"},
@@ -3217,8 +3220,10 @@ Lead with the result. Name files you actually created or changed this turn. Omit
                       "\"remind me at 5pm to call Sam\") or to schedule recurring summaries, alerts, or triggers, "
                       "use ") + toolToUse("create_automation") + " rather than memory." +
                       (featureAvailable("list_automations") ? " Use " + toolToUse("list_automations") + " to see them." : "") +
-                      " For one-time reminders with fixed text, pass name, at, and say. They arrive in the GAIA desktop app; "
-                      "say so in the words the tool returns."
+                      " For one-time reminders with fixed text, pass name, at, and say."
+                      " For repeats, pass name, every, and prompt. Omit say. For weekdays at 8am, also use"
+                      " days='mon-fri' and at='8am' with every='1d'."
+                      " Report delivery as the tool describes it."
                 : std::string()) +
            (clearBrowser_ && featureAvailable("browser_open") && featureAvailable("browser_click")
                 ? std::string("\n\nFor interactive pages, use browser_open(url) then browser_click(site, ref) with "
