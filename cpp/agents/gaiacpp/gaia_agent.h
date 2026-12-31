@@ -851,8 +851,14 @@ private:
     struct PromptAccess {
         bool shell;
         bool reads;
+        bool lists;
         bool writes;
         bool connected;
+        bool queryDocuments;
+        bool analyzeData;
+        bool otherFiles;
+        bool mayChangeFiles() const { return writes || otherFiles; }
+        bool handlesFiles() const { return reads || lists || mayChangeFiles() || queryDocuments || analyzeData; }
     };
     PromptAccess promptAccess() const;
     bool webAvailable() const;
