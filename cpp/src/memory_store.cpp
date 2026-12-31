@@ -2172,10 +2172,11 @@ private:
 
     // "I called my sister to say hi" is a phone call. An explicit
     // nickname can be quoted, or a short name such as Jo or Mary Ann.
-    static bool givesName(const std::smatch& lead, std::string::const_iterator last) {
+    static bool givesName(const Fact& fact, const std::smatch& lead, std::string::const_iterator last,
+                          bool correction) {
         const auto first = lead[0].second;
         static const std::regex when = detail::longTextRegex(
-            R"(^(?:(?:yesterday|today|tonight|tomorrow|hourly|daily|nightly|weekly|monthly|yearly|)"
+            R"(^(?:(?:yesterday|today|tonight|tomorrow|hourly|daily|nightly|weekly|monthly|yearly|everyday|anyway|)"
             R"(annually|quarterly|fortnightly|biweekly|weekdays|weekends|often|regularly|recently|again|back|twice|)"
             R"(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b|)"
             R"((?:every|each|last|this|next|on|at|before|after|during|once|twice)\s+\S))",
@@ -2190,21 +2191,30 @@ private:
         std::smatch tail;
         const auto next = nextStatement(first, last);
         const auto stop = next.empty() ? last : next[0].first;
-        const auto end = std::regex_search(first, stop, tail, teachingSuffix()) ? tail[0].first : stop;
+        const bool hasSuffix = std::regex_search(first, stop, tail, teachingSuffix());
+        const auto end = hasSuffix ? tail[0].first : stop;
         if (end != last && std::regex_search(first, end, name, start)) return true;
 
-        // "I call my dog rex" names Rex even without capitals. Only
-        // accept a single bare word in the present tense. "I called my
-        // sister earlier" and "I call my sister often" describe calls.
+        // "I call my dog rex" can repeat a name without capitals. A
+        // different lowercase word could describe the call ("anyway").
+        // Only an explicit correction or a request to save the new
+        // value can replace the name in this ambiguous form.
         static const std::regex present(R"(^\s*I\s+call\s)", std::regex::icase);
         static const std::regex bare = detail::longTextRegex(
             R"(^(?!(?:later|earlier|early|late|soon|now|first|last|next|home|inside|outside|overseas|sometimes|)"
             R"(always|usually|normally|rarely|occasionally|frequently|constantly|instead|too|more|less)\b))"
-            R"([a-z][a-z'-]{1,47}[.!]*\s*$)");
-        return std::regex_search(lead[0].first, first, present, start) && std::regex_match(first, end, bare);
+            R"(([a-z][a-z'-]{1,47})[.!]*\s*$)");
+        std::smatch word;
+        if (!std::regex_search(lead[0].first, first, present, start) || !std::regex_match(first, end, word, bare)) {
+            return false;
+        }
+        if (correction || (hasSuffix && tail[1].matched)) return true;
+        const auto words = privateWords(fact, word.str(1));
+        return !words.empty() && shared(fact, words) == words;
     }
 
-    static bool privateStatement(std::string::const_iterator first, std::string::const_iterator last, std::smatch& m) {
+    static bool privateStatement(const Fact& fact, std::string::const_iterator first, std::string::const_iterator last,
+                                 std::smatch& m, bool correction = false) {
         // A first-person naming statement can give the value again. Capture
         // just the subject so that the same matching, correction and
         // withdrawal rules apply as for "my marker is ...".
@@ -2223,7 +2233,7 @@ private:
                std::regex_search(first, last, m, setPrivateValue(), atStart) ||
                std::regex_search(first, last, m, owned, atStart) || std::regex_search(first, last, m, named, atStart) ||
                std::regex_search(first, last, m, renamed, atStart) || std::regex_search(first, last, m, inUse, atStart) ||
-               (std::regex_search(first, last, m, call, atStart) && givesName(m, last));
+               (std::regex_search(first, last, m, call, atStart) && givesName(fact, m, last, correction));
     }
 
     // A location or description can follow the value in the same turn.
@@ -2270,11 +2280,12 @@ private:
                                            const std::string& previous = {}) {
         static const std::regex prefix(R"(^\s*(?:correction|actually|sorry|no|wait)[,;:]?\s+)", std::regex::icase);
         std::smatch m;
-        auto first = std::regex_search(line, m, prefix) ? m[0].second : line.cbegin();
+        const bool correction = std::regex_search(line, m, prefix);
+        auto first = correction ? m[0].second : line.cbegin();
         const auto opening = first;
         PrivateMentions result;
         while (first != line.cend()) {
-            const bool direct = privateStatement(first, line.cend(), m);
+            const bool direct = privateStatement(fact, first, line.cend(), m, correction && first == opening);
             const auto start = direct ? m[0].second : first;
             const auto next = nextStatement(start, line.cend());
             if (direct) {
@@ -2329,10 +2340,12 @@ private:
         PrivateValue key;
     };
 
+    // Only capture explicit requests to save a value. Polite endings
+    // and time words do not ask us to remember anything.
     static const std::regex& teachingSuffix() {
         static const std::regex suffix = detail::longTextRegex(
-            R"((?:\s+(?:now|again)|[,;]?\s+(?:please\s+)?(?:remember|save|store)\s+(?:it|that|this)|)"
-            R"([,;]\s*(?:thank(?:s|\s+you)(?:\s+(?:very\s+)?much)?|please|as\s+agreed|keep\s+that\s+in\s+mind)))"
+            R"((?:\s+(?:now|again)|([,;]?\s+(?:please\s+)?(?:remember|save|store)\s+(?:it|that|this)|)"
+            R"([,;]\s*keep\s+that\s+in\s+mind)|[,;]\s*(?:thank(?:s|\s+you)(?:\s+(?:very\s+)?much)?|please|as\s+agreed)))"
             R"([.!?]*\s*$)",
             std::regex::icase);
         return suffix;
@@ -2349,7 +2362,7 @@ private:
         Stems subject;
         auto first = line.cbegin();
         while (first != line.cend()) {
-            const bool direct = privateStatement(first, line.cend(), m);
+            const bool direct = privateStatement(fact, first, line.cend(), m);
             const auto start = direct ? m[0].second : first;
             const auto next = nextStatement(start, line.cend());
             // A location can introduce another fact. After an unknown
