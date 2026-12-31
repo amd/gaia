@@ -252,6 +252,16 @@ def _build_deregister(
     return _deregister
 
 
+def _advertise_broker(base_url: str, token: str) -> None:
+    """Name the broker to the agents this daemon starts, and use it here too."""
+    from gaia.daemon.broker_client import adopt_own_broker
+    from gaia.daemon.constants import BROKER_URL_ENV_VAR
+
+    os.environ[BROKER_URL_ENV_VAR] = base_url
+    # The skill safety check calls the model from this process.
+    adopt_own_broker(base_url, token)
+
+
 def _keychain_auth():
     """The /host/v1/keychain credential store, or ``None`` off macOS.
 
@@ -373,14 +383,13 @@ def _serve(host: str) -> None:
     refresher = ForwardRefresher(registry, forwarder)
 
     from gaia.daemon.broker import ModelSlotBroker
-    from gaia.daemon.constants import BROKER_URL_ENV_VAR
 
     broker = ModelSlotBroker()
     # Advertise the broker to the processes this daemon spawns. Sidecars inherit
     # os.environ at spawn (AgentSidecarManager builds spawn_env from it) and add
     # their own launch token as GAIA_MODEL_BROKER_TOKEN, so both host-side and
     # sidecar model loads route through the broker rather than racing the slot.
-    os.environ[BROKER_URL_ENV_VAR] = f"http://{host}:{port}"
+    _advertise_broker(f"http://{host}:{port}", token)
 
     # The daemon's single scheduled-job clock (#2379): built here so both the
     # register/deregister hooks and the status route share one instance. Ships

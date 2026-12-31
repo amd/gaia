@@ -472,7 +472,9 @@ runs, or the chat's shell has set a variable like those below, it asks each time
 
 A variable the chat's own shell set can change what a command runs or where it
 connects. `PATH` and the like make no command a listed one, and nor does a proxy,
-certificate or address variable for a skill that GAIA gives a sign-in.
+certificate or address variable for a skill that GAIA gives a sign-in. A look-up given
+a link, or an option that says where to connect such as `--server` or `--base-url`,
+isn't a listed read either: Read-only refuses it and Read-write asks.
 
 While `skill-lock.json` can't be read, no added skill's code runs, and neither do the
 programs it last named since GAIA started.

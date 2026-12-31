@@ -199,14 +199,22 @@ def fill_record(
         # Its sign-in outlives an update, so the files holding it stay known.
         entry.sign_in_files = list(previous.sign_in_files)
         entry.made_files = list(previous.made_files)
+        entry.token_names = _token_names(previous)
     apply_commands(entry, checked.commands, digests, previous)
     _plan_setup(entry, checked, previous.setup if previous else [])
+
+
+def _token_names(entry: LockEntry) -> list[str]:
+    from gaia.skills.setup import token_names
+
+    return token_names(entry)
 
 
 def _plan_setup(entry: LockEntry, checked: Checked, previous: list) -> None:
     from gaia.skills.setup import plan  # it reads this module's fingerprints
 
     plan(entry, checked, previous)
+    entry.token_names = _token_names(entry)
 
 
 def _only_unproven(was: SafetyCheck) -> bool:

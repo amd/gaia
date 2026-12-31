@@ -18857,7 +18857,12 @@ TEST(GaiaAgentTest, AnExactAlwaysFollowsEveryWayIntoAFolderOrIsNotOffered) {
     ASSERT_TRUE(options.shell->setCwd(w.path.u8string()));
     EXPECT_EQ(keyOf("bash_execute", line("bash job.sh")), here);
     EXPECT_FALSE(offersAlways(*tools.findTool("bash_execute"), line("bash job.sh"))) << "kept by its words alone";
-    lapses(fs::temp_directory_path() / w.path.filename() / "tmp.sh", "bash_execute",
+#ifdef _WIN32
+    const fs::path tmp = fs::temp_directory_path();  // where Git Bash mounts /tmp
+#else
+    const fs::path tmp = "/tmp";
+#endif
+    lapses(tmp / w.path.filename() / "tmp.sh", "bash_execute",
            line("cd /tmp && bash '" + w.path.filename().u8string() + "/tmp.sh'"));
     // Where these end up can't be told from the text, so no answer is kept.
     for (const char* unclear : {"cd - && bash deep.sh", "cd $D && bash deep.sh", "cd */ && bash deep.sh",
@@ -18973,8 +18978,9 @@ TEST(GaiaAgentSkillGate, AYesToAnUnlistedFormRunsItAndOpensNoOtherFolder) {
     const json ran = agent.toolRegistry().executeTool("bash_execute", json{{"command", twice}});
     EXPECT_EQ(asked, 1) << ran.dump();
     EXPECT_EQ(ran.dump().find("outside the folders"), std::string::npos) << ran.dump();
-    // Only that skill's folder: another path on the same line is still outside.
-    const std::string other = (skills.tracker.parent_path().parent_path() / "elsewhere.txt").generic_u8string();
+    // Only that skill's folder: another path on the same line is still outside. Not in the
+    // temporary folder, which any command may use.
+    const std::string other = (fs::absolute(w.path).parent_path() / (w.path.filename().u8string() + "-elsewhere.txt")).generic_u8string();
     const json refused = agent.toolRegistry().executeTool("bash_execute", json{{"command", twice + " > '" + other + "'"}});
     EXPECT_NE(refused.dump().find("outside the folders"), std::string::npos) << refused.dump();
     EXPECT_FALSE(fs::exists(fs::u8path(other)));

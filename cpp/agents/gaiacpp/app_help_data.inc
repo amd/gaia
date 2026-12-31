@@ -2958,10 +2958,9 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "- letting the chat use a folder it can't reach yet (a yes covers this chat\n"
          "  only). For a file, you can also allow reading the files beside it in this chat;\n"
-         "- a call GAIA warns about (one that could delete, overwrite or reach outside\n"
-         "  what you asked);\n"
-         "- a shell line GAIA can't split into the programs it runs, or one that chains\n"
-         "  a delete (`rm`, `git reset`) with other commands;\n"
+         "- a command that shows a sign-in or sends work elsewhere (`gh auth token`,\n"
+         "  `git push`);\n"
+         "- a shell line GAIA can't tie to exactly the programs and files it runs;\n"
          "- sharing context with a coding app in developer mode.",
      "",
      ""},
@@ -2969,6 +2968,10 @@ constexpr SectionEntry kSections[] = {
      "Models, control and privacy \342\200\272 Permissions \342\200\272 The three answers",
      "A line of several commands (`mkdir out && cp a out`) does get **Always allow**,\n"
          "for the programs it names (*Always allow running mkdir, cp commands*).\n"
+         "\n"
+         "When GAIA warns about a call (one that could delete, overwrite or reach outside\n"
+         "what you asked), **Always allow** covers only that exact call in this chat: the\n"
+         "same words, in the same folder, with the same files. Anything else asks again.\n"
          "\n"
          "For a script or inline code, the button names the language (*Always allow running\n"
          "Python code in this chat*), so the next script runs without a question even though\n"

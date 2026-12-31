@@ -308,6 +308,7 @@ def _ask_daemon(method: str, name: str, body: Optional[dict] = None) -> Dict[str
     from gaia.daemon.constants import API_PREFIX, AUTH_SCHEME
     from gaia.daemon.errors import DaemonError
     from gaia.llm.surface_hints import APP_RESTART_HINT
+    from gaia.this_pc import proxies_for
 
     try:
         daemon = start_or_attach()
@@ -323,6 +324,7 @@ def _ask_daemon(method: str, name: str, body: Optional[dict] = None) -> Dict[str
             headers={"Authorization": f"{AUTH_SCHEME} {daemon.token}"},
             json=body,
             timeout=(5.0, 60.0),
+            proxies=proxies_for(daemon.base_url),
         )
     except requests.exceptions.RequestException as e:
         raise HTTPException(

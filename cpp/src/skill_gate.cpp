@@ -599,6 +599,20 @@ struct Matched {
     std::vector<std::string> positionals;
 };
 
+// What on a listed look-up could send its sign-in somewhere else: an option that says where to
+// connect (`--server`, `--base-url`) or a link; or "".
+std::string choosesAddress(const Matched& m) {
+    const auto isLink = [](const std::string& value) { return value.find("://") != std::string::npos; };
+    for (const auto& [flag, value] : m.flags) {
+        std::string name = flag.substr(std::min(flag.find_first_not_of('-'), flag.size()));
+        std::replace(name.begin(), name.end(), '-', '_');
+        if (redirectsRequests(name)) return flag;
+    }
+    const bool link = std::any_of(m.positionals.begin(), m.positionals.end(), isLink) ||
+                      std::any_of(m.flags.begin(), m.flags.end(), [&](const auto& f) { return isLink(f.second); });
+    return link ? "the link" : "";
+}
+
 // The highest {N} in a template; -1 when a number is too large to be a real one.
 int positionalsIn(const std::string& templ) {
     int most = 0;
@@ -1369,6 +1383,7 @@ SkillCommandDecision decideUnchecked(const SkillGateSettings& s, const std::stri
         const auto it = std::find_if(s.sessionVariables.begin(), s.sessionVariables.end(), test);
         return it == s.sessionVariables.end() ? std::string() : *it;
     };
+    std::string addressedBy;                        // the option or link that keeps it from being a listed look-up
     std::string changedBy = setBy(steersPrograms);  // the shell variable that keeps this from being a listed command
     const std::string redirect = setBy(redirectsRequests);
     if (changedBy.empty() && readsTheSame(command, s.posixShell) && splitShellCommand(command, s.posixShell, segments) &&
@@ -1421,6 +1436,10 @@ SkillCommandDecision decideUnchecked(const SkillGateSettings& s, const std::stri
                                                 (o.name.empty() || programStem(c.program) == o.name);
                     if (!same) continue;
                     if (auto m = matchArgs(c, args)) {
+                        if (const std::string by = choosesAddress(*m); c.kind == CommandKind::Read && !by.empty()) {
+                            addressedBy = by;
+                            continue;
+                        }
                         m->skill = o.skill;
                         const bool better = !matched || (matched->command->kind == CommandKind::Read && c.kind != CommandKind::Read);
                         if (better) matched = m;
@@ -1546,7 +1565,11 @@ SkillCommandDecision decideUnchecked(const SkillGateSettings& s, const std::stri
     }
     const bool noRead = matched || (listed && onlyChanges);
     // A read GAIA didn't recognize can be written the way it does.
-    const std::string asWritten = !matched && !changedBy.empty()
+    const std::string asWritten = !matched && !addressedBy.empty()
+                                      ? " It names its own address, which could send the skill's sign-in somewhere else, so "
+                                        "it doesn't count as a look-up. If it only reads, run it again without " + addressedBy +
+                                        (addressedBy == "the link" ? ", giving the item's ID or name instead." : ".")
+                                  : !matched && !changedBy.empty()
                                       ? " This chat's shell has set " + changedBy + ", which can change what the command "
                                         "runs or where it connects. If it only reads, put " + changedBy + " back as it was and run it again."
                                   : noRead ? " If you only need to look something up, leave this command out and run the "

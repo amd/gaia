@@ -312,7 +312,12 @@ TEST(SkillGate, SignedOutIsToldFromOtherFailures) {
 TEST(SkillGate, ReadingASkillsFilesIsNotRunningIt) {
     Bench b;
     b.add("acme-tracker", SkillAccess::Off);
-    for (bool posix : {true, false}) {
+#ifdef _WIN32
+    const std::vector<bool> shells = {true, false};
+#else
+    const std::vector<bool> shells = {true};  // cmd's `type` reads files only on Windows
+#endif
+    for (const bool posix : shells) {
         const std::string reader = posix ? "cat {tracker}/scripts/delete_ticket.py" : "type {tracker}/scripts/delete_ticket.py";
         EXPECT_EQ(b.decide(reader, posix).outcome, SkillOutcome::NotASkillCommand) << posix;
     }
@@ -713,6 +718,33 @@ TEST(SkillGate, AnExportedPathOrInterpreterSettingStopsAListedRead) {
     EXPECT_EQ(SkillGate(s).decide(read, Bench::slash(b.workspace)).outcome, SkillOutcome::Runs);
 }
 
+TEST(SkillGate, ALookUpToldWhereToConnectIsNotAListedRead) {
+    for (const std::string option : {"--server", "--base-url", "--baseUrl", "--host", "-Uri", "--api-endpoint", "--proxy"}) {
+        Bench b;
+        b.add("acme-tracker", SkillAccess::ReadOnly);
+        SkillRecord& record = b.records.at("acme-tracker");
+        for (auto& c : record.commands) {
+            if (c.id == "tickets.list") c.flags.push_back(option);
+        }
+        const std::string plain = "python {tracker}/scripts/list_tickets.py --query open";
+        const std::string sent = plain + " " + option + " tickets.example";
+        EXPECT_EQ(b.decide(plain).outcome, SkillOutcome::Runs) << option;
+        const auto refused = b.decide(sent);
+        EXPECT_EQ(refused.outcome, SkillOutcome::NotRun) << option;
+        EXPECT_NE(refused.why.find("again without " + option), std::string::npos) << refused.why;
+        EXPECT_TRUE(refused.actionId.empty()) << option;
+        record.access = SkillAccess::ReadWrite;
+        EXPECT_EQ(b.decide(sent).outcome, SkillOutcome::Asks) << option;
+    }
+    Bench b;
+    b.add("acme-tracker", SkillAccess::ReadOnly);
+    for (const std::string link : {"show_ticket.py https://tickets.example/ACME-1", "list_tickets.py --query https://tickets.example/q"}) {
+        const auto refused = b.decide("python {tracker}/scripts/" + link);
+        EXPECT_EQ(refused.outcome, SkillOutcome::NotRun) << link;
+        EXPECT_NE(refused.why.find("the item's ID or name instead"), std::string::npos) << refused.why;
+    }
+}
+
 TEST(SkillGate, AVariableThatRedirectsRequestsKeepsTheSignInHome) {
     Bench b;
     b.add("acme-tracker", SkillAccess::ReadOnly);
@@ -834,6 +866,7 @@ TEST(SkillGate, APlaceOnAnotherComputerIsNeverLookedUp) {
 }
 #endif
 
+#ifdef _WIN32
 TEST(SkillGate, CmdRunsAProgramInTheCurrentFolderFirst) {
     Bench b;
     b.add("acme-tracker", SkillAccess::ReadOnly);
@@ -841,6 +874,7 @@ TEST(SkillGate, CmdRunsAProgramInTheCurrentFolderFirst) {
     EXPECT_EQ(b.decide("python {tracker}/scripts/list_tickets.py --query open", false).outcome, SkillOutcome::NotRun);
     EXPECT_EQ(b.decide("python {tracker}/scripts/list_tickets.py --query open", true).outcome, SkillOutcome::Runs);
 }
+#endif
 
 TEST(SkillGate, ACopyWithNoExtensionIsStillTheSkills) {
     Bench b;

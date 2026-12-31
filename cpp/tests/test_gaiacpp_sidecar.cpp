@@ -2863,7 +2863,9 @@ TEST_F(GaiacppSidecar, AlwaysOnALineThatDeletesCoversThatLineOnly) {
     auto card = runTurn(*this, port_, "run-ch1", "chat-chain", allowed, "always");
     ASSERT_TRUE(card);
     EXPECT_EQ((*card)["args"]["command"], chained) << "the card shows the whole line";
-    EXPECT_EQ(card->value("always_label", ""), "Run `" + chained + "` exactly as written") << card->dump();
+    const std::string label = card->value("always_label", "");  // a long line is cut short
+    EXPECT_EQ(label.rfind("Run `" + chained.substr(0, 60), 0), 0u) << card->dump();
+    EXPECT_NE(label.find("` exactly as written"), std::string::npos) << card->dump();
     EXPECT_EQ(card->value("always_exact", false), true) << card->dump();
     const json kept = json::parse(send("GET", "/v1/gaia/sessions/chat-chain/grants", bearer())->body)["grants"];
     ASSERT_EQ(kept.size(), 1u) << kept.dump();
@@ -3055,8 +3057,10 @@ TEST_F(GaiacppSidecar, AlwaysOnACommandHoldsWhenTheNextOneStartsWithCdAndStillAs
     auto chain = runTurn(*this, port_, "run-cd4", "chat-cd", allowed, "deny");
     ASSERT_TRUE(chain) << "a chain of two commands ran on a grant for one";
     // A chain is never offered the one program's grant; at most the line as written, or none.
-    const json chainScope = (*chain)["always_scope"];
-    EXPECT_TRUE(chainScope.is_null() || chainScope.get<std::string>().rfind("bash_execute:exact:", 0) == 0) << chain->dump();
+    if (chain->contains("always_scope")) {
+        EXPECT_TRUE(chain->value("always_exact", false)) << chain->dump();
+        EXPECT_EQ(chain->value("always_key", "").rfind("exact-call:", 0), 0u) << chain->dump();
+    }
     EXPECT_FALSE(fs::exists(work_ / "four"));
     EXPECT_TRUE(fs::is_directory(work_ / "one"));
 }

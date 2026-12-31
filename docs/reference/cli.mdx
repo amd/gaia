@@ -3723,6 +3723,7 @@ skill may do.
 | `sign_in_files` | Files outside the skill folder that its setup wrote and that hold its sign-in. No tool of GAIA's reads them |
 | `made_files` | Those of the `sign_in_files` the sign-in created in a folder of its own. Signing out deletes these and leaves the rest |
 | `secret_env` | Environment variables (`ACME_TOKEN`) a listed command gets its secrets in. The values stay in GAIA's secret store, under `skill:<name>:<variable>`, never in this file |
+| `token_names` | The names the skill's tokens are saved under in the PC's keychain, earlier versions' too, so removing the skill deletes them all. Never a token |
 | `private` | `true` or `false` once you chose with `gaia skill private`. Missing: private when you added it from a file, folder or link |
 | `goes_online` | `false` when the review found the skill's code never goes online. Missing counts as `true` |
 | `hosted_model` | `false` when the review found the skill can't reach a hosted model by itself. Missing counts as `true` |

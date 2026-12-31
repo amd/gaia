@@ -1361,12 +1361,20 @@ def _pass_on(lock: SkillLock, root: Path) -> None:
             return
 
 
+def token_names(entry: LockEntry) -> list[str]:
+    """What *entry*'s tokens are kept under, those of its earlier versions too."""
+    asked = {s.variable or STDIN_TOKEN for s in entry.setup if s.kind == STEP_TOKEN}
+    return sorted({*entry.token_names, *entry.secret_env, *asked})
+
+
 def forget_tokens(entry: LockEntry) -> None:
-    """Delete every token GAIA keeps for *entry*'s skill."""
+    """Delete every token GAIA keeps for *entry*'s skill.
+
+    A skill that never asked for one leaves the keychain alone: a PC can have none.
+    """
     from gaia.connectors.store import delete_secret, secret_in_use
 
-    asked_for = {s.variable for s in entry.setup if s.variable}
-    for variable in {*entry.secret_env, *asked_for, STDIN_TOKEN}:
+    for variable in token_names(entry):
         slot = f"skill:{entry.name}:{variable}"
         if secret_in_use(slot):
             delete_secret(slot)
@@ -1389,4 +1397,5 @@ __all__ = [
     "settle",
     "sign_out",
     "tick",
+    "token_names",
 ]

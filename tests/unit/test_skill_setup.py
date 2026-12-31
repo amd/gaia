@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from gaia.connectors.errors import ConnectorsError
 from gaia.connectors.store import peek_secret, save_secret
 from gaia.skills import health, reviewed, safety
 from gaia.skills.lock import SkillLock
@@ -541,6 +542,70 @@ def test_removing_a_skill_forgets_its_tokens(tracker, home, root, add):
         manager=SkillManager(user_skills_root=root, include_claude_roots=False),
     )
     assert peek_secret("skill:acme-tracker:SIGN_IN_TOKEN") is None
+
+
+def test_removing_a_skill_forgets_a_token_only_an_earlier_version_asked_for(
+    tracker, home, root, add
+):
+    from gaia.skills.install import remove_skill
+
+    add(tracker)
+    save_secret("skill:acme-tracker:SIGN_IN_TOKEN", "x" * 20)
+    listed = tracker / "gaia-commands.json"
+    drafted = json.loads(listed.read_text(encoding="utf-8"))
+    listed.write_text(json.dumps({**drafted, "setup": []}), encoding="utf-8")
+    notes = tracker / "SKILL.md"
+    kept = [
+        line
+        for line in notes.read_text(encoding="utf-8").splitlines()
+        if "sign_in" not in line
+    ]
+    notes.write_text("\n".join(kept) + "\n", encoding="utf-8")
+    entry = add(tracker, replace=["acme-tracker"])
+    assert not [s for s in entry.setup if s.kind == "token"]
+    assert entry.token_names == ["SIGN_IN_TOKEN"]
+    remove_skill(
+        "acme-tracker",
+        manager=SkillManager(user_skills_root=root, include_claude_roots=False),
+    )
+    assert peek_secret("skill:acme-tracker:SIGN_IN_TOKEN") is None
+
+
+@pytest.fixture
+def no_keychain(monkeypatch):
+    def missing(*_):
+        raise ConnectorsError("No keychain on this PC.")
+
+    monkeypatch.setattr("gaia.connectors.store.secret_in_use", missing)
+    monkeypatch.setattr("gaia.connectors.store.delete_secret", missing)
+
+
+def test_a_skill_with_no_token_is_removed_on_a_pc_with_no_keychain(
+    tmp_path, home, root, add, no_keychain
+):
+    from gaia.skills.install import remove_skill
+
+    entry = add(_package(tmp_path, "acme-notes", "How to write a note."))
+    assert entry.token_names == []
+    remove_skill(
+        "acme-notes",
+        manager=SkillManager(user_skills_root=root, include_claude_roots=False),
+    )
+    assert SkillLock.load(root).get("acme-notes") is None
+
+
+def test_a_skill_stays_when_its_token_cannot_be_deleted(
+    tracker, home, root, add, no_keychain
+):
+    from gaia.skills.install import SkillInstallError, remove_skill
+
+    add(tracker)
+    with pytest.raises(SkillInstallError, match="was not removed.*No keychain"):
+        remove_skill(
+            "acme-tracker",
+            manager=SkillManager(user_skills_root=root, include_claude_roots=False),
+        )
+    assert SkillLock.load(root).get("acme-tracker")
 
 
 # ----------------------------------------------------------------------

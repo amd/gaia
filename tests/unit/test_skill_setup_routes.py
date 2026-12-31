@@ -88,7 +88,7 @@ def app(daemon, monkeypatch):
     instance = types.SimpleNamespace(base_url="http://testserver", token="tok")
     monkeypatch.setattr("gaia.daemon.client.start_or_attach", lambda: instance)
 
-    def send(method, url, headers, json, timeout):
+    def send(method, url, headers, json, timeout, proxies=None):
         return daemon.request(method, url, headers=headers, json=json)
 
     monkeypatch.setattr(requests, "request", send)

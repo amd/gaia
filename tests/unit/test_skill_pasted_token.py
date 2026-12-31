@@ -226,7 +226,7 @@ def chat(daemon, root, tmp_path, monkeypatch):
     monkeypatch.setattr(
         requests,
         "request",
-        lambda method, url, headers, json, timeout: daemon.request(
+        lambda method, url, headers, json, timeout, proxies=None: daemon.request(
             method, url, headers=headers, json=json
         ),
     )

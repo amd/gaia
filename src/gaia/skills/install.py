@@ -859,7 +859,8 @@ def remove_skill(name: str, *, manager: Optional[SkillManager] = None) -> Remove
 
     Raises:
         SkillNotFoundError: nothing of that name is installed in the user root.
-        SkillInstallError: the skill exists but lives in a read-only root.
+        SkillInstallError: the skill exists but lives in a read-only root, or a token
+            it has saved couldn't be deleted.
         SkillValidationError: ``name`` is not a bare skill name — ``.``, ``..``
             and absolute paths all resolve to a real directory outside the root.
     """
@@ -893,10 +894,17 @@ def remove_skill(name: str, *, manager: Optional[SkillManager] = None) -> Remove
     with SkillLock.locked(root) as lock:
         entry = lock.get(name)
         if entry is not None:
+            from gaia.connectors.errors import ConnectorsError
             from gaia.skills.setup import forget_tokens
 
             # First: a token left behind would outlive the only thing that lists it.
-            forget_tokens(entry)
+            try:
+                forget_tokens(entry)
+            except ConnectorsError as exc:
+                raise SkillInstallError(
+                    f"'{name}' was not removed: its saved tokens couldn't be deleted. "
+                    f"{exc}"
+                ) from exc
         # One rename takes the whole folder or none of it; rmtree alone can
         # stop halfway on a file another program holds open (Windows).
         retired = _move_aside_for_removal(root, name, target)

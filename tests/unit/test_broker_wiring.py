@@ -1103,6 +1103,16 @@ def test_host_side_lease_works_against_a_real_daemon_over_http(monkeypatch):
         assert len(granted) == 4, "the daemon must grant every lease"
         assert len(set(granted)) == 4, "each grant must be a distinct lease"
         assert peak["v"] == 1, f"loads overlapped: peak concurrency {peak['v']}"
+
+        # The daemon's own model calls (a skill's safety check) lease the same way.
+        from gaia.daemon.server import _advertise_broker
+
+        monkeypatch.setattr(broker_client, "_discovery_enabled", False)
+        monkeypatch.setattr(broker_client, "_attached", None)
+        _advertise_broker(_Inst.base_url, token)
+        with broker_client.model_lease("model-own") as lease:
+            assert lease is not None
+        assert token not in os.environ.values(), "every child would inherit it"
     finally:
         server.should_exit = True
         thread.join(timeout=15)

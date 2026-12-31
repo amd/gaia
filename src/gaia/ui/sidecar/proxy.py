@@ -466,6 +466,7 @@ class SidecarProxy:
                 f"{self.base_url}{path}",
                 json={"skill_levels": dict(levels)},
                 timeout=_SWITCH_TIMEOUT,
+                proxies=proxies_for(self.base_url),
             )
             self._raise_for_status(resp, path)
             return resp.json()

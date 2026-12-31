@@ -319,6 +319,7 @@ add_library(gaia_core
     src/shell_private_fetch.cpp
     src/gh_policy.cpp
     src/one_time_commands.cpp
+    src/share_lookups.cpp
     src/internet_refusal.cpp
     src/sse_parser.cpp
     src/null_redirects.cpp

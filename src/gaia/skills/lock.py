@@ -572,6 +572,7 @@ _REVIEW_FIELDS = (
     "file_digests",
     "sign_in_files",
     "made_files",
+    "token_names",
     "goes_online",
     "hosted_model",
     "secret_env",
@@ -639,6 +640,9 @@ class LockEntry:
     #: Files the skill's setup keeps its sign-in in; no tool may read them.
     sign_in_files: list[str] = field(default_factory=list)
     made_files: list[str] = field(default_factory=list)
+    #: Each name a token was asked for under, an earlier version's too, so removing
+    #: the skill deletes them all. Never the token.
+    token_names: list[str] = field(default_factory=list)
     #: Whether the skill's own code goes online, and whether it can reach a hosted
     #: model by itself. ``None`` (the review did not say) is treated as yes.
     goes_online: Optional[bool] = None
@@ -744,7 +748,13 @@ class LockEntry:
                 f"{here}: 'file_digests' must map file paths to digests." + _FIX
             )
         kwargs["file_digests"] = dict(digests)
-        for key in ("sign_in_files", "made_files", "overlaps", "replaces"):
+        for key in (
+            "sign_in_files",
+            "made_files",
+            "token_names",
+            "overlaps",
+            "replaces",
+        ):
             kwargs[key] = _str_list(kwargs.get(key), key, here)
         kwargs["secret_env"] = _str_list(kwargs.get("secret_env"), "secret_env", here)
         for variable in kwargs["secret_env"]:

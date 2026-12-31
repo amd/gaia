@@ -104,8 +104,11 @@ class AddedSkill:
     def _comment(self, token: str, ticket: str, text: str) -> None:
         import requests
 
+        from gaia.this_pc import proxies_for
+
         requests.post(
             f"{self._service.url}/tickets/{ticket}/comments",
+            proxies=proxies_for(self._service.url),
             json={"body": text},
             headers={"Authorization": f"Bearer {token}"},
             timeout=10,
