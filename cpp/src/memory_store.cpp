@@ -1542,6 +1542,7 @@ public:
             Fact fact;
             const std::string kept = s.columnText(0);
             if (!s.isNull(1) && s.columnInt(1) != 0) {
+                bool opened = false;
                 // Only stems are kept of a private memory. Stemming them again would drop "abou" or "with".
                 for (const auto& stem : detail::splitNonEmpty(kept, ' ')) {
                     // Python may have saved a private stem before folding Persian letter variants.
@@ -1550,7 +1551,9 @@ public:
                         hasQuoted_ = true;
                         fact.quoted = true;
                     }
+                    opened = opened || stem.front() == '\'';
                 }
+                fact.eitherSpelling = fact.quoted && !opened;
             } else {
                 fact.stems = comparedStems(kept);
             }
@@ -1574,13 +1577,17 @@ public:
         for (auto& fact : facts_) {
             // Private memories can still contain the original quoted stems.
             const auto* text = fact.quoted && plain->quoted ? plain->quoted.get() : plain.get();
+            const bool both = fact.eitherSpelling && text != plain.get();
+            const auto states = [&](const TurnText& t) {
+                return says(fact, t) || saysWith(fact, t, neighbour(turn, false).get()) ||
+                       saysWith(fact, t, neighbour(turn, true).get());
+            };
             Stems own = shared(fact, text->all);
+            if (both) own = joined(own, shared(fact, plain->all));
             if (own.empty() && !fact.quoted) continue;
             const bool ran = ranForget(fact, turn, said);
             if (ran && fact.quoted) own = joined(own, deletionTerms(fact, plain->all));
-            if (own.empty() || (!ran && !says(fact, *text) &&
-                                !saysWith(fact, *text, neighbour(turn, false).get()) &&
-                                !saysWith(fact, *text, neighbour(turn, true).get()))) {
+            if (own.empty() || (!ran && !states(*text) && !(both && states(*plain)))) {
                 const auto repeated = oldForgetExchange(fact, turn, *plain);
                 if (repeated.empty()) continue;
                 own = joined(own, repeated);
@@ -1601,6 +1608,7 @@ private:
         Stems core;                      // without "called" and "named": "my dog Biscuit" says it too
         bool plain = false;              // nothing but common words
         bool quoted = false;
+        bool eitherSpelling = false;  // "mom'" and "ray'" look alike: a possessive, or the end of a quoted value
         std::optional<std::int64_t> at;  // when it was forgotten
         std::string origin;             // empty for older entries and deletions outside a chat
         // The turns since in which the user told GAIA again, and the stems each one gave; unset until needed.
@@ -1881,7 +1889,7 @@ private:
                 const ConversationTurn turn = rowToTurn(s);
                 const auto said = instantOf(s.columnText(5));
                 if (!said || *said <= *fact.at || !mayHold(fact, turn.content)) continue;
-                TurnText text;
+                TurnText text, plain;
                 const auto parts = sentences(turn.content);
                 for (size_t i = 0; i < parts.size(); ++i) {
                     if (asks(parts[i])) continue;
@@ -1891,11 +1899,14 @@ private:
                         if (std::any_of(next.begin(), next.end(), refersToPrevious)) continue;
                     }
                     add(text, parts[i], fact.quoted);
+                    if (fact.eitherSpelling) add(plain, parts[i], false);
                 }
-                Stems given = shared(fact, text.all);
-                if (given.empty()) continue;
-                if (!answered(fact, turn, text, given) && !says(fact, text)) continue;
-                fact.told->emplace_back(Position{*said, turn.id}, std::move(given));
+                for (const auto* spelling : {&text, &plain}) {
+                    Stems given = shared(fact, spelling->all);
+                    if (given.empty()) continue;
+                    if (!answered(fact, turn, *spelling, given) && !says(fact, *spelling)) continue;
+                    fact.told->emplace_back(Position{*said, turn.id}, std::move(given));
+                }
             }
         }
         Stems out;

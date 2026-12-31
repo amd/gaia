@@ -2667,6 +2667,21 @@ TEST(ForgottenTurns, APrivateValueWhoseFirstQuotedWordIsNotKeptStaysHidden) {
     EXPECT_TRUE(has(found, "The clinic opens at nine.")) << found;
 }
 
+// Cut to four characters, "mom's" also ends in an apostrophe, but it quotes nothing.
+TEST(ForgottenTurns, APrivateFactWithAShortPossessiveHidesAQuotedReplyUntilToldAgain) {
+    ForgetCase c;
+    c.before("asked", "user", "What is my mom's locker code?");
+    c.before("asked", "assistant", "It's 'marigold'.");
+    c.before("other", "assistant", "The clinic opens at nine.");
+    c.forget("My mom's locker code is marigold", true);
+    EXPECT_FALSE(has(c.all(), "marigold")) << c.all();
+    EXPECT_EQ(c.find("marigold"), "");
+    EXPECT_TRUE(has(c.all(), "The clinic opens at nine.")) << c.all();
+
+    c.after("again", "user", "My mom's locker code is 'marigold'.");
+    EXPECT_TRUE(has(c.find("marigold"), "My mom's locker code is 'marigold'.")) << c.all();
+}
+
 TEST(ForgottenTurns, OldChatsCanRepeatTheForgottenWordInTheDeletionReply) {
     for (const bool sensitive : {false, true}) {
         for (const char* reply : {"Done, I've erased marigold from memory.", "I've removed marigold from memory.",
