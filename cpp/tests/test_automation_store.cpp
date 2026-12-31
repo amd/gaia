@@ -612,6 +612,51 @@ TEST(AutomationStoreTest, AReminderIsSavedAsAskedOrRefusedWithTheOneThingToChang
     EXPECT_EQ(store.list().at(0).say, "Water the roses");
 }
 
+TEST(AutomationStoreTest, WeekdayReminderGuidanceMatchesAnApprovedRepeat) {
+    TempDir dir;
+    AutomationStore store((dir.path / "automations" / "automations.json").u8string());
+    store.setChatSession("weekdays");
+    ToolRegistry reg;
+    store.registerTools(reg);
+    for (bool brief : {false, true}) {
+        bool found = false;
+        for (const auto& schema : reg.buildOpenAiToolSchemas(brief)) {
+            const auto& tool = schema.at("function");
+            if (tool.at("name") != "create_automation") continue;
+            found = true;
+            const auto& fields = tool.at("parameters").at("properties");
+            const auto days = fields.at("days").at("description").get<std::string>();
+            EXPECT_NE(days.find(R"("every":"1d")"), std::string::npos) << days;
+            EXPECT_NE(days.find(R"("days":"mon-fri")"), std::string::npos) << days;
+            EXPECT_NE(days.find("prompt"), std::string::npos) << days;
+            const auto say = fields.at("say").at("description").get<std::string>();
+            EXPECT_NE(say.find("prompt"), std::string::npos) << say;
+        }
+        EXPECT_TRUE(found);
+    }
+
+    int cards = 0;
+    reg.setConfirmCallback([&](const std::string&, const json&) { ++cards; return ToolConfirmResult::ALLOW_ONCE; });
+    json request = {{"name", "Timesheet"}, {"at", "5pm"}, {"days", "mon-fri"}, {"say", "Send your timesheet."}};
+    EXPECT_EQ(reg.executeTool("create_automation", request).value("status", ""), "error");
+    request["every"] = "1d";
+    EXPECT_EQ(reg.executeTool("create_automation", request).value("status", ""), "error");
+    EXPECT_EQ(cards, 0);
+    EXPECT_TRUE(store.list().empty());
+
+    request.erase("say");
+    request["prompt"] = "Remind me to send my timesheet.";
+    const auto result = reg.executeTool("create_automation", request);
+    ASSERT_EQ(result.value("status", ""), "success") << result;
+    EXPECT_EQ(cards, 1);
+    const auto saved = store.list();
+    ASSERT_EQ(saved.size(), 1u);
+    EXPECT_EQ(saved.front().everySeconds, 86400);
+    EXPECT_EQ(saved.front().days, AutomationStore::parseDays("mon-fri"));
+    EXPECT_EQ(saved.front().prompt, "Remind me to send my timesheet.");
+    EXPECT_TRUE(saved.front().say.empty());
+}
+
 TEST(AutomationStoreTest, ARepeatCanSetAndClearQuietHoursAndDaysWithApproval) {
     TempDir dir;
     AutomationStore store((dir.path / "automations" / "automations.json").u8string());

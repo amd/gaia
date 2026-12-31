@@ -1879,20 +1879,23 @@ void AutomationStore::registerTools(ToolRegistry& registry) {
     ToolInfo createTool;
     createTool.name = "create_automation";
     createTool.description =
-        "Set a reminder, or a repeating summary, alert or trigger, that GAIA runs on its own. A one-time reminder "
-        "takes name, at and say. A repeating one takes name, every and prompt.";
+        "Set a reminder, summary, alert or trigger. Use name, at, say once. Use name, every, prompt for repeats.";
     createTool.parameters = {
         {"name", ToolParamType::STRING, true, "Short name in the user's words, e.g. 'Call Sam'."},
         {"at", ToolParamType::STRING, false,
          "When, e.g. '10m', '5pm', 'tomorrow 9am' or '2026-12-01T09:00'. With every: the time of day."},
-        {"every", ToolParamType::STRING, false, "Repeat interval, at least '5m', e.g. '6h' or '1d'."},
-        {"say", ToolParamType::STRING, false, "The message the user will read, in their words. One-time reminders only."},
-        {"prompt", ToolParamType::STRING, false, "Self-contained instructions GAIA carries out when it runs."},
+        {"every", ToolParamType::STRING, false,
+         "Repeat interval, minimum '5m'. Use '1d' with days."},
+        {"say", ToolParamType::STRING, false,
+         "One-time message in the user's words. For repeats omit say and use prompt."},
+        {"prompt", ToolParamType::STRING, false,
+         "Required with every. Self-contained instructions for GAIA."},
         {"alert", ToolParamType::BOOLEAN, false, "With every: true to stay silent unless something needs attention."},
         {"check", ToolParamType::STRING, false,
          "With every: a read-only GitHub/CI command; GAIA acts only when its output changes."},
         {"quiet", ToolParamType::STRING, false, "With every: stay silent '22:00-07:00'."},
-        {"days", ToolParamType::STRING, false, "Days a repeat runs, e.g. 'mon-fri' or 'mon,wed'."},
+        {"days", ToolParamType::STRING, false,
+         "For weekdays pass \"every\":\"1d\", \"days\":\"mon-fri\" and prompt. Also accepts 'mon,wed'."},
     };
     createTool.validateArgs = [params = createTool.parameters](const std::string&, const json& args) -> json {
         json checked = checkedAutomationArgs(params, args);
