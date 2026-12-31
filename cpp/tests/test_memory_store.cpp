@@ -2915,6 +2915,112 @@ TEST(ForgottenTurns, ASecondPrivateLocationCanReplaceTheFirst) {
     }
 }
 
+TEST(ForgottenTurns, TheNameStillRefersToTheLastSubjectWhenNameWasStored) {
+    for (const std::string request : {"My dog is Rex. The name is Latin for king.",
+                                      "My dog's name is Rex. The name is Latin for king.",
+                                      "My dog is Rex and the name is Latin for king.",
+                                      "My dog is Rex. My cat is Leo. The name is Latin for lion. I meant Max."}) {
+        SCOPED_TRACE(request);
+        ForgetCase c;
+        c.before("old", "assistant", "Earlier, your dog's name is 'Rex'.");
+        c.forget("My dog's name is 'Rex'", true);
+        c.after("new", "user", request);
+        c.after("later", "assistant", "Now your dog's name is 'Rex'.");
+        for (const auto& found : {c.find("Rex"), c.all()}) {
+            EXPECT_FALSE(has(found, "Earlier,")) << found;
+            EXPECT_TRUE(has(found, request)) << found;
+            EXPECT_TRUE(has(found, "Now your dog")) << found;
+        }
+    }
+}
+
+TEST(ForgottenTurns, CorrectingAPrivateNameWorksWithOrWithoutStraightQuotes) {
+    for (const char* fact : {"My dog's name is 'Rex'", "My dog’s name is ‘Rex’", "My dog is Rex",
+                             "My dog is ‘Rex’", "My dog is \"Rex\""}) {
+        SCOPED_TRACE(fact);
+        for (const char* request : {"My dog is Rex. The name is Max.", "My dog is Rex and the name is Max.",
+                                    "My dog is Rex. I meant Max.", "My dog is Rex and my dog is Max.",
+                                    "My dog is Rex, I meant Max.", "My dog is Rex but I meant Max.",
+                                    "My dog is Rex and I mean Max.", "My dog is Rex but the name is Max.",
+                                    "My dog is Rex, I take that back.", "My dog is Rex and I retract it.",
+                                    "My dog is Rex but the dog's name is Max.",
+                                    "My dog is Rex and the dog’s name is Max.",
+                                    "My dog is Rex. The name is Latin for king. I meant Max.",
+                                    "My dog is Rex. Forget it."}) {
+            SCOPED_TRACE(request);
+            ForgetCase c;
+            c.before("old", "assistant", "Earlier, your dog is Rex.");
+            c.forget(fact, true);
+            c.after("new", "user", request);
+            c.after("later", "assistant", "Now your dog is Rex.");
+            c.after("detail", "assistant", "Your dog’s name is ‘Rex’.");
+            for (const auto& found : {c.find("Rex"), c.all()}) {
+                EXPECT_FALSE(has(found, "Earlier,")) << found;
+                EXPECT_FALSE(has(found, "Now your dog")) << found;
+                EXPECT_FALSE(has(found, "Your dog’s name")) << found;
+            }
+        }
+    }
+}
+
+TEST(ForgottenTurns, AShortNameOnlyRestoresTheExactAnswerAfterItWasGivenAgain) {
+    for (const char* fact : {"My dog's name is Luna", "My dog’s name is ‘Luna’", "My dog’s name is Luna"}) {
+        SCOPED_TRACE(fact);
+        ForgetCase c;
+        c.before("old", "assistant", "Earlier, your dog’s name is ‘Luna’.");
+        c.forget(fact, true);
+        c.after("old-reply", "assistant", "Your dog’s name is ‘Luna’.");
+        c.after("new", "user", "My dog is Luna. The name is Latin for moon.");
+        c.after("answer", "assistant", "Your dog’s name is ‘Luna’.");
+        c.after("other", "assistant", "Your dog’s name is ‘Lunar’.");
+        for (const auto& found : {c.find("Luna"), c.all()}) {
+            EXPECT_FALSE(has(found, "Earlier,")) << found;
+            EXPECT_FALSE(has(found, "Lunar")) << found;
+            const auto sent = found.find("Your dog’s name is ‘Luna’.");
+            ASSERT_NE(sent, std::string::npos) << found;
+            EXPECT_EQ(found.find("Your dog’s name is ‘Luna’.", sent + 1), std::string::npos) << found;
+        }
+    }
+}
+
+TEST(ForgottenTurns, PlainAndCurlyNamesKeepTheExactSpellingThroughAnExtraClause) {
+    for (const char* fact : {"My dog is Luna", "My dog’s name is ‘Luna’"}) {
+        SCOPED_TRACE(fact);
+        ForgetCase c;
+        c.forget(fact, true);
+        c.after("new", "user", "My dog is Luna and the name is Latin for moon.");
+        c.after("later", "assistant", "Your dog is Luna.");
+        c.after("full", "assistant", "Your dog’s name is ‘Luna’.");
+        c.after("different", "assistant", "Your dog is Lunar.");
+        c.after("different-full", "assistant", "Your dog’s name is ‘Lunar’.");
+        EXPECT_TRUE(has(c.all(), "Your dog is Luna.")) << c.all();
+        EXPECT_TRUE(has(c.all(), "Your dog’s name is ‘Luna’.")) << c.all();
+        EXPECT_FALSE(has(c.all(), "Lunar")) << c.all();
+    }
+}
+
+TEST(ForgottenTurns, APrivateNameIsComparedInsideTheReplyBeforeUsingItsStem) {
+    for (const char* fact : {"My dog is Lunar", "My dog’s name is ‘Lunar’"}) {
+        SCOPED_TRACE(fact);
+        ForgetCase c;
+        c.forget(fact, true);
+        c.after("new", "user", "My dog is luna. The name is Latin for moon.");
+        c.after("answer", "assistant", "Your dog is Luna.");
+        c.after("prefixed", "assistant", "Now your dog is Lunar.");
+        c.after("mixed", "assistant", "Your dog is Luna. Previously your dog was Lunar.");
+        c.after("named", "assistant", "I recall your dog’s name is ‘Lunar’.");
+        c.after("called", "assistant", "Previously your dog was called Lunar.");
+        c.after("bold", "assistant", "Your dog is **Lunar**.");
+        c.after("italic", "assistant", "Your dog is _Lunar_.");
+        c.after("code", "assistant", "Your dog's name is `Lunar`.");
+        c.after("combined", "assistant", "Your dog’s name is **‘Lunar’**.");
+        c.after("correct", "assistant", "Your dog is **Luna**.");
+        EXPECT_TRUE(has(c.all(), "Your dog is **Luna**.")) << c.all();
+        EXPECT_TRUE(has(c.all(), "Your dog is Luna.")) << c.all();
+        EXPECT_FALSE(has(c.all(), "Lunar")) << c.all();
+    }
+}
+
 TEST(ForgottenTurns, ADescriptionCanFollowAPrivateNameWithoutChangingIt) {
     for (const std::string request : {
              "My dog is Rex. He is lovely. It’s actually my favourite.",

@@ -1554,6 +1554,7 @@ public:
             Fact fact;
             const std::string kept = s.columnText(0);
             if (!s.isNull(1) && s.columnInt(1) != 0) {
+                fact.sensitive = true;
                 bool opened = false;
                 // Only stems are kept of a private memory. Stemming them again would drop "abou" or "with".
                 for (const auto& stem : detail::splitNonEmpty(kept, ' ')) {
@@ -1624,6 +1625,13 @@ public:
             }
             if (!said || !fact.at || *said <= *fact.at) return true;
             const Stems again = toldAgain(fact, {*said, turn.id});
+            // Three matching stems do not distinguish Luna from Lunar.
+            if (turn.role == "assistant") {
+                if (const auto exact = repeatedName(fact, turn.content, {*said, turn.id})) {
+                    if (!*exact) return true;
+                    continue;
+                }
+            }
             if (!std::includes(again.begin(), again.end(), own.begin(), own.end())) return true;
         }
         return false;
@@ -1639,6 +1647,7 @@ private:
         Stems core;                      // without "called" and "named": "my dog Biscuit" says it too
         std::map<PrivateValue, Position> values;  // first explicit re-teaching of each private value
         bool plain = false;              // nothing but common words
+        bool sensitive = false;  // Includes names stored without straight quotation marks.
         bool quoted = false;
         bool eitherSpelling = false;  // "mom'" and "ray'" look alike: a possessive, or the end of a quoted value
         std::optional<std::int64_t> at;  // when it was forgotten
@@ -2115,14 +2124,14 @@ private:
     }
 
     // Without a closing quote, split only at a clear new assertion such
-    // as "and I like tea". Keep "bread and butter" and "and I mean ..."
-    // together with the value. A quoted value can itself contain "and I".
+    // as "and I like tea" or a correction such as "I meant Max".
+    // Keep "bread and butter" intact. A quoted value can itself contain "and I".
     static std::smatch nextStatement(std::string::const_iterator first, std::string::const_iterator last) {
         static const std::regex token = detail::longTextRegex(
-            R"((\B'|'\B|["\x60]|“|”)|(?:[,;]\s*(?:and\s+)?|\band\s+|\bbut\s+(?=(?:my|our)\s+)))"
+            R"((\B'|'\B|["\x60]|“|”)|(?:[,;]\s*(?:and\s+)?|\band\s+|\bbut\s+(?=(?:my|our|I|the)\s+)))"
             R"((?=(?:(?:my|our)\s+[^,;:!?=]{1,96}?(?:\s+(?:is|are)|(?:'|’)s(?=\s+['"]))|)"
-            R"(the\s+[\w-]+(?:\s+[\w-]+){0,5}?\s+(?:is|are)|)"
-            R"(I\s+(?:like|love|enjoy|prefer|drink|[\w-]+\s+(?:in|at|from)))\s+\S))",
+            R"(the\s+[\w-]+(?:\s+[\w-]+){0,5}?(?:(?:'|’)s\s+name)?\s+(?:is|are)|)"
+            R"(I\s+(?:like|love|enjoy|prefer|drink|mean|meant|take|withdraw|retract|[\w-]+\s+(?:in|at|from)))\s+\S))",
             std::regex::icase);
         std::string quote;
         for (std::sregex_iterator i(first, last, token), end; i != end; ++i) {
@@ -2169,6 +2178,57 @@ private:
             words = comparedStems(m.suffix().str());
         }
         return shared(fact, words) == words ? words : privateNameSubject(fact, name);
+    }
+
+    // Some private records keep just "dog name rex" or "dog' name rex".
+    // "My dog is Rex" supplies the exact name again. It does not grant
+    // access to an extra detail or to a different name with the same stem.
+    static bool canCheckName(const Fact& fact) {
+        return fact.sensitive && (!fact.quoted || fact.eitherSpelling) && fact.core.size() == 2 &&
+               fact.stems.size() == fact.core.size() + fact.stems.count("name");
+    }
+
+    static std::optional<PrivateValue> nameKey(const Fact& fact, const std::smatch& m) {
+        const auto owner = detail::lowerAscii(m.str(1));
+        const auto value = detail::lowerAscii(m.str(2));
+        if (joined(privateSubject(fact, owner), comparedStems(value)) != fact.core) return std::nullopt;
+        return PrivateValue{value, owner + "'s name"};
+    }
+
+    static std::optional<PrivateValue> simplePrivateName(const Fact& fact, const std::string& text) {
+        if (!canCheckName(fact)) return std::nullopt;
+        static const std::regex stated = detail::longTextRegex(
+            R"(^\s*my\s+([a-z]{3,48})(?:(?:'|’)s\s+name)?\s+is\s+(?:['"*_\x60]|‘|“){0,5})"
+            R"(([a-z]{2,48})(?:['"*_\x60]|’|”){0,5}[.!]?\s*$)",
+            std::regex::icase);
+        std::smatch m;
+        const auto next = nextStatement(text.cbegin(), text.cend());
+        const auto last = next.empty() ? text.cend() : next[0].first;
+        if (!std::regex_match(text.cbegin(), last, m, stated)) return std::nullopt;
+        return nameKey(fact, m);
+    }
+
+    // Check every occurrence before accepting stem coverage. An exact
+    // restatement can stand alone. Other text needs the full check too.
+    static std::optional<bool> repeatedName(const Fact& fact, const std::string& text, Position here) {
+        if (fact.values.empty() || !canCheckName(fact)) return std::nullopt;
+        static const std::regex answered = detail::longTextRegex(
+            R"(\byour\s+([a-z]{3,48})(?:(?:'|’)s\s+name)?\s+(?:(?:is|was)\s+(?:(?:named|called)\s+)?|(?:named|called)\s+))"
+            R"((?:['"*_\x60]|‘|“){0,5}([a-z]{2,48})(?=\b|_)(?:['"*_\x60]|’|”){0,5}[.!]?)",
+            std::regex::icase);
+        for (std::sregex_iterator i(text.begin(), text.end(), answered), end; i != end; ++i) {
+            const auto name = nameKey(fact, *i);
+            if (!name) continue;
+            const auto told = fact.values.find(*name);
+            if (told != fact.values.end() && told->second <= here) {
+                if (i->length() == static_cast<std::ptrdiff_t>(text.size())) return true;
+                continue;
+            }
+            if (std::any_of(fact.values.begin(), fact.values.end(), [&](const auto& entry) {
+                    return entry.first.second == name->second && entry.second <= here;
+                })) return false;
+        }
+        return std::nullopt;
     }
 
     // "I called my sister to say hi" is a phone call. An explicit
@@ -2346,6 +2406,7 @@ private:
     struct PrivateMentions {
         PrivateForm form = PrivateForm::absent;
         bool endsOnAnotherSubject = false;
+        bool withdrawn = false;
         std::string lastValue;
     };
 
@@ -2364,9 +2425,22 @@ private:
             const bool direct = form != PrivateForm::absent;
             const auto start = direct ? m[0].second : first;
             const auto next = nextStatement(start, line.cend());
+            // A description at the start of this sentence can refer to
+            // the value in the previous one, even before a withdrawal.
+            const auto& prior = previous && result.form == PrivateForm::absent ? *previous : result;
+            if (first != opening && !prior.lastValue.empty() && !result.endsOnAnotherSubject &&
+                (!direct || form == PrivateForm::topic)) {
+                const std::string part(first, next.empty() ? line.cend() : next[0].first);
+                if (correctsPrevious(part, prior.lastValue) || std::regex_match(part, privateRetraction())) {
+                    result.withdrawn = true;
+                }
+            }
             if (direct) {
-                if (privateSubject(fact, m.str(1)).empty()) {
-                    if (!refersToName(m.str())) {
+                // "The name" still points back to the active subject when
+                // "name" is itself in the forgotten words ("dog's name").
+                const bool name = refersToName(m.str());
+                if (name || privateSubject(fact, m.str(1)).empty()) {
+                    if (!name) {
                         result.endsOnAnotherSubject = true;
                     } else if (first == opening && previous) {
                         result.endsOnAnotherSubject = previous->endsOnAnotherSubject;
@@ -2375,8 +2449,9 @@ private:
                     result.endsOnAnotherSubject = false;
                     std::string value(start, next.empty() ? line.cend() : next[0].first);
                     const std::string lead(first == opening ? line.cbegin() : first, start);
-                    const auto& prior = previous && result.form == PrivateForm::absent ? *previous : result;
                     if (!describesPrivateSubject(prior.lastValue, lead, value, form, prior.form)) {
+                        // Do not combine two assignments into a single grant.
+                        if (result.form != PrivateForm::absent) result.withdrawn = true;
                         result.form = form;
                         result.lastValue = std::move(value);
                     }
@@ -2483,7 +2558,7 @@ private:
             stated = true;
             const auto name = m.str(1);
             auto words = privateSubject(fact, name);
-            if (words.empty()) {
+            if (words.empty() || (!subject.empty() && refersToName(m.str()))) {
                 // A different subject ("and the cat is old") leaves
                 // the dog alone. Apply the same correction rules as
                 // for a new sentence ("and the correct name is Max").
@@ -2717,7 +2792,9 @@ private:
                 // following that withdrawal can still supply a new value.
                 size_t first = 0;
                 size_t answerAt = 0;
-                if (fact.quoted) {
+                // Curly quotation marks leave no quote on the stored stems.
+                // Corrections still apply before collecting words the user gave again.
+                if (fact.sensitive && fact.stems.size() >= 2) {
                     // A greeting doesn't answer the preceding question.
                     // Only skip whole courtesies. A question, another
                     // answer or a change of subject ends this opening.
@@ -2761,7 +2838,10 @@ private:
                         auto current = privateMentions(fact, part, &last);
                         last.endsOnAnotherSubject = current.endsOnAnotherSubject;
                         if (asks(part)) continue;
-                        if (current.form != PrivateForm::absent) {
+                        if (current.withdrawn) {
+                            first = i + 1;
+                            last = {};
+                        } else if (current.form != PrivateForm::absent) {
                             first = i;
                             last = std::move(current);
                         } else if (i == answerAt && parts.size() > 1) {
@@ -2789,6 +2869,11 @@ private:
                         // Do not let a second sentence or a quotation grant more than the user stated.
                         if (rememberValue(fact, turn, parts[i], {*said, turn.id}, i == answerAt) ||
                             !fact.eitherSpelling) continue;
+                    }
+                    if (const auto name = simplePrivateName(fact, parts[i])) {
+                        const Position when{*said, turn.id};
+                        const auto [it, added] = fact.values.emplace(*name, when);
+                        if (!added && when < it->second) it->second = when;
                     }
                     add(text, parts[i], fact.quoted);
                     if (fact.eitherSpelling) add(plain, parts[i], false);
