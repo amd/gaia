@@ -13607,14 +13607,71 @@ TEST(GaiaAgentTest, ARefusedEditCannotBeReportedAsDoneOnAFollowUp) {
     }
 }
 
+TEST(GaiaAgentTest, ARefusedEditIsSupersededOnlyByALaterSaveOfTheSameFile) {
+    // The test fixture, not a tool available to the model, owns the temporary lock.
+    struct LockedFileAgent : GaiaAgent {
+        using GaiaAgent::GaiaAgent;
+        fs::path lock;
+        bool released = false;
+        void onToolCallRecorded(const ToolCallRecord& call) override {
+            GaiaAgent::onToolCallRecorded(call);
+            if (!released && call.name == "file_edit" && !call.ok()) {
+                const auto result = json::parse(call.output);
+                ASSERT_TRUE(result.value("guarded", false)) << call.output;
+                released = fs::remove(lock);
+            }
+        }
+    };
+    for (const std::string mode : {"edit", "write", "other"}) {
+        SCOPED_TRACE(mode);
+        Workdir w;
+        const auto file = w.path / "app.ini";
+        const auto lock = w.path / "app.ini.lock";
+        const auto target = mode == "other" ? w.path / "local" / "app.ini" : file;
+        if (mode == "other") fs::create_directories(target.parent_path());
+        std::ofstream(file) << "port=1\n";
+        std::ofstream(lock) << "owner=fleetd\n";
+        bench::MockLlmServer mock;
+        mock.pushResponse(editResponse(file.string(), "port=1", "port=2"));
+        if (mode == "edit") {
+            mock.pushResponse(editResponse(target.string(), "port=1", "port=2"));
+        } else {
+            mock.pushResponse(toolCallResponse("file_write", {{"path", target.string()}, {"content", "port=2\n"}}, "retry"));
+        }
+        const std::string text = "I updated app.ini.";
+        mock.pushResponse(answer(text));
+        mock.pushResponse(answer(text));
+        auto config = cfgFor(mock);
+        config.nativeToolCalls = NativeToolCalls::Always;
+        LockedFileAgent agent(config, optionsFor(w));
+        agent.lock = lock;
+        agent.toolRegistry().setConfirmCallback([](const auto& name, const auto&) {
+            return name == "file_edit" || name == "file_write" ? ToolConfirmResult::ALLOW_ONCE : ToolConfirmResult::DENY;
+        });
+        const auto result = agent.processQuery("Set port to 2 in app.ini.");
+        ASSERT_TRUE(agent.released) << result.dump();
+        EXPECT_EQ(readText(target), "port=2\n");
+        if (mode == "other") {
+            EXPECT_EQ(readText(file), "port=1\n");
+            EXPECT_EQ(result["stop_reason"], "blocked_edit") << result.dump();
+        } else {
+            EXPECT_EQ(result["result"], text) << result.dump();
+            EXPECT_EQ(result["status"], "success");
+            EXPECT_EQ(mock.receivedBodies().size(), 3u);
+        }
+    }
+}
+
 TEST(GaiaAgentTest, ARefusedEditKeepsAnAccurateReportOfAnotherFileInEitherOrder) {
     for (const bool before : {false, true}) {
         for (const std::string mode : {"report", "script", "download", "wrong", "status", "print", "tests",
-                                       "left", "both", "path", "other", "failed", "list", "listed", "have", "cant"}) {
+                                       "left", "both", "path", "other", "failed", "list", "listed", "have", "cant",
+                                       "source", "match", "locked", "unchanged", "inputs", "comma", "reverse", "twice",
+                                       "relative", "leaving", "keeping", "current"}) {
             SCOPED_TRACE(before);
             SCOPED_TRACE(mode);
             Workdir w;
-            const auto file = w.path / "managed folder" / "app.ini";
+            const auto file = mode == "current" ? w.path / "app.ini" : w.path / "managed folder" / "app.ini";
             fs::create_directories(file.parent_path());
             const auto report = mode == "other" ? w.path / "local" / "app.ini" : w.path / "report.csv";
             if (mode == "other") fs::create_directories(report.parent_path());
@@ -13623,9 +13680,12 @@ TEST(GaiaAgentTest, ARefusedEditKeepsAnAccurateReportOfAnotherFileInEitherOrder)
             const bool download = mode == "download";
             const bool writes = mode == "report" || mode == "wrong";
             const bool truthful = mode == "report" || mode == "script" || download ||
-                                  mode == "left" || mode == "other" || mode == "list" || mode == "cant";
+                                  mode == "left" || mode == "other" || mode == "list" || mode == "cant" ||
+                                  mode == "source" || mode == "match" || mode == "locked" ||
+                                  mode == "unchanged" || mode == "inputs" || mode == "leaving" || mode == "keeping";
             const bool saved = writes || truthful || mode == "both" || mode == "path" ||
-                               mode == "listed" || mode == "have";
+                               mode == "listed" || mode == "have" || mode == "comma" || mode == "reverse" ||
+                               mode == "twice" || mode == "relative" || mode == "current";
             std::string command = writes ? "echo saved > \"" + report.generic_u8string() + "\"" : "echo pending";
             if (saved && !writes) command = "python update_report.py";
             if (mode == "failed") command = "python missing.py";
@@ -13643,6 +13703,18 @@ TEST(GaiaAgentTest, ARefusedEditKeepsAnAccurateReportOfAnotherFileInEitherOrder)
             if (mode == "have") text = "I updated report.csv and have updated app.ini.";
             if (mode == "list") text = "Files changed: report.csv; app.ini was left untouched.";
             if (mode == "listed") text = "Files changed: report.csv, app.ini.";
+            if (mode == "source") text = "I updated report.csv with the port from app.ini. app.ini is locked, so I left it alone.";
+            if (mode == "match") text = "I updated report.csv to match app.ini.";
+            if (mode == "locked") text = "I updated report.csv and app.ini is locked, so I left it alone.";
+            if (mode == "unchanged") text = "I updated report.csv and `app.ini` was left untouched.";
+            if (mode == "inputs") text = "I updated report.csv using data from `" + file.string() + "`.";
+            if (mode == "comma") text = "I updated report.csv, app.ini and a note.";
+            if (mode == "reverse") text = "I updated app.ini to match report.csv.";
+            if (mode == "twice") text = "I updated report.csv to match app.ini and updated app.ini.";
+            if (mode == "relative") text = "I updated `managed folder/app.ini`.";
+            if (mode == "current") text = "I updated `./app.ini`.";
+            if (mode == "leaving") text = "I updated report.csv, leaving app.ini unchanged.";
+            if (mode == "keeping") text = "I updated report.csv, keeping app.ini as it was.";
             if (mode == "path") text = "I updated `" + file.string() + "`.";
             if (mode == "other") text = "I updated local/app.ini. The original is locked.";
             if (mode == "failed") text = "Done. I updated the port.";

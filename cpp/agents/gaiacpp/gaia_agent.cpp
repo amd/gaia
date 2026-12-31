@@ -11361,24 +11361,43 @@ bool namesRefusedFile(const std::string& text, const std::vector<std::string>& p
     if (paths.empty()) return true;
     const auto lower = editPath(text);
     const auto word = [](unsigned char c) { return std::isalnum(c) || c == '_' || c == '-' || c == '.'; };
-    for (const auto& path : paths) {
+    // A report can use app.ini as input or mention that it is still locked.
+    // Check each mention, so a later claim about editing it still counts.
+    static const std::regex source(
+        R"(\b(?:from|to match|using|based on|according to|compared (?:with|to))\s+)"
+        R"((?:(?:the\s+)?(?:data|values?|settings?)\s+in\s+)?[`'"]?$)");
+    static const std::regex unchanged(
+        R"(^[`'"]?\s+(?:(?:is|was|remains?|stays?)\s+(?:still\s+)?(?:locked|read[- ]?only|protected|)"
+        R"((?:left\s+)?(?:unchanged|untouched))|(?:has|had|was|is)\s+not\s+(?:been\s+)?(?:changed|updated|edited))\b)");
+    const auto isTarget = [&](size_t start, size_t end) {
+        const auto before = start > 96 ? start - 96 : 0;
+        return !std::regex_search(lower.substr(before, start - before), source) &&
+               !std::regex_search(lower.substr(end, 96), unchanged);
+    };
+    for (const auto& original : paths) {
+        const auto path = editPath(original);
         const auto name = path.substr(path.find_last_of('/') + 1);
         if (name.empty()) continue;
         for (size_t p = lower.find(name); p != std::string::npos; p = lower.find(name, p + 1)) {
             const auto end = p + name.size();
             if ((p && word(lower[p - 1])) ||
                 (end < lower.size() && (word(lower[end]) || lower[end] == '/'))) continue;
-            if (!p || lower[p - 1] != '/') return true;
-            // A complete path may contain spaces, including in the last
-            // directory. Try it before extracting a shorter relative path.
-            if (end >= path.size() && lower.compare(end - path.size(), path.size(), path) == 0) {
-                const auto begin = end - path.size();
-                if (!begin || (!word(lower[begin - 1]) && lower[begin - 1] != '/')) return true;
+            const auto bare = p >= 2 && lower.compare(p - 2, 2, "./") == 0 ? p - 2 : p;
+            if (!bare || (lower[bare - 1] != '/' && !word(lower[bare - 1]))) {
+                if (isTarget(bare, end)) return true;
+                continue;
             }
-            const auto start = lower.find_last_of(" \t\n'\"`[(=", p) + 1;
-            auto mentioned = lower.substr(start, end - start);
-            if (mentioned.rfind("./", 0) == 0) mentioned.erase(0, 2);
-            if (path == mentioned || detail::endsWith(path, "/" + mentioned)) return true;
+            // Compare whole path components. A relative path can contain
+            // spaces, and a sibling can have the very same filename.
+            for (size_t offset = 0; offset < path.size() - name.size(); offset = path.find('/', offset) + 1) {
+                const auto length = path.size() - offset;
+                if (length > end || lower.compare(end - length, length, path, offset, length) != 0) continue;
+                auto start = end - length;
+                if (start >= 2 && lower.compare(start - 2, 2, "./") == 0) start -= 2;
+                if (start && (word(lower[start - 1]) || lower[start - 1] == '/')) continue;
+                if (isTarget(start, end)) return true;
+                break;
+            }
         }
     }
     return false;
@@ -11417,9 +11436,11 @@ bool claimsChange(const std::string& request, const std::string& answer, bool gu
         R"([,;:\n]|\s-\s|\b(?:but|however|though|whereas)\b)", std::regex::icase);
     // Do not split a drive prefix (C:\...). A separate action such
     // as "and left app.ini alone" is not an object of "I updated".
+    // Keep a comma-separated list of files together.
     static const std::regex objectBreak = detail::longTextRegex(
-        R"([,;\n]|:(?![/\\])|\s-\s|\b(?:but|however|though|whereas|while|without|except)\b)"
-        R"(|\band\s+(?=(?:(?:I|we)\s+)?(?:left|kept|skipped|never|cannot|can't|can\s+not|not|)"
+        R"([;\n]|:(?![/\\])|\s-\s|\b(?:but|however|though|whereas|while|without|except)\b)"
+        R"(|,(?=\s*(?:I|we)\b)|(?:,|\band)\s+(?=(?:(?:I|we)\s+)?)"
+        R"((?:left|leaving|kept|keeping|skipped|skipping|never|cannot|can't|can\s+not|not|)"
         R"((?:did|could|would|was|have)(?:n't|\s+not))\b))",
         std::regex::icase);
     const auto& split = refused.empty() ? clauseBreak : objectBreak;
@@ -11475,15 +11496,24 @@ bool runsTestsForChange(const std::string& command, const std::string& output) {
 enum class EditReport { Ordinary, Blocked, Mixed };
 
 EditReport editReport(const std::string& request, const std::string& answer,
-                      const std::vector<GaiaAgent::CallSeen>& calls) {
+                      const std::vector<GaiaAgent::CallSeen>& calls, const std::string& folder) {
     std::vector<std::string> refused;
     for (const auto& c : calls) {
         if (workedElsewhere(c)) return EditReport::Ordinary;
-        if (c.succeeded || (c.name != "file_edit" && c.name != "file_write")) continue;
-        const auto result = json::parse(c.output, nullptr, false);
+        if (c.name != "file_edit" && c.name != "file_write") continue;
+        // A later save can succeed after a lock expires. Clear only that
+        // file's earlier refusals. An earlier save cannot undo a later refusal.
+        if (c.succeeded && refused.empty()) continue;
+        const auto name = paths::expandUser(strArg(c.args, "path"));
+        const auto path = name.empty() ? std::string{} :
+            comparablePath((fs::u8path(folder) / fs::u8path(name)).lexically_normal().u8string());
+        if (c.succeeded) {
+            if (!path.empty()) refused.erase(std::remove(refused.begin(), refused.end(), path), refused.end());
+            continue;
+        }
+        const auto result = parseBoundedJsonOrDiscarded(c.output);
         if (!result.is_object() || !result.contains("guarded") || result["guarded"] != true) continue;
-        const auto path = strArg(c.args, "path");
-        refused.push_back(editPath(path));
+        refused.push_back(path);
     }
     if (refused.empty()) return EditReport::Ordinary;
 
@@ -12711,7 +12741,7 @@ std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) 
     } else if (auto run = unbackedRunClaim(turnRequest(), reviewed, seen)) {
         gaps.push_back(*run);
     }
-    const auto report = editReport(turnRequest(), reviewed, seen);
+    const auto report = editReport(turnRequest(), reviewed, seen, workingFolder());
     const bool blocked = report == EditReport::Blocked;
     if (report == EditReport::Ordinary) {
         if (auto change = unbackedChangeClaim(turnRequest(), reviewed, seen)) gaps.push_back(*change);
@@ -13365,7 +13395,7 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
                         "it has not been attempted, and approval permits, finish the merge and verify it. "
                         "Otherwise say what remains.");
     }
-    const auto report = editReport(turnRequest(), answer, seen);
+    const auto report = editReport(turnRequest(), answer, seen, workingFolder());
     if (report == EditReport::Blocked) {
         notes.push_back("GAIA blocked the file edit. Remove the completion claim and explain the refusal. "
                         "Do not try another write or work around the guard.");

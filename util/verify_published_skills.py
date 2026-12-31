@@ -36,7 +36,7 @@ HELD_VERSIONS = {
     "data-explore": ("1.0.3", "1.0.2"),
     "log-triage": ("1.2.5", "1.2.3"),
     "report-from-sources": ("1.1.3", "1.1.0"),
-    "send-email": ("1.0.2", "1.0.1"),
+    "send-email": ("1.0.3", "1.0.1"),
     "slide-decks": ("1.0.5", "1.0.1"),
 }
 
