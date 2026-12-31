@@ -4865,6 +4865,7 @@ export const enMessages = {
     'settings.think.level.max': "Maximum",
     'settings.sampling.auto': 'Auto',
     'settings.sampling.resetHint': 'Reset thinking and sampling for this model',
+    'settings.sampling.unavailable': "The GAIA server did not return sampling settings. Update and restart GAIA.",
     'settings.sampling.title': "Sampling",
     'settings.sampling.temperature': "Temperature",
     'settings.sampling.top_p': "Top-p",

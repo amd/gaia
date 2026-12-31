@@ -4860,6 +4860,7 @@ const messages: Messages = {
     'settings.think.level.max': "الحد الأقصى",
     'settings.sampling.auto': 'تلقائي',
     'settings.sampling.resetHint': 'إعادة ضبط التفكير وأخذ العينات لهذا النموذج',
+    'settings.sampling.unavailable': "لم يُرجع خادم GAIA إعدادات أخذ العينات. حدّث GAIA وأعد تشغيله.",
     'settings.sampling.title': "أخذ العينات",
     'settings.sampling.temperature': "درجة الحرارة",
     'settings.sampling.top_p': "Top-p",

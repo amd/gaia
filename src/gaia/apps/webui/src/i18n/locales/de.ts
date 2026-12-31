@@ -4478,6 +4478,7 @@ const messages: Messages = {
     'settings.think.level.max': "Maximal",
     'settings.sampling.auto': 'Auto',
     'settings.sampling.resetHint': 'Denken und Sampling für dieses Modell zurücksetzen',
+    'settings.sampling.unavailable': "Der GAIA-Server hat keine Sampling-Einstellungen übermittelt. Aktualisiere GAIA und starte es neu.",
     'settings.sampling.title': "Sampling",
     'settings.sampling.temperature': "Temperatur",
     'settings.sampling.top_p': "Top-p",

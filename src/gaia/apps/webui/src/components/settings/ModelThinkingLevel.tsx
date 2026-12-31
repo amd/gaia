@@ -33,11 +33,21 @@ export function ModelThinkingLevel({ model }: { model: string }) {
     const [saved, setSaved] = useState(false);
     const [feedbackFor, setFeedbackFor] = useState<'thinking' | 'sampling'>('thinking');
 
+    const [attempt, setAttempt] = useState(0);
+    const retry = () => {
+        setError(null);
+        setSaved(false);
+        setView(null);
+        setAttempt(n => n + 1);
+    };
+
     useEffect(() => {
+        let active = true;
         thinkingApi.getThinkingChoice(model)
-            .then(setView)
-            .catch((err) => setError(err instanceof Error ? err.message : String(err)));
-    }, [model]);
+            .then(next => { if (active) setView(next); })
+            .catch(err => { if (active) setError(err instanceof Error ? err.message : String(err)); });
+        return () => { active = false; };
+    }, [model, attempt]);
 
     const apply = async (value: string | SamplingValues | null) => {
         setFeedbackFor(typeof value === 'string' ? 'thinking' : 'sampling');
@@ -45,11 +55,29 @@ export function ModelThinkingLevel({ model }: { model: string }) {
         setError(null);
         setSaved(false);
         try {
+            // Older servers ignore sampling/reset and interpret a missing level as
+            // clearing thinking. Recheck support before writing after a restart.
+            if (typeof value !== 'string') {
+                const current = await thinkingApi.getThinkingChoice(model);
+                if (current.model !== model || !current.sampling) {
+                    setError(t('settings.sampling.unavailable'));
+                    return false;
+                }
+            }
             const next = value === null
                 ? await thinkingApi.resetModelChoices(model)
                 : typeof value === 'string'
                     ? await thinkingApi.setThinkingChoice(model, value === AUTOMATIC ? null : value)
                     : await thinkingApi.setSampling(model, value);
+            // A backend can change between opening Settings and pressing Save.
+            // Keep the draft if it no longer confirms the sampling fields.
+            if (view?.sampling && !next.sampling) {
+                if (typeof value === 'string') {
+                    setView({ ...next, sampling: view.sampling, defaults: view.defaults });
+                }
+                setError(t('settings.sampling.unavailable'));
+                return false;
+            }
             setView(next);
             setSaved(true);
             return true;
@@ -61,9 +89,17 @@ export function ModelThinkingLevel({ model }: { model: string }) {
         }
     };
 
+    const retryButton = (
+        <button type="button" className="link-btn" disabled={busy} onClick={retry}>
+            {t('runMode.settings.retry')}
+        </button>
+    );
     if (error && !view) {
-        if (isServerDown(error)) return null;
-        return <p className="settings-error" role="alert">{error}</p>;
+        return (
+            <p className="settings-error" role="alert">
+                {isServerDown(error) ? t('serverDown.title') : error}{' '}{retryButton}
+            </p>
+        );
     }
     if (!view) return null;
 
@@ -105,7 +141,7 @@ export function ModelThinkingLevel({ model }: { model: string }) {
                 </details>
             </>)}
             {feedbackFor === 'thinking' && feedback}
-            {view.sampling && (
+            {view.sampling ? (
                 <ModelSampling
                     values={view.sampling}
                     defaults={view.defaults}
@@ -114,6 +150,10 @@ export function ModelThinkingLevel({ model }: { model: string }) {
                     onSave={apply}
                     onEdit={() => setSaved(false)}
                 />
+            ) : (
+                <p className="settings-hint" role="status">
+                    {t('settings.sampling.unavailable')}{' '}{retryButton}
+                </p>
             )}
             {feedbackFor === 'sampling' && feedback}
         </>

@@ -30,9 +30,55 @@ afterEach(() => {
 });
 
 describe('sampling in Model in use', () => {
+    it('keeps Gufo thinking usable on an older server and recovers sampling without a write', async () => {
+        const legacy = { ...view, chosen: 'medium', options: ['low', 'medium'], sampling: undefined };
+        fetchMock.mockResolvedValueOnce(json(legacy)).mockResolvedValueOnce(json({ ...legacy, sampling: {} }));
+        open();
+        expect(await screen.findByLabelText('Thinking level')).toHaveValue('medium');
+        expect(screen.getByText(/did not return sampling settings/)).toBeVisible();
+        expect(screen.queryByText('Save sampling')).toBeNull();
+        fireEvent.click(screen.getByText('Try again'));
+        expect(await screen.findByLabelText('Temperature')).toBeVisible();
+        expect(screen.queryByText(/did not return sampling settings/)).toBeNull();
+        expect(fetchMock.mock.calls.map(([, init]) => init.method)).toEqual(['GET', 'GET']);
+    });
+
+    it('offers recovery when the initial model settings request fails', async () => {
+        fetchMock.mockResolvedValueOnce(json({ detail: 'Connection refused' }, 503))
+            .mockResolvedValueOnce(json(view));
+        open();
+        fireEvent.click(await screen.findByText('Try again'));
+        expect(await screen.findByLabelText('Temperature')).toBeVisible();
+    });
+
+    it.each(['Save sampling', 'Reset to defaults'])('blocks %s if a legacy server takes over', async action => {
+        const choice = { ...view, chosen: 'medium', options: ['medium'] };
+        fetchMock.mockResolvedValueOnce(json(choice)).mockResolvedValueOnce(json({ ...choice, sampling: undefined }));
+        open();
+        fireEvent.change(await screen.findByLabelText('Temperature'), { target: { value: '0' } });
+        fireEvent.click(screen.getByText(action));
+        expect(await screen.findByRole('alert')).toHaveTextContent(/did not return sampling settings/);
+        expect(fetchMock.mock.calls.map(([, init]) => init.method)).toEqual(['GET', 'GET']);
+        expect(screen.getByLabelText('Temperature')).toHaveValue(0);
+        expect(screen.getByLabelText('Thinking level')).toHaveValue('medium');
+    });
+
+    it('does not report success or lose a draft when a server stops returning sampling', async () => {
+        fetchMock.mockResolvedValueOnce(json(view)).mockResolvedValueOnce(json(view))
+            .mockResolvedValueOnce(json({ ...view, sampling: undefined }));
+        open();
+        fireEvent.change(await screen.findByLabelText('Temperature'), { target: { value: '0.3' } });
+        fireEvent.click(screen.getByText('Save sampling'));
+        expect(await screen.findByRole('alert')).toHaveTextContent(/did not return sampling settings/);
+        expect(screen.getByLabelText('Temperature')).toHaveValue(0.3);
+        expect(screen.queryByText(/Saved\./)).toBeNull();
+    });
+
     it('saves only overrides, including zero, even without thinking levels', async () => {
         const saved = { temperature: 0, top_p: 0.92, top_k: 0, min_p: 0.05, repeat_penalty: 1.08 };
-        fetchMock.mockResolvedValueOnce(json(view)).mockResolvedValueOnce(json({ ...view, sampling: saved })).mockResolvedValueOnce(json(view));
+        fetchMock.mockResolvedValueOnce(json(view)).mockResolvedValueOnce(json(view))
+            .mockResolvedValueOnce(json({ ...view, sampling: saved }))
+            .mockResolvedValueOnce(json({ ...view, sampling: saved })).mockResolvedValueOnce(json(view));
         open();
         const form = within(await screen.findByRole('form', { name: 'Sampling' }));
         expect(fetchMock.mock.calls[0][0]).toContain('/providers/local/thinking?model=user.Qwen4%2035B%20Gufo');
@@ -45,25 +91,25 @@ describe('sampling in Model in use', () => {
         }
         fireEvent.click(form.getByText('Save sampling'));
         await screen.findByText('Saved. It applies from your next message.');
-        expect(body(1)).toEqual({ model, sampling: saved });
+        expect(body(2)).toEqual({ model, sampling: saved });
         expect(temperature).toHaveValue(0);
         fireEvent.click(form.getByText('Reset to defaults'));
         await waitFor(() => expect(temperature).toHaveValue(null));
-        expect(body(2)).toEqual({ model, reset: true });
+        expect(body(4)).toEqual({ model, reset: true });
         expect(form.getByText('Reset to defaults')).toBeDisabled();
     });
 
     it('resets thinking and sampling together, including a pending edit', async () => {
         const choice = { ...view, options: ['off', 'on'] };
         fetchMock.mockResolvedValueOnce(json({ ...choice, chosen: 'off', sampling: { temperature: 0.3 } }))
-            .mockResolvedValueOnce(json(choice));
+            .mockResolvedValueOnce(json(choice)).mockResolvedValueOnce(json(choice));
         open();
         const select = await screen.findByLabelText('Thinking level');
         expect(select).toHaveValue('off');
         fireEvent.change(screen.getByLabelText('Top-p'), { target: { value: '0.9' } });
         fireEvent.click(screen.getByText('Reset to defaults'));
         await waitFor(() => expect(select).toHaveValue('auto'));
-        expect(body(1)).toEqual({ model, reset: true });
+        expect(body(2)).toEqual({ model, reset: true });
         for (const input of screen.getAllByRole('spinbutton')) expect(input).toHaveValue(null);
         expect(screen.getByText('Reset to defaults')).toBeDisabled();
     });
@@ -77,6 +123,7 @@ describe('sampling in Model in use', () => {
     it('preserves edits across thinking changes, validation and failed saves', async () => {
         const choice = { ...view, options: ['off', 'on', 'none', 'minimal', 'max', 'custom'], sampling: { temperature: 1, top_k: 12 } };
         fetchMock.mockResolvedValueOnce(json(choice)).mockResolvedValueOnce(json({ ...choice, chosen: 'off' }))
+            .mockResolvedValueOnce(json(choice))
             .mockResolvedValueOnce(json({ detail: 'Unsupported sampling' }, 422));
         open();
         const select = await screen.findByLabelText('Thinking level') as HTMLSelectElement;
@@ -99,7 +146,7 @@ describe('sampling in Model in use', () => {
         expect(screen.getByText('Save sampling')).toBeEnabled();
         fireEvent.click(screen.getByText('Save sampling'));
         expect(await screen.findByRole('alert')).toHaveTextContent('Unsupported sampling');
-        expect(body(2)).toEqual({ model, sampling: { top_k: 20 } });
+        expect(body(3)).toEqual({ model, sampling: { top_k: 20 } });
         expect(input).toHaveValue(20);
     });
 

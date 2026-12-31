@@ -2546,7 +2546,11 @@ constexpr SectionEntry kSections[] = {
          "GAIA remembers these choices per model across restarts. They apply from the\n"
          "next message in the Agent UI, the terminal UI and local `gaiacpp -p` runs.\n"
          "**Reset to defaults** clears both thinking and sampling for this model.\n"
-         "It leaves the context size, context cap and other models alone.",
+         "It leaves the context size, context cap and other models alone.\n"
+         "\n"
+         "If you see **Thinking level** without **Sampling**, update and restart GAIA,\n"
+         "then reload the app. If the server did not return the settings, **Try again**\n"
+         "checks for them without changing your saved choices.",
      "",
      ""},
     {"agent_ui",
