@@ -29,6 +29,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <vector>
 
@@ -183,40 +184,49 @@ bool isSettingsFile(const std::string& path) {
     return extensions.count(gaia::detail::lowerAscii(fs::u8path(path).extension().u8string())) > 0;
 }
 
-bool holdsSettingSecrets(const std::string& path, const std::string& current) {
-    return isSettingsFile(path) && redactConfigSecrets(current) != current;
+/// Consume one line including its terminator, without copying the file.
+std::pair<std::string_view, std::string_view> takeLine(std::string_view& text) {
+    const size_t end = std::min(text.find_first_of("\r\n"), text.size());
+    const size_t next = end == text.size() ? end : end + (text.substr(end, 2) == "\r\n" ? 2 : 1);
+    const auto line = text.substr(0, end);
+    const auto ending = text.substr(end, next - end);
+    text.remove_prefix(next);
+    return {line, ending};
 }
 
 /// Text cut into lines, each with the line break that ends it.
-std::vector<std::pair<std::string, std::string>> linesWithBreaks(const std::string& text) {
+std::vector<std::pair<std::string, std::string>> linesWithBreaks(std::string_view text) {
     std::vector<std::pair<std::string, std::string>> lines;
-    for (size_t at = 0; at < text.size();) {
-        const size_t end = std::min(text.find_first_of("\r\n", at), text.size());
-        const size_t next = end == text.size() ? end : end + (text.compare(end, 2, "\r\n") == 0 ? 2 : 1);
-        lines.emplace_back(text.substr(at, end - at), text.substr(end, next - end));
-        at = next;
+    while (!text.empty()) {
+        const auto [line, ending] = takeLine(text);
+        lines.emplace_back(line, ending);
     }
     return lines;
 }
 
-/// Whether `line` holds a stand-in for text a read kept hidden.
-bool standsInForHidden(const std::string& line) {
-    for (const char* marker : {kHiddenValue, kHiddenRest, "[line hidden]"}) {
-        if (line.find(marker) != std::string::npos) return true;
+bool standsInForHidden(std::string_view text) {
+    for (const char* marker : {"[redacted]", kHiddenValue, kHiddenRest, "[line hidden]"}) {
+        if (text.find(marker) != std::string_view::npos) return true;
     }
     return false;
 }
 
+/// Only a literal marker on the same unchanged line can safely survive a rewrite.
+bool keepsLiteralMarkers(std::string_view before, std::string_view after) {
+    while (!after.empty()) {
+        const auto oldLine = takeLine(before).first;
+        const auto newLine = takeLine(after).first;
+        if (oldLine != newLine && standsInForHidden(newLine)) return false;
+    }
+    return true;
+}
+
 /// "" when file_write may add to or create a credential file made of settings.
-std::string credentialSettingsWriteReason(const std::string& path, const std::string& content, bool append) {
+std::string credentialSettingsWriteReason(const std::string& path, bool append) {
     std::error_code ec;
     if (!append && fs::exists(fs::u8path(path), ec)) {
         return "Not written. " + path + " holds values that are hidden from you, and replacing it would lose them. "
                "Change lines with file_edit, or add one with append.";
-    }
-    if (standsInForHidden(content)) {
-        return "Not written. The text has " + std::string(kHiddenValue) + ", which stands in for a value hidden from "
-               "you. Give the real value, or leave it empty and tell the user which settings to fill in.";
     }
     return "";
 }
@@ -225,17 +235,13 @@ std::string credentialSettingsWriteReason(const std::string& path, const std::st
 std::string maskedSecretReason(const std::string& path, const std::string& current,
                                const std::string& oldText, const std::string& newText) {
     static const std::string marker = "[redacted]";
-    const bool rest = oldText.find(kHiddenRest) != std::string::npos || newText.find(kHiddenRest) != std::string::npos;
-    if (rest && current.find(kHiddenRest) == std::string::npos && isSettingsFile(path)) {
-        return std::string(kHiddenRest) + " stands in for text hidden from what you read.";
-    }
     const size_t inOld = countOf(oldText, marker);
     const bool addsMarker = countOf(newText, marker) > inOld;
     if (inOld == 0 && !addsMarker) return "";
     std::string what;
     if (inOld > 0 && crlfToLf(current).find(crlfToLf(oldText)) == std::string::npos) {
         what = "old_string";
-    } else if (addsMarker && (holdsCredentials(current) || holdsSettingSecrets(path, current))) {
+    } else if (addsMarker && holdsCredentials(current)) {
         what = "The new text";
     } else {
         return "";
@@ -925,6 +931,17 @@ size_t repairLegacyBytes(std::string& text) {
     return repaired;
 }
 
+// Preserve legacy text when changing ASCII. Never mix new UTF-8 bytes into it.
+std::string encodingChangeReason(const std::string& path, const std::string& current,
+                                 const std::string& added, const std::string& tool) {
+    if (std::none_of(added.begin(), added.end(), [](char c) { return c & 0x80; })) return "";
+    std::string probe = current;
+    if (repairLegacyBytes(probe) == 0) return "";
+    return path + " is text in a legacy encoding (for example Windows-1252), not UTF-8, so " + tool +
+           " can't add non-ASCII text to it. Edit it with a program that names the encoding, "
+           "for example Python's open(path, encoding='cp1252').";
+}
+
 /// Totals a small model otherwise adds up wrongly: each numeric column, split by each
 /// short label column and by month.
 static std::string tableSummary(const std::vector<std::string>& names,
@@ -1440,12 +1457,6 @@ json FileIOTools::doFileRead(const json& args, const std::function<std::string(c
             {"content_hash", shortHash(hash)},
         };
         if (crlfFile && !decodedUtf16) out["line_endings"] = "crlf";
-        if (masked || maskedLate) {
-            out["secrets_hidden"] = true;
-            out["note"] = "[redacted] stands in for a password, key or token in this file; the file itself is "
-                          "unchanged. Other lines can be edited as usual, and file_edit can replace that whole line. Tell the "
-                          "user if the task needs the value.";
-        }
         if (decodedWindows1252) {
             out["note"] = "This file is Windows-1252 text; the content shown is decoded. A program that opens it "
                           "must name the encoding (Python: encoding='cp1252'), and file_edit can change only its "
@@ -1460,6 +1471,14 @@ json FileIOTools::doFileRead(const json& args, const std::function<std::string(c
                           " not UTF-8 and " + (legacyBytes == 1 ? "is" : "are") +
                           " shown as the Windows-1252 character (a euro sign, an accented letter). "
                           "Quote them as shown.";
+        }
+        if (masked || maskedLate) {
+            out["secrets_hidden"] = true;
+            const std::string note = out.value("note", "");
+            out["note"] = (note.empty() ? "" : note + " ") +
+                          "[redacted] stands in for a password, key or token. The file itself is unchanged. "
+                          "Never save the marker. Tell the user if the task needs the value.";
+            if (!decodedUtf16) out["note"] = out["note"].get<std::string>() + " Use file_edit to replace a whole line.";
         }
         // Small models copy rows into a script and get them wrong; point at the file instead.
         std::string ext = fs::u8path(path).extension().u8string();
@@ -2266,7 +2285,7 @@ json FileIOTools::doFileWrite(const json& args, bool createOnly) {
 
         const std::string credential = credentialFileReason(path);
         const bool settings = !credential.empty() && isCredentialSettingsFile(path);
-        const std::string refused = settings ? credentialSettingsWriteReason(path, given, append) : credential;
+        const std::string refused = settings ? credentialSettingsWriteReason(path, append) : credential;
         if (!refused.empty()) return json{{"error", refused}};
         const std::string protectedWrite = protectedWriteReason(path);
         if (!protectedWrite.empty()) return json{{"error", protectedWrite}};
@@ -2277,21 +2296,37 @@ json FileIOTools::doFileWrite(const json& args, bool createOnly) {
         bool recreated = false;
         bool keepCrlf = false;
         std::error_code existsEc;
-        if (fs::exists(fs::u8path(path), existsEc) && !existsEc) {
+        const bool exists = fs::exists(fs::u8path(path), existsEc);
+        const bool settingsFile = settings || isSettingsFile(path);
+        const bool marked = settingsFile && standsInForHidden(given);
+        const auto rejectMarker = [&] {
+            return json{{"error", "Not written. A marker such as [redacted] or [hidden] stands in for a hidden value. "
+                                  "Provide the actual value, leave it empty, or use file_edit to keep unchanged lines."},
+                        {"error_type", "redacted_secret"}, {"path", path}};
+        };
+        if (marked && (append || !exists || existsEc)) return rejectMarker();
+        if (exists && !existsEc) {
             if (createOnly) return json{{"error", "Not written. The file already exists: " + path}};
             const auto divergence = tracker.checkFile(path);
             if (divergence.diverged) {
                 return staleRejection(path, "file_write", divergence);
             }
-            if (!append && given.find("[redacted]") != std::string::npos) {
+            if (marked || (!append && given.find("[redacted]") != std::string::npos)) {
                 std::string current;
                 if (!readWholeFile(path, current)) {
                     return json{{"error", "Cannot read " + path +
                                           " to check what the write would replace. Nothing was written."}};
                 }
-                const std::string masked = maskedSecretReason(path, current, "", given);
-                if (!masked.empty()) {
-                    return json{{"error", masked}, {"error_type", "redacted_secret"}, {"path", path}};
+                if (marked) {
+                    const TextKind kind = textKind(current.substr(0, 8192));
+                    if (kind == TextKind::Utf16 || kind == TextKind::Binary || !keepsLiteralMarkers(current, given)) {
+                        return rejectMarker();
+                    }
+                } else {
+                    const std::string masked = maskedSecretReason(path, current, "", given);
+                    if (!masked.empty()) {
+                        return json{{"error", masked}, {"error_type", "redacted_secret"}, {"path", path}};
+                    }
                 }
             }
             if (given.find('\n') != std::string::npos && given.find('\r') == std::string::npos) {
@@ -2321,6 +2356,14 @@ json FileIOTools::doFileWrite(const json& args, bool createOnly) {
             return json{{"error", "Cannot read " + path + " to add to its end. Nothing was written."}};
         }
         // The end of a file with hidden values can't be seen, so an added setting always gets its own line.
+        if (append && settingsFile && !whole.empty()) {
+            const TextKind kind = textKind(whole.substr(0, 8192));
+            if (kind == TextKind::Utf16 || kind == TextKind::Binary) {
+                return json{{"error", "Cannot append plain text to a UTF-16 or binary file. Nothing was written."}};
+            }
+            const std::string reason = encodingChangeReason(path, whole, content, "file_write");
+            if (!reason.empty()) return json{{"error", reason}};
+        }
         const bool newLine = append && (settings || args.value("new_line", false));
         const std::string lineBreak = newLine ? breakBeforeAppend(whole, content) : std::string();
         whole += lineBreak;
@@ -2503,9 +2546,8 @@ json editHiddenSettings(const std::string& path, const std::string& content, con
     size_t valuesKept = 0;
     for (size_t n = 0; n < given.size(); ++n) {
         if (kept[n] == std::string::npos) {
-            const bool redacted = given[n].find("[redacted]") != std::string::npos;
-            if (redacted || standsInForHidden(given[n])) {
-                return refuse("The new text has " + std::string(redacted ? "[redacted]" : kHiddenValue) +
+            if (standsInForHidden(given[n])) {
+                return refuse("The new text has a marker for a hidden value"
                               " on a line that isn't in old_string as shown, so there is no value to keep. Give the "
                               "real value, or ask the user to fill it in.");
             }
@@ -2515,13 +2557,16 @@ json editHiddenSettings(const std::string& path, const std::string& content, con
         if (real[kept[n]] != wanted[kept[n]]) ++valuesKept;
     }
     // A value over several lines is kept or replaced whole, or part of the old one would stay behind.
-    const auto continues = [&](size_t line) {
-        return line < shown.size() && shown[line].first == kHiddenRest && disk[line].first != kHiddenRest;
-    };
+    // A blank row inside a block can be visible between its masked lines.
+    std::vector<bool> continues(shown.size() + 1, false);
+    for (size_t n = shown.size(); n-- > 0;) {
+        continues[n] = (shown[n].first == kHiddenRest && disk[n].first != kHiddenRest) ||
+                       (continues[n + 1] && shown[n].first.find_first_not_of(" \t") == std::string::npos);
+    }
     for (size_t head = 0; head < until; ++head) {
-        if (continues(head) || !continues(head + 1)) continue;
+        if (continues[head] || !continues[head + 1]) continue;
         size_t end = head + 1;
-        while (continues(end)) ++end;
+        while (continues[end]) ++end;
         if (end <= at) continue;
         const size_t from = std::max(head, at), to = std::min(end, until);
         size_t stays = 0;
@@ -2563,6 +2608,8 @@ json editCredentialSettings(const std::string& path, const std::string& oldStr, 
     std::string content;
     const std::string failed = openCredentialSettings(path, content);
     if (!failed.empty()) return json{{"error", failed}};
+    const std::string reason = encodingChangeReason(path, content, newStr, "file_edit");
+    if (!reason.empty()) return json{{"error", reason}};
     return editHiddenSettings(path, content, credentialSettingNames(content), oldStr, newStr);
 }
 }  // namespace
@@ -2595,14 +2642,8 @@ json FileIOTools::doFileEdit(const json& args) {
         if (!readWholeFile(path, content)) {
             return json{{"error", "Cannot open file: " + path}};
         }
-        // Non-ASCII text would land as UTF-8 inside a legacy-encoded file, leaving it in two encodings.
-        const bool nonAsciiEdit = std::any_of(newStr.begin(), newStr.end(), [](char c) { return c & 0x80; });
-        std::string probe = nonAsciiEdit ? content : std::string();
-        if (nonAsciiEdit && repairLegacyBytes(probe) > 0) {
-            return json{{"error", path + " is text in a legacy encoding (for example Windows-1252), not UTF-8, so "
-                                      "file_edit can't add non-ASCII text to it. Edit it with a program that names "
-                                      "the encoding, for example Python's open(path, encoding='cp1252')."}};
-        }
+        const std::string reason = encodingChangeReason(path, content, newStr, "file_edit");
+        if (!reason.empty()) return json{{"error", reason}};
 
         const LineBreaks breaks = lineBreaksOf(content);
         const bool crlfFile = breaks.crlfFile();
@@ -2614,10 +2655,12 @@ json FileIOTools::doFileEdit(const json& args) {
         // What an error may repeat back: the text as file_read shows it.
         const auto readable = [&] { return isSettingsFile(path) ? redactConfigSecrets(shown, true) : shown; };
 
+        // A read may have hidden values, even if they came from a different file.
+        if (isSettingsFile(path) && (standsInForHidden(oldStr) || standsInForHidden(newStr))) {
+            return editHiddenSettings(path, content, redactConfigSecrets(content, true), oldStr, newStr);
+        }
         const std::string masked = maskedSecretReason(path, content, oldStr, newStr);
         if (!masked.empty()) {
-            // A settings file is edited by whole lines, as a read shows them.
-            if (isSettingsFile(path)) return editHiddenSettings(path, content, redactConfigSecrets(content, true), oldStr, newStr);
             return json{{"error", masked}, {"error_type", "redacted_secret"}, {"path", path}};
         }
 

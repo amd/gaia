@@ -1046,8 +1046,33 @@ bool secretGroup(View lowerName) {
            secretSettingName(lowerName);
 }
 
-bool secretSettingValue(View lowerName, View raw) {
+// A workflow reference is a path through a context. A literal or
+// expression alongside it may contain a value, so require the whole path.
+bool workflowReference(View value) {
+    if (value.size() < 5 || value.substr(0, 3) != "${{" || !hasSuffix(value, "}}")) return false;
+    View ref = trimSetting(value.substr(3, value.size() - 5), " \t");
+    const auto dot = ref.find('.');
+    if (dot == View::npos) return false;
+    const auto context = ref.substr(0, dot);
+    if (context != "secrets" && context != "inputs" && context != "env" && context != "vars" &&
+        context != "github") return false;
+    ref.remove_prefix(dot);
+    while (!ref.empty()) {
+        ref.remove_prefix(1);  // a dot
+        if (ref.empty() || !(isAlpha(ref.front()) || ref.front() == '_')) return false;
+        const auto next = ref.find('.');
+        for (const char c : ref.substr(0, next)) {
+            if (!isWord(c) && c != '-') return false;
+        }
+        if (next == View::npos) return true;
+        ref.remove_prefix(next);
+    }
+    return false;
+}
+
+bool secretSettingValue(View lowerName, View raw, bool grouped = false) {
     const View value = trimSetting(raw);
+    if ((!grouped && lowerName == "secrets" && value == "inherit") || workflowReference(value)) return false;
     if (value.empty()) return false;
     if (hasSuffix(lowerName, "tokens") && std::all_of(value.begin(), value.end(), isDigit)) return false;
     static const std::set<std::string> switches = {
@@ -1485,7 +1510,7 @@ void appendInlineSettings(std::string& out, View input, SettingLine& row, size_t
         }
         const auto next = row.next;
         const auto end = inlineSettingEnd(input, row, pos, strings, found.spaced);
-        if (row.next != next || secretSettingValue(group.empty() ? lower : group, line.substr(pos, end - pos))) {
+        if (row.next != next || secretSettingValue(group.empty() ? lower : group, line.substr(pos, end - pos), !group.empty())) {
             out += line.substr(copied, pos - copied);
             out += kRedacted;
             line = row.text;
@@ -1994,7 +2019,7 @@ std::string redactConfigSecrets(const std::string& text, bool keepLines) {
         const bool present = !trimSetting(value).empty();
         if (secret && opensSettingMap(value)) {
             appendInlineSettings(out, input, current, item.start, plural ? lower : "");
-        } else if (!secret || (present && !secretSettingValue(label, value) &&
+        } else if (!secret || (present && !secretSettingValue(label, value, inGroup || listed) &&
                                !opensQuote(value))) {
             appendInlineSettings(out, input, current, 0);
         } else {
@@ -2131,6 +2156,7 @@ std::string credentialSettingNames(const std::string& text) {
         if (i) out += '\n';
         const std::size_t indent = indentOf(line);
         if (indent == line.size()) {
+            out += line;  // Keep whitespace-only rows in sync for whole-block edits.
             afterUnknown = false;
             continue;
         }

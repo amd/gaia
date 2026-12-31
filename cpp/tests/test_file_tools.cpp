@@ -2945,6 +2945,86 @@ TEST_F(FileToolsTest, FileEdit_AHiddenValueNeverMovesToAnotherEntry) {
     EXPECT_EQ(readFile(yaml), list);
 }
 
+TEST_F(FileToolsTest, FileWrite_NoMaskMarkersInNewOrChangedSettings) {
+    const auto write = FileIOTools::fileWrite().callback;
+    const auto edit = FileIOTools::fileEdit().callback;
+    for (const char* name : {"app.yaml", "app.env", ".env", ".env.stage"}) {
+        const std::string path = (tempDir_ / name).string();
+        for (const char* marker : {"[redacted]", "[hidden]", "[line hidden]", "[rest of value hidden]"}) {
+            const std::string text = std::string("LABEL=") + marker + "\n";
+            for (bool append : {false, true}) {
+                const auto result = write({{"path", path}, {"content", text}, {"append", append}});
+                EXPECT_EQ(result.value("error_type", ""), "redacted_secret") << name << result.dump();
+                EXPECT_FALSE(fs::exists(path));
+            }
+        }
+        const std::string original = "LABEL=summer\n";
+        writeFile(name, original);
+        for (bool append : {false, true}) {
+            EXPECT_TRUE(write({{"path", path}, {"content", "MODE=[redacted]\n"}, {"append", append}}).contains("error"));
+            EXPECT_EQ(readFile(path), original);
+        }
+    }
+    const auto path = writeFile("visible.ini", "label=[redacted]\r\nsize=1\r\n");
+    const auto good = write({{"path", path}, {"content", "label=[redacted]\nsize=2\n"}});
+    ASSERT_FALSE(good.contains("error")) << good.dump();
+    EXPECT_TRUE(write({{"path", path}, {"content", "other=[redacted]\nsize=2\n"}}).contains("error"));
+    EXPECT_TRUE(write({{"path", path}, {"content", "[rest of value hidden]"}, {"append", true}}).contains("error"));
+    EXPECT_TRUE(edit({{"path", path}, {"old_string", "size=2"}, {"new_string", "size=[redacted]"}}).contains("error"));
+    EXPECT_EQ(readFile(path), "label=[redacted]\r\nsize=2\r\n");
+    const auto plain = writeFile("public.cfg", "mode=spring\n");
+    const auto bad = edit({{"path", plain}, {"old_string", "mode=spring"}, {"new_string", "mode=[hidden]"}});
+    EXPECT_EQ(bad.value("error_type", ""), "redacted_secret") << bad.dump();
+    EXPECT_EQ(readFile(plain), "mode=spring\n");
+}
+
+TEST_F(FileToolsTest, SettingsWritesRespectTheOriginalEncoding) {
+    const auto write = FileIOTools::fileWrite().callback;
+    const auto edit = FileIOTools::fileEdit().callback;
+    const auto read = FileIOTools::fileRead().callback;
+    std::string wide = "\xFF\xFE";
+    for (const char c : std::string("password=sample-before\n")) wide += {c, '\0'};
+    const auto path = writeFile("wide.ini", wide);
+    const auto shown = read({{"path", path}});
+    ASSERT_TRUE(shown.value("secrets_hidden", false)) << shown.dump();
+    EXPECT_NE(shown.value("note", "").find("[redacted]"), std::string::npos);
+    EXPECT_NE(shown.value("note", "").find("UTF-16"), std::string::npos);
+    const auto result = write({{"path", path}, {"content", shown.at("content")}});
+    EXPECT_EQ(result.value("error_type", ""), "redacted_secret") << result.dump();
+    EXPECT_TRUE(write({{"path", path}, {"content", "port=3"}, {"append", true}}).contains("error"));
+    EXPECT_EQ(readFile(path), wide);
+
+    const std::string original = "NAME=caf\xE9\nPORT=1\n";
+    for (const char* name : {".env.local", "app.cfg"}) {
+        const auto legacy = writeFile(name, original);
+        ASSERT_FALSE(read({{"path", legacy}}).contains("error"));
+        const std::string port = name[0] == '.' ? "PORT=[hidden]" : "PORT=1";
+        const std::string utf8 = "LABEL=ros\xC3\xA9";
+        EXPECT_TRUE(edit({{"path", legacy}, {"old_string", port}, {"new_string", utf8}}).contains("error"));
+        EXPECT_TRUE(write({{"path", legacy}, {"content", utf8}, {"append", true}}).contains("error"));
+        EXPECT_EQ(readFile(legacy), original);
+        const auto ascii = edit({{"path", legacy}, {"old_string", port}, {"new_string", "PORT=2"}});
+        ASSERT_FALSE(ascii.contains("error")) << ascii.dump();
+        EXPECT_EQ(readFile(legacy), "NAME=caf\xE9\nPORT=2\n");
+    }
+}
+
+TEST_F(FileToolsTest, FileEdit_BlankLinesDoNotSplitAHiddenSetting) {
+    const auto edit = FileIOTools::fileEdit().callback;
+    const std::string original = "NAME=\"summer\n\n  \nfield\"\nPORT=1\n";
+    const auto path = writeFile(".env.test", original);
+    const auto shown = FileIOTools::fileRead().callback({{"path", path}});
+    const std::string head = "NAME=[hidden]";
+    const std::string block = head + "\n\n  \n[rest of value hidden]";
+    ASSERT_NE(shown.value("content", "").find(block), std::string::npos) << shown.dump();
+    const auto part = edit({{"path", path}, {"old_string", head}, {"new_string", "NAME=fall"}});
+    EXPECT_EQ(part.value("error_type", ""), "redacted_secret") << part.dump();
+    EXPECT_EQ(readFile(path), original);
+    const auto all = edit({{"path", path}, {"old_string", block}, {"new_string", "NAME=fall"}});
+    ASSERT_FALSE(all.contains("error")) << all.dump();
+    EXPECT_EQ(readFile(path), "NAME=fall\nPORT=1\n");
+}
+
 TEST_F(FileToolsTest, FileEdit_AHiddenValueOverSeveralLinesIsKeptOrReplacedWhole) {
     const auto read = FileIOTools::fileRead().callback;
     const auto edit = FileIOTools::fileEdit().callback;
