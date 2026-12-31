@@ -24,7 +24,7 @@ from fastapi.testclient import TestClient
 from gaia import config as config_mod
 from gaia.connectors import credential_wait
 from gaia.connectors.errors import ConnectorsError
-from gaia.llm import cloud_keys
+from gaia.llm import cloud_keys, cloud_providers
 from gaia.llm import custom_models as cm
 from gaia.llm import lemonade_client, npu_linux
 from gaia.llm.cloud_keys import CloudKeyError
@@ -1436,12 +1436,14 @@ def test_provider_summaries_say_an_unreachable_gateway_without_its_address(
 
 
 def test_connect_reports_a_key_the_store_did_not_keep(client, lemonade, keys):
-    keys["remember_error"] = "The OS credential store did not keep the key"
+    keys["remember_error"] = "Keyring set_password failed: raw OS text"
     resp = client.post("/api/providers/fireworks/connect", json={"api_key": KEY})
     assert resp.status_code == 200
     body = resp.json()
     assert body["remembered"] is False
     assert "did not keep" in body["remember_error"]
+    assert "LEMONADE_FIREWORKS_API_KEY" in body["remember_error"]
+    assert "raw OS text" not in resp.text
 
 
 def _fireworks_view(client):
@@ -3789,6 +3791,7 @@ def test_a_blank_key_that_cannot_connect_is_cleaned_up(
     if env_models is None:
         assert resp.status_code == 422
         assert "Paste Mistral's API key" in resp.json()["detail"]
+        assert "LEMONADE_MISTRAL_API_KEY" in resp.json()["detail"]
     else:
         assert resp.status_code == 401
         assert "listed no models" in resp.json()["detail"]
@@ -3855,6 +3858,7 @@ def test_a_different_address_is_refused_before_any_change(
     assert resp.status_code == 409
     assert MISTRAL_URL in resp.json()["detail"]
     assert "different address" in resp.json()["detail"]
+    assert "Another OpenAI-compatible API" in resp.json()["detail"]
     assert _writes(lemonade) == []
     assert lemonade.cloud["mistral"]["base_url"] == MISTRAL_URL
     assert "cloud_providers" not in _saved_config()
@@ -3870,8 +3874,72 @@ def test_a_different_key_header_is_refused_before_any_change(client, lemonade, k
     )
     resp = client.post("/api/providers", json=BLANK_ADD)
     assert resp.status_code == 409
-    assert "different key header" in resp.json()["detail"]
+    assert "'x-api-key'" in resp.json()["detail"]
     assert _writes(lemonade) == []
+
+
+@pytest.mark.parametrize("registered", [True, False])
+def test_a_blank_add_drops_an_old_saved_key(
+    client, lemonade, keys, monkeypatch, registered
+):
+    """Kept, it would be sent to the new address by Refresh and the vision check."""
+    monkeypatch.delenv("LEMONADE_MISTRAL_API_KEY", raising=False)
+    keys["stored"]["mistral"] = KEY
+    if registered:
+        _lemonade_has(lemonade, runtime_key_set=True, models_discovered=1)
+    else:
+        lemonade.env_keys["mistral"] = 1
+    lemonade.models = [{"id": "mistral.large", "recipe": "cloud", "labels": []}]
+    upstream = []
+
+    def get(url, headers=None, **_kwargs):
+        upstream.append((url, headers))
+        return _Resp(200, {"data": []})
+
+    monkeypatch.setattr(requests, "get", get)
+
+    assert client.post("/api/providers", json=BLANK_ADD).status_code == 200
+    assert "mistral" not in keys["stored"]
+
+    resp = client.post("/api/providers/mistral/refresh")
+    assert resp.status_code == 200, resp.text
+    assert [m["id"] for m in resp.json()["models"]] == ["mistral.large"]
+    assert "cloud/auth" not in lemonade.paths("POST")
+
+    cloud_providers.clear_vision_cache("mistral")
+    cloud_providers.model_supports_vision("mistral.large")
+    assert upstream[-1][0] == f"{MISTRAL_URL}/models"
+    assert KEY not in str(upstream)
+    assert KEY not in str(lemonade.calls)
+
+
+def test_a_blank_add_fails_when_an_old_key_cannot_be_removed(client, lemonade, keys):
+    keys["stored"]["mistral"] = KEY
+    keys["forget_error"] = ConnectorsError("raw OS text")
+    _lemonade_has(lemonade, runtime_key_set=True, models_discovered=1)
+    resp = client.post("/api/providers", json=BLANK_ADD)
+    assert resp.status_code == 503
+    assert "old saved key for Mistral" in resp.json()["detail"]
+    assert "raw OS text" not in resp.text
+    assert _writes(lemonade) == []
+    assert "cloud_providers" not in _saved_config()
+
+
+def test_no_add_error_shows_a_password_in_the_address(client, lemonade, keys):
+    url = "https://me:hunter2@api.mistral.ai/v1"
+    lemonade.answers[("POST", "uninstall")] = (200, {"status": "success"})
+    lemonade.env_keys["mistral"] = 0
+    blank = client.post("/api/providers", json={**BLANK_ADD, "base_url": url})
+    lemonade.cloud.clear()
+    lemonade.env_keys.clear()
+    lemonade.answers[("POST", "cloud/auth")] = (200, {"models_discovered": 0})
+    pasted = client.post(
+        "/api/providers", json={**BLANK_ADD, "base_url": url, "api_key": KEY}
+    )
+    for resp in (blank, pasted):
+        assert resp.status_code == 401
+        assert "listed no models" in resp.json()["detail"]
+        assert "hunter2" not in resp.text
 
 
 def test_a_failed_add_keeps_a_registration_lemonade_had(client, lemonade, keys):

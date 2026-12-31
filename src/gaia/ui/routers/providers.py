@@ -2088,7 +2088,12 @@ def connect_provider(
 
 def _connect_here(provider: str, body: ConnectRequest, key: str) -> Dict[str, Any]:
     """Register *provider* on the Lemonade GAIA may set up, hand it the key, and check it."""
-    from gaia.llm.cloud_keys import CloudKeyError, ensure_authenticated, remember_key
+    from gaia.llm.cloud_keys import (
+        CloudKeyError,
+        ensure_authenticated,
+        env_var_for,
+        remember_key,
+    )
 
     try:
         _require_loopback(_base_url())
@@ -2113,7 +2118,13 @@ def _connect_here(provider: str, body: ConnectRequest, key: str) -> Dict[str, An
                     remember_key(provider, key)
                     remembered = True
                 except CloudKeyError as e:
-                    remember_error = str(e)
+                    # The reason can carry the OS's own error text.
+                    logger.warning("Could not keep the %s key: %s", provider, e)
+                    remember_error = (
+                        "The OS credential store did not keep the key. GAIA's log "
+                        f"says why. To keep it, set {env_var_for(provider)} where "
+                        "Lemonade runs and restart it."
+                    )
         else:
             from gaia.connectors.credential_wait import (
                 CredentialStoreLocked,
@@ -2165,6 +2176,7 @@ def _connect_here(provider: str, body: ConnectRequest, key: str) -> Dict[str, An
 
 def _use_known_models(provider: str, key: str, *, persist_key: bool = True) -> None:
     """After no models came back: serve known ones, or say what actually failed."""
+    from gaia.credential_shapes import redact_url_userinfo
     from gaia.llm.cloud_keys import CloudKeyError, ensure_authenticated, remember_key
     from gaia.llm.fireworks_known_models import KnownModelsError, use_known_models
     from gaia.llm.lemonade_embedded import EmbeddedLemonade, EmbeddedLemonadeError
@@ -2179,9 +2191,9 @@ def _use_known_models(provider: str, key: str, *, persist_key: bool = True) -> N
     saved_url = _saved_base_url(provider)
     if saved_url:
         raise ProviderError(
-            f"{name} listed no models at {saved_url}. Check that the address is "
-            "the API's base URL (it usually ends in /v1) and that the key is "
-            "right, then try again.",
+            f"{name} listed no models at {redact_url_userinfo(saved_url)}. Check "
+            "that the address is the API's base URL (it usually ends in /v1) and "
+            "that the key is right, then try again.",
             401,
         )
     check = check_model_list(key) if provider == FIREWORKS else None
@@ -2459,19 +2471,23 @@ def _check_existing_registration(
             f"Lemonade already has {name} set up at "
             f"{redact_url_userinfo(registered) or 'another address'}, not at "
             f"{redact_url_userinfo(entry['base_url'])}. GAIA won't send its key to "
-            "a different address. Enter the address Lemonade has, or pick another "
-            "name.",
+            'a different address. Under "Another OpenAI-compatible API", enter the '
+            "address Lemonade has, or use another name.",
             409,
         )
-    wanted = {
-        "auth_header_name": entry["auth_header_name"],
-        "auth_header_prefix": entry["auth_header_prefix"],
-        "wire_format": "openai",
-    }
-    if any(existing.get(k, v) != v for k, v in wanted.items()):
+    if existing.get("wire_format", "openai") != "openai":
         raise ProviderError(
-            f"Lemonade already has {name} set up with a different key header or "
-            "API format. Enter the key header Lemonade has, or pick another name.",
+            f"Lemonade already has {name} set up with an API format GAIA can't "
+            'use. Add it under another name with "Another OpenAI-compatible API".',
+            409,
+        )
+    header = existing.get("auth_header_name", entry["auth_header_name"])
+    prefix = existing.get("auth_header_prefix", entry["auth_header_prefix"])
+    if (header, prefix) != (entry["auth_header_name"], entry["auth_header_prefix"]):
+        raise ProviderError(
+            f"Lemonade already has {name} set up with the key header {header!r} "
+            f"and {prefix!r} before the key. Under \"Another OpenAI-compatible "
+            'API", enter the same under Key header, or use another name.',
             409,
         )
     if not key:
@@ -2482,8 +2498,8 @@ def _check_existing_registration(
         raise ProviderError(
             f"Lemonade already has a key for {name}, so your key was not saved. "
             "Clear the key field and connect again to use that key. To use a "
-            "different key, pick another name, or remove the key from Lemonade "
-            "first.",
+            'different key, add it under another name with "Another '
+            'OpenAI-compatible API", or remove the key from Lemonade first.',
             409,
         )
 
@@ -2492,18 +2508,21 @@ def _check_lemonades_key(
     entry: Dict[str, Any], existing: Optional[Dict[str, Any]]
 ) -> None:
     """Raise unless Lemonade has a key for the provider that lists models."""
+    from gaia.credential_shapes import redact_url_userinfo
+
     name = entry["name"]
     if not _holds_key(existing):
         raise ProviderError(
-            f"Lemonade has no key for {name} yet. Paste {name}'s API key; GAIA "
-            "connects with it to list its models.",
+            f"Lemonade has no key for {name} yet. Paste {name}'s API key, or set "
+            f"LEMONADE_{entry['id'].upper()}_API_KEY where Lemonade runs and "
+            "restart it.",
             422,
         )
     if not existing.get("models_discovered"):
         raise ProviderError(
             f"Lemonade has a key for {name}, but it listed no models at "
-            f"{entry['base_url']}. Check that key and the address, restart "
-            "Lemonade, then try again.",
+            f"{redact_url_userinfo(entry['base_url'])}. Check that key and the "
+            "address, restart Lemonade, then try again.",
             401,
         )
 
@@ -2512,7 +2531,23 @@ def _connect_with_lemonades_key(
     entry: Dict[str, Any], existing: Optional[Dict[str, Any]]
 ) -> Dict[str, Any]:
     """Connect a just-saved provider with the key Lemonade has; GAIA sends none."""
+    from gaia.connectors.errors import ConnectorsError
+    from gaia.llm.cloud_keys import CloudKeyError
+
     provider = entry["id"]
+    try:
+        # A key left from an earlier add would later be sent to this address.
+        _forget_saved_key(provider)
+    except (ConnectorsError, CloudKeyError, OSError) as e:
+        logger.warning("Could not remove the old saved key of %s: %s", provider, e)
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                f"GAIA could not remove an old saved key for {entry['name']} from "
+                "the OS credential store, so the provider was not added. Unlock "
+                "the credential store, then try again. GAIA's log says why."
+            ),
+        ) from e
     try:
         if existing is None:
             # Lemonade reports an environment key only for a registered provider.
@@ -2841,7 +2876,7 @@ def refresh_provider_models(provider: str) -> Dict[str, Any]:
                 raise _cloud_error(provider, status, result, echo_body=False)
             if not result.get("models_discovered"):
                 raise _no_models_on_refresh(provider)
-        elif not (_cloud_entry(provider) or {}).get("env_var_set"):
+        elif not _holds_key(_cloud_entry(provider)):
             raise ProviderError(
                 f"No saved key for {_name(provider)}. Connect it in Settings first.",
                 409,
