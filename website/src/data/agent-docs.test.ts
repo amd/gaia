@@ -18,7 +18,7 @@ import {
   renderSitemap,
   sanitizeSkillDescription,
 } from './agent-docs';
-import { AGENT_GUIDE, AGENT_GUIDE_MD, AGENT_PROMPT, ARCHITECTURE, AUDIENCES, CAPABILITIES, LEDE, SUMMARY, UNIX_INSTALL_COMMAND } from './site';
+import { AGENT_GUIDE, AGENT_GUIDE_MD, AGENT_PROMPT, AUDIENCES, CAPABILITIES, LEDE, RECOMMENDED_PC, SUMMARY, UNIX_INSTALL_COMMAND } from './site';
 import { WINDOWS_INSTALL_COMMAND } from '../scripts/download-target';
 
 const DOCS_JSON = fileURLToPath(new URL('../../../docs/docs.json', import.meta.url));
@@ -70,7 +70,7 @@ describe('/llms.txt', () => {
 
   it('says the app needs no other AI tool, and the shared landing-page data names none', () => {
     expect(llms).toContain('no other AI tool');
-    const landing = JSON.stringify([LEDE, AUDIENCES, CAPABILITIES, ARCHITECTURE]);
+    const landing = JSON.stringify([LEDE, AUDIENCES, CAPABILITIES, RECOMMENDED_PC]);
     expect(landing).not.toMatch(/claude|chatgpt|cursor|copilot/i);
   });
 
@@ -189,7 +189,7 @@ describe('/index.md', () => {
         if (path.code) expect(page).toContain(`\`${path.code}\``);
       }
     }
-    for (const bullet of [...CAPABILITIES, ...ARCHITECTURE]) {
+    for (const bullet of CAPABILITIES) {
       expect(page).toContain(`**${bullet.title}.**`);
       expect(page).toContain(bullet.body);
       if (bullet.link) expect(page).toContain(`[${bullet.link.label}](${bullet.link.href})`);

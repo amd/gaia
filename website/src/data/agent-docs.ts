@@ -15,7 +15,6 @@
 
 import {
   AGENT_PROMPT,
-  ARCHITECTURE,
   AUDIENCES,
   CAPABILITIES,
   DEMOS,
@@ -23,6 +22,7 @@ import {
   HEADLINE,
   LEDE,
   NATIVE_AGENT,
+  RECOMMENDED_PC,
   REPO_URL,
   SITE,
   SUMMARY,
@@ -194,12 +194,12 @@ export function renderLlmsTxt(input: { release: AgentDocsRelease; skills: { id: 
 - Licence: MIT. Source: ${REPO_URL}
 - Current stable release: ${release.tag} (${REPO_URL}/releases/tag/${release.tag})
 - Good for: an agent that runs on the person's own PC with their data kept there, used as an app or embedded in another app. Not for: phones, browser tabs, or a hosted multi-user service.
-- What the agent may do: it works in the folders the person allows and asks before reaching outside them. New desktop chats start in Auto, where routine work runs and anything that could do lasting harm asks first. The terminal UI usually starts in accept edits, where it saves files in the starting folder without asking and asks before running commands. The person can choose a stricter or looser mode.
+- What the agent may do: it works in the folders the person allows and asks before reaching outside them. New desktop chats start in Auto, where routine work runs and the agent asks before steps it judges risky. The terminal UI usually starts in accept edits, where it saves files in the starting folder without asking and asks before running commands. The person can choose a stricter or looser mode.
 - Nothing else is needed to use it: the desktop app and terminal UI need no account, no cloud service and no other AI tool such as Claude Code.
 - What you get: one general-purpose agent, the GAIA agent, in a desktop app and a terminal UI; and the framework it is built with: skills (SKILL.md files), an eval suite, and Python and C++ SDKs.
 - Native agent: \`gaiacpp\` is the GAIA agent as one binary with no Python runtime: under 35 MB on every platform (about 8 to 12 MB compressed); under 50 ms to start; peak memory of 17 MB at the median and 47 MB at most over 388 multi-step coding tasks; 0.08 s of its own time for a task that reads a file and answers. It builds for Windows x64, Linux x64 and macOS on Apple Silicon. The embedding guide starts with it, and it is the GAIA MCP server for coding agents.
 - Platforms: Windows 10/11 on x64; macOS 14 or later on Apple Silicon; Linux with glibc 2.38 or newer and OpenSSL 3 (Ubuntu 24.04+, Fedora 39 to 45, a current Arch). Fedora 45 needs the \`openssl3-libs\` compatibility package. The desktop app has no build for Intel Macs or Windows on Arm.
-- Hardware: 8 GB of RAM or more to run a model on the PC. About 1 GB of disk for the app, plus about 2.5 GB to 44 GB for models, which GAIA picks to fit the PC.
+- Hardware: 8 GB of RAM or more to run a model on the PC. About 1 GB of disk for the app, plus about 2.5 GB to 44 GB for models, which GAIA picks to fit the PC. The largest default model, Qwen4 35B, runs on PCs such as a Ryzen AI Max+ 395 mini PC with 64 GB or more.
 - Models run on the PC by default, on the GPU, or on the NPU of an AMD Ryzen AI PC when the person chooses it. GAIA installs and starts its own model server (Lemonade). Cloud models (Fireworks AI, AMD LLM Gateway) are used only when the person chooses one.
 - Python SDK: Python 3.10 or newer.`,
 
@@ -354,7 +354,15 @@ ${YOUR_PC.body}
 | --- | --- | --- | --- |
 ${YOUR_PC.tiers.map((t) => `| ${t.pc} | ${t.model} | ${t.download} | ${t.gets} |`).join('\n')}
 
-${YOUR_PC.limits} [${YOUR_PC.link.label}](${YOUR_PC.link.href}).`,
+${YOUR_PC.limits} [${YOUR_PC.link.label}](${YOUR_PC.link.href}).
+
+### ${RECOMMENDED_PC.title}
+
+${RECOMMENDED_PC.body}
+
+${RECOMMENDED_PC.items.map((r) => `- **${r.label}: ${r.pc}.** ${r.body}`).join('\n')}
+
+[${RECOMMENDED_PC.link.label}](${RECOMMENDED_PC.link.href}).`,
     `## Use the GAIA agent, or build your own\n\n${audiences}`,
     `## What the GAIA agent can do\n\n${bullets(CAPABILITIES)}`,
     `## ${NATIVE_AGENT.title.replace(/\.$/, '')}
@@ -364,7 +372,6 @@ ${NATIVE_AGENT.body}
 ${NATIVE_AGENT.stats.map((s) => `- ${s.label}: ${s.value}`).join('\n')}
 
 ${NATIVE_AGENT.note} ${NATIVE_AGENT.links.map((l) => `[${l.label}](${l.href})`).join(', ')}.`,
-    `## Under the hood\n\n${bullets(ARCHITECTURE)}`,
 
     `## Open source
 

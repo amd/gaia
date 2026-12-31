@@ -229,11 +229,11 @@
   .g-hero-lead {
     font-size: var(--g-hero-lead, 1em);
   }
-  /* From sm up the lead line stays on one line: it is 8.34em wide in Antonio. */
+  /* From sm up the lead line stays on one line: it is 9.5em wide in Antonio. */
   @media (min-width: 640px) {
     .g-hero-lead,
     .g-hero-red {
-      --g-hero-lead: min(1em, calc((min(100vw, 1200px) - 3.5rem) / 8.5));
+      --g-hero-lead: min(1em, calc((min(100vw, 1200px) - 3.5rem) / 9.8));
     }
     .g-hero-lead {
       white-space: nowrap;

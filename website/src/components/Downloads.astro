@@ -16,7 +16,7 @@
 // implies a build is on the way.
 //
 // At first glance a placed machine sees one download per card, or on Windows
-// x64 with the combined setup that one installer under both cards. Every other
+// x64 with the combined setup that one installer above both cards. Every other
 // file is in the folded list, which a visitor with no JS can open too. JS
 // reveals the blocks for the machine it can place; a Mac behind Safari reports no
 // architecture and so matches BOTH Mac blocks (which is why the desktop card
@@ -29,7 +29,6 @@
 // the href is that asset's own browser_download_url. A platform the release
 // carries no asset for is therefore absent rather than a dead link.
 
-import SurfacePreview from './SurfacePreview.astro';
 import { formatBytes, getStableRelease, type ReleaseAsset } from '../data/github';
 import { windowsCombinedSetup } from '../data/install-targets';
 import {
@@ -165,19 +164,28 @@ const DOWNLOAD_ICON = `<svg class="h-4 w-4 flex-none" fill="none" stroke="curren
       the page's own headings. */}
   <h2 class="sr-only">Get GAIA</h2>
 
+  {/* Windows x64's one installer, above both cards: it asks for either app or
+      both. A plain wrapper carries `hidden`; a display class would override it. */}
+  {windowsSetup && (
+    <div data-dl-cta data-surface="setup" data-kind="setup" data-platform="win-x64" hidden>
+      <div class="mx-auto mb-7 w-full max-w-[720px] text-center">
+        <a href={windowsSetup.url} class="g-btn g-btn-primary px-6 py-3.5 text-[15px]">
+          <Fragment set:html={DOWNLOAD_ICON} />
+          <span>Download for {PLATFORM_LABELS['win-x64']}</span>
+        </a>
+        <p class="g-body mt-2.5 text-[13px]">
+          One installer for both apps · v{version} · {formatBytes(windowsSetup.sizeBytes)}
+        </p>
+      </div>
+    </div>
+  )}
+
   <div class="mx-auto grid w-full max-w-[720px] gap-[18px] text-left sm:grid-cols-2">
     {/* ---- Desktop app ---- */}
     <section class="g-card p-[26px]">
-      <SurfacePreview
-        surface="agent-ui"
-        alt="The GAIA desktop app answering a question about an employee handbook, with each step it takes shown as it runs."
-        class="mb-2"
-      />
-      <p class="g-meta mb-5">Recorded with a cloud model</p>
       <h3 class="g-h-card">GAIA Agent UI</h3>
       <p class="g-body mt-2.5">
-        A window you open like any other app. Chat, your documents and your files, with
-        every tool call shown as it runs. Start here if you have not used GAIA before.
+        A window for chat, documents and files. Start here if you are new to GAIA.
       </p>
 
       {/* space-y-3, not a margin per block: Tailwind's rule only pairs
@@ -209,16 +217,9 @@ const DOWNLOAD_ICON = `<svg class="h-4 w-4 flex-none" fill="none" stroke="curren
 
     {/* ---- Terminal ---- */}
     <section class="g-card p-[26px]">
-      <SurfacePreview
-        surface="tui"
-        alt="The GAIA terminal app writing a short Python function, with the code syntax-highlighted."
-        class="mb-2"
-      />
-      <p class="g-meta mb-5">Recorded with a cloud model</p>
       <h3 class="g-h-card">GAIA Terminal UI</h3>
       <p class="g-body mt-2.5">
-        The same agent in your shell, on every platform GAIA builds for. Start here if you
-        work over SSH, or would rather stay in a terminal.
+        The same agent in your shell. Start here if you work over SSH or prefer a terminal.
       </p>
 
       {/* Same reason as the desktop card: a Safari Mac reveals the Apple Silicon
@@ -238,22 +239,6 @@ const DOWNLOAD_ICON = `<svg class="h-4 w-4 flex-none" fill="none" stroke="curren
       </div>
     </section>
   </div>
-
-  {/* Windows x64's one installer, under both cards: it asks for either app or
-      both. A plain wrapper carries `hidden`; a display class would override it. */}
-  {windowsSetup && (
-    <div data-dl-cta data-surface="setup" data-kind="setup" data-platform="win-x64" hidden>
-      <div class="mx-auto mt-6 w-full max-w-[720px] text-center">
-        <a href={windowsSetup.url} class="g-btn g-btn-primary px-6 py-3.5 text-[15px]">
-          <Fragment set:html={DOWNLOAD_ICON} />
-          <span>Download for {PLATFORM_LABELS['win-x64']}</span>
-        </a>
-        <p class="g-body mt-2.5 text-[13px]">
-          One installer for both apps · v{version} · {formatBytes(windowsSetup.sizeBytes)}
-        </p>
-      </div>
-    </div>
-  )}
 
   {/* Every download, both surfaces, grouped so each version and each coverage
       gap is stated once beside the thing it applies to. Folded so the page

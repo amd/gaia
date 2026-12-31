@@ -24,8 +24,8 @@ export const HEADLINE = { lead: 'An AI agent that runs on', accent: 'your PC' };
 // The hero's second line. It names no other AI tool: a mention of one reads as
 // something the app needs.
 export const LEDE =
-  'Give it your files, documents, code or a question for the web. It does the work on your own PC, ' +
-  'and what you give it stays there by default. No account and no other AI tool needed.';
+  'It works with your files, documents, code and the web. Your files and chats stay on your PC unless a task ' +
+  'uses the web or you choose a cloud model. No account, no subscription and no other AI tool needed.';
 
 export const UNIX_INSTALL_COMMAND = 'curl -fsSL https://amd-gaia.ai/install.sh | sh';
 
@@ -66,13 +66,13 @@ export const AUDIENCES: Audience[] = [
     lede: 'Install the ready-made GAIA agent and give it work over your files, data and code.',
     paths: [
       {
-        title: 'GAIA Agent UI',
-        body: 'Chat, documents and files in a window, with every tool call shown as it runs.',
+        title: 'Desktop app guide',
+        body: 'What each screen and setting does.',
         href: `${DOCS}/guides/agent-ui`,
       },
       {
-        title: 'GAIA Terminal UI',
-        body: 'The same agent in your shell, on every platform GAIA builds for.',
+        title: 'Terminal guide',
+        body: 'Start it, then learn its commands and keys.',
         code: 'gaia-cli',
         href: `${DOCS}/guides/tui`,
       },
@@ -117,31 +117,31 @@ export interface Bullet {
   link?: { label: string; href: string; emoji?: string };
 }
 
-// Why someone would pick GAIA, in the order people ask: will it run here, is it
-// a chore to set up, where does my work go, how much does it nag, what does it
-// cost me. Each line has to hold for a default install, and names its limit.
+// Why someone would pick GAIA, strongest first: where does my work go, what does it
+// cost, will it run here, is it a chore to set up, how much does it nag. Each line has to hold for a default install, and names its limit.
 export const WHY = {
   title: 'Your work stays with you.',
   items: [
+    {
+      title: 'Private by default',
+      body: 'With a local model, your chats and documents stay on your PC. There is no usage tracking, and one setting blocks cloud models. Once set up, everything but the web, mail and calendar works offline.',
+    },
+    {
+      title: 'No meter running',
+      body: 'A local model has no message limit, no subscription and no price per word. Leave it on a long job without watching a bill.',
+    },
     {
       title: 'Runs on the PC you have',
       body: 'Windows, Linux or an Apple Silicon Mac, from 8 GB of RAM. You do not need an AMD processor or an NPU. If you have a Ryzen™ AI PC, GAIA can use its NPU too.',
     },
     {
       title: 'Sets itself up',
-      body: 'No model server to configure and no API key to find. Setup picks a model that fits your memory, downloads it and starts it.',
-    },
-    {
-      title: 'Private by default',
-      body: 'No account and no usage tracking. With a local model, your chats and documents stay on your PC, and once set up, GAIA works without a connection, apart from the web, mail and calendar. One setting blocks cloud models entirely.',
+      body: 'No API key to find. Setup picks a model that fits your memory, downloads it and runs it on your PC with',
+      link: { label: 'Lemonade', href: 'https://lemonade-server.ai/', emoji: '🍋' },
     },
     {
       title: 'Asks when it matters',
-      body: 'In the desktop app, routine work just runs. Anything that could do lasting harm stops and asks, and says why. Pick a stricter or looser mode at any time.',
-    },
-    {
-      title: 'No meter running',
-      body: 'A local model has no message limit, no subscription and no price per word. Leave it on a long job without watching a bill.',
+      body: 'In the desktop app, routine work runs, and GAIA asks before steps it judges risky, such as deleting data or sending a message. Smaller models ask more often. You choose how strict it is.',
     },
     {
       title: 'Yours to open up',
@@ -159,20 +159,21 @@ export interface PcTier {
 
 // What setup picks, from docs/reference/cli.mdx "Choosing models" and the
 // download sizes in docs/guides/install.mdx. What starts switched off comes
-// from src/gaia/harness_modes.json.
+// from src/gaia/harness_modes.json. 18 and 20 GB are where model_fit.py's 10 GB
+// reserve for other apps stops Gemma fitting, and starts to let it.
 export const YOUR_PC = {
   title: 'What to expect on your PC.',
   body:
     'Setup picks the model for you, and you can change it. A graphics card with its own memory can change the pick.',
   tiers: [
     {
-      pc: '8 to 16 GB of RAM',
+      pc: '8 to 18 GB of RAM',
       model: 'Qwen3.5 2B',
       download: 'About 2.5 GB',
       gets: 'Chat, files, code and the web. Good for short, simple jobs. Memory and document search start switched off.',
     },
     {
-      pc: '24 GB of RAM or more',
+      pc: '20 GB of RAM or more',
       model: 'Gemma 4 E4B',
       download: 'About 6 GB',
       gets: 'Adds answers from your documents, pictures it can read, memory and skills.',
@@ -191,6 +192,31 @@ export const YOUR_PC = {
   link: { label: 'Local and cloud models', href: `${DOCS}/guides/ai-providers` },
 };
 
+// What to buy, for someone choosing a PC. Every entry runs the model setup picks
+// for it (YOUR_PC); the 42 GB is Qwen4's need in docs/guides/ai-providers.mdx.
+export const RECOMMENDED_PC = {
+  title: 'Recommended hardware',
+  body: 'You can start on the PC you have. If you are choosing one for local AI, look for this.',
+  items: [
+    {
+      label: 'Best',
+      pc: 'Ryzen™ AI Max+ 395 mini PC with 128 GB',
+      body: 'The kind of PC both videos ran on. It runs Qwen4 35B with the most room for long chats, big documents and your other apps.',
+    },
+    {
+      label: 'Good',
+      pc: 'Ryzen™ AI Max PC with 64 GB',
+      body: 'Runs the same model with less room for long chats. The GPU needs about 42 GB of the memory.',
+    },
+    {
+      label: 'Everyday',
+      pc: 'Any PC with 32 GB',
+      body: 'Runs Gemma 4 E4B for questions, documents and shorter jobs, with memory left for your other apps.',
+    },
+  ],
+  link: { label: 'Give the GPU more memory', href: `${DOCS}/guides/ai-providers#give-the-gpu-more-memory` },
+};
+
 // What the agent does in both apps, each with the limit that applies to it:
 // Light mode (16 GB of RAM or less, local model) keeps chat, files, code, the
 // shell and the web but not document search; automations deliver to the
@@ -199,7 +225,7 @@ export const YOUR_PC = {
 export const CAPABILITIES: Bullet[] = [
   {
     title: 'Answers from your documents',
-    body: 'PDFs and notes are indexed on your PC, and with a local model nothing leaves it. Starts switched off on PCs with 16 GB of RAM or less, unless you use a cloud model.',
+    body: 'PDFs, Office files and notes, indexed on your PC. Starts switched off on PCs with 16 GB of RAM or less, unless you use a cloud model.',
   },
   {
     title: 'Works on your files and code',
@@ -223,25 +249,6 @@ export const CAPABILITIES: Bullet[] = [
   },
 ];
 
-// How it is built. Every line is a real property of the system: the GPU and
-// opt-in NPU path through Lemonade, runtime-loaded signed skills, and the
-// shared tool-mixin registry.
-export const ARCHITECTURE: Bullet[] = [
-  {
-    title: 'Your PC does the work',
-    body: 'Models run on your GPU, or on the NPU of a Ryzen™ AI 300-series or newer PC when you choose it, served locally by',
-    link: { label: 'Lemonade', href: 'https://lemonade-server.ai/', emoji: '🍋' },
-  },
-  {
-    title: 'Skills, not more installs',
-    body: 'Small signed packages the agent picks up and puts down while it runs.',
-  },
-  {
-    title: 'Tools snap together',
-    body: 'Files, web, SQL and search: one set every agent composes by name.',
-  },
-];
-
 export interface Demo {
   title: string;
   /** The first message, word for word. */
@@ -254,7 +261,7 @@ export interface Demo {
 // Filmed on GAIA v0.28.2 with Qwen4-35B-A3B on a Strix Halo PC (128 GB); waiting is sped up and labelled in the videos.
 export const DEMOS = {
   title: 'Ask in plain words. Watch it work.',
-  body: 'Two real jobs, done by a local model (Qwen4 35B) on one Ryzen™ AI Max PC with 128 GB of memory. Waiting is sped up, and the videos say by how much.',
+  body: 'Two real jobs, done by a local model (Qwen4 35B) on one Ryzen™ AI Max PC with 128 GB of memory. Waiting is sped up, and the videos say by how much. Smaller PCs run smaller models, which suit shorter jobs.',
   items: [
     {
       title: 'A solar system you can fly through',

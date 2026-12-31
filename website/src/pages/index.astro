@@ -27,7 +27,7 @@ import {
 } from '../data/github';
 // The page's copy lives in data/site.ts so the Markdown copy (/index.md) and
 // /llms.txt say the same thing.
-import { ARCHITECTURE, AUDIENCES, CAPABILITIES, DEMOS, DOCS, HEADLINE, LEDE, NATIVE_AGENT, SUMMARY, WHY, YOUR_PC } from '../data/site';
+import { AUDIENCES, CAPABILITIES, DEMOS, DOCS, HEADLINE, LEDE, NATIVE_AGENT, RECOMMENDED_PC, SUMMARY, WHY, YOUR_PC } from '../data/site';
 
 const repoStats = await getRepoStats();
 const releaseStats = await getReleaseStats();
@@ -83,7 +83,7 @@ const TELEMETRY = [
   <Header />
   <main id="main-content">
     <!-- 1. Hero — what GAIA is, then the one install. -->
-    <section id="install" class="g-shell flex scroll-mt-[66px] flex-col items-center pb-20 pt-[128px] text-center sm:pb-28 sm:pt-[160px]">
+    <section id="install" class="g-shell flex scroll-mt-[66px] flex-col items-center pb-16 pt-[104px] text-center sm:pb-20 sm:pt-[120px]">
       <ul class="animate-g-rise flex flex-wrap justify-center gap-x-7 gap-y-2 font-mono text-[12.5px] uppercase tracking-[0.12em] text-g-faint">
         {TELEMETRY.map((t) => (
           <li>{t.key} <span class="text-g-text">{t.value}</span></li>
@@ -92,46 +92,26 @@ const TELEMETRY = [
 
       <!-- The headline types itself in; the label is what a screen reader hears. -->
       <h1 class="g-h-hero animate-g-rise mt-7 normal-case" style="animation-delay:0.15s" aria-label={`${HEADLINE.lead} ${HEADLINE.accent}`}>
-        <span aria-hidden="true" data-decode class="g-hero-lead block text-balance">{HEADLINE.lead.toUpperCase()}</span>
+        <span aria-hidden="true" data-decode class="g-hero-lead block max-sm:text-balance">{HEADLINE.lead.toUpperCase()}</span>
         <span aria-hidden="true" data-decode class="g-hero-red block whitespace-nowrap text-g-brand">{HEADLINE.accent.toUpperCase()}</span>
       </h1>
 
-      <p class="g-lede animate-g-rise mt-7 max-w-[600px] text-center" style="animation-delay:0.3s">
+      <p class="g-lede animate-g-rise mt-6 max-w-[680px] text-center" style="animation-delay:0.3s">
         {LEDE}
-        Install it below, or <a href="#build" class="prose-link whitespace-nowrap">build your own</a> with a{' '}
+        Install it, or <a href="#build" class="prose-link whitespace-nowrap">build your own</a> with a{' '}
         <a href="#agent-prompt" class="prose-link whitespace-nowrap">ready-to-copy prompt</a>.
       </p>
 
-      <Downloads class="animate-g-rise mt-10 [animation-delay:0.45s]" />
+      <Downloads class="animate-g-rise mt-8 [animation-delay:0.45s]" />
 
       <!-- The next release, for testers: one line under the stable download. -->
       {releaseCandidate && <ReleaseCandidate candidate={releaseCandidate} class="animate-g-rise mt-6 [animation-delay:0.6s]" />}
 
       <!-- What the install does to the machine, said before anyone downloads. -->
-      <ul class="g-reveal mx-auto mt-14 grid w-full max-w-[720px] gap-x-8 gap-y-5 border-t border-g-border pt-8 text-left sm:grid-cols-3">
-        <li>
-          <h3 class="g-label">Runs locally</h3>
-          <p class="g-body mt-1.5 text-[14px]">
-            On Windows, Linux or a Mac with Apple Silicon. Needs 8&nbsp;GB of RAM.
-            No AMD hardware required.
-          </p>
-        </li>
-        <li>
-          <h3 class="g-label">First launch</h3>
-          <p class="g-body mt-1.5 text-[14px]">
-            Downloads about 2.5 to 44&nbsp;GB of models, picked by setup to fit your PC.
-            <a href="#your-pc" class="prose-link whitespace-nowrap">See your PC</a>
-          </p>
-        </li>
-        <li>
-          <h3 class="g-label">Cloud is opt-in</h3>
-          <p class="g-body mt-1.5 text-[14px]">
-            Choose Fireworks AI with your own key and your chat goes to that provider.
-            Documents are still indexed on your PC.
-            <a href={`${DOCS}/guides/ai-providers`} target="_blank" rel="noopener noreferrer" class="prose-link whitespace-nowrap">How providers work</a>
-          </p>
-        </li>
-      </ul>
+      <p class="g-body g-reveal mx-auto mt-10 max-w-[720px] text-[14px]">
+        Needs 8&nbsp;GB of RAM. The first launch downloads about 2.5 to 44&nbsp;GB of models, picked to fit
+        your PC. <a href="#your-pc" class="prose-link whitespace-nowrap">See your PC</a>
+      </p>
     </section>
 
     <!-- Two filmed jobs. No autoplay: nothing downloads until someone presses play. -->
@@ -197,6 +177,21 @@ const TELEMETRY = [
         {YOUR_PC.limits}{' '}
         <a href={YOUR_PC.link.href} target="_blank" rel="noopener noreferrer" class="prose-link whitespace-nowrap">{YOUR_PC.link.label}</a>
       </p>
+
+      <div id="recommended-hardware" class="mt-14 scroll-mt-[86px]">
+        <h3 class="g-h-band g-reveal">{RECOMMENDED_PC.title}</h3>
+        <p class="g-body g-reveal mt-4 max-w-[640px] text-[15px]">{RECOMMENDED_PC.body}</p>
+        <ul class="mt-8 grid gap-[18px] md:grid-cols-3">
+          {RECOMMENDED_PC.items.map((r, i) => (
+            <li class:list={['g-card g-reveal bg-g-bg2 p-[22px]', i === 0 && 'g-corner']}>
+              <p class="g-label">{r.label}</p>
+              <h4 class="mt-2 text-[17px] font-semibold leading-[1.4] text-g-text">{r.pc}</h4>
+              <p class="g-body mt-2 text-[15px]">{r.body}</p>
+            </li>
+          ))}
+        </ul>
+        <a href={RECOMMENDED_PC.link.href} target="_blank" rel="noopener noreferrer" class="g-cta-link g-reveal mt-6">{RECOMMENDED_PC.link.label}<span aria-hidden="true">&rarr;</span></a>
+      </div>
     </section>
 
     <!-- What the GAIA agent can do. -->
@@ -268,13 +263,6 @@ const TELEMETRY = [
           ))}
         </div>
       </div>
-    </section>
-
-    <section id="architecture" class="g-shell g-section scroll-mt-[66px] border-t border-g-border">
-      <h2 class="g-kicker g-reveal mb-10">Under the hood</h2>
-      <ul class="grid gap-x-12 gap-y-10 sm:grid-cols-2 lg:grid-cols-3">
-        {ARCHITECTURE.map((f) => <Feature {...f} />)}
-      </ul>
     </section>
 
     <!-- The terminal install, for people who would rather not click a
