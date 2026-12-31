@@ -1105,12 +1105,12 @@ evaluation chats. A project link identifies a source and grants no file access.
 
 <AccordionGroup>
   <Accordion title="GET /api/my-work">
-    Read the saved projects, watches and card preferences for this profile.
+    Read the saved projects, tasks, watches and card preferences for this profile.
     A new workspace starts at revision zero. An unreadable workspace returns
     **500** with the status `unreadable` and keeps the stored data intact.
 
     ```json
-    {"revision":0,"mode":"personal","projects":[],"watches":[],"dismissed":[],"choices":[]}
+    {"revision":0,"mode":"personal","projects":[],"tasks":[],"watches":[],"dismissed":[],"choices":[]}
     ```
   </Accordion>
 
@@ -1120,7 +1120,8 @@ evaluation chats. A project link identifies a source and grants no file access.
     to `examples` to show starter prompts or `hidden` to hide the cards.
     A successful response includes the next revision.
 
-    A **409** means another window saved first. Keep the draft, fetch the
+    A **409** means another window saved first, or the body left out `tasks`
+    while some are saved. Keep the draft, fetch the
     current workspace and let the user review the differences. **413** means
     the saved JSON would exceed 2,000,000 bytes. **422** indicates an invalid
     record, such as two links to the same answer in one project.

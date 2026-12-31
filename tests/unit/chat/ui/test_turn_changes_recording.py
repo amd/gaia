@@ -93,7 +93,14 @@ def test_non_streaming_turn_hands_back_its_recording(setup):
 
 
 def _relay_to_a_sidecar_that_edits(
-    monkeypatch, api_version, created, deleted, drafts=(), index_only=False, stop=None
+    monkeypatch,
+    api_version,
+    created,
+    deleted,
+    drafts=(),
+    index_only=False,
+    stop=None,
+    lose=None,
 ):
     """Relay the chat to a stand-in sidecar that creates one file and deletes
     another, recording them the way the real one does: on its own thread,
@@ -193,6 +200,12 @@ def _relay_to_a_sidecar_that_edits(
             )
             handler.cancelled.set()
             handler._emit({"type": "status", "message": "Cancelled."})
+            return
+        if lose is not None:
+            lose(
+                handler,
+                fs.snapshots_root() / session_id / changes_turn_id / "manifest.json",
+            )
             return
         relay._dispatch_one(handler, {"type": "final", "answer": "done"})
 
@@ -339,6 +352,43 @@ def test_stop_after_a_write_keeps_the_report_in_creations(
     history = creations(before=None, db=db)
     assert [item.path for item in history.items] == expected
     assert all(item.message_id == answer["id"] for item in history.items)
+
+
+@pytest.mark.parametrize("ending", ["agent lost", "no progress"])
+def test_a_turn_that_breaks_after_a_write_keeps_the_report_in_creations(
+    relayed, monkeypatch, ending
+):
+    from gaia.ui.routers.my_work import creations
+
+    db, session, created, deleted = relayed
+    draft = created.with_name("scratch.md")
+    if ending == "no progress":
+        monkeypatch.setattr(helpers, "_STREAM_TIMEOUT_SECONDS", 1)
+
+    def lose(handler, path):
+        # The recorder died with the agent, so its list is never marked finished.
+        pending = json.loads(path.read_bytes())
+        pending["finished_at"] = None
+        for item in pending["files"]:
+            item.pop("temporary", None)
+        path.write_text(json.dumps(pending), "utf-8")
+        if ending == "no progress":
+            assert handler.cancelled.wait(20)
+            return
+        handler._emit(
+            {"type": "agent_error", "content": "The agent quit.", "fatal": True}
+        )
+
+    _relay_to_a_sidecar_that_edits(
+        monkeypatch, "2.19", created, deleted, [draft], lose=lose
+    )
+    answer = _run_relayed_turn(db, session)
+    summary = answer["turn_summary"]
+    assert "error" not in summary
+    assert "model" in summary and "cost" in summary
+    history = creations(before=None, db=db)
+    assert [item.path for item in history.items] == [str(created), str(draft)]
+    assert history.items[0].message_id == answer["id"]
 
 
 def test_unreadable_file_record_warns_without_losing_the_answer(relayed, monkeypatch):

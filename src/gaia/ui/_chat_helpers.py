@@ -7545,7 +7545,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                 sse_handler.turn_ledger.finish_native_files,
                 recording.session_id,
                 recording.relayed_turn_id,
-                stopped=turn_cancelled,
+                stopped=turn_cancelled or turn_failed or bool(idle_message),
             )
         documents_added, library_notices = await _add_indexed_documents_to_library(
             db, request.session_id, sse_handler, listed_uploads
