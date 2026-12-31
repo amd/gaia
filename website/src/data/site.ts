@@ -24,8 +24,7 @@ export const HEADLINE = { lead: 'An AI agent that runs on', accent: 'your PC' };
 // The hero's second line. It names no other AI tool: a mention of one reads as
 // something the app needs.
 export const LEDE =
-  'It works with your files, documents, code and the web. Your files and chats stay on your PC unless a task ' +
-  'uses the web or you choose a cloud model. No account, no subscription and no other AI tool needed.';
+  'It works with your files, documents, code and the web. No account or subscription needed.';
 
 export const UNIX_INSTALL_COMMAND = 'curl -fsSL https://amd-gaia.ai/install.sh | sh';
 

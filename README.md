@@ -2,7 +2,7 @@
 
 **GAIA** is a free, open-source (MIT) AI agent from AMD that runs **on your own PC**. It works with your files, documents, code and the web, in a desktop app or a terminal, on Windows, macOS (Apple Silicon) and Linux. Models run locally by default, and cloud models are opt-in. Its engine, **gaiacpp**, is one program of under 35 MB that you can embed in your own app, and Python and C++ SDKs let you build your own agents.
 
-No account, no subscription and no other AI tool needed.
+No account or subscription needed.
 
 [![GAIA CLI Tests](https://github.com/amd/gaia/actions/workflows/test_gaia_cli_linux.yml/badge.svg)](https://github.com/amd/gaia/tree/main/tests "Check out our cli tests")
 [![Latest Release](https://img.shields.io/github/v/release/amd/gaia)](https://github.com/amd/gaia/releases/latest "Download the latest release")

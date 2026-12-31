@@ -62,7 +62,14 @@ const STATS = [
 const RECENT_RELEASES = releaseStats.releases.slice(0, 6);
 
 // The strip over the headline. Each one has to stay true for every install.
-const LABELS = ['Free', 'Open Source (MIT)', 'Local', 'Private by design'];
+// `strong` is the bright word; the rest is dimmed.
+const LABELS = [
+  { before: 'Built by ', strong: 'AMD' },
+  { strong: 'Free' },
+  { strong: 'Open Source', after: ' (MIT)' },
+  { strong: 'Local' },
+  { strong: 'Private', after: ' by design' },
+];
 
 ---
 
@@ -79,8 +86,8 @@ const LABELS = ['Free', 'Open Source (MIT)', 'Local', 'Private by design'];
   <main id="main-content">
     <!-- 1. Hero — what GAIA is, then the one install. -->
     <section id="install" class="g-shell flex scroll-mt-[66px] flex-col items-center pb-16 pt-[104px] text-center sm:pb-20 sm:pt-[120px]">
-      <ul class="animate-g-rise flex flex-wrap justify-center gap-x-7 gap-y-2 font-mono text-[12.5px] uppercase tracking-[0.12em] text-g-text">
-        {LABELS.map((label) => <li>{label}</li>)}
+      <ul class="animate-g-rise flex flex-wrap justify-center gap-x-7 gap-y-2 font-mono text-[12.5px] uppercase tracking-[0.12em] text-g-faint">
+        {LABELS.map((l) => <li>{l.before}<span class="text-g-text">{l.strong}</span>{l.after}</li>)}
       </ul>
 
       <!-- The headline types itself in; the label is what a screen reader hears. -->
