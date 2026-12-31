@@ -2665,7 +2665,11 @@ json FileIOTools::doFileEdit(const json& args) {
         if (isSettingsFile(path) && (standsInForHidden(oldStr) || standsInForHidden(newStr))) {
             return editHiddenSettings(path, content, redactConfigSecrets(content, true), oldStr, newStr);
         }
-        const std::string masked = holdsSettingValues(path) && standsInForHidden(newStr) && !standsInForHidden(oldStr)
+        // A literal marker elsewhere in old_string does not supply a value
+        // for another field. Require the same unchanged lines as file_write.
+        const bool addsMarker = holdsSettingValues(path) && standsInForHidden(newStr) &&
+                                !keepsLiteralMarkers(oldStr, newStr);
+        const std::string masked = addsMarker
             ? "The new text has a marker such as [redacted], which stands in for a value hidden from you. Give the real "
               "value, or ask the user to fill it in."
             : maskedSecretReason(path, content, oldStr, newStr);

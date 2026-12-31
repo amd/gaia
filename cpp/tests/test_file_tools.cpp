@@ -3012,6 +3012,24 @@ TEST_F(FileToolsTest, AHiddenValueIsNotLostOnItsWayIntoAnotherFile) {
     }
 }
 
+TEST_F(FileToolsTest, FileEdit_AnExistingMarkerDoesNotPermitAnotherOneInJson) {
+    const auto edit = FileIOTools::fileEdit().callback;
+    const auto example = [](const std::string& label) {
+        return "{\n  \"example\": \"[redacted]\",\n  \"label\": \"" + label + "\"\n}\n";
+    };
+    const auto original = example("summer");
+    const auto path = writeFile("labels.json", original);
+    ASSERT_FALSE(FileIOTools::fileRead().callback({{"path", path}}).contains("error"));
+    for (const char* marker : {"[redacted]", "[hidden]", "[redacted private key]"}) {
+        const auto changed = edit({{"path", path}, {"old_string", original}, {"new_string", example(marker)}});
+        EXPECT_EQ(changed.value("error_type", ""), "redacted_secret") << changed.dump();
+        EXPECT_EQ(readFile(path), original);
+    }
+    const auto good = edit({{"path", path}, {"old_string", original}, {"new_string", example("autumn")}});
+    ASSERT_FALSE(good.contains("error")) << good.dump();
+    EXPECT_EQ(readFile(path), example("autumn"));
+}
+
 TEST_F(FileToolsTest, FileEdit_ANewKeyWithABlankLineReplacesAHiddenOne) {
     const auto body = [](const std::string& text) {
         return "tls: |\n  -----BEGIN RSA PRIVATE KEY-----\n  Proc-Type: 4,ENCRYPTED\n\n  " + text + "\n  -----END RSA PRIVATE KEY-----\n";
