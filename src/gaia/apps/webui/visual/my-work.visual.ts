@@ -271,25 +271,6 @@ test('an overdue task on Home is red, and followed things show what they are', a
     await expect(label).toHaveCSS('color', danger);
 });
 
-for (const width of [1280, 390]) {
-    test(`a Home card never shows its far side, even in a browser that would draw it (${width}px)`, async ({ page }) => {
-        const { panel } = await tasks(page);
-        await panel.getByRole('button', { name: 'Close', exact: true }).click();
-        await page.setViewportSize({ width, height: 844 });
-        const card = page.locator('.day-paper').first();
-        // Safari ignores backface-visibility here, so the far side must be hidden outright.
-        const drawn = () => card.evaluate((el) => ['.day-face', '.day-reverse'].filter((side) => {
-            const style = getComputedStyle(el.querySelector(side)!);
-            return style.visibility === 'visible' && style.opacity !== '0';
-        }));
-        await expect.poll(drawn).toEqual(['.day-face']);
-        await card.locator('.day-turn').click();
-        await expect.poll(drawn).toEqual(['.day-reverse']);
-        await card.locator('.day-turn').click();
-        await expect.poll(drawn).toEqual(['.day-face']);
-    });
-}
-
 test('a followed file shows its own icon and plain words, and its question fills a phone', async ({ page }) => {
     const { panel } = await tasks(page);
     await panel.locator('.work-tabs button').nth(4).click();

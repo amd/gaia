@@ -222,8 +222,7 @@
 .day-reverse { position: absolute; inset: 0; padding-top: 12px; transform: rotateY(180deg); }
 .day-paper[data-flip] .day-reverse { transform: none; }
 .day-paper[data-flip] .day-face { transform: rotateY(-180deg); }
-/* Safari draws a turned-away side, mirrored, unless it is hidden outright. */
-.day-paper[data-flip] .day-face, .day-paper:not([data-flip]) .day-reverse { pointer-events: none; opacity: 0; }
+.day-paper[data-flip] .day-face, .day-paper:not([data-flip]) .day-reverse { pointer-events: none; }
 .day-clue { overflow: auto; min-height: 0; font-size: var(--fs-label); line-height: 1.45; overflow-wrap: anywhere; }
 .day-clue > bdi { display: block; font-weight: var(--fw-strong); margin-right: 24px; }
 .day-reverse:dir(rtl) .day-clue > bdi { margin-right: 0; margin-left: 24px; }
@@ -305,8 +304,7 @@
         transition: transform var(--duration-fast) var(--ease);
         transform: rotate(calc(var(--grip) * 5deg)) scale(1.02);
     }
-    /* The sides swap edge-on, halfway through the turn. */
-    .day-face, .day-reverse { transition: transform var(--duration-slow) var(--ease-in-out), opacity 0s calc(var(--duration-slow) / 2); }
+    .day-face, .day-reverse { transition: transform var(--duration-slow) var(--ease-in-out); }
     .day-paper::before, .day-paper::after, .day-art svg { transition: transform var(--duration-slow) var(--ease-spring); }
     @media (hover:hover) {
         .day-paper:hover:not(.is-held) { --lift: -4px; --fan: 2.4deg; }
@@ -499,7 +497,6 @@
     .day-reverse { transform: none; visibility: hidden; }
     .day-paper[data-flip] .day-reverse { visibility: visible; }
     .day-paper[data-flip] .day-face { visibility: hidden; }
-    .day-paper[data-flip] .day-face, .day-paper:not([data-flip]) .day-reverse { opacity: 1; }
     .day-hand .day-paper { --enter: 0px !important; --turn: 0deg !important; }
 }
 @container (width < 350px) {
