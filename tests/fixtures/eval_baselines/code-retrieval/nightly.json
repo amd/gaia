@@ -1,0 +1,4394 @@
+{
+  "schema": 1,
+  "component": "code",
+  "suite": "nightly",
+  "parts": [
+    "quality",
+    "incremental",
+    "robustness"
+  ],
+  "started_at": "2026-12-26T11:59:35+0000",
+  "environment": {
+    "machine": "X2-LA03-S05-D04",
+    "os": "Windows 11 (10.0.26200)",
+    "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+    "logical_cpus": 32,
+    "ram_gb": 127.1,
+    "python": "3.12.10",
+    "gaia_commit": "9b28df0fc771eefea8751e2b145708cfcad369d5",
+    "gaia_dirty": false,
+    "lemonade_url": "http://localhost:13305/api/v1",
+    "lemonade_version": "2026.51.5",
+    "embedding_model": "user.embeddinggemma-300m-GGUF"
+  },
+  "config": {
+    "search_depth": 200,
+    "file_ks": [
+      1,
+      5,
+      10
+    ],
+    "symbol_ks": [
+      5,
+      10
+    ],
+    "seed": 20260930,
+    "max_repo_chunks": 20000,
+    "nightly_max_chunks": 20000
+  },
+  "quality": {
+    "queries": [
+      {
+        "id": "genericmappingtools__pygmt-4342",
+        "source": "swe-rebench",
+        "repo": "GenericMappingTools/pygmt",
+        "base_commit": "8ce833df76c9ff5034aca30404942f049af7e188",
+        "created_at": "2026-01-12 03:26:55",
+        "query_chars": 2138,
+        "gold": {
+          "files": [
+            "pygmt/src/config.py"
+          ],
+          "symbols": [
+            "pygmt/src/config.py::config",
+            "pygmt/src/config.py::config.__init__"
+          ],
+          "created_files": [],
+          "not_in_index": []
+        },
+        "index": {
+          "seconds": 66.76,
+          "files_reparsed": 420,
+          "chunks": 3150,
+          "chunks_dropped": 0
+        },
+        "semantic": {
+          "seconds": 0.058,
+          "top_files": [
+            "doc/changes.md",
+            "pygmt/__init__.py",
+            "examples/tutorials/advanced/configuration.py",
+            "doc/overview.md",
+            "examples/intro/01_first_figure.py",
+            "examples/intro/03_figure_element.py",
+            "doc/contributing.md",
+            "CONTRIBUTING.md",
+            "doc/ecosystem.md",
+            "doc/install.md"
+          ],
+          "top_symbols": [
+            "pygmt/figure.py::Figure",
+            "pygmt/tests/test_session_management.py::_gmt_func_wrapper",
+            "pygmt/figure.py::Figure.savefig",
+            "pygmt/tests/test_figure.py::test_figure_savefig_ps_extension",
+            "pygmt/src/psconvert.py::psconvert",
+            "pygmt/tests/test_psconvert.py::test_psconvert_invalid_prefix"
+          ],
+          "files": {
+            "recall@1": 0.0,
+            "recall@5": 0.0,
+            "recall@10": 0.0,
+            "rr": 0.0
+          },
+          "symbols": {
+            "recall@5": 0.0,
+            "recall@10": 0.0,
+            "rr": 0.0
+          }
+        },
+        "lexical": {
+          "seconds": 1.948,
+          "identifiers": [
+            "config",
+            "PS_CONVERT",
+            "home",
+            "basemap",
+            "savefig",
+            "map",
+            "png",
+            "verbose",
+            "traceback",
+            "session",
+            "options",
+            "psconvert",
+            "Ghostscript",
+            "executable",
+            "full",
+            "dev",
+            "null",
+            "successful",
+            "end",
+            "docs",
+            "generic",
+            "PyGMT"
+          ],
+          "top_files": [
+            "doc/changes.md",
+            "doc/contributing.md",
+            "pygmt/figure.py",
+            "pygmt/tests/test_figure.py",
+            "pygmt/clib/session.py",
+            "pygmt/src/psconvert.py",
+            "pygmt/tests/test_session_management.py",
+            "pygmt/helpers/decorators.py",
+            "README.md",
+            "doc/install.md"
+          ],
+          "top_symbols": [
+            "pygmt/src/psconvert.py::psconvert",
+            "pygmt/figure.py::Figure.savefig",
+            "pygmt/figure.py::Figure",
+            "pygmt/src/grd2cpt.py::grd2cpt",
+            "pygmt/src/makecpt.py::makecpt",
+            "pygmt/tests/test_figure.py::test_figure_savefig",
+            "pygmt/src/select.py::select",
+            "pygmt/src/subplot.py::subplot",
+            "pygmt/tests/test_which.py::test_which_nonascii_path",
+            "pygmt/src/grdtrack.py::grdtrack"
+          ],
+          "files": {
+            "recall@1": 0.0,
+            "recall@5": 0.0,
+            "recall@10": 0.0,
+            "rr": 0.05
+          },
+          "symbols": {
+            "recall@5": 0.0,
+            "recall@10": 0.0,
+            "rr": 0.047619047619047616
+          }
+        }
+      },
+      {
+        "id": "copier-org__copier-2646",
+        "source": "swe-rebench",
+        "repo": "copier-org/copier",
+        "base_commit": "e05ddfec08bc580d3e7b6a2a3e7cb18b6c761ba5",
+        "created_at": "2026-04-30 11:21:38",
+        "query_chars": 967,
+        "gold": {
+          "files": [
+            "copier/_template.py",
+            "copier/_vcs.py"
+          ],
+          "symbols": [
+            "copier/_template.py::Template._cleanup",
+            "copier/_template.py::Template",
+            "copier/_template.py::Template._temp_clone",
+            "copier/_template.py::Template.local_abspath",
+            "copier/_vcs.py::clone"
+          ],
+          "created_files": [],
+          "not_in_index": []
+        },
+        "index": {
+          "seconds": 34.05,
+          "files_reparsed": 144,
+          "chunks": 1841,
+          "chunks_dropped": 0
+        },
+        "semantic": {
+          "seconds": 0.04,
+          "top_files": [
+            "docs/updating.md",
+            "docs/configuring.md",
+            "CHANGELOG.md",
+            "README.md",
+            "docs/generating.md",
+            "copier/_cli.py",
+            "tests/test_subdirectory.py",
+            "tests/test_dirty_local.py",
+            "CONTRIBUTING.md",
+            "mkdocs.yml"
+          ],
+          "top_symbols": [
+            "copier/_cli.py::CopierUpdateSubApp",
+            "tests/test_subdirectory.py::test_update_subdirectory",
+            "tests/test_dirty_local.py::test_update",
+            "tests/test_updatediff.py::test_update_deleted_path_not_used_as_pattern",
+            "tests/test_updatediff.py::test_updatediff",
+            "tests/test_cleanup.py::test_cleanup",
+            "copier/_main.py::Worker",
+            "tests/test_cli.py::test_update_help",
+            "tests/test_subdirectory.py::test_subdirectory_path_outside_template_root_on_update_raises_error",
+            "tests/test_output.py::test_messages_with_included_text"
+          ],
+          "files": {
+            "recall@1": 0.0,
+            "recall@5": 0.0,
+            "recall@10": 0.0,
+            "rr": 0.0
+          },
+          "symbols": {
+            "recall@5": 0.0,
+            "recall@10": 0.0,
+            "rr": 0.0
+          }
+        },
+        "lexical": {
+          "seconds": 0.263,
+          "identifiers": [
+            "console",
+            "update",
+            "_vcs",
+            "clone"
+          ],
+          "top_files": [
+            "docs/updating.md",
+            "tests/test_vcs.py",
+            "CHANGELOG.md",
+            "tests/test_updatediff.py",
+            "copier/_template.py",
+            "copier/_cli.py",
+            "copier/_main.py",
+            "tests/test_symlinks.py",
+            "copier/_vcs.py",
+            "docs/faq.md"
+          ],
+          "top_symbols": [
+            "copier/_vcs.py::clone",
+            "tests/test_vcs.py::test_update_using_local_source_path_with_tilde",
+            "tests/test_updatediff.py::test_commit_hooks_respected",
+            "tests/test_vcs.py::test_shallow_clone",
+            "tests/test_updatediff.py::test_update_preserves_exec_bit_authored_on_unix",
+            "copier/_main.py::Worker._apply_update",
+            "copier/_template.py::Template._temp_clone",
+            "copier/_template.py::Template.local_abspath",
+            "tests/test_symlinks.py::test_resolve_relative_symlink_outside_template_root_raises_error",
+            "tests/test_vcs.py::test_local_clone"
+          ],
+          "files": {
+            "recall@1": 0.0,
+            "recall@5": 0.5,
+            "recall@10": 1.0,
+            "rr": 0.2
+          },
+          "symbols": {
+            "recall@5": 0.2,
+            "recall@10": 0.6,
+            "rr": 1.0
+          }
+        }
+      },
+      {
+        "id": "nolar__kopf-1225",
+        "source": "swe-rebench",
+        "repo": "nolar/kopf",
+        "base_commit": "5c55b89a16354595239234a12fb439db4195f9e0",
+        "created_at": "2026-01-30 16:28:51",
+        "query_chars": 4565,
+        "gold": {
+          "files": [
+            "kopf/_core/reactor/observation.py"
+          ],
+          "symbols": [
+            "kopf/_core/reactor/observation.py::revise_namespaces",
+            "kopf/_core/reactor/observation.py::is_deleted"
+          ],
+          "created_files": [],
+          "not_in_index": []
+        },
+        "index": {
+          "seconds": 83.14,
+          "files_reparsed": 371,
+          "chunks": 4975,
+          "chunks_dropped": 0
+        },
+        "semantic": {
+          "seconds": 0.048,
+          "top_files": [
+            "docs/troubleshooting.rst",
+            "docs/continuity.rst",
+            "README.md",
+            "docs/handlers.rst",
+            "examples/13-hooks/README.md",
+            "docs/scopes.rst",
+            "docs/walkthrough/starting.rst",
+            "docs/concepts.rst",
+            "examples/01-minimal/README.md",
+            "examples/05-handlers/README.md"
+          ],
+          "top_symbols": [
+            "examples/11-filtering-handlers/test_example_11.py::test_handler_filtering",
+            "tests/handling/test_cause_handling.py::test_delete",
+            "examples/09-testing/test_example_09.py::test_resource_lifecycle",
+            "examples/10-builtins/example.py::pod_in_sight",
+            "examples/10-builtins/example.py::pod_killer",
+            "kopf/_cogs/aiokits/aioenums.py::FlagSetter",
+            "tests/handling/test_multistep.py::test_2nd_step_finishes_the_handlers",
+            "tests/orchestration/test_task_adjustments.py::test_cluster_tasks_continue_running_on_namespace_deletion",
+            "kopf/_core/reactor/observation.py::namespace_observer",
+            "examples/12-embedded/example.py::KopfExample"
+          ],
+          "files": {
+            "recall@1": 0.0,
+            "recall@5": 0.0,
+            "recall@10": 0.0,
+            "rr": 0.020833333333333332
+          },
+          "symbols": {
+            "recall@5": 0.0,
+            "recall@10": 0.0,
+            "rr": 0.0
+          }
+        },
+        "lexical": {
+          "seconds": 1.809,
+          "identifiers": [
+            "threading",
+            "logging",
+            "actions",
+            "loggers",
+            "create",
+            "kopfexamples",
+            "create_fn",
+            "kwargs",
+            "CREATED",
+            "delete",
+            "delete_fn",
+            "sleep",
+            "DELETED",
+            "startup",
+            "ignore",
+            "configure",
+            "OperatorSettings",
+            "posting",
+            "level",
+            "DEBUG",
+            "debug",
+            "verbose",
+            "quiet",
+            "log_format",
+            "LogFormat",
+            "PLAIN",
+            "JSON",
+            "log_refkey",
+            "log_prefix",
+            "kopf_thread",
+            "run",
+            "namespaces",
+            "main",
+            "getLogger"
+          ],
+          "top_files": [
+            "kopf/_core/actions/loggers.py",
+            "tests/logging/test_configuration.py",
+            "kopf/cli.py",
+            "docs/configuration.rst",
+            "tests/conftest.py",
+            "kopf/_core/reactor/running.py",
+            "examples/12-embedded/example.py",
+            "kopf/_core/reactor/processing.py",
+            "docs/admission.rst",
+            "docs/embedding.rst"
+          ],
+          "top_symbols": [
+            "kopf/_core/actions/loggers.py::configure",
+            "kopf/cli.py::logging_options.wrapper",
+            "kopf/_core/actions/loggers.py::make_formatter",
+            "tests/logging/test_configuration.py::test_levels",
+            "kopf/_core/reactor/running.py::spawn_tasks",
+            "tests/logging/test_configuration.py::test_formatter_nonprefixed_text",
+            "tests/logging/test_configuration.py::test_formatter_prefixed_text",
+            "kopf/_core/reactor/processing.py::process_resource_event",
+            "tests/logging/test_configuration.py::test_formatter_nonprefixed_json",
+            "tests/logging/test_configuration.py::test_formatter_prefixed_json"
+          ],
+          "files": {
+            "recall@1": 0.0,
+            "recall@5": 0.0,
+            "recall@10": 0.0,
+            "rr": 0.06666666666666667
+          },
+          "symbols": {
+            "recall@5": 0.0,
+            "recall@10": 0.0,
+            "rr": 0.0058823529411764705
+          }
+        }
+      },
+      {
+        "id": "pallets__click-3239",
+        "source": "swe-rebench",
+        "repo": "pallets/click",
+        "base_commit": "60cad4ad6583bf885c62d6f4597f3555d1ee1a0f",
+        "created_at": "2026-03-02 07:53:49",
+        "query_chars": 3299,
+        "gold": {
+          "files": [
+            "CHANGES.rst",
+            "docs/options.md",
+            "src/click/core.py"
+          ],
+          "symbols": [
+            "src/click/core.py::Option.get_default"
+          ],
+          "created_files": [],
+          "not_in_index": []
+        },
+        "index": {
+          "seconds": 55.97,
+          "files_reparsed": 116,
+          "chunks": 3201,
+          "chunks_dropped": 0
+        },
+        "semantic": {
+          "seconds": 0.1,
+          "top_files": [
+            "CHANGES.rst",
+            "docs/options.md",
+            "docs/documentation.md",
+            "tests/test_options.py",
+            "tests/test_defaults.py",
+            "tests/test_basic.py",
+            "docs/prompts.md",
+            "pyproject.toml",
+            "tests/test_termui.py",
+            "docs/support-multiple-versions.md"
+          ],
+          "top_symbols": [
+            "tests/test_options.py::test_flag_value_on_option_with_zero_or_one_args",
+            "tests/test_options.py::test_show_default_boolean_flag_name",
+            "tests/test_options.py::test_flag_value_and_default",
+            "tests/test_options.py::test_show_true_default_boolean_flag_value",
+            "tests/test_defaults.py::test_multiple_flag_default",
+            "tests/test_basic.py::test_boolean_flag",
+            "tests/test_defaults.py::test_flag_default_map",
+            "tests/test_options.py::test_non_flag_with_non_negatable_default",
+            "tests/test_options.py::test_hide_false_default_boolean_flag_value",
+            "tests/test_termui.py::test_flag_value_prompt"
+          ],
+          "files": {
+            "recall@1": 0.3333333333333333,
+            "recall@5": 0.6666666666666666,
+            "recall@10": 0.6666666666666666,
+            "rr": 1.0
+          },
+          "symbols": {
+            "recall@5": 0.0,
+            "recall@10": 0.0,
+            "rr": 0.023809523809523808
+          }
+        },
+        "lexical": {
+          "seconds": 0.55,
+          "identifiers": [
+            "foo",
+            "without",
+            "Disable",
+            "flag_value",
+            "show_default"
+          ],
+          "top_files": [
+            "tests/test_options.py",
+            "src/click/core.py",
+            "CHANGES.rst",
+            "tests/test_termui.py",
+            "tests/test_basic.py",
+            "tests/test_defaults.py",
+            "docs/options.md",
+            "tests/test_context.py",
+            "src/click/termui.py",
+            "tests/test_formatting.py"
+          ],
+          "top_symbols": [
+            "tests/test_options.py::test_flag_value_and_default",
+            "src/click/core.py::Option.__init__",
+            "src/click/core.py::Option",
+            "tests/test_options.py::test_custom_type_flag_value_dual_options",
+            "tests/test_options.py::test_custom_type_flag_value_standalone_option",
+            "tests/test_options.py::test_envvar_string_flag_value",
+            "src/click/core.py::Option.consume_value",
+            "src/click/core.py::Option.get_help_extra",
+            "tests/test_options.py::test_callable_flag_value_not_instantiated",
+            "tests/test_options.py::test_callable_flag_value_get_default_override"
+          ],
+          "files": {
+            "recall@1": 0.0,
+            "recall@5": 0.6666666666666666,
+            "recall@10": 1.0,
+            "rr": 0.5
+          },
+          "symbols": {
+            "recall@5": 0.0,
+            "recall@10": 0.0,
+            "rr": 0.03225806451612903
+          }
+        }
+      },
+      {
+        "id": "pydata__xarray-4687",
+        "source": "swebench-verified",
+        "repo": "pydata/xarray",
+        "base_commit": "d3b6aa6d8b997df115a53c001d00222a0f92f63a",
+        "created_at": null,
+        "query_chars": 3990,
+        "gold": {
+          "files": [
+            "xarray/core/computation.py"
+          ],
+          "symbols": [
+            "xarray/core/computation.py::where"
+          ],
+          "created_files": [],
+          "not_in_index": []
+        },
+        "index": {
+          "seconds": 240.23,
+          "files_reparsed": 232,
+          "chunks": 12039,
+          "chunks_dropped": 0
+        },
+        "semantic": {
+          "seconds": 0.08,
+          "top_files": [
+            "xarray/core/computation.py",
+            "xarray/tests/test_computation.py",
+            "xarray/tests/test_dataset.py",
+            "xarray/core/common.py",
+            "xarray/tests/test_units.py",
+            "xarray/tests/test_options.py",
+            "xarray/tests/test_sparse.py",
+            "doc/user-guide/indexing.rst",
+            "doc/whats-new.rst",
+            "doc/user-guide/computation.rst"
+          ],
+          "top_symbols": [
+            "xarray/core/computation.py::where",
+            "xarray/tests/test_computation.py::test_where",
+            "xarray/tests/test_dataset.py::TestDataset.test_where",
+            "xarray/core/common.py::DataWithCoords.where",
+            "xarray/tests/test_units.py::TestDataArray.test_where",
+            "xarray/tests/test_units.py::test_where_dataarray",
+            "xarray/tests/test_options.py::TestAttrRetention",
+            "xarray/tests/test_sparse.py::TestSparseDataArrayAndDataset.test_where",
+            "xarray/tests/test_units.py::test_where_dataset",
+            "xarray/tests/test_dataset.py::TestDataset.test_where_drop"
+          ],
+          "files": {
+            "recall@1": 1.0,
+            "recall@5": 1.0,
+            "recall@10": 1.0,
+            "rr": 1.0
+          },
+          "symbols": {
+            "recall@5": 1.0,
+            "recall@10": 1.0,
+            "rr": 1.0
+          }
+        },
+        "lexical": {
+          "seconds": 1.695,
+          "identifiers": [
+            "ones",
+            "int8",
+            "test1",
+            "test2",
+            "data2",
+            "foo",
+            "bar",
+            "shows",
+            "apply_ufunc",
+            "keep_attrs",
+            "int64",
+            "show_versions",
+            "UTF",
+            "LC_ALL",
+            "libhdf5",
+            "netCDF4",
+            "h5netcdf",
+            "h5py",
+            "nc_time_axis",
+            "PseudoNetCDF"
+          ],
+          "top_files": [
+            "xarray/tests/test_backends.py",
+            "doc/whats-new.rst",
+            "xarray/tests/test_dataset.py",
+            "xarray/core/dataset.py",
+            "xarray/tests/test_accessor_str.py",
+            "doc/user-guide/io.rst",
+            "xarray/tests/test_dataarray.py",
+            "xarray/util/print_versions.py",
+            "xarray/tests/test_computation.py",
+            "xarray/tests/test_variable.py"
+          ],
+          "top_symbols": [
+            "xarray/tests/test_accessor_str.py::test_split_comma",
+            "xarray/tests/test_accessor_str.py::test_split_whitespace",
+            "xarray/tests/test_backends.py::TestDask.test_attrs_mfdataset",
+            "xarray/tests/test_backends.py::TestDask.test_open_mfdataset_attrs_file",
+            "xarray/tests/test_backends.py::TestDask.test_open_mfdataset_attrs_file_path",
+            "xarray/util/print_versions.py::show_versions",
+            "xarray/tests/test_accessor_str.py::test_partition_comma",
+            "xarray/tests/test_accessor_str.py::test_partition_whitespace",
+            "xarray/core/accessor_str.py::StringAccessor.split",
+            "xarray/core/dataset.py::Dataset.to_netcdf"
+          ],
+          "files": {
+            "recall@1": 0.0,
+            "recall@5": 0.0,
+            "recall@10": 0.0,
+            "rr": 0.0625
+          },
+          "symbols": {
+            "recall@5": 0.0,
+            "recall@10": 0.0,
+            "rr": 0.012195121951219513
+          }
+        }
+      },
+      {
+        "id": "pydata__xarray-6938",
+        "source": "swebench-verified",
+        "repo": "pydata/xarray",
+        "base_commit": "c4e40d991c28be51de9ac560ce895ac7f9b14924",
+        "created_at": null,
+        "query_chars": 2978,
+        "gold": {
+          "files": [
+            "xarray/core/dataset.py",
+            "xarray/core/variable.py"
+          ],
+          "symbols": [
+            "xarray/core/dataset.py::Dataset.swap_dims",
+            "xarray/core/variable.py::Variable.to_base_variable",
+            "xarray/core/variable.py::Variable.to_index_variable",
+            "xarray/core/variable.py::Variable.to_index",
+            "xarray/core/variable.py::IndexVariable.to_index_variable",
+            "xarray/core/variable.py::IndexVariable.to_index",
+            "xarray/core/variable.py::IndexVariable.level_names",
+            "xarray/core/variable.py::IndexVariable.name"
+          ],
+          "created_files": [],
+          "not_in_index": []
+        },
+        "index": {
+          "seconds": 253.17,
+          "files_reparsed": 191,
+          "chunks": 12997,
+          "chunks_dropped": 0
+        },
+        "semantic": {
+          "seconds": 0.074,
+          "top_files": [
+            "xarray/tests/test_dataset.py",
+            "xarray/core/dataset.py",
+            "xarray/core/dataarray.py",
+            "doc/user-guide/data-structures.rst",
+            "doc/whats-new.rst",
+            "xarray/tests/test_dataarray.py",
+            "doc/howdoi.rst",
+            "doc/user-guide/reshaping.rst",
+            "design_notes/flexible_indexes_notes.md",
+            "doc/user-guide/indexing.rst"
+          ],
+          "top_symbols": [
+            "xarray/tests/test_dataset.py::TestDataset",
+            "xarray/core/dataset.py::Dataset.swap_dims",
+            "xarray/tests/test_dataset.py::TestDataset.test_swap_dims",
+            "xarray/core/dataset.py::Dataset",
+            "xarray/core/dataarray.py::DataArray",
+            "xarray/core/dataarray.py::DataArray.swap_dims",
+            "xarray/tests/test_dataarray.py::TestDataArray",
+            "xarray/tests/test_dataarray.py::TestDataArray.test_swap_dims",
+            "xarray/tests/test_dataset.py::TestDataset.test_rename_dims",
+            "xarray/core/dataset.py::Dataset.rename_dims"
+          ],
+          "files": {
+            "recall@1": 0.0,
+            "recall@5": 0.5,
+            "recall@10": 0.5,
+            "rr": 0.5
+          },
+          "symbols": {
+            "recall@5": 0.125,
+            "recall@10": 0.125,
+            "rr": 0.5
+          }
+        },
+        "lexical": {
+          "seconds": 2.226,
+          "identifiers": [
+            "data_vars",
+            "random",
+            "rand",
+            "lev",
+            "coord",
+            "swap_dims",
+            "ds2",
+            "rename_dims",
+            "reset_index",
+            "reset_coords",
+            "appears",
+            "applied",
+            "although",
+            "otherwise",
+            "INSTALLED",
+            "VERSIONS",
+            "commit",
+            "packaged",
+            "conda",
+            "forge",
+            "Mar",
+            "bit",
+            "bits",
+            "Windows",
+            "release"
+          ],
+          "top_files": [
+            "doc/whats-new.rst",
+            "xarray/core/dataset.py",
+            "xarray/tests/test_dataset.py",
+            "xarray/core/dataarray.py",
+            "xarray/tests/test_dataarray.py",
+            "xarray/tests/test_units.py",
+            "xarray/tests/test_dask.py",
+            "xarray/tests/test_backends.py",
+            "doc/contributing.rst",
+            "xarray/tests/test_concat.py"
+          ],
+          "top_symbols": [
+            "xarray/core/combine.py::combine_by_coords",
+            "xarray/core/dataset.py::Dataset",
+            "xarray/util/print_versions.py::get_sys_info",
+            "xarray/tests/test_dask.py::TestDataArrayAndDataset.test_concat_loads_variables",
+            "xarray/core/parallel.py::map_blocks",
+            "xarray/tests/test_combine.py::TestCombineDatasetsbyCoords.test_combine_leaving_bystander_dimensions",
+            "xarray/core/concat.py::concat",
+            "xarray/backends/api.py::open_mfdataset",
+            "xarray/tests/test_merge.py::TestMergeMethod.test_merge",
+            "xarray/tests/test_units.py::TestDataset.test_content_manipulation"
+          ],
+          "files": {
+            "recall@1": 0.0,
+            "recall@5": 0.5,
+            "recall@10": 0.5,
+            "rr": 0.5
+          },
+          "symbols": {
+            "recall@5": 0.0,
+            "recall@10": 0.0,
+            "rr": 0.09090909090909091
+          }
+        }
+      },
+      {
+        "id": "pydata__xarray-7233",
+        "source": "swebench-verified",
+        "repo": "pydata/xarray",
+        "base_commit": "51d37d1be95547059251076b3fadaa317750aab3",
+        "created_at": null,
+        "query_chars": 1816,
+        "gold": {
+          "files": [
+            "xarray/core/rolling.py"
+          ],
+          "symbols": [
+            "xarray/core/rolling.py::Coarsen.construct"
+          ],
+          "created_files": [],
+          "not_in_index": []
+        },
+        "index": {
+          "seconds": 225.07,
+          "files_reparsed": 116,
+          "chunks": 13562,
+          "chunks_dropped": 0
+        },
+        "semantic": {
+          "seconds": 0.065,
+          "top_files": [
+            "xarray/tests/test_coarsen.py",
+            "xarray/core/rolling.py",
+            "design_notes/flexible_indexes_notes.md",
+            "doc/user-guide/computation.rst",
+            "xarray/core/dataarray.py",
+            "doc/user-guide/reshaping.rst",
+            "xarray/core/combine.py",
+            "xarray/core/common.py",
+            "xarray/core/dataset.py",
+            "doc/whats-new.rst"
+          ],
+          "top_symbols": [
+            "xarray/tests/test_coarsen.py::test_coarsen_construct",
+            "xarray/core/rolling.py::Coarsen.construct",
+            "xarray/core/rolling.py::Coarsen",
+            "xarray/core/dataarray.py::DataArray.coarsen",
+            "xarray/tests/test_coarsen.py::test_coarsen_coords",
+            "xarray/core/dataarray.py::DataArray",
+            "xarray/core/combine.py::combine_by_coords",
+            "xarray/core/common.py::DataWithCoords",
+            "xarray/core/dataset.py::Dataset.coarsen",
+            "xarray/core/common.py::DataWithCoords.assign_coords"
+          ],
+          "files": {
+            "recall@1": 0.0,
+            "recall@5": 1.0,
+            "recall@10": 1.0,
+            "rr": 0.5
+          },
+          "symbols": {
+            "recall@5": 1.0,
+            "recall@10": 1.0,
+            "rr": 0.5
+          }
+        },
+        "lexical": {
+          "seconds": 1.324,
+          "identifiers": [
+            "assign_coords",
+            "day",
+            "to_dataset",
+            "Dimensions",
+            "Coordinates",
+            "int64",
+            "Data",
+            "coarsen",
+            "construct",
+            "month",
+            "Coarsen",
+            "main",
+            "blank_template",
+            "ipynb",
+            "GitHub"
+          ],
+          "top_files": [
+            "doc/whats-new.rst",
+            "xarray/core/dataset.py",
+            "xarray/core/dataarray.py",
+            "xarray/tests/test_dataset.py",
+            "xarray/core/common.py",
+            "xarray/core/rolling.py",
+            "xarray/core/_aggregations.py",
+            "doc/api.rst",
+            "xarray/tests/test_dataarray.py",
+            "xarray/core/combine.py"
+          ],
+          "top_symbols": [
+            "xarray/core/combine.py::combine_by_coords",
+            "xarray/core/common.py::DataWithCoords.assign_coords",
+            "xarray/core/rolling.py::Coarsen.construct",
+            "xarray/tests/test_coarsen.py::test_coarsen_construct",
+            "xarray/core/dataset.py::Dataset.copy",
+            "xarray/core/common.py::full_like",
+            "xarray/core/dataset.py::Dataset.interp",
+            "xarray/core/merge.py::merge",
+            "xarray/core/common.py::DataWithCoords.pipe",
+            "xarray/core/dataarray.py::DataArray.reset_coords"
+          ],
+          "files": {
+            "recall@1": 0.0,
+            "recall@5": 0.0,
+            "recall@10": 1.0,
+            "rr": 0.16666666666666666
+          },
+          "symbols": {
+            "recall@5": 1.0,
+            "recall@10": 1.0,
+            "rr": 0.3333333333333333
+          }
+        }
+      },
+      {
+        "id": "pylint-dev__pylint-4970",
+        "source": "swebench-verified",
+        "repo": "pylint-dev/pylint",
+        "base_commit": "40cc2ffd7887959157aaf469e09585ec2be7f528",
+        "created_at": null,
+        "query_chars": 618,
+        "gold": {
+          "files": [
+            "pylint/checkers/similar.py"
+          ],
+          "symbols": [
+            "pylint/checkers/similar.py::Similar.run"
+          ],
+          "created_files": [],
+          "not_in_index": []
+        },
+        "index": {
+          "seconds": 163.94,
+          "files_reparsed": 1380,
+          "chunks": 9309,
+          "chunks_dropped": 0
+        },
+        "semantic": {
+          "seconds": 0.065,
+          "top_files": [
+            "doc/faq.rst",
+            "tests/lint/unittest_lint.py",
+            "pylint/checkers/similar.py",
+            "tests/test_self.py",
+            "doc/whatsnew/2.4.rst",
+            "pylint/checkers/imports.py",
+            "doc/whatsnew/2.1.rst",
+            "doc/development_guide/contribute.rst",
+            "doc/whatsnew/1.8.rst",
+            "tests/checkers/unittest_similar.py"
+          ],
+          "top_symbols": [
+            "tests/lint/unittest_lint.py::test_disable_similar",
+            "pylint/checkers/similar.py::SimilarChecker",
+            "tests/test_self.py::TestRunTC.test_duplicate_code_raw_strings",
+            "pylint/checkers/similar.py::SimilarChecker.close",
+            "pylint/checkers/similar.py::Similar",
+            "tests/test_self.py::TestRunTC.test_pylintrc_plugin_duplicate_options",
+            "pylint/checkers/imports.py::ImportsChecker._check_same_line_imports",
+            "tests/test_self.py::TestRunTC",
+            "tests/checkers/unittest_similar.py::test_multiline_imports",
+            "tests/checkers/unittest_similar.py::test_lines_without_meaningful_content_do_not_trigger_similarity"
+          ],
+          "files": {
+            "recall@1": 0.0,
+            "recall@5": 1.0,
+            "recall@10": 1.0,
+            "rr": 0.3333333333333333
+          },
+          "symbols": {
+            "recall@5": 0.0,
+            "recall@10": 0.0,
+            "rr": 0.0
+          }
+        },
+        "lexical": {
+          "seconds": 0.433,
+          "identifiers": [
+            "min",
+            "similarity",
+            "max",
+            "length",
+            "R0801",
+            "flake8"
+          ],
+          "top_files": [
+            "pylint/checkers/similar.py",
+            "pylint/checkers/base.py",
+            "tests/functional/c/consider/consider_using_min_max_builtin.py",
+            "tests/functional/c/consider/consider_using_min_max_builtin.txt",
+            "pylint/checkers/refactoring/refactoring_checker.py",
+            "pylint/extensions/code_style.py",
+            "pylint/checkers/typecheck.py",
+            "pylint/checkers/design_analysis.py",
+            "pylint/checkers/format.py",
+            "doc/whatsnew/1.8.rst"
+          ],
+          "top_symbols": [
+            "pylint/checkers/similar.py::SimilarChecker",
+            "pylint/checkers/refactoring/refactoring_checker.py::RefactoringChecker._check_consider_using_min_max_builtin",
+            "pylint/checkers/design_analysis.py::MisdesignChecker",
+            "pylint/checkers/refactoring/refactoring_checker.py::RefactoringChecker",
+            "pylint/extensions/code_style.py::CodeStyleChecker",
+            "pylint/extensions/docparams.py::DocstringParameterChecker.visit_functiondef",
+            "pylint/checkers/format.py::FormatChecker",
+            "pylint/checkers/base.py::NameChecker.leave_module",
+            "pylint/checkers/base.py::DocStringChecker",
+            "pylint/extensions/code_style.py::CodeStyleChecker._check_consider_using_assignment_expr"
+          ],
+          "files": {
+            "recall@1": 1.0,
+            "recall@5": 1.0,
+            "recall@10": 1.0,
+            "rr": 1.0
+          },
+          "symbols": {
+            "recall@5": 0.0,
+            "recall@10": 0.0,
+            "rr": 0.0
+          }
+        }
+      },
+      {
+        "id": "pylint-dev__pylint-6528",
+        "source": "swebench-verified",
+        "repo": "pylint-dev/pylint",
+        "base_commit": "273a8b25620467c1e5686aa8d2a1dbb8c02c78d0",
+        "created_at": null,
+        "query_chars": 2359,
+        "gold": {
+          "files": [
+            "pylint/lint/expand_modules.py",
+            "pylint/lint/pylinter.py"
+          ],
+          "symbols": [
+            "pylint/lint/expand_modules.py::expand_modules",
+            "pylint/lint/pylinter.py::PyLinter._discover_files"
+          ],
+          "created_files": [],
+          "not_in_index": []
+        },
+        "index": {
+          "seconds": 182.4,
+          "files_reparsed": 1745,
+          "chunks": 11879,
+          "chunks_dropped": 0
+        },
+        "semantic": {
+          "seconds": 0.067,
+          "top_files": [
+            "doc/faq.rst",
+            "doc/user_guide/run.rst",
+            "doc/whatsnew/2.13.rst",
+            "tests/regrtest_data/import_package_subpackage_module.py",
+            "doc/development_guide/contribute.rst",
+            "doc/whatsnew/1.7.rst",
+            ".pyenchant_pylint_custom_dict.txt",
+            "doc/conf.py",
+            "doc/whatsnew/1.6.rst",
+            "pylint/lint/__init__.py"
+          ],
+          "top_symbols": [
+            "tests/test_similar.py::TestSimilarCodeChecker._run_pylint",
+            "tests/test_self.py::TestRunTC",
+            "tests/test_similar.py::TestSimilarCodeChecker.test_ignore_imports",
+            "tests/test_self.py::TestRunTC.test_wrong_import_position_when_others_disabled",
+            "tests/test_self.py::TestRunTC.test_pylintrc_comments_in_values",
+            "tests/test_self.py::TestRunTC.test_regex_paths_csv_validator",
+            "pylint/lint/pylinter.py::PyLinter",
+            "tests/test_similar.py::TestSimilarCodeChecker",
+            "tests/test_self.py::TestRunTC.test_do_not_import_files_from_local_directory_with_pythonpath",
+            "tests/test_self.py::TestRunTC.test_do_not_import_files_from_local_directory"
+          ],
+          "files": {
+            "recall@1": 0.0,
+            "recall@5": 0.0,
+            "recall@10": 0.0,
+            "rr": 0.03125
+          },
+          "symbols": {
+            "recall@5": 0.0,
+            "recall@10": 0.0,
+            "rr": 0.0
+          }
+        },
+        "lexical": {
+          "seconds": 2.859,
+          "identifiers": [
+            "shell",
+            "foo",
+            "bar",
+            "recursive",
+            "ignore",
+            "paths",
+            "patterns",
+            "Module",
+            "C0104",
+            "Disallowed",
+            "disallowed",
+            "C0114",
+            "Missing",
+            "module",
+            "W0611",
+            "Unused",
+            "unused",
+            "Files",
+            "directories",
+            "skipped",
+            "base",
+            "names",
+            "current",
+            "CVS",
+            "pattern",
+            "matching",
+            "regex",
+            "matches",
+            "against",
+            "default",
+            "ignores",
+            "emacs",
+            "locks",
+            "Add",
+            "files",
+            "Posix"
+          ],
+          "top_files": [
+            "pylint/lint/base_options.py",
+            "tests/test_self.py",
+            "pylint/checkers/base/name_checker/checker.py",
+            "pylint/checkers/variables.py",
+            "doc/whatsnew/2.13.rst",
+            "doc/whatsnew/1.7.rst",
+            "pylint/checkers/typecheck.py",
+            "pylint/lint/pylinter.py",
+            "doc/conf.py",
+            "pylint/checkers/utils.py"
+          ],
+          "top_symbols": [
+            "pylint/lint/base_options.py::_make_linter_options",
+            "pylint/checkers/base/name_checker/checker.py::NameChecker",
+            "pylint/checkers/typecheck.py::TypeChecker",
+            "pylint/checkers/typecheck.py::_is_owner_ignored",
+            "pylint/testutils/utils.py::create_files",
+            "pylint/checkers/variables.py::VariablesChecker",
+            "tests/unittest_reporting.py::test_multi_format_output",
+            "pylint/checkers/base/docstring_checker.py::DocStringChecker",
+            "pylint/checkers/base/name_checker/checker.py::NameChecker.visit_assignname",
+            "pylint/checkers/design_analysis.py::MisdesignChecker"
+          ],
+          "files": {
+            "recall@1": 0.0,
+            "recall@5": 0.0,
+            "recall@10": 0.5,
+            "rr": 0.125
+          },
+          "symbols": {
+            "recall@5": 0.0,
+            "recall@10": 0.0,
+            "rr": 0.01282051282051282
+          }
+        }
+      },
+      {
+        "id": "pytest-dev__pytest-8399",
+        "source": "swebench-verified",
+        "repo": "pytest-dev/pytest",
+        "base_commit": "6e7dc8bac831cd8cf7a53b08efa366bd84f0c0fe",
+        "created_at": null,
+        "query_chars": 1083,
+        "gold": {
+          "files": [
+            "src/_pytest/python.py",
+            "src/_pytest/unittest.py"
+          ],
+          "symbols": [
+            "src/_pytest/python.py::Module._inject_setup_module_fixture.xunit_setup_module_fixture",
+            "src/_pytest/python.py::Module._inject_setup_function_fixture.xunit_setup_function_fixture",
+            "src/_pytest/python.py::Class._inject_setup_class_fixture.xunit_setup_class_fixture",
+            "src/_pytest/python.py::Class._inject_setup_method_fixture.xunit_setup_method_fixture",
+            "src/_pytest/unittest.py::_make_xunit_fixture.fixture"
+          ],
+          "created_files": [],
+          "not_in_index": []
+        },
+        "index": {
+          "seconds": 212.91,
+          "files_reparsed": 471,
+          "chunks": 12391,
+          "chunks_dropped": 0
+        },
+        "semantic": {
+          "seconds": 0.059,
+          "top_files": [
+            "doc/en/fixture.rst",
+            "doc/en/changelog.rst",
+            "testing/python/fixtures.py",
+            "src/_pytest/unittest.py",
+            "doc/en/nose.rst",
+            "doc/en/unittest.rst",
+            "doc/en/announce/release-2.0.2.rst",
+            "doc/en/reference.rst",
+            "doc/en/announce/sprint2016.rst",
+            "doc/en/doctest.rst"
+          ],
+          "top_symbols": [
+            "testing/python/fixtures.py::TestShowFixtures",
+            "testing/python/fixtures.py::TestFixtureUsages",
+            "src/_pytest/unittest.py::UnitTestCase._inject_setup_teardown_fixtures",
+            "testing/python/fixtures.py::TestFixtureUsages.test_usefixtures_ini",
+            "testing/python/fixtures.py::TestFixtureUsages.test_usefixtures_marker",
+            "testing/python/fixtures.py::TestFillFixtures",
+            "testing/test_unittest.py::test_usefixtures_marker_on_unittest",
+            "testing/python/fixtures.py::TestShowFixtures.test_show_fixtures_indented_in_class",
+            "testing/test_doctest.py::TestDoctests",
+            "testing/python/show_fixtures_per_test.py::test_fixtures_in_module"
+          ],
+          "files": {
+            "recall@1": 0.0,
+            "recall@5": 0.5,
+            "recall@10": 0.5,
+            "rr": 0.25
+          },
+          "symbols": {
+            "recall@5": 0.0,
+            "recall@10": 0.0,
+            "rr": 0.0
+          }
+        },
+        "lexical": {
+          "seconds": 1.2,
+          "identifiers": [
+            "unittest",
+            "TestCase",
+            "classmethod",
+            "setUpClass",
+            "test_1",
+            "fixtures",
+            "scope",
+            "Platform",
+            "venv",
+            "lib",
+            "python3",
+            "site",
+            "packages",
+            "home",
+            "src",
+            "docstring"
+          ],
+          "top_files": [
+            "doc/en/changelog.rst",
+            "testing/test_unittest.py",
+            "doc/en/fixture.rst",
+            "testing/acceptance_test.py",
+            "testing/python/fixtures.py",
+            "testing/test_collection.py",
+            "src/_pytest/fixtures.py",
+            "src/_pytest/unittest.py",
+            "src/_pytest/python.py",
+            "doc/en/reference.rst"
+          ],
+          "top_symbols": [
+            "testing/acceptance_test.py::TestInvocationVariants.test_cmdline_python_package_symlink",
+            "testing/test_unittest.py::test_unittest_skip_issue148",
+            "testing/test_unittest.py::test_do_class_cleanups_on_teardownclass_failure",
+            "testing/test_unittest.py::test_no_teardown_if_setupclass_failed",
+            "testing/test_unittest.py::test_setup_setUpClass",
+            "testing/test_assertrewrite.py::TestPyCacheDir.test_get_cache_dir",
+            "testing/python/show_fixtures_per_test.py::test_fixtures_in_conftest",
+            "testing/acceptance_test.py::TestInvocationVariants.test_cmdline_python_namespace_package",
+            "testing/test_unittest.py::test_do_class_cleanups_on_setupclass_failure",
+            "testing/test_unittest.py::test_do_class_cleanups_on_success"
+          ],
+          "files": {
+            "recall@1": 0.0,
+            "recall@5": 0.0,
+            "recall@10": 1.0,
+            "rr": 0.125
+          },
+          "symbols": {
+            "recall@5": 0.0,
+            "recall@10": 0.0,
+            "rr": 0.004329004329004329
+          }
+        }
+      },
+      {
+        "id": "scikit-learn__scikit-learn-10844",
+        "source": "swebench-verified",
+        "repo": "scikit-learn/scikit-learn",
+        "base_commit": "97523985b39ecde369d83352d7c3baf403b60a22",
+        "created_at": null,
+        "query_chars": 2399,
+        "gold": {
+          "files": [
+            "sklearn/metrics/cluster/supervised.py"
+          ],
+          "symbols": [
+            "sklearn/metrics/cluster/supervised.py::fowlkes_mallows_score"
+          ],
+          "created_files": [],
+          "not_in_index": []
+        },
+        "index": {
+          "seconds": 364.31,
+          "files_reparsed": 896,
+          "chunks": 18975,
+          "chunks_dropped": 0
+        },
+        "semantic": {
+          "seconds": 0.09,
+          "top_files": [
+            "ISSUE_TEMPLATE.md",
+            "doc/developers/advanced_installation.rst",
+            "doc/preface.rst",
+            "CONTRIBUTING.md",
+            "doc/support.rst",
+            "doc/developers/contributing.rst",
+            "doc/modules/neural_networks_supervised.rst",
+            "doc/tutorial/statistical_inference/finding_help.rst",
+            "doc/faq.rst",
+            "doc/whats_new/v0.14.rst"
+          ],
+          "top_symbols": [
+            "sklearn/tree/tests/test_tree.py::test_big_input",
+            "sklearn/cluster/tests/test_k_means.py::test_minibatch_init_with_large_k",
+            "sklearn/metrics/cluster/tests/test_supervised.py::test_int_overflow_mutual_info_score",
+            "sklearn/tree/tests/test_tree.py::test_huge_allocations",
+            "sklearn/exceptions.py::FitFailedWarning",
+            "sklearn/linear_model/tests/test_logistic.py::test_lr_liblinear_warning",
+            "sklearn/ensemble/tests/test_bagging.py::test_warm_start_with_oob_score_fails",
+            "sklearn/preprocessing/tests/test_data.py::test_standard_scaler_partial_fit_numerical_stability",
+            "sklearn/feature_extraction/text.py::CountVectorizer"
+          ],
+          "files": {
+            "recall@1": 0.0,
+            "recall@5": 0.0,
+            "recall@10": 0.0,
+            "rr": 0.0
+          },
+          "symbols": {
+            "recall@5": 0.0,
+            "recall@10": 0.0,
+            "rr": 0.0
+          }
+        },
+        "lexical": {
+          "seconds": 2.745,
+          "identifiers": [
+            "feature_extraction",
+            "text",
+            "CountVectorizer",
+            "decomposition",
+            "LatentDirichletAllocation",
+            "docs",
+            "Help",
+            "vectorizer",
+            "analyzer",
+            "word",
+            "lda_features",
+            "fit_transform",
+            "lda_model",
+            "n_topics",
+            "learning_method",
+            "online",
+            "evaluate_every",
+            "n_jobs",
+            "sqrt",
+            "platform",
+            "sys",
+            "__version__",
+            "fowlkes_mallows_score",
+            "RuntimeWarning",
+            "StackOverflow",
+            "int32",
+            "NumPy",
+            "SciPy"
+          ],
+          "top_files": [
+            "ISSUE_TEMPLATE.md",
+            "doc/modules/feature_extraction.rst",
+            "sklearn/decomposition/online_lda.py",
+            "sklearn/decomposition/tests/test_online_lda.py",
+            "sklearn/feature_extraction/tests/test_text.py",
+            "sklearn/feature_extraction/text.py",
+            "doc/whats_new/older_versions.rst",
+            "doc/tutorial/text_analytics/working_with_text_data.rst",
+            "sklearn/tests/test_pipeline.py",
+            "doc/modules/decomposition.rst"
+          ],
+          "top_symbols": [
+            "sklearn/decomposition/online_lda.py::LatentDirichletAllocation",
+            "sklearn/decomposition/online_lda.py::LatentDirichletAllocation.fit",
+            "sklearn/tests/test_pipeline.py::test_feature_union_parallel",
+            "sklearn/feature_extraction/text.py::HashingVectorizer",
+            "sklearn/feature_extraction/tests/test_text.py::test_vectorizer",
+            "sklearn/decomposition/online_lda.py::LatentDirichletAllocation.__init__",
+            "sklearn/feature_extraction/text.py::CountVectorizer",
+            "sklearn/feature_extraction/text.py::TfidfVectorizer",
+            "sklearn/decomposition/online_lda.py::LatentDirichletAllocation._check_params",
+            "sklearn/feature_extraction/tests/test_text.py::test_word_ngram_analyzer"
+          ],
+          "files": {
+            "recall@1": 0.0,
+            "recall@5": 0.0,
+            "recall@10": 0.0,
+            "rr": 0.041666666666666664
+          },
+          "symbols": {
+            "recall@5": 0.0,
+            "recall@10": 0.0,
+            "rr": 0.030303030303030304
+          }
+        }
+      },
+      {
+        "id": "scikit-learn__scikit-learn-11310",
+        "source": "swebench-verified",
+        "repo": "scikit-learn/scikit-learn",
+        "base_commit": "553b5fb8f84ba05c8397f26dd079deece2b05029",
+        "created_at": null,
+        "query_chars": 1212,
+        "gold": {
+          "files": [
+            "sklearn/model_selection/_search.py"
+          ],
+          "symbols": [
+            "sklearn/model_selection/_search.py::BaseSearchCV.fit",
+            "sklearn/model_selection/_search.py::GridSearchCV",
+            "sklearn/model_selection/_search.py::RandomizedSearchCV"
+          ],
+          "created_files": [],
+          "not_in_index": []
+        },
+        "index": {
+          "seconds": 221.29,
+          "files_reparsed": 242,
+          "chunks": 19311,
+          "chunks_dropped": 0
+        },
+        "semantic": {
+          "seconds": 0.072,
+          "top_files": [
+            "sklearn/grid_search.py",
+            "doc/modules/grid_search.rst",
+            "sklearn/model_selection/_search.py",
+            "examples/model_selection/plot_nested_cross_validation_iris.py",
+            "doc/tutorial/statistical_inference/model_selection.rst",
+            "examples/model_selection/plot_multi_metric_evaluation.py",
+            "doc/whats_new/v0.19.rst",
+            "doc/whats_new/v0.20.rst",
+            "doc/whats_new/v0.16.rst",
+            "doc/faq.rst"
+          ],
+          "top_symbols": [
+            "sklearn/grid_search.py::RandomizedSearchCV",
+            "sklearn/model_selection/_search.py::GridSearchCV",
+            "sklearn/grid_search.py::GridSearchCV",
+            "sklearn/grid_search.py::BaseSearchCV",
+            "sklearn/model_selection/_search.py::BaseSearchCV",
+            "sklearn/model_selection/_search.py::RandomizedSearchCV",
+            "sklearn/model_selection/_search.py::BaseSearchCV.fit",
+            "sklearn/model_selection/tests/test_search.py::test_random_search_cv_results_multimetric",
+            "sklearn/grid_search.py::BaseSearchCV._fit",
+            "sklearn/tests/test_grid_search.py::test_trivial_grid_scores"
+          ],
+          "files": {
+            "recall@1": 0.0,
+            "recall@5": 1.0,
+            "recall@10": 1.0,
+            "rr": 0.3333333333333333
+          },
+          "symbols": {
+            "recall@5": 0.3333333333333333,
+            "recall@10": 1.0,
+            "rr": 0.5
+          }
+        },
+        "lexical": {
+          "seconds": 1.687,
+          "identifiers": [
+            "model_selection",
+            "ensemble",
+            "load_iris",
+            "return_X_y",
+            "GridSearchCV",
+            "estimator",
+            "RandomForestClassifier",
+            "param_grid",
+            "n_estimators",
+            "cv_results_",
+            "mean_fit_time",
+            "mean_score_time",
+            "n_jobs",
+            "BaseSearchCV"
+          ],
+          "top_files": [
+            "sklearn/model_selection/_search.py",
+            "sklearn/model_selection/tests/test_search.py",
+            "sklearn/grid_search.py",
+            "doc/modules/ensemble.rst",
+            "doc/whats_new/v0.18.rst",
+            "sklearn/ensemble/tests/test_bagging.py",
+            "sklearn/ensemble/forest.py",
+            "sklearn/ensemble/tests/test_forest.py",
+            "doc/glossary.rst",
+            "sklearn/model_selection/tests/test_validation.py"
+          ],
+          "top_symbols": [
+            "sklearn/model_selection/_search.py::GridSearchCV",
+            "sklearn/model_selection/_search.py::RandomizedSearchCV",
+            "sklearn/grid_search.py::GridSearchCV",
+            "sklearn/grid_search.py::RandomizedSearchCV",
+            "sklearn/model_selection/tests/test_search.py::test_grid_search_cv_results",
+            "sklearn/model_selection/tests/test_search.py::test_grid_search_cv_splits_consistency",
+            "sklearn/model_selection/tests/test_search.py::test_search_cv_timing",
+            "sklearn/model_selection/tests/test_search.py::test_search_iid_param",
+            "sklearn/model_selection/tests/test_search.py::compare_cv_results_multimetric_with_single",
+            "sklearn/ensemble/forest.py::RandomForestClassifier"
+          ],
+          "files": {
+            "recall@1": 1.0,
+            "recall@5": 1.0,
+            "recall@10": 1.0,
+            "rr": 1.0
+          },
+          "symbols": {
+            "recall@5": 0.6666666666666666,
+            "recall@10": 0.6666666666666666,
+            "rr": 1.0
+          }
+        }
+      },
+      {
+        "id": "scikit-learn__scikit-learn-12585",
+        "source": "swebench-verified",
+        "repo": "scikit-learn/scikit-learn",
+        "base_commit": "bfc4a566423e036fbdc9fb02765fd893e4860c85",
+        "created_at": null,
+        "query_chars": 1422,
+        "gold": {
+          "files": [
+            "sklearn/base.py"
+          ],
+          "symbols": [
+            "sklearn/base.py::clone"
+          ],
+          "created_files": [],
+          "not_in_index": []
+        },
+        "index": {
+          "seconds": 335.14,
+          "files_reparsed": 556,
+          "chunks": 20359,
+          "chunks_dropped": 0
+        },
+        "semantic": {
+          "seconds": 0.115,
+          "top_files": [
+            "doc/developers/contributing.rst",
+            "sklearn/base.py",
+            "doc/glossary.rst",
+            "doc/whats_new/v0.20.rst",
+            "doc/whats_new/v0.18.rst",
+            "sklearn/tests/test_base.py",
+            "doc/modules/gaussian_process.rst",
+            "doc/modules/classes.rst",
+            "doc/whats_new/older_versions.rst",
+            "doc/tutorial/statistical_inference/settings.rst"
+          ],
+          "top_symbols": [
+            "sklearn/base.py::clone",
+            "sklearn/tests/test_base.py::test_clone",
+            "sklearn/tests/test_base.py::test_clone_pandas_dataframe",
+            "sklearn/base.py::BaseEstimator",
+            "sklearn/tests/test_base.py::test_clone_buggy",
+            "sklearn/gaussian_process/tests/test_kernels.py::test_kernel_clone_after_set_params",
+            "sklearn/tests/test_base.py::test_clone_nan",
+            "sklearn/compose/tests/test_column_transformer.py::test_column_transformer_cloning",
+            "sklearn/tests/test_base.py::VargEstimator",
+            "sklearn/tests/test_base.py::test_clone_empty_array"
+          ],
+          "files": {
+            "recall@1": 0.0,
+            "recall@5": 1.0,
+            "recall@10": 1.0,
+            "rr": 0.5
+          },
+          "symbols": {
+            "recall@5": 1.0,
+            "recall@10": 1.0,
+            "rr": 1.0
+          }
+        },
+        "lexical": {
+          "seconds": 2.233,
+          "identifiers": [
+            "Traceback",
+            "recent",
+            "call",
+            "last",
+            "lib",
+            "site",
+            "packages",
+            "base",
+            "clone",
+            "new_object_params",
+            "name",
+            "param",
+            "safe",
+            "estimator",
+            "get_params",
+            "deep",
+            "TypeError",
+            "missing",
+            "required",
+            "positional",
+            "argument",
+            "preprocessing",
+            "StandardScaler",
+            "with_mean"
+          ],
+          "top_files": [
+            "sklearn/base.py",
+            "sklearn/utils/estimator_checks.py",
+            "sklearn/tests/test_pipeline.py",
+            "doc/developers/contributing.rst",
+            "sklearn/preprocessing/data.py",
+            "doc/glossary.rst",
+            "sklearn/pipeline.py",
+            "doc/whats_new/v0.20.rst",
+            "doc/tutorial/machine_learning_map/pyparsing.py",
+            "sklearn/preprocessing/tests/test_data.py"
+          ],
+          "top_symbols": [
+            "sklearn/base.py::clone",
+            "sklearn/externals/funcsigs.py::Signature._bind",
+            "sklearn/preprocessing/data.py::StandardScaler",
+            "sklearn/tests/test_pipeline.py::test_pipeline_init",
+            "sklearn/utils/estimator_checks.py::check_set_params",
+            "sklearn/preprocessing/data.py::scale",
+            "sklearn/preprocessing/tests/test_common.py::test_missing_value_handling",
+            "sklearn/utils/estimator_checks.py::check_estimator_sparse_data",
+            "sklearn/externals/funcsigs.py::signature",
+            "sklearn/externals/joblib/func_inspect.py::filter_args"
+          ],
+          "files": {
+            "recall@1": 1.0,
+            "recall@5": 1.0,
+            "recall@10": 1.0,
+            "rr": 1.0
+          },
+          "symbols": {
+            "recall@5": 1.0,
+            "recall@10": 1.0,
+            "rr": 1.0
+          }
+        }
+      },
+      {
+        "id": "scikit-learn__scikit-learn-13124",
+        "source": "swebench-verified",
+        "repo": "scikit-learn/scikit-learn",
+        "base_commit": "9f0b959a8c9195d1b6e203f08b698e052b426ca9",
+        "created_at": null,
+        "query_chars": 5567,
+        "gold": {
+          "files": [
+            "sklearn/model_selection/_split.py"
+          ],
+          "symbols": [
+            "sklearn/model_selection/_split.py::StratifiedKFold",
+            "sklearn/model_selection/_split.py::StratifiedKFold._make_test_folds"
+          ],
+          "created_files": [],
+          "not_in_index": []
+        },
+        "index": {
+          "seconds": 280.47,
+          "files_reparsed": 425,
+          "chunks": 20562,
+          "chunks_dropped": 0
+        },
+        "semantic": {
+          "seconds": 0.146,
+          "top_files": [
+            "doc/modules/cross_validation.rst",
+            "sklearn/model_selection/_split.py",
+            "sklearn/model_selection/tests/test_split.py",
+            "doc/tutorial/statistical_inference/model_selection.rst",
+            "sklearn/model_selection/tests/test_validation.py",
+            "doc/whats_new/v0.15.rst",
+            "doc/faq.rst",
+            "doc/whats_new/v0.18.rst",
+            "doc/whats_new/v0.17.rst",
+            "doc/whats_new/v0.19.rst"
+          ],
+          "top_symbols": [
+            "sklearn/model_selection/_split.py::StratifiedKFold",
+            "sklearn/model_selection/tests/test_split.py::test_shuffle_kfold_stratifiedkfold_reproducibility",
+            "sklearn/model_selection/tests/test_split.py::test_shuffle_stratifiedkfold",
+            "sklearn/model_selection/_split.py::StratifiedShuffleSplit",
+            "sklearn/model_selection/_split.py::KFold",
+            "sklearn/model_selection/tests/test_split.py::test_stratifiedkfold_balance",
+            "sklearn/model_selection/_split.py::_BaseKFold",
+            "sklearn/model_selection/tests/test_split.py::test_stratified_kfold_no_shuffle",
+            "sklearn/model_selection/tests/test_split.py::test_stratified_kfold_ratios",
+            "sklearn/model_selection/_split.py::RepeatedStratifiedKFold"
+          ],
+          "files": {
+            "recall@1": 0.0,
+            "recall@5": 1.0,
+            "recall@10": 1.0,
+            "rr": 0.5
+          },
+          "symbols": {
+            "recall@5": 0.5,
+            "recall@10": 0.5,
+            "rr": 1.0
+          }
+        },
+        "lexical": {
+          "seconds": 2.103,
+          "identifiers": [
+            "model_selection",
+            "StratifiedKFold",
+            "linspace",
+            "concatenate",
+            "ones",
+            "zeros",
+            "k_fold",
+            "split",
+            "StackOverflow",
+            "RANDOM_SEED",
+            "n_splits",
+            "train_idx",
+            "test_idx",
+            "python3",
+            "x86_64",
+            "NO_ATLAS_INFO",
+            "lib_dirs",
+            "cblas_libs"
+          ],
+          "top_files": [
+            "sklearn/model_selection/tests/test_split.py",
+            "sklearn/model_selection/_split.py",
+            "sklearn/model_selection/tests/test_validation.py",
+            "sklearn/model_selection/tests/test_search.py",
+            "doc/tutorial/statistical_inference/model_selection.rst",
+            "doc/modules/cross_validation.rst",
+            "sklearn/linear_model/tests/test_logistic.py",
+            "sklearn/model_selection/_validation.py",
+            "doc/glossary.rst",
+            "doc/whats_new/v0.18.rst"
+          ],
+          "top_symbols": [
+            "sklearn/model_selection/tests/test_split.py::test_group_kfold",
+            "sklearn/model_selection/_split.py::StratifiedKFold",
+            "sklearn/model_selection/tests/test_split.py::test_kfold_valueerrors",
+            "sklearn/model_selection/tests/test_split.py::test_cross_validator_with_default_params",
+            "sklearn/model_selection/_split.py::KFold",
+            "sklearn/model_selection/_split.py::StratifiedKFold._make_test_folds",
+            "sklearn/model_selection/tests/test_split.py::test_stratified_kfold_no_shuffle",
+            "sklearn/model_selection/tests/test_search.py::test_grid_search_correct_score_results",
+            "sklearn/model_selection/_split.py::TimeSeriesSplit",
+            "sklearn/model_selection/tests/test_split.py::test_check_cv"
+          ],
+          "files": {
+            "recall@1": 0.0,
+            "recall@5": 1.0,
+            "recall@10": 1.0,
+            "rr": 0.5
+          },
+          "symbols": {
+            "recall@5": 0.5,
+            "recall@10": 1.0,
+            "rr": 0.5
+          }
+        }
+      },
+      {
+        "id": "scikit-learn__scikit-learn-13328",
+        "source": "swebench-verified",
+        "repo": "scikit-learn/scikit-learn",
+        "base_commit": "37b0e66c871e8fb032a9c7086b2a1d5419838154",
+        "created_at": null,
+        "query_chars": 4704,
+        "gold": {
+          "files": [
+            "sklearn/linear_model/huber.py"
+          ],
+          "symbols": [
+            "sklearn/linear_model/huber.py::HuberRegressor.fit"
+          ],
+          "created_files": [],
+          "not_in_index": []
+        },
+        "index": {
+          "seconds": 203.01,
+          "files_reparsed": 219,
+          "chunks": 20885,
+          "chunks_dropped": 0
+        },
+        "semantic": {
+          "seconds": 0.076,
+          "top_files": [
+            "sklearn/linear_model/huber.py",
+            "doc/modules/linear_model.rst",
+            "examples/linear_model/plot_huber_vs_ridge.py",
+            "sklearn/linear_model/tests/test_huber.py",
+            "doc/whats_new/v0.19.rst",
+            "doc/whats_new/v0.20.rst",
+            "examples/linear_model/plot_robust_fit.py",
+            "sklearn/linear_model/tests/test_sgd.py",
+            "doc/support.rst",
+            "doc/whats_new/v0.21.rst"
+          ],
+          "top_symbols": [
+            "sklearn/linear_model/huber.py::HuberRegressor",
+            "sklearn/linear_model/tests/test_huber.py::test_huber_scaling_invariant",
+            "sklearn/linear_model/tests/test_huber.py::test_huber_max_iter",
+            "sklearn/linear_model/tests/test_huber.py::test_huber_equals_lr_for_high_epsilon",
+            "sklearn/linear_model/tests/test_huber.py::test_huber_sample_weights",
+            "sklearn/linear_model/tests/test_huber.py::test_huber_sparse",
+            "sklearn/linear_model/tests/test_huber.py::test_huber_and_sgd_same_results",
+            "sklearn/linear_model/tests/test_huber.py::test_huber_better_r2_score",
+            "sklearn/linear_model/tests/test_huber.py::test_huber_warm_start",
+            "sklearn/linear_model/tests/test_sgd.py::test_sgd_huber_fit"
+          ],
+          "files": {
+            "recall@1": 1.0,
+            "recall@5": 1.0,
+            "recall@10": 1.0,
+            "rr": 1.0
+          },
+          "symbols": {
+            "recall@5": 0.0,
+            "recall@10": 0.0,
+            "rr": 0.041666666666666664
+          }
+        },
+        "lexical": {
+          "seconds": 3.021,
+          "identifiers": [
+            "make_regression",
+            "linear_model",
+            "HuberRegressor",
+            "Random",
+            "coef",
+            "noise",
+            "asarray",
+            "Works",
+            "huber",
+            "works",
+            "TypeError",
+            "Traceback",
+            "recent",
+            "call",
+            "last",
+            "ipython",
+            "module",
+            "lib",
+            "python3",
+            "site",
+            "packages",
+            "sample_weight",
+            "args",
+            "epsilon"
+          ],
+          "top_files": [
+            "sklearn/linear_model/huber.py",
+            "sklearn/linear_model/stochastic_gradient.py",
+            "sklearn/linear_model/tests/test_huber.py",
+            "sklearn/linear_model/tests/test_sgd.py",
+            "sklearn/ensemble/tests/test_gradient_boosting.py",
+            "sklearn/linear_model/logistic.py",
+            "doc/modules/linear_model.rst",
+            "sklearn/svm/base.py",
+            "doc/whats_new/v0.18.rst",
+            "sklearn/linear_model/ridge.py"
+          ],
+          "top_symbols": [
+            "sklearn/linear_model/huber.py::HuberRegressor",
+            "sklearn/linear_model/tests/test_huber.py::test_huber_sample_weights",
+            "sklearn/linear_model/logistic.py::_logistic_regression_path",
+            "sklearn/linear_model/stochastic_gradient.py::SGDRegressor",
+            "sklearn/linear_model/ridge.py::_ridge_regression",
+            "sklearn/linear_model/stochastic_gradient.py::SGDClassifier",
+            "sklearn/linear_model/tests/test_huber.py::test_huber_and_sgd_same_results",
+            "sklearn/linear_model/huber.py::HuberRegressor.fit",
+            "sklearn/linear_model/sag.py::sag_solver",
+            "sklearn/linear_model/tests/test_huber.py::test_huber_better_r2_score"
+          ],
+          "files": {
+            "recall@1": 1.0,
+            "recall@5": 1.0,
+            "recall@10": 1.0,
+            "rr": 1.0
+          },
+          "symbols": {
+            "recall@5": 0.0,
+            "recall@10": 1.0,
+            "rr": 0.125
+          }
+        }
+      },
+      {
+        "id": "scikit-learn__scikit-learn-14141",
+        "source": "swebench-verified",
+        "repo": "scikit-learn/scikit-learn",
+        "base_commit": "3d997697fdd166eff428ea9fd35734b6a8ba113e",
+        "created_at": null,
+        "query_chars": 158,
+        "gold": {
+          "files": [
+            "sklearn/utils/_show_versions.py"
+          ],
+          "symbols": [
+            "sklearn/utils/_show_versions.py::_get_deps_info"
+          ],
+          "created_files": [],
+          "not_in_index": []
+        },
+        "index": {
+          "seconds": 297.26,
+          "files_reparsed": 441,
+          "chunks": 20337,
+          "chunks_dropped": 0
+        },
+        "semantic": {
+          "seconds": 0.056,
+          "top_files": [
+            "doc/whats_new/v0.21.rst",
+            "doc/developers/tips.rst",
+            "doc/install.rst",
+            "doc/whats_new/v0.20.rst",
+            "doc/whats_new/older_versions.rst",
+            "doc/developers/contributing.rst",
+            "doc/modules/computing.rst",
+            "ISSUE_TEMPLATE.md",
+            "doc/developers/advanced_installation.rst",
+            "README.rst"
+          ],
+          "top_symbols": [],
+          "files": {
+            "recall@1": 0.0,
+            "recall@5": 0.0,
+            "recall@10": 0.0,
+            "rr": 0.0
+          },
+          "symbols": {
+            "recall@5": 0.0,
+            "recall@10": 0.0,
+            "rr": 0.0
+          }
+        },
+        "lexical": {
+          "seconds": 0.06,
+          "identifiers": [
+            "show_versions"
+          ],
+          "top_files": [
+            "sklearn/__init__.py",
+            "sklearn/utils/_show_versions.py",
+            "sklearn/utils/tests/test_show_versions.py",
+            "ISSUE_TEMPLATE.md",
+            "doc/developers/contributing.rst",
+            "doc/developers/tips.rst",
+            "doc/modules/classes.rst",
+            "doc/whats_new/v0.20.rst"
+          ],
+          "top_symbols": [
+            "sklearn/utils/_show_versions.py::show_versions",
+            "sklearn/utils/tests/test_show_versions.py::test_show_versions_with_blas"
+          ],
+          "files": {
+            "recall@1": 0.0,
+            "recall@5": 1.0,
+            "recall@10": 1.0,
+            "rr": 0.5
+          },
+          "symbols": {
+            "recall@5": 0.0,
+            "recall@10": 0.0,
+            "rr": 0.0
+          }
+        }
+      },
+      {
+        "id": "scikit-learn__scikit-learn-14894",
+        "source": "swebench-verified",
+        "repo": "scikit-learn/scikit-learn",
+        "base_commit": "fdbaa58acbead5a254f2e6d597dc1ab3b947f4c6",
+        "created_at": null,
+        "query_chars": 1716,
+        "gold": {
+          "files": [
+            "sklearn/svm/base.py"
+          ],
+          "symbols": [
+            "sklearn/svm/base.py::BaseLibSVM._sparse_fit"
+          ],
+          "created_files": [],
+          "not_in_index": []
+        },
+        "index": {
+          "seconds": 332.18,
+          "files_reparsed": 523,
+          "chunks": 21524,
+          "chunks_dropped": 0
+        },
+        "semantic": {
+          "seconds": 0.077,
+          "top_files": [
+            "sklearn/svm/base.py",
+            "doc/modules/svm.rst",
+            "sklearn/svm/tests/test_sparse.py",
+            "sklearn/svm/classes.py",
+            "sklearn/linear_model/tests/test_sgd.py",
+            "sklearn/linear_model/tests/test_ridge.py",
+            "sklearn/linear_model/tests/test_logistic.py",
+            "sklearn/svm/tests/test_svm.py",
+            "doc/whats_new/older_versions.rst",
+            "sklearn/decomposition/tests/test_pca.py"
+          ],
+          "top_symbols": [
+            "sklearn/svm/base.py::BaseLibSVM._sparse_fit",
+            "sklearn/svm/tests/test_sparse.py::test_sparse_realdata",
+            "sklearn/svm/classes.py::SVR",
+            "sklearn/linear_model/tests/test_sgd.py::_SparseSGDClassifier",
+            "sklearn/svm/base.py::BaseLibSVM",
+            "sklearn/linear_model/tests/test_ridge.py::test_ridge_fit_intercept_sparse_error",
+            "sklearn/linear_model/tests/test_logistic.py::test_logistic_cv_sparse",
+            "sklearn/svm/tests/test_svm.py::test_sparse_precomputed",
+            "sklearn/decomposition/tests/test_pca.py::test_pca_sparse_input",
+            "sklearn/linear_model/tests/test_logistic.py::test_liblinear_logregcv_sparse"
+          ],
+          "files": {
+            "recall@1": 1.0,
+            "recall@5": 1.0,
+            "recall@10": 1.0,
+            "rr": 1.0
+          },
+          "symbols": {
+            "recall@5": 1.0,
+            "recall@10": 1.0,
+            "rr": 1.0
+          }
+        },
+        "lexical": {
+          "seconds": 3.142,
+          "identifiers": [
+            "svm",
+            "SVR",
+            "x_train",
+            "y_train",
+            "cache_size",
+            "coef0",
+            "degree",
+            "epsilon",
+            "gamma",
+            "kernel",
+            "linear",
+            "max_iter",
+            "shrinking",
+            "tol",
+            "verbose",
+            "dense",
+            "convert",
+            "csr_matrix",
+            "Traceback",
+            "recent",
+            "call",
+            "last",
+            "stdin",
+            "module",
+            "usr",
+            "local",
+            "lib",
+            "python3",
+            "dist",
+            "packages",
+            "base",
+            "sample_weight"
+          ],
+          "top_files": [
+            "sklearn/svm/classes.py",
+            "sklearn/svm/base.py",
+            "sklearn/utils/tests/test_pprint.py",
+            "sklearn/svm/tests/test_svm.py",
+            "sklearn/linear_model/stochastic_gradient.py",
+            "doc/modules/svm.rst",
+            "sklearn/metrics/pairwise.py",
+            "sklearn/ensemble/gradient_boosting.py",
+            "doc/whats_new/v0.20.rst",
+            "doc/developers/advanced_installation.rst"
+          ],
+          "top_symbols": [
+            "sklearn/svm/classes.py::SVR",
+            "sklearn/svm/classes.py::NuSVR",
+            "sklearn/svm/base.py::BaseLibSVM.__init__",
+            "sklearn/svm/classes.py::SVC",
+            "sklearn/svm/classes.py::SVR.__init__",
+            "sklearn/svm/base.py::BaseSVC.__init__",
+            "sklearn/svm/classes.py::NuSVR.__init__",
+            "sklearn/utils/tests/test_pprint.py::test_n_max_elements_to_show",
+            "sklearn/svm/classes.py::NuSVC.__init__",
+            "sklearn/svm/classes.py::OneClassSVM.__init__"
+          ],
+          "files": {
+            "recall@1": 0.0,
+            "recall@5": 1.0,
+            "recall@10": 1.0,
+            "rr": 0.5
+          },
+          "symbols": {
+            "recall@5": 0.0,
+            "recall@10": 0.0,
+            "rr": 0.05555555555555555
+          }
+        }
+      },
+      {
+        "id": "skrub-data__skrub-1899",
+        "source": "swe-rebench",
+        "repo": "skrub-data/skrub",
+        "base_commit": "6ff71712b3fcc7601af07a435a7ee685e2a7d2d6",
+        "created_at": "2026-02-12 13:19:19",
+        "query_chars": 17011,
+        "gold": {
+          "files": [
+            "CHANGES.rst",
+            "skrub/_single_column_transformer.py"
+          ],
+          "symbols": [
+            "skrub/_single_column_transformer.py::_wrap_add_check_single_column.fit",
+            "skrub/_single_column_transformer.py::_wrap_add_check_single_column.partial_fit",
+            "skrub/_single_column_transformer.py::_wrap_add_check_single_column.fit_transform",
+            "skrub/_single_column_transformer.py::_wrap_add_check_single_column.transform",
+            "skrub/_single_column_transformer.py::SingleColumnTransformer",
+            "skrub/_single_column_transformer.py::SingleColumnTransformer._check_single_column"
+          ],
+          "created_files": [],
+          "not_in_index": []
+        },
+        "index": {
+          "seconds": 84.85,
+          "files_reparsed": 256,
+          "chunks": 4537,
+          "chunks_dropped": 0
+        },
+        "semantic": {
+          "seconds": 0.072,
+          "top_files": [
+            "examples/0030_datetime_encoder.py",
+            "skrub/_datetime_encoder.py",
+            "examples/FIXME/07_grid_searching_with_the_tablevectorizer.py",
+            "skrub/_table_vectorizer.py",
+            "examples/0090_apply_to_cols.py",
+            "examples/0000_getting_started.py",
+            "doc/modules/default_wrangling/table_vectorizer.rst",
+            "doc/modules/default_wrangling/tabular_pipeline.rst",
+            "skrub/_tabular_pipeline.py",
+            "doc/modules/column_level_featurizing/feature_engineering_categorical.rst"
+          ],
+          "top_symbols": [
+            "skrub/_datetime_encoder.py::DatetimeEncoder",
+            "skrub/_table_vectorizer.py::TableVectorizer",
+            "skrub/_tabular_pipeline.py::tabular_pipeline",
+            "skrub/_data_ops/_skrub_namespace.py::SkrubNamespace",
+            "skrub/_apply_to_cols.py::ApplyToCols",
+            "skrub/tests/test_table_vectorizer.py::test_accept_pipeline",
+            "skrub/_to_datetime.py::ToDatetime",
+            "skrub/tests/test_table_vectorizer.py::test_vectorize_datetime",
+            "skrub/_data_ops/_skrub_namespace.py::SkrubNamespace.apply",
+            "skrub/_data_ops/_skrub_namespace.py::SkrubNamespace.applied_estimator"
+          ],
+          "files": {
+            "recall@1": 0.0,
+            "recall@5": 0.0,
+            "recall@10": 0.0,
+            "rr": 0.05
+          },
+          "symbols": {
+            "recall@5": 0.0,
+            "recall@10": 0.0,
+            "rr": 0.0
+          }
+        },
+        "lexical": {
+          "seconds": 1.972,
+          "identifiers": [
+            "DatetimeEncoder",
+            "SquashingScaler",
+            "TableVectorizer",
+            "pipeline",
+            "Pipeline",
+            "birthday",
+            "to_datetime",
+            "Series",
+            "concat",
+            "axis",
+            "squash",
+            "encoder",
+            "resolution",
+            "second",
+            "datetime",
+            "cardinality_threshold",
+            "high_cardinality",
+            "passthrough",
+            "Traceback",
+            "recent",
+            "call",
+            "last",
+            "software",
+            "env_skrub"
+          ],
+          "top_files": [
+            "skrub/_datetime_encoder.py",
+            "skrub/_table_vectorizer.py",
+            "skrub/tests/test_table_vectorizer.py",
+            "CHANGES.rst",
+            "skrub/_apply_to_cols.py",
+            "skrub/_tabular_pipeline.py",
+            "skrub/_to_datetime.py",
+            "examples/0030_datetime_encoder.py",
+            "skrub/_data_ops/_data_ops.py",
+            "doc/modules/multi_column_operations/multi_column_operations.rst"
+          ],
+          "top_symbols": [
+            "skrub/_datetime_encoder.py::DatetimeEncoder",
+            "skrub/_table_vectorizer.py::TableVectorizer",
+            "skrub/_tabular_pipeline.py::tabular_pipeline",
+            "skrub/_apply_to_cols.py::ApplyToCols",
+            "skrub/_to_datetime.py::ToDatetime",
+            "skrub/_to_str.py::ToStr",
+            "skrub/_to_float.py::ToFloat",
+            "skrub/_clean_null_strings.py::CleanNullStrings",
+            "skrub/_to_categorical.py::ToCategorical",
+            "skrub/_joiner.py::_make_vectorizer"
+          ],
+          "files": {
+            "recall@1": 0.0,
+            "recall@5": 0.5,
+            "recall@10": 0.5,
+            "rr": 0.25
+          },
+          "symbols": {
+            "recall@5": 0.0,
+            "recall@10": 0.0,
+            "rr": 0.0024691358024691358
+          }
+        }
+      },
+      {
+        "id": "sphinx-doc__sphinx-7440",
+        "source": "swebench-verified",
+        "repo": "sphinx-doc/sphinx",
+        "base_commit": "9bb204dcabe6ba0fc422bf4a45ad0c79c680d90b",
+        "created_at": null,
+        "query_chars": 905,
+        "gold": {
+          "files": [
+            "sphinx/domains/std.py"
+          ],
+          "symbols": [
+            "sphinx/domains/std.py::make_glossary_term",
+            "sphinx/domains/std.py::StandardDomain"
+          ],
+          "created_files": [],
+          "not_in_index": []
+        },
+        "index": {
+          "seconds": 300.02,
+          "files_reparsed": 936,
+          "chunks": 15280,
+          "chunks_dropped": 0
+        },
+        "semantic": {
+          "seconds": 0.084,
+          "top_files": [
+            "tests/roots/test-intl/glossary_terms_inconsistency.txt",
+            "tests/test_domain_std.py",
+            "doc/usage/restructuredtext/roles.rst",
+            "tests/test_intl.py",
+            "doc/development/tutorials/todo.rst",
+            "tests/roots/test-intl/glossary_terms.txt",
+            "tests/roots/test-intl/definition_terms.txt",
+            "doc/usage/restructuredtext/directives.rst",
+            "sphinx/domains/std.py",
+            "tests/test_build_latex.py"
+          ],
+          "top_symbols": [
+            "tests/test_domain_std.py::test_glossary",
+            "tests/test_intl.py::test_text_glossary_term",
+            "tests/test_domain_std.py::test_glossary_warning",
+            "tests/test_domain_std.py::test_glossary_conflicted_labels",
+            "sphinx/domains/std.py::Glossary",
+            "tests/test_intl.py::test_text_glossary_term_inconsistencies",
+            "tests/test_build_latex.py::test_latex_glossary",
+            "sphinx/addnodes.py::glossary",
+            "tests/test_intl.py::test_gettext_glossary_terms",
+            "tests/test_intl.py::test_text_definition_terms"
+          ],
+          "files": {
+            "recall@1": 0.0,
+            "recall@5": 0.0,
+            "recall@10": 1.0,
+            "rr": 0.1111111111111111
+          },
+          "symbols": {
+            "recall@5": 0.0,
+            "recall@10": 0.0,
+            "rr": 0.06666666666666667
+          }
+        },
+        "lexical": {
+          "seconds": 2.161,
+          "identifiers": [
+            "Warning",
+            "treated",
+            "doc",
+            "glossary",
+            "rst",
+            "duplicate",
+            "term",
+            "description",
+            "other",
+            "instance",
+            "git",
+            "clone",
+            "depth",
+            "https",
+            "github",
+            "com",
+            "pip",
+            "install",
+            "html",
+            "travis"
+          ],
+          "top_files": [
+            "sphinx/themes/basic/static/jquery-3.4.1.js",
+            "doc/usage/installation.rst",
+            "CONTRIBUTING.rst",
+            "doc/usage/configuration.rst",
+            "tests/test_domain_std.py",
+            "README.rst",
+            "tests/test_build_html.py",
+            "doc/usage/extensions/napoleon.rst",
+            "sphinx/domains/cpp.py",
+            "sphinx/domains/std.py"
+          ],
+          "top_symbols": [
+            "tests/test_markup.py::test_inline",
+            "tests/test_build_html.py::test_html5_output",
+            "tests/test_domain_std.py::test_glossary_warning",
+            "sphinx/ext/napoleon/__init__.py::Config",
+            "tests/test_build_latex.py::test_latex_show_urls_is_footnote",
+            "tests/test_build_latex.py::test_latex_show_urls_is_inline",
+            "tests/test_domain_std.py::test_glossary",
+            "tests/test_build_latex.py::test_latex_show_urls_is_no",
+            "tests/test_build_html.py::test_html_inventory",
+            "sphinx/domains/std.py::Glossary.run"
+          ],
+          "files": {
+            "recall@1": 0.0,
+            "recall@5": 0.0,
+            "recall@10": 1.0,
+            "rr": 0.1
+          },
+          "symbols": {
+            "recall@5": 0.0,
+            "recall@10": 0.0,
+            "rr": 0.07142857142857142
+          }
+        }
+      },
+      {
+        "id": "sphinx-doc__sphinx-7462",
+        "source": "swebench-verified",
+        "repo": "sphinx-doc/sphinx",
+        "base_commit": "b3e26a6c851133b82b50f4b68b53692076574d13",
+        "created_at": null,
+        "query_chars": 1169,
+        "gold": {
+          "files": [
+            "sphinx/domains/python.py",
+            "sphinx/pycode/ast.py"
+          ],
+          "symbols": [
+            "sphinx/domains/python.py::_parse_annotation.unparse",
+            "sphinx/pycode/ast.py::unparse"
+          ],
+          "created_files": [],
+          "not_in_index": []
+        },
+        "index": {
+          "seconds": 40.87,
+          "files_reparsed": 17,
+          "chunks": 15283,
+          "chunks_dropped": 0
+        },
+        "semantic": {
+          "seconds": 0.071,
+          "top_files": [
+            "doc/development/tutorials/todo.rst",
+            "README.rst",
+            "tests/roots/test-root/index.txt",
+            "tests/roots/test-footnotes/index.rst",
+            "CONTRIBUTING.rst",
+            "tests/roots/test-intl/refs.txt",
+            "doc/development/tutorials/helloworld.rst",
+            "tests/roots/test-ext-viewcode/objects.rst",
+            "tests/roots/test-root/objects.txt",
+            "tests/roots/test-toctree/index.rst"
+          ],
+          "top_symbols": [
+            "tests/test_domain_py.py::test_module_index",
+            "tests/test_ext_autodoc.py::test_autodoc",
+            "sphinx/application.py::Sphinx",
+            "sphinx/config.py::Config",
+            "sphinx/ext/napoleon/__init__.py::_patch_python_domain",
+            "tests/test_domain_py.py::test_module_index_not_collapsed",
+            "tests/test_ext_autodoc_configs.py::test_autodoc_typehints_signature",
+            "sphinx/domains/index.py::IndexDomain",
+            "tests/test_ext_autodoc_configs.py::test_autodoc_typehints_description",
+            "tests/test_domain_py.py::test_modindex_common_prefix"
+          ],
+          "files": {
+            "recall@1": 0.0,
+            "recall@5": 0.0,
+            "recall@10": 0.0,
+            "rr": 0.011494252873563218
+          },
+          "symbols": {
+            "recall@5": 0.0,
+            "recall@10": 0.0,
+            "rr": 0.0
+          }
+        },
+        "lexical": {
+          "seconds": 1.922,
+          "identifiers": [
+            "typing",
+            "foo",
+            "Sample",
+            "text",
+            "bash",
+            "site",
+            "packages",
+            "domains",
+            "unparse",
+            "pop",
+            "IndexError",
+            "empty",
+            "txt",
+            "theme",
+            "docs",
+            "requirements",
+            "ext",
+            "autodoc",
+            "viewcode"
+          ],
+          "top_files": [
+            "sphinx/domains/python.py",
+            "doc/usage/configuration.rst",
+            "sphinx/application.py",
+            "sphinx/writers/latex.py",
+            "sphinx/writers/texinfo.py",
+            "doc/latex.rst",
+            "sphinx/ext/autosummary/__init__.py",
+            "sphinx/ext/autodoc/__init__.py",
+            "sphinx/domains/cpp.py",
+            "doc/_static/conf.py.txt"
+          ],
+          "top_symbols": [
+            "sphinx/domains/python.py::_parse_annotation.unparse",
+            "tests/test_build_html.py::test_html5_output",
+            "sphinx/pycode/ast.py::unparse",
+            "tests/test_theming.py::test_theme_api",
+            "sphinx/pycode/ast.py::unparse_arguments",
+            "sphinx/ext/napoleon/__init__.py::Config",
+            "sphinx/registry.py::SphinxComponentRegistry.__init__",
+            "tests/test_quickstart.py::test_quickstart_all_answers",
+            "sphinx/ext/apidoc.py::main",
+            "sphinx/transforms/i18n.py::Locale.apply"
+          ],
+          "files": {
+            "recall@1": 0.5,
+            "recall@5": 0.5,
+            "recall@10": 0.5,
+            "rr": 1.0
+          },
+          "symbols": {
+            "recall@5": 1.0,
+            "recall@10": 1.0,
+            "rr": 1.0
+          }
+        }
+      },
+      {
+        "id": "sphinx-doc__sphinx-8056",
+        "source": "swebench-verified",
+        "repo": "sphinx-doc/sphinx",
+        "base_commit": "e188d56ed1248dead58f3f8018c0e9a3f99193f7",
+        "created_at": null,
+        "query_chars": 1565,
+        "gold": {
+          "files": [
+            "sphinx/ext/napoleon/docstring.py"
+          ],
+          "symbols": [
+            "sphinx/ext/napoleon/docstring.py::GoogleDocstring._consume_fields",
+            "sphinx/ext/napoleon/docstring.py::GoogleDocstring._parse_parameters_section"
+          ],
+          "created_files": [],
+          "not_in_index": []
+        },
+        "index": {
+          "seconds": 202.71,
+          "files_reparsed": 304,
+          "chunks": 16021,
+          "chunks_dropped": 0
+        },
+        "semantic": {
+          "seconds": 0.136,
+          "top_files": [
+            "doc/development/tutorials/todo.rst",
+            "doc/usage/extensions/napoleon.rst",
+            "tests/test_ext_napoleon_docstring.py",
+            "doc/usage/theming.rst",
+            "sphinx/ext/napoleon/docstring.py",
+            "sphinx/ext/napoleon/__init__.py",
+            "doc/usage/restructuredtext/directives.rst",
+            "doc/usage/installation.rst",
+            "doc/internals/contributing.rst",
+            "sphinx/locale/ru/LC_MESSAGES/sphinx.js"
+          ],
+          "top_symbols": [
+            "tests/test_ext_napoleon_docstring.py::NumpyDocstringTest",
+            "sphinx/ext/napoleon/docstring.py::NumpyDocstring",
+            "sphinx/ext/napoleon/__init__.py::Config",
+            "tests/test_ext_napoleon_docstring.py::NumpyDocstringTest.test_list_in_parameter_description",
+            "tests/test_ext_napoleon_docstring.py::NumpyDocstringTest.test_parameters_without_class_reference",
+            "tests/test_ext_napoleon_docstring.py::NumpyDocstringTest.test_raises_types",
+            "tests/test_ext_napoleon_docstring.py::NumpyDocstringTest.test_parameters_with_class_reference",
+            "tests/test_ext_napoleon_docstring.py::TestNumpyDocstring",
+            "tests/test_ext_napoleon_docstring.py::GoogleDocstringTest.test_list_in_parameter_description",
+            "tests/test_ext_napoleon_docstring.py::NumpyDocstringTest.test_xrefs_in_return_type"
+          ],
+          "files": {
+            "recall@1": 0.0,
+            "recall@5": 1.0,
+            "recall@10": 1.0,
+            "rr": 0.2
+          },
+          "symbols": {
+            "recall@5": 0.0,
+            "recall@10": 0.0,
+            "rr": 0.0
+          }
+        },
+        "lexical": {
+          "seconds": 2.078,
+          "identifiers": [
+            "Input",
+            "arrays",
+            "description",
+            "optional",
+            "extensions",
+            "ext",
+            "autodoc",
+            "todo",
+            "coverage",
+            "extlinks",
+            "intersphinx",
+            "mathjax",
+            "viewcode",
+            "napoleon",
+            "sphinxcontrib",
+            "doctest",
+            "numpydoc",
+            "readthedocs",
+            "png",
+            "macOS"
+          ],
+          "top_files": [
+            "doc/usage/configuration.rst",
+            "doc/usage/extensions/napoleon.rst",
+            "doc/extdev/deprecated.rst",
+            "doc/man/sphinx-quickstart.rst",
+            "sphinx/ext/napoleon/docstring.py",
+            "sphinx/cmd/quickstart.py",
+            "tests/test_ext_napoleon_docstring.py",
+            "sphinx/application.py",
+            "tests/test_build_html.py",
+            "doc/usage/quickstart.rst"
+          ],
+          "top_symbols": [
+            "tests/test_quickstart.py::test_quickstart_all_answers",
+            "sphinx/ext/napoleon/docstring.py::GoogleDocstring",
+            "sphinx/ext/napoleon/docstring.py::NumpyDocstring",
+            "sphinx/ext/napoleon/__init__.py::Config",
+            "sphinx/cmd/quickstart.py::ask_user",
+            "sphinx/ext/apidoc.py::main",
+            "sphinx/application.py::Sphinx.__init__",
+            "tests/test_util_i18n.py::test_get_filename_for_language",
+            "doc/usage/extensions/example_numpy.py::module_level_function",
+            "tests/test_ext_math.py::test_mathjax_config"
+          ],
+          "files": {
+            "recall@1": 0.0,
+            "recall@5": 1.0,
+            "recall@10": 1.0,
+            "rr": 0.2
+          },
+          "symbols": {
+            "recall@5": 0.0,
+            "recall@10": 0.0,
+            "rr": 0.0
+          }
+        }
+      },
+      {
+        "id": "sphinx-doc__sphinx-8548",
+        "source": "swebench-verified",
+        "repo": "sphinx-doc/sphinx",
+        "base_commit": "dd1615c59dc6fff633e27dbb3861f2d27e1fb976",
+        "created_at": null,
+        "query_chars": 358,
+        "gold": {
+          "files": [
+            "sphinx/ext/autodoc/__init__.py",
+            "sphinx/ext/autodoc/importer.py"
+          ],
+          "symbols": [
+            "sphinx/ext/autodoc/__init__.py::ClassDocumenter.get_object_members",
+            "sphinx/ext/autodoc/importer.py::get_class_members"
+          ],
+          "created_files": [],
+          "not_in_index": []
+        },
+        "index": {
+          "seconds": 225.75,
+          "files_reparsed": 283,
+          "chunks": 16336,
+          "chunks_dropped": 0
+        },
+        "semantic": {
+          "seconds": 0.061,
+          "top_files": [
+            "tests/test_ext_autodoc.py",
+            "doc/usage/extensions/autodoc.rst",
+            "sphinx/ext/autodoc/__init__.py",
+            "tests/test_util_inspect.py",
+            "tests/test_ext_autodoc_configs.py",
+            "tests/test_ext_autodoc_autoattribute.py",
+            "doc/usage/extensions/autosummary.rst",
+            "tests/roots/test-root/autodoc.txt",
+            "tests/test_ext_autodoc_autoclass.py",
+            "doc/extdev/deprecated.rst"
+          ],
+          "top_symbols": [
+            "tests/test_ext_autodoc.py::test_autodoc_inherited_members_Base",
+            "tests/test_ext_autodoc.py::test_autodoc_inherited_members",
+            "tests/test_ext_autodoc.py::test_autodoc_exclude_members",
+            "tests/test_ext_autodoc.py::test_autodoc_members",
+            "tests/test_ext_autodoc.py::test_autodoc_typed_inherited_instance_variables",
+            "tests/test_ext_autodoc.py::test_autodoc_classmethod",
+            "tests/test_ext_autodoc.py::test_autodoc_cached_property",
+            "tests/test_ext_autodoc.py::test_autodoc_inherited_members_None",
+            "sphinx/ext/autodoc/__init__.py::Documenter",
+            "tests/test_ext_autodoc.py::test_autodoc_staticmethod"
+          ],
+          "files": {
+            "recall@1": 0.0,
+            "recall@5": 0.5,
+            "recall@10": 0.5,
+            "rr": 0.3333333333333333
+          },
+          "symbols": {
+            "recall@5": 0.0,
+            "recall@10": 0.0,
+            "rr": 0.018867924528301886
+          }
+        },
+        "lexical": {
+          "seconds": 0.062,
+          "identifiers": [],
+          "top_files": [],
+          "top_symbols": [],
+          "files": {
+            "recall@1": 0.0,
+            "recall@5": 0.0,
+            "recall@10": 0.0,
+            "rr": 0.0
+          },
+          "symbols": {
+            "recall@5": 0.0,
+            "recall@10": 0.0,
+            "rr": 0.0
+          }
+        }
+      },
+      {
+        "id": "sphinx-doc__sphinx-8551",
+        "source": "swebench-verified",
+        "repo": "sphinx-doc/sphinx",
+        "base_commit": "57ed10c68057c96491acbd3e62254ccfaf9e3861",
+        "created_at": null,
+        "query_chars": 1874,
+        "gold": {
+          "files": [
+            "sphinx/domains/python.py",
+            "sphinx/util/docfields.py"
+          ],
+          "symbols": [
+            "sphinx/domains/python.py::PyXrefMixin.make_xref",
+            "sphinx/util/docfields.py::DocFieldTransformer.transform"
+          ],
+          "created_files": [],
+          "not_in_index": []
+        },
+        "index": {
+          "seconds": 6.38,
+          "files_reparsed": 4,
+          "chunks": 16342,
+          "chunks_dropped": 0
+        },
+        "semantic": {
+          "seconds": 0.083,
+          "top_files": [
+            "doc/usage/restructuredtext/domains.rst",
+            "doc/extdev/appapi.rst",
+            "tests/roots/test-ext-viewcode/objects.rst",
+            "tests/roots/test-root/objects.txt",
+            "tests/test_domain_py.py",
+            "sphinx/domains/python.py",
+            "tests/test_ext_viewcode.py",
+            "doc/usage/restructuredtext/roles.rst",
+            "sphinx/domains/cpp.py",
+            "sphinx/application.py"
+          ],
+          "top_symbols": [
+            "tests/test_domain_py.py::test_resolve_xref_for_properties",
+            "sphinx/domains/python.py::PythonDomain.resolve_any_xref",
+            "tests/test_ext_viewcode.py::test_local_source_files",
+            "tests/test_domain_py.py::test_domain_py_xrefs",
+            "sphinx/domains/cpp.py::CPPDomain._resolve_xref_inner.findWarning",
+            "sphinx/domains/python.py::PythonDomain.resolve_xref",
+            "sphinx/application.py::Sphinx",
+            "sphinx/domains/python.py::PythonDomain",
+            "tests/test_domain_js.py::test_domain_js_xrefs",
+            "sphinx/ext/autosummary/__init__.py::autolink_role"
+          ],
+          "files": {
+            "recall@1": 0.0,
+            "recall@5": 0.0,
+            "recall@10": 0.5,
+            "rr": 0.16666666666666666
+          },
+          "symbols": {
+            "recall@5": 0.0,
+            "recall@10": 0.0,
+            "rr": 0.0
+          }
+        },
+        "lexical": {
+          "seconds": 1.558,
+          "identifiers": [
+            "rst",
+            "mod",
+            "function",
+            "param",
+            "rtype",
+            "currentmodule",
+            "links",
+            "instead",
+            "index",
+            "WARNING",
+            "more",
+            "target",
+            "found",
+            "cross",
+            "reference",
+            "annotated",
+            "corresponding",
+            "gets",
+            "resolved"
+          ],
+          "top_files": [
+            "sphinx/themes/basic/static/jquery-3.5.1.js",
+            "doc/usage/restructuredtext/domains.rst",
+            "sphinx/domains/cpp.py",
+            "doc/usage/restructuredtext/directives.rst",
+            "sphinx/domains/python.py",
+            "doc/usage/configuration.rst",
+            "doc/usage/restructuredtext/roles.rst",
+            "tests/test_build_html.py",
+            "tests/test_domain_cpp.py",
+            "doc/extdev/appapi.rst"
+          ],
+          "top_symbols": [
+            "sphinx/ext/napoleon/__init__.py::Config",
+            "tests/test_build_html.py::test_numfig_without_numbered_toctree_warn",
+            "sphinx/transforms/i18n.py::Locale.apply",
+            "tests/test_build_html.py::test_numfig_with_numbered_toctree_warn",
+            "tests/test_build_html.py::test_numfig_with_prefix_warn",
+            "tests/test_build_html.py::test_numfig_with_secnum_depth_warn",
+            "sphinx/application.py::Sphinx.add_object_type",
+            "tests/test_build_html.py::test_html5_output",
+            "tests/test_domain_cpp.py::test_build_domain_cpp_warn_template_param_qualified_name",
+            "tests/test_ext_intersphinx.py::test_missing_reference"
+          ],
+          "files": {
+            "recall@1": 0.0,
+            "recall@5": 0.5,
+            "recall@10": 0.5,
+            "rr": 0.2
+          },
+          "symbols": {
+            "recall@5": 0.0,
+            "recall@10": 0.0,
+            "rr": 0.005128205128205128
+          }
+        }
+      },
+      {
+        "id": "sphinx-doc__sphinx-10673",
+        "source": "swebench-verified",
+        "repo": "sphinx-doc/sphinx",
+        "base_commit": "f35d2a6cc726f97d0e859ca7a0e1729f7da8a6c8",
+        "created_at": null,
+        "query_chars": 1333,
+        "gold": {
+          "files": [
+            "sphinx/directives/other.py",
+            "sphinx/environment/adapters/toctree.py",
+            "sphinx/environment/collectors/toctree.py"
+          ],
+          "symbols": [
+            "sphinx/directives/other.py::TocTree.parse_content",
+            "sphinx/environment/adapters/toctree.py::TocTree.resolve",
+            "sphinx/environment/adapters/toctree.py::TocTree.resolve._entries_from_toctree",
+            "sphinx/environment/collectors/toctree.py::TocTreeCollector.assign_figure_numbers",
+            "sphinx/environment/collectors/toctree.py::TocTreeCollector.assign_figure_numbers._walk_doctree"
+          ],
+          "created_files": [],
+          "not_in_index": []
+        },
+        "index": {
+          "seconds": 288.06,
+          "files_reparsed": 591,
+          "chunks": 16883,
+          "chunks_dropped": 0
+        },
+        "semantic": {
+          "seconds": 0.094,
+          "top_files": [
+            "doc/tutorial/narrative-documentation.rst",
+            "doc/usage/restructuredtext/directives.rst",
+            "doc/development/tutorials/todo.rst",
+            "tests/roots/test-toctree-glob/index.rst",
+            "tests/roots/test-linkcheck/links.txt",
+            "sphinx/locale/uk_UA/LC_MESSAGES/sphinx.js",
+            "tests/test_environment_toctree.py",
+            "sphinx/locale/fa/LC_MESSAGES/sphinx.js",
+            "sphinx/locale/el/LC_MESSAGES/sphinx.js",
+            "doc/faq.rst"
+          ],
+          "top_symbols": [
+            "tests/test_environment_toctree.py::test_process_doc",
+            "tests/test_directive_other.py::test_toctree_urls_and_titles",
+            "sphinx/directives/other.py::TocTree",
+            "tests/test_build.py::test_root_doc_not_found",
+            "sphinx/environment/adapters/toctree.py::TocTree",
+            "sphinx/builders/singlehtml.py::SingleFileHTMLBuilder",
+            "sphinx/application.py::Sphinx",
+            "sphinx/builders/html/__init__.py::StandaloneHTMLBuilder.handle_page.hasdoc",
+            "tests/test_directive_other.py::test_relative_toctree",
+            "sphinx/environment/adapters/toctree.py::TocTree.resolve"
+          ],
+          "files": {
+            "recall@1": 0.0,
+            "recall@5": 0.0,
+            "recall@10": 0.0,
+            "rr": 0.058823529411764705
+          },
+          "symbols": {
+            "recall@5": 0.0,
+            "recall@10": 0.2,
+            "rr": 0.1
+          }
+        },
+        "lexical": {
+          "seconds": 1.551,
+          "identifiers": [
+            "ref",
+            "genindex",
+            "modindex",
+            "search",
+            "toctree",
+            "maxdepth",
+            "caption",
+            "Indices",
+            "tables",
+            "html",
+            "index",
+            "rst",
+            "WARNING",
+            "contains",
+            "reference",
+            "nonexisting",
+            "document"
+          ],
+          "top_files": [
+            "tests/test_build_html.py",
+            "doc/usage/restructuredtext/directives.rst",
+            "tests/test_build_latex.py",
+            "doc/usage/configuration.rst",
+            "tests/test_intl.py",
+            "sphinx/builders/html/__init__.py",
+            "sphinx/domains/std.py",
+            "sphinx/environment/adapters/toctree.py",
+            "tests/test_environment_toctree.py",
+            "doc/usage/restructuredtext/domains.rst"
+          ],
+          "top_symbols": [
+            "sphinx/environment/adapters/toctree.py::TocTree.resolve._entries_from_toctree",
+            "tests/test_environment_toctree.py::test_process_doc",
+            "tests/test_build_html.py::test_html5_output",
+            "tests/test_build_html.py::test_html_inventory",
+            "sphinx/directives/other.py::TocTree.parse_content",
+            "sphinx/domains/std.py::StandardDomain",
+            "sphinx/transforms/i18n.py::Locale.apply",
+            "tests/test_ext_autosectionlabel.py::test_autosectionlabel_html",
+            "sphinx/environment/adapters/toctree.py::TocTree.resolve",
+            "tests/test_environment_toctree.py::test_glob"
+          ],
+          "files": {
+            "recall@1": 0.0,
+            "recall@5": 0.0,
+            "recall@10": 0.3333333333333333,
+            "rr": 0.125
+          },
+          "symbols": {
+            "recall@5": 0.4,
+            "recall@10": 0.6,
+            "rr": 1.0
+          }
+        }
+      },
+      {
+        "id": "sphinx-doc__sphinx-11510",
+        "source": "swebench-verified",
+        "repo": "sphinx-doc/sphinx",
+        "base_commit": "6cb783c0024a873722952a67ebb9f41771c8eb6d",
+        "created_at": null,
+        "query_chars": 5362,
+        "gold": {
+          "files": [
+            "sphinx/directives/other.py"
+          ],
+          "symbols": [
+            "sphinx/directives/other.py::Include.run"
+          ],
+          "created_files": [],
+          "not_in_index": []
+        },
+        "index": {
+          "seconds": 255.07,
+          "files_reparsed": 520,
+          "chunks": 16698,
+          "chunks_dropped": 0
+        },
+        "semantic": {
+          "seconds": 0.099,
+          "top_files": [
+            "doc/development/tutorials/todo.rst",
+            "doc/usage/restructuredtext/basics.rst",
+            "doc/internals/contributing.rst",
+            "tests/roots/test-ext-extlinks-hardcoded-urls/index.rst",
+            "doc/usage/extensions/index.rst",
+            "tests/roots/test-root/includes.txt",
+            "sphinx/directives/other.py",
+            "tests/roots/test-directive-code/python.rst",
+            "doc/extdev/deprecated.rst",
+            "doc/development/tutorials/helloworld.rst"
+          ],
+          "top_symbols": [
+            "sphinx/directives/other.py::Include",
+            "tests/test_directive_code.py::test_literalinclude_file_whole_of_emptyline",
+            "sphinx/directives/code.py::LiteralInclude",
+            "tests/test_directive_code.py::test_literal_include",
+            "doc/conf.py::linkify_issues_in_changelog",
+            "sphinx/io.py::SphinxBaseReader",
+            "tests/test_builder.py::test_incremental_reading",
+            "sphinx/util/template.py::SphinxTemplateLoader",
+            "sphinx/io.py::SphinxStandaloneReader",
+            "sphinx/application.py::Sphinx"
+          ],
+          "files": {
+            "recall@1": 0.0,
+            "recall@5": 0.0,
+            "recall@10": 1.0,
+            "rr": 0.14285714285714285
+          },
+          "symbols": {
+            "recall@5": 0.0,
+            "recall@10": 0.0,
+            "rr": 0.0
+          }
+        },
+        "lexical": {
+          "seconds": 3.086,
+          "identifiers": [
+            "sys",
+            "path",
+            "insert",
+            "abspath",
+            "extensions",
+            "extension",
+            "reStructuredText",
+            "include",
+            "something",
+            "rst",
+            "Testing",
+            "usr",
+            "bin",
+            "env",
+            "python3",
+            "application",
+            "__version__",
+            "app",
+            "docname",
+            "source",
+            "replace",
+            "setup",
+            "connect",
+            "read",
+            "parallel_read_safe",
+            "parallel_write_safe",
+            "build",
+            "html",
+            "div",
+            "section",
+            "testing",
+            "headerlink"
+          ],
+          "top_files": [
+            "doc/usage/configuration.rst",
+            "tests/test_build_html.py",
+            "sphinx/application.py",
+            "sphinx/builders/html/__init__.py",
+            "doc/extdev/appapi.rst",
+            "tests/test_intl.py",
+            "sphinx/domains/cpp.py",
+            "tests/test_directive_code.py",
+            "sphinx/ext/autosummary/__init__.py",
+            "sphinx/environment/__init__.py"
+          ],
+          "top_symbols": [
+            "tests/test_build_html.py::test_html5_output",
+            "sphinx/cmd/quickstart.py::ask_user",
+            "sphinx/ext/viewcode.py::collect_pages",
+            "sphinx/application.py::Sphinx.__init__",
+            "sphinx/builders/html/__init__.py::setup",
+            "sphinx/builders/changes.py::ChangesBuilder.write",
+            "sphinx/ext/napoleon/__init__.py::setup",
+            "sphinx/environment/__init__.py::BuildEnvironment.__init__",
+            "sphinx/ext/napoleon/__init__.py::Config",
+            "tests/test_build_html.py::test_tocdepth"
+          ],
+          "files": {
+            "recall@1": 0.0,
+            "recall@5": 0.0,
+            "recall@10": 0.0,
+            "rr": 0.013888888888888888
+          },
+          "symbols": {
+            "recall@5": 0.0,
+            "recall@10": 0.0,
+            "rr": 0.000855431993156544
+          }
+        }
+      },
+      {
+        "id": "unit8co__darts-2985",
+        "source": "swe-rebench",
+        "repo": "unit8co/darts",
+        "base_commit": "892c16d9d3382249672ce2497661f37aab560816",
+        "created_at": "2026-01-08 11:02:52",
+        "query_chars": 1722,
+        "gold": {
+          "files": [
+            "CHANGELOG.md",
+            "darts/config.py",
+            "darts/timeseries.py",
+            "requirements/optional.txt"
+          ],
+          "symbols": [
+            "darts/config.py::_OptionsManager.__init__",
+            "darts/config.py::_OptionsManager._on_plotting_style_change",
+            "darts/timeseries.py::TimeSeries.plot"
+          ],
+          "created_files": [
+            "darts/utils/_plotting.py"
+          ],
+          "not_in_index": []
+        },
+        "index": {
+          "seconds": 260.49,
+          "files_reparsed": 304,
+          "chunks": 11995,
+          "chunks_dropped": 0
+        },
+        "semantic": {
+          "seconds": 0.055,
+          "top_files": [
+            "darts/timeseries.py",
+            "darts/tests/test_timeseries_plot.py",
+            "README.md",
+            "docs/source/index.rst",
+            "docs/userguide/forecasting_overview.md",
+            "CHANGELOG.md",
+            "docs/userguide/timeseries.md",
+            "darts/explainability/tft_explainer.py",
+            "darts/ad/anomaly_model/forecasting_am.py",
+            "darts/tests/test_timeseries_repr_formatting.py"
+          ],
+          "top_symbols": [
+            "darts/timeseries.py::TimeSeries",
+            "darts/tests/test_timeseries_plot.py::TestTimeSeriesPlot",
+            "darts/timeseries.py::TimeSeries.plot",
+            "darts/tests/test_timeseries_plot.py::TestTimeSeriesPlot.test_plot_deterministic_and_stochastic",
+            "darts/explainability/tft_explainer.py::TFTExplainer",
+            "darts/ad/anomaly_model/forecasting_am.py::ForecastingAnomalyModel.show_anomalies",
+            "darts/tests/test_timeseries_repr_formatting.py::TestTimeSeriesReprFormatting",
+            "darts/tests/test_timeseries_plot.py::TestTimeSeriesPlot.test_plot_point_series",
+            "darts/tests/test_timeseries_plot.py::TestTimeSeriesPlot.test_plot_single_series",
+            "darts/utils/statistics.py::plot_hist"
+          ],
+          "files": {
+            "recall@1": 0.25,
+            "recall@5": 0.25,
+            "recall@10": 0.5,
+            "rr": 1.0
+          },
+          "symbols": {
+            "recall@5": 0.3333333333333333,
+            "recall@10": 0.3333333333333333,
+            "rr": 0.3333333333333333
+          }
+        },
+        "lexical": {
+          "seconds": 0.599,
+          "identifiers": [
+            "plot",
+            "DataFrame"
+          ],
+          "top_files": [
+            "darts/timeseries.py",
+            "darts/explainability/tft_explainer.py",
+            "CHANGELOG.md",
+            "darts/explainability/shap_explainer.py",
+            "darts/utils/statistics.py",
+            "darts/dataprocessing/dtw/_plot.py",
+            "README.md",
+            "docs/source/index.rst",
+            "darts/tests/test_timeseries_plot.py",
+            "docs/userguide/forecasting_overview.md"
+          ],
+          "top_symbols": [
+            "darts/timeseries.py::TimeSeries.plot",
+            "darts/dataprocessing/dtw/_plot.py::plot",
+            "darts/explainability/tft_explainer.py::TFTExplainer.plot_attention",
+            "darts/timeseries.py::TimeSeries.__init__",
+            "darts/dataprocessing/dtw/_plot.py::plot_alignment",
+            "darts/utils/statistics.py::plot_residuals_analysis",
+            "darts/timeseries.py::TimeSeries.from_dataframe",
+            "darts/timeseries.py::TimeSeries.from_group_dataframe",
+            "darts/ad/utils.py::show_anomalies_from_scores",
+            "darts/tests/test_timeseries_plot.py::TestTimeSeriesPlot.test_cannot_plot_different_index_types"
+          ],
+          "files": {
+            "recall@1": 0.25,
+            "recall@5": 0.5,
+            "recall@10": 0.5,
+            "rr": 1.0
+          },
+          "symbols": {
+            "recall@5": 0.3333333333333333,
+            "recall@10": 0.3333333333333333,
+            "rr": 1.0
+          }
+        }
+      }
+    ],
+    "excluded": [
+      {
+        "id": "matplotlib__matplotlib-23299",
+        "repo": "matplotlib/matplotlib",
+        "chunks": 25638,
+        "size_representative_id": "matplotlib__matplotlib-13989",
+        "size_base_commit": "a3e2897bfaf9eaac1d6649da535c4e721c89fa69",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "django__django-11211",
+        "repo": "django/django",
+        "chunks": 65632,
+        "size_representative_id": "django__django-10097",
+        "size_base_commit": "b9cf764be62e77b4777b3a75ec256f6209a57671",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "sympy__sympy-12419",
+        "repo": "sympy/sympy",
+        "chunks": 36916,
+        "size_representative_id": "sympy__sympy-11618",
+        "size_base_commit": "360290c4c401e386db60723ddb0109ed499c9f6e",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "django__django-16569",
+        "repo": "django/django",
+        "chunks": 65632,
+        "size_representative_id": "django__django-10097",
+        "size_base_commit": "b9cf764be62e77b4777b3a75ec256f6209a57671",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "django__django-14608",
+        "repo": "django/django",
+        "chunks": 65632,
+        "size_representative_id": "django__django-10097",
+        "size_base_commit": "b9cf764be62e77b4777b3a75ec256f6209a57671",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "django__django-14404",
+        "repo": "django/django",
+        "chunks": 65632,
+        "size_representative_id": "django__django-10097",
+        "size_base_commit": "b9cf764be62e77b4777b3a75ec256f6209a57671",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "astropy__astropy-14309",
+        "repo": "astropy/astropy",
+        "chunks": 42141,
+        "size_representative_id": "astropy__astropy-12907",
+        "size_base_commit": "d16bfe05a744909de4b27f5875fe0d4ed41ce607",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "sympy__sympy-20801",
+        "repo": "sympy/sympy",
+        "chunks": 36916,
+        "size_representative_id": "sympy__sympy-11618",
+        "size_base_commit": "360290c4c401e386db60723ddb0109ed499c9f6e",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "django__django-15161",
+        "repo": "django/django",
+        "chunks": 65632,
+        "size_representative_id": "django__django-10097",
+        "size_base_commit": "b9cf764be62e77b4777b3a75ec256f6209a57671",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "sympy__sympy-23950",
+        "repo": "sympy/sympy",
+        "chunks": 36916,
+        "size_representative_id": "sympy__sympy-11618",
+        "size_base_commit": "360290c4c401e386db60723ddb0109ed499c9f6e",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "matplotlib__matplotlib-25311",
+        "repo": "matplotlib/matplotlib",
+        "chunks": 25638,
+        "size_representative_id": "matplotlib__matplotlib-13989",
+        "size_base_commit": "a3e2897bfaf9eaac1d6649da535c4e721c89fa69",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "sympy__sympy-13372",
+        "repo": "sympy/sympy",
+        "chunks": 36916,
+        "size_representative_id": "sympy__sympy-11618",
+        "size_base_commit": "360290c4c401e386db60723ddb0109ed499c9f6e",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "django__django-13810",
+        "repo": "django/django",
+        "chunks": 65632,
+        "size_representative_id": "django__django-10097",
+        "size_base_commit": "b9cf764be62e77b4777b3a75ec256f6209a57671",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "django__django-13401",
+        "repo": "django/django",
+        "chunks": 65632,
+        "size_representative_id": "django__django-10097",
+        "size_base_commit": "b9cf764be62e77b4777b3a75ec256f6209a57671",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "sympy__sympy-22456",
+        "repo": "sympy/sympy",
+        "chunks": 36916,
+        "size_representative_id": "sympy__sympy-11618",
+        "size_base_commit": "360290c4c401e386db60723ddb0109ed499c9f6e",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "django__django-12050",
+        "repo": "django/django",
+        "chunks": 65632,
+        "size_representative_id": "django__django-10097",
+        "size_base_commit": "b9cf764be62e77b4777b3a75ec256f6209a57671",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "django__django-14915",
+        "repo": "django/django",
+        "chunks": 65632,
+        "size_representative_id": "django__django-10097",
+        "size_base_commit": "b9cf764be62e77b4777b3a75ec256f6209a57671",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "django__django-14580",
+        "repo": "django/django",
+        "chunks": 65632,
+        "size_representative_id": "django__django-10097",
+        "size_base_commit": "b9cf764be62e77b4777b3a75ec256f6209a57671",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "django__django-13512",
+        "repo": "django/django",
+        "chunks": 65632,
+        "size_representative_id": "django__django-10097",
+        "size_base_commit": "b9cf764be62e77b4777b3a75ec256f6209a57671",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "django__django-13128",
+        "repo": "django/django",
+        "chunks": 65632,
+        "size_representative_id": "django__django-10097",
+        "size_base_commit": "b9cf764be62e77b4777b3a75ec256f6209a57671",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "matplotlib__matplotlib-23314",
+        "repo": "matplotlib/matplotlib",
+        "chunks": 25638,
+        "size_representative_id": "matplotlib__matplotlib-13989",
+        "size_base_commit": "a3e2897bfaf9eaac1d6649da535c4e721c89fa69",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "django__django-13513",
+        "repo": "django/django",
+        "chunks": 65632,
+        "size_representative_id": "django__django-10097",
+        "size_base_commit": "b9cf764be62e77b4777b3a75ec256f6209a57671",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "django__django-12155",
+        "repo": "django/django",
+        "chunks": 65632,
+        "size_representative_id": "django__django-10097",
+        "size_base_commit": "b9cf764be62e77b4777b3a75ec256f6209a57671",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "sympy__sympy-13615",
+        "repo": "sympy/sympy",
+        "chunks": 36916,
+        "size_representative_id": "sympy__sympy-11618",
+        "size_base_commit": "360290c4c401e386db60723ddb0109ed499c9f6e",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "django__django-15916",
+        "repo": "django/django",
+        "chunks": 65632,
+        "size_representative_id": "django__django-10097",
+        "size_base_commit": "b9cf764be62e77b4777b3a75ec256f6209a57671",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "matplotlib__matplotlib-13989",
+        "repo": "matplotlib/matplotlib",
+        "chunks": 25638,
+        "size_representative_id": "matplotlib__matplotlib-13989",
+        "size_base_commit": "a3e2897bfaf9eaac1d6649da535c4e721c89fa69",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "django__django-11603",
+        "repo": "django/django",
+        "chunks": 65632,
+        "size_representative_id": "django__django-10097",
+        "size_base_commit": "b9cf764be62e77b4777b3a75ec256f6209a57671",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "django__django-16082",
+        "repo": "django/django",
+        "chunks": 65632,
+        "size_representative_id": "django__django-10097",
+        "size_base_commit": "b9cf764be62e77b4777b3a75ec256f6209a57671",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "django__django-11451",
+        "repo": "django/django",
+        "chunks": 65632,
+        "size_representative_id": "django__django-10097",
+        "size_base_commit": "b9cf764be62e77b4777b3a75ec256f6209a57671",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "django__django-11880",
+        "repo": "django/django",
+        "chunks": 65632,
+        "size_representative_id": "django__django-10097",
+        "size_base_commit": "b9cf764be62e77b4777b3a75ec256f6209a57671",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "django__django-11951",
+        "repo": "django/django",
+        "chunks": 65632,
+        "size_representative_id": "django__django-10097",
+        "size_base_commit": "b9cf764be62e77b4777b3a75ec256f6209a57671",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "sympy__sympy-15599",
+        "repo": "sympy/sympy",
+        "chunks": 36916,
+        "size_representative_id": "sympy__sympy-11618",
+        "size_base_commit": "360290c4c401e386db60723ddb0109ed499c9f6e",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "django__django-13964",
+        "repo": "django/django",
+        "chunks": 65632,
+        "size_representative_id": "django__django-10097",
+        "size_base_commit": "b9cf764be62e77b4777b3a75ec256f6209a57671",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "django__django-11400",
+        "repo": "django/django",
+        "chunks": 65632,
+        "size_representative_id": "django__django-10097",
+        "size_base_commit": "b9cf764be62e77b4777b3a75ec256f6209a57671",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "django__django-16661",
+        "repo": "django/django",
+        "chunks": 65632,
+        "size_representative_id": "django__django-10097",
+        "size_base_commit": "b9cf764be62e77b4777b3a75ec256f6209a57671",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "django__django-15569",
+        "repo": "django/django",
+        "chunks": 65632,
+        "size_representative_id": "django__django-10097",
+        "size_base_commit": "b9cf764be62e77b4777b3a75ec256f6209a57671",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "sympy__sympy-21612",
+        "repo": "sympy/sympy",
+        "chunks": 36916,
+        "size_representative_id": "sympy__sympy-11618",
+        "size_base_commit": "360290c4c401e386db60723ddb0109ed499c9f6e",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "astropy__astropy-13236",
+        "repo": "astropy/astropy",
+        "chunks": 42141,
+        "size_representative_id": "astropy__astropy-12907",
+        "size_base_commit": "d16bfe05a744909de4b27f5875fe0d4ed41ce607",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "sympy__sympy-13974",
+        "repo": "sympy/sympy",
+        "chunks": 36916,
+        "size_representative_id": "sympy__sympy-11618",
+        "size_base_commit": "360290c4c401e386db60723ddb0109ed499c9f6e",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "django__django-15128",
+        "repo": "django/django",
+        "chunks": 65632,
+        "size_representative_id": "django__django-10097",
+        "size_base_commit": "b9cf764be62e77b4777b3a75ec256f6209a57671",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "astropy__astropy-14365",
+        "repo": "astropy/astropy",
+        "chunks": 42141,
+        "size_representative_id": "astropy__astropy-12907",
+        "size_base_commit": "d16bfe05a744909de4b27f5875fe0d4ed41ce607",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "django__django-11790",
+        "repo": "django/django",
+        "chunks": 65632,
+        "size_representative_id": "django__django-10097",
+        "size_base_commit": "b9cf764be62e77b4777b3a75ec256f6209a57671",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "django__django-16136",
+        "repo": "django/django",
+        "chunks": 65632,
+        "size_representative_id": "django__django-10097",
+        "size_base_commit": "b9cf764be62e77b4777b3a75ec256f6209a57671",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "sympy__sympy-19346",
+        "repo": "sympy/sympy",
+        "chunks": 36916,
+        "size_representative_id": "sympy__sympy-11618",
+        "size_base_commit": "360290c4c401e386db60723ddb0109ed499c9f6e",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "django__django-11292",
+        "repo": "django/django",
+        "chunks": 65632,
+        "size_representative_id": "django__django-10097",
+        "size_base_commit": "b9cf764be62e77b4777b3a75ec256f6209a57671",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "django__django-14349",
+        "repo": "django/django",
+        "chunks": 65632,
+        "size_representative_id": "django__django-10097",
+        "size_base_commit": "b9cf764be62e77b4777b3a75ec256f6209a57671",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "django__django-16100",
+        "repo": "django/django",
+        "chunks": 65632,
+        "size_representative_id": "django__django-10097",
+        "size_base_commit": "b9cf764be62e77b4777b3a75ec256f6209a57671",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "django__django-12713",
+        "repo": "django/django",
+        "chunks": 65632,
+        "size_representative_id": "django__django-10097",
+        "size_base_commit": "b9cf764be62e77b4777b3a75ec256f6209a57671",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "django__django-13121",
+        "repo": "django/django",
+        "chunks": 65632,
+        "size_representative_id": "django__django-10097",
+        "size_base_commit": "b9cf764be62e77b4777b3a75ec256f6209a57671",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "django__django-13297",
+        "repo": "django/django",
+        "chunks": 65632,
+        "size_representative_id": "django__django-10097",
+        "size_base_commit": "b9cf764be62e77b4777b3a75ec256f6209a57671",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "sympy__sympy-13877",
+        "repo": "sympy/sympy",
+        "chunks": 36916,
+        "size_representative_id": "sympy__sympy-11618",
+        "size_base_commit": "360290c4c401e386db60723ddb0109ed499c9f6e",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "django__django-14376",
+        "repo": "django/django",
+        "chunks": 65632,
+        "size_representative_id": "django__django-10097",
+        "size_base_commit": "b9cf764be62e77b4777b3a75ec256f6209a57671",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "django__django-14315",
+        "repo": "django/django",
+        "chunks": 65632,
+        "size_representative_id": "django__django-10097",
+        "size_base_commit": "b9cf764be62e77b4777b3a75ec256f6209a57671",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "sympy__sympy-16886",
+        "repo": "sympy/sympy",
+        "chunks": 36916,
+        "size_representative_id": "sympy__sympy-11618",
+        "size_base_commit": "360290c4c401e386db60723ddb0109ed499c9f6e",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "django__django-15732",
+        "repo": "django/django",
+        "chunks": 65632,
+        "size_representative_id": "django__django-10097",
+        "size_base_commit": "b9cf764be62e77b4777b3a75ec256f6209a57671",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "sympy__sympy-19783",
+        "repo": "sympy/sympy",
+        "chunks": 36916,
+        "size_representative_id": "sympy__sympy-11618",
+        "size_base_commit": "360290c4c401e386db60723ddb0109ed499c9f6e",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "django__django-11848",
+        "repo": "django/django",
+        "chunks": 65632,
+        "size_representative_id": "django__django-10097",
+        "size_base_commit": "b9cf764be62e77b4777b3a75ec256f6209a57671",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "astropy__astropy-14182",
+        "repo": "astropy/astropy",
+        "chunks": 42141,
+        "size_representative_id": "astropy__astropy-12907",
+        "size_base_commit": "d16bfe05a744909de4b27f5875fe0d4ed41ce607",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "sympy__sympy-20154",
+        "repo": "sympy/sympy",
+        "chunks": 36916,
+        "size_representative_id": "sympy__sympy-11618",
+        "size_base_commit": "360290c4c401e386db60723ddb0109ed499c9f6e",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "django__django-12143",
+        "repo": "django/django",
+        "chunks": 65632,
+        "size_representative_id": "django__django-10097",
+        "size_base_commit": "b9cf764be62e77b4777b3a75ec256f6209a57671",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "django__django-12125",
+        "repo": "django/django",
+        "chunks": 65632,
+        "size_representative_id": "django__django-10097",
+        "size_base_commit": "b9cf764be62e77b4777b3a75ec256f6209a57671",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "matplotlib__matplotlib-23476",
+        "repo": "matplotlib/matplotlib",
+        "chunks": 25638,
+        "size_representative_id": "matplotlib__matplotlib-13989",
+        "size_base_commit": "a3e2897bfaf9eaac1d6649da535c4e721c89fa69",
+        "why": "repository over 20000 chunks"
+      },
+      {
+        "id": "koxudaxi__datamodel-code-generator-3070",
+        "repo": "koxudaxi/datamodel-code-generator",
+        "chunks": 20149,
+        "size_representative_id": "koxudaxi__datamodel-code-generator-2993",
+        "size_base_commit": "0f1bc0f41d758cfda02d4438cdbbd3c3b4265102",
+        "why": "repository over 20000 chunks"
+      }
+    ],
+    "size_checks": [
+      {
+        "repo": "GenericMappingTools/pygmt",
+        "representative_id": "genericmappingtools__pygmt-4342",
+        "base_commit": "8ce833df76c9ff5034aca30404942f049af7e188",
+        "chunks": 3150,
+        "seconds": 0.43,
+        "limit": 20000,
+        "selection_rule": "lexicographically smallest candidate issue ID"
+      },
+      {
+        "repo": "astropy/astropy",
+        "representative_id": "astropy__astropy-12907",
+        "base_commit": "d16bfe05a744909de4b27f5875fe0d4ed41ce607",
+        "chunks": 42141,
+        "seconds": 2.89,
+        "limit": 20000,
+        "selection_rule": "lexicographically smallest candidate issue ID"
+      },
+      {
+        "repo": "copier-org/copier",
+        "representative_id": "copier-org__copier-2646",
+        "base_commit": "e05ddfec08bc580d3e7b6a2a3e7cb18b6c761ba5",
+        "chunks": 1841,
+        "seconds": 0.22,
+        "limit": 20000,
+        "selection_rule": "lexicographically smallest candidate issue ID"
+      },
+      {
+        "repo": "django/django",
+        "representative_id": "django__django-10097",
+        "base_commit": "b9cf764be62e77b4777b3a75ec256f6209a57671",
+        "chunks": 65632,
+        "seconds": 4.09,
+        "limit": 20000,
+        "selection_rule": "lexicographically smallest candidate issue ID"
+      },
+      {
+        "repo": "koxudaxi/datamodel-code-generator",
+        "representative_id": "koxudaxi__datamodel-code-generator-2993",
+        "base_commit": "0f1bc0f41d758cfda02d4438cdbbd3c3b4265102",
+        "chunks": 20149,
+        "seconds": 1.92,
+        "limit": 20000,
+        "selection_rule": "lexicographically smallest candidate issue ID"
+      },
+      {
+        "repo": "matplotlib/matplotlib",
+        "representative_id": "matplotlib__matplotlib-13989",
+        "base_commit": "a3e2897bfaf9eaac1d6649da535c4e721c89fa69",
+        "chunks": 25638,
+        "seconds": 2.11,
+        "limit": 20000,
+        "selection_rule": "lexicographically smallest candidate issue ID"
+      },
+      {
+        "repo": "nolar/kopf",
+        "representative_id": "nolar__kopf-1225",
+        "base_commit": "5c55b89a16354595239234a12fb439db4195f9e0",
+        "chunks": 4975,
+        "seconds": 0.45,
+        "limit": 20000,
+        "selection_rule": "lexicographically smallest candidate issue ID"
+      },
+      {
+        "repo": "pallets/click",
+        "representative_id": "pallets__click-3239",
+        "base_commit": "60cad4ad6583bf885c62d6f4597f3555d1ee1a0f",
+        "chunks": 3201,
+        "seconds": 0.19,
+        "limit": 20000,
+        "selection_rule": "lexicographically smallest candidate issue ID"
+      },
+      {
+        "repo": "pydata/xarray",
+        "representative_id": "pydata__xarray-2905",
+        "base_commit": "7c4e2ac83f7b4306296ff9b7b51aaf016e5ad614",
+        "chunks": 10232,
+        "seconds": 0.75,
+        "limit": 20000,
+        "selection_rule": "lexicographically smallest candidate issue ID"
+      },
+      {
+        "repo": "pylint-dev/pylint",
+        "representative_id": "pylint-dev__pylint-4551",
+        "base_commit": "99589b08de8c5a2c6cc61e13a37420a868c80599",
+        "chunks": 8964,
+        "seconds": 1.12,
+        "limit": 20000,
+        "selection_rule": "lexicographically smallest candidate issue ID"
+      },
+      {
+        "repo": "pytest-dev/pytest",
+        "representative_id": "pytest-dev__pytest-10051",
+        "base_commit": "aa55975c7d3f6c9f6d7f68accc41bb7cadf0eb9a",
+        "chunks": 13966,
+        "seconds": 0.7,
+        "limit": 20000,
+        "selection_rule": "lexicographically smallest candidate issue ID"
+      },
+      {
+        "repo": "scikit-learn/scikit-learn",
+        "representative_id": "scikit-learn__scikit-learn-10297",
+        "base_commit": "b90661d6a46aa3619d3eec94d5281f5888add501",
+        "chunks": 18887,
+        "seconds": 1.68,
+        "limit": 20000,
+        "selection_rule": "lexicographically smallest candidate issue ID"
+      },
+      {
+        "repo": "skrub-data/skrub",
+        "representative_id": "skrub-data__skrub-1899",
+        "base_commit": "6ff71712b3fcc7601af07a435a7ee685e2a7d2d6",
+        "chunks": 4537,
+        "seconds": 0.41,
+        "limit": 20000,
+        "selection_rule": "lexicographically smallest candidate issue ID"
+      },
+      {
+        "repo": "sphinx-doc/sphinx",
+        "representative_id": "sphinx-doc__sphinx-10323",
+        "base_commit": "31eba1a76dd485dc633cae48227b46879eda5df4",
+        "chunks": 16710,
+        "seconds": 1.33,
+        "limit": 20000,
+        "selection_rule": "lexicographically smallest candidate issue ID"
+      },
+      {
+        "repo": "sympy/sympy",
+        "representative_id": "sympy__sympy-11618",
+        "base_commit": "360290c4c401e386db60723ddb0109ed499c9f6e",
+        "chunks": 36916,
+        "seconds": 4.12,
+        "limit": 20000,
+        "selection_rule": "lexicographically smallest candidate issue ID"
+      },
+      {
+        "repo": "unit8co/darts",
+        "representative_id": "unit8co__darts-2985",
+        "base_commit": "892c16d9d3382249672ce2497661f37aab560816",
+        "chunks": 11995,
+        "seconds": 0.83,
+        "limit": 20000,
+        "selection_rule": "lexicographically smallest candidate issue ID"
+      }
+    ],
+    "summary": {
+      "all": {
+        "queries": 26,
+        "queries_with_symbols": 26,
+        "semantic": {
+          "file_recall@1": 0.1378,
+          "file_recall@5": 0.4391,
+          "file_recall@10": 0.5449,
+          "file_mrr": 0.3478,
+          "symbol_recall@5": 0.2035,
+          "symbol_recall@10": 0.2369,
+          "symbol_mrr": 0.234
+        },
+        "lexical": {
+          "file_recall@1": 0.1827,
+          "file_recall@5": 0.4487,
+          "file_recall@10": 0.6282,
+          "file_mrr": 0.3933,
+          "symbol_recall@5": 0.1962,
+          "symbol_recall@10": 0.2769,
+          "symbol_mrr": 0.2819
+        },
+        "semantic_vs_lexical_file_rr": {
+          "wins": 8,
+          "losses": 13,
+          "ties": 5
+        }
+      },
+      "swe-rebench": {
+        "queries": 6,
+        "queries_with_symbols": 6,
+        "semantic": {
+          "file_recall@1": 0.0972,
+          "file_recall@5": 0.1528,
+          "file_recall@10": 0.1944,
+          "file_mrr": 0.3451,
+          "symbol_recall@5": 0.0556,
+          "symbol_recall@10": 0.0556,
+          "symbol_mrr": 0.0595
+        },
+        "lexical": {
+          "file_recall@1": 0.0417,
+          "file_recall@5": 0.3611,
+          "file_recall@10": 0.5,
+          "file_mrr": 0.3444,
+          "symbol_recall@5": 0.0889,
+          "symbol_recall@10": 0.1556,
+          "symbol_mrr": 0.348
+        },
+        "semantic_vs_lexical_file_rr": {
+          "wins": 1,
+          "losses": 4,
+          "ties": 1
+        }
+      },
+      "swebench-verified": {
+        "queries": 20,
+        "queries_with_symbols": 20,
+        "semantic": {
+          "file_recall@1": 0.15,
+          "file_recall@5": 0.525,
+          "file_recall@10": 0.65,
+          "file_mrr": 0.3486,
+          "symbol_recall@5": 0.2479,
+          "symbol_recall@10": 0.2913,
+          "symbol_mrr": 0.2864
+        },
+        "lexical": {
+          "file_recall@1": 0.225,
+          "file_recall@5": 0.475,
+          "file_recall@10": 0.6667,
+          "file_mrr": 0.408,
+          "symbol_recall@5": 0.2283,
+          "symbol_recall@10": 0.3133,
+          "symbol_mrr": 0.2621
+        },
+        "semantic_vs_lexical_file_rr": {
+          "wins": 7,
+          "losses": 9,
+          "ties": 4
+        }
+      }
+    }
+  },
+  "incremental": {
+    "repo": "pallets__flask",
+    "url": "https://github.com/pallets/flask.git",
+    "from_commit": "5e621a2801daf95be6d208da9dcc287bb251f63c",
+    "to_commit": "d73fa1cdcbd8b1465c151db8924ba58b1dd14e35",
+    "commits_replayed": 30,
+    "first_index_seconds": 72.6,
+    "first_index_chunks": 4229,
+    "fresh_index_seconds": 73.4,
+    "step_seconds_p50": 1.87,
+    "step_seconds_max": 17.82,
+    "steps": [
+      {
+        "commit": "976459f7cb35c8c3abc3a6e6a2728d76d1a0a5f2",
+        "subject": "fix editable werkzeug",
+        "files_changed": 2,
+        "files_reparsed": 1,
+        "chunks": 4228,
+        "seconds": 0.69
+      },
+      {
+        "commit": "663198d7b453ffdbe86d0e0238b1feafde6ce569",
+        "subject": "update dev dependencies",
+        "files_changed": 5,
+        "files_reparsed": 1,
+        "chunks": 4228,
+        "seconds": 0.34
+      },
+      {
+        "commit": "d3b78fd18a8d9e224cb9ef58a23cec9b1ffc9ce9",
+        "subject": "Merge remote-tracking branch 'origin/stable'",
+        "files_changed": 2,
+        "files_reparsed": 2,
+        "chunks": 4227,
+        "seconds": 0.71
+      },
+      {
+        "commit": "12e95c93b488725f80753f34b2e0d24838ca4646",
+        "subject": "fix provide_automatic_options override (#5917)",
+        "files_changed": 7,
+        "files_reparsed": 7,
+        "chunks": 4231,
+        "seconds": 17.62
+      },
+      {
+        "commit": "d98eb69a354158252854ed4a5c9778e03d089191",
+        "subject": "revert cli test change",
+        "files_changed": 1,
+        "files_reparsed": 1,
+        "chunks": 4231,
+        "seconds": 1.87
+      },
+      {
+        "commit": "daca74d93a0edc458e618136de7d14803f06bc28",
+        "subject": "Merge branch 'stable'",
+        "files_changed": 6,
+        "files_reparsed": 6,
+        "chunks": 4231,
+        "seconds": 11.34
+      },
+      {
+        "commit": "a411a2434b09d9cbaa4074232b2c247d591bb655",
+        "subject": "add back opening session on context push",
+        "files_changed": 1,
+        "files_reparsed": 1,
+        "chunks": 4233,
+        "seconds": 0.97
+      },
+      {
+        "commit": "7b0088693ece1bd3a9238a6fdf56ed8df7a4d43b",
+        "subject": "fix typing",
+        "files_changed": 1,
+        "files_reparsed": 1,
+        "chunks": 4233,
+        "seconds": 2.63
+      },
+      {
+        "commit": "c34d6e81fd8e405e6d4178bf24b364918811ef17",
+        "subject": "all teardown callbacks are called despite errors (#5928)",
+        "files_changed": 10,
+        "files_reparsed": 10,
+        "chunks": 4247,
+        "seconds": 17.82
+      },
+      {
+        "commit": "3a9d54f3da1de540adfdf6f1e2dea6fc0006e15d",
+        "subject": "Merge branch 'stable'",
+        "files_changed": 3,
+        "files_reparsed": 3,
+        "chunks": 4250,
+        "seconds": 1.89
+      },
+      {
+        "commit": "4cae5d8e411b1e69949d8fae669afeacbd3e5908",
+        "subject": "Merge branch 'stable'",
+        "files_changed": 7,
+        "files_reparsed": 1,
+        "chunks": 4250,
+        "seconds": 0.29
+      },
+      {
+        "commit": "7ef2946fb5151b745df30201b8c27790cac53875",
+        "subject": "remove unicode host test (#5962)",
+        "files_changed": 1,
+        "files_reparsed": 1,
+        "chunks": 4248,
+        "seconds": 1.04
+      },
+      {
+        "commit": "e4e4bf6543ac1f132afddb1ffd0bf02bea4c93f7",
+        "subject": "Merge branch 'stable'",
+        "files_changed": 6,
+        "files_reparsed": 1,
+        "chunks": 4248,
+        "seconds": 0.29
+      },
+      {
+        "commit": "258d68b6ff5e2244386540f48b48bab90d6ab827",
+        "subject": "Merge branch 'stable'",
+        "files_changed": 1,
+        "files_reparsed": 1,
+        "chunks": 4245,
+        "seconds": 0.95
+      },
+      {
+        "commit": "2ac89889f4cc330eabd50f295dcef02828522c69",
+        "subject": "Merge branch 'stable'",
+        "files_changed": 1,
+        "files_reparsed": 1,
+        "chunks": 4245,
+        "seconds": 2.82
+      },
+      {
+        "commit": "06ea505ce2b2042af26e96d35ebf159af7c0869d",
+        "subject": "separate copy per call",
+        "files_changed": 4,
+        "files_reparsed": 3,
+        "chunks": 4240,
+        "seconds": 1.99
+      },
+      {
+        "commit": "dcbede0cb00df32e7f1895e19e37d5f40a75d1f6",
+        "subject": "autoescape selection uses case-insensitive comparison (#6013)",
+        "files_changed": 2,
+        "files_reparsed": 2,
+        "chunks": 4240,
+        "seconds": 3.77
+      },
+      {
+        "commit": "7374c85ddefc3f4b177a698ab9f0cbb6a5c0b392",
+        "subject": "remove leftover setuptools",
+        "files_changed": 1,
+        "files_reparsed": 1,
+        "chunks": 4239,
+        "seconds": 0.5
+      },
+      {
+        "commit": "9fcd34c9f3065640bd1cd86234216ca068633fb9",
+        "subject": "Merge branch 'stable'",
+        "files_changed": 1,
+        "files_reparsed": 1,
+        "chunks": 4240,
+        "seconds": 0.46
+      },
+      {
+        "commit": "954f5684e4841aad84a8eec7ace7b81a0d3f6831",
+        "subject": "update dev dependencies",
+        "files_changed": 3,
+        "files_reparsed": 2,
+        "chunks": 4241,
+        "seconds": 1.4
+      },
+      {
+        "commit": "36e4a824f340fdee7ed50937ba8e7f6bc7d17f81",
+        "subject": "Any for  CertParamType type",
+        "files_changed": 1,
+        "files_reparsed": 1,
+        "chunks": 4241,
+        "seconds": 1.42
+      },
+      {
+        "commit": "6a2f545bfd8ed31e19066a299296917e034aca58",
+        "subject": "Merge branch 'stable'",
+        "files_changed": 16,
+        "files_reparsed": 10,
+        "chunks": 4243,
+        "seconds": 4.02
+      },
+      {
+        "commit": "8b4fd5d18611e63080b826ecfefe8659dba7d2e4",
+        "subject": "use header properties",
+        "files_changed": 2,
+        "files_reparsed": 2,
+        "chunks": 4243,
+        "seconds": 4.96
+      },
+      {
+        "commit": "514fc6b3e8402e4c646d5284e97a4f0ab50a7c4b",
+        "subject": "Merge branch 'stable'",
+        "files_changed": 5,
+        "files_reparsed": 5,
+        "chunks": 4243,
+        "seconds": 6.69
+      },
+      {
+        "commit": "05e9c6bd630ecf4ec0ec884b1fc7901663737bc7",
+        "subject": "Fix `.partition(\":\")` usage on potential IPv6 addresses (#6096)",
+        "files_changed": 4,
+        "files_reparsed": 4,
+        "chunks": 4245,
+        "seconds": 9.01
+      },
+      {
+        "commit": "3596b1ab61cea85edb8970e83ff61daa073facf8",
+        "subject": "add entry",
+        "files_changed": 1,
+        "files_reparsed": 1,
+        "chunks": 4245,
+        "seconds": 2.27
+      },
+      {
+        "commit": "d8eaaba824655046958d1a97f11780de460c3271",
+        "subject": "add `app.query` route decorator (#6133)",
+        "files_changed": 3,
+        "files_reparsed": 3,
+        "chunks": 4247,
+        "seconds": 8.55
+      },
+      {
+        "commit": "2a8a38b051fc248865730bf3511bf2e2ea325e81",
+        "subject": "support query in methodview",
+        "files_changed": 1,
+        "files_reparsed": 1,
+        "chunks": 4247,
+        "seconds": 0.47
+      },
+      {
+        "commit": "d318b683471101618febed18996405ad26462110",
+        "subject": "explain seek",
+        "files_changed": 1,
+        "files_reparsed": 1,
+        "chunks": 4247,
+        "seconds": 0.86
+      },
+      {
+        "commit": "d73fa1cdcbd8b1465c151db8924ba58b1dd14e35",
+        "subject": "fix docs ref",
+        "files_changed": 1,
+        "files_reparsed": 1,
+        "chunks": 4247,
+        "seconds": 2.68
+      }
+    ],
+    "chunks_incremental": 4247,
+    "chunks_fresh": 4247,
+    "only_in_incremental": 0,
+    "only_in_fresh": 0,
+    "duplicate_count_mismatches": 0,
+    "min_vector_cosine": 1.0,
+    "probe_queries": 30,
+    "probe_identical_top10": 1.0,
+    "probe_mean_overlap@10": 1.0,
+    "correct": true
+  },
+  "robustness": {
+    "repo": "psf__requests",
+    "commit": "611c6162cbc4ac2020a2f91c7cfa4f3abf9bbb60",
+    "subdir": "src/requests",
+    "probes": [
+      "merge session cookies into the request",
+      "where is the request timeout enforced",
+      "read proxy settings from environment variables",
+      "retry a connection when the adapter fails",
+      "encode multipart form data for file uploads"
+    ],
+    "scenarios": [
+      {
+        "name": "faiss-truncated",
+        "damage": "index.npy cut to half its size",
+        "search": {
+          "outcome": "raised",
+          "error": "CodeIndexCacheError: Failed to load the code index at C:\\actions-runner-01\\_work\\_temp\\gaia-bench\\retrieval\\index\\nightly-20261226-115936\\robustness\\faiss-truncated\\eda3aa1d11003555\\index.npy: vector index C:\\actions-runner-01\\_work\\_temp\\gaia-bench\\retrieval\\index\\nightly-20261226-115936\\robustness\\faiss-truncated\\eda3"
+        },
+        "reindex": {
+          "outcome": "correct"
+        },
+        "passed": true,
+        "recovers": true
+      },
+      {
+        "name": "faiss-empty",
+        "damage": "index.npy is zero bytes",
+        "search": {
+          "outcome": "raised",
+          "error": "CodeIndexCacheError: Failed to load the code index at C:\\actions-runner-01\\_work\\_temp\\gaia-bench\\retrieval\\index\\nightly-20261226-115936\\robustness\\faiss-empty\\eda3aa1d11003555\\index.npy: vector index C:\\actions-runner-01\\_work\\_temp\\gaia-bench\\retrieval\\index\\nightly-20261226-115936\\robustness\\faiss-empty\\eda3aa1d1100"
+        },
+        "reindex": {
+          "outcome": "correct"
+        },
+        "passed": true,
+        "recovers": true
+      },
+      {
+        "name": "faiss-garbage",
+        "damage": "index.npy overwritten with random bytes",
+        "search": {
+          "outcome": "raised",
+          "error": "CodeIndexCacheError: Failed to load the code index at C:\\actions-runner-01\\_work\\_temp\\gaia-bench\\retrieval\\index\\nightly-20261226-115936\\robustness\\faiss-garbage\\eda3aa1d11003555\\index.npy: vector index C:\\actions-runner-01\\_work\\_temp\\gaia-bench\\retrieval\\index\\nightly-20261226-115936\\robustness\\faiss-garbage\\eda3aa1d"
+        },
+        "reindex": {
+          "outcome": "correct"
+        },
+        "passed": true,
+        "recovers": true
+      },
+      {
+        "name": "faiss-missing",
+        "damage": "index.npy deleted, metadata kept",
+        "search": {
+          "outcome": "silent-empty"
+        },
+        "reindex": {
+          "outcome": "correct"
+        },
+        "passed": false,
+        "recovers": true
+      },
+      {
+        "name": "metadata-truncated",
+        "damage": "metadata.json cut to half (invalid JSON)",
+        "search": {
+          "outcome": "silent-empty"
+        },
+        "reindex": {
+          "outcome": "correct"
+        },
+        "passed": false,
+        "recovers": true
+      },
+      {
+        "name": "metadata-empty",
+        "damage": "metadata.json is zero bytes",
+        "search": {
+          "outcome": "silent-empty"
+        },
+        "reindex": {
+          "outcome": "correct"
+        },
+        "passed": false,
+        "recovers": true
+      },
+      {
+        "name": "metadata-missing",
+        "damage": "metadata.json deleted, index kept",
+        "search": {
+          "outcome": "silent-empty"
+        },
+        "reindex": {
+          "outcome": "correct"
+        },
+        "passed": false,
+        "recovers": true
+      },
+      {
+        "name": "metadata-chunk-dropped",
+        "damage": "one chunk entry removed (vector count no longer matches)",
+        "search": {
+          "outcome": "raised",
+          "error": "CodeIndexCacheError: Code index cache at C:\\actions-runner-01\\_work\\_temp\\gaia-bench\\retrieval\\index\\nightly-20261226-115936\\robustness\\metadata-chunk-dropped\\eda3aa1d11003555 is inconsistent: the index holds 493 vectors but the metadata lists 492 chunks. Re-index the repository (the index_codebase tool, or CodeIndexSDK"
+        },
+        "reindex": {
+          "outcome": "correct"
+        },
+        "passed": true,
+        "recovers": true
+      },
+      {
+        "name": "metadata-old-version",
+        "damage": "cache written by an older schema version",
+        "search": {
+          "outcome": "silent-empty"
+        },
+        "reindex": {
+          "outcome": "correct"
+        },
+        "passed": false,
+        "recovers": true
+      },
+      {
+        "name": "metadata-other-model",
+        "damage": "index built with a different embedding model",
+        "search": {
+          "outcome": "raised",
+          "error": "ValueError: Embedding-model mismatch: index built with 'user.some-other-embedder', current config is 'user.embeddinggemma-300m-GGUF'. Re-run `index_repository()` (or `clear_index()` first) to rebuild with the new model."
+        },
+        "reindex": {
+          "outcome": "correct"
+        },
+        "passed": true,
+        "recovers": true
+      },
+      {
+        "name": "leftover-temp-files",
+        "damage": "a crashed save left its temp files behind",
+        "search": {
+          "outcome": "correct"
+        },
+        "reindex": {
+          "outcome": "correct"
+        },
+        "passed": true,
+        "recovers": true
+      },
+      {
+        "name": "interrupted-save",
+        "damage": "index.npy from a newer save next to the older metadata.json",
+        "search": {
+          "outcome": "raised",
+          "error": "CodeIndexCacheError: Code index cache at C:\\actions-runner-01\\_work\\_temp\\gaia-bench\\retrieval\\index\\nightly-20261226-115936\\robustness\\interrupted-save\\4a1819ad1cc16823 is inconsistent: the index file does not match its metadata. Re-index the repository (the index_codebase tool, or CodeIndexSDK.index_repository()) to r"
+        },
+        "reindex": {
+          "outcome": "correct"
+        },
+        "passed": true,
+        "recovers": true
+      }
+    ],
+    "tree": [
+      {
+        "name": "binary-with-code-extension",
+        "hazard": "a .py file holding NUL bytes",
+        "status": "pass",
+        "detail": "not indexed"
+      },
+      {
+        "name": "nul-after-sniff-window",
+        "hazard": "a .py file whose first NUL is past the 8 KB binary sniff",
+        "status": "pass",
+        "detail": "not indexed"
+      },
+      {
+        "name": "oversized-file",
+        "hazard": "a 1.2 MB .py file (limit 1 MB)",
+        "status": "pass",
+        "detail": "not indexed"
+      },
+      {
+        "name": "latin-1-file",
+        "hazard": "a .py file that is not valid UTF-8",
+        "status": "pass",
+        "detail": "indexed"
+      },
+      {
+        "name": "file-link-out-of-repo",
+        "hazard": "a .py link to a file outside the repository",
+        "status": "pass",
+        "detail": "not followed"
+      },
+      {
+        "name": "dir-link-out-of-repo",
+        "hazard": "a directory link to a directory outside the repository",
+        "status": "pass",
+        "detail": "not followed"
+      },
+      {
+        "name": "directory-loop",
+        "hazard": "a directory link back to the repository root",
+        "status": "pass",
+        "detail": "not followed"
+      },
+      {
+        "name": "dangling-link",
+        "hazard": "a directory link to a path that does not exist",
+        "status": "pass",
+        "detail": "not followed"
+      }
+    ],
+    "passed": 15,
+    "failed": 5,
+    "not_run": 0
+  },
+  "duration_s": 5864.3
+}
