@@ -1599,6 +1599,41 @@ def test_ci_status_prints_one_stable_line(monkeypatch):
     assert out[-1] == "amd/gaia@main: failing — Lint, Unit"
 
 
+def test_ci_status_reports_read_errors_to_stderr(monkeypatch, capsys):
+    monkeypatch.setattr(github, "github_token", lambda: None)
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(github, "ci_failures", boom)
+    out = []
+    assert cli.run_ci_status(repo="amd/gaia", branch="main", emit=out.append) == 1
+    captured = capsys.readouterr()
+    assert out == []
+    assert "Could not read CI for amd/gaia@main: boom" in captured.err
+    assert captured.out == ""
+
+
+def test_workflow_dir_names_returns_none_when_listing_is_forbidden_or_missing(
+    monkeypatch,
+):
+    class _Resp:
+        def __init__(self, status_code):
+            self.status_code = status_code
+
+    class _Err(Exception):
+        def __init__(self, status_code):
+            self.response = _Resp(status_code)
+
+    for status in (403, 404):
+
+        def boom(*_args, _status=status, **_kwargs):
+            raise _Err(_status)
+
+        monkeypatch.setattr(github, "_ci_get_json", boom)
+        assert github._workflow_dir_names(object(), "amd/gaia", "main", {}) is None
+
+
 def test_an_automation_change_is_never_offered_always():
     from gaia.agents.base.tool_grants import grant_scope
 

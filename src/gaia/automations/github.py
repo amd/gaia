@@ -216,8 +216,9 @@ def _workflow_dir_names(
         )
     except Exception as exc:
         response = getattr(exc, "response", None)
-        if getattr(response, "status_code", None) == 404:
-            return set()
+        status = getattr(response, "status_code", None)
+        if status in (403, 404):
+            return None
         raise
     if not isinstance(payload, list):
         return None
