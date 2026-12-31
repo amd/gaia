@@ -72,8 +72,8 @@ def _ci_get_json(
             payload = response.json()
             if isinstance(payload, dict):
                 message = str(payload.get("message", ""))
-        except Exception:
-            message = response.text or ""
+        except Exception as exc:
+            message = response.text or str(exc)
         rate_limited = (
             response.status_code == 429
             or remaining == "0"
