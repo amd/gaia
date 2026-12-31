@@ -499,8 +499,8 @@ def test_an_image_the_machine_had_is_kept_and_each_row_is_saved(bench):
 def test_docker_must_look_names_up_through_the_host(monkeypatch, servers, good):
     calls = []
 
-    def docker(cmd, **_):
-        calls.append(cmd[1:3])
+    def docker(*cmd, **_):
+        calls.append(cmd[:2])
         text = f"nameserver 127.0.0.11\n# ExtServers: [{servers}]\n"
         return subprocess.CompletedProcess(cmd, 0, text.encode())
 
@@ -510,7 +510,21 @@ def test_docker_must_look_names_up_through_the_host(monkeypatch, servers, good):
     else:
         with pytest.raises(tb.BenchError, match="looks names up itself"):
             tb.check_lookups(docker)
-    assert calls[-1] == ["network", "rm"]
+    assert calls[-1] == ("network", "rm")
+
+
+def test_a_docker_that_fails_or_hangs_says_so(monkeypatch):
+    monkeypatch.setattr(tb, "_has_image", lambda image: True)
+    broken = subprocess.CompletedProcess([], 125, b"", b"no such daemon")
+    with pytest.raises(tb.BenchError, match="no such daemon"):
+        tb.check_lookups(lambda *_a, **_k: broken)
+
+    def hang(cmd, **kwargs):
+        raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+
+    monkeypatch.setattr(tb.subprocess, "run", hang)
+    with pytest.raises(tb.BenchError, match="did not finish within 120 s"):
+        tb._docker("image", "inspect", "x")
 
 
 def test_every_lane_checks_lookups_before_it_spends():

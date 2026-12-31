@@ -522,17 +522,27 @@ class Runner:
         return rows
 
 
+def _docker(*args: str, seconds: int = 120) -> subprocess.CompletedProcess[bytes]:
+    try:
+        return subprocess.run(
+            ["docker", *args], check=False, capture_output=True, timeout=seconds
+        )
+    except subprocess.TimeoutExpired as e:
+        raise BenchError(
+            f"`docker {args[0]} {args[1]}` did not finish within {seconds} s. "
+            "Restart Docker on this machine and run this again."
+        ) from e
+
+
 def _has_image(image: str) -> bool:
-    cmd = ["docker", "image", "inspect", image]
-    return subprocess.run(cmd, check=False, capture_output=True).returncode == 0
+    return _docker("image", "inspect", image).returncode == 0
 
 
 def _remove_image(image: str) -> None:
-    cmd = ["docker", "image", "rm", "-f", image]
-    subprocess.run(cmd, check=False, capture_output=True)
+    _docker("image", "rm", "-f", image, seconds=300)
 
 
-def check_lookups(call: Callable[..., Any] = subprocess.run) -> None:
+def check_lookups(docker: Callable[..., Any] = _docker) -> None:
     """Stop unless Docker looks names up through the host.
 
     Otherwise it asks an outside server from inside the task's own network, where
@@ -540,14 +550,17 @@ def check_lookups(call: Callable[..., Any] = subprocess.run) -> None:
     """
     image, net = "busybox:1.37", f"terminal-bench-lookup-{os.getpid()}"
     had = _has_image(image)
-    call(["docker", "network", "create", net], check=True, capture_output=True)
+    docker("network", "create", net)
     try:
-        cmd = ["docker", "run", "--rm", "--network", net, image, "cat"]
-        done = call([*cmd, "/etc/resolv.conf"], check=True, capture_output=True)
+        cmd = ["run", "--rm", "--network", net, image, "cat", "/etc/resolv.conf"]
+        done = docker(*cmd, seconds=300)
     finally:
-        call(["docker", "network", "rm", net], check=False, capture_output=True)
+        docker("network", "rm", net)
         if not had:
             _remove_image(image)
+    if done.returncode != 0:
+        why = done.stderr.decode("utf-8", "replace").strip()[-300:]
+        raise BenchError(f"Docker could not start a container here: {why}")
     found = re.search(rb"ExtServers: \[([^\]]*)\]", done.stdout)
     if not found or not found[1].startswith(b"host("):
         seen = found[1].decode() if found else "none listed"
