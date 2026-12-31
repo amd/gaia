@@ -6219,6 +6219,57 @@ TEST_F(GaiacppSidecar, VersionAdvertisesTheOneShotFieldsWithoutClaimingContract2
 
 // ---- turns_complete: the whole chat, with older turns folded into a summary ----
 
+TEST_F(GaiacppSidecar, ReplayingTheOpenChatOmitsAForgottenFactAndReturnsOnlyTheNewTurn) {
+    const auto path = (root_ / "home" / "memory.db").u8string();
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_MEMORY_DB", path}}));
+    gaia::MemoryStore store(path);
+    const std::string fact = "My favourite tea is Zorbelline";
+    const auto id = store.remember(fact);
+    ASSERT_TRUE(store.forget(id, "chat-replay"));
+    const auto history = json::array({
+        json::array({{{"role", "user"}, {"content", fact}},
+                     {{"role", "assistant"}, {"content", "Your favourite tea is Zorbelline."}}}),
+        json::array({{{"role", "user"}, {"content", "Pack the red umbrella."}},
+                     {{"role", "assistant"}, {"content", "Will do."}}})});
+    mock().pushResponse(answerReply("A raincoat."));
+    Turn turn(port_, queryBody("run-replay", "What else should I pack?",
+                               {{"session_id", "chat-replay"}, {"turns_complete", true}, {"turns", history}}));
+    ASSERT_TRUE(turn.waitDone()) << turn.describe();
+    const auto events = turn.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << turn.describe();
+    const auto requests = modelRequests();
+    ASSERT_EQ(requests.size(), 1u);
+    const auto sent = requests.front().at("messages").dump();
+    EXPECT_EQ(sent.find("Zorbelline"), std::string::npos);
+    EXPECT_NE(sent.find("red umbrella"), std::string::npos);
+    const auto& added = events.back().at("model_messages");
+    ASSERT_EQ(added.size(), 2u);
+    EXPECT_EQ(gaia::history_summary::userWords(added.front().at("content").get<std::string>()),
+              "What else should I pack?");
+    EXPECT_EQ(added.back().at("content"), "A raincoat.");
+
+    // Use the actual messages the app would replay. GAIA can append notes to the user's text.
+    auto replay = history;
+    replay.push_back(added);
+    mock().pushResponse(answerReply("Noted."));
+    Turn repeat(port_, queryBody("run-retell", fact,
+                                 {{"session_id", "chat-replay"}, {"turns_complete", true}, {"turns", replay}}));
+    ASSERT_TRUE(repeat.waitDone()) << repeat.describe();
+    const auto retold = repeat.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(retold, "final"));
+    replay.push_back(retold.back().at("model_messages"));
+    mock().pushResponse(answerReply("Thanks."));
+    Turn next(port_, queryBody("run-after", "Did you get that?",
+                               {{"session_id", "chat-replay"}, {"turns_complete", true}, {"turns", replay}}));
+    ASSERT_TRUE(next.waitDone()) << next.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(next.events(), "final"));
+    const auto received = modelRequests();
+    ASSERT_EQ(received.size(), 3u);
+    const auto later = received.back().at("messages").dump();
+    EXPECT_NE(later.find(fact), std::string::npos);
+    EXPECT_EQ(later.find("Your favourite tea is Zorbelline."), std::string::npos);
+}
+
 TEST_F(GaiacppSidecar, AResizeSummaryOpensAMultipartTurnWithoutChangingTheQuestion) {
     const auto block = gaia::history_summary::renderBlock(
         gaia::history_summary::composeSummary({"Save this for me."}, "- locker code 4719", 1024));

@@ -4079,6 +4079,12 @@ void GaiaAgent::pruneDocumentHistory(const std::set<std::string>& lost, const st
     }
 }
 
+void GaiaAgent::setReplayedHistory(std::vector<Message> history) {
+    // A private chat can still read memory. With memory off we must not read the store.
+    if (memory_ && !memoryOff()) memory_->filterForgottenHistory(memorySessionId_, history);
+    setHistory(std::move(history));
+}
+
 void GaiaAgent::prepareAttachedDocuments(std::vector<Message>& history, const std::set<std::string>& detached,
                                          const std::set<std::string>& lost, const std::set<std::string>& refreshed,
                                          document_history::Replay& replay) {

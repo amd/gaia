@@ -2930,7 +2930,7 @@ private:
                 s->agent->prepareAttachedDocuments(history, gone, lostDocuments, refreshedDocuments, s->documentReplay);
                 s->agent->rebuildSystemPrompt();  // memory or indexed documents may have changed
                 compactBrowserSnapshots(history);
-                s->agent->setHistory(history);
+                s->agent->setReplayedHistory(std::move(history));
                 const size_t before = s->agent->history().size();
                 if (run->cancelled) throw std::runtime_error("cancelled");
                 GaiaAgent* liveAgent = s->agent.get();
@@ -3124,7 +3124,7 @@ private:
                         queueForLearning(*s, text, cfg.modelId, eraseAtStart);
                     }
                     if (hasTurns) {
-                        // Before this turn the history was exactly what the UI sent, less what the turn
+                        // Filtering the replay preserves message positions. Subtract what this turn
                         // folded or dropped from its front; the rest is this turn.
                         const auto all = s->agent->history();
                         const size_t removed = s->agent->messagesRemovedLastTurn();

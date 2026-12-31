@@ -974,6 +974,114 @@ TEST(MemoryStoreTest, APrivateMemoryStaysUnquotedWhenALaterCallDoesNotSayItIsPri
 }
 
 // forget says which memory went, so the Agent UI can name it; a private one's text never leaves the store.
+TEST(MemoryStoreTest, ForgetFiltersTheModelsReplayIncludingArgumentsResultsPartsAndReasoning) {
+    MemoryStore store(":memory:");
+    const std::string fact = "My therapist is Dr. Okafor at Wellpath Counseling";
+    const auto id = store.remember(fact);
+    const std::string other = "My dentist is Dr. Brennan at Smile Dental";
+    store.remember(other);
+    Message request{MessageRole::USER, "Please remember these separately.\n" + other + "\n" + fact};
+    Message call{MessageRole::ASSISTANT, ""};
+    call.toolCalls = {{"store", "remember", json{{"fact", fact}}.dump()},
+                      {"keep", "remember", json{{"fact", other}}.dump()}};
+    Message result{MessageRole::TOOL, R"({"deleted":"My th\u0065rapist is Dr. Ok\u0061for at W\u0065llpath"})"};
+    result.toolCallId = "store";
+    Message kept{MessageRole::TOOL, other};
+    kept.toolCallId = "keep";
+    Message answer{MessageRole::ASSISTANT, "Done."};
+    answer.reasoning = fact;
+    Message multipart{MessageRole::USER, ""};
+    multipart.parts = std::vector<ContentPart>{ContentPart::makeText("Earlier note:"), ContentPart::makeText(fact)};
+    std::vector<Message> messages{request, call, result, kept, answer, multipart};
+    store.filterForgottenHistory("chat", messages);
+    ASSERT_EQ(messages.front().content, request.content);
+    ASSERT_TRUE(store.forget(id, "chat"));
+
+    store.filterForgottenHistory("chat", messages);
+    ASSERT_EQ(messages.size(), 6u);
+    for (const auto& m : messages) {
+        const auto sent = m.toJson().dump();
+        EXPECT_EQ(sent.find("Okafor"), std::string::npos);
+        EXPECT_EQ(sent.find("Wellpath"), std::string::npos);
+    }
+    ASSERT_EQ(messages[1].toolCalls.size(), 2u);
+    ASSERT_TRUE(messages[2].toolCallId);
+    EXPECT_EQ(messages[1].toolCalls[0].id, *messages[2].toolCallId);
+    EXPECT_EQ(messages[1].toolCalls[0].arguments, "{}");
+    EXPECT_EQ(messages[2].content.find("deleted"), std::string::npos);
+    EXPECT_EQ(messages[1].toolCalls[1].arguments, call.toolCalls[1].arguments);
+    EXPECT_EQ(messages[3].content, other);
+    EXPECT_EQ(messages[4].content, "Done.");
+    EXPECT_FALSE(messages[4].reasoning);
+    EXPECT_FALSE(messages[5].parts);
+    EXPECT_EQ(store.count(), 1u);
+}
+
+TEST(MemoryStoreTest, AShortAnswerBesideTheFactIsFilteredEvenWhenItContainsAToolCall) {
+    MemoryStore store(":memory:");
+    const std::string fact = "My marker is marigold";
+    ASSERT_TRUE(store.forget(store.remember(fact), "chat"));
+    Message reply{MessageRole::ASSISTANT, "Saved: marigold."};
+    reply.toolCalls = {{"c1", "remember", json{{"fact", fact}}.dump()}};
+    Message result{MessageRole::TOOL, "Saved."};
+    result.toolCallId = "c1";
+    std::vector<Message> replay{{MessageRole::USER, fact}, reply, result};
+    store.filterForgottenHistory("chat", replay);
+    ASSERT_EQ(replay.size(), 3u);
+    EXPECT_EQ(replay[1].toJson().dump().find("marigold"), std::string::npos);
+    ASSERT_EQ(replay[1].toolCalls.size(), 1u);
+    EXPECT_EQ(replay[1].toolCalls.front().id, "c1");
+    ASSERT_TRUE(replay[2].toolCallId);
+    EXPECT_EQ(*replay[2].toolCallId, "c1");
+    EXPECT_EQ(replay[2].content, result.content);
+
+    reply.content = "I'll save that.";
+    replay = {{MessageRole::USER, fact}, reply, result, {MessageRole::ASSISTANT, "Saved: marigold."}};
+    store.filterForgottenHistory("imported", replay);
+    ASSERT_EQ(replay.size(), 4u);
+    EXPECT_EQ(replay[1].content, reply.content);
+    EXPECT_EQ(replay[1].toJson().dump().find("marigold"), std::string::npos);
+    EXPECT_EQ(replay[3].content.find("marigold"), std::string::npos);
+}
+
+TEST(MemoryStoreTest, ReplayCanUseARepeatedFactOnlyWhereItWasToldAgain) {
+    MemoryStore store(":memory:");
+    const std::string fact = "My marker is marigold";
+    const auto before = std::chrono::system_clock::now() - std::chrono::minutes(5);
+    const auto id = store.remember(fact, "fact", "", "", true);
+    store.storeTurn("a", "user", fact, before, before);
+    store.storeTurn("a", "assistant", "Saved: marigold.", before, before);
+    ASSERT_TRUE(store.forget(id, "a"));
+    const auto later = std::chrono::system_clock::now() + std::chrono::minutes(5);
+    store.storeTurn("a", "user", fact, later, later);
+    store.storeTurn("a", "assistant", "Thanks.", later, later);
+    store.storeTurn("b", "assistant", "Unrelated.", later, later);
+    const std::vector<Message> original{{MessageRole::USER, fact}, {MessageRole::ASSISTANT, "Saved: marigold."},
+                                        {MessageRole::USER, fact}, {MessageRole::ASSISTANT, "Thanks."}};
+    auto replay = original;
+    const std::string note = "\n\n[GAIA Memory Context]\nTimer started\n[End GAIA Memory Context]";
+    replay[0].content += note;
+    replay[2].content += note;
+    store.filterForgottenHistory("a", replay);
+    ASSERT_EQ(replay.size(), original.size());
+    EXPECT_EQ(replay[0].content.find("marigold"), std::string::npos);
+    EXPECT_EQ(replay[1].content.find("marigold"), std::string::npos);
+    EXPECT_EQ(replay[2].content, fact + note);
+    EXPECT_EQ(replay[3].content, "Thanks.");
+
+    std::vector<Message> framed{
+        {MessageRole::USER, "What's the weather?\n\n[GAIA Memory Context]\n" + fact + "\n[End GAIA Memory Context]"}};
+    store.filterForgottenHistory("a", framed);
+    EXPECT_EQ(framed.front().content, "What's the weather?");
+
+    replay = original;
+    store.filterForgottenHistory("imported", replay);
+    EXPECT_EQ(replay[0].content.find("marigold"), std::string::npos);
+    EXPECT_EQ(replay[1].content.find("marigold"), std::string::npos);
+    EXPECT_EQ(replay[2].content.find("marigold"), std::string::npos);
+    EXPECT_EQ(replay[3].content, "Thanks.");
+}
+
 TEST(MemoryStoreTest, ForgetResultNamesTheMemoryUnlessPrivate) {
     MemoryStore m(":memory:");
     ToolRegistry reg;
@@ -2934,6 +3042,84 @@ TEST(ForgottenTurns, TheNameStillRefersToTheLastSubjectWhenNameWasStored) {
     }
 }
 
+TEST(ForgottenTurns, AnExtraDetailDoesNotCancelAnUnquotedPersonalFact) {
+    struct Example {
+        const char* fact;
+        const char* detail;
+        const char* reply;
+        const char* key;
+    };
+    for (const auto& example : std::vector<Example>{
+             {"My passport number is X4471929", "passport is expired", "Your passport number is X4471929.", "X4471929"},
+             {"My daughter is allergic to peanuts", "daughter is six", "Your daughter is allergic to peanuts.", "peanuts"},
+             {"My daughter is called Sarah", "daughter is six", "Your daughter is called Sarah.", "Sarah"},
+             {"My therapist is Dr. Okafor at Wellpath Counseling", "therapist is retiring",
+              "Your therapist is Dr. Okafor at Wellpath Counseling.", "Okafor"},
+             {"My dog is Rex", "dog is six", "Your dog is Rex.", "Rex"},
+             {"My passport expires in October", "passport is blue", "Your passport expires in October.", "October"}}) {
+        for (const char* join : {". My ", " and my "}) {
+            const std::string request = std::string(example.fact) + join + example.detail + ".";
+            SCOPED_TRACE(request);
+            ForgetCase c;
+            c.before("old", "assistant", std::string("Earlier, ") + example.reply);
+            c.forget(example.fact, true);
+            c.after("new", "user", request);
+            c.after("later", "assistant", example.reply);
+            for (const auto& found : {c.find(example.key), c.all()}) {
+                EXPECT_FALSE(has(found, "Earlier,")) << found;
+                EXPECT_TRUE(has(found, request)) << found;
+                EXPECT_TRUE(has(found, example.reply)) << found;
+            }
+        }
+    }
+}
+
+TEST(ForgottenTurns, AWithdrawalStillAppliesToAnUnquotedNumberOrAnAge) {
+    for (const std::string suffix : {", I take that back.", " but I take that back.", " and I withdraw that.",
+                                     " and my passport number is X7788123."}) {
+        SCOPED_TRACE(suffix);
+        ForgetCase c;
+        c.forget("My passport number is X4471929", true);
+        c.after("new", "user", "My passport number is X4471929" + suffix);
+        c.after("later", "assistant", "Your passport number is X4471929.");
+        for (const auto& found : {c.find("X4471929"), c.all()}) {
+            EXPECT_FALSE(has(found, "Your passport")) << found;
+        }
+    }
+    for (const auto& change : std::vector<std::pair<std::string, std::string>>{
+             {"My passport number is X4471929", "I meant X7788123."},
+             {"My passport number is X4471929", "Please forget it."},
+             {"My passport number is X4471929", "Actually my passport number is X7788123."},
+             {"My passport number is X4471929", "My passport is expired. My passport number is X7788123."},
+             {"My dog is seven", "My dog is six."},
+             {"My dog is Rex", "My dog is named Six."}}) {
+        SCOPED_TRACE(change.first);
+        SCOPED_TRACE(change.second);
+        ForgetCase c;
+        c.forget(change.first, true);
+        c.after("new", "user", change.first + ". " + change.second);
+        c.after("later", "assistant", "Your " + change.first.substr(3) + ".");
+        for (const auto& found : {c.find(change.first.substr(change.first.rfind(' ') + 1)), c.all()}) {
+            EXPECT_FALSE(has(found, "Your ")) << found;
+        }
+    }
+}
+
+TEST(ForgottenTurns, AForgottenAgeStaysHiddenAfterTheUserCorrectsIt) {
+    for (const char* age : {"thirteen years old", "'thirteen years old'", "\"thirteen years old\"",
+                            "twenty-one years old", "thirteen", "'thirteen'", "‘thirteen’", "13", "“13”"}) {
+        SCOPED_TRACE(age);
+        ForgetCase c;
+        const auto fact = std::string("My daughter is ") + age;
+        c.forget(fact, true);
+        c.after("new", "user", fact + ". My daughter is twelve years old.");
+        c.after("later", "assistant", std::string("Your daughter is ") + age + ".");
+        for (const auto& found : {c.find("daughter"), c.all()}) {
+            EXPECT_FALSE(has(found, "Your daughter")) << found;
+        }
+    }
+}
+
 TEST(ForgottenTurns, CorrectingAPrivateNameWorksWithOrWithoutStraightQuotes) {
     for (const char* fact : {"My dog's name is 'Rex'", "My dog’s name is ‘Rex’", "My dog is Rex",
                              "My dog is ‘Rex’", "My dog is \"Rex\""}) {
@@ -2996,6 +3182,94 @@ TEST(ForgottenTurns, PlainAndCurlyNamesKeepTheExactSpellingThroughAnExtraClause)
         EXPECT_TRUE(has(c.all(), "Your dog is Luna.")) << c.all();
         EXPECT_TRUE(has(c.all(), "Your dog’s name is ‘Luna’.")) << c.all();
         EXPECT_FALSE(has(c.all(), "Lunar")) << c.all();
+    }
+}
+
+TEST(ForgottenTurns, ANewQuotedNameCanBeGivenWithTheSameFormattingAsAReply) {
+    for (const char* spelling : {"‘Rex’", "“Rex”", "`Rex`", "**‘Rex’**", "__Rex__"}) {
+        SCOPED_TRACE(spelling);
+        ForgetCase c;
+        c.forget("My dog is 'Rex'", true);
+        const auto said = std::string("My dog is ") + spelling + ".";
+        c.after("new", "user", said);
+        c.after("right", "assistant", "Your dog is Rex.");
+        c.after("wrong", "assistant", "Your dog is Rexford.");
+        EXPECT_TRUE(has(c.all(), said)) << c.all();
+        EXPECT_TRUE(has(c.all(), "Your dog is Rex.")) << c.all();
+        EXPECT_FALSE(has(c.all(), "Rexford")) << c.all();
+    }
+}
+
+TEST(ForgottenTurns, AFinalUnderscoreIsPartOfAQuotedIdentifier) {
+    ForgetCase c;
+    c.forget("My marker is 'build_'", true);
+    c.after("new", "user", "My marker is 'build_'.");
+    c.after("right", "assistant", "Your marker is build_.");
+    c.after("code", "assistant", "Your marker is `build_`.");
+    c.after("wrong", "assistant", "Your marker is build.");
+    const auto found = c.all();
+    EXPECT_TRUE(has(found, "Your marker is build_.")) << found;
+    EXPECT_TRUE(has(found, "Your marker is `build_`.")) << found;
+    EXPECT_FALSE(has(found, "Your marker is build.")) << found;
+}
+
+TEST(ForgottenTurns, FormattingDoesNotExposeAnEarlierQuotedName) {
+    for (const char* fact : {"My dog's name is 'Rex'", "My dog is 'Rex'"}) {
+        for (const char* style : {"‘Rex’", "“Rex”", "`Rex`", "**‘Rex’**", "__Rex__", "Rex"}) {
+            SCOPED_TRACE(fact);
+            SCOPED_TRACE(style);
+            ForgetCase c;
+            const auto text = std::string("Your dog’s name is ") + style + ".";
+            c.before("past", "assistant", "Earlier, " + text);
+            c.forget(fact, true);
+            c.after("change", "user", "My dog is Rex. The name is Max.");
+            c.after("wrong", "assistant", "Again, " + text);
+            c.after("restore", "user", "My dog is Rex. The name is Latin for king.");
+            c.after("right", "assistant", text);
+            for (const auto& found : {c.find("Rex"), c.all()}) {
+                EXPECT_FALSE(has(found, "Earlier,")) << found;
+                EXPECT_FALSE(has(found, "Again,")) << found;
+                EXPECT_TRUE(has(found, "Latin for king")) << found;
+            }
+            EXPECT_TRUE(has(c.all(), text)) << c.all();
+        }
+    }
+}
+
+TEST(ForgottenTurns, AThreeLetterOwnerWithAPossessiveStillStatesTheForgottenName) {
+    for (const char* owner : {"Your dog's name is ", "Your dog’s name is "}) {
+        for (const char* old : {"Lunar", "`Lunar`", "'Lunar'", "**Lunar**"}) {
+            SCOPED_TRACE(owner);
+            SCOPED_TRACE(old);
+            ForgetCase c;
+            const std::string reply = std::string(owner) + old + ".";
+            c.before("past", "assistant", reply);
+            c.forget("My dog is Lunar", true);
+            c.after("first", "assistant", reply);
+            c.after("new", "user", "My dog is Luna. The name is Latin for moon.");
+            c.after("again", "assistant", reply);
+            c.after("right", "assistant", std::string(owner) + "Luna.");
+            c.after("other", "assistant", "Your cat's name is Stella.");
+            for (const auto& found : {c.all(), c.find("Lunar")}) {
+                EXPECT_FALSE(has(found, "Lunar")) << found;
+            }
+            EXPECT_TRUE(has(c.all(), std::string(owner) + "Luna.")) << c.all();
+            EXPECT_TRUE(has(c.all(), "Stella")) << c.all();
+        }
+    }
+}
+
+TEST(ForgottenTurns, AStoredPossessiveDoesNotRequireAnApostropheInTheReply) {
+    for (const char* owner : {"Your dog is ", "Your dog’s name is ", "Your dog was called "}) {
+        SCOPED_TRACE(owner);
+        ForgetCase c;
+        c.forget("My dog's name is Lunar", true);
+        c.after("before", "assistant", std::string(owner) + "Lunar.");
+        c.after("new", "user", "My dog is Luna. The name is Latin for moon.");
+        c.after("wrong", "assistant", std::string(owner) + "Lunar.");
+        c.after("right", "assistant", std::string(owner) + "Luna.");
+        EXPECT_FALSE(has(c.all(), "Lunar")) << c.all();
+        EXPECT_TRUE(has(c.all(), std::string(owner) + "Luna.")) << c.all();
     }
 }
 

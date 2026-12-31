@@ -26,6 +26,7 @@
 #include "gaia/export.h"
 #include "gaia/skill_overlay.h"
 #include "gaia/tool_registry.h"
+#include "gaia/types.h"
 
 namespace gaia {
 
@@ -130,6 +131,10 @@ public:
                      const std::string& resultSummary, bool success, bool executed = true,
                      const std::string& error = "", std::optional<int> durationMs = std::nullopt,
                      std::optional<std::int64_t> eraseCount = std::nullopt);
+
+    /// Keep forgotten facts out of the model's copy of earlier messages, including tool calls
+    /// and their replies. Does not change the stored chat, message positions or call IDs.
+    void filterForgottenHistory(const std::string& sessionId, std::vector<Message>& history);
 
     /// Turns matching every word of `query` (else any word), newest-first
     /// when there is no query; `days` and the ISO bounds narrow by time. Turns that repeat

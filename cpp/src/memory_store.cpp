@@ -19,6 +19,7 @@
 #include <sstream>
 #include <unordered_map>
 
+#include "gaia/history_summary.h"
 #include "gaia/json_utils.h"
 #include "gaia/secrets.h"
 #include "gaia/types.h"
@@ -1578,6 +1579,19 @@ public:
         }
     }
 
+    bool hasForgotten() const { return !facts_.empty(); }
+
+    bool hidesPrior(const ConversationTurn& turn, const std::string& askedAt, const ConversationTurn* before,
+                    const ConversationTurn* after) {
+        // Imported chats may have no stored rows. Compare a short reply with the messages
+        // that actually surround it, never with an arbitrary row near the start of the database.
+        if (turn.id < 0) {
+            beside_[0] = {turn.id, before ? read(*before) : nullptr};
+            beside_[1] = {turn.id, after ? read(*after) : nullptr};
+        }
+        return hides(turn, askedAt);
+    }
+
     bool withholds(const ConversationTurn& turn) {
         if (!literal_.empty()) {
             const auto text = wholeWords(turn.content);
@@ -1615,10 +1629,13 @@ public:
             const bool both = fact.eitherSpelling && text != plain.get();
             Stems own = shared(fact, text->all);
             if (both) own = joined(own, shared(fact, plain->all));
+            const bool namesValue = statesName(fact, turn);
+            if (namesValue) own = joined(own, fact.core);
             if (own.empty() && !fact.quoted) continue;
             const bool ran = ranForget(fact, turn, said);
             if (ran && fact.quoted) own = joined(own, deletionTerms(fact, plain->all));
-            if (own.empty() || (!ran && !states(fact, turn, *text) && !(both && states(fact, turn, *plain)))) {
+            if (own.empty() || (!ran && !namesValue && !states(fact, turn, *text) &&
+                                !(both && states(fact, turn, *plain)))) {
                 const auto repeated = oldForgetExchange(fact, turn, *plain);
                 if (repeated.empty()) continue;
                 own = joined(own, repeated);
@@ -1986,6 +2003,14 @@ private:
         });
     }
 
+    // Do not absorb "and the name" into an unquoted value just because
+    // "name" also occurs in the stored subject.
+    static const std::regex& followingNameClause() {
+        static const std::regex clause = detail::longTextRegex(
+            R"(^\s*(?:(?:and|but)\s+|[,;]\s*(?:and\s+)?)the\s+name\s+is\s+\S)", std::regex::icase);
+        return clause;
+    }
+
     static const std::regex& firstPersonClause() {
         static const std::regex clause = detail::longTextRegex(
             R"((?:\s+and\s+|[,;]\s*(?:and\s+)?)(?=I\s+[\w-]+\s+\S))", std::regex::icase);
@@ -2010,6 +2035,35 @@ private:
         return {};
     }
 
+    // A quoted private value can reappear with typographic quotes or
+    // Markdown emphasis. Match the same word boundaries as straight quotes.
+    // Only paired emphasis around a single word counts. Keep identifiers
+    // such as build_, first_last, or a quoted '__init__' intact.
+    static std::string valueSpelling(const std::string& line) {
+        auto low = detail::lowerAscii(line);
+        if (low.find_first_of("\xE2_") == std::string::npos) return low;
+        if (low.find('_') != std::string::npos) {
+            static const std::regex emphasis = detail::longTextRegex(
+                R"((^|\s)(_{1,2})([a-z0-9-]{1,48})\2(?=[\s.,;:!?]|$))");
+            low = std::regex_replace(low, emphasis, "$1*$3*");
+        }
+        if (low.find('\xE2') == std::string::npos) return low;
+        std::string out;
+        out.reserve(low.size());
+        for (size_t i = 0; i < low.size();) {
+            if (low.compare(i, 3, "‘") == 0 || low.compare(i, 3, "’") == 0) {
+                out += '\'';
+                i += 3;
+            } else if (low.compare(i, 3, "“") == 0 || low.compare(i, 3, "”") == 0) {
+                out += '"';
+                i += 3;
+            } else {
+                out += low[i++];
+            }
+        }
+        return out;
+    }
+
     // Recover a value only when its words occur together. A blue marker
     // used to draw a sky does not tell us the marker is "blue sky".
     std::set<PrivateValue> privateValues(const Fact& fact, const ConversationTurn& turn, const std::string& line,
@@ -2017,7 +2071,7 @@ private:
         static const std::string breaks = " \t\r\n,.!?;:='\"*`";
         static const std::regex relation = detail::longTextRegex(
             R"(\b(?:is|was|are|were|called|named)\b|[:=])", std::regex::icase);
-        const auto low = detail::lowerAscii(line);
+        const auto low = valueSpelling(line);
         const auto common = shared(fact, words);
         const bool linked = std::regex_search(line, relation);
         const auto next = [&](size_t at) { return low.find_first_not_of(breaks, at); };
@@ -2114,7 +2168,9 @@ private:
                     if (stop < low.size() && low[start - 1] == low[stop] &&
                         (stop + 1 == low.size() || breaks.find(low[stop + 1]) != std::string::npos)) break;
                 } else if (std::regex_search(low.cbegin() + stop, low.cend(), firstPersonClause(),
-                                             std::regex_constants::match_continuous)) {
+                                             std::regex_constants::match_continuous) ||
+                           (fact.stems.count("name") && std::regex_search(low.cbegin() + stop, low.cend(),
+                                                                         followingNameClause()))) {
                     break;
                 }
             }
@@ -2208,14 +2264,31 @@ private:
         return nameKey(fact, m);
     }
 
-    // Check every occurrence before accepting stem coverage. An exact
-    // restatement can stand alone. Other text needs the full check too.
-    static std::optional<bool> repeatedName(const Fact& fact, const std::string& text, Position here) {
-        if (fact.values.empty() || !canCheckName(fact)) return std::nullopt;
+    static const std::regex& replyNamePattern() {
         static const std::regex answered = detail::longTextRegex(
             R"(\byour\s+([a-z]{3,48})(?:(?:'|’)s\s+name)?\s+(?:(?:is|was)\s+(?:(?:named|called)\s+)?|(?:named|called)\s+))"
             R"((?:['"*_\x60]|‘|“){0,5}([a-z]{2,48})(?=\b|_)(?:['"*_\x60]|’|”){0,5}[.!]?)",
             std::regex::icase);
+        return answered;
+    }
+
+    // The four-character stem of "dog's" ends in an apostrophe. A
+    // reply can still state both the owner and the value of "my dog is
+    // Rex". Keep that reply in the exact-name check below.
+    static bool statesName(const Fact& fact, const ConversationTurn& turn) {
+        if (turn.role != "assistant" || !canCheckName(fact)) return false;
+        if (!fact.eitherSpelling && turn.content.find('\'') == std::string::npos) return false;
+        for (std::sregex_iterator i(turn.content.begin(), turn.content.end(), replyNamePattern()), end; i != end; ++i) {
+            if (nameKey(fact, *i)) return true;
+        }
+        return false;
+    }
+
+    // Check every occurrence before accepting stem coverage. An exact
+    // restatement can stand alone. Other text needs the full check too.
+    static std::optional<bool> repeatedName(const Fact& fact, const std::string& text, Position here) {
+        if (fact.values.empty() || !canCheckName(fact)) return std::nullopt;
+        const auto& answered = replyNamePattern();
         for (std::sregex_iterator i(text.begin(), text.end(), answered), end; i != end; ++i) {
             const auto name = nameKey(fact, *i);
             if (!name) continue;
@@ -2377,6 +2450,31 @@ private:
             std::regex_search(value, privateRetraction())) {
             return false;
         }
+        // Ages can follow names or medical details. An earlier age is a
+        // correction target even if it was quoted or written in words.
+        static const std::regex dependent = detail::longTextRegex(
+            R"(^\s*(?:my|our|the)\s+(?:dog|cat|pet|puppy|kitten|child|daughter|son)\s+is\s+$)", std::regex::icase);
+        static const std::regex age = detail::longTextRegex(
+            R"(^\s*(?:\d{1,3}|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|)"
+            R"(thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|)"
+            R"((?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?:[- ](?:one|two|three|four|five|six|seven|eight|nine))?))"
+            R"((?:\s+(?:days?|weeks?|months?|years?)\s+old)?[.!]*\s*$)");
+        static const std::regex explicitAge = detail::longTextRegex(
+            R"(\b(?:days?|weeks?|months?|years?)[-\s]+old\b)", std::regex::icase);
+        if (prior == PrivateForm::personal && std::regex_match(lead, dependent) &&
+            std::regex_match(value, age)) {
+            const auto before = normalizeFactPunctuation(previous);
+            if (std::regex_search(before, explicitAge)) return false;
+            const auto first = before.find_first_not_of(" \t'\"*`");
+            const auto last = before.find_last_not_of(" \t'\"*`.!");
+            if (first != std::string::npos && last != std::string::npos && first <= last &&
+                !std::regex_match(detail::lowerAscii(before.substr(first, last - first + 1)), age)) return true;
+        }
+        static const std::regex occupation = detail::longTextRegex(
+            R"(^\s*(?:my|our|the)\s+(?:doctor|therapist|dentist|teacher|manager|nurse)\s+is\s+$)", std::regex::icase);
+        static const std::regex employment(R"(^\s*(?:retiring|retired|on leave)[.!]*\s*$)");
+        if (prior == PrivateForm::personal && std::regex_match(lead, occupation) &&
+            std::regex_match(value, employment) && !std::regex_match(previous, employment)) return true;
         static const std::regex changed = detail::longTextRegex(
             R"(\b(?:instead|now|different|another|new|current|replacement|changed|updated|formerly|really|actually|)"
             R"(named|called|set|correction|mean|meant|wrong|mistake|joke|lie|no|not|never|forget|withdraw|retract)\b)", std::regex::icase);
@@ -2409,6 +2507,17 @@ private:
         bool withdrawn = false;
         std::string lastValue;
     };
+
+    // The condition or colour of a document doesn't replace its number or expiry date.
+    // Match only the document itself. A new number, a changed date or an explicit correction
+    // still goes through the normal withdrawal checks, even after an extra detail.
+    static bool describesDocument(const Fact& fact, const std::string& lead, const std::string& value) {
+        if (fact.quoted || fact.core.size() < 3 || (!fact.core.count("numb") && !fact.core.count("expi"))) return false;
+        static const std::regex document = detail::longTextRegex(
+            R"(^\s*(?:my|our|the)\s+(?:passport|licen[cs]e|card|permit|certificate)\s+is\s+$)", std::regex::icase);
+        static const std::regex detail(R"(^\s*(?:expired|valid|red|blue|green|black|white|brown|grey|gray)[.!]*\s*$)");
+        return std::regex_match(lead, document) && std::regex_match(value, detail);
+    }
 
     // A later sentence can replace the marker even in "My pen is black and
     // my marker is green." Use the same clause boundaries as rememberValue.
@@ -2449,7 +2558,8 @@ private:
                     result.endsOnAnotherSubject = false;
                     std::string value(start, next.empty() ? line.cend() : next[0].first);
                     const std::string lead(first == opening ? line.cbegin() : first, start);
-                    if (!describesPrivateSubject(prior.lastValue, lead, value, form, prior.form)) {
+                    if (!describesDocument(fact, lead, value) &&
+                        !describesPrivateSubject(prior.lastValue, lead, value, form, prior.form)) {
                         // Do not combine two assignments into a single grant.
                         if (result.form != PrivateForm::absent) result.withdrawn = true;
                         result.form = form;
@@ -2608,7 +2718,8 @@ private:
                 std::regex::icase);
             if (std::regex_search(literal, m, lead)) literal = m.suffix().str();
         }
-        const auto accept = [&](const std::string& raw) {
+        const auto accept = [&](const std::string& input) {
+            const auto raw = valueSpelling(input);
             static const std::string trim = " \t\r\n'\"*`";
             const auto start = raw.find_first_not_of(trim);
             const auto end = raw.find_last_not_of(trim + ".!?");
@@ -2645,6 +2756,12 @@ private:
     bool rememberValue(Fact& fact, const ConversationTurn& turn, const std::string& line, Position when, bool opening) {
         PrivateTeaching teaching;
         if (!readPrivateTeaching(fact, turn, line, teaching, opening)) return false;
+        // "My dog is Rex" can give the whole value of "my dog's name" again.
+        // With a complete match the word "name" in an aside adds no new information.
+        if (teaching.key.second.empty() && fact.stems.count("name") &&
+            std::includes(teaching.given.begin(), teaching.given.end(), fact.core.begin(), fact.core.end())) {
+            teaching.given.insert("name");
+        }
         fact.told->emplace_back(when, std::move(teaching.given));
         const auto [it, added] = fact.values.emplace(std::move(teaching.key), when);
         if (!added && when < it->second) it->second = when;
@@ -2963,6 +3080,7 @@ private:
     Text neighbour(const ConversationTurn& turn, bool after) {
         auto& slot = beside_[after ? 1 : 0];
         if (slot.first == turn.id) return slot.second;
+        if (turn.id < 0) return nullptr;
         // The id bounds keep this quick in a store without an index on the chat.
         auto s = db_.prepare(std::string("SELECT id, session_id, role, content, timestamp FROM conversations "
                                          "WHERE session_id = ? AND id ") +
@@ -3056,6 +3174,103 @@ private:
 };
 
 }  // namespace
+
+void MemoryStore::filterForgottenHistory(const std::string& sessionId, std::vector<Message>& history) {
+    if (history.empty()) return;
+    std::lock_guard<std::mutex> lock(mutex_);
+    // A current chat may use a saved fact. Only apply the filter for forgotten ones.
+    ConversationPrivacy privacy(*db_, 2, "", "");
+    if (!privacy.hasForgotten()) return;
+
+    // The UI replays the whole exchange, including tool arguments, results and multipart
+    // messages. Keep its message count and tool call pairs intact. Leave the displayed chat alone.
+    std::int64_t nextId = -1;  // Distinct from both the stored rows and the empty neighbour cache.
+    const auto hidden = [&](const std::string& text) {
+        if (text.empty()) return false;
+        // A tool may spell the same text with JSON Unicode escapes.
+        if (text.find("\\u") != std::string::npos) {
+            const json parsed = parseBoundedJsonOrDiscarded(text);
+            if (!parsed.is_discarded()) {
+                return privacy.hides({nextId--, sessionId, "assistant", parsed.dump(), ""}, "");
+            }
+        }
+        return privacy.hides({nextId--, sessionId, "assistant", text, ""}, "");
+    };
+    const auto hide = [](Message& m) {
+        m.content = "[Message omitted because it contains a forgotten memory.]";
+        m.parts.reset();
+        m.reasoning.reset();
+    };
+
+    struct Line {
+        size_t index;
+        ConversationTurn turn;
+        std::string askedAt;
+    };
+    std::vector<Line> lines;
+    for (size_t i = 0; i < history.size(); ++i) {
+        auto& m = history[i];
+        if (m.role != MessageRole::USER && m.role != MessageRole::ASSISTANT) continue;
+        if (!m.toolCalls.empty()) continue;
+        // A replay can include GAIA's own notes. Match the actual request with its saved
+        // date, and check the notes separately so an old memory hint cannot return with it.
+        auto words = m.role == MessageRole::USER ? history_summary::userWords(m.content) : m.content;
+        if (words != m.content) {
+            const auto pos = m.content.find(words);
+            if (pos == std::string::npos || hidden(m.content.substr(0, pos) + m.content.substr(pos + words.size()))) {
+                m.content = words;
+            }
+        }
+        lines.push_back({i, {nextId--, sessionId, roleToString(m.role), std::move(words), ""}, ""});
+    }
+
+    // Match only a consecutive suffix in this chat. Repeated identical messages on opposite
+    // sides of a deletion must not both acquire the date of the later one. Bound the lookup
+    // even in an old store without an index on the chat. Undated text gets no later exception.
+    if (!sessionId.empty() && !lines.empty()) {
+        auto s = db_->prepare("SELECT id, session_id, role, content, timestamp, COALESCE(asked_at, timestamp) "
+                              "FROM conversations WHERE id > (SELECT MAX(id) FROM conversations) - ? "
+                              "AND session_id = ? ORDER BY id DESC");
+        s.bindInt64(1, static_cast<std::int64_t>(lines.size()) + 500).bindText(2, sessionId);
+        for (auto it = lines.rbegin(); it != lines.rend() && s.step(); ++it) {
+            auto row = rowToTurn(s);
+            if (row.role == "user") row.content = history_summary::userWords(row.content);
+            if (row.role != it->turn.role || row.content != it->turn.content) break;
+            it->turn = std::move(row);
+            it->askedAt = s.columnText(5);
+        }
+    }
+
+    size_t next = 0;
+    for (size_t i = 0; i < history.size(); ++i) {
+        auto& m = history[i];
+        const auto* before = next ? &lines[next - 1].turn : nullptr;
+        if (next < lines.size() && lines[next].index == i) {
+            const auto& line = lines[next++];
+            const auto* after = next < lines.size() ? &lines[next].turn : nullptr;
+            if (privacy.hidesPrior(line.turn, line.askedAt, before, after)) hide(m);
+        } else if (m.role == MessageRole::ASSISTANT && !m.content.empty()) {
+            // Intermediate text can itself quote a value. It must not displace the user
+            // as the neighbour of a later short answer after the tool returns.
+            const auto* after = next < lines.size() ? &lines[next].turn : nullptr;
+            if (privacy.hidesPrior({nextId--, sessionId, "assistant", m.content, ""}, "", before, after)) hide(m);
+        }
+        if ((m.role == MessageRole::TOOL || m.role == MessageRole::SYSTEM) && hidden(m.content)) {
+            hide(m);
+        }
+        if (m.parts) {
+            std::string text;
+            for (const auto& part : *m.parts) {
+                if (part.kind == ContentPart::Kind::TEXT) text += part.text + "\n";
+            }
+            if (hidden(text)) hide(m);
+        }
+        if (m.reasoning && hidden(*m.reasoning)) m.reasoning.reset();
+        for (auto& call : m.toolCalls) {
+            if (hidden(call.arguments)) call.arguments = "{}";
+        }
+    }
+}
 
 std::vector<ConversationTurn> MemoryStore::searchConversations(const std::string& query, int days, int limit,
                                                                const std::string& timeFrom,
