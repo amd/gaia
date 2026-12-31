@@ -42,6 +42,8 @@ import { Composer } from './Composer';
 import { RunModeChip } from './RunModeChip';
 import { SessionFolderChip } from './FolderChip';
 import { PermissionModeChip } from './PermissionModeChip';
+import { SkillsChip } from './skills/SkillsChip';
+import { takeDroppedSkills } from '../stores/skillDialogStore';
 import { readSkillsForResearch, researchNeedsSkills, ResearchChip, useResearchItem, useResearchMode, withResearch } from './ResearchChip';
 import { usePickedElementsStore } from '../stores/pickedElementsStore';
 import { expandDesktopCommands, hasGaiaBrowserCommand } from '../utils/builtinCommands';
@@ -759,7 +761,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
             if (fromComposer) sentFromRef.current = inputRef.current?.getBoundingClientRect() ?? null;
             messageText = takeDraft();
 
-            log.chat.info(`Sending message to session=${sessionId}`, { length: messageText.length, preview: messageText.slice(0, 80) });
+            log.chat.info(`Sending message to session=${sessionId}`, { length: messageText.length });
 
             closeForNewTurn();
 
@@ -991,6 +993,12 @@ export function ChatView({ sessionId }: ChatViewProps) {
                 // Ignore events from a stream the user navigated away from so its
                 // steps don't leak into the new session's view (#1580).
                 if (isStale()) return;
+                if (event.type === 'token_removed' && event.text && optimisticUser) {
+                    const { id } = optimisticUser;
+                    const saved = event.text;
+                    setMessages(useChatStore.getState().messages.map((m) => (m.id === id ? { ...m, content: saved } : m)));
+                    return;
+                }
                 if (event.type === 'context_usage') {
                     showContextUsage(event as unknown as ContextUsage);
                     return;
@@ -1554,7 +1562,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
         resendingRef.current = true;
         const failureBefore = deleteFailure.current;
         const text = editedText ?? message.content;
-        log.chat.info(`Resending message ${message.id} from session=${sessionId}`, { preview: text.slice(0, 80) });
+        log.chat.info(`Resending message ${message.id} from session=${sessionId}`, { length: text.length });
 
         const notify = (detail: string) => addNotification({
             id: `resend-failed-${sessionId}-${Date.now()}`,
@@ -1884,6 +1892,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
     const status = useMemo(() => (
         <>
             <PermissionModeChip sessionId={sessionId} disabled={!!retiredAgent} />
+            <SkillsChip sessionId={sessionId} disabled={!!retiredAgent} />
             <RunModeChip />
             <div className="composer-meters">
                 <ContextMeter
@@ -1905,7 +1914,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
         setIsDragOver(false);
         if (e.dataTransfer.files.length === 0) return;
 
-        const dropped = Array.from(e.dataTransfer.files);
+        const dropped = takeDroppedSkills(e.dataTransfer);
         // Recordings and photos ride with the message, as on the message box; the rest are indexed.
         const isAttachment = (file: File) => isMediaFile(file.name) || file.type.startsWith('image/');
         const attachments = dropped.filter(isAttachment);

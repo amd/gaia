@@ -572,6 +572,8 @@ def outdated_daemon_busy(inst: DaemonInstance) -> Optional[str]:
     relayed = status.json().get("relayed_turns") or 0
     if relayed:
         return f"{relayed} agent turn(s) are still running on it"
+    if status.json().get("skill_setup"):
+        return f"it is {status.json()['skill_setup']}"
     try:
         agents = requests.get(
             f"{inst.base_url}{API_PREFIX}/agents",

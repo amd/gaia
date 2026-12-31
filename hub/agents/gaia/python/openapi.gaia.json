@@ -130,6 +130,16 @@
             "title": "Scripted Declines",
             "type": "boolean"
           },
+          "skill_access": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SkillAccessCapability"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "turns_complete": {
             "title": "Turns Complete",
             "type": "boolean"
@@ -966,6 +976,26 @@
             "description": "Conversation handle (contract >= 2.12). Threaded to the agent as its UI session so indexed documents survive across turns — without it a document agent forgets what it just indexed.",
             "title": "Session Id"
           },
+          "skill_levels": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "enum": [
+                    "off",
+                    "read-only",
+                    "read-write"
+                  ],
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Levels for added skills in this chat, replacing any set before. Needs the skill_access capability.",
+            "title": "Skill Levels"
+          },
           "skip_permissions": {
             "default": false,
             "description": "Run confirmation-gated tools in this one-shot run without asking (contract >= 2.32). The shell guardrails stay on and paths outside the run's scope are still refused. Applies to this run only; needs a request with no session_id.",
@@ -1182,6 +1212,94 @@
           "deleted"
         ],
         "title": "SessionDeletedResponse",
+        "type": "object"
+      },
+      "SkillAccessCapability": {
+        "additionalProperties": true,
+        "properties": {
+          "cards": {
+            "title": "Cards",
+            "type": "boolean"
+          },
+          "chat_levels": {
+            "title": "Chat Levels",
+            "type": "boolean"
+          },
+          "levels": {
+            "items": {
+              "enum": [
+                "off",
+                "read-only",
+                "read-write"
+              ],
+              "type": "string"
+            },
+            "title": "Levels",
+            "type": "array"
+          },
+          "outcomes": {
+            "title": "Outcomes",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "levels",
+          "chat_levels",
+          "cards",
+          "outcomes"
+        ],
+        "title": "SkillAccessCapability",
+        "type": "object"
+      },
+      "SkillLevelsRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "skill_levels": {
+            "additionalProperties": {
+              "enum": [
+                "off",
+                "read-only",
+                "read-write"
+              ],
+              "type": "string"
+            },
+            "description": "A level for each named skill, for this chat only. It can lower a skill's own level, never raise it.",
+            "title": "Skill Levels",
+            "type": "object"
+          }
+        },
+        "required": [
+          "skill_levels"
+        ],
+        "title": "SkillLevelsRequest",
+        "type": "object"
+      },
+      "SkillLevelsResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "skill_levels": {
+            "additionalProperties": {
+              "enum": [
+                "off",
+                "read-only",
+                "read-write"
+              ],
+              "type": "string"
+            },
+            "description": "A level for each named skill, for this chat only. It can lower a skill's own level, never raise it.",
+            "title": "Skill Levels",
+            "type": "object"
+          }
+        },
+        "required": [
+          "skill_levels",
+          "session_id"
+        ],
+        "title": "SkillLevelsResponse",
         "type": "object"
       },
       "ToolDecisionRequest": {
@@ -2282,6 +2400,61 @@
           }
         ],
         "summary": "Set Internet"
+      }
+    },
+    "/v1/gaia/sessions/{session_id}/skill_levels": {
+      "post": {
+        "description": "Replace this chat's skill levels from the next command on.",
+        "operationId": "set_skill_levels_v1_gaia_sessions__session_id__skill_levels_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SkillLevelsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SkillLevelsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NativeError"
+                }
+              }
+            },
+            "description": "Unknown level."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Set Skill Levels"
       }
     },
     "/v1/gaia/sessions/{session_id}/tools": {

@@ -17,3 +17,12 @@ export function checkLink(raw: string): LinkVerdict {
     if (scheme !== 'mailto' && !/^https?:\/\/[^\s/?#]/i.test(url)) return { allowed: false, scheme };
     return { allowed: true, url };
 }
+
+const LOOPBACK = /^https?:\/\/(?:[^/?#@]*@)?(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])(?=[:/?#]|$)/i;
+const REDIRECT = /[?&]redirect_uri=([^&#]*)/i;
+
+/** The link leads to the PC itself, or a sign-in there sends the browser back to it, so a phone can't finish it. */
+export function isLoopbackLink(raw: string): boolean {
+    const back = REDIRECT.exec(raw)?.[1]?.replace(/%3A/gi, ':').replace(/%2F/gi, '/').replace(/%5B/gi, '[').replace(/%5D/gi, ']');
+    return LOOPBACK.test(raw.trim()) || (back !== undefined && LOOPBACK.test(back));
+}

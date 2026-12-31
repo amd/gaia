@@ -58,6 +58,9 @@ GAIA_API std::string shellGrantScope(const std::string& command, bool posixShell
 /// Whether a yes to `command` covers that one run only (`gh auth token`, `git push`), so no "always".
 GAIA_API bool approvedOneTimeOnly(const std::string& command, bool posixShell = true);
 
+/// Whether a scope from shellCommandScope() names a program that deletes or discards work ("rm", "git reset").
+GAIA_API bool shellScopeDeletes(const std::string& scope);
+
 /// Split a command line into segments at ; | && || and each segment into words
 /// with quotes removed, the way `posixShell` (bash) or cmd.exe would. False
 /// when the line holds anything that could run or write something else: & or
@@ -132,6 +135,11 @@ GAIA_API std::string humanOnlyRefusal(const std::string& command, const std::str
 /// Words a fetcher does not connect to (an -o output file, a header, data)
 /// are not destinations.
 GAIA_API std::string shellPrivateFetchNote(const std::string& command);
+
+/// Why a shell command that fetches from the GAIA daemon's or the desktop app's own port on this
+/// PC may not run, "" when it doesn't: a request there acts as the user's app, so no approval
+/// allows it. The app's port counts only while the daemon runs this process.
+GAIA_API std::string shellGaiaPortRefusal(const std::string& command);
 
 struct ToolInfo;
 

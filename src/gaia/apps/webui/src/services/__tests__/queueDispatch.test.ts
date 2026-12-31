@@ -588,3 +588,40 @@ describe('after a reload', () => {
         expect(JSON.parse(localStorage.getItem('gaia-chat-message-queues') ?? '{}')).toEqual({});
     });
 });
+
+describe('a queued message that may hold a token', () => {
+    const KEY = 'gaia-chat-message-queues';
+    const token = 'Zq81LmPx77RtYv02KdHs94Wb';
+
+    it('waits in memory and is never written to disk', () => {
+        useChatStore.getState().setSessions([{ id: A, private: false } as Session]);
+        queue(A, [`here: ${token}`, 'queued'], ['what is new in 2026?', 'queued']);
+        expect(useChatStore.getState().messageQueues[A]).toHaveLength(2);
+        const saved = localStorage.getItem(KEY) ?? '';
+        expect(saved).toContain('what is new in 2026?');
+        expect(saved).not.toContain(token);
+    });
+
+    it('stays off disk when its chat is listed later or stops being private', async () => {
+        localStorage.removeItem(KEY);
+        vi.resetModules();
+        const { useChatStore: fresh } = await import('../../stores/chatStore');
+        fresh.getState().updateQueue(A, (q) => messageQueue.enqueue(messageQueue.enqueue(q, `here: ${token}`, 'queued'), 'and this', 'queued'));
+        fresh.getState().setSessions([{ id: A, private: true } as Session]);
+        fresh.getState().updateSessionInList(A, { private: false });
+        expect(fresh.getState().messageQueues[A]).toHaveLength(2);
+        const saved = localStorage.getItem(KEY) ?? '';
+        expect(saved).toContain('and this');
+        expect(saved).not.toContain(token);
+    });
+
+    it('leaves the disk at the next save when an older version wrote it there', async () => {
+        localStorage.setItem(KEY, JSON.stringify({ [A]: [{ id: 1, text: `here: ${token}`, state: 'queued' }] }));
+        vi.resetModules();
+        const { useChatStore: fresh } = await import('../../stores/chatStore');
+        expect(fresh.getState().messageQueues[A][0].text).toContain(token);
+        fresh.getState().setSessions([{ id: A, private: false } as Session]);
+        expect(localStorage.getItem(KEY)).not.toContain(token);
+        expect(fresh.getState().messageQueues[A][0].text).toContain(token);
+    });
+});

@@ -298,6 +298,7 @@ TEST(ProcessRunnerTest, TimeoutKillsWhatTheCommandStarted) {
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <winioctl.h>
 #else
 #include <sys/ioctl.h>
 #include <unistd.h>
@@ -1169,7 +1170,177 @@ TEST_F(ShellSessionTest, EnvironmentHoldsOnlyWhatACommandChanged) {
     }
 }
 
+// Remembering the environment must not start a process: where antivirus scans each one that takes seconds,
+// and after the command it runs into the command's own time limit.
+TEST_F(ShellSessionTest, RememberingTheEnvironmentStartsNoProcess) {
+    bool ran = false;
+    for (const std::string& shell : sessionShells()) {
+        if (!posixSyntax(shell)) continue;
+        ShellSession session("", shell);
+        const auto which = session.run("echo \"[${BASHPID:-}]\"", 180000);
+        if (which.stdout_output.find("[]") != std::string::npos) continue;  // not bash 4 or later
+        ran = true;
+        const auto result = session.run("export GAIA_ONE=1; set -C", 180000);  // -C: `>` may not overwrite
+        EXPECT_EQ(result.exitCode, 0) << result.stderr_output;
+        const auto env = session.environment();
+        EXPECT_EQ(env.count("GAIA_ONE"), 1u) << shell;
+        EXPECT_EQ(env.size(), 1u) << shell;
+        // The lines after the command call this, so it sees which process they run in.
+        const auto probe = session.run(
+            "compgen() { [ \"$BASHPID\" = \"$$\" ] || echo forked >&3; builtin compgen \"$@\"; }; exec 3>&1", 180000);
+        EXPECT_EQ(probe.stdout_output.find("forked"), std::string::npos) << shell;
+        const auto control = session.run("exec 3>&1; ( [ \"$BASHPID\" = \"$$\" ] || echo forked >&3 )", 180000);
+        EXPECT_NE(control.stdout_output.find("forked"), std::string::npos) << "the probe can't see a fork";
+    }
+    if (!ran) GTEST_SKIP() << "no bash 4 or later here";
+}
+
 #ifdef _WIN32
+// An app shortcut as Windows keeps it in WindowsApps, leading to `target`.
+bool plantAppShortcut(const fs::path& at, const std::wstring& target) {
+    std::wstring names = L"Some.Package_x";
+    names.push_back(L'\0');
+    names += L"Some.Package_x!App";
+    names.push_back(L'\0');
+    names += target;
+    names.push_back(L'\0');
+    names += L"0";
+    names.push_back(L'\0');
+    const DWORD tag = 0x8000001B, version = 3;  // IO_REPARSE_TAG_APPEXECLINK
+    const WORD size = static_cast<WORD>(sizeof(version) + names.size() * sizeof(wchar_t)), reserved = 0;
+    std::string data;
+    const auto put = [&data](const void* from, size_t n) { data.append(static_cast<const char*>(from), n); };
+    put(&tag, sizeof(tag));
+    put(&size, sizeof(size));
+    put(&reserved, sizeof(reserved));
+    put(&version, sizeof(version));
+    put(names.data(), names.size() * sizeof(wchar_t));
+    HANDLE file = CreateFileW(at.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    DWORD got = 0;
+    const BOOL set = DeviceIoControl(file, FSCTL_SET_REPARSE_POINT, data.data(), static_cast<DWORD>(data.size()),
+                                     nullptr, 0, &got, nullptr);
+    CloseHandle(file);
+    return set != 0;
+}
+
+// A skill written for every system says `python3`, which on Windows is often a shortcut that only opens the Store.
+TEST_F(ShellSessionTest, Python3RunsPythonWhereItOnlyOpensTheStore) {
+    const std::string bash = BashTools::detectShell();
+    if (bash.empty()) GTEST_SKIP() << "no bash on this machine";
+    const fs::path base = fs::canonical(freshDir("gaia-python3-"));
+    const fs::path apps = base / "WindowsApps";
+    const fs::path real = base / "real python";
+    fs::create_directories(apps);
+    fs::create_directories(real);
+    std::ofstream(real / "python.cmd") << "@echo off\r\n";  // what the PATH lookup sees
+    std::ofstream(real / "python", std::ios::binary) << "#!/bin/sh\nprintf 'real:%s|' \"$@\"\nexit 7\n";  // what bash runs
+    const std::wstring store = L"C:\\Program Files\\WindowsApps\\Some.Package_x\\AppInstallerPythonRedirector.exe";
+    if (!plantAppShortcut(apps / "python3.exe", store)) GTEST_SKIP() << "can't make an app shortcut here";
+
+    testsupport::EnvGuard path{"PATH"};
+    const std::string before = getEnvVar("PATH");
+    path.set(apps.u8string() + ";" + real.u8string() + ";" + before);
+    EXPECT_EQ(pythonForStoreStub(), "python");
+    ShellSession session(base.u8string(), bash);
+    const auto ran = session.run("cd . && python3 one 'two words'", 180000);
+    EXPECT_NE(ran.stdout_output.find("real:one|real:two words|"), std::string::npos) << ran.stdout_output << ran.stderr_output;
+    EXPECT_EQ(ran.exitCode, 7);
+    EXPECT_TRUE(session.environment().empty());
+
+    // A Python the session chose: a virtual environment, or a python3 of its own on PATH.
+    const fs::path venv = base / "venv", own = base / "own";
+    fs::create_directories(venv);
+    fs::create_directories(own);
+    std::ofstream(venv / "python", std::ios::binary) << "#!/bin/sh\nprintf 'venv:%s|' \"$@\"\n";
+    std::ofstream(own / "python3", std::ios::binary) << "#!/bin/sh\nprintf 'own:%s|' \"$@\"\n";
+    const auto put = [&](const char* folder) { return "export PATH=\"$(pwd)/" + std::string(folder) + ":$PATH\""; };
+    ASSERT_EQ(session.run(put("own"), 180000).exitCode, 0);
+    EXPECT_EQ(session.run("python3 a", 180000).stdout_output, "own:a|") << "set by an earlier command";
+    session.reset();
+    EXPECT_EQ(session.run(put("own") + "; python3 a 'b c'", 180000).stdout_output, "own:a|own:b c|");
+    session.reset();
+    // Another folder on PATH leaves the Store's python3 the first one.
+    EXPECT_EQ(session.run("export PATH=\"$PATH:/nowhere\"; python3 'b c'", 180000).stdout_output, "real:b c|");
+
+    // Only the launcher is installed: a virtual environment, or a Python put on PATH, still comes first.
+    const fs::path launcher = base / "launcher";
+    fs::create_directories(launcher);
+    std::ofstream(launcher / "py.cmd") << "@echo off\r\n";
+    std::ofstream(launcher / "py", std::ios::binary) << "#!/bin/sh\nprintf 'py:%s|' \"$@\"\n";
+    path.set(apps.u8string() + ";" + launcher.u8string());
+    session.reset();
+    EXPECT_EQ(session.run("python3 a", 180000).stdout_output, "py:-3|py:a|");
+    // One that is named but not turned on has no python to run.
+    EXPECT_EQ(session.run("VIRTUAL_ENV=x; python3 a", 180000).stdout_output, "py:-3|py:a|");
+    EXPECT_EQ(session.run(put("venv") + "; VIRTUAL_ENV=x; python3 a", 180000).stdout_output, "venv:a|");
+    session.reset();
+    EXPECT_EQ(session.run(put("venv") + "; python3 a", 180000).stdout_output, "venv:a|");
+    path.set(apps.u8string() + ";" + real.u8string() + ";" + before);
+
+    // Python installed from the Store has a shortcut too, and that one runs.
+    ASSERT_TRUE(plantAppShortcut(apps / "python3.exe", L"C:\\Program Files\\WindowsApps\\Python_x\\python3.exe"));
+    EXPECT_EQ(pythonForStoreStub(), "");
+
+    // The Store is all there is: `python3` says so itself.
+    ASSERT_TRUE(plantAppShortcut(apps / "python3.exe", store));
+    path.set(apps.u8string());
+    EXPECT_EQ(pythonForStoreStub(), "");
+}
+
+TEST_F(ShellSessionTest, InCmdPython3RunsPythonWhereItOnlyOpensTheStore) {
+    const fs::path base = fs::canonical(freshDir("gaia-python3-cmd-"));
+    const fs::path apps = base / "WindowsApps", real = base / "real 100% python", work = base / "work";
+    for (const auto& dir : {apps, real, work}) fs::create_directories(dir);
+    const std::wstring store = L"C:\\Program Files\\WindowsApps\\Some.Package_x\\AppInstallerPythonRedirector.exe";
+    if (!plantAppShortcut(apps / "python3.exe", store)) GTEST_SKIP() << "can't make an app shortcut here";
+    fs::copy_file(systemProgramPath("hostname.exe"), real / "python.exe");  // any program stands in for Python
+    // cmd.exe looks in the working folder before PATH; what is there must not run in Python's place.
+    std::ofstream(work / "python.bat") << "@echo PLANTED\r\n";
+
+    testsupport::EnvGuard path{"PATH"}, noCwd{"NoDefaultCurrentDirectoryInExePath"};
+    noCwd.clear();
+    const std::string before = getEnvVar("PATH");
+    path.set(apps.u8string() + ";" + real.u8string() + ";" + before);
+    ShellSession session(work.u8string(), "");
+    ASSERT_NE(session.run("python", 60000).stdout_output.find("PLANTED"), std::string::npos);
+    const std::string name = session.run("hostname", 60000).stdout_output;
+    ASSERT_FALSE(name.empty());
+    const auto line = session.run("echo python3 (python3 \"& python3\"&& (python3 && echo after)", 60000).stdout_output;
+    EXPECT_NE(line.find("python3 (python3 \"& python3\""), std::string::npos) << line;
+    EXPECT_NE(line.find(name), std::string::npos) << line;
+    EXPECT_NE(line.find("after"), std::string::npos) << line;
+    EXPECT_EQ(line.find("PLANTED"), std::string::npos) << line;
+
+    EXPECT_EQ(session.run("python3 2>&1 && python3", 60000).stdout_output, name + name);
+
+    // A line that may change PATH is left as written from there on.
+    std::ofstream(work / "activate.bat") << "@set \"PATH=%~dp0;%PATH%\"\r\n";
+    fs::copy_file(systemProgramPath("where.exe"), work / "python3.exe");
+    const auto chosen = session.run("call activate.bat && python3 python3", 60000).stdout_output;
+    EXPECT_NE(chosen.find("work\\python3.exe"), std::string::npos) << chosen;
+    fs::remove(work / "python3.exe");
+    // A PATH an earlier command changed is the one looked on, and python.bat here still doesn't run.
+    session.reset();
+    path.set(apps.u8string() + ";" + before);
+    ASSERT_EQ(session.run("set \"PATH=" + apps.u8string() + ";" + (base / "later").u8string() + ";%PATH%\"", 60000).exitCode, 0);
+    fs::create_directories(base / "later");
+    fs::copy_file(systemProgramPath("hostname.exe"), base / "later" / "python.exe");
+    EXPECT_EQ(session.run("python3", 60000).stdout_output, name);
+    // pyenv's python is a batch file, which would cut the line short.
+    fs::create_directories(base / "pyenv");
+    std::ofstream(base / "pyenv" / "python.bat") << "@echo off\r\n";
+    EXPECT_EQ(pythonForStoreStub(true, apps.u8string() + ";" + (base / "pyenv").u8string()), "");
+    path.set(apps.u8string() + ";" + real.u8string() + ";" + before);
+
+    // Only the launcher: by full path too.
+    fs::remove(real / "python.exe");
+    fs::copy_file(systemProgramPath("hostname.exe"), real / "py.exe");
+    path.set(apps.u8string() + ";" + real.u8string());
+    EXPECT_EQ(pythonForStoreStub(), "py -3");
+    EXPECT_NE(pythonForStoreStub(true).find("100%% python\\py.exe\" -3"), std::string::npos) << pythonForStoreStub(true);
+}
+
 // The shell must land where the command check said `~` is, and the session must not report HOME as a change.
 TEST_F(ShellSessionTest, WithoutHomeTheShellGetsTheFolderTheCheckUses) {
     const std::string bash = BashTools::detectShell();

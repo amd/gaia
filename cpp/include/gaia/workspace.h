@@ -143,6 +143,10 @@ public:
     /// This workspace with the read-only roots added as roots, for judging a read and never a write.
     std::shared_ptr<const Workspace> forReading() const;
 
+    /// These folders and `extra`, for one command the person is asked about. Still held to
+    /// GAIA_ALLOWED_PATHS.
+    std::shared_ptr<const Workspace> including(const std::vector<std::string>& extra) const;
+
     /// True when `real` (as locate() resolves it) lies only in a read-only root of a forReading()
     /// view: it may be read there, never made or changed.
     bool readOnlyAt(const std::string& real) const;

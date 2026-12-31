@@ -1071,6 +1071,9 @@ bool isTrustModule(const std::string& bare) {
         "gaia.cli",           "gaia.__main__",        "gaia.project_trust",  "gaia.project_trust_cli",
         "gaia.skills.cli",    "gaia.skills.capture",  "gaia.skills.install", "gaia.skills.signing",
         "gaia.skills.drift",  "gaia.skills.publish",  "gaia.skills.link",    "gaia.skills.migrate",
+        "gaia.skills.package", "gaia.skills.private", "gaia.skills.access",  "gaia.skills.safety",
+        "gaia.skills.reviewed", "gaia.skills.overlap", "gaia.skills.setup",  "gaia.skills.health",
+        "gaia.skills.package_command",
         "gaia.skills.human_only", "gaia.hub.installer", "gaia.installer.export_import"};
     for (const std::string& module : modules) {
         if (bare.rfind(module, 0) != 0) continue;

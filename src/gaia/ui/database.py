@@ -282,7 +282,9 @@ CREATE TABLE IF NOT EXISTS session_environment (
     session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
     folders TEXT NOT NULL DEFAULT '[]',
     withheld TEXT NOT NULL DEFAULT '[]',
-    internet_off INTEGER NOT NULL DEFAULT 0
+    internet_off INTEGER NOT NULL DEFAULT 0,
+    -- JSON object: the chat's own level for each added skill it changed.
+    skill_levels TEXT NOT NULL DEFAULT '{{}}'
 );
 
 -- Many-to-many: which docs are attached to which session
@@ -476,6 +478,7 @@ _CHAT_SCHEMA_OBJECTS = frozenset(
 )
 
 _CHAT_SCHEMA_COLUMNS = {
+    "session_environment": {"skill_levels"},
     "documents": {
         "error_kind",
         "file_mtime",
@@ -750,6 +753,9 @@ class ChatDatabase:
         """Apply incremental schema migrations for existing databases."""
         self._ensure_settings_table()
         self._add_column("messages", "model_messages", "TEXT")
+        self._add_column(
+            "session_environment", "skill_levels", "TEXT NOT NULL DEFAULT '{}'"
+        )
         self._add_column("messages", "agent_steps", "TEXT")
         self._add_column("messages", "inference_stats", "TEXT")
         self._add_column("messages", "turn_summary", "TEXT")
@@ -2765,6 +2771,37 @@ class ChatDatabase:
                     json.dumps(withheld),
                     1 if internet_off else 0,
                 ),
+            )
+
+    def get_session_skill_levels(self, session_id: str) -> Dict[str, str]:
+        """The chat's own level for each added skill it changed."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT skill_levels FROM session_environment WHERE session_id = ?",
+                (session_id,),
+            ).fetchone()
+        if row is None:
+            return {}
+        try:
+            levels = json.loads(row["skill_levels"])
+            if not isinstance(levels, dict):
+                raise ValueError("not an object")
+        except ValueError as e:
+            raise RuntimeError(
+                f"The saved skill levels for chat {session_id} are unreadable ({e}). "
+                "Set the chat's skills again in its toolbar."
+            ) from e
+        return levels
+
+    def set_session_skill_levels(self, session_id: str, levels: Dict[str, str]) -> None:
+        """Replace the chat's own skill levels."""
+        with self._transaction():
+            self._conn.execute(
+                """INSERT INTO session_environment (session_id, skill_levels)
+                   VALUES (?, ?)
+                   ON CONFLICT(session_id) DO UPDATE SET
+                       skill_levels = excluded.skill_levels""",
+                (session_id, json.dumps(levels)),
             )
 
     def get_session_documents(self, session_id: str) -> List[Dict[str, Any]]:

@@ -992,6 +992,7 @@ std::string SkillLibrary::renderPrompt() const {
 std::string SkillLibrary::renderPromptWithStatus(json* status) const {
     std::ostringstream out;
     bool any = false;
+    std::string off;
     std::lock_guard<std::mutex> lock(loadedMutex_);
     // The catalog and its token estimate must agree, even when a run disables loading.
     const auto* loader = registry_ ? registry_->findTool("load_skill") : nullptr;
@@ -1000,15 +1001,28 @@ std::string SkillLibrary::renderPromptWithStatus(json* status) const {
     for (const auto& [name, skill] : skills_) {
         if (!catalog) break;
         if (!offered(skill)) continue;
+        const Standing standing = standingOf(skill);
+        if (standing.off) off += (off.empty() ? "" : ", ") + name;
+        if (standing.hidden) continue;
         if (!any) out << (briefCatalog_ && !combiningHeader_ ? kBriefCatalogHeader : kCatalogHeader) << "\n";
         any = true;
         out << "- " << name << ": "
             << (briefCatalog_ ? firstSentence(skill.description) : catalogDescription(skill.description));
         if (collapsed_.count(name)) out << " (previously loaded; call load_skill to reopen)";
         if (deferred_.count(name)) out << " (call load_skill for instructions this turn)";
+        if (!standing.note.empty()) out << " (" << standing.note << ")";
         out << "\n";
     }
+    // Unnamed, the model guesses at another tool, such as GitHub for a tracker's tickets.
+    if (!off.empty()) {
+        out << "Skills the user turned off, which you can't use: " << off
+            << ". When a request is for one of these, use a skill listed above if it covers the same service. If none "
+               "does, don't guess at another tool: tell the user the skill is turned off and that they can turn it on "
+               "in Skills.\n";
+    }
     for (const auto& [name, skill] : loaded_) {
+        // Turned off after it was loaded: its instructions leave the prompt too.
+        if (standingOf(skill).hidden) continue;
         const bool active = !deferred_.count(name);
         const auto body = active ? instructionsFor(skill, learnedBody(skill, nullptr)) : std::string{};
         if (status) {
@@ -1138,6 +1152,34 @@ void enforceTierCeiling(const std::vector<std::string>& permissions, const std::
                      gaia::detail::join(std::vector<std::string>(allowed->begin(), allowed->end()), ", ") +
                      ". Install a published copy signed at '" + higher +
                      "' or higher instead. See " + FORMAT_DOCS_URL + "#security-tiers");
+}
+
+/// Python's refuse_unbridged_permissions: a capability nothing here could hold a skill to is refused,
+/// not loaded unenforced.
+void refuseUnenforcedPermissions(const std::vector<std::string>& permissions, const std::string& skillName) {
+    static const std::set<std::string> local = {"database", "desktop", "env", "filesystem"};
+    std::vector<std::string> declared;
+    bool wholeShell = false;
+    for (const auto& raw : permissions) {
+        const Grant grant = parseGrant(raw);
+        if (grant.grantsNothing) continue;
+        const bool bareShell = grant.pair == "shell:execute" && grant.text == grant.pair;
+        if (!bareShell && !local.count(grant.pair.substr(0, grant.pair.find(':')))) continue;
+        wholeShell = wholeShell || bareShell;
+        declared.push_back(grant.text);
+    }
+    if (declared.empty()) return;
+    if (wholeShell) {
+        throw SkillError("Skill '" + skillName + "' declares " + gaia::detail::join(declared, ", ") +
+                         ", which asks for the whole shell. GAIA grants shell access one binary at a time: scope it to "
+                         "the CLI the skill actually runs, e.g. 'shell:execute:gh'. See " + FORMAT_DOCS_URL +
+                         "#permission-model");
+    }
+    throw SkillError("Skill '" + skillName + "' declares local-capability permission(s): " +
+                     gaia::detail::join(declared, ", ") +
+                     ". GAIA has no sandbox that could hold a skill to them, so it is refused rather than loaded "
+                     "without enforcement. To load it now, drop those permissions and use the agent's own tools for "
+                     "local access. See " + FORMAT_DOCS_URL + "#permission-model");
 }
 
 struct LockEntry {
@@ -1521,6 +1563,21 @@ std::optional<std::string> heldTierIn(const SkillLock& lock, const Skill& skill)
     return effectiveTier(skill.securityTier(), entry->second.installedTier);
 }
 
+/// Whether the tier recorded when the skill was added allows `pair`, whatever its SKILL.md claims now.
+/// A skill with no record is taken at its own claim; a record that can't be read allows nothing.
+bool recordedTierAllows(const Skill& skill, const std::string& pair) {
+    try {
+        const SkillLock lock = readSkillLock(fs::u8path(skill.directory()).parent_path());
+        const auto entry = lock.entries.find(skill.name);
+        if (entry == lock.entries.end() || entry->second.installedTier.empty()) return true;
+        const std::set<std::string>* ceiling =
+            tierCeiling(effectiveTier(skill.securityTier(), entry->second.installedTier));
+        return !ceiling || ceiling->count(pair) > 0;
+    } catch (const SkillError&) {
+        return false;
+    }
+}
+
 /// Drift for an installed skill, then the ceiling of the tier it was installed at.
 void checkAgainstLock(const Skill& skill, bool app) {
     if (skill.directory().empty()) return;
@@ -1564,6 +1621,7 @@ Skill SkillLibrary::loadFull(const std::string& name) const {
                           : (isClaudeRoot(s.root) ? parseProjectSkillFile(s.directory(), s.root, s.readOnly)
                                                   : parseSkillFile(s.directory(), s.root, s.readOnly));
     if (isPlugin) full.name = s.name;
+    refuseUnenforcedPermissions(full.gaia.permissions, full.name);
     checkAgainstLock(full, appGuidance_);
     return full;
 }
@@ -1623,12 +1681,16 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
             if (!cannotOffer(s).empty() || !unavailableReason(s).empty()) continue;
             const bool wasOpened = opened.count(s.directory()) > 0;
             anyOpened = anyOpened || wasOpened;
-            items.push_back({{"name", name},
-                             {"description", s.description},
-                             {"root", s.root},
-                             {"version", s.version ? json(*s.version) : json(nullptr)},
-                             {"own_tools", s.toolNames()},
-                             {"loaded", wasOpened || isLoaded(name)}});
+            const Standing standing = standingOf(s);
+            if (standing.hidden) continue;
+            json item = {{"name", name},
+                         {"description", s.description},
+                         {"root", s.root},
+                         {"version", s.version ? json(*s.version) : json(nullptr)},
+                         {"own_tools", s.toolNames()},
+                         {"loaded", wasOpened || isLoaded(name)}};
+            if (!standing.note.empty()) item["note"] = standing.note;
+            items.push_back(std::move(item));
         }
         json out = {{"status", "success"}, {"skills", items}, {"failed", failures_}, {"shadowed", shadowed_}};
         // The instructions are a tool result, which a cleared or trimmed history no longer holds.
@@ -1667,6 +1729,12 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
     load.usesWorkingFolder = false;
     load.callback = [this](const json& args) -> json {
         const std::string name = args.value("name", "");
+        const auto listed = skills_.find(name);
+        if (listed != skills_.end() && standingOf(listed->second).hidden) {
+            return json{{"status", "error"},
+                        {"error", "The skill '" + name + "' is turned off, so it can't be used. Tell the user; "
+                                  "they can turn it on in Skills."}};
+        }
         Skill s;
         size_t learned = 0;
         std::string tier;
@@ -1833,6 +1901,7 @@ std::string installBundle(const std::string& source, const std::string& destRoot
             ", so it is an experimental skill. Install it only if you trust its source: "
             "rerun with --allow-experimental.");
     }
+    refuseUnenforcedPermissions(skill.gaia.permissions, skill.name);
     if (hub) enforceTierCeiling(skill.gaia.permissions, tier, skill.name);
 
     const fs::path root = fs::u8path(destRoot);
@@ -2214,13 +2283,16 @@ Skill SkillLibrary::activateSkill(const std::string& name) {
         throw SkillError("No installed skill named '" + name + "'. Installed: " +
                          (known.empty() ? "none" : known) + ".");
     }
+    if (standingOf(found->second).hidden) {
+        throw SkillError("The skill '" + name + "' is turned off. Turn it on in Skills to use it.");
+    }
     return loadIntoPrompt(name, found->second, true);
 }
 
 bool SkillLibrary::loadSkill(const std::string& name) {
     const auto found = skills_.find(name);
     // A role's skills come from what was installed, never from a folder that was only opened.
-    if (found == skills_.end() || isClaudeRoot(found->second.root)) return false;
+    if (found == skills_.end() || isClaudeRoot(found->second.root) || standingOf(found->second).hidden) return false;
     loadIntoPrompt(name, found->second, false);
     return true;
 }
@@ -2260,12 +2332,16 @@ std::vector<std::string> SkillLibrary::loadedDirectories() const {
 
 bool SkillLibrary::grantsBinary(const std::string& binary, bool fullAccess) const {
     const std::string wanted = "shell:execute:" + binary;
-    const auto grants = [&wanted](const Skill& s) {
-        if (s.readOnly || (s.root != "agent-bundled" && s.root != "user") || s.securityTier() == "experimental") {
+    const auto grants = [this, &wanted](const Skill& s) {
+        if (s.readOnly || (s.root != "agent-bundled" && s.root != "user") || s.securityTier() == "experimental" ||
+            standingOf(s).hidden) {
             return false;
         }
-        return std::any_of(s.gaia.permissions.begin(), s.gaia.permissions.end(),
-                           [&wanted](const std::string& p) { return gaia::detail::trimAllSpace(p) == wanted; });
+        if (!std::any_of(s.gaia.permissions.begin(), s.gaia.permissions.end(),
+                         [&wanted](const std::string& p) { return gaia::detail::trimAllSpace(p) == wanted; })) {
+            return false;
+        }
+        return s.root != kUserRoot || recordedTierAllows(s, "shell:execute");
     };
     std::lock_guard<std::mutex> lock(loadedMutex_);
     for (const auto& [name, skill] : loaded_) {

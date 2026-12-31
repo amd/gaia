@@ -16,6 +16,7 @@
 #include "gaia/media_tools.h"
 #include "gaia/shell_guard.h"
 #include "gaia/tool_access.h"
+#include "gaia/tool_registry.h"
 #include "gaia/utf8.h"
 #include "gaia/web_tools.h"
 
@@ -212,6 +213,11 @@ std::string promptSummary(const std::string& tool, const json& args, bool inspec
         }
         if (kind == "file") return "Allow GAIA to use the file " + one("path") + " for this session?";
         return "Allow GAIA to use " + one("path") + " for this session?";
+    }
+    if (tool == kSkillSignInPrompt) {
+        const std::string skill = one("skill");
+        return skill + " signed you out, so this step is waiting. Sign in to " + skill +
+               " again, then allow this to carry on.";
     }
     if (tool == "browser_login") return "Open " + one("url") + " for you to sign in and save the session encrypted?";
     if (tool == "browser_sessions") return "Read sites and dates of saved browser sign-ins into this chat?";
@@ -459,10 +465,27 @@ std::string forwardingNote(const std::string& url) {
 
 std::string toolRisk(const std::string& tool) {
     if (isShellTool(tool) || tool.rfind("git_", 0) == 0) return "execute";
-    return readsOnly(tool) ? "read" : "write";
+    return readsOnly(tool) || tool == kSkillSignInPrompt ? "read" : "write";
+}
+
+namespace {
+std::string exactLabel(const std::string& tool, const std::string& command) {
+    if (!command.empty()) return "Run `" + clip(visible(command, Shown::Name), 200) + "` exactly as written";
+    return "this exact step (" + visible(tool, Shown::Name) + ")";
+}
+}  // namespace
+
+std::string exactAnswerLabel(const std::string& tool, const json& args) {
+    if (tool == kWriteFilesPrompt) return "saving these exact files";
+    return exactLabel(tool, isShellTool(tool) ? argOf(args, "command") : "");
 }
 
 std::string grantLabel(const std::string& key) {
+    if (key.rfind(kExactAnswerPrefix, 0) == 0) {
+        const size_t tool = key.find(':', std::strlen(kExactAnswerPrefix));
+        const size_t command = tool == std::string::npos ? tool : key.find(':', tool + 1);
+        if (command != std::string::npos) return exactLabel(key.substr(tool + 1, command - tool - 1), key.substr(command + 1));
+    }
     for (const char* tool : {"bash_execute:", "wait_for_condition:"}) {
         const std::string shell = tool;
         if (key.rfind(shell, 0) != 0) continue;
@@ -476,6 +499,19 @@ std::string grantLabel(const std::string& key) {
         }
         if (scope.rfind("cmd:", 0) == 0) return "Run " + visible(scope.substr(4), Shown::Name) + " commands";
         if (scope.rfind("exact:", 0) == 0) return "Run `" + visible(scope.substr(6), Shown::Name) + "`";
+        // skill:<name>:<action>@<state>, skill:<name>:changes@<state> or skill:<name>:exact:<state>:<command>
+        if (scope.rfind("skill:", 0) == 0) {
+            const size_t end = scope.find(':', 6);
+            if (end == std::string::npos) continue;
+            const std::string skill = visible(scope.substr(6, end - 6), Shown::Name);
+            const std::string rest = scope.substr(end + 1);
+            if (rest.rfind("exact:", 0) == 0) {
+                const size_t command = rest.find(':', 6);
+                return "Run `" + visible(command == std::string::npos ? rest : rest.substr(command + 1), Shown::Name) + "`";
+            }
+            const std::string action = rest.substr(0, rest.rfind('@'));
+            return action == "changes" ? "all changes from " + skill : visible(action, Shown::Name) + " (" + skill + ")";
+        }
     }
     // A connector tool's chat-only key: mcp:<server>:<tool> (mcpGrantKey in tool_registry.cpp).
     if (key.rfind("mcp:", 0) == 0) {

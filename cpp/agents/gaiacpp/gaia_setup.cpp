@@ -752,16 +752,6 @@ GaiaServer runningGaiaServer() {
 
 namespace {
 
-// The daemon's directory (instance.json, daemon.log), as src/gaia/daemon/paths.py finds it.
-fs::path daemonHostDir() {
-    const std::string override = paths::normalize(paths::envValue("GAIA_DAEMON_HOME"));
-    if (!override.empty()) return fs::u8path(override);
-    const std::string home = paths::normalize(paths::envValue("GAIA_HOME"));
-    if (!home.empty()) return fs::u8path(home) / "host";
-    const fs::path user = userHome();
-    return user.empty() ? fs::path() : user / ".gaia" / "host";
-}
-
 // "1.4" -> 4; 0 when unreadable.
 int apiMinor(const std::string& version) {
     const size_t dot = version.find('.');
@@ -802,7 +792,7 @@ std::string appStartFailure(int status, const std::string& why) {
 // Asks GAIA's running daemon to start GAIA's stopped server, as the TUI and
 // gaiapy do. False when no daemon runs; throws when one runs and can't start it.
 bool daemonStartedServer() {
-    const fs::path host = daemonHostDir();
+    const fs::path host = fs::u8path(paths::daemonHost());
     std::error_code ec;
     if (host.empty() || !fs::is_regular_file(host / "instance.json", ec)) return false;
     std::ifstream in(host / "instance.json", std::ios::binary);
@@ -927,7 +917,7 @@ GaiaServer startStoppedGaiaServer(GaiaServer s) {
             "The GAIA daemon said it started GAIA's model server, but " +
                 (s.lemonadeDir / "state.json").u8string() +
                 " names no running server. Run `gaia daemon status` and check the daemon log at " +
-                (daemonHostDir() / "daemon.log").u8string() + ".",
+                (fs::u8path(paths::daemonHost()) / "daemon.log").u8string() + ".",
             "GAIA couldn't find a running model server after startup. " + startGaia(Surface::App));
     }
     s.runningPort = running.runningPort;

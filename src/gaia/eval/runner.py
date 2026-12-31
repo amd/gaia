@@ -34,6 +34,7 @@ from typing import Optional
 import requests
 import yaml
 
+from gaia.eval import added_skill as added_skill_setup
 from gaia.eval import model_log
 from gaia.eval.agent_corpus import from_env as agent_corpus_from_env
 from gaia.eval.claude_credential import announce, resolve_claude_credential
@@ -757,6 +758,12 @@ def validate_scenario(path: Path, data: dict) -> None:
     )
     if skills_absent_error:
         errors.append(skills_absent_error)
+
+    added_error = added_skill_setup.problem(
+        (data.get("setup") or {}).get("added_skill")
+    )
+    if added_error:
+        errors.append(added_error)
 
     fault_error = validate_provider_fault(
         (data.get("setup") or {}).get("provider_fault")
@@ -2087,6 +2094,45 @@ def _reaches_real_home(path: Path, real_home: Path) -> bool:
     return False
 
 
+def _start_added_skill(scenario_data: dict):
+    """``(skill, error)`` for ``setup.added_skill``; both ``None`` without one."""
+    from gaia.home import default_gaia_home
+
+    value = (scenario_data.get("setup") or {}).get("added_skill")
+    if value is None:
+        return None, None
+    malformed = added_skill_setup.problem(value)
+    if malformed:
+        return None, malformed
+    home = gaia_home()
+    if _reaches_real_home(home / "skills", default_gaia_home()):
+        return None, (
+            f"setup.added_skill writes a test skill, but {home / 'skills'} leads into "
+            "the real home. Run it with `python util/run_eval_lane.py "
+            f"--harness-binary <path-to-gaiacpp> --category {scenario_data.get('category')}`."
+        )
+    skill = added_skill_setup.AddedSkill(home, value)
+    try:
+        skill.start()
+    except Exception as e:  # any failure here means there is nothing to measure
+        skill.stop()
+        return None, f"setup.added_skill could not start: {type(e).__name__}: {e}"
+    return skill, None
+
+
+def _judge_added_skill(skill, result: dict, run_dir, attempt=None) -> None:
+    """Fail a scored *result* that the skill's own service contradicts."""
+    if result.get("status") in _NO_MEASUREMENT_STATUSES:
+        return
+    wrong = skill.verdict()
+    if wrong:
+        result["status"] = "FAIL"
+        result["error"] = f"{result.get('scenario_id')}: {wrong}"
+        if attempt is None:
+            _write_trace(run_dir, result)
+        print(f"[WARN] {result['error']}", file=sys.stderr)
+
+
 def _apply_skills_absent(scenario_data: dict) -> Optional[str]:
     """Remove the scenario's ``setup.skills_absent`` skills from the eval home.
 
@@ -2588,7 +2634,8 @@ def run_scripted_scenario(
     scenario. ``setup.decline_commands_times`` caps those denials per command,
     so a later re-ask the user agrees to reaches the normal approval path.
     ``setup.provider_fault`` arms the lane's fault proxy for the scenario and
-    disarms it afterwards for the same reason.
+    disarms it afterwards for the same reason. ``setup.added_skill``
+    adds a stand-in skill for the scenario and takes it out again.
     """
     # A local run stages fixtures under its own folder and port (fixture_env).
     scenario_data = localize(scenario_data, *fixture_env_from_env())
@@ -2612,12 +2659,22 @@ def run_scripted_scenario(
         return _setup_errored_result(scenario_id, fault_error)
     raised = None
     result = None
+    added, added_error = _start_added_skill(scenario_data)
     try:
-        result = run_scenario_subprocess(
-            _scenario_path, scenario_data, run_dir, backend_url, *args, **kwargs
-        )
+        if added_error:
+            print(f"[ERROR] {scenario_id} - {added_error}", file=sys.stderr)
+            result = _setup_errored_result(scenario_id, added_error)
+        else:
+            result = run_scenario_subprocess(
+                _scenario_path, scenario_data, run_dir, backend_url, *args, **kwargs
+            )
+            if added:
+                _judge_added_skill(added, result, run_dir, kwargs.get("attempt"))
     except BaseException as exc:
         raised = exc
+    finally:
+        if added:
+            added.stop()
     # The scenario's own failure is the one to surface; still try to clear.
     fault_clear_error = _clear_provider_fault(scenario_data)
     scripted_clear_error = _set_scripted_user(backend_url, []) if declined else None

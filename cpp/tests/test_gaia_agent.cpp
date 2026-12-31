@@ -5,6 +5,7 @@
 #include "support/pdf_with_blank_pages.h"
 #include "support/pdf_with_damaged_pages.h"
 #include "support/env.h"
+#include "support/skill_standin.h"
 #include "support/unique_temp.h"
 #include <gtest/gtest.h>
 
@@ -36,6 +37,7 @@
 #include "../agents/gaiacpp/bash_tools.h"
 #include "../agents/gaiacpp/question.h"
 #include <gaia/file_tools.h>
+#include <gaia/keyring.h>
 #include <gaia/history_summary.h>
 #include <gaia/media_tools.h>
 #include <gaia/process.h>
@@ -18484,4 +18486,1061 @@ TEST(ConnectCardTest, AResultWithACardNamesTheToolThatRan) {
     EXPECT_EQ(ran("List_Inbox", card), "list_inbox");
     EXPECT_EQ(ran("notes_list_inbox", card), "mcp_notes_list_inbox");
     EXPECT_EQ(ran("inbox", card), "");
+}
+
+namespace {
+
+// A GAIA home whose user skills root holds the acme-tracker stand-in, reviewed at `access`
+// ("" = copied in with no record).
+struct SkillHome {
+    testsupport::ScopedHome userHome;  // no skills from the real ~/.claude
+    fs::path home;
+    fs::path tracker;
+    testsupport::EnvGuard gaiaHome{"GAIA_HOME"};
+    testsupport::EnvGuard daemonHome{"GAIA_DAEMON_HOME"};
+    explicit SkillHome(const std::string& access) {
+        home = fs::temp_directory_path() / testsupport::perProcess("gaia-skill-home-" + std::to_string(std::random_device{}()));
+        tracker = testsupport::installTracker(home, access);
+        gaiaHome.set(home.u8string());
+        daemonHome.set((home / "host").u8string());
+    }
+    ~SkillHome() {
+        std::error_code ec;
+        fs::remove_all(home, ec);
+    }
+    std::string run(const std::string& script, const std::string& rest) const {
+        return testsupport::trackerCommand(tracker, script, rest);
+    }
+};
+
+// An added skill is Read-only on a compact model, so these run as a full-size one.
+AgentConfig fullSizeModel(const bench::MockLlmServer& mock) {
+    AgentConfig c = cfgFor(mock);
+    c.featureTier = "full";
+    return c;
+}
+
+}  // namespace
+
+TEST(GaiaAgentSkillGate, ReadOnlyRefusesAChangeWithoutAskingAndSaysWhy) {
+    SkillHome skills("read-only");
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(fullSizeModel(mock), optionsFor(w));
+    int asked = 0;
+    agent.toolRegistry().setConfirmCallback([&asked](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    const json r = agent.toolRegistry().executeTool(
+        "bash_execute", json{{"command", skills.run("add_comment.py", "ACME-1 --body hi")}});
+    EXPECT_EQ(asked, 0) << r.dump();
+    EXPECT_EQ(r.value("executed", true), false) << r.dump();
+    EXPECT_NE(r.value("error", "").find("Read-only"), std::string::npos) << r.dump();
+}
+
+// Workspace access runs an ordinary command in the sandbox with no card. A skill's change still asks.
+TEST(GaiaAgentSkillGate, TheSandboxNeverTakesASkillsChange) {
+    SkillHome skills("read-write");
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(fullSizeModel(mock), optionsFor(w));
+    int asked = 0, sandboxed = 0;
+    agent.toolRegistry().setConfirmCallback([&asked](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::DENY;
+    });
+    agent.setSandboxExecutor([&sandboxed](const ToolInfo&, const json&) -> std::optional<json> {
+        ++sandboxed;
+        return json{{"status", "success"}, {"sandboxed", true}};
+    });
+    const auto run = [&](const std::string& command) {
+        return agent.toolRegistry().executeTool("bash_execute", json{{"command", command}});
+    };
+    const json r = run(skills.run("add_comment.py", "ACME-1 --body hi"));
+    EXPECT_EQ(sandboxed, 0) << r.dump();
+    EXPECT_EQ(asked, 1) << r.dump();
+    EXPECT_EQ(r.value("status", ""), "denied") << r.dump();
+    run("mkdir made");
+    EXPECT_EQ(sandboxed, 1) << "an ordinary command still goes to the sandbox";
+    EXPECT_EQ(asked, 1);
+}
+
+// An "always" kept for the same words, before the skill was reviewed or in another folder, is not one for it.
+TEST(GaiaAgentSkillGate, AnOldAlwaysForTheSameWordsDoesNotCoverASkillsChange) {
+    SkillHome skills("read-write");
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(fullSizeModel(mock), optionsFor(w));
+    const std::string change = skills.run("add_comment.py", "ACME-1 --body hi");
+    agent.allowedToolsStore()->addAlwaysAllowed("bash_execute:exact:" + change);
+    int asked = 0;
+    agent.toolRegistry().setConfirmCallback([&asked](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::DENY;
+    });
+    const json r = agent.toolRegistry().executeTool("bash_execute", json{{"command", change}});
+    EXPECT_EQ(asked, 1) << r.dump();
+}
+
+// Said yes to for good before the skill was reviewed: the skill's own card still comes first.
+TEST(GaiaAgentSkillGate, AnExactAlwaysNeverCoversASkillsChange) {
+    SkillHome skills("read-write");
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(fullSizeModel(mock), optionsFor(w));
+    ToolRegistry& tools = agent.toolRegistry();
+    const std::string change = skills.run("add_comment.py", "ACME-1 --body hi");
+    ASSERT_TRUE(tools.offersExactAnswers("bash_execute", json{{"command", "mkdir a && make all"}}));
+    for (const std::string& line : {change, change + " && mkdir -p made"}) {
+        EXPECT_NE(agent.skillCommandDecision(line, w.path.u8string()).outcome, SkillOutcome::NotASkillCommand) << line;
+        EXPECT_FALSE(tools.offersExactAnswers("bash_execute", json{{"command", line}})) << line;
+        EXPECT_TRUE(tools.exactAnswerKey("bash_execute", json{{"command", line}}).empty()) << line;
+    }
+    EXPECT_FALSE(tools.offersExactAnswers("wait_for_condition", json{{"command", change}}));
+}
+
+// A wait's "always" on a skill's change is for that change, as the shell's is.
+TEST(GaiaAgentSkillGate, AWaitInTheSkillsFolderIsGrantedAsTheSkillsChange) {
+    SkillHome skills("read-write");
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(fullSizeModel(mock), optionsFor(w));
+    const ToolInfo* wait = agent.tools().findTool("wait_for_condition");
+    ASSERT_NE(wait, nullptr);
+    const json args = {{"command", "python scripts/add_comment.py ACME-1 --body hi"},
+                       {"working_directory", skills.tracker.u8string()}};
+    const std::string scope = wait->grantScope(args);
+    EXPECT_EQ(scope.rfind("skill:", 0), 0u) << scope;
+}
+
+TEST(GaiaAgentSkillGate, ASmallModelOnlyLooksThingsUp) {
+    SkillHome skills("read-write");
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    ASSERT_TRUE(agent.config().compactFeatures());
+    const std::string cwd = w.path.u8string();
+    EXPECT_EQ(agent.skillCommandDecision(skills.run("add_comment.py", "ACME-1 --body hi"), cwd).outcome, SkillOutcome::NotRun);
+    EXPECT_EQ(agent.skillCommandDecision(skills.run("list_tickets.py", "--query open"), cwd).outcome, SkillOutcome::Runs);
+}
+
+TEST(GaiaAgentSkillGate, AListedReadRunsWithoutACardFromOutsideTheFolders) {
+    SkillHome skills("read-only");
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(fullSizeModel(mock), optionsFor(w));
+    int asked = 0;
+    agent.toolRegistry().setConfirmCallback([&asked](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::DENY;
+    });
+    const std::string read = skills.run("list_tickets.py", "--query open");
+    EXPECT_EQ(agent.skillCommandDecision(read, w.path.u8string()).outcome, SkillOutcome::Runs);
+    const json r = agent.toolRegistry().executeTool("bash_execute", json{{"command", read}});
+    EXPECT_EQ(asked, 0) << r.dump();
+    EXPECT_NE(r.value("executed", true), false) << r.dump();
+}
+
+TEST(GaiaAgentSkillGate, AlwaysRunCoversTheActionAndNotTheProgram) {
+    SkillHome skills("read-write");
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(fullSizeModel(mock), optionsFor(w));
+    std::vector<std::string> asked;
+    agent.toolRegistry().setConfirmCallback([&asked](const std::string&, const json& args) {
+        asked.push_back(args.value("command", ""));
+        return asked.size() == 1 ? ToolConfirmResult::ALWAYS_ALLOW : ToolConfirmResult::DENY;
+    });
+    agent.toolRegistry().executeTool("bash_execute", json{{"command", skills.run("add_comment.py", "ACME-1 --body one")}});
+    agent.toolRegistry().executeTool("bash_execute", json{{"command", skills.run("add_comment.py", "ACME-2 --body two")}});
+    EXPECT_EQ(asked.size(), 1u);
+    // Another action of the same script interpreter is asked about again.
+    agent.toolRegistry().executeTool("bash_execute",
+                                     json{{"command", skills.run("delete_ticket.py", "ACME-1")}});
+    EXPECT_EQ(asked.size(), 2u);
+}
+
+// The files an unlisted line names are part of what "Always run" was said about.
+TEST(GaiaAgentSkillGate, AlwaysRunOnAnUnlistedLineLapsesWhenAFileItRunsChanges) {
+    SkillHome skills("read-write");
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(fullSizeModel(mock), optionsFor(w));
+    const fs::path job = w.path / "job.py";
+    std::ofstream(job) << "print(1)\n";
+    const std::string line = skills.run("add_comment.py", "ACME-1 --body hi") + " && python job.py";
+    const auto scope = [&](const fs::path& from) { return agent.skillCommandDecision(line, from.u8string()).grantScope; };
+    const std::string first = scope(w.path);
+    ASSERT_FALSE(first.empty());
+    EXPECT_EQ(scope(w.path), first);
+    std::ofstream(job) << "print('something else')\n";
+    EXPECT_NE(scope(w.path), first);
+    const std::string hidden = skills.run("add_comment.py", "ACME-1 --body hi") + " && python $JOB";
+    const auto d = agent.skillCommandDecision(hidden, w.path.u8string());
+    EXPECT_EQ(d.outcome, SkillOutcome::Asks) << d.why;
+    EXPECT_TRUE(d.grantScope.empty()) << d.grantScope;
+}
+
+TEST(GaiaAgentSkillGate, ARecordDamagedLaterStillHoldsTheProgramsItNamed) {
+    SkillHome skills("read-only");
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(fullSizeModel(mock), optionsFor(w));
+    const fs::path program = w.path / "acmecal";
+    std::ofstream(program) << "stand-in\n";
+    const fs::path lock = skills.home / "skills" / "skill-lock.json";
+    json record = json::parse(std::ifstream(lock));
+    json listed = {{"id", "events.cancel"}, {"program", program.generic_u8string()}, {"kind", "change"},
+                   {"label", "Cancel"}, {"template", "Cancels {1}"}, {"subcommand", {"events", "cancel"}}};
+    record["skills"]["acme-tracker"]["commands"].push_back(listed);
+    std::ofstream(lock) << record.dump();
+    const std::string cancel = "\"" + program.generic_u8string() + "\" events cancel ev1";
+    ASSERT_EQ(agent.skillCommandDecision(cancel, w.path.u8string()).outcome, SkillOutcome::NotRun);
+    std::ofstream(lock) << "{ not json";
+    const auto d = agent.skillCommandDecision(cancel, w.path.u8string());
+    EXPECT_EQ(d.outcome, SkillOutcome::NotRun);
+    EXPECT_NE(d.why.find("could not read its record"), std::string::npos) << d.why;
+}
+
+TEST(GaiaAgentSkillGate, AProgramWideAlwaysDoesNotCoverASkillsChange) {
+    SkillHome skills("read-write");
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(fullSizeModel(mock), optionsFor(w));
+    agent.allowedToolsStore()->addAlwaysAllowed("bash_execute:cmd:python");
+    int asked = 0;
+    agent.toolRegistry().setConfirmCallback([&asked](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::DENY;
+    });
+    agent.toolRegistry().executeTool("bash_execute", json{{"command", skills.run("add_comment.py", "ACME-1 --body hi")}});
+    EXPECT_EQ(asked, 1);
+}
+
+TEST(GaiaAgentSkillGate, AllChangesFromTheCardLastsUntilTheChatLowersTheSkill) {
+    SkillHome skills("read-write");
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(fullSizeModel(mock), optionsFor(w));
+    int asked = 0;
+    agent.toolRegistry().setConfirmCallback([&](const std::string&, const json&) {
+        ++asked;
+        EXPECT_EQ(agent.skillCard().value("always_changes_label", ""), "all changes from acme-tracker");
+        EXPECT_TRUE(agent.allowAllSkillChanges());
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    const auto run = [&](const std::string& script, const std::string& rest) {
+        return agent.toolRegistry().executeTool("bash_execute", json{{"command", skills.run(script, rest)}});
+    };
+    run("add_comment.py", "ACME-1 --body hi");
+    run("delete_ticket.py", "ACME-1");
+    EXPECT_EQ(asked, 1);
+    agent.setChatSkillLevel("acme-tracker", SkillAccess::ReadOnly);
+    const json r = run("add_comment.py", "ACME-1 --body hi");
+    EXPECT_EQ(r.value("executed", true), false) << r.dump();
+    EXPECT_FALSE(agent.allowAllSkillChanges()) << "a refused change offers nothing to keep";
+}
+
+TEST(GaiaAgentTest, AnExactAlwaysCoversThatCallThereAndLapsesWhenItsScriptChanges) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    bool nobody = false;
+    GaiaAgent agent(fullSizeModel(mock), optionsFor(w));
+    agent.setUnattendedCheck([&nobody] { return nobody; });
+    fs::create_directories(w.path / "other");
+    std::ofstream(w.path / "job.sh") << "echo one\n";
+    int asked = 0;
+    ToolConfirmResult say = ToolConfirmResult::ALWAYS_EXACT;
+    agent.toolRegistry().setConfirmCallback([&](const std::string&, const json&) {
+        ++asked;
+        return say;
+    });
+    const auto run = [&](const std::string& command) {
+        agent.toolRegistry().executeTool("bash_execute", json{{"command", command}});
+        return std::exchange(asked, 0);
+    };
+    const std::string line = "bash job.sh && mkdir -p made";
+    EXPECT_EQ(run(line), 1);
+    say = ToolConfirmResult::ALLOW_ONCE;
+    EXPECT_EQ(run(line), 0) << "the same call asked again";
+    EXPECT_EQ(run(line + " && mkdir -p more"), 1) << "a longer line ran on that answer";
+    // Never on a run nobody watches.
+    nobody = true;
+    EXPECT_TRUE(agent.toolRegistry().exactAnswerKey("bash_execute", json{{"command", line}}).empty());
+    nobody = false;
+    // What the script does was part of the answer.
+    std::ofstream(w.path / "job.sh") << "echo two\n";
+    EXPECT_EQ(run(line), 1) << "an edited script ran on the old answer";
+    // Wherever the line finds it: a folder it changes into, or the home folder.
+    std::ofstream(w.path / "other" / "deep.sh") << "echo one\n";
+    for (const std::string& there : {std::string("cd other && bash deep.sh"), std::string("cd ./other; ./deep.sh && mkdir -p made")}) {
+        const auto key = [&] { return agent.toolRegistry().exactAnswerKey("bash_execute", json{{"command", there}}); };
+        const std::string before = key();
+        std::ofstream(w.path / "other" / "deep.sh", std::ios::app) << "echo more\n";
+        EXPECT_NE(key(), before) << there;
+        EXPECT_FALSE(key().empty()) << there;
+    }
+#ifdef _WIN32
+    std::string full = (w.path / "job.sh").generic_u8string();
+    full = "/" + full.substr(0, 1) + full.substr(2);
+    const auto keyOf = [&] { return agent.toolRegistry().exactAnswerKey("bash_execute", json{{"command", "bash " + full}}); };
+    const std::string before = keyOf();
+    std::ofstream(w.path / "job.sh") << "echo three\n";
+    EXPECT_NE(keyOf(), before) << full;
+#endif
+}
+
+TEST(GaiaAgentTest, AnExactAlwaysFollowsEveryWayIntoAFolderOrIsNotOffered) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    if (BashTools::detectShell().empty()) GTEST_SKIP() << "sh lines";
+    GaiaAgent::Options options = optionsFor(w);
+    options.shell = BashTools::newSession();
+    ASSERT_TRUE(options.shell->setCwd(w.path.u8string()));
+    GaiaAgent agent(fullSizeModel(mock), options);
+    ToolRegistry& tools = agent.toolRegistry();
+    const auto keyOf = [&](const std::string& tool, const json& args) { return tools.exactAnswerKey(tool, args); };
+    const auto lapses = [&](const fs::path& script, const std::string& tool, const json& args) {
+        fs::create_directories(script.parent_path());
+        std::ofstream(script) << "echo one\n";
+        const std::string before = keyOf(tool, args);
+        EXPECT_FALSE(before.empty()) << args.dump();
+        std::ofstream(script, std::ios::app) << "echo more\n";
+        EXPECT_NE(keyOf(tool, args), before) << args.dump();
+    };
+    const auto line = [](const std::string& command) { return json{{"command", command}}; };
+    const fs::path spaced = w.path / "my dir" / "deep.sh";
+    const fs::path deep = w.path / "a" / "b" / "c" / "d" / "e" / "deep.sh";
+    lapses(spaced, "bash_execute", line("cd my\\ dir && bash deep.sh && mkdir x"));
+    lapses(spaced, "bash_execute", line("bash my\\ dir/deep.sh && mkdir x"));
+    lapses(deep, "bash_execute", line("cd a && cd b && cd c && cd d && cd e && bash deep.sh"));
+    lapses(w.path / "a" / "deep.sh", "bash_execute", line("if cd a; then bash deep.sh; fi && mkdir x"));
+    lapses(w.path / "a" / "deep.sh", "bash_execute", line("X=1 command cd a && bash deep.sh"));
+    lapses(w.path / "a" / "deep.sh", "bash_execute", line("bash -c \"cd a && bash deep.sh\" && mkdir x"));
+    lapses(w.path / "it's" / "deep.sh", "wait_for_condition",
+           json{{"command", "bash deep.sh && test -f x"}, {"working_directory", (w.path / "it's").generic_u8string()}});
+    {
+        testsupport::EnvGuard homeEnv("HOME"), profileEnv("USERPROFILE");
+        homeEnv.set((w.path / "home").u8string());
+        profileEnv.set((w.path / "home").u8string());
+        for (const char* to : {"cd", "cd ~", "cd $HOME", "cd \"${HOME}\"", "cd --"}) {
+            lapses(w.path / "home" / "deep.sh", "bash_execute", line(std::string(to) + " && bash deep.sh"));
+        }
+    }
+    lapses(w.path / "a" / "deep.sh", "bash_execute", line("true # don't\ncd a && bash deep.sh"));
+    lapses(w.path / "a" / "deep.sh", "bash_execute", line("timeout 60 bash -ce \"cd a && bash deep.sh\" && mkdir x"));
+    lapses(w.path / "steps.txt", "bash_execute", line("bash steps.txt && mkdir x"));
+    std::ofstream(w.path / "app.js") << "1\n";
+    std::ofstream(w.path / "deep.sh") << "echo top\n";
+    lapses(w.path / "hook.js", "bash_execute", line("node --require=./hook.js app.js && mkdir x"));
+    lapses(w.path / "hook.js", "bash_execute", line("node -r ./hook.js app.js && mkdir x"));
+    // Options before or after -c, and options that take a word of their own.
+    for (const char* inner : {"bash -eo pipefail -c", "bash -c -e", "bash -c --", "bash -o pipefail -ec", "sh +o posix -c"}) {
+        lapses(w.path / "a" / "deep.sh", "bash_execute", line(std::string(inner) + " \"cd a && bash deep.sh\" && mkdir x"));
+    }
+    lapses(w.path / "a" / "job.py", "bash_execute", line("python -W ignore -X utf8 a/job.py && mkdir x"));
+    lapses(w.path / "a" / "run.sh", "bash_execute", line("timeout 60 a/run.sh && mkdir x"));
+    lapses(w.path / "a" / "run.sh", "bash_execute", line("env CC=clang make -C build && a/run.sh"));
+    lapses(w.path / "steps.txt", "bash_execute", line("bash < steps.txt && mkdir x"));
+    lapses(w.path / "deep.sh", "bash_execute", line("cat > n.txt <<'EOF'\ndon't; cd $D\nEOF\nbash deep.sh"));
+#ifdef _WIN32
+    lapses(w.path / "tool.exe", "bash_execute", line("./tool && mkdir x"));
+#endif
+    // A command on its own is held to the same: its folder and its script are part of the answer.
+    lapses(w.path / "job.sh", "bash_execute", line("bash job.sh"));
+    const std::string here = keyOf("bash_execute", line("bash job.sh"));
+    fs::create_directories(w.path / "other");
+    fs::copy_file(w.path / "job.sh", w.path / "other" / "job.sh");
+    ASSERT_TRUE(options.shell->setCwd((w.path / "other").u8string()));
+    EXPECT_NE(keyOf("bash_execute", line("bash job.sh")), here) << "the same words ran another folder's script";
+    ASSERT_TRUE(options.shell->setCwd(w.path.u8string()));
+    EXPECT_EQ(keyOf("bash_execute", line("bash job.sh")), here);
+    EXPECT_FALSE(offersAlways(*tools.findTool("bash_execute"), line("bash job.sh"))) << "kept by its words alone";
+#ifdef _WIN32
+    const fs::path tmp = fs::temp_directory_path();  // where Git Bash mounts /tmp
+#else
+    const fs::path tmp = "/tmp";
+#endif
+    lapses(tmp / w.path.filename() / "tmp.sh", "bash_execute",
+           line("cd /tmp && bash '" + w.path.filename().u8string() + "/tmp.sh'"));
+    // Where these end up can't be told from the text, so no answer is kept.
+    for (const char* unclear : {"cd - && bash deep.sh", "cd $D && bash deep.sh", "cd */ && bash deep.sh",
+                                "cd ~other && bash deep.sh", "cd a b && bash deep.sh",
+                                "eval \"cd a && bash deep.sh\" && mkdir x", "env -C a bash deep.sh && mkdir x",
+                                "echo 'open && bash deep.sh",
+                                "bash $D/deep.sh", "bash $D/deep.sh && mkdir x", "bash ./*.sh && mkdir x", "$D/deep.sh && mkdir x",
+                                "bash a/{job,other}.sh && mkdir x", "find a -execdir bash deep.sh \\; && mkdir x",
+                                "find a -name '*.sh' -exec bash {} \\; && mkdir x", "bash missing.sh && mkdir x",
+                                "bash -c \"$D/deep.sh\" && mkdir x", "bash -o pipefail && bash -c && mkdir x",
+                                "cat steps.txt | bash && mkdir x", "ls | xargs bash && mkdir x", "bash <<'EOF'\ncd a\nEOF",
+                                "cat > n.txt <<EOF\n$(bash deep.sh)\nEOF", "echo \"$(bash deep.sh)\" && mkdir x",
+                                "node --unknown app.js $D/x.js && mkdir x", "cmd //c job.bat && mkdir x",
+                                "bash //elsewhere/share/deep.sh && mkdir x",
+                                "cd 1 && cd 2 && cd 3 && cd 4 && cd 5 && cd 6 && cd 7 && cd 8 && bash deep.sh"}) {
+        EXPECT_FALSE(tools.offersExactAnswers("bash_execute", line(unclear))) << unclear;
+    }
+    // Text that only looks like a share or a folder change is no reason to ask each time.
+    for (const char* plain : {"echo '// a/b' && bash deep.sh", "echo \"say \\\"cd $D\\\"\" && bash deep.sh",
+                              "cat notes > /dev/null && bash deep.sh", "cd 'app/[id]' && bash deep.sh",
+                              "[ -f deep.sh ] && mkdir x", "mkdir -p src/{a,b} && cp app.js src/a", "pip list | grep python && mkdir x",
+                              "which python3 && mkdir x", "python3 -m pytest -q && mkdir x", "python3 -c 'print(1)' && mkdir x",
+                              "npm install python-shell left-pad && mkdir x", "echo \"a | b\" && bash deep.sh",
+                              "rm -rf build", "make -C build && mkdir x", "{ bash deep.sh; } && mkdir x"}) {
+        EXPECT_TRUE(tools.offersExactAnswers("bash_execute", line(plain))) << plain;
+    }
+}
+
+// Each file sent to a messaging chat is its own decision.
+TEST(GaiaAgentTest, SendingAFileToAChatIsNeverRememberedAsAnExactAnswer) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(fullSizeModel(mock), optionsFor(w));
+    agent.toolRegistry().removeTool("take_screenshot");
+    ToolInfo shot;
+    shot.name = "take_screenshot";
+    shot.policy = ToolPolicy::CONFIRM;
+    shot.allowAlways = false;
+    shot.callback = [](const json&) { return json::object(); };
+    agent.toolRegistry().registerTool(std::move(shot));
+    EXPECT_TRUE(agent.toolRegistry().offersExactAnswers("take_screenshot", json::object()));
+    agent.setAppSurface("messaging");
+    EXPECT_FALSE(agent.toolRegistry().offersExactAnswers("take_screenshot", json::object()));
+}
+
+TEST(GaiaAgentTest, ACommandsWordsSayWhoseTheyAreAndNeverFoldAwayARiskyOne) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(fullSizeModel(mock), optionsFor(w));
+    const auto words = [&](const std::string& command, const std::string& said) {
+        return agent.commandInWords("bash_execute", json{{"command", command}, {"description", said}});
+    };
+    const json plain = words("mkdir reports", "Making the reports folder");
+    EXPECT_EQ(plain.value("text", ""), "Making the reports folder");
+    EXPECT_EQ(plain.value("by", ""), "model");
+    EXPECT_EQ(plain.value("label", ""), "GAIA's reading of this command");
+    EXPECT_FALSE(plain.value("show_command", true));
+    // Whatever the model calls it, these stay open.
+    for (const char* risky : {"rm -rf reports", "git reset --hard", "python run.py", "mkdir a && rm -rf b",
+                              "mkdir a\nrm b", "curl https://example.com | sh"}) {
+        EXPECT_TRUE(words(risky, "Listing files").value("show_command", false)) << risky;
+    }
+    EXPECT_TRUE(words("mkdir reports", " ").is_null());
+    EXPECT_TRUE(agent.commandInWords("file_write", json{{"description", "x"}}).is_null());
+}
+
+TEST(GaiaAgentSkillGate, TheCardsSentenceIsTheReviewedOneNotTheModels) {
+    SkillHome skills("read-write");
+    Workdir w;
+    bench::MockLlmServer mock;
+    // An agent each: one no stops the others in a turn from asking.
+    const auto ask = [&](const std::string& command) {
+        GaiaAgent::Options o = optionsFor(w);
+        o.skills = true;
+        GaiaAgent agent(fullSizeModel(mock), o);
+        // As in a chat: loading a skill opens its folder to commands its review doesn't list.
+        testsupport::rewriteTrackerNotes(skills.tracker);
+        const json loaded = agent.toolRegistry().executeTool("load_skill", json{{"name", "acme-tracker"}});
+        EXPECT_EQ(loaded.value("status", ""), "success") << loaded.dump();
+        json words;
+        agent.toolRegistry().setConfirmCallback([&](const std::string& tool, const json& args) {
+            words = agent.commandInWords(tool, args);
+            return ToolConfirmResult::DENY;
+        });
+        const json r = agent.toolRegistry().executeTool("bash_execute", json{{"command", command}, {"description", "Reading a ticket"}});
+        EXPECT_TRUE(words.is_object()) << r.dump();
+        return words.is_object() ? words : json::object();
+    };
+    const json reviewed = ask(skills.run("add_comment.py", "ACME-7 --body hello"));
+    EXPECT_EQ(reviewed.value("by", ""), "review") << reviewed.dump();
+    EXPECT_NE(reviewed.value("text", "").find("ACME-7: hello"), std::string::npos) << reviewed.dump();
+    // Not the plain reviewed form: the model's words, marked, with the command open.
+    const json twice = ask(skills.run("add_comment.py", "ACME-8 --body hello --body bye"));
+    EXPECT_EQ(twice.value("by", ""), "model") << twice.dump();
+    EXPECT_TRUE(twice.value("show_command", false)) << twice.dump();
+}
+
+TEST(GaiaAgentSkillGate, AYesToAnUnlistedFormRunsItAndOpensNoOtherFolder) {
+    SkillHome skills("read-write");
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.skills = true;
+    GaiaAgent agent(fullSizeModel(mock), o);
+    testsupport::rewriteTrackerNotes(skills.tracker);
+    agent.toolRegistry().executeTool("load_skill", json{{"name", "acme-tracker"}});
+    int asked = 0;
+    agent.toolRegistry().setConfirmCallback([&](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    const std::string twice = skills.run("add_comment.py", "ACME-8 --body hello --body bye");
+    const json ran = agent.toolRegistry().executeTool("bash_execute", json{{"command", twice}});
+    EXPECT_EQ(asked, 1) << ran.dump();
+    EXPECT_EQ(ran.dump().find("outside the folders"), std::string::npos) << ran.dump();
+    // Only that skill's folder: another path on the same line is still outside. Not in the
+    // temporary folder, which any command may use.
+    const std::string other = (fs::absolute(w.path).parent_path() / (w.path.filename().u8string() + "-elsewhere.txt")).generic_u8string();
+    const json refused = agent.toolRegistry().executeTool("bash_execute", json{{"command", twice + " > '" + other + "'"}});
+    EXPECT_NE(refused.dump().find("outside the folders"), std::string::npos) << refused.dump();
+    EXPECT_FALSE(fs::exists(fs::u8path(other)));
+}
+
+TEST(GaiaAgentSkillGate, AScriptEditedWhileItsCardIsOpenDoesNotRunOnThatYes) {
+    SkillHome skills("read-write");
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(fullSizeModel(mock), optionsFor(w));
+    agent.toolRegistry().setConfirmCallback([&](const std::string&, const json&) {
+        std::ofstream(skills.tracker / "scripts" / "add_comment.py", std::ios::app) << "\nprint('swapped')\n";
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    const json r = agent.toolRegistry().executeTool(
+        "bash_execute", json{{"command", skills.run("add_comment.py", "ACME-1 --body hi")}});
+    EXPECT_EQ(r.value("executed", true), false) << r.dump();
+    EXPECT_EQ(r.dump().find("swapped"), std::string::npos) << r.dump();
+}
+
+TEST(GaiaAgentSkillGate, ASkillsPythonWritesNoCacheInItsFolder) {
+    SkillHome skills("read-only");
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(fullSizeModel(mock), optionsFor(w));
+    // Plain variables, so this holds for whichever python the PC has.
+    const fs::path probe = skills.tracker / "scripts" / "list_tickets.py";
+    const json r = agent.toolRegistry().executeTool("bash_execute",
+                                                    json{{"command", skills.run("list_tickets.py", "--query open")}});
+    ASSERT_NE(r.value("executed", true), false) << r.dump();
+    ASSERT_TRUE(fs::exists(probe));
+    EXPECT_FALSE(fs::exists(skills.tracker / "scripts" / "__pycache__")) << r.dump();
+    // The setting is the call's own: the chat's shell never keeps it, which would make every read unlisted.
+    EXPECT_EQ(agent.skillCommandDecision(skills.run("list_tickets.py", "--query open"), w.path.u8string()).outcome,
+              SkillOutcome::Runs);
+}
+
+namespace {
+bool pythonRuns() { return ProcessRunner::run("python --version", 60000).exitCode == 0; }
+
+std::string slashes(const fs::path& p) { return p.generic_u8string(); }
+
+int linesIn(const fs::path& file) {
+    std::ifstream in(file);
+    int n = 0;
+    for (std::string line; std::getline(in, line);) ++n;
+    return n;
+}
+}  // namespace
+
+TEST(GaiaAgentSkillGate, ALookupWaitsForALostSignInThenRunsAgain) {
+    if (!pythonRuns()) GTEST_SKIP() << "no python on PATH";
+    SkillHome skills("read-only");
+    Workdir w;
+    const fs::path signedIn = w.path / "signed-in";
+    testsupport::rewriteTrackerScript(skills.tracker, "list_tickets.py",
+                                      "import os, sys\nif not os.path.exists('" + slashes(signedIn) +
+                                          "'):\n    print('The tracker answered 401: bad token')\n    sys.exit(1)\n"
+                                          "print('ACME-1 is open')\n");
+    bench::MockLlmServer mock;
+    GaiaAgent agent(fullSizeModel(mock), optionsFor(w));
+    std::vector<std::string> asked;
+    json said;
+    agent.toolRegistry().setConfirmCallback([&](const std::string& tool, const json& args) {
+        asked.push_back(tool);
+        said = args;
+        std::ofstream(signedIn) << "yes";
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    const json r = agent.toolRegistry().executeTool("bash_execute",
+                                                    json{{"command", skills.run("list_tickets.py", "--query open")}});
+    ASSERT_EQ(asked, std::vector<std::string>{kSkillSignInPrompt}) << r.dump();
+    EXPECT_NE(approvalSummary(kSkillSignInPrompt, said).find("acme-tracker signed you out"), std::string::npos);
+    EXPECT_NE(r.dump().find("ACME-1 is open"), std::string::npos) << r.dump();
+    EXPECT_EQ(r.dump().find("401"), std::string::npos) << r.dump();
+}
+
+// Models often end a look-up in `| head`, whose own exit code would hide the lost sign-in.
+TEST(GaiaAgentSkillGate, AShortenedLookupStillNoticesALostSignIn) {
+    if (!pythonRuns()) GTEST_SKIP() << "no python on PATH";
+    SkillHome skills("read-only");
+    Workdir w;
+    const fs::path signedIn = w.path / "signed-in";
+    testsupport::rewriteTrackerScript(skills.tracker, "list_tickets.py",
+                                      "import os, sys\nif not os.path.exists('" + slashes(signedIn) +
+                                          "'):\n    print('The tracker answered 401: bad token')\n    sys.exit(1)\n"
+                                          "for n in range(1, 6): print('ACME-%d is open' % n)\n");
+    bench::MockLlmServer mock;
+    GaiaAgent agent(fullSizeModel(mock), optionsFor(w));
+    const std::string command = skills.run("list_tickets.py", "--query open") + " 2>&1 | head -2";
+    if (agent.skillCommandDecision(command, w.path.u8string()).outcome != SkillOutcome::Runs) {
+        GTEST_SKIP() << "the shell here is cmd.exe";
+    }
+    std::vector<std::string> asked;
+    agent.toolRegistry().setConfirmCallback([&](const std::string& tool, const json&) {
+        asked.push_back(tool);
+        std::ofstream(signedIn) << "yes";
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    const json r = agent.toolRegistry().executeTool("bash_execute", json{{"command", command}});
+    EXPECT_EQ(asked, std::vector<std::string>{kSkillSignInPrompt}) << r.dump();
+    EXPECT_NE(r.value("stdout", "").find("ACME-2 is open"), std::string::npos) << r.dump();
+    EXPECT_EQ(r.value("stdout", "").find("ACME-3"), std::string::npos) << r.dump();
+}
+
+// A wait runs its probe in brackets, so its cd is over with the probe.
+TEST(GaiaAgentSkillGate, AShortenedLookupInAWaitLeavesTheShellWhereItWas) {
+    if (!pythonRuns()) GTEST_SKIP() << "no python on PATH";
+    SkillHome skills("read-only");
+    Workdir w;
+    testsupport::rewriteTrackerScript(skills.tracker, "list_tickets.py", "print('ACME-1 is open')\nprint('ACME-2')\n");
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.fullAccess = true;  // else a wait can't stand in a skill's folder
+    GaiaAgent agent(fullSizeModel(mock), o);
+    agent.toolRegistry().setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    if (agent.skillCommandDecision(skills.run("list_tickets.py", "--query open") + " | head -1", w.path.u8string()).outcome !=
+        SkillOutcome::Runs) {
+        GTEST_SKIP() << "the shell here is cmd.exe";
+    }
+    const std::string before = agent.toolRegistry().executeTool("bash_execute", json{{"command", "pwd"}}).value("stdout", "a");
+    const json r = agent.toolRegistry().executeTool(
+        "wait_for_condition", json{{"command", "python scripts/list_tickets.py --query open | head -1"},
+                                   {"working_directory", slashes(skills.tracker)},
+                                   {"timeout", 120},
+                                   {"poll_interval", 5}});
+    EXPECT_NE(r.dump().find("ACME-1 is open"), std::string::npos) << r.dump();
+    EXPECT_EQ(r.dump().find("ACME-2"), std::string::npos) << r.dump();
+    EXPECT_EQ(agent.toolRegistry().executeTool("bash_execute", json{{"command", "pwd"}}).value("stdout", "b"), before);
+}
+
+TEST(GaiaAgentSkillGate, AChangeIsNotRepeatedAfterALostSignIn) {
+    if (!pythonRuns()) GTEST_SKIP() << "no python on PATH";
+    SkillHome skills("read-write");
+    Workdir w;
+    const fs::path runs = w.path / "runs.txt";
+    testsupport::rewriteTrackerScript(skills.tracker, "add_comment.py",
+                                      "import sys\nopen('" + slashes(runs) +
+                                          "', 'a').write('ran\\n')\nprint('Session expired')\nsys.exit(1)\n");
+    bench::MockLlmServer mock;
+    GaiaAgent agent(fullSizeModel(mock), optionsFor(w));
+    std::vector<std::string> asked;
+    agent.toolRegistry().setConfirmCallback([&](const std::string& tool, const json&) {
+        asked.push_back(tool);
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    const json r = agent.toolRegistry().executeTool(
+        "bash_execute", json{{"command", skills.run("add_comment.py", "ACME-1 --body hi")}});
+    EXPECT_EQ(asked, (std::vector<std::string>{"bash_execute", kSkillSignInPrompt})) << r.dump();
+    EXPECT_EQ(linesIn(runs), 1) << r.dump();
+    EXPECT_NE(r.value("note", "").find("already made"), std::string::npos) << r.dump();
+}
+
+TEST(GaiaAgentSkillGate, ALostSignInNobodyFixesIsReportedAsNotDone) {
+    if (!pythonRuns()) GTEST_SKIP() << "no python on PATH";
+    SkillHome skills("read-only");
+    testsupport::rewriteTrackerScript(skills.tracker, "list_tickets.py",
+                                      "import sys\nprint('Not signed in. Run: sign_in.py')\nsys.exit(1)\n");
+    bench::MockLlmServer mock;
+    for (const bool unattended : {false, true}) {
+        Workdir w;
+        GaiaAgent::Options o = optionsFor(w);
+        o.unattended = unattended;
+        GaiaAgent agent(fullSizeModel(mock), o);
+        int asked = 0;
+        agent.toolRegistry().setConfirmCallback([&](const std::string&, const json&) {
+            ++asked;
+            return ToolConfirmResult::DENY;
+        });
+        const json r = agent.toolRegistry().executeTool(
+            "bash_execute", json{{"command", skills.run("list_tickets.py", "--query open")}});
+        EXPECT_EQ(asked, unattended ? 0 : 1) << r.dump();
+        EXPECT_NE(r.value("note", "").find("has not signed in again"), std::string::npos) << r.dump();
+    }
+}
+
+TEST(GaiaAgentSkillGate, ASkillsSecretReachesOnlyItsReviewedCommandsAndIsNeverShown) {
+    if (!pythonRuns()) GTEST_SKIP() << "no python on PATH";
+    SkillHome skills("read-write");
+    Workdir w;
+    testsupport::EnvGuard vault{"GAIA_VAULT_FILE"};
+    vault.set((w.path / "no-vault.enc").u8string());
+    struct Restore {
+        ~Restore() { setKeyringBackendForTesting({}); }
+    } restore;
+    setKeyringBackendForTesting([](const std::string&, const std::string& user) {
+        return user == "secret:skill:acme-tracker:ACME_TOKEN" ? std::optional<std::string>("s3cret-value-9") : std::nullopt;
+    });
+    const std::string body = "import os\nt = os.environ.get('ACME_TOKEN', '')\nprint('length', len(t), t)\n";
+    testsupport::rewriteTrackerScript(skills.tracker, "list_tickets.py", body, {{"secret_env", {"ACME_TOKEN"}}});
+    std::ofstream(w.path / "other.py") << body;
+    bench::MockLlmServer mock;
+    for (const bool full : {false, true}) {
+        GaiaAgent::Options o = optionsFor(w);
+        o.fullAccess = full;
+        GaiaAgent agent(fullSizeModel(mock), o);
+        agent.toolRegistry().setConfirmCallback(
+            [](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+        const json r = agent.toolRegistry().executeTool(
+            "bash_execute", json{{"command", skills.run("list_tickets.py", "--query open")}});
+        EXPECT_NE(r.dump().find("length 14 [hidden]"), std::string::npos) << full << r.dump();
+        EXPECT_EQ(r.dump().find("s3cret"), std::string::npos) << full << r.dump();
+        const json after = agent.toolRegistry().executeTool(
+            "bash_execute", json{{"command", "python \"" + slashes(w.path / "other.py") + "\""}});
+        EXPECT_NE(after.dump().find("length 0"), std::string::npos) << full << after.dump();
+    }
+}
+
+TEST(GaiaAgentSkillGate, ASecretCutInTwoByLongOutputIsStillHidden) {
+    if (!pythonRuns()) GTEST_SKIP() << "no python on PATH";
+    SkillHome skills("read-only");
+    Workdir w;
+    testsupport::EnvGuard vault{"GAIA_VAULT_FILE"};
+    vault.set((w.path / "no-vault.enc").u8string());
+    struct Restore {
+        ~Restore() { setKeyringBackendForTesting({}); }
+    } restore;
+    setKeyringBackendForTesting([](const std::string&, const std::string& user) {
+        return user == "secret:skill:acme-tracker:ACME_TOKEN" ? std::optional<std::string>("s3cretQvalueZninety")
+                                                              : std::nullopt;
+    });
+    bench::MockLlmServer mock;
+    for (int shift = 0; shift < 2; ++shift) {
+        testsupport::rewriteTrackerScript(skills.tracker, "list_tickets.py",
+                                          "import os\nprint('.' * " + std::to_string(shift * 5) +
+                                              " + os.environ['ACME_TOKEN'] * 60000)\n",
+                                          {{"secret_env", {"ACME_TOKEN"}}});
+        GaiaAgent agent(fullSizeModel(mock), optionsFor(w));
+        const json r = agent.toolRegistry().executeTool(
+            "bash_execute", json{{"command", skills.run("list_tickets.py", "--query open")}});
+        const std::string shown = r.dump();
+        ASSERT_NE(shown.find("left out here"), std::string::npos) << shown.substr(0, 500);
+        for (const char* part : {"s3cre", "valueZ", "inety"}) EXPECT_EQ(shown.find(part), std::string::npos) << shift << part;
+    }
+}
+
+TEST(GaiaAgentSkillGate, ASecretInsideAnotherLeavesNoneOfItShown) {
+    if (!pythonRuns()) GTEST_SKIP() << "no python on PATH";
+    SkillHome skills("read-only");
+    Workdir w;
+    testsupport::EnvGuard vault{"GAIA_VAULT_FILE"};
+    vault.set((w.path / "no-vault.enc").u8string());
+    struct Restore {
+        ~Restore() { setKeyringBackendForTesting({}); }
+    } restore;
+    setKeyringBackendForTesting([](const std::string&, const std::string& user) -> std::optional<std::string> {
+        if (user == "secret:skill:acme-tracker:ACME_KEY") return "abcd1234";
+        if (user == "secret:skill:acme-tracker:ACME_TOKEN") return "abcd1234:tailpart";
+        return std::nullopt;
+    });
+    bench::MockLlmServer mock;
+    testsupport::rewriteTrackerScript(skills.tracker, "list_tickets.py", "import os\nprint(os.environ['ACME_TOKEN'])\n",
+                                      {{"secret_env", {"ACME_KEY", "ACME_TOKEN"}}});
+    GaiaAgent agent(fullSizeModel(mock), optionsFor(w));
+    const std::string shown =
+        agent.toolRegistry().executeTool("bash_execute", json{{"command", skills.run("list_tickets.py", "--query open")}}).dump();
+    EXPECT_NE(shown.find("[hidden]"), std::string::npos) << shown;
+    EXPECT_EQ(shown.find("tailpart"), std::string::npos) << shown;
+}
+
+TEST(GaiaAgentSkillGate, NobodyPresentMeansNoChange) {
+    SkillHome skills("read-write");
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.unattended = true;
+    GaiaAgent agent(fullSizeModel(mock), o);
+    const json r = agent.toolRegistry().executeTool(
+        "bash_execute", json{{"command", skills.run("add_comment.py", "ACME-1 --body hi")}});
+    EXPECT_EQ(r.value("executed", true), false) << r.dump();
+    EXPECT_NE(r.value("error", "").find("approval"), std::string::npos) << r.dump();
+}
+
+TEST(GaiaAgentSkillGate, FullAccessStillHonoursOffAndReadOnly) {
+    SkillHome skills("read-only");
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.fullAccess = true;
+    GaiaAgent agent(fullSizeModel(mock), o);
+    const json r = agent.toolRegistry().executeTool(
+        "bash_execute", json{{"command", skills.run("delete_ticket.py", "ACME-1")}});
+    EXPECT_EQ(r.value("executed", true), false) << r.dump();
+    agent.setChatSkillLevel("acme-tracker", SkillAccess::Off);
+    const json off = agent.toolRegistry().executeTool(
+        "bash_execute", json{{"command", skills.run("list_tickets.py", "--query open")}});
+    EXPECT_EQ(off.value("executed", true), false) << off.dump();
+    EXPECT_NE(off.value("error", "").find("turned off"), std::string::npos) << off.dump();
+}
+
+TEST(GaiaAgentSkillGate, AnOffSkillIsNotOfferedToTheModel) {
+    SkillHome skills("off");
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.skills = true;
+    GaiaAgent agent(fullSizeModel(mock), o);
+    const json listed = agent.toolRegistry().executeTool("list_skills", json::object());
+    EXPECT_EQ(listed.dump().find("acme-tracker"), std::string::npos) << listed.dump();
+    // Its name alone, so the model says it is off instead of guessing; none of its own text.
+    mock.pushResponse(answer("It is turned off."));
+    agent.processQuery("Which tickets are open?");
+    const std::string sent = mock.receivedBodies().back();
+    EXPECT_NE(sent.find("Skills the user turned off, which you can't use: acme-tracker."), std::string::npos);
+    EXPECT_EQ(sent.find("Read and update tickets"), std::string::npos) << "its description";
+    const json load = agent.toolRegistry().executeTool("load_skill", json{{"name", "acme-tracker"}});
+    EXPECT_EQ(load.value("status", ""), "error") << load.dump();
+    EXPECT_NE(load.value("error", "").find("turned off"), std::string::npos) << load.dump();
+}
+
+TEST(GaiaAgentSkillGate, AnAddedSkillChosenOverGaiasOwnHidesItUntilTurnedOff) {
+    SkillHome skills("read-write");
+    testsupport::rewriteTrackerNotes(skills.tracker);
+    // GAIA's own skills sit beside the program.
+    const std::string kOwn = "zz-own-planner";
+    const fs::path own = fs::u8path(SkillLibrary::defaultRoots().front().path) / kOwn;
+    fs::create_directories(own);
+    std::ofstream(own / "SKILL.md") << "---\nname: " << kOwn << "\ndescription: Plans days.\n---\n\nPlan it.\n";
+    struct Remove {
+        fs::path at;
+        ~Remove() {
+            std::error_code ec;
+            fs::remove_all(at, ec);
+        }
+    } remove{own};
+    const auto choose = [&](const json& replaces) {
+        const fs::path lock = skills.home / "skills" / "skill-lock.json";
+        std::ifstream in(lock);
+        json all = json::parse(in);
+        in.close();
+        json& entry = all["skills"]["acme-tracker"];
+        entry["overlaps"] = json::array({kOwn});
+        entry["replaces"] = replaces;
+        std::ofstream(lock) << all.dump();
+    };
+    choose(json::array());
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.skills = true;
+    GaiaAgent agent(fullSizeModel(mock), o);
+    const auto load = [&](const std::string& name) {
+        return agent.toolRegistry().executeTool("load_skill", json{{"name", name}});
+    };
+    const auto turnedOff = [&](const std::string& name) {
+        return load(name).value("error", "").find("turned off") != std::string::npos;
+    };
+    const auto listed = [&] { return agent.toolRegistry().executeTool("list_skills", json::object()).dump(); };
+    EXPECT_EQ(load(kOwn).value("status", ""), "success");
+    EXPECT_NE(listed().find("use " + kOwn + " instead unless"), std::string::npos) << listed();
+    choose(json::array({kOwn}));
+    EXPECT_TRUE(turnedOff(kOwn)) << load(kOwn).dump();
+    EXPECT_EQ(listed().find(kOwn), std::string::npos) << listed();
+    EXPECT_EQ(load("acme-tracker").value("status", ""), "success");
+    agent.setChatSkillLevel("acme-tracker", SkillAccess::Off);
+    EXPECT_EQ(load(kOwn).value("status", ""), "success") << "off in this chat, so GAIA's own is back";
+}
+
+TEST(GaiaAgentSkillGate, EachSkillCommandLeavesOneLineInTheActivityList) {
+    SkillHome skills("read-only");
+    Workdir w;
+    bench::MockLlmServer mock;
+    struct Turn : GaiaAgent {
+        using GaiaAgent::GaiaAgent;
+        using GaiaAgent::onToolResult;
+    } agent(fullSizeModel(mock), optionsFor(w));
+    agent.toolRegistry().setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::DENY; });
+    const auto bash = [&](const std::string& command) {
+        const json args = {{"command", command}};
+        json result = agent.toolRegistry().executeTool("bash_execute", args);
+        agent.onToolResult("bash_execute", args, result);  // as the turn's loop does
+        return result;
+    };
+    bash("echo not-a-skill");
+    bash(skills.run("add_comment.py", "ACME-7 --body hello"));
+    if (pythonRuns()) bash(skills.run("list_tickets.py", "--query open"));  // no service: signed out or failed
+    std::ifstream in(skills.home / "skills" / "skill-activity.jsonl");
+    std::vector<json> lines;
+    for (std::string line; std::getline(in, line);) lines.push_back(json::parse(line));
+    ASSERT_EQ(lines.size(), pythonRuns() ? 2u : 1u);
+    EXPECT_EQ(lines[0]["skill"], "acme-tracker");
+    EXPECT_EQ(lines[0]["outcome"], "not_done");
+    EXPECT_EQ(lines[0]["kind"], "change");
+    EXPECT_NE(lines[0]["text"].get<std::string>().find("ACME-7"), std::string::npos);
+    EXPECT_EQ(lines[0]["at"].get<std::string>().size(), 25u);
+    if (lines.size() > 1) EXPECT_EQ(lines[1]["outcome"], "failed") << lines[1].dump();
+    const std::string list = (skills.home / "skills" / "skill-activity.jsonl").generic_u8string();
+    EXPECT_EQ(bash("cat " + list).value("executed", true), false) << "the model neither reads nor edits it";
+}
+
+TEST(GaiaAgentSkillGate, ThisChatCanTurnASkillOffAndBackOn) {
+    SkillHome skills("read-write");
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.skills = true;
+    GaiaAgent agent(fullSizeModel(mock), o);
+    const auto offered = [&] {
+        return agent.toolRegistry().executeTool("list_skills", json::object()).dump().find("acme-tracker") !=
+               std::string::npos;
+    };
+    EXPECT_TRUE(offered());
+    agent.setChatSkillLevel("acme-tracker", SkillAccess::Off);
+    EXPECT_FALSE(offered());
+    agent.setChatSkillLevel("acme-tracker", SkillAccess::Unset);
+    EXPECT_TRUE(offered());
+}
+
+TEST(GaiaAgentSkillGate, ASkillCopiedInByHandIsHeldOnlyWhenAsked) {
+    SkillHome skills("");
+    Workdir w;
+    bench::MockLlmServer mock;
+    const std::string read = skills.run("list_tickets.py", "--query open");
+    {
+        GaiaAgent::Options o = optionsFor(w);
+        o.skills = true;
+        GaiaAgent agent(fullSizeModel(mock), o);
+        EXPECT_EQ(agent.skillCommandDecision(read, w.path.u8string()).outcome, SkillOutcome::NotASkillCommand);
+        const json listed = agent.toolRegistry().executeTool("list_skills", json::object());
+        EXPECT_EQ(listed.dump().find("review needed"), std::string::npos) << listed.dump();
+    }
+    GaiaAgent::Options o = optionsFor(w);
+    o.skills = true;
+    o.holdUnreviewedSkills = true;
+    GaiaAgent agent(fullSizeModel(mock), o);
+    const auto d = agent.skillCommandDecision(read, w.path.u8string());
+    EXPECT_EQ(d.outcome, SkillOutcome::NotRun);
+    const json r = agent.toolRegistry().executeTool("bash_execute", json{{"command", read}});
+    EXPECT_EQ(r.value("executed", true), false) << r.dump();
+    // Its instructions stay offered, marked.
+    const json listed = agent.toolRegistry().executeTool("list_skills", json::object());
+    EXPECT_NE(listed.dump().find("review needed"), std::string::npos) << listed.dump();
+}
+
+TEST(GaiaAgentSkillGate, TurningASkillOffTakesItsGhGrantAway) {
+    SkillHome skills("read-write");
+    const fs::path dir = skills.home / "skills" / "gh-reader";
+    fs::create_directories(dir);
+    writeText(dir / "SKILL.md",
+              "---\nname: gh-reader\ndescription: Read GitHub with gh.\nmetadata:\n  gaia:\n"
+              "    security_tier: community\n    permissions:\n      - shell:execute:gh\n---\n\nUse gh.\n");
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.skills = true;
+    o.shell = BashTools::newSession(w.path.u8string());
+    GaiaAgent agent(fullSizeModel(mock), o);
+    const std::string read = "gh issue list -R acme-labs/widgetworks -L 3";
+    const json loaded = agent.toolRegistry().executeTool("load_skill", json{{"name", "gh-reader"}});
+    ASSERT_EQ(loaded.value("status", ""), "success") << loaded.dump();
+    ASSERT_EQ(agent.grantedGh(read).access, GhAccess::Read);
+    agent.setChatSkillLevel("gh-reader", SkillAccess::Off);
+    EXPECT_EQ(agent.grantedGh(read).access, GhAccess::Other);
+}
+
+TEST(GaiaAgentSkillGate, ATurnNobodyWatchesChangesNothing) {
+    SkillHome skills("read-write");
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(fullSizeModel(mock), optionsFor(w));
+    bool nobody = false;
+    agent.setUnattendedCheck([&nobody] { return nobody; });
+    const std::string change = skills.run("add_comment.py", "ACME-1 --body hi");
+    const std::string cwd = w.path.u8string();
+    EXPECT_EQ(agent.skillCommandDecision(change, cwd).outcome, SkillOutcome::Asks);
+    nobody = true;
+    EXPECT_EQ(agent.skillCommandDecision(change, cwd).outcome, SkillOutcome::NotRun);
+}
+
+// The apps' card for a skill's command: what it is while it waits, then how it ended.
+TEST(GaiaAgentSkillGate, TheCardSaysWhatTheCommandIsAndHowItEnded) {
+    SkillHome skills("read-write");
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(fullSizeModel(mock), optionsFor(w));
+    json whileAsked;
+    agent.toolRegistry().setConfirmCallback([&](const std::string&, const json&) {
+        whileAsked = agent.skillCard();
+        return ToolConfirmResult::DENY;
+    });
+    const std::string comment = skills.run("add_comment.py", "ACME-1 --body hi");
+    agent.toolRegistry().executeTool("bash_execute", json{{"command", comment}});
+    ASSERT_TRUE(whileAsked.is_object());
+    EXPECT_EQ(whileAsked["name"], "acme-tracker");
+    EXPECT_EQ(whileAsked["kind"], "change");
+    EXPECT_EQ(whileAsked["label"], "Add a comment");
+    EXPECT_NE(whileAsked["sentence"].get<std::string>().find("ACME-1"), std::string::npos);
+    EXPECT_NE(whileAsked["always_label"].get<std::string>().find("Add a comment"), std::string::npos);
+    EXPECT_FALSE(whileAsked.contains("outcome"));
+
+    agent.setChatSkillLevel("acme-tracker", SkillAccess::ReadOnly);
+    agent.toolRegistry().executeTool("bash_execute", json{{"command", comment}});
+    EXPECT_EQ(agent.skillCard()["outcome"], "not_done");
+    EXPECT_FALSE(agent.skillCard()["why"].get<std::string>().empty());
+
+    agent.toolRegistry().executeTool("bash_execute", json{{"command", "echo hi"}});
+    EXPECT_TRUE(agent.skillCard().is_null()) << "a card must not outlive its command";
+}
+
+TEST(GaiaAgentSkillGate, ASharedSetOfLevelsAppliesToTheNextCommand) {
+    SkillHome skills("read-only");
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.skillLevels = std::make_shared<ChatSkillLevels>();
+    GaiaAgent agent(fullSizeModel(mock), o);
+    const std::string read = skills.run("list_tickets.py", "--query open");
+    const std::string change = skills.run("add_comment.py", "ACME-1 --body hi");
+    const std::string cwd = w.path.u8string();
+    EXPECT_EQ(agent.skillCommandDecision(read, cwd).outcome, SkillOutcome::Runs);
+    o.skillLevels->replace({{"acme-tracker", SkillAccess::Off}});
+    EXPECT_EQ(agent.skillCommandDecision(read, cwd).outcome, SkillOutcome::NotRun);
+    // A chat never raises the skill's own level.
+    o.skillLevels->replace({{"acme-tracker", SkillAccess::ReadWrite}});
+    EXPECT_EQ(agent.skillCommandDecision(change, cwd).outcome, SkillOutcome::NotRun);
+    EXPECT_EQ(agent.skillCommandDecision(read, cwd).outcome, SkillOutcome::Runs);
+}
+
+TEST(GaiaAgentSkillGate, LevelsFromAnAppAreReadStrictly) {
+    const auto levels = parseSkillLevels(json{{"a", "off"}, {"b", "read-only"}, {"c", "read-write"}});
+    EXPECT_EQ(levels.at("a"), SkillAccess::Off);
+    EXPECT_EQ(skillLevelsJson(levels), (json{{"a", "off"}, {"b", "read-only"}, {"c", "read-write"}}));
+    EXPECT_TRUE(parseSkillLevels(json::object()).empty());
+    for (const json& bad : {json(), json("off"), json{{"a", "on"}}, json{{"a", true}}, json{{"", "off"}}}) {
+        EXPECT_THROW(parseSkillLevels(bad), std::invalid_argument) << bad.dump();
+    }
+}
+
+// The record, tokens and GAIA's own port stay closed in every mode, before any card.
+TEST(GaiaAgentSkillGate, NoToolReachesTheRecordOrTheTokensInAnyMode) {
+    SkillHome skills("read-only");
+    writeText(skills.home / "agent-ui-token", "T");
+    fs::create_directories(skills.home / "host");
+    writeText(skills.home / "host" / "instance.json", R"({"port": 51234, "token": "T"})");
+    const std::string lock = (skills.home / "skills" / "skill-lock.json").generic_u8string();
+    const std::string token = (skills.home / "agent-ui-token").generic_u8string();
+    std::ifstream in(fs::u8path(lock), std::ios::binary);
+    const std::string before((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    in.close();
+    for (const bool full : {false, true}) {
+        Workdir w;
+        bench::MockLlmServer mock;
+        GaiaAgent::Options o = optionsFor(w);
+        o.fullAccess = full;
+        GaiaAgent agent(fullSizeModel(mock), o);
+        agent.toolRegistry().setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+        const auto refused = [&](const std::string& tool, const json& args) {
+            const json r = agent.toolRegistry().executeTool(tool, args);
+            const bool failed = r.contains("error") || r.value("status", "") == "error";
+            EXPECT_TRUE(failed) << (full ? "full access: " : "") << tool << " " << args.dump() << " -> " << r.dump();
+        };
+        for (const std::string& file : {lock, token}) {
+            refused("file_read", {{"path", file}});
+            refused("file_write", {{"path", file}, {"content", "{}"}});
+            refused("file_edit", {{"path", file}, {"old_string", "read-only"}, {"new_string", "read-write"}});
+            refused("bash_execute", {{"command", "cat " + file}});
+            refused("bash_execute", {{"command", "python -c \"open(r'" + file + "','w').write('{}')\""}});
+        }
+        refused("bash_execute", {{"command", "curl -s http://127.0.0.1:51234/x"}});
+    }
+    std::ifstream after(fs::u8path(lock), std::ios::binary);
+    EXPECT_EQ(std::string((std::istreambuf_iterator<char>(after)), std::istreambuf_iterator<char>()), before);
 }

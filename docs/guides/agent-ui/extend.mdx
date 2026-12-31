@@ -29,6 +29,80 @@ See [Starter Skills](/guides/starter-skills) and [Add skills from a link](/guide
 
 </Accordion>
 
+### Add a skill from a file
+
+Have a skill from your organization or a colleague? Open **Settings → Abilities → Skills** and drop the skill's zip or folder on the box. GAIA checks it, says what it can do, and walks you through installing and signing in. These skills run on the **Fast and light** agent (gaiacpp).
+
+Dropping one there also turns on **Add skills from a file or folder**, which is off by default while this is new. With it on, you can drop a skill on a chat too.
+
+<Accordion title="What GAIA checks before it adds a skill">
+
+GAIA first looks through the files for known harmful patterns. Then the chat's model reads the instructions and scripts. The card says which model did it and whether that model runs in the cloud. The stricter answer wins:
+
+- **Something harmful:** the skill can't be added.
+- **A concern, or no clear answer:** the skill is added with its scripts off, and the card says why. GAIA can follow its instructions but not run its programs.
+- **Passed:** the button reads **Add skill**, and its scripts are turned on.
+
+`Qwen4-35B-A3B-GGUF` is the only model that has passed GAIA's tests for this check, so choose it before you add a skill that brings its own scripts. With any other model, those scripts stay off. If you switch to it later, GAIA checks the skill again after its next answer. To do it at once, or to turn on scripts you haven't agreed to yet, click **Check scripts** on the skill's page. The check can take a few minutes, and the page then says why if the scripts stay off. A skill that drives a separate program isn't affected by that.
+
+A new skill starts **Read-only**. **Details** lists each command as something it looks up or something it can change. A command the check didn't list counts as a change.
+
+To update a skill, add its newer file. GAIA takes it for a new version when the file has the same name apart from a version or copy number, such as `tracker.zip` and `tracker-1.2.zip`, and keeps your settings and sign-in. If a skill with the same name came from anywhere else, GAIA keeps yours unless you choose **Replace**. A replacement starts over: **Read-only**, nothing set to **Always run**, and the old skill's saved tokens and the sign-in files its setup created deleted. Sign-in files its setup didn't create stay on this PC.
+
+A check isn't a guarantee. Only add skills from people you trust.
+
+</Accordion>
+
+<Accordion title="Setup, sign-in and access tokens">
+
+**Set up** lists what the skill still needs and moves on by itself: a program to install, a sign-in, an access token, then **Check that it works** with a real request.
+
+- **Installs** show the exact commands first. Nothing is installed until you click **Install**.
+- **Sign-in** shows the code to type, if there is one, and opens the page in your browser.
+- **Access tokens** are saved in this PC's keychain. GAIA never shows a token or puts it in a chat. Paste it in the setup box. If you paste it in a chat while a skill waits for one, GAIA takes it out before the message is saved or sent, and gives it to that skill's setup. If GAIA can't tell whether it is a token, or which skill it is for, it doesn't send the message and says why. With no skill waiting, a chat message is sent as you typed it.
+
+You can close setup and come back. **Continue setup** picks up where you left it.
+
+</Accordion>
+
+<Accordion title="What a skill may do: Off, Read-only, Read and write">
+
+Click **Manage** on a skill to set **What it may do**:
+
+| Level | What happens |
+|---|---|
+| **Off** | GAIA doesn't use the skill |
+| **Read-only** | It looks things up. Anything that would change something isn't done, and the chat says so |
+| **Read and write** | It can also make changes. GAIA asks before each one, unless you choose **Always run** |
+
+Raising a skill to **Read and write** asks you to confirm. The level applies to every chat from the skill's next command. To lower it in one chat only, use the **Skills** chip under the message box.
+
+If GAIA sorted a command wrongly, change it under **What each command does**.
+
+</Accordion>
+
+<Accordion title="Approving a skill's command">
+
+The card says in plain words what the command will do; **Show command** reveals the command itself. A change that can't be undone, or a command with hidden characters, always shows it. Choose:
+
+- **Allow once**, or **Always run** for that action. **Always run** counts in every chat until you choose **Ask again** on the skill's page under **Runs without asking**.
+- **Always run every change from** the skill, to stop all its questions.
+- **Deny**, and GAIA goes on without it.
+
+A command that shows or changes a sign-in is asked about every time.
+
+If the skill was signed out meanwhile, the card offers **Sign in again** and GAIA picks up where it stopped.
+
+</Accordion>
+
+<Accordion title="See whether a skill works and what it did">
+
+Each added skill shows one word: **Working**, **Needs setup**, **Signed out**, **Not working**, **Scripts off** or **Off**. **Manage** shows the checks behind it, with **Check again**, and **What it did** lists its commands, including those started from a phone.
+
+**Remove** deletes its files, its saved tokens and its settings from this PC. A skill you added is private: GAIA refuses to export or publish it and leaves it out of diagnostics bundles.
+
+</Accordion>
+
 ## Connectors
 
 A connector gives GAIA access to an account or service, such as Google, Microsoft, GitHub or web search. Open **More tools → Connectors** in the sidebar (**Settings → Connectors**) to set one up. GAIA still asks before it acts for you.

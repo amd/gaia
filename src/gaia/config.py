@@ -436,6 +436,10 @@ class GaiaConfig:
             ``GAIA_FEATURE_TIER`` overrides it.
         developer_coder_model: The model GAIA fixes on when it is the coder;
             one of ``developer_mode.CODER_MODELS``. Unset, the recommended one.
+        skill_files: Let a person add a skill from a zip or folder in the Agent UI,
+            the terminal UI and a paired phone. Off until its evals pass.
+        experimental_skill_shapes: Accept kinds of skill package GAIA hasn't tested
+            (:mod:`gaia.skills.shapes`), tagged "Untested".
         device_pairing: Show device pairing, still in development: a phone or
             tablet pairs by QR code and reaches GAIA over pinned TLS on the
             home network. Off by default and, like ``full_access``, honored
@@ -517,6 +521,8 @@ class GaiaConfig:
     feature_tier: Optional[str] = None
     flagship_agent: Optional[str] = None
     device_pairing: bool = False
+    skill_files: bool = False
+    experimental_skill_shapes: bool = False
     hybrid_cheap_model: Optional[str] = None
     hybrid_strong_model: Optional[str] = None
     hybrid_classifier_model: Optional[str] = None

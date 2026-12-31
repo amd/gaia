@@ -203,6 +203,14 @@ async function showSentMessage(queryClient: QueryClient, sessionId: string, cont
     );
 }
 
+/** GAIA gave a pasted token to a skill's setup: the message on screen loses it too. */
+function showWithoutToken(queryClient: QueryClient, sessionId: string, content: string): void {
+    queryClient.setQueryData<MessageList>(queryKeys.messages(sessionId), (list) => {
+        const at = list ? list.messages.findLastIndex((m) => m.role === 'user' && m.id < 0) : -1;
+        return list && at >= 0 ? { ...list, messages: list.messages.map((m, i) => (i === at ? { ...m, content } : m)) } : list;
+    });
+}
+
 function requestStop(deps: ChatStreamDeps, sessionId: string, run: Run): void {
     deps.client.cancelChat(sessionId).catch((err: unknown) => {
         if (!isCurrent(sessionId, run)) return;
@@ -236,6 +244,10 @@ async function follow(deps: ChatStreamDeps, sessionId: string, run: Run, stream:
                 stopAwaitingReply(sessionId);
                 update(sessionId, run, openTurn);
                 if (run.stopRequested) requestStop(deps, sessionId, run);
+            }
+            if (event.type === 'token_removed') {
+                if (event.text) showWithoutToken(deps.queryClient, sessionId, event.text);
+                continue;
             }
             if (event.type === 'done' || event.type === 'error') expirePendingPrompts(sessionId);
             if (event.type === 'done' && typeof event.message_id === 'number') run.replyId = event.message_id;

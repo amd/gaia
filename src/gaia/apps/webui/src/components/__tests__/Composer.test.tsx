@@ -3,16 +3,17 @@
 
 import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { useState } from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Composer, MAX_MESSAGE_CHARS } from '../Composer';
 import { useAttachments } from '../../hooks/useAttachments';
 import * as api from '../../services/api';
+import { useSkillDialogStore } from '../../stores/skillDialogStore';
 
 vi.mock('../../services/api');
 
 const mockedApi = vi.mocked(api);
 
-function Harness({ initial = '', streaming = false, disabledReason = null as string | null, onSubmit = vi.fn(), onStop = vi.fn() }) {
+function Harness({ initial = '', streaming = false, disabledReason = null as string | null, starting = false, creatingChat = false, onSubmit = vi.fn(), onStop = vi.fn() }) {
     const [value, setValue] = useState(initial);
     const attachments = useAttachments();
     return (
@@ -23,6 +24,8 @@ function Harness({ initial = '', streaming = false, disabledReason = null as str
             onStop={onStop}
             streaming={streaming}
             disabledReason={disabledReason}
+            starting={starting}
+            creatingChat={creatingChat}
             attachments={attachments}
         />
     );
@@ -170,6 +173,31 @@ describe('Composer file shelf', () => {
         const { container } = render(<Harness disabledReason="Starting" />);
         fireEvent.drop(container.querySelector('.composer')!, { dataTransfer: { files: [new File(['x'], 'a.txt')] } });
         expect(mockedApi.uploadFile).not.toHaveBeenCalled();
+    });
+
+    describe('a dropped skill', () => {
+        const drop = (container: HTMLElement) => {
+            const files = [new File(['x'], 'tracker.zip'), new File(['x'], 'notes.txt')];
+            fireEvent.drop(container.querySelector('.composer')!, {
+                dataTransfer: { files, items: files.map(() => ({ kind: 'file', webkitGetAsEntry: () => null })) },
+            });
+        };
+        beforeEach(() => useSkillDialogStore.setState({ view: null, waiting: [], filesOn: true }));
+        afterEach(() => useSkillDialogStore.setState({ view: null, waiting: [], filesOn: null }));
+
+        it('opens for review, and only the other files are attached', () => {
+            mockedApi.uploadFile.mockResolvedValue({ url: '/api/files/uploads/x' } as Awaited<ReturnType<typeof api.uploadFile>>);
+            drop(render(<Harness />).container);
+            expect(useSkillDialogStore.getState().view).toMatchObject({ kind: 'add', file: { name: 'tracker.zip' } });
+            expect(mockedApi.uploadFile.mock.calls.map(([file]) => file.name)).toEqual(['notes.txt']);
+        });
+
+        it.each([{ disabledReason: 'Read only' }, { starting: true }, { creatingChat: true }])('is left alone while the box takes no files (%o)', (state) => {
+            drop(render(<Harness {...state} />).container);
+            expect(useSkillDialogStore.getState().view).toBeNull();
+            expect(mockedApi.uploadFile).not.toHaveBeenCalled();
+            if ('creatingChat' in state) expect(screen.getByText('Wait for the chat to open, then add your files.')).toBeVisible();
+        });
     });
 
     it('keeps a batch compact and lets the user check every file before sending', async () => {
@@ -495,6 +523,15 @@ describe('Composer paste', () => {
         fireEvent.change(screen.getByLabelText('Message'), { target: { value: `${text}\nWhat changed?` } });
         fireEvent.click(screen.getByRole('button', { name: 'Attach as a text file' }));
         expect(screen.getByLabelText('Message')).toHaveValue('What changed?');
+    });
+
+    it('does not offer a file for a large paste that may hold a token', () => {
+        render(<Harness />);
+        const text = [...Array.from({ length: 40 }, (_, i) => `line ${i}`), 'token: Zq81LmPx77RtYv02KdHs94Wb'].join('\n');
+        paste([{ kind: 'string', type: 'text/plain' }], text);
+        fireEvent.change(screen.getByLabelText('Message'), { target: { value: text } });
+        expect(screen.queryByRole('button', { name: 'Attach as a text file' })).not.toBeInTheDocument();
+        expect(screen.getByLabelText('Message')).toHaveValue(text);
     });
 
     it('keeps a large paste in the message when requested', () => {

@@ -18,6 +18,7 @@ import type {
     UserInputRequest,
 } from './client.types';
 import { GaiaApiError } from './errors';
+import type { SkillsClient } from './skills';
 
 /** What a test scripts the fake PC with. */
 export interface FakeClientData {
@@ -33,6 +34,8 @@ export interface FakeClientData {
     status?: SystemStatus;
     sessionEvents?: unknown[];
     goals?: Goal[] | Error;
+    /** The added-skill calls a test scripts; any other fails the test that makes it. */
+    skills?: Partial<SkillsClient>;
 }
 
 /** The client a test drives, with what it was asked to do. */
@@ -42,6 +45,13 @@ export interface FakeGaiaClient extends GaiaClient {
     readonly cancelled: string[];
     readonly confirmations: ToolConfirmRequest[];
     readonly answers: UserInputRequest[];
+}
+
+function fakeSkills(scripted: Partial<SkillsClient> = {}): SkillsClient {
+    return new Proxy({ listAdded: async () => ({ skills: [] }), ...scripted } as unknown as SkillsClient, {
+        get: (calls, name: keyof SkillsClient) =>
+            calls[name] ?? (() => Promise.reject(new GaiaApiError(501, `This fake client has no skills.${String(name)}`))),
+    });
 }
 
 /** A GaiaClient over in-memory data, for tests only; the app never ships it. */
@@ -150,5 +160,6 @@ export function createFakeClient(data: FakeClientData = {}): FakeGaiaClient {
             if (!data.status) throw new GaiaApiError(503, 'This fake client was given no system status.');
             return data.status;
         },
+        skills: fakeSkills(data.skills),
     };
 }

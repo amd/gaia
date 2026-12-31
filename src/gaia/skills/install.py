@@ -42,9 +42,10 @@ import os
 import shutil
 import tempfile
 import zipfile
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Iterator, Optional
 
 from gaia.hub.catalog import Fetcher, core_satisfies, get_hub_base_url
 from gaia.logger import get_logger
@@ -98,6 +99,48 @@ Confirmer = Callable[[str], bool]
 
 class SkillInstallError(SkillError):
     """An install was refused, or could not complete."""
+
+
+def forget_replaced(lock: SkillLock, entry: LockEntry) -> None:
+    """Sign *entry*'s skill out and delete its activity: another one takes its name.
+
+    Saves *lock*.
+
+    Raises:
+        SkillInstallError: a token or sign-in file couldn't be deleted, so the skill
+            must stay.
+    """
+    from gaia.connectors.errors import ConnectorsError
+    from gaia.skills.activity import forget
+    from gaia.skills.setup import sign_out
+
+    stays = f"The '{entry.name}' you have was not replaced"
+    try:
+        held = sign_out(lock, entry)
+    except ConnectorsError as exc:
+        raise SkillInstallError(
+            f"{stays}: its saved tokens couldn't be deleted. {exc}"
+        ) from exc
+    root = lock.save().parent
+    if held:
+        raise SkillInstallError(
+            f"{stays}. GAIA forgot its tokens but couldn't delete its sign-in at "
+            f"{held}. Close the program using it, then try again."
+        )
+    forget(root, entry.name)
+
+
+def sign_out_replaced(skills_root: Path, entry: LockEntry) -> None:
+    """:func:`forget_replaced` for *entry*, ending a sign-in of it under way here first.
+
+    One under way in another process ends itself once the record is another skill's.
+    """
+    from gaia.skills.setup import runs
+
+    if entry.setup:
+        runs.stop_sign_ins(skills_root, entry.name)
+    with SkillLock.locked(skills_root) as lock:
+        forget_replaced(lock, lock.get(entry.name) or entry)
 
 
 class SkillBundleMismatchError(SkillValidationError):
@@ -196,7 +239,8 @@ def install_skill(
 
     Raises:
         SkillInstallError: the install was refused (tier opt-in missing, a
-            dangerous grant declined, or the skill is already installed).
+            dangerous grant declined, the skill is already installed, or the sign-in
+            of a skill added from elsewhere can't be deleted to replace it).
         SkillPermissionError: a permission is un-bridged or above the ceiling.
         SkillSignatureError: a present signature does not verify.
         SkillNotFoundError: no published version satisfies the pin.
@@ -221,6 +265,10 @@ def install_skill(
                 "the existing copy. Load that copy to use its instructions."
             ),
         )
+
+    if previous is not None and previous.source != SOURCE_HUB:
+        # It deletes that skill's sign-in and the level the person set.
+        require_user_terminal("gaia skill install --force")
 
     remote = fetch_skill_manifest(name, base_url=base_url, fetcher=fetcher)
     version = remote.resolve(spec)
@@ -352,6 +400,11 @@ def install_skill(
             # not the ones in the archive. `gaia skill lock` compares against this.
             installed_digest = content_digest(staged)
 
+            if previous is not None and previous.source != SOURCE_HUB:
+                from gaia.skills.setup import runs
+
+                if previous.setup:
+                    runs.stop_sign_ins(destination_root, name)
             with SkillLock.locked(destination_root) as lock:
                 if target.exists() and not force:
                     raise SkillInstallError(
@@ -364,8 +417,12 @@ def install_skill(
                         ),
                     )
                 previous = lock.get(name) or previous
+                replaces_other = previous is not None and previous.source != SOURCE_HUB
                 _swap_in(staged, target, retired)
                 try:
+                    if previous is not None and replaces_other:
+                        forget_replaced(lock, previous)
+                        lock.forget(name)
                     lock.record(
                         LockEntry(
                             name=name,
@@ -418,6 +475,63 @@ def _staging_dir(destination_root: Path, name: str) -> Path:
     parent = destination_root / STAGING_DIRNAME
     parent.mkdir(parents=True, exist_ok=True)
     return Path(tempfile.mkdtemp(prefix=f"{name}.", dir=parent))
+
+
+@contextmanager
+def replacing(target: Path) -> Iterator[None]:
+    """Empty *target* for new contents; if the block fails, its old ones come back.
+
+    The folder itself stays: on Windows it can't be moved or deleted while a sign-in
+    of the skill runs in it.
+
+    Raises:
+        SkillInstallError: something in it is in use, so nothing was moved.
+    """
+    staging = _staging_dir(target.parent, target.name)
+    retired = staging / "replaced"
+    failed = staging / "failed"
+    retired.mkdir()
+    failed.mkdir()
+    emptied = done = False
+    try:
+        try:
+            _move_contents(target, retired)
+        except OSError as exc:
+            raise SkillInstallError(
+                f"Could not replace {target}: {exc}. Close anything using files in it "
+                "(an editor, a running tool), then try again."
+            ) from exc
+        emptied = True
+        yield
+        done = True
+    except BaseException as exc:
+        try:
+            # Until the folder was emptied, what is still in it is the old skill's.
+            if emptied:
+                _move_contents(target, failed)
+            _move_contents(retired, target)
+        except OSError as undo_exc:
+            if isinstance(exc, Exception):
+                raise SkillInstallError(
+                    f"{exc} Putting the previous copy back also failed ({undo_exc}); "
+                    f"it is kept at {retired}. Move it back to {target}."
+                ) from exc
+        raise
+    finally:
+        _remove_staging(staging, target, retired, not done and any(retired.iterdir()))
+
+
+def _move_contents(source: Path, target: Path) -> None:
+    """Move everything in *source* to *target*, or nothing."""
+    names = [child.name for child in sorted(source.iterdir())]
+    try:
+        for name in names:
+            replace_retrying(source / name, target / name)
+    except BaseException:
+        for name in names:
+            if (target / name).exists() and not (source / name).exists():
+                replace_retrying(target / name, source / name)
+        raise
 
 
 def _swap_in(staged: Path, target: Path, retired: Path) -> None:
@@ -745,7 +859,8 @@ def remove_skill(name: str, *, manager: Optional[SkillManager] = None) -> Remove
 
     Raises:
         SkillNotFoundError: nothing of that name is installed in the user root.
-        SkillInstallError: the skill exists but lives in a read-only root.
+        SkillInstallError: the skill exists but lives in a read-only root, or a token
+            it has saved couldn't be deleted.
         SkillValidationError: ``name`` is not a bare skill name — ``.``, ``..``
             and absolute paths all resolve to a real directory outside the root.
     """
@@ -778,6 +893,18 @@ def remove_skill(name: str, *, manager: Optional[SkillManager] = None) -> Remove
 
     with SkillLock.locked(root) as lock:
         entry = lock.get(name)
+        if entry is not None:
+            from gaia.connectors.errors import ConnectorsError
+            from gaia.skills.setup import forget_tokens
+
+            # First: a token left behind would outlive the only thing that lists it.
+            try:
+                forget_tokens(entry)
+            except ConnectorsError as exc:
+                raise SkillInstallError(
+                    f"'{name}' was not removed: its saved tokens couldn't be deleted. "
+                    f"{exc}"
+                ) from exc
         # One rename takes the whole folder or none of it; rmtree alone can
         # stop halfway on a file another program holds open (Windows).
         retired = _move_aside_for_removal(root, name, target)
@@ -794,6 +921,9 @@ def remove_skill(name: str, *, manager: Optional[SkillManager] = None) -> Remove
             retired,
             exc,
         )
+    from gaia.skills.activity import forget
+
+    forget(root, name)
     resolver.reload()
     log.info("Removed skill '%s' from %s", name, target)
 

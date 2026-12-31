@@ -26,6 +26,9 @@ constexpr const char* kPathAccessPrompt = "allow_path_access";
 /// "content", "append"?, "new_line"?}]}`. Its own name, so a client that can't list them shows them raw.
 constexpr const char* kWriteFilesPrompt = "write_files";
 
+/// The card a skill's step waits on when its service signed the person out: {"skill"}.
+constexpr const char* kSkillSignInPrompt = "skill_sign_in";
+
 /// The call an approval card names. A skill tool that said what its card shows is named as its own
 /// (`calendar/create_calendar_event`), with those arguments; any other call is named as it is.
 struct CardCall {
@@ -63,6 +66,9 @@ GAIA_API std::string toolRisk(const std::string& tool);
 
 /// What an "always" answer covers, as a card's `always_scope` says it, from its grant key.
 GAIA_API std::string grantLabel(const std::string& key);
+
+/// The same for an "always" that covers only the exact call on the card.
+GAIA_API std::string exactAnswerLabel(const std::string& tool, const json& args);
 
 /// The one-line `narration` of a tool_call event, "" for a tool with none.
 GAIA_API std::string toolNarration(const std::string& tool, const json& args);

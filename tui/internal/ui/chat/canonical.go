@@ -29,7 +29,9 @@ type questionFailedMsg struct{ err error }
 type confirmActionResultMsg struct {
 	Action   string
 	Approved bool
-	err      error
+	// notKept is why an answer meant for every chat covers this call only.
+	notKept error
+	err     error
 }
 
 // modelSwitchRecorder is a transport whose respawned agent must keep a
@@ -96,6 +98,7 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 			// Replaced too: what a respawned build offers is what it says now.
 			m.permissionModes = e.PermissionModes
 			m.commandsAsk = e.CommandsAsk
+			m.chatSkillLevels = e.Capabilities != nil && e.Capabilities.SkillAccess.ChatLevels
 			if e.LemonadeReachable != nil {
 				m.lemonadeKnown = true
 				m.lemonadeUp = *e.LemonadeReachable
@@ -202,6 +205,7 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 			m.question = nil
 		}
 		m.phase = modelPhase{}
+		m.noteSkillNotDone(e.Skill)
 		if e.Tool == planTool {
 			// Its call drew no row, so there is none to close; a refusal goes to the model.
 			break
@@ -273,14 +277,18 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 		cm := components.NewConfirmationModel(e.RunID, e.Action, e.Summary, e.ConfirmURL).
 			WithRisk(e.Risk).
 			WithRerunQuestion(e.RerunQuestion).
-			WithFullSummary(e.FullSummary)
+			WithFullSummary(e.FullSummary).
+			WithWords(e.InWords).
+			WithSkill(e.Skill)
 		if m.canRespondToPermission() {
 			var scope, changes string
 			if !e.NeedsPerson && strings.TrimSpace(e.AlwaysScope) != "" {
 				scope = grantShown(e.AlwaysLabel, e.AlwaysScope)
 				changes = e.ChangesScope
 			}
-			cm = cm.WithLiveChannel(e.ConfirmID, scope).WithChangesScope(changes)
+			_, keeps := m.client.(client.SkillManager)
+			cm = cm.WithLiveChannel(e.ConfirmID, scope).WithChangesScope(changes).
+				WithEveryChat(keeps && !e.AlwaysExact)
 		}
 		cm.SetModeHint(m.permissionModeHint())
 		cm.SetWidth(m.cardWidth())
@@ -581,6 +589,9 @@ func (m ChatModel) resolveConfirmationDecision(msg components.ConfirmationDecide
 	m.updateViewport()
 
 	if msg.Deliverable {
+		if msg.EveryChat {
+			return m, m.keepThenAllow(msg)
+		}
 		return m, m.respondToolPermission(msg)
 	}
 	if msg.ConfirmURL == "" {
@@ -651,6 +662,12 @@ func confirmationOutcomeText(msg components.ConfirmationDecidedMsg) (text string
 		return "approved this session — '" + clean(msg.AlwaysScope) + "'", true
 	case msg.Always:
 		return "approved — '" + clean(msg.AlwaysScope) + "' won't ask again this session", true
+	case msg.EveryChat:
+		return "approved — '" + clean(msg.Skill.AlwaysLabel) + "' won't ask again in any chat", true
+	case msg.Skill.SignIn && msg.Approved:
+		return "signed in", true
+	case msg.Skill.SignIn:
+		return "skipped by you", false
 	case msg.Approved && (msg.Deliverable || msg.ConfirmURL != ""):
 		return "approved", true
 	case msg.Approved:

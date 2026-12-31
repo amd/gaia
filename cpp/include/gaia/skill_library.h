@@ -153,6 +153,19 @@ public:
     void setAvailabilityCheck(AvailabilityCheck check) { availability_ = std::move(check); }
     std::string unavailableReason(const Skill& skill) const { return availability_ ? availability_(skill) : ""; }
 
+    /// How a skill stands for this chat: hidden from the model (turned off), or offered
+    /// with a note the catalog and list_skills show beside it.
+    struct Standing {
+        bool hidden = false;
+        std::string note;
+        /// Hidden because the person turned it off: the prompt gives its name, and nothing else of it.
+        bool off = false;
+    };
+    /// Unset = every skill offered as it is. Must not throw.
+    using StandingResolver = std::function<Standing(const Skill& skill)>;
+    void setStandingResolver(StandingResolver resolver) { standing_ = std::move(resolver); }
+    Standing standingOf(const Skill& skill) const { return standing_ ? standing_(skill) : Standing{}; }
+
     /// loadFull with the learned changes applied: what the model is given. A
     /// skill held in the prompt is resolved again each time the prompt is built.
     /// `applied` receives how many changes took effect.
@@ -273,6 +286,7 @@ private:
     std::vector<std::string> shadowed_;
     BodyResolver resolver_;
     AvailabilityCheck availability_;
+    StandingResolver standing_;
     std::function<bool()> toolRunnerCheck_;
     Skill checkedPromptSkill(const std::string& name, const Skill& meta) const;
     Skill loadIntoPrompt(const std::string& name, const Skill& meta, bool userPin);

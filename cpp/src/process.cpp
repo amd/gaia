@@ -33,6 +33,7 @@
 #       define NOMINMAX
 #   endif
 #   include <windows.h>
+#   include <winioctl.h>
 #   include <direct.h>
 #   include <fcntl.h>
 #   include <io.h>
@@ -91,6 +92,43 @@ void observe(const OutputObserver* observer, const char* data, size_t size) {
 // Commands, folders and file names are UTF-8 strings; Windows takes them wide.
 using detail::narrow;
 using detail::widen;
+#endif
+
+#ifdef _WIN32
+/// `command` for cmd.exe with each `python3` it starts written as `python` (a command) instead.
+/// cmd.exe has no functions, and a python3.bat would end the line it is on. It stops at the first program that could change PATH, such as a
+/// virtual environment's activate.bat: what comes after may mean another Python.
+std::string withPython3As(const std::string& command, const std::string& python) {
+    static const std::string kName = "python3";
+    std::string out;
+    bool starts = true, quoted = false;  // whether a program's name can stand here
+    for (size_t i = 0; i < command.size();) {
+        const char c = command[i];
+        if (starts && !std::strchr(" \t\r\n&|@(", c) && detail::lowerAscii(command.substr(i, kName.size())) != kName) {
+            const std::string word = detail::lowerAscii(command.substr(i, command.find_first_of(" \t\r\n&|<>()", i) - i));
+            static const std::set<std::string> kLeavePath = {"cd", "chdir", "echo", "dir", "type", "mkdir", "python", "py"};
+            if (!kLeavePath.count(word)) return out + command.substr(i);
+        }
+        if (starts && detail::lowerAscii(command.substr(i, kName.size())) == kName) {
+            size_t end = i + kName.size();
+            if (detail::lowerAscii(command.substr(end, 4)) == ".exe") end += 4;
+            if (end == command.size() || std::strchr(" \t\r\n&|<>)", command[end])) {
+                out += python;
+                i = end;
+                starts = false;
+                continue;
+            }
+        }
+        if (c == '\n') starts = true, quoted = false;
+        else if (c == '"') quoted = !quoted, starts = false;
+        else if (quoted) starts = false;
+        else if (c == '|' || (c == '&' && (i == 0 || command[i - 1] != '>'))) starts = true;  // not 2>&1
+        else if (c == '^' && i + 1 < command.size()) out += command[i++], starts = false;
+        else if (c != ' ' && c != '\t' && c != '@' && c != '(') starts = false;
+        out += command[i++];
+    }
+    return out;
+}
 #endif
 
 /// Up to `size` bytes from `stream`; 0 at its end or on a failed or cancelled read.
@@ -1312,10 +1350,16 @@ struct ShellSession::Impl {
             // bash lists its own exported variables; another sh needs awk, whose ENVIRON gives
             // NUL-delimited records (`env` output cannot be parsed unambiguously, see parseEnvRecordsNul).
             // The command ran in this shell, so the loop reads lines and never relies on IFS.
-            s << "__gaia_env() {\n"
+            // The names go through the file, not $(...): a fork takes seconds where antivirus scans each
+            // process, and after the command it counts against the command's own time limit.
+            s << "__gaia_names() {\n"
+                 "  [ -z \"${BASH_VERSION:-}\" ] || eval 'compgen -e >| \"$1\"; __gaia_ks=(); "
+                 "while IFS= read -r __gaia_k; do __gaia_ks+=(\"$__gaia_k\"); done < \"$1\"'\n"
+                 "}\n"
+                 "__gaia_env() {\n"
                  "  if [ -n \"${BASH_VERSION:-}\" ]; then\n"
-                 "    eval 'while IFS= read -r __gaia_k; do printf \"%s=%s\\0\" \"$__gaia_k\" \"${!__gaia_k}\"; done "
-                 "<<< \"$(compgen -e)\"'\n"
+                 "    eval 'for __gaia_k in \"${__gaia_ks[@]}\"; do printf \"%s=%s\\0\" \"$__gaia_k\" "
+                 "\"${!__gaia_k}\"; done'\n"
                  "  else\n"
                  "    awk 'BEGIN { for (k in ENVIRON) printf \"%s=%s%c\", k, ENVIRON[k], 0 }'\n"
                  "  fi\n"
@@ -1326,7 +1370,29 @@ struct ShellSession::Impl {
             }
             s << "cd " << posixQuote(genericPath(cwd)) << " || exit 127\n";
             if (!baselineFile.empty()) {
-                s << "__gaia_env > " << posixQuote(genericPath(baselineFile)) << " 2>/dev/null\n";
+                const std::string file = posixQuote(genericPath(baselineFile));
+                s << "{ __gaia_names " << file << "; __gaia_env >| " << file << "; } 2>/dev/null\n";
+            }
+            if (const std::string python = pythonForStoreStub(); !python.empty()) {
+                // The session may have turned on a virtual environment, or put a python3 of its own on PATH.
+                s << "__gaia_path=$PATH\n"
+                     "python3() {\n"
+                     "  if [ \"$PATH\" != \"$__gaia_path\" ]; then\n"
+                     "    local IFS=: __gaia_d= __gaia_p= __gaia_store=\n"
+                     "    for __gaia_d in $PATH; do\n"
+                     "      case \"$__gaia_d\" in */[Ww]indows[Aa]pps | */[Ww]indows[Aa]pps/) __gaia_store=1; continue ;; esac\n"
+                     "      if [ -z \"$__gaia_store\" ] && [ -f \"$__gaia_d/python3\" ] && [ -x \"$__gaia_d/python3\" ]; then\n"
+                     "        command python3 \"$@\"; return\n"
+                     "      fi\n"
+                     "      if [ -z \"$__gaia_p\" ] && [ -f \"$__gaia_d/python\" ] && [ -x \"$__gaia_d/python\" ]; then\n"
+                     "        __gaia_p=$__gaia_d/python\n"
+                     "      fi\n"
+                     "    done\n"
+                     "    unset IFS\n"
+                     "    if [ -n \"$__gaia_p\" ]; then \"$__gaia_p\" \"$@\"; return; fi\n"
+                     "  fi\n"
+                     "  command " << python << " \"$@\"\n"
+                     "}\n";
             }
             for (const auto& name : unset) {
                 if (!isValidEnvName(name) || scoped.count(name)) continue;
@@ -1346,8 +1412,10 @@ struct ShellSession::Impl {
 #else
             const char* where = "pwd";
 #endif
+            const std::string file = posixQuote(genericPath(stateFile));
+            s << "__gaia_names " << file << " 2>/dev/null\n";
             s << "{ " << where << "; printf '%s\\n' " << posixQuote(kEnvMarker)
-              << "; __gaia_env; } > " << posixQuote(genericPath(stateFile)) << " 2>/dev/null\n";
+              << "; __gaia_env; } >| " << file << " 2>/dev/null\n";
             s << "exit $__gaia_rc\n";
         } else {
             s << "@echo off\r\n";
@@ -1381,6 +1449,19 @@ struct ShellSession::Impl {
         }
         return s.str();
     }
+
+#ifdef _WIN32
+    /// `command` with its `python3` naming one that runs.
+    std::string forCmd(const std::string& command) const {
+        std::string path = getEnvVar("PATH");
+        for (const auto& kv : overrides) {
+            if (_stricmp(kv.first.c_str(), "PATH") == 0) path = kv.second;
+        }
+        // By full path: cmd.exe would run a python.bat in the working folder first.
+        const std::string python = pythonForStoreStub(true, path);
+        return python.empty() ? command : withPython3As(command, python);
+    }
+#endif
 
     /// Forget variables a batch script cannot carry: after a quote or a line
     /// break, the rest of the value in `set "K=V"` would run as a command.
@@ -1602,7 +1683,7 @@ ProcessResult ShellSession::run(const std::string& command,
     // To bash `2>nul` names a file, and Windows won't let anyone delete one called nul.
     const std::wstring dirBefore = impl_->posixScript ? nativeSessionDir(impl_->cwd) : std::wstring();
     const bool nulBefore = !reservedNulFile(dirBefore).empty();
-    if (impl_->posixScript) script = rewriteCmdNullRedirects(command);
+    script = impl_->posixScript ? rewriteCmdNullRedirects(command) : impl_->forCmd(command);
 #endif
     result = runSessionScript(build, impl_->posixScript, impl_->shell, script, timeoutMs, maxOutputBytes,
                               maxTailBytes, state, &baseline);
@@ -1757,13 +1838,10 @@ std::string findProgramOnPath(const std::string& program) {
     return all.empty() ? std::string() : all.front();
 }
 
-std::vector<std::string> findProgramsOnPath(const std::string& program) {
+namespace {
+std::vector<std::string> findProgramsIn(const std::string& program, const std::wstring& path) {
     std::vector<std::string> found;
-    if (program.empty() || program.find_first_of("\\/:\"") != std::string::npos) return found;
-    const DWORD size = GetEnvironmentVariableW(L"PATH", nullptr, 0);
-    if (size == 0) return found;
-    std::wstring path(size, L'\0');
-    path.resize(GetEnvironmentVariableW(L"PATH", path.data(), size));
+    if (path.empty() || program.empty() || program.find_first_of("\\/:\"") != std::string::npos) return found;
     std::vector<std::wstring> names;
     if (program.find('.') != std::string::npos) {
         names.push_back(widen(program));
@@ -1791,6 +1869,60 @@ std::vector<std::string> findProgramsOnPath(const std::string& program) {
     }
     return found;
 }
+}  // namespace
+
+std::vector<std::string> findProgramsOnPath(const std::string& program) {
+    const DWORD size = GetEnvironmentVariableW(L"PATH", nullptr, 0);
+    if (size == 0) return {};
+    std::wstring path(size, L'\0');
+    path.resize(GetEnvironmentVariableW(L"PATH", path.data(), size));
+    return findProgramsIn(program, path);
+}
+
+namespace {
+// Whether `path` is the Windows shortcut that only opens the Store; a Python installed from the Store
+// has a shortcut of the same kind that names the real program.
+bool opensTheStore(const std::string& path) {
+    HANDLE file = CreateFileW(widen(path).c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                              OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    std::vector<char> data(MAXIMUM_REPARSE_DATA_BUFFER_SIZE);
+    DWORD got = 0;
+    const BOOL read = DeviceIoControl(file, FSCTL_GET_REPARSE_POINT, nullptr, 0, data.data(),
+                                      static_cast<DWORD>(data.size()), &got, nullptr);
+    CloseHandle(file);
+    if (!read) return false;
+    const std::wstring name = L"AppInstallerPythonRedirector.exe";
+    const char* wanted = reinterpret_cast<const char*>(name.data());
+    const auto end = data.begin() + got;
+    return std::search(data.begin(), end, wanted, wanted + name.size() * sizeof(wchar_t)) != end;
+}
+}  // namespace
+
+std::string pythonForStoreStub(bool fullPath, const std::string& path) {
+    const std::wstring folders = widen(path.empty() ? getEnvVar("PATH") : path);
+    const auto first = [&folders](const char* program) {
+        const auto all = findProgramsIn(program, folders);
+        return all.empty() ? std::string() : all.front();
+    };
+    const auto quoted = [](std::string program) {
+        for (size_t at = 0; (at = program.find('%', at)) != std::string::npos; at += 2) program.insert(at, "%");
+        return "\"" + program + "\"";
+    };
+    const std::string python3 = first("python3");
+    if (python3.empty() || !opensTheStore(python3)) return "";
+    // By name, so a virtual environment the session turned on is the one that runs.
+    const std::string python = first("python");
+    if (!python.empty() && !opensTheStore(python)) {
+        if (!fullPath) return "python";
+        // A batch file in Python's place (pyenv has one) would end the line it is on.
+        const std::string ext = detail::lowerAscii(python.substr(python.size() - 4));
+        return ext == ".exe" || ext == ".com" ? quoted(python) : "";
+    }
+    const std::string launcher = first("py");
+    if (launcher.empty()) return "";
+    return (fullPath ? quoted(launcher) : "py") + " -3";
+}
 
 std::string systemProgramPath(const std::string& relative) {
     wchar_t systemDir[MAX_PATH];
@@ -1803,6 +1935,7 @@ std::string systemProgramPath(const std::string& relative) {
 }
 #else
 std::string shellHomeFallback() { return ""; }
+std::string pythonForStoreStub(bool, const std::string&) { return ""; }
 std::string findProgramOnPath(const std::string&) { return ""; }
 std::vector<std::string> findProgramsOnPath(const std::string&) { return {}; }
 std::string systemProgramPath(const std::string&) { return ""; }

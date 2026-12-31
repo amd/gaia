@@ -1496,6 +1496,22 @@ Deleting a chat deletes its copies.
     ```
   </Accordion>
 
+  <Accordion title="Tokens pasted in chat">
+    While an added skill's setup waits for a token, `POST /api/chat/send` takes a
+    token out of the message before it is stored, logged or sent to a model. The
+    token goes to that skill's setup and a marker takes its place. The stream then
+    starts with `token_removed`, whose `text` is the message as saved, so a client
+    can replace the one on screen.
+
+    422 means the message was neither stored nor sent: GAIA can't tell whether it
+    holds a token, more than one step waits for one, the message holds several, or
+    setup couldn't take it. A token already taken is removed again when the same
+    message is sent twice. `POST
+    /api/chat/followup` answers 409 to a message with a token, so it goes out as its
+    own message. With no setup waiting, messages are left as typed. The terminal
+    asks `POST /daemon/v1/skills/pasted-token` before it sends a line.
+  </Accordion>
+
   <Accordion title="GET /api/chat/active">
     Chats with a turn in flight — a run continues server-side after the user
     navigates away, so this (not an open SSE connection) is the source of
@@ -1554,7 +1570,7 @@ Deleting a chat deletes its copies.
     Answer a mid-run `needs_input` question from the agent. Tries an
     in-process agent first, then an email-relay run blocked on the sidecar's
     own query loop; a session with neither pending is a 404, never a silent
-    no-op accept.
+    no-op accept. A token in the answer is handled as in `POST /api/chat/send`.
   </Accordion>
 
   <Accordion title="POST /api/chat/followup">
@@ -2001,6 +2017,17 @@ agent at once, so they take effect on its next step.
     The agent's path validator then refuses everything under it, even inside a
     wider grant and under full access, and never offers it as an approval,
     until it is added back.
+  </Accordion>
+
+  <Accordion title="GET /api/sessions/{session_id}/environment/skills">
+    The added skills this chat has set to a level of its own:
+    `{"session_id", "skill_levels": {name: level}}`.
+  </Accordion>
+
+  <Accordion title="PUT /api/sessions/{session_id}/environment/skills">
+    Turn an added skill off or make it read-only for this chat, from its next
+    command: `{"skill", "level"}`. `level` null goes back to the skill's own level.
+    A chat can only lower a skill, never raise it above its own level.
   </Accordion>
 
   <Accordion title="PUT /api/sessions/{session_id}/environment/internet">
@@ -4405,9 +4432,9 @@ input or output count is counted in `uncounted` rather than as zero.
   <Accordion title="POST /api/skills/link/preview">
     List and audit the skills behind a pasted link without installing any.
     Body: `{"url"}`. Returns `{"link", "source", "pin", "warning", "skills":
-    [{"name", "description", "path", "has_code", "permissions",
-    "permissions_unreadable", "verdict", "findings", "installed", "update",
-    "error"}]}`. `permissions` lists what the skill declares it may do as
+    [{"name", "description", "path", "has_code", "version", "permissions",
+    "permissions_unreadable", "verdict", "findings", "installed",
+    "installed_version", "installed_from", "update", "error"}]}`. `permissions` lists what the skill declares it may do as
     `[{"grant", "text"}]` — the raw grant (`network:read:*.example.com`) and a
     plain-language sentence. `permissions_unreadable` is true when they could
     not be parsed, so an empty list means unknown, not none. `pin` is
@@ -4428,10 +4455,136 @@ input or output count is counted in `uncounted` rather than as zero.
     that code runs with this user's permissions.
   </Accordion>
 
+  <Accordion title="POST /api/skills/package/preview">
+    The same, for a zip or folder the user has. Multipart form: `file`, the
+    dropped zip (up to 100 MB), or `path`, the full path of a zip, skill folder
+    or `SKILL.md` on the PC running GAIA. Returns what the link preview returns.
+    **422** with `{"status": "not_a_skill", "message"}` when it holds no skill,
+    so an app can try a dropped file here before treating it as a document;
+    **400** when it is locked with a password or can't be unpacked safely;
+    **403** for `path` unless the request comes from that PC. A paired phone
+    sends `file`. Each skill also carries `safety` (see below), a `check_id` while
+    the chat's model is still reading it, and `untested` for a kind of package GAIA
+    hasn't tested. **403** with `{"status": "skill_files_off", "message"}` while
+    adding from a file is off, and for any caller but this PC or an allowed paired
+    phone, as on every package route. **503** when Lemonade's model list is needed to
+    tell whether the reviewing model is hosted and can't be read.
+  </Accordion>
+
+  <Accordion title="GET /api/skills/package/checks/{check_id}">
+    How the review of a previewed package is going: `{"check_id", "done",
+    "safety"}`. `safety` holds `result` (`passed`, `review` or `blocked`), `why`,
+    `detail`, `scripted_notes`, `concerns`, `commands`, `unsorted`, the `model` that
+    read the files and whether it is `hosted`. **404** once GAIA has forgotten it.
+  </Accordion>
+
+  <Accordion title="GET /api/skills/package/reviewer">
+    Which model will read a skill's files if one is dropped now: `{"model",
+    "hosted"}`. **503** as for the preview.
+  </Accordion>
+
+  <Accordion title="GET /api/skills/files">
+    Whether adding a skill from a file is on: `{"enabled"}`.
+  </Accordion>
+
+  <Accordion title="PUT /api/skills/files">
+    Turn adding a skill from a file on or off: `{"enabled"}`. Saves `skill_files`.
+  </Accordion>
+
+  <Accordion title="POST /api/skills/package/add">
+    Add what the preview showed. Form: the same `file` or `path`, its `pin`,
+    and optionally `names` and `replace` (both repeatable) and `allow_code`.
+    A file or folder of the same name, apart from a version or copy mark
+    (`tracker.zip`, `tracker-1.2.zip`), updates the skill added from it and keeps the
+    access level the user chose. A skill of the same name from somewhere else is kept
+    and listed in `failed` unless `replace` names it; the new one then starts
+    `read-only` with its setup open, and the old one's kept answers, saved tokens
+    and the sign-in files its setup created are deleted. `allow_code` turns on the code
+    of a skill that passed the safety check; any other is added with its code off. Returns `{"added": [...],
+    "failed": {name: reason}}`. **409** when the file changed since the preview,
+    **403** unless it comes from this PC or an allowed paired phone. The
+    daemon serves the link and package routes to the terminal app under
+    `/daemon/v1/skills`.
+  </Accordion>
+
   <Accordion title="DELETE /api/skills/{name}">
     Remove a skill from `~/.gaia/skills`. Returns `{"removed"}`. **404** when
     no such skill is installed, **400** for a skill that ships with GAIA,
-    **403** unless the request comes from the PC running GAIA.
+    **403** unless the request comes from the PC running GAIA or an allowed paired
+    phone. The skill's saved tokens and activity go with it.
+  </Accordion>
+
+  <Accordion title="GET /api/skills/added">
+    Every added skill with whether it works: `{"skills": [{"name", "status",
+    "detail", "level", "checked_at"}], "agent"}`. `agent` is the one chats run on; only
+    `gaiacpp` holds a skill to its level. Runs nothing. This route and the ones below
+    answer the PC running GAIA and an allowed paired phone.
+  </Accordion>
+
+  <Accordion title="GET /api/skills/{name}/access">
+    What an added skill may do: its `level` (`off`, `read-only` or `read-write`),
+    the kept `always_run` answers, its sorted `commands`, `code_on`, `overlaps` and
+    the last `safety` check, whose `why` is `running` while one is under way and empty
+    when none has ended.
+  </Accordion>
+
+  <Accordion title="PUT /api/skills/{name}/access">
+    Set its level: `{"level", "confirmed"}`. Applies from the skill's next command,
+    in every chat. **409** with `{"status": "confirm"}`
+    when raising to `read-write` without `confirmed`.
+  </Accordion>
+
+  <Accordion title="POST /api/skills/{name}/always-run">
+    Keep one "Always run" for every chat: `{"action", "command_digest"}` as the
+    approval card showed them, or `{"all_changes": true}`. **409** when the command
+    changed since the card.
+  </Accordion>
+
+  <Accordion title="DELETE /api/skills/{name}/always-run">
+    Drop one kept answer (`?action=` or `?all_changes=true`), or all of them.
+  </Accordion>
+
+  <Accordion title="PUT /api/skills/{name}/commands/{command_id}">
+    Move a command between reads and changes: `{"kind", "confirmed"}`. **409** with
+    `{"status": "confirm"}` when calling it a read without `confirmed`.
+  </Accordion>
+
+  <Accordion title="PUT /api/skills/{name}/use-instead">
+    `{"chosen": true}` uses this skill instead of GAIA's own for the same service.
+  </Accordion>
+
+  <Accordion title="POST /api/skills/{name}/check">
+    Run the safety check again. A check that doesn't pass turns the skill's scripts
+    off and says why, and one that blocks the skill sets it to `off`.
+  </Accordion>
+
+  <Accordion title="POST /api/skills/{name}/trust-code">
+    Let the skill's scripts run, if it passed the safety check: `{"name", "trusted",
+    "verdict", "reason", "findings"}`. For a skill added from a file the answer is
+    kept, so a later pass turns them on. When its check is still owed, or a model
+    proven at the check has since been chosen, the check starts and `verdict` is
+    `CHECKING`: poll `GET /api/skills/{name}/access` until `safety.why` is no longer
+    `running`.
+  </Accordion>
+
+  <Accordion title="GET /api/skills/{name}/setup">
+    The setup checklist and the last health check: `{"name", "status",
+    "setup_state", "steps", "health"}`. No answer ever holds a token.
+  </Accordion>
+
+  <Accordion title="POST /api/skills/{name}/setup">
+    Do one thing on the checklist: `{"action", "step", "approval", "path",
+    "token"}`, where `action` is `look`, `install`,
+    `installed`, `sign_in`, `finished`, `cancel`, `token`, `skip`, `test` or
+    `disconnect`. `install` must return the step's `approval`, which stands for
+    exactly the commands shown. Work goes on after the answer, so read the checklist
+    again to follow it. **409** when it can't be done now.
+  </Accordion>
+
+  <Accordion title="GET /api/skills/{name}/activity">
+    What the skill ran and who changed its settings, newest first: `{"name",
+    "lines": [{"at", "kind", "text", "outcome", "why", "by", …}]}`. `by` is
+    `desktop` or a paired phone's id.
   </Accordion>
 </AccordionGroup>
 

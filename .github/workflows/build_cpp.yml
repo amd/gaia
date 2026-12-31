@@ -60,6 +60,8 @@ on:
       - 'tests/fixtures/web_address_cases.json'
       - 'tests/fixtures/summary_close_like_cases.json'
       - 'tests/fixtures/gaia/tiers_documents/**'
+      - 'tests/fixtures/skill_record/**'
+      - 'tests/fixtures/skill_standins/**'
       - 'src/gaia/mcp/mcp.json'
       - 'hub/skills/**'
       # gaiacpp compiles this file into its system prompt.
@@ -115,6 +117,8 @@ on:
       - 'tests/fixtures/web_address_cases.json'
       - 'tests/fixtures/summary_close_like_cases.json'
       - 'tests/fixtures/gaia/tiers_documents/**'
+      - 'tests/fixtures/skill_record/**'
+      - 'tests/fixtures/skill_standins/**'
       - 'src/gaia/mcp/mcp.json'
       - 'hub/skills/**'
       - 'hub/agents/gaia/python/gaiapy/skills/gaia-voice/SKILL.md'

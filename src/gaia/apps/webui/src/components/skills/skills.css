@@ -1,0 +1,94 @@
+/* Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved. */
+/* SPDX-License-Identifier: MIT */
+
+/* ── Status and safety marks ───────────────────────────────────── */
+.skill-status { display: inline-flex; align-items: center; gap: 6px; color: var(--text-secondary); font-size: 12.5px; white-space: nowrap; }
+.skill-status-dot { inline-size: 8px; block-size: 8px; border-radius: 50%; background: var(--text-muted); }
+.skill-status.is-good .skill-status-dot { background: var(--accent-green); }
+.skill-status.is-wait .skill-status-dot { background: var(--accent-yellow); }
+.skill-status.is-bad .skill-status-dot { background: var(--danger); }
+.skill-status.is-off .skill-status-dot { background: transparent; box-shadow: inset 0 0 0 1.5px var(--text-muted); }
+.skill-safety { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; color: var(--text-secondary); font-size: 13px; }
+.skill-safety > svg { flex: none; margin-block-start: 3px; }
+.skill-safety > span { flex: 1; min-inline-size: 12em; }
+.skill-safety.is-passed > svg { color: var(--accent-green); }
+.skill-safety.is-review > svg { color: var(--accent-yellow); }
+.skill-safety.is-blocked { color: var(--danger); }
+.skill-row-state { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-block-start: 4px; color: var(--text-muted); font-size: 12.5px; }
+
+/* ── The dialog ────────────────────────────────────────────────── */
+.confirm-sheet.skill-dialog { inline-size: min(560px, 100%); max-block-size: calc(100vh - 32px); gap: 12px; }
+.skill-dialog-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.skill-dialog-head .confirm-title { min-inline-size: 0; overflow-wrap: anywhere; }
+.skill-dialog-close { flex: none; padding: 4px; border-radius: var(--radius-sm); color: var(--text-muted); }
+.skill-dialog-close:hover { background: var(--bg-hover); color: var(--text-primary); }
+.skill-dialog-body { display: flex; flex-direction: column; gap: 14px; min-block-size: 0; overflow-y: auto; font-size: 13.5px; }
+.skill-dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-block-start: 4px; }
+.skill-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
+.skill-section, .skill-subhead { margin-block-end: 6px; color: var(--text-primary); font-size: 13.5px; font-weight: var(--fw-title); }
+.skill-subhead { margin-block-start: 10px; font-size: 13px; }
+
+/* ── Reviewing a dropped skill ─────────────────────────────────── */
+.skill-review { display: flex; flex-direction: column; gap: 6px; color: var(--text-secondary); }
+.skill-review + .skill-review { padding-block-start: 14px; border-block-start: 1px solid var(--border); }
+.skill-review-name { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; color: var(--text-primary); font-size: 14.5px; font-weight: var(--fw-title); overflow-wrap: anywhere; }
+.skill-review-name label { display: inline-flex; align-items: center; gap: 8px; }
+.skill-review-version { color: var(--text-muted); font-size: 12.5px; font-weight: normal; }
+.skill-details summary { inline-size: fit-content; color: var(--text-secondary); font-size: 13px; cursor: pointer; }
+.skill-commands, .skill-notes, .skill-checks, .skill-activity, .skill-steps { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.skill-commands code, .skill-notes code { display: block; color: var(--text-muted); font-size: 12px; overflow-wrap: anywhere; }
+html[dir='rtl'] .skill-commands code, html[dir='rtl'] .skill-notes code { text-align: end; }
+.skill-notes code { display: inline; }
+.skill-flag { display: block; color: var(--accent-yellow); font-size: 12.5px; }
+.skill-pre { margin: 0; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--bg-hover); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; text-align: left; }
+
+/* ── One skill ─────────────────────────────────────────────────── */
+.skill-line { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; }
+.skill-line > bdi:first-child { min-inline-size: 0; overflow-wrap: anywhere; }
+.skill-line > :nth-child(2) { margin-inline-start: auto; }
+.skill-kind { color: var(--text-muted); font-size: 12.5px; }
+.skill-checks li { display: flex; align-items: flex-start; gap: 8px; color: var(--text-secondary); font-size: 13px; }
+.skill-checks svg { flex: none; margin-block-start: 3px; }
+.skill-checks .is-ok svg { color: var(--accent-green); }
+.skill-checks .is-bad svg { color: var(--danger); }
+.skill-levels { display: inline-flex; flex-wrap: wrap; gap: 2px; margin-block-end: 6px; padding: 2px; border-radius: var(--radius-md); background: var(--bg-hover); }
+.skill-levels button { padding: 5px 12px; border-radius: var(--radius-sm); color: var(--text-secondary); font-size: 13px; }
+.skill-levels button[aria-pressed='true'] { background: var(--bg-card); box-shadow: var(--shadow-sm); color: var(--text-primary); }
+.skill-levels button:disabled { cursor: default; opacity: 0.6; }
+.skill-levels.is-small { margin-block-end: 0; }
+.skill-levels.is-small button { padding: 3px 8px; font-size: 12px; }
+.skill-instead { display: flex; align-items: center; gap: 8px; }
+.skill-activity li { display: grid; grid-template-columns: 9.5em minmax(0, 1fr); gap: 10px; font-size: 13px; }
+.skill-activity time { color: var(--text-muted); }
+.skill-activity span { overflow-wrap: anywhere; }
+
+/* ── Setup steps ───────────────────────────────────────────────── */
+.skill-steps { gap: 12px; }
+.perm-card .skill-steps { margin-block-start: 8px; }
+.skill-step { display: flex; gap: 10px; }
+.skill-step-mark { display: grid; flex: none; place-items: center; inline-size: 20px; block-size: 20px; border: 1.5px solid var(--border); border-radius: 50%; color: var(--text-muted); }
+.skill-step.is-done .skill-step-mark { border-color: transparent; color: var(--accent-green); }
+.skill-step.is-failed .skill-step-mark { border-color: transparent; color: var(--danger); }
+.skill-step.is-live .skill-step-mark { border-color: transparent; }
+.skill-step-body { display: flex; flex: 1; flex-direction: column; align-items: flex-start; gap: 8px; min-inline-size: 0; }
+.skill-step-body h4 { font-size: 13.5px; font-weight: var(--fw-text); overflow-wrap: anywhere; }
+.skill-step-note { color: var(--text-muted); font-size: 12.5px; }
+.skill-step-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.skill-step-form { display: flex; gap: 8px; inline-size: 100%; }
+.skill-step-form .settings-input { flex: 1; min-inline-size: 0; }
+.skill-step-body .skill-pre { inline-size: 100%; }
+.skill-steps-redo { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-inline-start: 30px; }
+.skill-signin { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.skill-code { padding: 6px 12px; border-radius: var(--radius-sm); background: var(--bg-hover); font-size: 18px; letter-spacing: 0.12em; user-select: all; }
+.skill-link { color: var(--text-muted); font-size: 12px; overflow-wrap: anywhere; }
+
+/* ── Drop area, chip and switch ────────────────────────────────── */
+.skill-drop { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; padding: 12px 14px; border: 1.5px dashed var(--border); border-radius: var(--radius-lg); color: var(--text-secondary); font-size: 13.5px; text-align: start; }
+.skill-drop.is-over { border-color: var(--accent); background: var(--bg-hover); }
+.skill-drop > svg { flex: none; }
+.skill-drop-text { display: flex; flex: 1; flex-direction: column; gap: 2px; min-inline-size: 14em; }
+.skill-files-switch { display: flex; flex-direction: column; gap: 4px; }
+.skill-chip-menu { inline-size: min(340px, calc(100vw - 32px)); }
+.skill-chip-row { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 8px; }
+.skill-chip-row .skill-line { inline-size: 100%; }
+.skill-chip-row + .skill-chip-row { border-block-start: 1px solid var(--border); }

@@ -49,6 +49,7 @@ from gaia.skills.hub import PublishRequest, Uploader, publish_url, upload_publis
 from gaia.skills.human_only import require_user_terminal
 from gaia.skills.manager import user_skills_dir
 from gaia.skills.permissions import refuse_unbridged_permissions
+from gaia.skills.private import refuse_private
 from gaia.skills.signing import SIGNATURE_FILENAME, SigningKey, load_key, sign_bundle
 from gaia.skills.tiers import LOWEST_TIER
 
@@ -140,6 +141,7 @@ def publish_skill(
     skill = parse_skill_file(source, check_directory_name=False)
     validate_skill(skill, source=str(source))
     require_publishable_version(skill, source)
+    refuse_private(user_skills_dir(), "publish", name=skill.name, directory=source)
 
     # A skill that no GAIA release can load must not reach the catalog.
     refuse_unbridged_permissions(skill.parsed_permissions(), skill_name=skill.name)

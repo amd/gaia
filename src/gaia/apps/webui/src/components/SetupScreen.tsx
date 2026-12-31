@@ -11,6 +11,7 @@ import { gpuNames } from '../utils/modelLabels';
 import { scrollBehavior } from '../utils/motion';
 import './settings/CloudSpending.css';
 import { ModelsStep, ReadySummary } from './SetupSteps';
+import { SkillDropArea } from './skills/SkillDropArea';
 import { StartCards } from './StartCards';
 import { TourMap } from './setup/TourMap';
 import { useGatewayNetwork } from '../hooks/useGatewayNetwork';
@@ -1644,6 +1645,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                         {t('setup.ready.start')}
                                     </button>
                                 </SetupFooter>
+                                <SkillDropArea title={t('skill.drop.setup')} />
                                 {readyTasks.length > 0 && (
                                     <div className="setup-first">
                                         <h2 className="setup-first-title">{t('setup.ready.first')}</h2>

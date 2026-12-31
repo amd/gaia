@@ -16,7 +16,7 @@ const mockedApi = vi.mocked(api);
 const LINK = 'https://github.com/owner/library';
 
 function found(name: string, extra: Partial<LinkSkill> = {}): LinkSkill {
-    return { name, description: `${name} does a job`, path: `skills/${name}`, has_code: false, permissions: [], permissions_unreadable: false, verdict: 'ALLOW', findings: [], installed: false, update: false, error: null, ...extra };
+    return { name, description: `${name} does a job`, path: `skills/${name}`, has_code: false, version: '', permissions: [], permissions_unreadable: false, verdict: 'ALLOW', findings: [], installed: false, installed_version: '', installed_from: '', update: false, error: null, ...extra };
 }
 
 function InDialog({ onClose }: { onClose: () => void }) {

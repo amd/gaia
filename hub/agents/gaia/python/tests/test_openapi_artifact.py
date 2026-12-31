@@ -293,6 +293,12 @@ def test_native_version_objects_describe_the_advertised_controls(spec, reason):
         unlisted_documents=True,
         browser_pane_file=True,
         scripted_declines=False,
+        skill_access=dict(
+            levels=["off", "read-only", "read-write"],
+            chat_levels=True,
+            cards=True,
+            outcomes=True,
+        ),
     )
     settings = dict(
         memory=True,

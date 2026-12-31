@@ -138,7 +138,8 @@ The committed SSE sequence pins under `python/eval_baselines/query_sequences/` s
 - Eval suites: **2**
   - `perf`: enforce=False, acceptance_enforce=None
   - `quality`: enforce=True, acceptance_enforce=None
-- Judged scenario categories (`eval/scenarios/gaia_*`): **20**
+- Judged scenario categories (`eval/scenarios/gaia_*`): **21**
+  - `gaia_added_skills`
   - `gaia_code`
   - `gaia_core`
   - `gaia_data`

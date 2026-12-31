@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import shutil
 import sys
 import tempfile
 import zipfile
@@ -43,7 +42,8 @@ from gaia.skills.format import (
     Skill,
     SkillTool,
 )
-from gaia.skills.lock import forget_skill
+from gaia.skills.human_only import require_user_terminal
+from gaia.skills.lock import ACCESS_LEVELS, SOURCE_HUB, SkillLock, forget_skill
 from gaia.skills.manager import SkillManager, default_project_dir
 from gaia.skills.migrate import (
     VENDORS,
@@ -54,6 +54,7 @@ from gaia.skills.migrate import (
     migrate_skill_dir,
 )
 from gaia.skills.naming import skill_directory, validated_skill_name
+from gaia.skills.private import refuse_private
 from gaia.skills.signing import ROLE_AMD, ROLE_PUBLISHER
 from gaia.skills.tiers import LOWEST_TIER
 from gaia.utils.archive import ArchiveError, ArchiveSizeError, safe_extract
@@ -236,6 +237,44 @@ def add_subparser(subparsers: argparse._SubParsersAction) -> None:
     )
 
     _add_audit_parser(sub)
+    p_private = sub.add_parser(
+        "private",
+        help="Keep an added skill from being exported or published, or allow it",
+        description=(
+            "A skill you added from a file, folder or link is private: export and "
+            "publish refuse it, and 'gaia diagnostics' leaves out log lines about "
+            "it. --off allows sharing it."
+        ),
+    )
+    p_private.add_argument("name", help="Skill name")
+    p_private.add_argument(
+        "--off", action="store_true", help="Allow this skill to be shared"
+    )
+
+    p_access = sub.add_parser(
+        "access",
+        help="Show or set what an added skill may do: off, read-only or read-write",
+        description=(
+            "Without a level, shows the skill's level and the 'Always run' answers "
+            "kept for it. 'read-only' lets it look things up; 'read-write' lets it "
+            "change things, asking first unless you chose Always run. Applies to "
+            "every chat from the skill's next command."
+        ),
+    )
+    p_access.add_argument("name", help="Skill name")
+    p_access.add_argument("level", nargs="?", choices=ACCESS_LEVELS)
+    p_access.add_argument(
+        "--yes", action="store_true", help="Confirm read-write without being asked"
+    )
+    p_access.add_argument(
+        "--forget-always-run",
+        action="store_true",
+        help="Ask again for every command you chose 'Always run' for",
+    )
+    p_access.add_argument(
+        "--json", action="store_true", dest="as_json", help="Emit JSON instead of text"
+    )
+
     p_migrate = sub.add_parser(
         "migrate",
         help="Convert an OpenClaw or Hermes skill to GAIA format (stamped experimental)",
@@ -522,7 +561,17 @@ def _add_marketplace_subparsers(sub: argparse._SubParsersAction) -> None:
 
 #: Subcommands that land, trust or sign skill code: never run by an agent.
 _TRUST_CHANGING = frozenset(
-    {"promote", "install", "import", "add", "migrate", "create", "keygen", "publish"}
+    {
+        "promote",
+        "install",
+        "import",
+        "add",
+        "migrate",
+        "create",
+        "keygen",
+        "publish",
+        "private",
+    }
 )
 
 
@@ -537,8 +586,6 @@ def _changes_trust(action: str, args: argparse.Namespace) -> bool:
 
 def handle(args: argparse.Namespace) -> int:
     """Dispatch a parsed ``gaia skill ...`` command. Returns an exit code."""
-    from gaia.skills.human_only import require_user_terminal
-
     action = getattr(args, "skill_action", None)
     if action is None:
         sys.stderr.write("gaia skill: missing subcommand. Try 'gaia skill --help'.\n")
@@ -552,6 +599,8 @@ def handle(args: argparse.Namespace) -> int:
         "import": _handle_import,
         "add": _handle_add,
         "export": _handle_export,
+        "private": _handle_private,
+        "access": _handle_access,
         "migrate": _handle_migrate,
         # Pre-publish security gate (#2468)
         "audit": _handle_audit,
@@ -827,13 +876,27 @@ def _handle_create(args: argparse.Namespace) -> int:
 
     parse_skill(skill.to_markdown(), source=f"<scaffold {name}>")
 
-    if target.exists() and args.force:
-        shutil.rmtree(target)
-        forget_skill(parent, args.name)
-    target.mkdir(parents=True)
-    skill.write(target / SKILL_FILENAME)
-    if args.with_tools:
-        (target / SKILL_TOOLS_FILENAME).write_text(_SCAFFOLD_TOOLS, encoding="utf-8")
+    def write() -> None:
+        skill.write(target / SKILL_FILENAME)
+        if args.with_tools:
+            (target / SKILL_TOOLS_FILENAME).write_text(
+                _SCAFFOLD_TOOLS, encoding="utf-8"
+            )
+
+    if target.exists():
+        from gaia.skills.install import replacing, sign_out_replaced
+
+        replaced = SkillLock.load(parent).get(name)
+        if replaced is not None and replaced.source != SOURCE_HUB:
+            require_user_terminal("gaia skill create --force")
+        with replacing(target):
+            if replaced is not None:
+                sign_out_replaced(parent, replaced)
+            write()
+            forget_skill(parent, name)
+    else:
+        target.mkdir(parents=True)
+        write()
 
     print(f"✅ Created skill '{name}' at {target}")
     print(f"   Edit {target / SKILL_FILENAME}, then: gaia skill info {name}")
@@ -956,6 +1019,8 @@ def _handle_export(args: argparse.Namespace) -> int:
     if source is None:  # pragma: no cover - discovery always sets a path
         raise SkillNotFoundError(f"Skill '{args.name}' has no directory on disk.")
 
+    refuse_private(manager.user_root, "export", name=skill.name, directory=source)
+
     output = Path(args.output) if args.output else Path.cwd() / f"{skill.name}.zip"
     output.parent.mkdir(parents=True, exist_ok=True)
 
@@ -966,6 +1031,58 @@ def _handle_export(args: argparse.Namespace) -> int:
 
     print(f"✅ Exported skill '{skill.name}' to {output}")
     print(f"   Import it elsewhere with: gaia skill import {output}")
+    return EXIT_OK
+
+
+def _handle_private(args: argparse.Namespace) -> int:
+    """Set or clear the mark that keeps an added skill from being shared."""
+    from gaia.skills.private import set_private
+
+    set_private(_manager().user_root, args.name, not args.off)
+    if args.off:
+        print(
+            f"✅ '{args.name}' is no longer private: it can be exported and published."
+        )
+    else:
+        print(f"✅ '{args.name}' is private: GAIA won't export or publish it.")
+    return EXIT_OK
+
+
+def _handle_access(args: argparse.Namespace) -> int:
+    """Show or set an added skill's level and its kept "Always run"s."""
+    from gaia.skills.access import (
+        SkillAccessConfirmError,
+        drop_always_run,
+        get_access,
+        set_level,
+    )
+
+    root = _manager().user_root
+    view = get_access(root, args.name)
+    if args.forget_always_run:
+        view = drop_always_run(root, args.name)
+    if args.level:
+        try:
+            view = set_level(root, args.name, args.level, confirmed=args.yes)
+        except SkillAccessConfirmError as exc:
+            if args.as_json or not sys.stdin.isatty():
+                sys.stderr.write(f"❌ {exc} Add --yes.\n")
+                return EXIT_INVALID
+            print(str(exc))
+            if input("Turn on read-write? [y/N] ").strip().lower() not in ("y", "yes"):
+                print("Nothing changed.")
+                return EXIT_INVALID
+            view = set_level(root, args.name, args.level, confirmed=True)
+
+    if args.as_json:
+        print(json.dumps(view, indent=2))
+        return EXIT_OK
+    print(
+        f"{view['name']}: {view['level'] or 'not reviewed, so it follows the usual rules'}"
+    )
+    for grant in view["always_run"]:
+        what = "every change" if grant["all_changes"] else grant["label"]
+        print(f"   always run: {what}")
     return EXIT_OK
 
 

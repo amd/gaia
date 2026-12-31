@@ -30,6 +30,8 @@
 #include <gaia/http_client.h>
 #include <gaia/git_tools.h>
 #include <gaia/json_utils.h>
+#include <gaia/keyring.h>
+#include <gaia/local_only.h>
 #include <gaia/media_tools.h>
 #include <gaia/model_registry.h>
 #include <gaia/planted_instructions.h>
@@ -146,6 +148,7 @@ GaiaAgent::GaiaAgent(const AgentConfig& config) : GaiaAgent(config, Options{}) {
 GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
     : Agent(config), options_(options) {
     setPinsConversationSlot(true);
+    if (!options_.skillLevels) options_.skillLevels = std::make_shared<ChatSkillLevels>();
     // An "always" answer lasts for this run: a saved one would outlive the chat that gave it.
     setAllowedToolsStore(std::make_shared<AllowedToolsStore>(""));
     projectContext_ = std::make_unique<ProjectContext>();
@@ -187,6 +190,29 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
             return skillUnavailableReason(skill.name, skill.gaia.toolsRequired, now.modelId,
                                           now.compactFeatures(), !options_.imageModel.empty(),
                                           [this](const auto& name) { return featureAvailable(name); });
+        });
+        // An added skill that is Off is not offered; one whose scripts can't run says so.
+        skills_->setStandingResolver([this](const Skill& skill) {
+            SkillLibrary::Standing standing;
+            const SkillGateSettings gate = skillGateSettings();
+            if (skill.root == "agent-bundled") standing.hidden = !skillUsedInstead(gate, skill.name).empty();
+            if (skill.root != "user") return standing;
+            const std::string folder = fs::u8path(skill.directory()).filename().u8string();
+            const SkillOffer offer = skillOffer(gate, folder);
+            standing.hidden = standing.off = offer.hidden;
+            standing.note = offer.note;
+            std::string own;
+            for (const auto& name : builtInsUsedInstead(gate, folder)) {
+                const auto found = skills_->skills().find(name);
+                if (found == skills_->skills().end() || found->second.root != "agent-bundled") continue;
+                if (!skills_->unavailableReason(found->second).empty()) continue;
+                own += (own.empty() ? "" : " and ") + name;
+            }
+            if (!own.empty()) {
+                standing.note += std::string(standing.note.empty() ? "" : "; ") + "use " + own +
+                                 " instead unless the user names this skill";
+            }
+            return standing;
         });
     }
     if (options_.memory) {
@@ -1054,6 +1080,819 @@ bool GaiaAgent::mcpSettingsChanged() const {
     return !mcpSettingsPaths_.empty() && fileStamps(mcpSettingsPaths_) != mcpSettingsAtConnect_;
 }
 
+void GaiaAgent::setChatSkillLevel(const std::string& skill, SkillAccess level) {
+    options_.skillLevels->set(skill, level);
+}
+
+json GaiaAgent::skillCapabilities() {
+    return {{"levels", {"off", "read-only", "read-write"}}, {"chat_levels", true}, {"cards", true}, {"outcomes", true}};
+}
+
+json GaiaAgent::skillCard() const {
+    std::lock_guard<std::mutex> lock(skillCardMu_);
+    return skillCard_;
+}
+
+namespace {
+const std::string kShellGrantPrefix = "bash_execute:";
+}  // namespace
+
+SkillCommandDecision GaiaAgent::skillDecisionOnce(const std::string& command, const std::string& cwd) const {
+    {
+        std::lock_guard<std::mutex> lock(skillCardMu_);
+        if (skillChecked_ && skillChecked_->command == command && skillChecked_->cwd == cwd) return skillChecked_->decision;
+    }
+    return skillCommandDecision(command, cwd);
+}
+
+namespace {
+// Long output is cut before it gets here, and the cut can leave one end of a secret on each side.
+void hideCutSecret(std::string& text, const std::string& secret) {
+    constexpr size_t kTells = 4;
+    const std::string before = "\n... [", after = "] ...\n";
+    for (size_t at = text.find(before); at != std::string::npos; at = text.find(before, at + 1)) {
+        for (size_t n = std::min(secret.size() - 1, at); n >= kTells; --n) {
+            if (text.compare(at - n, n, secret, 0, n) != 0) continue;
+            text.replace(at - n, n, "[hidden]");
+            at = at - n + 8;
+            break;
+        }
+    }
+    for (size_t at = text.find(after); at != std::string::npos; at = text.find(after, at + 1)) {
+        const size_t from = at + after.size();
+        for (size_t n = std::min(secret.size() - 1, text.size() - from); n >= kTells; --n) {
+            if (text.compare(from, n, secret, secret.size() - n, n) != 0) continue;
+            text.replace(from, n, "[hidden]");
+            break;
+        }
+    }
+}
+
+void hideSecrets(json& value, const std::vector<std::string>& secrets) {
+    if (value.is_structured()) {
+        for (auto& part : value) hideSecrets(part, secrets);
+        return;
+    }
+    if (!value.is_string()) return;
+    std::string text = value.get<std::string>();
+    for (const auto& secret : secrets) {
+        std::string shown;
+        size_t from = 0;
+        for (size_t at = text.find(secret); at != std::string::npos; at = text.find(secret, from)) {
+            shown.append(text, from, at - from).append("[hidden]");
+            from = at + secret.size();
+        }
+        text = shown.append(text, from, std::string::npos);
+        hideCutSecret(text, secret);
+    }
+    value = text;
+}
+}  // namespace
+
+ToolCallback GaiaAgent::skillCommandRunner(ToolCallback run) {
+    return [this, run = std::move(run)](const json& asked) -> json {
+        json args = asked;
+        SkillCommandDecision skill;
+        std::string checked;
+        {
+            std::lock_guard<std::mutex> lock(skillCardMu_);
+            if (skillChecked_) skill = skillChecked_->decision, checked = skillChecked_->command;
+        }
+        if (skill.outcome == SkillOutcome::NotASkillCommand) return run(args);
+        if (const std::string why = skillChangedSinceCheck(); !why.empty()) {
+            return json{{"status", "error"}, {"error", why}, {"executed", false}};
+        }
+        // Python then neither writes a cache into the reviewed folder nor runs one planted there.
+        if (noBytecodeDir_.empty()) {
+            noBytecodeDir_ = (fs::temp_directory_path() / ("gaia-no-bytecode-" + std::to_string(std::random_device{}()) +
+                                                           std::to_string(std::random_device{}()))).u8string();
+        }
+        std::map<std::string, std::string> vars = ChildEnvScope::current();
+        vars["PYTHONDONTWRITEBYTECODE"] = "1";
+        vars["PYTHONPYCACHEPREFIX"] = noBytecodeDir_;
+        // Only a reviewed command gets the skill's secrets, and through its environment, never its words.
+        const auto attempt = [&]() -> json {
+            std::vector<std::string> secrets;
+            std::map<std::string, std::string> own = vars;
+            for (const auto& variable : skill.secretEnv) {
+                const auto value = readGaiaSecret("secret:skill:" + skill.skill + ":" + variable);
+                if (!value || value->empty()) continue;  // the skill then says it is not signed in
+                own[variable] = *value;
+                secrets.push_back(*value);
+            }
+            // Longest first: one secret can hold another.
+            std::sort(secrets.begin(), secrets.end(), [](const auto& a, const auto& b) { return a.size() > b.size(); });
+            const ChildEnvScope scope(std::move(own));
+            if (secrets.empty()) return run(args);
+            const CommandOutputScope notShownLive([](const std::string&) {});
+            json result = run(args);
+            hideSecrets(result, secrets);
+            return result;
+        };
+        const auto signedOut = [](const json& result) {
+            if (!result.is_object() || !shellCommandFailure("bash_execute", result)) return false;
+            std::string said;
+            for (const char* key : {"stderr", "stdout"}) {
+                if (result.contains(key) && result[key].is_string()) said += result[key].get<std::string>() + "\n";
+            }
+            return saysSignedOut(said);
+        };
+        if (!skill.runAs.empty()) {
+            // wait_for_condition runs the checked line in brackets, so its cd doesn't move the chat's shell.
+            args["command"] = asked.value("command", "") == checked ? skill.runAs : "(" + skill.runAs + ")";
+        }
+        json result = attempt();
+        constexpr int kSignInTries = 3;
+        for (int tries = 0; tries < kSignInTries && signedOut(result); ++tries) {
+            if (!waitForSkillSignIn(skill.skill)) {
+                result["note"] = skill.skill + " is signed out, and the person has not signed in again. Tell them this "
+                                 "step was not done because of that.";
+                break;
+            }
+            if (skill.kind != CommandKind::Read || skill.actionId.empty()) {
+                // It may have done part of its work before the sign-in ran out.
+                result["note"] = "The person has signed in to " + skill.skill + " again. Check whether the change was "
+                                 "already made; if it was not, run the command again.";
+                break;
+            }
+            if (const std::string why = skillChangedSinceCheck(); !why.empty()) {
+                return json{{"status", "error"}, {"error", why}, {"executed", false}};
+            }
+            result = attempt();
+            if (tries + 1 == kSignInTries && signedOut(result)) {
+                result["note"] = skill.skill + " still says it is signed out after signing in again. Tell the person "
+                                 "this step was not done, and to run the skill's setup again.";
+            }
+        }
+        // A failure is shown whole: its reason may be in the lines left out.
+        if (result.is_object() && result.contains("stdout") && result["stdout"].is_string() &&
+            !shellCommandFailure("bash_execute", result)) {
+            const std::string shown = skill.shorten(result["stdout"].get<std::string>());
+            if (shown != result["stdout"]) result.erase("output_truncated");
+            result["stdout"] = shown;
+        }
+        return result;
+    };
+}
+
+bool GaiaAgent::waitForSkillSignIn(const std::string& skill) {
+    if (!personPresent() || isCancelled()) return false;
+    const auto asked = std::chrono::steady_clock::now();
+    releaseNpu();
+    const ToolConfirmResult answer = toolRegistry().askPerson(kSkillSignInPrompt, {{"skill", skill}});
+    addApprovalWait(std::chrono::duration<double>(std::chrono::steady_clock::now() - asked).count());
+    return answer != ToolConfirmResult::DENY && answer != ToolConfirmResult::UNATTENDED && !isCancelled();
+}
+
+std::string GaiaAgent::skillChangedSinceCheck() const {
+    std::optional<CheckedSkillCommand> checked;
+    {
+        std::lock_guard<std::mutex> lock(skillCardMu_);
+        checked = skillChecked_;
+    }
+    if (!checked || checked->decision.outcome == SkillOutcome::NotASkillCommand) return "";
+    const SkillCommandDecision now = skillCommandDecision(checked->command, checked->cwd);
+    if (now.outcome == SkillOutcome::NotRun) return now.why;
+    if (now.skill == checked->decision.skill && now.actionId == checked->decision.actionId &&
+        now.grantScope == checked->decision.grantScope) {
+        return "";
+    }
+    return "Not run: the code of " + checked->decision.skill +
+           " changed after this command was checked, so that answer no longer covers it. Try the command again so it "
+           "is checked as it is now.";
+}
+
+void GaiaAgent::noteSkillCommand(const SkillCommandDecision& d, const std::string& command, const std::string& cwd) {
+    json card;
+    if (d.outcome != SkillOutcome::NotASkillCommand) {
+        // The label comes from the skill's review: hidden characters are coded before a person reads it.
+        card = {{"name", visible(d.skill, Shown::Name)},
+                {"kind", commandKindName(d.kind)},
+                {"label", visible(d.label, Shown::Line)},
+                {"sentence", visible(d.sentence, Shown::Line)},
+                {"action", visible(d.actionId, Shown::Name)}};
+        if (!d.commandDigest.empty()) card["command_digest"] = d.commandDigest;
+        if (!d.grantScope.empty()) {
+            card["always_label"] = d.label.empty() ? "this command of " + visible(d.skill, Shown::Name)
+                                                   : visible(d.label + " (" + d.skill + ")", Shown::Line);
+            if (d.kind == CommandKind::Irreversible) {
+                card["always_label"] = card["always_label"].get<std::string>() + ", which can't be undone";
+            }
+        }
+        if (!d.allChangesScope.empty()) {
+            card["always_changes_label"] = "all changes from " + visible(d.skill, Shown::Name);
+        }
+        if (d.outcome == SkillOutcome::NotRun) {
+            card["outcome"] = "not_done";
+            card["why"] = visible(d.why, Shown::Line);
+        }
+    }
+    std::lock_guard<std::mutex> lock(skillCardMu_);
+    skillCard_ = std::move(card);
+    skillCardLogged_ = false;
+    skillChangesScope_ = d.allChangesScope;
+    skillChecked_.reset();
+    if (!command.empty()) skillChecked_ = CheckedSkillCommand{command, cwd, d};
+}
+
+json GaiaAgent::commandInWords(const std::string& tool, const json& args) const {
+    if (!isShellTool(tool) || !args.is_object()) return nullptr;
+    const json card = skillCard();
+    if (card.is_object() && !card.value("sentence", "").empty()) {
+        return {{"text", card["sentence"]}, {"by", "review"}, {"show_command", false}};
+    }
+    const auto textOf = [&args](const char* key) {
+        return args.contains(key) && args[key].is_string() ? args[key].get<std::string>() : std::string();
+    };
+    std::string words = visible(textOf("description"), Shown::Line);
+    if (words.find_first_not_of(" \t") == std::string::npos) return nullptr;
+    if (words.size() > 200) words = utf8Clip(words, 200) + "…";
+    // The model's words are a claim, not a check: only a plain, undestructive command may fold away behind them.
+    const std::string command = textOf("command");
+    const std::string scope = shellCommandScope(command, !BashTools::detectShell().empty());
+    const bool plain = !card.is_object() && scope.rfind("cmd:", 0) == 0 && !shellScopeDeletes(scope) &&
+                       scope.find("delete") == std::string::npos && shellApprovalNote(command).empty();
+    return {{"text", words}, {"by", "model"}, {"label", "GAIA's reading of this command"}, {"show_command", !plain}};
+}
+
+bool GaiaAgent::allowAllSkillChanges() {
+    std::lock_guard<std::mutex> lock(skillCardMu_);
+    if (skillChangesScope_.empty() || !allowedToolsStore()) return false;
+    allowedToolsStore()->addAlwaysAllowed(kShellGrantPrefix + skillChangesScope_);
+    return true;
+}
+
+void GaiaAgent::noteSkillOutcome(const json& result) {
+    std::lock_guard<std::mutex> lock(skillCardMu_);
+    if (!skillCard_.is_object() || skillCardLogged_ || !result.is_object()) return;
+    skillCardLogged_ = true;
+    if (skillCard_.contains("outcome")) return logSkillCommand(false);
+    const std::string status = result.contains("status") && result["status"].is_string() ? result["status"].get<std::string>() : "";
+    const bool ran = status != "denied" &&
+                     !(result.contains("executed") && result["executed"].is_boolean() && !result["executed"].get<bool>());
+    if (!ran) {
+        skillCard_["outcome"] = "not_approved";
+    } else {
+        const bool failed = status == "error" || result.contains("error") || shellCommandFailure("bash_execute", result);
+        skillCard_["outcome"] = failed ? "failed" : "ran";
+    }
+    std::string said;
+    for (const char* key : {"stderr", "stdout"}) {
+        if (result.contains(key) && result[key].is_string()) said += result[key].get<std::string>() + "\n";
+    }
+    logSkillCommand(skillCard_["outcome"] == "failed" && saysSignedOut(said));
+}
+
+void GaiaAgent::logSkillCommand(bool signedOut) const {
+    const std::string sentence = skillCard_.value("sentence", "");
+    json line = {{"skill", skillCard_.value("name", "")},
+                 {"action", skillCard_.value("action", "")},
+                 {"kind", skillCard_.value("kind", "")},
+                 {"text", redactCredentials(sentence.empty() ? skillCard_.value("label", "") : sentence)},
+                 {"outcome", skillCard_.value("outcome", "")}};
+    if (skillCard_.contains("why")) line["why"] = skillCard_["why"];
+    if (signedOut) line["signed_out"] = true;
+    if (!options_.sessionId.empty()) line["chat"] = options_.sessionId;
+    try {
+        appendSkillActivity(paths::userSkills(), std::move(line));
+    } catch (const std::exception& e) {
+        // The command itself is done; only its line in the list is missing.
+        std::cerr << "gaiacpp: could not add to the skill activity list: " << e.what() << "\n";
+    }
+}
+
+SkillCommandDecision GaiaAgent::skillCommandDecision(const std::string& command, const std::string& cwd) const {
+    SkillGateSettings s = skillGateSettings();
+    if (s.userSkillsRoot.empty()) return {};
+    // Not in skillGateSettings(): the skill library asks for those under its lock, and forReading() takes it.
+    if (workspace_) {
+        s.outsideShare = [readable = workspace_->forReading()](const std::string& p) { return readable->outsideShare(p); };
+    }
+    return SkillGate(std::move(s)).decide(command, cwd, [store = allowedToolsStore()](const std::string& scope) {
+        return store && store->isAlwaysAllowed(kShellGrantPrefix + scope);
+    });
+}
+
+bool GaiaAgent::personPresent() const {
+    // A switch that answers every prompt is not a person who can approve a change.
+    return !options_.unattended && !preApprovalActive() && !(unattendedCheck_ && unattendedCheck_());
+}
+
+namespace {
+
+bool gateDecides(const SkillCommandDecision& d) {
+    return d.outcome == SkillOutcome::Runs || d.outcome == SkillOutcome::Asks;
+}
+
+struct NamedFile {
+    std::string word;
+    fs::path file;
+    bool script = false;  // handed to an interpreter, whatever its extension says
+};
+
+struct NamedFiles {
+    std::vector<NamedFile> files;
+    bool known = true;  // false when what the line runs, or where, can't be told from its text
+};
+
+// A character sh takes literally, kept apart from the operator it looks like.
+constexpr char kEscapable[] = " '\"$`;&|<>(){}*?[";
+constexpr char kEscapedFrom = '\x0E';
+
+// The line with its comments and here-doc bodies gone and its literal characters marked; nothing when
+// an open quote or a here-doc sh would expand leaves its words unclear.
+std::optional<std::string> markEscapes(const std::string& command) {
+    std::string out;
+    std::vector<std::pair<std::string, bool>> hereDocs;  // markers whose bodies start on the next line, and `<<-`
+    const auto literal = [&out](char c) {
+        const char* at = c ? std::strchr(kEscapable, c) : nullptr;
+        out += at ? static_cast<char>(kEscapedFrom + (at - kEscapable)) : c;
+    };
+    char quote = 0;
+    for (size_t i = 0; i < command.size(); ++i) {
+        const char c = command[i];
+        if (c >= kEscapedFrom && c < kEscapedFrom + static_cast<int>(sizeof kEscapable - 1)) return std::nullopt;
+        if (quote == '\'') {
+            if (c == '\'') out += c, quote = 0;
+            else literal(c);
+        } else if (c == '\\' && i + 1 < command.size() && (!quote || std::strchr("\"$`\\\n", command[i + 1]))) {
+            if (command[++i] != '\n') literal(command[i]);
+        } else if (quote) {
+            // A command run inside the quotes has words of its own.
+            if (c == '`' || (c == '$' && i + 1 < command.size() && command[i + 1] == '(')) return std::nullopt;
+            if (c == '"') out += c, quote = 0;
+            else if (std::strchr("*?[;&|<>()", c) && c) literal(c);
+            else if (c == '{' && command[i - 1] != '$') literal(c);
+            else out += c;
+        } else if (c == '\'' || c == '"') {
+            out += c;
+            quote = c;
+        } else if (c == '#' && (i == 0 || std::strchr(" \t\r\n;&|(", command[i - 1]))) {
+            while (i + 1 < command.size() && command[i + 1] != '\n') ++i;
+        } else if (c == '<' && i + 1 < command.size() && command[i + 1] == '<') {
+            size_t at = i + 2;
+            if (at < command.size() && command[at] == '<') return std::nullopt;
+            const bool tabs = at < command.size() && command[at] == '-';
+            if (tabs) ++at;
+            while (at < command.size() && (command[at] == ' ' || command[at] == '\t')) ++at;
+            // Only a quoted marker keeps sh from expanding the body.
+            const char mark = at < command.size() ? command[at] : 0;
+            const size_t end = mark == '\'' || mark == '"' ? command.find(mark, at + 1) : std::string::npos;
+            if (end == std::string::npos) return std::nullopt;
+            const std::string marker = command.substr(at + 1, end - at - 1);
+            if (marker.empty() || marker.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-.") != std::string::npos) {
+                return std::nullopt;
+            }
+            hereDocs.emplace_back(marker, tabs);
+            out += "<<" + marker;
+            i = end;
+            if (i + 1 < command.size() && !std::strchr(" \t\n;&|)<>", command[i + 1])) return std::nullopt;
+        } else if (c == '\n' && !hereDocs.empty()) {
+            out += c;
+            size_t at = i + 1;
+            for (const auto& [marker, tabs] : hereDocs) {
+                for (bool closed = false; !closed;) {
+                    if (at >= command.size()) return std::nullopt;
+                    const size_t stop = (std::min)(command.find('\n', at), command.size());
+                    std::string text = command.substr(at, stop - at);
+                    if (tabs) text.erase(0, (std::min)(text.find_first_not_of('\t'), text.size()));
+                    closed = text == marker;
+                    at = stop + 1;
+                }
+            }
+            hereDocs.clear();
+            i = at - 1;
+        } else {
+            out += c;
+        }
+    }
+    if (quote || !hereDocs.empty()) return std::nullopt;
+    return out;
+}
+
+std::string restoreEscapes(std::string word) {
+    for (char& c : word) {
+        const int at = c - kEscapedFrom;
+        if (at >= 0 && at < static_cast<int>(sizeof kEscapable - 1)) c = kEscapable[at];
+    }
+    return word;
+}
+
+bool isShellName(const std::string& name) {
+    return name == "bash" || name == "sh" || name == "dash" || name == "zsh";
+}
+
+bool isPython(const std::string& name) {
+    return name == "py" || (name.rfind("python", 0) == 0 && name.find_first_not_of("0123456789.", 6) == std::string::npos);
+}
+
+bool isPowerShell(const std::string& name) { return name == "pwsh" || name == "powershell"; }
+
+bool runsAScript(const std::string& name) {
+    static const std::set<std::string> others = {"source", ".", "node", "deno", "bun", "perl", "ruby", "php", "rscript",
+                                                 "lua", "tclsh", "ksh", "fish", "csh", "tcsh", "wscript", "cscript"};
+    return isShellName(name) || isPowerShell(name) || others.count(name) || isPython(name);
+}
+
+// Programs that never start another one named in their words.
+bool runsNothingNamed(const std::string& name) {
+    static const std::set<std::string> names = {"echo", "printf", "which", "type", "ls", "dir", "cat", "head", "tail", "wc",
+                                                "grep", "egrep", "fgrep", "mkdir", "touch", "cp", "mv", "rm", "rmdir", "ln",
+                                                "chmod", "chown", "test", "[", "stat", "file", "diff", "cmp", "sort", "uniq",
+                                                "cut", "tr", "basename", "dirname", "realpath", "true", "false", "export", "unset"};
+    return names.count(name) > 0;
+}
+
+// Whether the option hands code over in the line itself, so no script file follows.
+bool carriesCode(const std::string& interpreter, const std::string& option) {
+    if (isPowerShell(interpreter)) {
+        const auto read = detail::powershellSwitch(option);
+        return read == detail::PowerShellSwitch::Command || read == detail::PowerShellSwitch::Encoded;
+    }
+    if (option.rfind("--", 0) == 0) return option.rfind("--eval", 0) == 0 || option.rfind("--print", 0) == 0;
+    const char last = option.back();
+    if (isPython(interpreter)) {
+        const size_t at = option.find_first_of("cmWX", 1);
+        return at != std::string::npos && (option[at] == 'c' || option[at] == 'm');
+    }
+    if (interpreter == "node" || interpreter == "bun") return option == "-e" || option == "-p" || option == "-pe";
+    if (interpreter == "php") return option == "-r";
+    if (interpreter == "perl") return last == 'e' || last == 'E';
+    return (interpreter == "ruby" || interpreter == "rscript" || interpreter == "lua") && last == 'e';
+}
+
+// Whether the option's value is the next word.
+bool takesNextWord(const std::string& interpreter, const std::string& option) {
+    if (isPowerShell(interpreter)) return detail::powershellSwitch(option) == detail::PowerShellSwitch::TakesValue;
+    static const std::map<std::string, std::set<std::string>> valued = {
+        {"node", {"-r", "--require", "--import", "--loader", "--experimental-loader", "--env-file", "-C", "--conditions"}},
+        {"perl", {"-I"}}, {"ruby", {"-I", "-r"}}, {"php", {"-c", "-d"}}, {"lua", {"-l"}}};
+    if (isPython(interpreter)) return option.size() > 1 && (option.back() == 'W' || option.back() == 'X');
+    const auto at = valued.find(interpreter);
+    return at != valued.end() && at->second.count(option);
+}
+
+// Whether only the shell can say which file the word is.
+bool shellDecides(const std::string& word, bool posixShell) {
+    if (!posixShell) return word.find_first_of("%!^*?") != std::string::npos;
+    const size_t home = word == "$HOME" || word.rfind("$HOME/", 0) == 0 ? 5 : word.rfind("${HOME}", 0) == 0 ? 7 : 0;
+    return word.find_first_of("$`*?[", home) != std::string::npos || (word[0] == '~' && word.size() > 1 && word[1] != '/');
+}
+
+// Where sh finds an absolute or home path; empty when only it can tell.
+std::optional<fs::path> placedPath(const std::string& word, bool posixShell) {
+    std::string home;
+    if (posixShell) readEnvVar("HOME", home);
+    if (home.empty()) home = paths::homeDir();
+    for (const std::string prefix : {"~", "$HOME", "${HOME}"}) {
+        if (word == prefix) return fs::u8path(home);
+        if (word.rfind(prefix + "/", 0) == 0) {
+            return fs::u8path(home) / fs::u8path(restoreEscapes(word.substr(prefix.size() + 1)));
+        }
+    }
+    const std::string plain = restoreEscapes(word);
+#ifdef _WIN32
+    if (posixShell && !plain.empty() && plain[0] == '/') {
+        // Git Bash takes /c/x for C:\x and /tmp for the user's own; the rest is inside its install.
+        std::error_code ec;
+        if (plain == "/tmp" || plain.rfind("/tmp/", 0) == 0) {
+            return fs::temp_directory_path(ec) / fs::u8path(plain.substr((std::min<size_t>)(plain.size(), 5)));
+        }
+        const std::string drive = BashTools::comparableFolder(plain);
+        if (drive[0] == '/') return std::nullopt;
+        return fs::u8path(drive);
+    }
+#endif
+    return fs::u8path(plain);
+}
+
+// The files a line names, read from every folder it may be in when it gets to them.
+NamedFiles filesNamedBy(const std::string& command, const std::vector<fs::path>& start, bool posixShell, size_t& looksLeft,
+                        int depth = 0) {
+    constexpr size_t kMaxFolders = 64;
+    NamedFiles out;
+    const auto unknown = [] { return NamedFiles{{}, false}; };
+    std::vector<fs::path> from = start;
+    const auto onAnotherComputer = [](const std::string& word) {
+        if (word.size() < 4 || (word[0] != '/' && word[0] != '\\') || word[1] != word[0]) return false;
+        const std::string plain = restoreEscapes(word);
+        const size_t end = plain.find_first_of("/\\ ", 2);
+        return end != std::string::npos && end > 2 && plain[end] != ' ';
+    };
+    bool found = false;  // whether the last look came upon a file
+    // False when it can't be told quickly: too many places, or a computer that may not answer.
+    const auto look = [&](const std::string& word, bool script) {
+        found = false;
+        if (word.empty()) return true;
+        if (onAnotherComputer(word)) return false;
+        const auto at = placedPath(word, posixShell);
+        if (!at) return true;  // one of the shell's own files, such as /dev/null
+        const bool absolute = at->is_absolute();
+        for (const fs::path& folder : from) {
+            if (looksLeft == 0) return false;
+            --looksLeft;
+            const fs::path file = absolute ? *at : folder / *at;
+            std::error_code ec;
+            if (fs::is_regular_file(file, ec)) {
+                out.files.push_back({restoreEscapes(word), file, script});
+                found = true;
+            }
+            if (absolute) break;
+        }
+        return true;
+    };
+    // A file the line runs. Windows adds an ending to a name that has none.
+    const auto lookForProgram = [&](const std::string& word) {
+        if (word == "[" || word == "[[") return true;
+        if (shellDecides(word, posixShell) || !look(word, true)) return false;
+        bool any = found;
+#ifdef _WIN32
+        for (const char* ending : {".exe", ".bat", ".cmd", ".com"}) {
+            if (posixShell && ending != std::string(".exe")) break;
+            if (!look(word + ending, true)) return false;
+            any = any || found;
+        }
+#endif
+        return any || word.find_first_of(posixShell ? "/" : "/\\") == std::string::npos;
+    };
+    std::string text = command;
+    if (posixShell) {
+        const auto marked = markEscapes(command);
+        if (!marked) return unknown();
+        text = *marked;
+    }
+    const detail::ShellWords line = detail::shellWords(text);
+    // sh turns `a/{x,y}.sh` into several words, which the split below takes apart.
+    bool braces = false, piped = false;
+    for (size_t i = 0; posixShell && i < text.size(); ++i) {
+        const auto blank = [&](size_t at) { return at >= text.size() || std::strchr(" \t\n;&|()", text[at]); };
+        if (text[i] == '{' && (i == 0 || text[i - 1] != '$') && !(blank(i + 1) && (i == 0 || blank(i - 1)))) braces = true;
+    }
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (text[i] != '|') continue;
+        if (i + 1 < text.size() && text[i + 1] == '|') ++i;
+        else if (i == 0 || text[i - 1] != '>') piped = true;
+    }
+    const bool hereDoc = posixShell && text.find("<<") != std::string::npos;
+    for (const auto& words : line.segments) {
+        size_t first = 0;
+        if (!posixShell && !words.empty() && detail::lowerAscii(words[0]) == "if") return unknown();
+        static const std::set<std::string> opens = {"if", "then", "elif", "else", "while", "until", "do", "!"};
+        while (first < words.size() && opens.count(words[first])) ++first;
+        const std::vector<std::string> rest(words.begin() + static_cast<std::ptrdiff_t>(first), words.end());
+        const size_t program = detail::programIndex(rest);
+        const std::string name = program < rest.size() ? detail::lowerAscii(rest[program]) : "";
+        // Words that become a line of their own, and a drive letter alone, which cmd.exe changes to.
+        if (name == "eval" || (!posixShell && name.size() == 2 && name[1] == ':')) return unknown();
+        static const std::set<std::string> cmdRuns = {"call", "start", "for", "forfiles"};
+        const std::string runsAs = detail::programName(name);
+        if (runsAs == "cmd" || (!posixShell && (cmdRuns.count(runsAs) || name.rfind("cd.", 0) == 0 || name.rfind("cd\\", 0) == 0 ||
+                                                name.rfind("cd/", 0) == 0 || name.rfind("chdir.", 0) == 0 || name.rfind("chdir\\", 0) == 0))) {
+            return unknown();
+        }
+        if (name == "popd") continue;  // back to a folder already in the list
+        if (name == "cd" || name == "chdir" || name == "pushd") {
+            std::vector<std::string> to;
+            for (size_t i = program + 1; i < rest.size(); ++i) {
+                const std::string& w = rest[i];
+                if (w == "--" || w == "-P" || w == "-L" || (!posixShell && detail::lowerAscii(w) == "/d")) continue;
+                to.push_back(w);
+            }
+            if (to.empty() && (name == "pushd" || !posixShell)) continue;  // cmd.exe only prints the folder
+            if (to.size() > 1) return unknown();
+            const std::string word = to.empty() ? "~" : to[0];
+            const size_t home = word == "$HOME" || word.rfind("$HOME/", 0) == 0 ? 5 : word.rfind("${HOME}", 0) == 0 ? 7 : 0;
+            if (word.find_first_of("$`*?[%", home) != std::string::npos || word.empty() || word[0] == '-' || word[0] == '+' ||
+                (word[0] == '~' && word.size() > 1 && word[1] != '/') || onAnotherComputer(word)) {
+                return unknown();
+            }
+            const auto target = placedPath(word, posixShell);
+            if (!target) return unknown();
+            // Read from every folder so far: a cd in a subshell doesn't move the rest of the line.
+            for (size_t i = 0, n = from.size(); i < n; ++i) {
+                const fs::path next = fs::u8path(BashTools::comparableFolder((from[i] / *target).lexically_normal().u8string()));
+                if (std::find(from.begin(), from.end(), next) != from.end()) continue;
+                if (from.size() >= kMaxFolders) return unknown();
+                from.push_back(next);
+            }
+            continue;
+        }
+        if (program < rest.size() && !lookForProgram(rest[program])) return unknown();
+        bool runsFile = program < rest.size() && name.find_first_of("/\\") != std::string::npos;
+        // A wrapper programIndex doesn't step over: the program is one of its words.
+        static const std::set<std::string> wrappers = {"timeout", "stdbuf", "setsid", "ionice", "watch", "chrt", "taskset"};
+        const bool wrapped = wrappers.count(runsAs) > 0;
+        const bool inert = runsNothingNamed(runsAs);
+        bool viaEnv = false;
+        for (size_t i = 0; i < rest.size(); ++i) {
+            const std::string& word = rest[i];
+            const std::string runs = word == "." ? word : detail::programName(word);
+            if (viaEnv) {
+                if (word.rfind("-C", 0) == 0 || word.rfind("--chdir", 0) == 0 || word.rfind("-S", 0) == 0 ||
+                    word.rfind("--split", 0) == 0) {
+                    return unknown();
+                }
+                // Past its options and settings stands the program, whose own `-C` is not env's.
+                const bool value = rest[i - 1] == "-u" || rest[i - 1] == "--unset";
+                viaEnv = value || word[0] == '-' || word.find('=') != std::string::npos;
+            }
+            if (i <= program && runs == "env") viaEnv = true;
+            if (!look(word, false)) return unknown();
+            // `--require=./hook.js`
+            const size_t value = word.find('=');
+            if (value != std::string::npos && !look(word.substr(value + 1), false)) return unknown();
+            // find runs these in each file's own folder.
+            if (runsAs == "find" && (word.rfind("-execdir", 0) == 0 || word.rfind("-okdir", 0) == 0)) return unknown();
+            if (wrapped && i > program && word.find('/') != std::string::npos) {
+                if (!lookForProgram(word)) return unknown();
+                runsFile = true;
+            }
+            if (inert || i < program || !runsAScript(runs)) continue;
+            runsFile = true;
+            // What it runs: code in the line, a script, or what it is handed on its input.
+            size_t at = i + 1;
+            bool code = false, options = true;
+            std::string inner;
+            for (; at < rest.size() && options && rest[at].size() > 1 && (rest[at][0] == '-' || (isShellName(runs) && rest[at][0] == '+')); ++at) {
+                const std::string& option = rest[at];
+                if (option == "--") {
+                    options = false;
+                } else if (isShellName(runs)) {
+                    if (option.rfind("--", 0) == 0) {
+                        if (option == "--rcfile" || option == "--init-file") ++at;
+                        if (at < rest.size() && !lookForProgram(rest[at])) return unknown();
+                        continue;
+                    }
+                    code = code || option.find('c') != std::string::npos;
+                    // -o and -O take the next word, wherever -c stands.
+                    if (option.find_first_of("oO") != std::string::npos) ++at;
+                } else if (carriesCode(runs, option)) {
+                    code = true;
+                    break;
+                } else if (takesNextWord(runs, option)) {
+                    if (++at < rest.size() && !shellDecides(rest[at], posixShell)) {
+                        if (!look(rest[at], true)) return unknown();
+                    } else {
+                        return unknown();
+                    }
+                }
+            }
+            if (isShellName(runs) && code) {
+                // `bash -c "cd other && ./job.sh"` is a line of its own.
+                if (at >= rest.size() || depth >= 2) return unknown();
+                const NamedFiles own = filesNamedBy(restoreEscapes(rest[at]), from, true, looksLeft, depth + 1);
+                if (!own.known) return unknown();
+                out.files.insert(out.files.end(), own.files.begin(), own.files.end());
+            } else if (code) {
+                continue;
+            } else if (at < rest.size() && rest[at] != "-") {
+                // The script itself, unless an option this doesn't know took the word as its value.
+                if (shellDecides(rest[at], posixShell) || !look(rest[at], true) || !found) return unknown();
+                const std::string& before = rest[at - 1];
+                const bool unsure = !isShellName(runs) && !isPython(runs) && at > i + 1 && before[0] == '-' && before != "--" &&
+                                    before.find('=') == std::string::npos;
+                for (size_t j = at + 1; unsure && j < rest.size(); ++j) {
+                    if (shellDecides(rest[j], posixShell)) return unknown();
+                }
+            } else if (piped || (hereDoc && isShellName(runs))) {
+                return unknown();  // it runs what another program prints, or lines this didn't read
+            }
+        }
+        if (braces && runsFile) return unknown();
+    }
+    for (const auto& word : line.inputs) {
+        if (shellDecides(word, posixShell) || !look(word, true)) return unknown();
+    }
+    return out;
+}
+
+// What a script holds, as part of what was approved: editing it takes the answer away.
+std::string scriptStamp(const NamedFile& named) {
+    const auto& [word, file, script] = named;
+    static const std::set<std::string> data = {".csv", ".json", ".log", ".md", ".txt", ".tsv", ".xml", ".pdf",
+                                               ".png", ".jpg", ".jpeg", ".gif", ".html", ".docx", ".xlsx"};
+    if (!script && data.count(detail::lowerAscii(file.extension().u8string()))) return "";
+    // Hashing a very large file would hold the card up; its size and time stand in.
+    constexpr std::uintmax_t kHashed = 16 * 1024 * 1024;
+    std::error_code ec;
+    const std::uintmax_t size = fs::file_size(file, ec);
+    if (!ec && size <= kHashed) return "\n" + word + "=" + SkillGate::fileDigest(file.u8string());
+    return "\n" + word + "=" + std::to_string(size) + "@" +
+           std::to_string(static_cast<long long>(fs::last_write_time(file, ec).time_since_epoch().count()));
+}
+
+NamedFiles filesNamedFrom(const std::string& command, const std::string& cwd) {
+    try {
+        size_t looks = 4096;  // for the whole card, however deep the line goes
+        return filesNamedBy(command, {fs::u8path(BashTools::comparableFolder(cwd))}, !BashTools::detectShell().empty(), looks);
+    } catch (const std::exception&) {
+        return NamedFiles{{}, false};  // a name that is no path here
+    }
+}
+
+// Each skills root's records as last read: a record damaged later must not forget the programs it named.
+SkillRecords lastSkillRecords(const std::string& root, const SkillRecords* now) {
+    static std::mutex mu;
+    static std::map<std::string, SkillRecords> last;
+    std::lock_guard<std::mutex> lock(mu);
+    if (now) last[root] = *now;
+    return now ? SkillRecords{} : last[root];
+}
+
+}  // namespace
+
+void GaiaAgent::keepExactAnswers() {
+    // The line as it runs: a wait starts in its own folder.
+    const auto commandOf = [](const std::string& tool, const json& args) -> std::string {
+        if (!isShellTool(tool) || !args.is_object() || !args.contains("command") || !args["command"].is_string()) return "";
+        return tool == "wait_for_condition" ? waitCommandAsRun(args) : args["command"].get<std::string>();
+    };
+    const auto filesOf = [this](const std::string& command) {
+        const ShellSession& session = options_.shell ? *options_.shell : BashTools::defaultSession();
+        return filesNamedFrom(command, session.cwd());
+    };
+    ToolRegistry::ExactAnswers host;
+    host.personPresent = [this] { return personPresent(); };
+    host.asksEachTime = [this, commandOf, filesOf](const std::string& name, const json& args) {
+        if (browserNeedsPerson(name, args) || needsPersonToApprove(name, args) || sendsAttachment(name)) return true;
+        const std::string command = commandOf(name, args);
+        if (command.empty()) return false;
+        // A skill's change has its own "always", tied to that skill's code and level.
+        return skillDecisionOnce(command, shellFolderNow()).outcome != SkillOutcome::NotASkillCommand ||
+               !filesOf(command).known;
+    };
+    host.context = [this, commandOf, filesOf](const ToolInfo& tool, const json& args) {
+        if (browserPane_ && args.is_object() && args.contains("ref")) {
+            // A ref names a different element on another page, or on this one after it changed.
+            return browserPane_->pageState();
+        }
+        const ShellSession& session = options_.shell ? *options_.shell : BashTools::defaultSession();
+        std::string context = BashTools::comparableFolder(session.cwd());
+        const std::string command = commandOf(tool.name, args);
+        if (command.empty()) return context;
+        for (const NamedFile& named : filesOf(command).files) context += scriptStamp(named);
+        return context;
+    };
+    host.used = [this](const ToolInfo&, const json&) {
+        if (outsideFile_) outsideFile_->answered = true;
+    };
+    toolRegistry().keepExactAnswers(std::move(host));
+}
+
+SkillGateSettings GaiaAgent::skillGateSettings() const {
+    SkillGateSettings s;
+    s.userSkillsRoot = paths::userSkills();
+    if (s.userSkillsRoot.empty()) return s;
+    try {
+        s.records = loadSkillRecords(s.userSkillsRoot);
+        lastSkillRecords(s.userSkillsRoot, &s.records);
+    } catch (const std::exception& e) {
+        s.recordsError = e.what();
+        s.lastRecords = lastSkillRecords(s.userSkillsRoot, nullptr);
+    }
+    s.chatLevels = options_.skillLevels->all();
+    s.personPresent = personPresent();
+    s.fullAccess = options_.fullAccess;
+    s.internetOff = options_.webOff || (options_.internetOff && options_.internetOff->load());
+    s.localOnly = localOnly();
+    s.smallModel = this->config().compactFeatures();
+    s.holdUnrecorded = options_.holdUnreviewedSkills;
+    s.posixShell = !BashTools::detectShell().empty();
+    for (const auto& [name, value] : (options_.shell ? *options_.shell : BashTools::defaultSession()).environment()) {
+        (void)value;
+        s.sessionVariables.push_back(name);
+    }
+    s.filesHeld = [](const std::string& command, const std::string& cwd) -> std::optional<std::string> {
+        const NamedFiles named = filesNamedFrom(command, cwd);
+        if (!named.known) return std::nullopt;
+        std::string held;
+        for (const NamedFile& file : named.files) held += scriptStamp(file);
+        return held;
+    };
+    return s;
+}
+
+namespace {
+
+// One plain command that matched a recorded action: judged by the record alone. Anything
+// else on a skill's line still goes through the folder checks as well.
+bool recordedAction(const SkillCommandDecision& d) { return gateDecides(d) && !d.actionId.empty(); }
+
+}  // namespace
+
+void GaiaAgent::setSandboxExecutor(ToolPreCheck run) {
+    if (run) {
+        run = [this, run = std::move(run)](const ToolInfo& tool, const json& args) -> std::optional<json> {
+            // A skill's command goes back to its own checks, a refused one included.
+            if (skillDecisionOnce(args.value("command", ""), shellFolderNow()).outcome != SkillOutcome::NotASkillCommand) {
+                return std::nullopt;
+            }
+            return run(tool, args);
+        };
+    }
+    toolRegistry().setSandboxExecutor(std::move(run));
+}
+
 void GaiaAgent::registerTools() {
     heldBackTools_.clear();
     smallWindowHeldBack_.clear();
@@ -1066,6 +1905,7 @@ void GaiaAgent::registerTools() {
     // guard can follow the command, since that guard (unlike the path scan) refuses a write there.
     // `strict` also wants nothing outside them, for the check made as the command runs.
     std::function<std::shared_ptr<const Workspace>(const std::string&, bool strict)> shellScope;
+    std::function<std::shared_ptr<const Workspace>(const SkillCommandDecision&)> unlistedSkillScope;
     ToolInfo shellTool;  // bash_execute as registered; wait_for_condition polls through it
     auto write = FileIOTools::fileWrite([this] {
         if (!creatingClosingFile()) return false;
@@ -1154,6 +1994,7 @@ void GaiaAgent::registerTools() {
         toolRegistry().registerTool(FileIOTools::fileSearch());
         GitTools::registerAll(toolRegistry());
         shellTool = BashTools::bashExecute(options_.shell);
+        shellTool.callback = skillCommandRunner(std::move(shellTool.callback));
         toolRegistry().registerTool(shellTool);
         toolRegistry().registerTool(BashTools::envInspect());
         toolRegistry().registerTool(BashTools::getShellState(options_.shell));
@@ -1246,9 +2087,28 @@ void GaiaAgent::registerTools() {
         };
         // Such a read runs without a card, and its `cd` to an attached file's folder isn't refused.
         const auto proven = [check = readStaysInside](const json& args) { return check(args.value("command", "")); };
+        // The person is asked about a skill's own program in a form its review doesn't list, so that one
+        // skill's folder isn't refused first.
+        unlistedSkillScope = [this, ws](const SkillCommandDecision& d) -> std::shared_ptr<const Workspace> {
+            if (!skills_ || d.outcome != SkillOutcome::Asks || !d.actionId.empty()) return nullptr;
+            std::vector<std::string> own;
+            for (const auto& dir : skills_->loadedDirectories()) {
+                if (fs::u8path(dir).filename().u8string() == d.skill) own.push_back(dir);
+            }
+            return own.empty() ? nullptr : ws->including(own);
+        };
+        // A command the skill gate decided was judged against its skill's record, not the folders.
+        const auto skillDecision = [this, shellFolder](const json& args) {
+            return skillDecisionOnce(args.value("command", ""), shellFolder());
+        };
         ToolInfo sh = Workspace::confineShell(BashTools::bashExecute(options_.shell), ws, "command",
-                                              !BashTools::detectShell().empty(), proven, shellFolder,
-                                              [scope = shellScope](const std::string& command) {
+                                              !BashTools::detectShell().empty(),
+                                              [proven, skillDecision](const json& args) {
+                                                  return proven(args) || recordedAction(skillDecision(args));
+                                              },
+                                              shellFolder,
+                                              [scope = shellScope, unlisted = unlistedSkillScope, skillDecision](const std::string& command) {
+                                                  if (auto view = unlisted(skillDecision(json{{"command", command}}))) return view;
                                                   return scope(command, true);
                                               });
         // A command approved unread (a script, an interpreter) can leave the shell outside the folders.
@@ -1266,9 +2126,21 @@ void GaiaAgent::registerTools() {
             }
             return result;
         };
-        sh.needsConfirm = [this, proven](const json& args) {
-            return !proven(args) && grantedGh(args.value("command", "")).access != GhAccess::Read;
+        sh.needsConfirm = [this, proven, skillDecision](const json& args) {
+            const SkillCommandDecision skill = skillDecision(args);
+            if (recordedAction(skill)) return skill.outcome == SkillOutcome::Asks;
+            return gateDecides(skill) ||
+                   (!proven(args) && grantedGh(args.value("command", "")).access != GhAccess::Read);
         };
+        // "Always run" on a skill's command covers that action, never the whole program.
+        sh.grantScope = [base = sh.grantScope, skillDecision](const json& args) {
+            const SkillCommandDecision skill = skillDecision(args);
+            if (gateDecides(skill)) return skill.grantScope;
+            const std::string scope = base ? base(args) : std::string();
+            // A command kept as written is an exact answer, which also holds its folder and scripts.
+            return scope.rfind("exact:", 0) == 0 ? std::string() : scope;
+        };
+        sh.callback = skillCommandRunner(std::move(sh.callback));
         shellTool = sh;
         reg.registerTool(std::move(sh));
         reg.registerTool(BashTools::envInspect());
@@ -1357,6 +2229,7 @@ void GaiaAgent::registerTools() {
     shellReadStaysInside_ = readStaysInside;
     // As on the Python agent: what a tool starts is marked as an agent's, except with full access.
     if (!options_.fullAccess) toolRegistry().setToolChildEnv({{kAgentChildEnvVar, "1"}});
+    keepExactAnswers();
     installEgressGate(ws ? std::make_shared<const Workspace>(ws->roots()) : nullptr);
     if (options_.maxHelpers != 0) toolRegistry().registerTool(delegateTaskTool());
     if (options_.webTools) {
@@ -1744,9 +2617,10 @@ void GaiaAgent::registerTools() {
         }
         return std::nullopt;
     });
-    toolRegistry().setPreCheck([this, ws, readStaysInside, shellFolder, shellScope](
+    toolRegistry().setPreCheck([this, ws, readStaysInside, shellFolder, shellScope, unlistedSkillScope](
                                    const ToolInfo& tool, const json& args) -> std::optional<json> {
         outsideFile_.reset();
+        noteSkillCommand({});
         if (browserPane_ &&
             (tool.name == "browser_click" || tool.name == "browser_type" || tool.name == "browser_upload")) {
             // Checked before the card: a yes could not make it work.
@@ -1795,6 +2669,8 @@ void GaiaAgent::registerTools() {
                         {"hint", "Tell the user what is missing and give them that command. Do not reach the same "
                                  "result another way."}};
         }
+        bool skillCommand = false;  // the skill gate let it through, by its record
+        std::shared_ptr<const Workspace> skillScope;  // set for a skill's own program in a form its review doesn't list
         // A network share outside the folders is judged by its spelling, before anything looks it up.
         std::function<bool(const std::string&)> outsideShare;
         if (ws) outsideShare = [readable = ws->forReading()](const std::string& p) { return readable->outsideShare(p); };
@@ -1834,6 +2710,10 @@ void GaiaAgent::registerTools() {
                             {"executed", false},
                             {"hint", "Ask the user to open the file themselves, or name only the files you need."}};
             }
+            // The files and services that decide what GAIA may do stay out of the shell's reach in every mode.
+            std::string gaiasOwn = shellPrivateFileRefusal(asRun, folder, !BashTools::detectShell().empty(), outsideShare);
+            if (gaiasOwn.empty()) gaiasOwn = shellGaiaPortRefusal(asRun);
+            if (!gaiasOwn.empty()) return json{{"status", "error"}, {"error", gaiasOwn}, {"executed", false}};
             // As on the Python agent, full access aside: no wildcard or search takes a credential file in.
             const std::string swept = ws ? shellFolderWideCredentialRefusal(asRun, folder, outsideShare) : "";
             if (!swept.empty()) {
@@ -1889,6 +2769,13 @@ void GaiaAgent::registerTools() {
                                 {"hint", "Tell the user it was not done and why. Don't reach the address another way."}};
                 }
             }
+            const SkillCommandDecision skill = skillCommandDecision(asRun, folder);
+            noteSkillCommand(skill, asRun, folder);
+            if (skill.outcome == SkillOutcome::NotRun) {
+                return json{{"status", "error"}, {"error", skill.why}, {"executed", false}};
+            }
+            skillCommand = recordedAction(skill);
+            if (unlistedSkillScope) skillScope = unlistedSkillScope(skill);
             if (tool.name == "bash_execute") snapshotShellTargets(asRun, folder);
         }
         if (tool.name == "bash_execute" && args.contains("command") && args["command"].is_string() &&
@@ -2107,10 +2994,13 @@ void GaiaAgent::registerTools() {
                 });
                 redirected = !why.empty();
             }
-            if (why.empty() && hasCommand && !ghListed && !(readStaysInside && readStaysInside(asRun))) {
+            if (why.empty() && hasCommand && !ghListed && !skillCommand && !(readStaysInside && readStaysInside(asRun))) {
                 // Judged afresh each time: a folder the user just allowed is in the next view.
+                const auto folders = [&]() -> std::shared_ptr<const Workspace> {
+                    return skillScope ? skillScope : shellScope(asRun, false);
+                };
                 why = openOutside([&] {
-                    return shellScope(asRun, false)->judgeCommand(asRun, !BashTools::detectShell().empty(),
+                    return folders()->judgeCommand(asRun, !BashTools::detectShell().empty(),
                                                                   shellFolder ? shellFolder() : "");
                 });
                 // What the command reaches once the shell has expanded and resolved its words.
@@ -2119,7 +3009,7 @@ void GaiaAgent::registerTools() {
                     returnShellInside(*ws, session);
                     ShellJudgement judged;
                     why = openOutside([&] {
-                        const std::shared_ptr<const Workspace> scope = shellScope(asRun, false);
+                        const std::shared_ptr<const Workspace> scope = folders();
                         judged = judgeShell(asRun, scope.get());
                         if (judged.outsideWord.empty()) return Workspace::Outside{};
                         if (!judged.refusal.empty()) return Workspace::Outside{judged.refusal, "", ""};
@@ -3774,6 +4664,7 @@ void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
 }
 
 void GaiaAgent::onToolResult(const std::string& name, const json& args, json& result) {
+    if (isShellTool(name)) noteSkillOutcome(result);
     // The desktop has no gaia command. Give the model the remedy this chat actually offers.
     if (appSurface_ == "agent_ui" && name == "forget_everything" && result.is_object() &&
         result.value("status", "") == "cleared") {

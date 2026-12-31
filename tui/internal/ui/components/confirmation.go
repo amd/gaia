@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/amd/gaia/tui/internal/event"
 	"github.com/amd/gaia/tui/internal/textutil"
 	"github.com/amd/gaia/tui/internal/ui/theme"
 )
@@ -150,11 +151,11 @@ var confirmationRiskTiers = map[string]RiskTier{
 	// Erases every memory and past conversation; nothing brings them back.
 	"forget_everything": RiskDestructive,
 	// Private data on screen or clipboard, or a page in the user's own browser.
-	"read_clipboard":           RiskRead,
-	"list_windows":             RiskRead,
-	"write_clipboard":          RiskWrite,
-	"open_url":                 RiskWrite,
-	"search_documentation":     RiskExecute,
+	"read_clipboard":       RiskRead,
+	"list_windows":         RiskRead,
+	"write_clipboard":      RiskWrite,
+	"open_url":             RiskWrite,
+	"search_documentation": RiskExecute,
 	// gaiacpp's names for its gated tools.
 	"bash_execute":           RiskDestructive,
 	"file_write":             RiskWrite,
@@ -388,6 +389,9 @@ const (
 	// ConfirmationApproved because the two grant different things and the
 	// transcript has to be able to say which one the user chose.
 	ConfirmationAlways
+	// ConfirmationEveryChat keeps the answer for this skill action in every chat.
+	ConfirmationEveryChat
+	// ConfirmationAlwaysChanges stops asking about every change in changesScope.
 	ConfirmationAlwaysChanges
 )
 
@@ -480,6 +484,11 @@ type ConfirmationDecidedMsg struct {
 	AlwaysChanges bool
 	// AlwaysScope is what that grant covers, exactly as the agent described it.
 	AlwaysScope string
+	// EveryChat is an approval to keep for this skill action in every chat. It
+	// implies Approved.
+	EveryChat bool
+	// Skill is the added skill the prompt was about, if any.
+	Skill event.SkillCard
 	// TimedOut records that the decision came from the auto-deny rather than
 	// an explicit 'n'/Esc, so the caller can show the distinct warning the
 	// issue's acceptance criteria require.
@@ -573,6 +582,13 @@ type ConfirmationModel struct {
 	maxRows int
 	scroll  int
 	seen    int
+	// words says what the command does, above the command. The command folds
+	// behind them until commandOpen.
+	words       event.InWords
+	commandOpen bool
+	skill       event.SkillCard
+	// everyChat is set when an answer for this skill's action can be kept for every chat.
+	everyChat bool
 	// chosen is the answer highlighted and waiting for Enter; ConfirmationPending
 	// means none.
 	chosen ConfirmState
@@ -607,7 +623,7 @@ func (m ConfirmationModel) WithLiveChannel(confirmID, alwaysScope string) Confir
 	return m
 }
 
-// WithChangesScope adds the separate folder grant offered by the HTTP sidecar.
+// WithChangesScope adds the separate grant for every change in a folder or from a skill.
 func (m ConfirmationModel) WithChangesScope(scope string) ConfirmationModel {
 	m.changesScope = safeGrantLabel(scope)
 	return m
@@ -653,6 +669,9 @@ func (m ConfirmationModel) WithFullSummary(full string) ConfirmationModel {
 // body is the text the card shows: the uncut call when there is one, never
 // carrying a terminal control from the agent.
 func (m ConfirmationModel) body() string {
+	if m.CommandFolded() {
+		return ""
+	}
 	text := m.summary
 	if m.fullSummary != "" {
 		text = m.fullSummary
@@ -718,7 +737,9 @@ func (m *ConfirmationModel) SetMaxRows(rows int) {
 func (m ConfirmationModel) textLines() []string {
 	var parts []string
 	for _, part := range append(m.leadIn(), m.body()) {
-		parts = append(parts, WrapText(part, m.innerWidth()))
+		if part != "" {
+			parts = append(parts, WrapText(part, m.innerWidth()))
+		}
 	}
 	return strings.Split(strings.Join(parts, "\n\n"), "\n")
 }
@@ -727,6 +748,9 @@ func (m ConfirmationModel) textLines() []string {
 // changes, and that the user declined it before.
 func (m ConfirmationModel) leadIn() []string {
 	var lead []string
+	if said := m.wordsSaid(); said != "" {
+		lead = append(lead, said)
+	}
 	if m.calendarAccount != "" {
 		lead = append(lead, "Calendar: "+m.calendarAccount)
 	}
@@ -767,7 +791,7 @@ func (m ConfirmationModel) windowWarning() string {
 		return ""
 	}
 	inner := m.innerWidth()
-	warning := WrapText(destructiveWarning(m.action, m.riskFromAgent), inner)
+	warning := WrapText(m.warningText(), inner)
 	// The warning yields before the text does.
 	if m.maxRows-lipgloss.Height(WrapText(m.styledKeyHint(), inner))-lipgloss.Height(warning) < 4 {
 		return ""
@@ -823,8 +847,8 @@ func (m *ConfirmationModel) scrollBy(delta int) {
 }
 
 // Update handles one key while the confirmation is pending. y/Y (approve once)
-// and n/N/Esc (deny) resolve it at once. Session grants require Enter after
-// a/A or c/C highlights one. Tab walks the highlight through every
+// and n/N/Esc (deny) resolve it at once. Standing grants require Enter after
+// a/A, c/C or e/E highlights one. Tab walks the highlight through every
 // choice, which is how a prompt is answered without a letter. Every other key
 // is swallowed. Once resolved, further input is a no-op: a decision is made once.
 //
@@ -845,16 +869,33 @@ func (m ConfirmationModel) Update(msg tea.Msg) (ConfirmationModel, tea.Cmd) {
 		if m.unread() {
 			return m, nil
 		}
+		if m.skill.SignIn {
+			asked := ConfirmationSignInMsg{Seq: m.seq, Skill: m.skill.Name}
+			return m, func() tea.Msg { return asked }
+		}
 		return m.decide(ConfirmationApproved, false)
-	case "a", "A", "c", "C":
+	case "a", "A", "c", "C", "e", "E":
 		if choice := m.grantChoice(key.String()); choice != ConfirmationPending {
 			m.chosen = choice
+			return m, nil
+		}
+		switch {
+		case !strings.EqualFold(key.String(), "c"):
+		case m.skill.SignIn:
+			return m.decide(ConfirmationApproved, false)
+		case m.hasFold():
+			m.commandOpen = !m.commandOpen
+			m.scroll, m.seen = 0, 0
+			m.markSeen()
 		}
 	case "tab":
 		m.chosen = m.nextChoice()
 	case "enter":
 		for _, choice := range m.choices() {
 			if choice.state == m.chosen {
+				if m.skill.SignIn && m.chosen == ConfirmationApproved {
+					return m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+				}
 				return m.decide(m.chosen, false)
 			}
 		}
@@ -882,6 +923,20 @@ func (m ConfirmationModel) Update(msg tea.Msg) (ConfirmationModel, tea.Cmd) {
 
 // choices are the answers this prompt offers right now, in the order shown.
 func (m ConfirmationModel) choices() []confirmChoice {
+	var all []confirmChoice
+	for _, c := range m.shownChoices() {
+		if c.state != signedInChoice {
+			all = append(all, c)
+		}
+	}
+	return all
+}
+
+// signedInChoice is the sign-in card's c. Tab never reaches it: it only says the
+// sign-in already happened.
+const signedInChoice = ConfirmationTimedOut
+
+func (m ConfirmationModel) shownChoices() []confirmChoice {
 	if m.unread() {
 		return []confirmChoice{{ConfirmationDenied, "n/esc", "deny"}}
 	}
@@ -909,8 +964,11 @@ func (m ConfirmationModel) OffersAlways() bool { return m.OffersGrant("a") }
 
 func (m ConfirmationModel) grantChoice(key string) ConfirmState {
 	for _, c := range m.choices() {
-		if (c.state == ConfirmationAlways || c.state == ConfirmationAlwaysChanges) && strings.EqualFold(c.key, key) {
-			return c.state
+		switch c.state {
+		case ConfirmationAlways, ConfirmationAlwaysChanges, ConfirmationEveryChat:
+			if strings.EqualFold(c.key, key) {
+				return c.state
+			}
 		}
 	}
 	return ConfirmationPending
@@ -936,6 +994,11 @@ func (m ConfirmationModel) allowAlways() bool {
 	return m.deliverable && m.rerunQuestion == "" && m.alwaysScope != ""
 }
 
+// allowChanges reports whether the agent's wider answer goes with this prompt.
+func (m ConfirmationModel) allowChanges() bool {
+	return m.allowAlways() && strings.TrimSpace(m.confirmID) != "" && m.changesScope != ""
+}
+
 // ResolveTimeout applies the auto-deny, but only if this confirmation is still
 // pending and msg was armed for THIS prompt — a timer left by an answered or
 // replaced prompt is a no-op, even on the same run.
@@ -955,17 +1018,19 @@ func (m ConfirmationModel) decide(state ConfirmState, timedOut bool) (Confirmati
 	}
 	m.state = state
 	scope := m.grantedScope()
-	always := scope != ""
+	always, everyChat := scope != "", state == ConfirmationEveryChat
 	decided := ConfirmationDecidedMsg{
 		RunID:         m.runID,
 		Action:        m.action,
 		Seq:           m.seq,
 		ConfirmID:     m.confirmID,
 		ConfirmURL:    m.confirmURL,
-		Approved:      state == ConfirmationApproved || always,
+		Approved:      state == ConfirmationApproved || always || everyChat,
 		Always:        always,
 		AlwaysChanges: state == ConfirmationAlwaysChanges,
 		AlwaysScope:   scope,
+		EveryChat:     everyChat,
+		Skill:         m.skill,
 		TimedOut:      timedOut,
 		Timeout:       m.timeout(),
 		Deliverable:   m.deliverable,
@@ -1024,6 +1089,9 @@ func (m ConfirmationModel) titleLine() string {
 	if m.titleColour != nil {
 		title = title.Foreground(m.titleColour)
 	}
+	if m.skill.SignIn {
+		return title.Render("Sign in to " + textutil.SanitizeTerminal(m.skill.Name) + " again?")
+	}
 	return m.tier.Badge() + " " + title.Render(ActionTitle(m.action))
 }
 
@@ -1076,7 +1144,7 @@ func (m ConfirmationModel) positionLine(rows, total int) string {
 // windowKeyHint offers only the keys that work right now: y arrives once the
 // whole text has been on screen.
 func (m ConfirmationModel) windowKeyHint() string {
-	return m.renderChoices(m.choices())
+	return m.renderChoices(m.shownChoices())
 }
 
 // fullView is the whole prompt, however tall.
@@ -1093,6 +1161,18 @@ func (m ConfirmationModel) fullView() string {
 		lines = append(lines, "", confirmationBodyStyle.Render(WrapText(said, inner)))
 	}
 
+	if m.skill.SignIn {
+		lines = append(lines, "", confirmationBodyStyle.Render(WrapText(m.body(), inner)))
+		if m.state == ConfirmationPending {
+			lines = append(lines, "", confirmationHintStyle.Render(WrapText(m.footnote(), inner)))
+		}
+		lines = append(lines, "", m.resultOrHint(inner))
+		return confirmationPanelStyle.Width(m.width - confirmationBorderCols).Render(strings.Join(lines, "\n"))
+	}
+	if said := m.wordsSaid(); said != "" {
+		lines = append(lines, "", confirmationBodyStyle.Render(WrapText(said, inner)))
+	}
+
 	// The call itself, once. The title already says what kind of action it is.
 	summary := m.body()
 	if m.action == "continue_long_turn" {
@@ -1104,7 +1184,7 @@ func (m ConfirmationModel) fullView() string {
 
 	if m.tier == RiskDestructive {
 		lines = append(lines, "", confirmationWarnStyle.Render(WrapText(
-			destructiveWarning(m.action, m.riskFromAgent), inner)))
+			m.warningText(), inner)))
 	}
 
 	// The keys stay on the LAST line: clipConfirmation keeps the head and the
@@ -1157,6 +1237,8 @@ func (m ConfirmationModel) resultOrHint(inner int) string {
 	case ConfirmationAlways, ConfirmationAlwaysChanges:
 		return confirmationOkStyle.Render(WrapText(
 			"approved — "+m.grantedScope()+" won't ask again this session", inner))
+	case ConfirmationEveryChat:
+		return confirmationOkStyle.Render(WrapText("approved — "+m.everyChatLabel()+" won't ask again in any chat", inner))
 	case ConfirmationDenied:
 		return confirmationNoStyle.Render(WrapText("declined by you", inner))
 	case ConfirmationTimedOut:
@@ -1184,13 +1266,20 @@ func (m ConfirmationModel) keyChoices() []confirmChoice {
 	if !ok {
 		approve = "once"
 	}
+	if m.skill.SignIn {
+		return []confirmChoice{{ConfirmationApproved, "y", "sign in again"},
+			{signedInChoice, "c", "I've signed in, carry on"}, {ConfirmationDenied, "n/esc", "skip this step"}}
+	}
 	choices := []confirmChoice{{ConfirmationApproved, "y", approve}}
 	if m.allowAlways() {
 		choices = append(choices, confirmChoice{ConfirmationAlways, "a", "always: " + m.alwaysScope + " (this session)"})
 	}
+	if m.allowEveryChat() {
+		choices = append(choices, confirmChoice{ConfirmationEveryChat, "e", "always, in every chat"})
+	}
 	choices = append(choices, confirmChoice{ConfirmationDenied, "n/esc", "deny"})
 	// Keep Tab to deny in its usual position.
-	if m.allowAlways() && strings.TrimSpace(m.confirmID) != "" && m.changesScope != "" {
+	if m.allowChanges() {
 		choices = append(choices, confirmChoice{ConfirmationAlwaysChanges, "c", "always: " + m.changesScope + " (this session)"})
 		if m.maxRows > 0 {
 			preview := m
@@ -1229,6 +1318,9 @@ func (m ConfirmationModel) renderChoices(choices []confirmChoice) string {
 
 // footnote is the dim line above the keys: the mode, and when the prompt expires.
 func (m ConfirmationModel) footnote() string {
+	if m.skill.SignIn {
+		return "expires in " + HumanTimeout(m.timeout())
+	}
 	if m.modeHint == "" {
 		return "expires in " + HumanTimeout(m.timeout())
 	}

@@ -80,6 +80,12 @@ def legacy_db():
             key TEXT PRIMARY KEY,
             value TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS session_environment (
+            session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+            folders TEXT NOT NULL DEFAULT '[]',
+            withheld TEXT NOT NULL DEFAULT '[]',
+            internet_off INTEGER NOT NULL DEFAULT 0
+        );
         CREATE TABLE IF NOT EXISTS scheduled_tasks (
             id               TEXT PRIMARY KEY,
             name             TEXT UNIQUE NOT NULL,

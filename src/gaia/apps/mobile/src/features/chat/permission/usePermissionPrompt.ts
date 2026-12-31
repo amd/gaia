@@ -1,13 +1,15 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+import { useQueryClient } from '@tanstack/react-query';
 import { useMemo } from 'react';
 
 import type { GaiaNotification } from '@webui/types/agent';
 import { repeatedAllowCount } from '@webui/utils/permissionPrompts.core';
 import { permissionRequestNotification } from '@webui/utils/toolEvents.core';
 
-import { useConfirmTool } from '@/data';
+import type { SystemStatus } from '@/api/client.types';
+import { queryKeys, useConfirmTool } from '@/data';
 import { describeError, useT } from '@/i18n/useT';
 import { deadlineFor, recordAnsweredPrompt, useAnsweredPrompts } from '@/state/permissionPrompts';
 import { markPromptResolved, permissionAnswered, updateTurn, useChatStreamStore } from '@/state/chatStreams';
@@ -19,6 +21,8 @@ export interface PermissionPromptState {
     repeats: number;
     busy: boolean;
     error: string | null;
+    /** The PC runs Windows, or hasn't said. */
+    onWindows: boolean;
     onAnswer(choice: PermissionChoice): void;
     onExpired(): void;
 }
@@ -30,6 +34,7 @@ export function usePermissionPrompt(sessionId: string): PermissionPromptState | 
     const settled = useChatStreamStore((state) => (event?.confirm_id ? state.resolved[sessionId]?.[event.confirm_id] : undefined));
     const history = useAnsweredPrompts(sessionId);
     const confirm = useConfirmTool();
+    const queryClient = useQueryClient();
 
     const prompt = useMemo(() => {
         if (!event || settled) return null;
@@ -55,8 +60,11 @@ export function usePermissionPrompt(sessionId: string): PermissionPromptState | 
     };
     const failed = confirm.isError && confirm.variables?.confirm_id === prompt.confirmId;
 
+    const host = queryClient.getQueryData<SystemStatus>(queryKeys.systemStatus)?.host_os;
+
     return {
         prompt,
+        onWindows: !host || host === 'windows',
         repeats: repeatedAllowCount([...history], prompt),
         busy: confirm.isPending,
         error: failed ? describeError(confirm.error, t) : null,

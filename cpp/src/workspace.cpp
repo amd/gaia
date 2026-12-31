@@ -1151,6 +1151,20 @@ std::shared_ptr<const Workspace> Workspace::forReading() const {
     return view;
 }
 
+std::shared_ptr<const Workspace> Workspace::including(const std::vector<std::string>& extra) const {
+    std::vector<std::string> roots;
+    std::string remedy;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        roots = roots_;
+        remedy = remedy_;
+    }
+    roots.insert(roots.end(), extra.begin(), extra.end());
+    auto view = std::make_shared<Workspace>(std::move(roots));
+    view->setRemedy(std::move(remedy));
+    return view;
+}
+
 bool Workspace::readOnlyAt(const std::string& real) const {
     if (real.empty()) return false;
     const std::string abs = spelled(fs::u8path(real));
@@ -1954,14 +1968,14 @@ bool printsFileContents(const std::string& program) {
 // Judged by the name the system holds: a link, a Windows short name (SERVER~1.KEY) or a trailing
 // dot opens a file whose own name the word never spells.
 bool isCredentialFile(const fs::path& file) {
-    if (isCredentialFileName(file.filename().u8string())) return true;
+    if (isCredentialFileName(file.filename().u8string()) || isGaiaPrivateFile(file)) return true;
     std::error_code ec;
     const fs::path real = fs::canonical(file, ec);
     return !ec && isCredentialFileName(real.filename().u8string());
 }
 
 bool namesCredentialFile(const fs::directory_entry& entry) {
-    if (isCredentialFileName(entry.path().filename().u8string())) return true;
+    if (isCredentialFileName(entry.path().filename().u8string()) || isGaiaPrivateFile(entry.path())) return true;
     std::error_code ec;
     return entry.is_symlink(ec) && isCredentialFile(entry.path());
 }

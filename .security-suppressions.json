@@ -61,6 +61,21 @@
       "path": "hub/agents/gaia/python/gaiapy/python_runner.py",
       "rule": "B102",
       "justification": "The frozen agent's stand-in for 'python -c': it runs, in its own child process, exactly the code the run_python tool was asked (and approved) to run. Executing that code is the tool's purpose; nothing else reaches it."
+    },
+    {
+      "path": "src/gaia/skills/package_command.py",
+      "rule": "B404",
+      "justification": "imports subprocess to run an added skill's own setup and check commands; see the B603 entry for the same file"
+    },
+    {
+      "path": "src/gaia/skills/package_command.py",
+      "rule": "B603",
+      "justification": "Runs one step of an added skill's setup. argv_for builds the argv as a list and refuses anything that needs a shell. The skill's own scripts run only once its code is trusted and its files still match the recorded digests; outside an install step, an interpreter or a path that isn't one of the skill's files is refused. The person starts each step from the app. shell=False always, and an install never gets the skill's tokens."
+    },
+    {
+      "path": "src/gaia/skills/setup.py",
+      "rule": "B404",
+      "justification": "imports subprocess for types and exceptions only; package_command starts every process (see its B603 entry)"
     }
   ]
 }

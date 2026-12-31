@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/amd/gaia/tui/internal/event"
 )
 
 // stdioWireFixture mirrors tests/fixtures/stdio/gaia_stdio_wire.json, the one
@@ -106,6 +108,22 @@ func TestStdioRefusesTheHTTPOnlyChangesGrant(t *testing.T) {
 	c, stdin := startedWithRecorder()
 	if err := c.RespondToolPermission("c1", PermissionAlwaysChanges); err == nil || stdin.Len() != 0 {
 		t.Fatalf("unexpected stdio grant: %q, err=%v", stdin.String(), err)
+	}
+}
+
+func TestStdioSendsTheChangesGrantOnlyForThePromptThatOfferedIt(t *testing.T) {
+	c, stdin := startedWithRecorder()
+	c.native = true
+	c.trackQuestion(event.CanonicalNeedsConfirmationEvent{ConfirmID: "c1", ChangesScope: "all changes from acme-tracker"})
+	if err := c.RespondToolPermission("c0", PermissionAlwaysChanges); err == nil || stdin.Len() != 0 {
+		t.Fatalf("another prompt's grant went out: %q, err=%v", stdin.String(), err)
+	}
+	if err := c.RespondToolPermission("c1", PermissionAlwaysChanges); err != nil || !strings.Contains(stdin.String(), `"always_changes"`) {
+		t.Fatalf("sent %q, err=%v", stdin.String(), err)
+	}
+	c.trackQuestion(event.CanonicalNeedsConfirmationEvent{ConfirmID: "c2"})
+	if err := c.RespondToolPermission("c1", PermissionAlwaysChanges); err == nil {
+		t.Fatal("a replaced prompt's grant went out")
 	}
 }
 

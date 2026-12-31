@@ -566,6 +566,11 @@ def _dispatch_one(
                 and event.get("needs_person") is not True
                 and not _has_risk_note(event)
             )
+            skill = event.get("skill") if isinstance(event.get("skill"), dict) else {}
+            always_key = str(event.get("always_key") or "")
+            if (event.get("always_exact") is True or skill) and not always_key:
+                # The wording alone could match another call, so nothing saved may.
+                grantable = False
             asked_args = event.get("args")
             command = asked_args.get("command") if isinstance(asked_args, dict) else ""
             # The eval's scripted user (#8851): its no beats a saved grant and
@@ -600,11 +605,12 @@ def _dispatch_one(
                         }
                     )
                     return False
+            legacy = f"{tool}:exact:{str(command or '').strip()}"
             # Covered by an "always allow" the person kept for every chat: this
             # scope, or this very command from before its programs had a name.
             if grantable and any(
                 saved_grants.allows(grant_tool(tool), scope)
-                for scope in (offered, f"{tool}:exact:{str(command or '').strip()}")
+                for scope in ((always_key,) if always_key else (offered, legacy))
                 if not is_chat_only_scope(scope)
             ):
                 if handler.allow_relay_without_asking(confirm_id):
@@ -634,6 +640,8 @@ def _dispatch_one(
                 str(event.get("always_label") or "") or None,
                 changes_scope or None,
                 _has_risk_note(event),
+                always_key or None,
+                skill or None,
             )
             # The UI's own approval prompt.
             # gaiacpp's names for a tool and its arguments, read as the flagship's.
@@ -653,6 +661,12 @@ def _dispatch_one(
                     request["always_label"] = str(event["always_label"])
             if changes_scope:
                 request["changes_scope"] = changes_scope
+            if always_scope and event.get("always_exact") is True:
+                request["always_exact"] = True
+            if skill:
+                request["skill"] = skill
+            if isinstance(event.get("in_words"), dict):
+                request["in_words"] = event["in_words"]
             if event.get("risk"):
                 request["risk"] = str(event["risk"])
             if rerun_question is not None:
@@ -953,6 +967,8 @@ def _dispatch_one(
             out["latency_ms"] = latency_ms
         if isinstance(data, dict) and isinstance(data.get("mcp_output"), dict):
             out["mcp_output"] = data["mcp_output"]
+        if isinstance(event.get("skill"), dict):
+            out["skill"] = event["skill"]
         # The step's detail and summary are cut short; this is the whole command and output.
         command_output = native_command_output(
             ran_tool, getattr(handler, "relay_command", None), data
@@ -1322,6 +1338,7 @@ def relay_query(
     memory: Optional[str] = None,
     internet_off: Optional[bool] = None,
     hold_internet_off: Optional[Callable[[], ContextManager[bool]]] = None,
+    hold_skill_levels: Optional[Callable[[], ContextManager[Dict[str, str]]]] = None,
     changes_turn_id: Optional[str] = None,
     surface: Optional[str] = None,
     turns: Optional[List[List[Dict[str, Any]]]] = None,
@@ -1480,6 +1497,10 @@ def relay_query(
         body["memory"] = memory
     if internet_off is not None:
         body["internet_off"] = internet_off
+    skill_levels: Dict[str, str] = {}
+    if hold_skill_levels is not None:
+        with hold_skill_levels() as skill_levels:
+            body["skill_levels"] = skill_levels
     if workspace_folders is not None and "session_id" in body:
         # On the turn itself, so its first gated tool is already covered: the
         # sidecar applies it before the turn starts, session new or not.
@@ -1585,6 +1606,12 @@ def relay_query(
                         handler, proxy, profile, session_id, internet_off_now
                     )
                 handler.active_relay_internet_session = session_id
+        if hold_skill_levels is not None and "session_id" in body:
+            # As for the switch above: a level set while the turn started still lands.
+            with hold_skill_levels() as levels_now:
+                if levels_now != skill_levels:
+                    proxy.set_skill_levels(session_id, levels_now)
+                handler.active_relay_skill_session = session_id
         for event in events:
             if handler.cancelled.is_set():
                 break

@@ -195,12 +195,38 @@ TEST(WaitForConditionTest, LimitsMatchTheFullFeaturedTool) {
 TEST(WaitForConditionTest, AsksAndGrantsLikeTheShellItPollsThrough) {
     int calls = 0;
     ToolInfo shell = fakeShell({exited(0)}, &calls);
-    shell.grantScope = [](const json&) { return std::string("cmd:curl"); };
+    std::string judged;
+    shell.grantScope = [&judged](const json& args) {
+        judged = args.value("command", "");
+        return std::string("cmd:curl");
+    };
     shell.needsConfirm = [](const json&) { return true; };
     ToolInfo wait = waitForConditionTool(shell, [] { return false; });
     EXPECT_EQ(wait.policy, ToolPolicy::CONFIRM);
     EXPECT_EQ(wait.grantScope(json::object()), "cmd:curl");
     EXPECT_TRUE(wait.needsConfirm(json::object()));
+    wait.grantScope(json{{"command", "curl x"}, {"working_directory", "sub"}});
+    EXPECT_EQ(judged, "cd 'sub' && curl x") << "the grant names another line than the one that runs";
+}
+
+// "Always" for a wait's words in one folder says nothing about the same words in another.
+TEST(WaitForConditionTest, AnAlwaysForTheWordsStaysInItsFolder) {
+    ToolRegistry tools;
+    tools.setAllowedToolsStore(std::make_shared<AllowedToolsStore>(""));
+    int calls = 0, asked = 0;
+    ToolInfo shell = fakeShell({exited(0), exited(0), exited(0)}, &calls);
+    shell.policy = ToolPolicy::CONFIRM;
+    shell.grantScope = [](const json& args) { return "exact:" + args.value("command", ""); };
+    tools.registerTool(waitForConditionTool(shell, [] { return false; }));
+    tools.setConfirmCallback([&asked](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::ALWAYS_ALLOW;
+    });
+    tools.executeTool("wait_for_condition", json{{"command", "bash x.sh"}});
+    tools.executeTool("wait_for_condition", json{{"command", "bash x.sh"}});
+    EXPECT_EQ(asked, 1);
+    tools.executeTool("wait_for_condition", json{{"command", "bash x.sh"}, {"working_directory", "other"}});
+    EXPECT_EQ(asked, 2) << "another folder's x.sh ran on that answer";
 }
 
 TEST(WaitForConditionTest, TheGaiaAgentWaitsForARealCommandAfterApproval) {

@@ -355,7 +355,140 @@ class TestRelayedTurns:
         handler.set_relay_confirmation(None)
 
 
+class TestExactAndSkillCards:
+    """A card whose wording could fit another call is matched on its own key."""
+
+    EXACT = {
+        "action": "write_files",
+        "always_scope": "saving these exact files",
+        "always_label": "saving these exact files",
+        "always_exact": True,
+    }
+
+    def _dispatch(self, **extra):
+        handler, proxy = _relayed_handler()
+        relay._dispatch_one(
+            handler,
+            _relayed_prompt(**{**self.EXACT, **extra}),
+            GAIA_PROFILE,
+            answers_confirmations=True,
+            offers_always=True,
+        )
+        return handler, proxy
+
+    def test_a_saved_answer_covers_that_call_and_no_other(self):
+        handler, _ = self._dispatch(always_key="exact:one")
+        tool, scope, label = handler.relay_saved_grant("c-1")
+        assert (scope, label) == ("exact:one", "saving these exact files")
+        handler.set_relay_confirmation(None)
+        saved_grants.save(tool, scope, label)
+
+        _, proxy = self._dispatch(always_key="exact:one")
+        assert proxy.decisions == [("run-1", "allow", "c-1")]
+        handler, proxy = self._dispatch(always_key="exact:two")
+        assert proxy.decisions == []
+        handler.set_relay_confirmation(None)
+
+    @pytest.mark.parametrize(
+        "card", [{}, {"always_exact": False, "skill": {"name": "acme-tracker"}}]
+    )
+    def test_the_wording_alone_is_never_enough(self, card):
+        saved_grants.save("write_files", "saving these exact files", "x")
+        handler, proxy = self._dispatch(**card)
+        assert proxy.decisions == []
+        handler.set_relay_confirmation(None)
+
+    def test_the_card_says_what_the_skill_and_command_do(self):
+        skill = {"name": "acme-tracker", "action": "comment", "sentence": "Add it"}
+        handler, _ = self._dispatch(skill=skill, in_words={"text": "Adds a comment"})
+        (card,) = [e for e in _emitted(handler) if e["type"] == "permission_request"]
+        assert card["skill"] == skill
+        assert card["in_words"] == {"text": "Adds a comment"}
+        assert card["always_exact"] is True
+        assert handler.relay_skill("c-1") == skill
+        assert not handler.deny_relay_for_skill("other")
+        assert handler.deny_relay_for_skill("acme-tracker")
+        assert handler.active_relay_proxy.decisions == [("run-1", "deny", "c-1")]
+
+
 # ── Routes ────────────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def skill_prompt(tmp_path, monkeypatch):
+    """A relayed card about a change an added skill's review lists."""
+    from gaia.skills.lock import LockEntry, ReviewedCommand, SkillLock
+
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("GAIA_CONFIG_DIR", raising=False)
+    command = ReviewedCommand(id="comment", program="scripts/c.py", kind="change")
+    lock = SkillLock.load(tmp_path / "home" / "skills")
+    lock.record(
+        LockEntry(name="acme", version="1", source="captured", commands=[command])
+    )
+    lock.save()
+    handler, proxy = _relayed_handler()
+    handler.set_relay_confirmation(
+        "c-1",
+        "Add a comment (acme)",
+        tool="run_shell_command",
+        changes_scope="all changes from acme",
+        always_key="k",
+        skill={
+            "name": "acme",
+            "action": "comment",
+            "command_digest": command.digest(),
+            "always_label": "Add a comment (acme)",
+            "always_changes_label": "all changes from acme",
+        },
+    )
+    helpers._active_sse_handlers["skill-chat"] = handler
+
+    def kept():
+        entry = SkillLock.load(tmp_path / "home" / "skills").get("acme")
+        return [(g.action, g.all_changes) for g in entry.always_run]
+
+    yield SimpleNamespace(handler=handler, proxy=proxy, kept=kept)
+    helpers._active_sse_handlers.pop("skill-chat", None)
+
+
+@pytest.mark.parametrize("changes", [False, True])
+def test_a_skills_always_run_is_kept_in_its_own_record(
+    client, skill_prompt, changes, user_terminal
+):
+    answer = client.post(
+        "/api/chat/confirm-tool",
+        json={
+            "session_id": "skill-chat",
+            "approved": True,
+            "always": True,
+            "everywhere": True,
+            "changes": changes,
+            "confirm_id": "c-1",
+        },
+    )
+    assert answer.status_code == 200, answer.text
+    assert skill_prompt.proxy.decisions == [("run-1", "allow", "c-1")]
+    assert skill_prompt.kept() == [("" if changes else "comment", changes)]
+    assert saved_grants.saved() == []
+
+
+def test_a_skill_answer_that_never_arrives_is_not_kept(
+    client, skill_prompt, user_terminal
+):
+    skill_prompt.handler.active_relay_run_id = None
+    answer = client.post(
+        "/api/chat/confirm-tool",
+        json={
+            "session_id": "skill-chat",
+            "approved": True,
+            "always": True,
+            "everywhere": True,
+            "confirm_id": "c-1",
+        },
+    )
+    assert answer.status_code == 409
+    assert skill_prompt.kept() == []
 
 
 @pytest.fixture

@@ -161,7 +161,16 @@ struct JsonEventOutputHandler::State {
             event["full_summary"] = uncut + (note.empty() ? "" : "\n\n" + visible(note, Shown::Line)) + notes;
         }
         if (tool != kPathAccessPrompt) event["risk"] = toolRisk(tool);
+        // Where the agent keeps exact answers, every other card offers one for the call it shows.
+        const bool exact = key.empty() && tool != kPathAccessPrompt &&
+                           agent && agent->tools().offersExactAnswers(tool, args);
+        if (tool == kSkillSignInPrompt) event["skill"] = {{"name", argOf(args, "skill")}, {"sign_in", true}};
         if (!key.empty()) event["always_scope"] = grantLabel(key);
+        if (exact) {
+            event["always_scope"] = exactAnswerLabel(tool, args);
+            event["always_exact"] = true;
+            event["always_key"] = agent->tools().exactAnswerId(tool, args);
+        }
         // Which connector an MCP tool belongs to, so a card can name it.
         if (info && info->mcpServer) {
             event["mcp_server"] = *info->mcpServer;
@@ -206,6 +215,7 @@ struct JsonEventOutputHandler::State {
         }
         if (decision == "allow") return ToolConfirmResult::ALLOW_ONCE;
         // Without a grant key "always" was not offered: it allows this one call.
+        if (decision == "always" && exact) return ToolConfirmResult::ALWAYS_EXACT;
         if (decision == "always") return key.empty() ? ToolConfirmResult::ALLOW_ONCE : ToolConfirmResult::ALWAYS_ALLOW;
         // Only an answered "deny" is the user's no; timeouts, cancels and a gone reader are not.
         return decision == "deny" ? ToolConfirmResult::DENY : ToolConfirmResult::UNATTENDED;

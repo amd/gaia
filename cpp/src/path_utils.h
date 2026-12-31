@@ -217,5 +217,15 @@ inline std::string userSkills() {
     return home.empty() ? "" : (std::filesystem::u8path(home) / "skills").u8string();
 }
 
+/// The GAIA daemon's folder (instance.json, daemon.log), as gaia.daemon.paths.host_dir() finds it:
+/// $GAIA_DAEMON_HOME, then $GAIA_HOME/host, then ~/.gaia/host. Empty when no home can be found.
+inline std::string daemonHost() {
+    const std::string own = normalize(envValue("GAIA_DAEMON_HOME"));
+    if (!own.empty()) return own;
+    std::string home = normalize(envValue("GAIA_HOME"));
+    if (home.empty()) home = defaultGaiaHome();
+    return home.empty() ? "" : (std::filesystem::u8path(home) / "host").u8string();
+}
+
 }  // namespace paths
 }  // namespace gaia

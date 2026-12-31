@@ -151,6 +151,8 @@ std::string comparableFolder(std::string p) {
 bool sameFolder(const std::string& a, const std::string& b) { return comparableFolder(a) == comparableFolder(b); }
 }  // namespace
 
+std::string BashTools::comparableFolder(std::string folder) { return gaia::comparableFolder(std::move(folder)); }
+
 namespace {
 
 namespace fs = std::filesystem;

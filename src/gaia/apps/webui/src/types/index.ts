@@ -1498,7 +1498,11 @@ export interface LinkSkill {
     /** Security-audit verdict: ALLOW, REVIEW, or BLOCK. */
     verdict: string;
     findings: string[];
+    version: string;
     installed: boolean;
+    /** The copy installed now under this name, and where it came from. */
+    installed_version: string;
+    installed_from: string;
     /** Installed from this same link before; adding it again updates it to the latest version. */
     update: boolean;
     /** Why this skill can't be added. */

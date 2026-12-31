@@ -81,7 +81,7 @@ GAIA offers fewer tools to smaller models such as Gemma 4 E4B and Qwen3.5 4B or 
 | Install a skill | Use an interactive chat with web access and the skill service available. |
 | Save skill corrections | Choose a larger model and enable learning in a saved chat. |
 
-Smaller models can mix up tools. Check important answers against the source documents. For account and permission options, see [Settings](/guides/agent-ui/settings).
+Smaller models can mix up tools. Check important answers against the source documents. For account and permission options, see [Settings](/guides/agent-ui/settings). Only the **Fast and light** agent (gaiacpp) runs skills [added from a file](/guides/agent-ui/extend#add-a-skill-from-a-file).
 
 ### The model in use
 
@@ -550,14 +550,17 @@ would defeat the reason for asking. Each of these asks every time:
 
 - letting the chat use a folder it can't reach yet (a yes covers this chat
   only). For a file, you can also allow reading the files beside it in this chat;
-- a call GAIA warns about (one that could delete, overwrite or reach outside
-  what you asked);
-- a shell line GAIA can't split into the programs it runs, or one that chains
-  a delete (`rm`, `git reset`) with other commands;
+- a command that shows a sign-in or sends work elsewhere (`gh auth token`,
+  `git push`);
+- a shell line GAIA can't tie to exactly the programs and files it runs;
 - sharing context with a coding app in developer mode.
 
 A line of several commands (`mkdir out && cp a out`) does get **Always allow**,
 for the programs it names (*Always allow running mkdir, cp commands*).
+
+When GAIA warns about a call (one that could delete, overwrite or reach outside
+what you asked), **Always allow** covers only that exact call in this chat: the
+same words, in the same folder, with the same files. Anything else asks again.
 
 For a script or inline code, the button names the language (*Always allow running
 Python code in this chat*), so the next script runs without a question even though

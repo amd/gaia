@@ -23,6 +23,7 @@ type canonicalEventsFixture struct {
 		HistoryCut     []string `json:"history_cut_extension"`
 		Plan           []string `json:"plan_extension"`
 		RetractsAnswer []string `json:"retracts_answer_extension"`
+		Skill          []string `json:"skill_extension"`
 	} `json:"events"`
 }
 
@@ -82,6 +83,12 @@ func TestCanonicalEventStructsMatchTheSharedFixture(t *testing.T) {
 		want := append(append(append([]string(nil), spec.Fields...), spec.StdioExtension...), spec.PhaseExtension...)
 		want = append(append(append(want, spec.HistoryCut...), spec.Plan...), spec.Warning...)
 		want = append(want, spec.RetractsAnswer...)
+		for _, field := range spec.Skill {
+			// always_key is the agent's own id for a grant; the TUI never sends it back.
+			if field != "always_key" {
+				want = append(want, field)
+			}
+		}
 		sort.Strings(want)
 		if got := jsonFields(v); strings.Join(got, ",") != strings.Join(want, ",") {
 			t.Errorf("%s decodes %v, fixture says %v", etype, got, want)

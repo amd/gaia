@@ -12,6 +12,7 @@
       "clear_history": { "fields": [], "sent_by_tui": false }
     },
     "decisions": ["allow", "deny", "always", "timeout"],
+    "gaiacpp_decisions": ["always_changes"],
     "surface_env": "GAIA_AGENT_SURFACE",
     "surfaces": ["agent_ui", "cli", "messaging", "tui"],
     "query_sentinels": {
@@ -49,18 +50,21 @@
         "skill_controls", "skill", "loaded", "skill_error", "tool_catalog", "tools_info",
         "document_controls", "document_control", "path", "ok", "document_error"
       ],
-      "event_inbox_extension": ["event_inbox"]
+      "event_inbox_extension": ["event_inbox"],
+      "skill_extension": ["capabilities"]
     },
     "token": { "fields": ["delta"] },
     "tool_call": { "fields": ["tool", "args", "narration"] },
     "tool_result": {
       "fields": ["tool", "render", "data", "preview"],
       "stdio_extension": ["chat_attachment"],
+      "skill_extension": ["skill"],
       "not_sent_over_stdio": ["render"]
     },
     "needs_confirmation": {
       "fields": ["run_id", "action", "summary", "confirm_id", "always_scope", "always_label", "risk", "confirm_url", "rerun_question", "needs_person"],
       "stdio_extension": ["full_summary"],
+      "skill_extension": ["skill", "changes_scope", "always_exact", "always_key", "in_words"],
       "not_sent_over_stdio": ["confirm_url", "always_label"]
     },
     "needs_input": {

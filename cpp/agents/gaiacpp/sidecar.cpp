@@ -270,6 +270,8 @@ struct TurnTally {
 // Agent console output -> the UI's canonical SSE events.
 class SidecarConsole : public OutputHandler {
 public:
+    std::function<json()> skillCard;  // set once, before the agent runs
+
     explicit SidecarConsole(const GaiaAgent& agent) : agent_(agent) {}
 
     void attach(std::shared_ptr<Run> run, bool reasoning, std::set<std::string>* libraryFiles) {
@@ -364,6 +366,7 @@ public:
             json event = {{"type", "tool_result"}, {"tool", tool}, {"data", data},
                           {"preview", toolResultPreview(ranTool, data)}};
             nameConnectCardTool(event, agent_.tools(), ranTool);
+            if (const json skill = skillCard ? skillCard() : json(); skill.is_object() && isShellTool(tool)) event["skill"] = skill;
             emit(event);
         }
     }
@@ -557,6 +560,7 @@ struct Session {
     std::shared_ptr<WebRequestSchedule> webSchedule = std::make_shared<WebRequestSchedule>();
     std::shared_ptr<AllowedToolsStore> grants = std::make_shared<AllowedToolsStore>("");  // this chat only
     std::shared_ptr<std::atomic<bool>> internetOff = std::make_shared<std::atomic<bool>>(false);
+    std::shared_ptr<ChatSkillLevels> skillLevels = std::make_shared<ChatSkillLevels>();
     std::shared_ptr<std::atomic<bool>> memoryOff = std::make_shared<std::atomic<bool>>(false);
     std::shared_ptr<std::atomic<bool>> memoryPrivate = std::make_shared<std::atomic<bool>>(false);
     std::set<std::string> folderRoots;  // allowed folders (grow-only per chat)
@@ -1197,6 +1201,7 @@ private:
         o.visionOff = opts_.noVision;
         o.fullAccess = s.fullAccess;
         o.internetOff = s.internetOff;
+        o.skillLevels = s.skillLevels;
         o.memoryOff = s.memoryOff;
         o.memoryPrivate = s.memoryPrivate;
         if (!s.shell) s.shell = BashTools::newSession();
@@ -1243,6 +1248,7 @@ private:
         });
         auto console = std::make_unique<SidecarConsole>(*agent);
         SidecarConsole* consolePtr = console.get();
+        console->skillCard = [raw = agent.get()] { return raw->skillCard(); };
         agent->setOutputHandler(std::move(console));
         // A chat's tools follow its own switches, so a config glob may match nothing here: said once.
         std::vector<std::string> unmatched;
@@ -1274,7 +1280,7 @@ private:
             }
         }
         agent->setAllowedToolsStore(s.grants);
-        agent->toolRegistry().setSandboxExecutor([raw](const ToolInfo&, const json& args) -> std::optional<json> {
+        agent->setSandboxExecutor([raw](const ToolInfo&, const json& args) -> std::optional<json> {
             std::shared_ptr<Run> run;
             {
                 std::lock_guard<std::mutex> lock(raw->currentMu);
@@ -1454,10 +1460,12 @@ private:
         const std::string shownTool = visible(shownCall.tool, Shown::Name);
         const bool standalone = s.agent && s.agent->standaloneBrowserTool(tool);
         const bool personal = (s.agent && s.agent->browserNeedsPerson(tool, args)) || needsPersonToApprove(tool, args);
+        // A file leaving for a messaging chat is its own decision, whatever else is allowed.
+        const bool sends = s.agent && s.agent->sendsAttachment(tool);
         // A scripted decline (#8851) is answered by the host relay, so neither
         // full access nor this run's skip-permissions may answer it here.
         const bool scripted = s.scriptedMatch(args);
-        if (s.bypass.load() && !personal && !scripted) {
+        if (s.bypass.load() && !personal && !sends && !scripted) {
             // As on the Python agent, the step says no one was asked; the UI words the action.
             if (run) {
                 run->push({{"type", "status"},
@@ -1481,7 +1489,7 @@ private:
         // The card's own risk line: this command was not checked, and can reach outside the chat's folders.
         const std::string unchecked = shell && s.agent ? s.agent->shellApprovalNote(args.value("command", "")) : "";
         // The caller's yes covers a command GAIA can't check too; a folder outside is still asked for.
-        if (run->skipPermissions && tool != kPathAccessPrompt && !card.outside && !personal && !scripted) {
+        if (run->skipPermissions && tool != kPathAccessPrompt && !card.outside && !personal && !sends && !scripted) {
             return ToolConfirmResult::ALLOW_ONCE;
         }
         if (run->unattended) {
@@ -1501,11 +1509,15 @@ private:
             run->decisions[confirmId] = "";
         }
         const bool pathAccess = tool == kPathAccessPrompt;
-        // "Always" only where the grant is narrower than the tool: a write's grant covers the one folder it lands in.
+        // A named grant only where it is narrower than the tool: a write's covers the one folder it lands in.
         const ToolInfo* info = s.agent ? s.agent->tools().findTool(tool) : nullptr;
         const std::string key = pathAccess                              ? readGrant
                                 : !card.grant.empty() || card.outside ? card.grant
                                                                       : alwaysOffer(info, args, riskNote);
+        // Every other card still offers an "always", for the exact call it shows. A folder's yes
+        // already lasts for the chat, and what needs a person each time is never kept.
+        const bool exact = key.empty() && !pathAccess && s.agent &&
+                           s.agent->tools().offersExactAnswers(tool, args);
         const std::string autoSummary =
             s.agent ? s.agent->automationConfirmSummary(tool, args) : AutomationStore::confirmSummary(tool, args);
         const std::string learnSummary = s.agent ? s.agent->learningConfirmSummary(tool, args) : "";
@@ -1573,7 +1585,7 @@ private:
         const auto fileText = fileChange ? fileApprovalText(tool, args) : std::pair<std::string, std::string>{};
         const std::string summary = shell                     ? "Run: " + visible(args.value("command", ""), Shown::Command)
                                     : fileChange              ? fileText.first
-                                    : pathAccess || standalone || isDesktopTool(tool) || tool == "download_file" ||
+                                    : pathAccess || tool == kSkillSignInPrompt || standalone || isDesktopTool(tool) || tool == "download_file" ||
                                           tool == "add_watch_directory"
                                         ? approvalSummary(tool, args)
                                     : tool == "web_fetch"     ? forwardingQuestion(args)
@@ -1608,6 +1620,27 @@ private:
             const bool ofFiles = pathAccess || card.outside;
             ev["always_scope"] = folder.empty() && !ofFiles && !isDesktopTool(tool) ? key : grantLabel(key);
             ev["always_label"] = folder.empty() ? grantLabel(key) : "changing files in " + folder;
+        }
+        if (exact) {
+            ev["always_scope"] = ev["always_label"] = exactAnswerLabel(tool, args);
+            ev["always_exact"] = true;
+            // The wording can fit another call; an app keeps an answer under this.
+            ev["always_key"] = s.agent->tools().exactAnswerId(tool, args);
+        }
+        if (tool == kSkillSignInPrompt) ev["skill"] = {{"name", args.value("skill", "")}, {"sign_in", true}};
+        if (const json skill = shell && s.agent ? s.agent->skillCard() : json(); skill.is_object()) {
+            ev["skill"] = skill;
+            if (skill.contains("always_changes_label")) ev["changes_scope"] = skill["always_changes_label"];
+            if (!key.empty() && skill.contains("always_label")) {
+                ev["always_scope"] = skill["always_label"];
+                ev["always_key"] = key;
+                ev["always_label"] = skill["always_label"];
+            }
+        }
+        if (json words = s.agent ? s.agent->commandInWords(tool, args) : json(); words.is_object()) {
+            // A card with only an exact "always" was flagged, or is no one plain command.
+            if (exact) words["show_command"] = true;
+            ev["in_words"] = words;
         }
         if (!card.changes.empty()) ev["changes_scope"] = grantLabel(card.changes);
         // Where the command runs: the shell's folder, which a `cd` or an allowed folder may have moved.
@@ -1667,6 +1700,8 @@ private:
             s.agent->coverChanges();
             return ToolConfirmResult::ALWAYS_ALLOW;
         }
+        if (d == "always_changes" && shell && s.agent && s.agent->allowAllSkillChanges()) return ToolConfirmResult::ALLOW_ONCE;
+        if (d == "always" && exact) return ToolConfirmResult::ALWAYS_EXACT;
         if (d == "always" || d == "always_changes") {
             if (d == "always" && !key.empty()) return ToolConfirmResult::ALWAYS_ALLOW;
             if (!pathAccess) {
@@ -2023,6 +2058,19 @@ private:
             s->internetOff->store(body["internet_off"].get<bool>());
             sendJson(res, 200, {{"session_id", sid}, {"internet_off", s->internetOff->load()}});
         });
+        server_.Post(R"(/v1/gaia/sessions/([^/]+)/skill_levels)", [this](const httplib::Request& req, httplib::Response& res) {
+            if (!admit(req, res, true)) return;
+            const std::string sid = req.matches[1];
+            auto s = sessionFor(sid, res);
+            if (!s) return;
+            const json body = parseBoundedJsonOrDiscarded(req.body);
+            try {
+                s->skillLevels->replace(parseSkillLevels(body.is_object() ? body.value("skill_levels", json()) : json()));
+            } catch (const std::invalid_argument& e) {
+                return sendDetail(res, 422, e.what());
+            }
+            sendJson(res, 200, {{"session_id", sid}, {"skill_levels", skillLevelsJson(s->skillLevels->all())}});
+        });
         server_.Get(R"(/v1/gaia/sessions/([^/]+)/grants)", [this](const httplib::Request& req, httplib::Response& res) {
             if (!admit(req, res, true)) return;
             const std::string sid = req.matches[1];
@@ -2174,7 +2222,8 @@ private:
                                          {"workspace_folders", true}, {"workspace_commands_ask", workspaceCommandsAsk()},
                                          {"document_status", true}, {"unlisted_documents", true},
                                          {"browser_pane_file", true}, {"scripted_declines", true},
-                                         {"turns_complete", true}, {"end_session", true}}; }
+                                         {"turns_complete", true}, {"end_session", true},
+                                         {"skill_access", GaiaAgent::skillCapabilities()}}; }
 
     // What every chat's agent is built with, so a launcher can check its flags took.
     json harnessSettings() const {
@@ -2464,6 +2513,14 @@ private:
         if (!memory.empty() && memory != "on" && memory != "private" && memory != "off") {
             throw BadRequest(422, "memory must be on, private or off");
         }
+        std::optional<std::map<std::string, SkillAccess>> skillLevels;
+        if (body.contains("skill_levels")) {
+            try {
+                skillLevels = parseSkillLevels(body["skill_levels"]);
+            } catch (const std::invalid_argument& e) {
+                throw BadRequest(422, e.what());
+            }
+        }
         std::shared_ptr<TurnRecorder> changes;
         if (body.contains("changes_turn_id") && !body["changes_turn_id"].is_null()) {
             if (!TurnRecorder::validId(sid) || sid.back() == '.')
@@ -2682,6 +2739,7 @@ private:
         if (body.contains("internet_off") && body["internet_off"].is_boolean()) {
             s->internetOff->store(body["internet_off"].get<bool>());
         }
+        if (skillLevels) s->skillLevels->replace(std::move(*skillLevels));
         {
             std::lock_guard<std::mutex> lock(s->scriptedMu);
             s->scriptedDeclines = std::move(scriptedDeclines);

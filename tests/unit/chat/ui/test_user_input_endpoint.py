@@ -50,7 +50,8 @@ async def test_delivers_via_the_general_in_process_path_first():
     handler = _FakeHandler(user_input_delivered=True)
     with patch.object(helpers, "_active_sse_handlers", {"session-1": handler}):
         result = await user_input(
-            UserInputRequest(session_id="session-1", request_id="req-1", value="gmail")
+            UserInputRequest(session_id="session-1", request_id="req-1", value="gmail"),
+            None,
         )
 
     assert result == {"status": "ok", "request_id": "req-1"}
@@ -63,7 +64,8 @@ async def test_falls_back_to_the_relay_path_when_nothing_pending_in_process():
     handler = _FakeHandler(user_input_delivered=False, relay_delivered=True)
     with patch.object(helpers, "_active_sse_handlers", {"session-1": handler}):
         result = await user_input(
-            UserInputRequest(session_id="session-1", request_id="req-1", value="gmail")
+            UserInputRequest(session_id="session-1", request_id="req-1", value="gmail"),
+            None,
         )
 
     assert result == {"status": "ok", "request_id": "req-1"}
@@ -77,7 +79,8 @@ async def test_unknown_session_is_404():
             await user_input(
                 UserInputRequest(
                     session_id="no-such-session", request_id="req-1", value="gmail"
-                )
+                ),
+                None,
             )
     assert exc_info.value.status_code == 404
 
@@ -89,7 +92,8 @@ async def test_no_pending_question_anywhere_is_404_not_a_fake_accept():
             await user_input(
                 UserInputRequest(
                     session_id="session-1", request_id="req-stale", value="gmail"
-                )
+                ),
+                None,
             )
     assert exc_info.value.status_code == 404
 
@@ -104,7 +108,8 @@ async def test_sidecar_rejection_surfaces_as_409_not_swallowed():
             await user_input(
                 UserInputRequest(
                     session_id="session-1", request_id="req-1", value="gmail"
-                )
+                ),
+                None,
             )
     assert exc_info.value.status_code == 409
     assert "question no longer pending" in exc_info.value.detail
@@ -115,7 +120,8 @@ async def test_late_answer_after_the_turn_ended_says_so_plainly():
     with patch.object(helpers, "_active_sse_handlers", {}):
         with pytest.raises(HTTPException) as exc_info:
             await user_input(
-                UserInputRequest(session_id="session-1", request_id="r", value="x")
+                UserInputRequest(session_id="session-1", request_id="r", value="x"),
+                None,
             )
     detail = exc_info.value.detail
     assert exc_info.value.status_code == 404
@@ -129,7 +135,8 @@ async def test_late_answer_to_a_timed_out_question_says_so_plainly():
     with patch.object(helpers, "_active_sse_handlers", {"session-1": handler}):
         with pytest.raises(HTTPException) as exc_info:
             await user_input(
-                UserInputRequest(session_id="session-1", request_id="old", value="x")
+                UserInputRequest(session_id="session-1", request_id="old", value="x"),
+                None,
             )
     assert "no longer waiting" in exc_info.value.detail
     assert "wait ran out" in exc_info.value.detail

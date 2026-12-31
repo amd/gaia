@@ -28,7 +28,7 @@ import tempfile
 import zipfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional
 from urllib.parse import quote, urlparse
 
 from gaia.logger import get_logger
@@ -36,6 +36,10 @@ from gaia.skills.errors import SkillError
 from gaia.skills.format import SKILL_FILENAME, parse_skill_file
 from gaia.skills.manager import SkillManager
 from gaia.utils.archive import ArchiveError, safe_extract
+
+if TYPE_CHECKING:
+    from gaia.skills.lock import LockEntry
+    from gaia.skills.safety import Checked, Material
 
 log = get_logger(__name__)
 
@@ -70,6 +74,14 @@ MAX_SKILLS = 500
 #: so an MIT-style notice travels with each copy.
 _NOTICE_PREFIXES = ("license", "licence", "notice", "copying")
 
+#: Prefix of the origin recorded for a skill added from a file or folder on this PC.
+LOCAL_ORIGIN = "local:"
+#: The end of ``tracker-1.2``, ``tracker_v2``, ``tracker (1)`` and ``tracker - Copy``.
+_VERSION_OR_COPY = re.compile(
+    r"(?<=\w)(?:[\s._-]+v?\d+(?:\.\d+)*(?:[.-]?(?:alpha|beta|rc|dev)[.-]?\d*)?"
+    r"|\s*\(\d+\)|[\s._-]+copy)$"
+)
+
 #: Where an archive is unpacked inside the work dir.
 _UNPACKED = "unpacked"
 
@@ -81,6 +93,10 @@ _PIN = re.compile(r"commit:[0-9a-f]{40}|sha256:[0-9a-f]{64}")
 
 class SkillLinkError(SkillError):
     """A link could not be read as a skill or skills library."""
+
+
+class NoSkillFoundError(SkillLinkError):
+    """What was given holds no ``SKILL.md``."""
 
 
 class SkillLinkNotFoundError(SkillLinkError):
@@ -145,11 +161,21 @@ class LinkSkill:
     permissions_unreadable: bool = False
     verdict: str = ""
     findings: List[str] = field(default_factory=list)
+    version: str = ""
     installed: bool = False
+    #: What is installed now under this name, and where it came from.
+    installed_version: str = ""
+    installed_from: str = ""
     #: Installed from this same source, so adding it again updates it in place.
     update: bool = False
     #: Why this skill cannot be added (unparseable, BLOCK, duplicate name).
     error: Optional[str] = None
+    #: The two-tier safety check so far, for a package dropped into an app.
+    safety: Optional[Dict[str, Any]] = None
+    #: Ask for the review's result with this; empty when none is running.
+    check_id: str = ""
+    #: What about the package GAIA hasn't tested (:data:`gaia.skills.shapes.UNTESTED`).
+    untested: List[str] = field(default_factory=list)
 
 
 @dataclass
@@ -164,7 +190,13 @@ class LinkPreview:
     warning: str = SECURITY_WARNING
 
     def to_dict(self) -> Dict[str, Any]:
-        return asdict(self)
+        view = asdict(self)
+        for skill in view["skills"]:
+            if skill["safety"] is None:
+                del skill["safety"], skill["check_id"]
+            if not skill["untested"]:
+                del skill["untested"]
+        return view
 
 
 @dataclass
@@ -407,6 +439,48 @@ def source_key(source: LinkSource) -> str:
     return f"https://github.com/{source.repo}" if source.repo else source.download_url
 
 
+def _source_of(origin: str) -> str:
+    """*origin* without the path inside the library that GAIA adds after a ``#``.
+
+    A folder given to ``gaia skill import`` is recorded as it is, ``#`` and all.
+    """
+    if origin.startswith((LOCAL_ORIGIN, "https://")):
+        return origin.split("#", 1)[0]
+    return origin
+
+
+def _package_name(origin: str) -> str:
+    """A local package's file or folder name, less its version and copy marks."""
+    name = _source_of(origin)[len(LOCAL_ORIGIN) :].casefold()
+    name = name.removesuffix(".zip").strip()
+    while (shorter := _VERSION_OR_COPY.sub("", name)) != name:
+        name = shorter
+    return name
+
+
+def same_source(a: str, b: str) -> bool:
+    """Whether skills with these origins are versions of one another.
+
+    For a file on this PC that is a matter of its name: ``tracker-1.2.zip`` is a newer
+    ``tracker.zip``. A lone ``SKILL.md`` has no name of its own, so it never is.
+    """
+    if a.startswith(LOCAL_ORIGIN) and b.startswith(LOCAL_ORIGIN):
+        name = _package_name(a)
+        return name == _package_name(b) and name != SKILL_FILENAME.casefold()
+    return bool(a) and _source_of(a) == _source_of(b)
+
+
+def same_skill(before: "LockEntry", now: "LockEntry") -> bool:
+    """Whether *now* is still the skill *before* was: its own record, or an update."""
+    if same_source(before.origin, now.origin):
+        return True
+    return (before.origin, before.installed_at, before.content_digest) == (
+        now.origin,
+        now.installed_at,
+        now.content_digest,
+    )
+
+
 def _is_notice(path: Path) -> bool:
     return path.is_file() and path.name.lower().startswith(_NOTICE_PREFIXES)
 
@@ -438,6 +512,16 @@ def _carry_notices(directory: Path, top: Path) -> None:
             return
 
 
+def _said_origin(entry: Any) -> str:
+    """Where an installed skill came from, as a person would name it."""
+    if entry is None:
+        return "a folder on this PC"
+    origin = _source_of(entry.origin)
+    if origin.startswith(LOCAL_ORIGIN):
+        return origin[len(LOCAL_ORIGIN) :]
+    return origin or entry.hub_url or "GAIA's skill library"
+
+
 def find_skill_dirs(root: Path) -> List[Path]:
     """Every folder under *root* holding a ``SKILL.md``, sorted."""
     found = []
@@ -454,9 +538,14 @@ def find_skill_dirs(root: Path) -> List[Path]:
 
 
 def _scan(
-    root: Path, source: LinkSource, manager: Optional[SkillManager] = None
+    root: Path,
+    source: LinkSource,
+    manager: Optional[SkillManager] = None,
+    materials: Optional[Dict[str, "Material"]] = None,
 ) -> Dict[str, tuple]:
     """``name -> (LinkSkill, directory)`` for every skill under *root*.
+
+    *materials* is filled with what the two-tier safety check reads of each skill.
 
     Licence files are copied in first, so the audit sees the bundle that lands.
     """
@@ -472,14 +561,13 @@ def _scan(
 
     dirs = find_skill_dirs(root)
     if not dirs:
-        raise SkillLinkError(
+        raise NoSkillFoundError(
             f"No {SKILL_FILENAME} found at {source.link}. A skill is a folder whose "
             f"one required file is {SKILL_FILENAME}."
         )
     resolver = manager or SkillManager()
     installed = set(resolver.discover())
     lock = SkillLock.load(resolver.user_root)
-    from_here = source_key(source) + "#"
     # Licences sit at the top of the archive, above any folder the link named.
     top = next((p for p in (root, *root.parents) if p.name == _UNPACKED), root)
     scanned: Dict[str, tuple] = {}
@@ -509,9 +597,13 @@ def _scan(
             description=skill.description,
             path=rel,
             has_code=_ships_code(skill, directory),
+            version=skill.version or "",
             installed=skill.name in installed,
-            update=bool(locked and locked.origin.startswith(from_here)),
+            update=bool(locked and same_source(locked.origin, source_key(source))),
         )
+        if entry.installed:
+            entry.installed_from = _said_origin(locked)
+            entry.installed_version = _installed_version(resolver, skill.name)
         try:
             permissions = skill.parsed_permissions()
         except SkillError as exc:
@@ -544,12 +636,33 @@ def _scan(
                 )
             except SkillError as exc:
                 entry.error = str(exc)
+        if materials is not None:
+            from gaia.config import GaiaConfig
+            from gaia.skills.safety import read_material
+            from gaia.skills.shapes import refuse_untested, untested_shapes
+
+            try:
+                materials[skill.name] = read_material(skill, directory, report)
+            except SkillError as exc:
+                entry.error = entry.error or str(exc)
+            else:
+                entry.untested = untested_shapes(skill, materials[skill.name])
+                if entry.untested and not GaiaConfig.load().experimental_skill_shapes:
+                    entry.error = entry.error or refuse_untested(entry.untested)
         scanned[skill.name] = (entry, directory)
     if source.only_skill and not any(not k.startswith("?") for k in scanned):
         raise SkillLinkError(
             f"No skill named '{source.only_skill}' at {source.repo or source.link}."
         )
     return scanned
+
+
+def _installed_version(resolver: SkillManager, name: str) -> str:
+    try:
+        return resolver.load(name).version or ""
+    except SkillError as exc:
+        log.warning("Could not read the installed version of %s: %s", name, exc)
+        return ""
 
 
 def preview_link(link: str, *, manager: Optional[SkillManager] = None) -> LinkPreview:
@@ -606,8 +719,6 @@ def add_from_link(
         SkillLinkError: *pin* is missing or malformed — preview the link first.
         SkillLinkChangedError: the link no longer serves what was previewed.
     """
-    from gaia.skills.capture import import_bundle
-
     if not _PIN.fullmatch(pin or ""):
         raise SkillLinkError(
             f"Refusing to add skills from {link} without a reviewed version. "
@@ -619,61 +730,94 @@ def add_from_link(
         owner, repo = source.repo.split("/")
         pinned = _github(source.link, owner, repo, ref=pin[len("commit:") :], rest=[])
         source.download_url = pinned.download_url
-    result = LinkAddResult()
     with tempfile.TemporaryDirectory(prefix="gaia-skill-link-") as tmp:
         root, _ = fetch_library(source, Path(tmp), expect_pin=pin)
-        scanned = _scan(root, source, manager)
-        wanted = None
-        if names is not None:
-            wanted = set()
-            for name in names:
-                key = _match(scanned, name)
-                if key is None:
-                    result.failed[name] = f"No skill named '{name}' at {source.link}."
-                elif key.startswith("?"):
-                    result.failed[name] = scanned[key][0].error or "Could not be read."
-                else:
-                    wanted.add(key)
-        for key, (entry, directory) in scanned.items():
-            if key.startswith("?") or (wanted is not None and key not in wanted):
-                if key.startswith("?") and wanted is None:
-                    result.failed[entry.path] = entry.error or "Could not be read."
-                continue
-            if entry.error:
-                result.failed[entry.name] = entry.error
-                continue
-            if entry.installed and not (force or entry.update):
-                result.failed[entry.name] = (
-                    "A skill with this name is already installed from somewhere "
-                    "else. Remove it first, or pass --force to replace it."
-                )
-                continue
-            try:
-                imported = import_bundle(
-                    directory,
-                    origin=f"{source_key(source)}#{entry.path}",
-                    manager=manager,
-                    force=force or entry.update,
-                    allow_experimental=allow_code,
-                )
-            except SkillError as exc:
-                result.failed[entry.name] = str(exc)
-                continue
-            result.added.append(
-                {
-                    "name": imported.name,
-                    "updated": entry.installed,
-                    "path": str(imported.path),
-                    "verdict": imported.verdict,
-                    "has_code": imported.has_code,
-                    "code_trusted": imported.code_trusted,
-                    "findings": imported.review_findings,
-                }
+        return import_scanned(
+            _scan(root, source, manager),
+            source,
+            names,
+            allow_code=allow_code,
+            replaces=lambda _name: force,
+            taken=lambda _entry: (
+                "A skill with this name is already installed from somewhere "
+                "else. Remove it first, or pass --force to replace it."
+            ),
+            manager=manager,
+        )
+
+
+def import_scanned(
+    scanned: Dict[str, tuple],
+    source: LinkSource,
+    names: Optional[Iterable[str]],
+    *,
+    allow_code: bool,
+    replaces: Callable[[str], bool],
+    taken: Callable[[LinkSkill], str],
+    manager: Optional[SkillManager] = None,
+    checked: Optional[Dict[str, "Checked"]] = None,
+) -> LinkAddResult:
+    """Import what :func:`_scan` found, or just *names*, one skill at a time.
+
+    ``replaces(name)`` says whether a skill of that name from another source may
+    be replaced; ``taken(entry)`` words the refusal when it may not. ``checked``
+    holds each skill's two-tier safety check, when it had one.
+    """
+    from gaia.skills.capture import import_bundle
+
+    result = LinkAddResult()
+    wanted = None
+    if names is not None:
+        wanted = set()
+        for name in names:
+            key = _match(scanned, name)
+            if key is None:
+                result.failed[name] = f"No skill named '{name}' at {source.link}."
+            elif key.startswith("?"):
+                result.failed[name] = scanned[key][0].error or "Could not be read."
+            else:
+                wanted.add(key)
+    for key, (entry, directory) in scanned.items():
+        if key.startswith("?") or (wanted is not None and key not in wanted):
+            if key.startswith("?") and wanted is None:
+                result.failed[entry.path] = entry.error or "Could not be read."
+            continue
+        if entry.error:
+            result.failed[entry.name] = entry.error
+            continue
+        replace = entry.update or replaces(entry.name)
+        if entry.installed and not replace:
+            result.failed[entry.name] = taken(entry)
+            continue
+        safety = checked.get(entry.name) if checked else None
+        try:
+            imported = import_bundle(
+                directory,
+                origin=f"{source_key(source)}#{entry.path}",
+                manager=manager,
+                force=replace,
+                allow_experimental=allow_code,
+                checked=safety,
             )
+        except SkillError as exc:
+            result.failed[entry.name] = str(exc)
+            continue
+        added = {
+            "name": imported.name,
+            "updated": entry.installed,
+            "path": str(imported.path),
+            "verdict": imported.verdict,
+            "has_code": imported.has_code,
+            "code_trusted": imported.code_trusted,
+            "findings": imported.review_findings,
+        }
+        if safety is not None:
+            added["safety"] = safety.to_dict()
+        result.added.append(added)
     log.info(
         "Added %d skill(s) from %s; %d refused",
         len(result.added),
-        link,
+        source.link,
         len(result.failed),
     )
     return result
@@ -681,17 +825,22 @@ def add_from_link(
 
 __all__ = [
     "FEATURED_LIBRARIES",
+    "LOCAL_ORIGIN",
     "SECURITY_WARNING",
     "LinkAddResult",
     "LinkPreview",
     "LinkSkill",
     "LinkSource",
+    "NoSkillFoundError",
     "SkillLinkChangedError",
     "SkillLinkError",
     "SkillLinkNotFoundError",
     "add_from_link",
     "fetch_library",
     "find_skill_dirs",
+    "import_scanned",
+    "same_skill",
+    "same_source",
     "preview_link",
     "resolve_link",
     "source_key",

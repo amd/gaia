@@ -305,6 +305,16 @@ def attach_broker_env() -> bool:
     return True
 
 
+def adopt_own_broker(base_url: str, token: str) -> None:
+    """Let the daemon's own model calls use the broker it runs.
+
+    Its environment names the broker for the agents it starts but holds no token,
+    and must not: every child would inherit it (see :data:`_attached`).
+    """
+    global _attached  # pylint: disable=global-statement
+    _attached = (base_url, token)
+
+
 def _detach() -> None:
     """Forget a discovered daemon so the next load re-discovers it.
 

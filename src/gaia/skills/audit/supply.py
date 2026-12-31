@@ -18,9 +18,10 @@ dependency list is part of the skill's attack surface. Three things matter:
 
 from __future__ import annotations
 
+import posixpath
 import re
 import sys
-from typing import Iterable, Sequence
+from typing import Iterable, Mapping, Sequence
 
 from gaia.skills.audit.code import CodeAnalysis
 from gaia.skills.audit.findings import CATEGORY_SUPPLY_CHAIN, Finding
@@ -106,6 +107,7 @@ def check_supply_chain(
     analysis: CodeAnalysis,
     *,
     local_modules: Sequence[str] = (),
+    modules_beside: Mapping[str, Sequence[str]] | None = None,
 ) -> tuple[Finding, ...]:
     """Check declared dependencies against the code's imports.
 
@@ -115,10 +117,16 @@ def check_supply_chain(
         analysis: The code analysis, for its import list.
         local_modules: Module names provided by files inside the skill itself,
             which are never third-party dependencies.
+        modules_beside: Per folder (relative, ``""`` for the skill root), the
+            modules a file in that folder imports from beside it.
     """
     findings: list[Finding] = []
     declared = _declared_names(dependencies)
     local = {normalize(m) for m in local_modules}
+    beside = {
+        folder: {normalize(m) for m in names}
+        for folder, names in (modules_beside or {}).items()
+    }
 
     findings.extend(_spec_findings(dependencies, "dependencies"))
     findings.extend(_spec_findings(node_dependencies, "node_dependencies"))
@@ -130,6 +138,8 @@ def check_supply_chain(
             continue
         distribution = distribution_for_import(module)
         if distribution in local or normalize(module) in local:
+            continue
+        if normalize(module) in beside.get(posixpath.dirname(reference.file), ()):
             continue
         if distribution in declared or normalize(module) in declared:
             continue

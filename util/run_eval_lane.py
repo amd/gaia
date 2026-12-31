@@ -592,6 +592,20 @@ def _without_judge(env: dict) -> dict:
     return {k: v for k, v in env.items() if k not in JUDGE_CREDENTIALS}
 
 
+def _without_own_skills(env: dict, home: Path, own_home: Path) -> dict:
+    """*env* with an empty home folder on a PC whose person has skills of their own.
+
+    The agent approves its own tools here, and GAIA offers what is in
+    ``~/.claude/skills``: a skill found there could act with the person's own accounts.
+    """
+    claude = own_home / ".claude"
+    if not any((claude / kind).is_dir() for kind in ("skills", "plugins")):
+        return env
+    home.mkdir(parents=True)
+    print(f"your own skills are hidden from the agent: its home is {home}", flush=True)
+    return {**env, "HOME": str(home), "USERPROFILE": str(home)}
+
+
 def _run_category(category: str, env: dict, p: dict, args) -> int:
     """Start a backend on *category*'s GAIA home, run the eval, stop it."""
     cat_home = Path(env["GAIA_HOME"])
@@ -622,7 +636,9 @@ def _run_category(category: str, env: dict, p: dict, args) -> int:
             "127.0.0.1",
         ],
         cwd=p["cwd"],
-        env=_without_judge(env),
+        env=_without_own_skills(
+            _without_judge(env), Path(f"{cat_home}-user"), Path.home()
+        ),
         stdout=open(log_path, "w", encoding="utf-8"),
         stderr=subprocess.STDOUT,
     )

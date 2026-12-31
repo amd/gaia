@@ -180,6 +180,9 @@ type peerContract struct {
 	supportsEffort       bool
 	supportsWorkspace    bool
 	workspaceCommandsAsk string
+	// chatSkillLevels is true only when the peer says it applies a chat's own
+	// levels for added skills (gaiacpp).
+	chatSkillLevels bool
 	// answered is true only when the /version probe actually heard from the
 	// peer: a parsed 200 body, or a 404 (no such route -- which is itself a
 	// definitive "old enough to predate every contract this file tracks").
@@ -288,6 +291,9 @@ func (s *SSEClient) probeContract(ctx context.Context, inst *daemon.Instance) pe
 			Workspace   bool   `json:"workspace_folders"`
 			CommandsAsk string `json:"workspace_commands_ask"`
 			AllTurns    bool   `json:"turns_complete"`
+			SkillAccess struct {
+				ChatLevels bool `json:"chat_levels"`
+			} `json:"skill_access"`
 		} `json:"capabilities"`
 		AgentVersion string `json:"agentVersion"`
 	}
@@ -334,6 +340,7 @@ func (s *SSEClient) probeContract(ctx context.Context, inst *daemon.Instance) pe
 		supportsWorkspace:        supportsWorkspace,
 		supportsSampling:         payload.Capabilities.Sampling,
 		supportsEffort:           payload.Capabilities.Effort,
+		chatSkillLevels:          payload.Capabilities.SkillAccess.ChatLevels,
 		workspaceCommandsAsk:     payload.Capabilities.CommandsAsk,
 	}
 }

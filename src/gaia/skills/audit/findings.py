@@ -82,15 +82,15 @@ UNINSPECTABLE_SUFFIXES = frozenset({".pyc", ".pyo", ".pyd", ".so", ".zip"})
 
 
 def ignore_bytecode_caches(_directory: str, names: list[str]) -> set[str]:
-    """``shutil.copytree`` *ignore* that drops ``__pycache__`` and ``.pyc``/``.pyo``.
+    """``shutil.copytree`` *ignore* that drops what the audit doesn't read.
 
-    Used wherever a skill bundle is copied into GAIA: a shipped cache could be
-    loaded in place of the audited source, and dropping it costs nothing.
+    Used wherever a skill bundle is copied into GAIA: code in a cache folder
+    would land unread, and dropping :data:`DIGEST_EXCLUDED_DIRS` costs nothing.
     """
     return {
         name
         for name in names
-        if name == BYTECODE_CACHE_DIR or name.lower().endswith(BYTECODE_SUFFIXES)
+        if name in DIGEST_EXCLUDED_DIRS or name.lower().endswith(BYTECODE_SUFFIXES)
     }
 
 

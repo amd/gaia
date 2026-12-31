@@ -18,6 +18,7 @@ import { ChatPrompts } from './ChatPrompts';
 import { HistoryNotice, historyNoticeText } from './HistoryNotice';
 import { ChatHeader } from './header';
 import { PermissionPrompt } from './permission/PermissionPrompt';
+import { SkillSignInPrompt } from './permission/SkillSignInPrompt';
 import { usePermissionPrompt } from './permission/usePermissionPrompt';
 import { liveStatusLine } from './liveStatus';
 import { MessageList } from './messages/MessageList';
@@ -145,7 +146,11 @@ export function ChatScreen({ sessionId }: { sessionId: string }) {
                     ) : null}
                     {permission ? (
                         <Stack paddingX="gutter">
-                            <PermissionPrompt key={permission.prompt.id} {...permission} />
+                            {permission.prompt.skill?.sign_in ? (
+                                <SkillSignInPrompt key={permission.prompt.id} {...permission} />
+                            ) : (
+                                <PermissionPrompt key={permission.prompt.id} {...permission} />
+                            )}
                         </Stack>
                     ) : null}
                     <QueuedMessages items={queue.held} replying={busy} onRemove={queue.remove} onRetry={queue.retry} />

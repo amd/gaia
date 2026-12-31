@@ -11,7 +11,7 @@
  */
 
 import { readFileSync } from 'node:fs';
-
+import { SKILL_NOT_DONE, SKILL_PROMPTS, withAddedSkill, type SkillScene } from './skill-scenes';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
 import { ANSWER_SESSION, AUTOMATIONS, CHAT_CONTEXT_FIT, CHAT_PERFORMANCE, DEVICE_STATES, DISCORD_STATES, MESSAGES, MODEL_LIST, MODEL_THINKING, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, USAGE_REPORT, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDevices, withDiscord, withMemory, withModelPage, runModes, withSettingsPanes, withoutFlagship, answersLike, withAgentPrograms, withResourceStrip, harness, withHarness, AUTO_LIGHT_16GB, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
@@ -16017,6 +16017,131 @@ for (const locale of ['en', 'ar']) {
         expect(box.y, 'the panel runs off the top').toBeGreaterThanOrEqual(0);
         await shot(page, `footer-long-model-panel-${locale}`);
     });
+}
+
+async function openSkillsSettings(page: Page, locale: string, scene: SkillScene, theme: 'light' | 'dark' = 'light'): Promise<void> {
+    await open(page, '', locale, async (p) => {
+        await withAgentPrograms(p, { current: 'gaiacpp' });
+        await withAddedSkill(p, scene);
+    }, theme);
+    await expect(page.locator('.new-chat textarea')).toBeVisible();
+    await page.keyboard.press('Control+,');
+    await openSection(page.getByRole('dialog'), 'skills');
+    await expect(page.locator('.skill-drop')).toBeVisible();
+}
+
+const DROPPED_SKILL = { name: 'acme-tracker.zip', mimeType: 'application/zip', buffer: Buffer.from('zip') };
+
+for (const locale of ['ar', 'en'] as const) {
+    test(`a dropped skill is reviewed, added and set up (${locale})`, async ({ page }) => {
+        await openSkillsSettings(page, locale, 'setup');
+        await shot(page, `skills-settings-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        await page.locator('.skill-drop input[type=file]').first().setInputFiles(DROPPED_SKILL);
+        const dialog = page.locator('.skill-dialog');
+        await expect(dialog.locator('.skill-review')).toBeVisible();
+        await shot(page, `skill-review-${locale}`);
+        await dialog.locator('.skill-details summary').click();
+        await expect(dialog.locator('.skill-commands').first()).toBeVisible();
+        await shot(page, `skill-review-details-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.skill-dialog', 'bdi, pre, code')).toEqual([]);
+        await dialog.locator('.btn-primary').click();
+        await expect(dialog.locator('input[type=password]')).toBeVisible();
+        await shot(page, `skill-setup-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.skill-dialog', 'bdi, pre, code')).toEqual([]);
+    });
+
+    test(`an added skill's page fits, with everything it may do and did (${locale})`, async ({ page }) => {
+        await openSkillsSettings(page, locale, 'working');
+        await page.locator('.skill-row .btn-secondary').nth(1).click();
+        const dialog = page.locator('.skill-dialog');
+        await expect(dialog.locator('.skill-activity')).toBeVisible();
+        await shot(page, `skill-page-${locale}`);
+        const box = (await dialog.boundingBox())!;
+        expect(box.y >= 0 && box.y + box.height <= page.viewportSize()!.height).toBe(true);
+        await dialog.locator('.skill-details summary').first().click();
+        await dialog.locator('.skill-dialog-actions').scrollIntoViewIfNeeded();
+        await shot(page, `skill-page-end-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.skill-dialog', 'bdi, pre, code')).toEqual([]);
+        await dialog.locator('.skill-levels button').first().scrollIntoViewIfNeeded();
+    });
+
+    test(`the chat's skills chip shows each skill's state (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await withAgentPrograms(p, { current: 'gaiacpp' });
+            await withAddedSkill(p, 'working');
+        });
+        await page.locator('.composer-chip', { hasText: '2/2' }).click();
+        await expect(page.locator('.skill-chip-row')).toHaveCount(2);
+        await shot(page, `skills-chip-${locale}`);
+        expect(await audit(page)).toEqual([]);
+    });
+
+    test(`adding and setting up a skill fits a phone (${locale})`, async ({ page }) => {
+        // The page behind is a desktop drawer slid off screen; only this feature's parts count.
+        const problems = async () => (await audit(page)).filter((p) => /skill-|scrolls sideways/.test(p));
+        await page.setViewportSize({ width: 390, height: 844 });
+        await openSkillsSettings(page, locale, 'setup');
+        await shot(page, `skills-settings-phone-${locale}`);
+        expect(await problems()).toEqual([]);
+        await page.locator('.skill-drop input[type=file]').first().setInputFiles(DROPPED_SKILL);
+        const dialog = page.locator('.skill-dialog');
+        await expect(dialog.locator('.skill-review')).toBeVisible();
+        await shot(page, `skill-review-phone-${locale}`);
+        expect(await problems()).toEqual([]);
+        await dialog.locator('.btn-primary').click();
+        await expect(dialog.locator('input[type=password]')).toBeVisible();
+        await shot(page, `skill-setup-phone-${locale}`);
+        expect(await problems()).toEqual([]);
+        const box = (await dialog.boundingBox())!;
+        expect(box.x >= 0 && box.x + box.width <= 390 && box.y >= 0 && box.y + box.height <= 844).toBe(true);
+    });
+
+    test(`an added skill's page is readable in the dark theme (${locale})`, async ({ page }) => {
+        await openSkillsSettings(page, locale, 'working', 'dark');
+        await shot(page, `skills-settings-dark-${locale}`);
+        await page.locator('.skill-row .btn-secondary').nth(1).click();
+        await expect(page.locator('.skill-dialog .skill-activity')).toBeVisible();
+        await shot(page, `skill-page-dark-${locale}`);
+        expect(await audit(page)).toEqual([]);
+    });
+
+    test(`the end of setup offers to add a skill (${locale})`, async ({ page }) => {
+        const s = scene('ready');
+        await open(page, '', locale, async (p) => { await withSetup(p, s.answers); await withAgentPrograms(p, { current: 'gaiacpp' }); await withAddedSkill(p, 'setup'); });
+        await s.reach(page);
+        await expect(page.locator('.setup-done .skill-drop')).toBeVisible();
+        await page.locator('.skill-drop').scrollIntoViewIfNeeded();
+        await shot(page, `skill-drop-setup-${locale}`);
+        expect(await audit(page)).toEqual([]);
+    });
+
+    test(`a change a skill was not allowed to make says so (${locale})`, async ({ page }) => {
+        await page.addInitScript(streamThenWait, SKILL_NOT_DONE);
+        await open(page, `#${ANSWER_SESSION}`, locale, (p) => withAddedSkill(p, 'working'));
+        await page.locator('textarea').first().fill('tell them it is fixed');
+        await page.keyboard.press('Enter');
+        await expect(page.locator('.flow-tool-offer').first()).toBeVisible();
+        await shot(page, `skill-not-done-${locale}`);
+        expect(await audit(page)).toEqual([]);
+    });
+
+    for (const [name, event] of Object.entries(SKILL_PROMPTS)) {
+        test(`a skill's ${name} card reads in plain words (${locale})`, async ({ page }) => {
+            await page.addInitScript(streamThenWait, [event]);
+            await open(page, `#${ANSWER_SESSION}`, locale, (p) => withAddedSkill(p, 'working'));
+            await page.locator('textarea').first().fill('tell them it is fixed');
+            await page.keyboard.press('Enter');
+            await expect(page.locator('.perm-card')).toBeVisible();
+            if (name === 'sign-in') await expect(page.locator('.perm-card .skill-step')).toBeVisible();
+            await shot(page, `skill-card-${name}-${locale}`);
+            expect(await audit(page)).toEqual([]);
+            if (locale === 'ar') expect(await untranslated(page, '.perm-card', 'bdi, pre, code')).toEqual([]);
+        });
+    }
 }
 
 for (const dir of ['ltr', 'rtl'] as const) {

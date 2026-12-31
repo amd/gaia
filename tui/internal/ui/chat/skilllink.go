@@ -16,12 +16,13 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-const skillLinkUsage = "Use /skills add <link> [--allow-code] to review a skill or library before installing it."
+const skillLinkUsage = "Use /skills add <link> [--allow-code] [--replace] to review a skill or library before installing it."
 
 type skillLinkReview struct {
-	link string
-	code bool
-	pin  string
+	link    string
+	code    bool
+	replace bool
+	pin     string
 }
 
 type skillLinkRequest struct{ skillLinkReview }
@@ -45,17 +46,26 @@ func (m ChatModel) submitSkillLink(line string) (tea.Model, tea.Cmd) {
 	if confirm {
 		fields = fields[:len(fields)-1]
 	}
-	code := fields[len(fields)-1] == "--allow-code"
-	if code {
+	code, replace := false, false
+options:
+	for {
+		switch fields[len(fields)-1] {
+		case "--allow-code":
+			code = true
+		case "--replace":
+			replace = true
+		default:
+			break options
+		}
 		fields = fields[:len(fields)-1]
 	}
 	if len(fields) != 3 || strings.HasPrefix(fields[2], "-") {
 		return fail(skillLinkUsage)
 	}
-	req := &skillLinkRequest{skillLinkReview{link: fields[2], code: code}}
+	req := &skillLinkRequest{skillLinkReview{link: fields[2], code: code, replace: replace}}
 	if confirm {
-		if m.skillReview == nil || req.link != m.skillReview.link || code != m.skillReview.code {
-			return fail("Review this exact link and code setting before confirming. " + skillLinkUsage)
+		if m.skillReview == nil || req.link != m.skillReview.link || code != m.skillReview.code || replace != m.skillReview.replace {
+			return fail("Review this exact link and settings before confirming. " + skillLinkUsage)
 		}
 		req.pin = m.skillReview.pin
 	}
@@ -77,6 +87,9 @@ func (r *skillLinkRequest) args() []string {
 	}
 	if r.code {
 		args = append(args, "--allow-code")
+	}
+	if r.replace {
+		args = append(args, "--force")
 	}
 	return append(args, "--yes", "--pin="+r.pin)
 }
@@ -163,8 +176,10 @@ func (r *skillLinkRequest) render(data []byte) (string, string, error) {
 		}
 		if s.Update {
 			fmt.Fprintln(&out, "Updates the installed copy.")
+		} else if s.Installed && r.replace {
+			fmt.Fprintln(&out, "Replaces the copy installed from another source.")
 		} else if s.Installed {
-			fmt.Fprintln(&out, "Already installed from another source.")
+			fmt.Fprintln(&out, "Already installed from another source. Review again with --replace to replace it.")
 		}
 		if s.HasCode {
 			if r.code {
@@ -186,6 +201,9 @@ func (r *skillLinkRequest) render(data []byte) (string, string, error) {
 	flag := ""
 	if r.code {
 		flag = " --allow-code"
+	}
+	if r.replace {
+		flag += " --replace"
 	}
 	fmt.Fprintf(&out, "\n%s\n\nTo approve this version, type /skills add %s%s confirm", review.Warning, r.link, flag)
 	return out.String(), review.Pin, nil

@@ -215,8 +215,9 @@ whose sidecar mode runs under the GAIA daemon.
 | `GAIA_CPP_BASE_URL` | library, gaiacpp | - | **Deprecated:** the old name of `GAIA_BASE_URL`, read when that is unset. Prints a warning |
 | `GAIA_CPP_CTX_SIZE` | library, gaiacpp | - | **Deprecated:** the old name of `GAIA_CONTEXT_SIZE`, read when that is unset. Prints a warning |
 | `GAIA_CTX_SIZE` | gaiacpp | - | Context window for local models when no `--ctx-size`, `GAIA_CONTEXT_SIZE`, `GAIA_CPP_CTX_SIZE` or settings file sets one. Takes precedence over the size saved in the GAIA app |
-| `GAIA_DAEMON_HOME` | gaiacpp | `$GAIA_HOME/host` | The GAIA daemon's folder, read to ask a running daemon to start a stopped model server |
+| `GAIA_DAEMON_HOME` | library | `$GAIA_HOME/host` | The GAIA daemon's folder, read to ask a running daemon to start a stopped model server and to keep the agent away from the daemon's own port and token |
 | `GAIA_DAEMON_PID` | gaiacpp | - | Set by the GAIA daemon: its process id. The sidecar shuts down when that process ends |
+| `GAIA_DAEMON_SUPERVISED` | library | - | Set by the GAIA daemon: `1` also keeps shell commands off the Agent UI's port |
 | `GAIA_DATA_PYTHON` | gaiacpp | - | Absolute Python interpreter with the installed GAIA tabular analysis service |
 | `GAIA_DEVELOPER_MODE` | gaiacpp | `0` | Set to `1` to enable interactive engineering tools on DeepSeek V4.1 Flash 1214 through Fireworks |
 | `GAIA_DYNAMIC_SKILLS` | gaiacpp | configured local embedder | `0` keeps all skill-set bodies in the prompt. Always-on and user-pinned skills stay visible |
@@ -232,7 +233,7 @@ whose sidecar mode runs under the GAIA daemon.
 | `GAIA_FEATURE_TIER` | gaiacpp | `auto` | Tool tier (`auto`, `full`, `compact`), as `--feature-tier` |
 | `GAIA_FINAL_CHECK` | gaiacpp | `1` | `0` takes a `-p` run's first answer as given, as `--no-final-check` |
 | `GAIA_GAIA_SIDECAR_TOKEN` | gaiacpp | - | Set by the GAIA daemon: the token that starts the sidecar |
-| `GAIA_GAIA_SIDECAR_TOKEN_FILE` | gaiacpp | - | Set by the GAIA daemon: a file holding the sidecar token |
+| `GAIA_GAIA_SIDECAR_TOKEN_FILE` | library, gaiacpp | - | Set by the GAIA daemon: a file holding the sidecar token |
 | `GAIA_GATEWAY_FILE` | gaiacpp | `$GAIA_HOME/gateway.json` | Where GAIA records which hosted models reason |
 | `GAIA_HISTORY_COMPACTION` | library | on | `on` or `off`: summarize a long chat's oldest turns, or drop them. Beats `history_compaction` in GAIA's `config.json`; any other value stops the run |
 | `GAIA_HISTORY_FILE` | gaiacpp | unset | The SQLite file a `--stdio` session keeps its conversation in, when `--history-file` is not passed |
@@ -253,7 +254,7 @@ whose sidecar mode runs under the GAIA daemon.
 | `GAIA_MEMORY_DB` | library | `$GAIA_HOME/memory.db` | Memory database path |
 | `GAIA_MEMORY_DISABLED` | gaiacpp | - | `1` turns memory off, as `--no-memory` |
 | `GAIA_MODEL_BROKER_TOKEN` | gaiacpp | - | Set by the GAIA daemon for its agents. gaiacpp doesn't use it, and removes it from the environment the shells it starts inherit |
-| `GAIA_MODEL_BROKER_TOKEN_FILE` | gaiacpp | - | Set by the GAIA daemon for its agents. gaiacpp doesn't use it, and removes it from the environment the shells it starts inherit |
+| `GAIA_MODEL_BROKER_TOKEN_FILE` | library, gaiacpp | - | Set by the GAIA daemon for its agents. gaiacpp doesn't use it, and removes it from the environment the shells it starts inherit |
 | `GAIA_MODEL_ID` | library, gaiacpp, examples | gaiacpp the model GAIA set up, library `Qwen3-4B-GGUF` | Model, as `-m` |
 | `GAIA_NOTIFY_MESSAGE` | gaiacpp | - | Body passed only to the approved desktop notification command |
 | `GAIA_NOTIFY_MS` | gaiacpp | - | Duration requested from notify-send on Linux |
@@ -282,6 +283,7 @@ whose sidecar mode runs under the GAIA daemon.
 | `GAIA_TIME_LIMIT` | gaiacpp | `0` (none) | The whole task's time limit in seconds, as `--time-limit` |
 | `GAIA_TOOL_RESULT_SUMMARIES` | library | `on` | `off` keeps every large tool result clipped instead of summarizing it (over a quarter of the loaded window, hosted models only) or saving it to a file (over half, or over a quarter on a local model). Read at each turn's start |
 | `GAIA_TURN_LOG` | gaiacpp | - | File that `-p` appends one JSON line per run to |
+| `GAIA_UI_TOKEN_FILE` | library | `$GAIA_HOME/agent-ui-token` | The Agent UI's token file, which no tool or shell command may open |
 | `GAIA_VAULT_FILE` | library | `~/.gaia/connectors/vault.enc` | GAIA's encrypted credential store, where a saved key is read from |
 | `GAIA_WEB_ALLOWED_HOSTS` | library | - | Comma-separated host names the web tools may reach on this machine |
 | `GAIA_WEB_FETCH_ALLOW_PRIVATE` | library | - | `1` lets the web tools, and fetchers such as `curl` in shell commands, reach this PC and private network ranges; link-local addresses stay refused by the web tools, and a shell fetch of one still asks |
@@ -397,8 +399,10 @@ The public headers, and which ones are stable:
 | `gaia/shell_audit.h` | Experimental | The record of shell commands run with nobody asked first (Full access), kept in the file and line format the Python agent uses (audit_shell_command in src/gaia/security.py) |
 | `gaia/shell_guard.h` | Experimental | What a shell command will touch, worked out before it runs |
 | `gaia/skill.h` | Experimental | SKILL.md parser, writer, and validator |
+| `gaia/skill_gate.h` | Experimental | SkillGate: decides what happens to a shell command that runs an added skill's code, from the skill's record in &lt;skills root&gt;/skill-lock.json |
 | `gaia/skill_library.h` | Experimental | SkillLibrary: finds `SKILL.md` skills, lists them in the prompt and loads them on demand |
 | `gaia/skill_overlay.h` | Experimental | The learned overlay on an authored skill: corrections kept in agent memory (the skill_deltas table) and composed over SKILL.md when the skill loads |
+| `gaia/skill_record.h` | Experimental | SkillRecord: gaiacpp's reader for &lt;skills root&gt;/skill-lock.json, the record the backend writes for each skill it installs or a person reviews |
 | `gaia/skill_sets.h` | Experimental | Declarative skill sets |
 | `gaia/skill_signing.h` | Experimental | Verifies a skill bundle's `SIGNATURE.json` as the Python runtime does |
 | `gaia/sse_parser.h` | Experimental | SSE (Server-Sent Events) parser for OpenAI-compatible streaming endpoints |

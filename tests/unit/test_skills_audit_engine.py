@@ -383,6 +383,62 @@ def test_a_sibling_module_in_the_skill_is_not_a_dependency(tmp_path):
     assert "supply.undeclared_dependency" not in _rules(audit_skill(directory))
 
 
+def test_a_script_importing_a_file_beside_it_is_not_a_dependency(tmp_path):
+    directory = _skill(tmp_path)
+    scripts = directory / "scripts"
+    scripts.mkdir()
+    (scripts / "_client.py").write_text("def go():\n    return 1\n", encoding="utf-8")
+    (scripts / "run.py").write_text("from _client import go\ngo()\n", encoding="utf-8")
+    assert "supply.undeclared_dependency" not in _rules(audit_skill(directory))
+
+
+def test_a_script_importing_a_package_beside_it_is_not_a_dependency(tmp_path):
+    directory = _skill(tmp_path)
+    package = directory / "scripts" / "helpers"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("X = 1\n", encoding="utf-8")
+    (directory / "scripts" / "run.py").write_text(
+        "import helpers\nprint(helpers.X)\n", encoding="utf-8"
+    )
+    assert "supply.undeclared_dependency" not in _rules(audit_skill(directory))
+
+
+def test_a_script_importing_an_outside_package_is_still_flagged(tmp_path):
+    directory = _skill(tmp_path)
+    scripts = directory / "scripts"
+    scripts.mkdir()
+    (scripts / "_client.py").write_text("X = 1\n", encoding="utf-8")
+    (scripts / "run.py").write_text("import requests\n", encoding="utf-8")
+    report = audit_skill(directory)
+    flagged = [
+        f.message
+        for f in report.findings
+        if f.rule_id == "supply.undeclared_dependency"
+    ]
+    assert len(flagged) == 1 and "requests" in flagged[0]
+
+
+def test_a_look_alike_file_elsewhere_does_not_hide_a_dependency(tmp_path):
+    directory = _skill(tmp_path)
+    (directory / "docs" / "vendor").mkdir(parents=True)
+    (directory / "docs" / "vendor" / "requests.py").write_text(
+        "X = 1\n", encoding="utf-8"
+    )
+    (directory / "scripts").mkdir()
+    (directory / "scripts" / "run.py").write_text("import requests\n", encoding="utf-8")
+    assert "supply.undeclared_dependency" in _rules(audit_skill(directory))
+
+
+def test_a_nested_look_alike_package_does_not_hide_a_dependency(tmp_path):
+    directory = _skill(tmp_path)
+    nested = directory / "a" / "b" / "requests"
+    nested.mkdir(parents=True)
+    (nested / "__init__.py").write_text("X = 1\n", encoding="utf-8")
+    (directory / "scripts").mkdir()
+    (directory / "scripts" / "run.py").write_text("import requests\n", encoding="utf-8")
+    assert "supply.undeclared_dependency" in _rules(audit_skill(directory))
+
+
 def test_import_alias_is_resolved_to_its_distribution(tmp_path):
     """``import yaml`` is satisfied by declaring ``pyyaml``."""
     directory = _skill(

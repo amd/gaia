@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import List, Literal, Optional
+from typing import Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -40,6 +40,20 @@ _INTERNET_SETTING = (
 
 class InternetRequest(BaseModel):
     on: bool = Field(description=_INTERNET_SETTING)
+
+
+class SkillLevelRequest(BaseModel):
+    """``level`` null goes back to the skill's own level."""
+
+    skill: str = Field(..., min_length=1, max_length=128)
+    level: Optional[Literal["off", "read-only", "read-write"]] = None
+
+
+class SessionSkillLevels(WireModel):
+    """The added skills this chat has set to a level of its own."""
+
+    session_id: str
+    skill_levels: Dict[str, Literal["off", "read-only", "read-write"]]
 
 
 class ScopeEntry(WireModel):
@@ -161,6 +175,48 @@ async def get_environment(session_id: str, db: ChatDatabase = Depends(get_db)):
     """This chat's folder permissions and Internet filter settings."""
     session = _session(db, session_id)
     return await _describe(db, session)
+
+
+@router.get(
+    "/api/sessions/{session_id}/environment/skills",
+    response_model=SessionSkillLevels,
+    response_model_exclude_unset=True,
+)
+async def get_skill_levels(session_id: str, db: ChatDatabase = Depends(get_db)):
+    """The added skills this chat has set to a level of its own."""
+    _session(db, session_id)
+    levels = await asyncio.to_thread(db.get_session_skill_levels, session_id)
+    return {"session_id": session_id, "skill_levels": levels}
+
+
+@router.put(
+    "/api/sessions/{session_id}/environment/skills",
+    response_model=SessionSkillLevels,
+    response_model_exclude_unset=True,
+)
+async def set_skill_level(
+    session_id: str,
+    body: SkillLevelRequest,
+    http_request: Request,
+    db: ChatDatabase = Depends(get_db),
+):
+    """Lower an added skill for this chat only, from its next command.
+
+    A chat can turn a skill off or make it read-only; it never raises the skill
+    above its own level.
+    """
+    _session(db, session_id)
+    try:
+        levels = await asyncio.to_thread(
+            env.set_skill_level, db, session_id, body.skill, body.level
+        )
+    except env.RelayedSwitchError as e:
+        raise HTTPException(status_code=502, detail=str(e)) from e
+    audit_approval(
+        http_request,
+        f"set skill {body.skill} to {body.level or 'its own level'} in chat {session_id}",
+    )
+    return {"session_id": session_id, "skill_levels": levels}
 
 
 @router.post(

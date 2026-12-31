@@ -103,24 +103,6 @@ func TestSkillsListsOverTheRelay(t *testing.T) {
 	}
 }
 
-func TestSkillsAddOverTheRelayNamesNoTerminalCommand(t *testing.T) {
-	c := &relaySkillsClient{}
-	m := NewChatModelForFlagship(c, "gaia", "gaia", true)
-	m.width, m.height = 100, 30
-
-	updated, _ := m.submit("/skills add acme/skills")
-	m = updated.(ChatModel)
-
-	if len(c.sent) != 0 {
-		t.Errorf("/skills add must not reach the agent loop: %v", c.sent)
-	}
-	last := m.messages[len(m.messages)-1]
-	if last.Role != RoleError || strings.Contains(last.Content, "gaia skill") ||
-		!strings.Contains(last.Content, "Agent UI") {
-		t.Errorf("the refusal must point at the Agent UI, not a terminal, got %+v", last)
-	}
-}
-
 // Where /skills cannot add, the palette does not offer adding, and each form
 // that does not work says what does, without naming a terminal command.
 func TestSkillsOverTheRelaySaysWhatWorks(t *testing.T) {
@@ -140,8 +122,8 @@ func TestSkillsOverTheRelaySaysWhatWorks(t *testing.T) {
 	}
 
 	for line, want := range map[string]string{
-		"/skills add acme/skills":         "Settings › Abilities › Skills",
-		"/skills add acme/skills confirm": "Settings › Abilities › Skills",
+		"/skills add acme/skills":         "Type /<skill-name>",
+		"/skills add acme/skills confirm": "Type /<skill-name>",
 		"/skills remove log-triage":       "Type /<skill-name>",
 		"/skills list":                    "Type /<skill-name>",
 	} {

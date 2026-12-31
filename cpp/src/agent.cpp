@@ -397,7 +397,11 @@ Agent::Agent(const AgentConfig& config)
         tools_.setConfirmCallback([this](const std::string& tool, const json& args) {
             releaseNpu();
             const ToolInfo* info = tools_.findTool(tool);
-            return promptStdinConfirm(tool, info && offersAlways(*info, args));
+            if (!info || offersAlways(*info, args) || !tools_.offersExactAnswers(tool, args)) {
+                return promptStdinConfirm(tool, info && offersAlways(*info, args));
+            }
+            const ToolConfirmResult answer = promptStdinConfirm(tool, true);
+            return answer == ToolConfirmResult::ALWAYS_ALLOW ? ToolConfirmResult::ALWAYS_EXACT : answer;
         });
     }
 

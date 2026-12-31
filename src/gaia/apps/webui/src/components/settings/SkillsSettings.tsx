@@ -10,6 +10,13 @@ import { CLAIMS_ESCAPE } from '../../hooks/useEscapeToClose';
 import { requestErrorText } from '../../utils/requestErrors';
 import { ConfirmSheet } from '../setup/ConfirmSheet';
 import { AddSkillsFromLink } from './AddSkillsFromLink';
+import { SkillDropArea } from '../skills/SkillDropArea';
+import { SkillFilesSwitch } from '../skills/SkillFilesSwitch';
+import { LEVEL_LABEL, SkillStatusMark } from '../skills/skillStatus';
+import { listAddedSkills, type SkillLevel } from '../../services/skillsApi';
+import { useSkillDialogStore } from '../../stores/skillDialogStore';
+import type { AddedSkill } from '../../types/api.gen';
+import { log } from '../../utils/logger';
 import { SkillDescription } from './SkillDescription';
 import { SettingsDisclosure } from './SettingsDisclosure';
 import type { SkillInfo, SkillSource } from '../../types';
@@ -40,14 +47,23 @@ export function SkillsSettings({ onUseSkill }: { onUseSkill: (name: string) => v
     const [query, setQuery] = useState('');
     const [removing, setRemoving] = useState<{ name: string; busy: boolean } | null>(null);
     const [removeError, setRemoveError] = useState<string | null>(null);
+    const [added, setAdded] = useState<Record<string, AddedSkill>>({});
     const search = useRef<HTMLInputElement>(null);
+    const revision = useSkillDialogStore((s) => s.revision);
+    const { open: openSkill } = useSkillDialogStore.getState();
     const active = useRef(true);
 
     const load = useCallback(() => {
         api.listSkills()
             .then((r) => { if (active.current) { setSkills(r.skills); setInvalid(r.invalid); setError(null); } })
             .catch((err) => { if (active.current) setError(err instanceof Error ? err.message : String(err)); });
+        listAddedSkills()
+            .then((r) => { if (active.current) setAdded(Object.fromEntries(r.skills.map((s) => [s.name, s]))); })
+            .catch((err) => log.ui.warn('Could not read the state of the added skills', err));
     }, []);
+
+    // Added, changed or removed in the skill dialog, which can sit over this page.
+    useEffect(() => { if (revision > 0) load(); }, [revision, load]);
 
     // Read again when the window comes back, so a skill folder added meanwhile shows up.
     useEffect(() => {
@@ -84,6 +100,12 @@ export function SkillsSettings({ onUseSkill }: { onUseSkill: (name: string) => v
                     {s.always_on && <span className="skill-row-meta"> · {t('settings.skills.alwaysOn')}</span>}
                 </span>
                 <SkillDescription text={s.description} />
+                {added[s.name] && (
+                    <span className="skill-row-state">
+                        <SkillStatusMark status={added[s.name].status} detail={added[s.name].detail} />
+                        {added[s.name].status !== 'off' && LEVEL_LABEL[added[s.name].level as SkillLevel] && <span>{t(LEVEL_LABEL[added[s.name].level as SkillLevel])}</span>}
+                    </span>
+                )}
             </div>
             <div className="skill-row-actions">
                 {!s.always_on && (
@@ -96,7 +118,12 @@ export function SkillsSettings({ onUseSkill }: { onUseSkill: (name: string) => v
                         {t('settings.skills.try')}
                     </button>
                 )}
-                {s.source === 'user' && (
+                {added[s.name] && (
+                    <button type="button" className="btn-secondary" onClick={() => openSkill({ kind: 'skill', name: s.name })} aria-label={t('skill.manageAria', { name: s.name })}>
+                        {t('skill.manage')}
+                    </button>
+                )}
+                {s.source === 'user' && !added[s.name] && (
                     <button
                         type="button"
                         className="btn-secondary"
@@ -118,7 +145,9 @@ export function SkillsSettings({ onUseSkill }: { onUseSkill: (name: string) => v
                 <summary><ChevronDown size={13} className="settings-disclosure-chevron" aria-hidden="true" /> {t('settings.model.howItWorks')}</summary>
                 <p className="settings-hint">{t('settings.skills.how', SKILLS_DIR)}</p>
             </details>
+            <SkillDropArea title={t('skill.drop.title')} turnsOn />
             <AddSkillsFromLink onAdded={load} />
+            <SkillFilesSwitch />
             {error && <p className="settings-error" role="alert">{error}</p>}
             {removeError && <p className="settings-error" role="alert">{removeError}</p>}
             {!skills && !error && <p className="settings-hint"><Loader2 size={13} className="spin" /> {t('settings.loading')}</p>}

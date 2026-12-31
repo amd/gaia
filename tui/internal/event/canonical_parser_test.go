@@ -96,6 +96,14 @@ func TestOnlyHTTPDecodesTheChangesGrant(t *testing.T) {
 	}
 }
 
+func TestStdioDecodesTheChangesGrantOfASkill(t *testing.T) {
+	e := ParseCanonicalStdioEvent([]byte(`{"type":"needs_confirmation","action":"bash_execute","always_scope":"Add a comment",
+		"changes_scope":"all changes from acme-tracker","skill":{"name":"acme-tracker"}}`)).(CanonicalNeedsConfirmationEvent)
+	if e.ChangesScope != "all changes from acme-tracker" {
+		t.Fatalf("got %+v", e)
+	}
+}
+
 func TestParseCanonicalFinalWithUsage(t *testing.T) {
 	e := ParseCanonicalEvent([]byte(`{"type":"final","answer":"3 urgent emails","usage":{"steps":4,"tools_used":2,"elapsed":8.5,"ttft":1.2}}`))
 	f, ok := e.(CanonicalFinalEvent)

@@ -39,6 +39,7 @@
 #include "gaia/memory_store.h"
 #include "gaia/process.h"
 #include "support/env.h"
+#include "support/skill_standin.h"
 #include "support/mock_llm_server.h"
 #include "support/wait_until.h"
 
@@ -276,7 +277,7 @@ json wireFixture() {
 std::set<std::string> allowedKeys(const json& spec) {
     std::set<std::string> keys = {"type"};
     for (const char* list : {"fields", "native_extension", "stdio_extension", "phase_extension", "history_cut_extension",
-                             "retracts_answer_extension", "event_inbox_extension", "command_output_extension", "warning_extension",
+                             "retracts_answer_extension", "event_inbox_extension", "skill_extension", "command_output_extension", "warning_extension",
                              "keyed_warning_extension"}) {
         if (!spec.contains(list)) continue;
         for (const auto& k : spec[list]) keys.insert(k.get<std::string>());
@@ -1425,6 +1426,62 @@ TEST_F(GaiacppStdio, AnAutomationATerminalCannotShowSaysWhereItArrives) {
     ASSERT_TRUE(waitTerminal(3).is_object());
 }
 
+// A skill's change: its card, a level lowered in this chat, and what the app is told, over real wires.
+TEST_F(GaiacppStdio, ASkillCommandCarriesItsCardAndThisChatsLevelStopsIt) {
+    testsupport::EnvGuard gaiaHome("GAIA_HOME");
+    const fs::path home = work_ / "gaia-home";
+    const std::string comment =
+        testsupport::trackerCommand(testsupport::installTracker(home, "read-write"), "add_comment.py", "ACME-1 --body hi");
+    gaiaHome.set(home.u8string());
+    mock_.pushResponse(toolCall("bash_execute", {{"command", comment}}));
+    mock_.pushResponse(answer("You said no."));
+    mock_.pushResponse(toolCall("bash_execute", {{"command", comment}}));
+    mock_.pushResponse(answer("It is read-only here."));
+    start();
+    const json hello = waitFor("status");
+    EXPECT_EQ(hello["capabilities"]["skill_access"]["chat_levels"], true) << hello.dump();
+    ask("comment on ACME-1");
+    const json prompt = waitFor("needs_confirmation");
+    ASSERT_TRUE(prompt.is_object());
+    ASSERT_TRUE(prompt.contains("skill")) << prompt.dump();
+    EXPECT_EQ(prompt["skill"]["name"], "acme-tracker");
+    EXPECT_EQ(prompt["skill"]["kind"], "change");
+    EXPECT_EQ(prompt["always_scope"], prompt["skill"]["always_label"]);
+    decide("deny", prompt["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    EXPECT_EQ(waitFor("tool_result")["skill"]["outcome"], "not_approved");
+
+    control({{"gaia_control", "skill_levels"}, {"levels", {{"acme-tracker", "read-only"}}}});
+    ask("again");
+    ASSERT_TRUE(waitTerminal(2).is_object());
+    EXPECT_EQ(count("needs_confirmation"), 1u) << "a refused level asks nobody";
+    const json second = waitFor("tool_result", 2);
+    ASSERT_TRUE(second.is_object());
+    EXPECT_EQ(second["skill"]["outcome"], "not_done") << second.dump();
+    expectCanonical(events());
+}
+
+TEST_F(GaiacppStdio, AlwaysRunAllChangesFromASkillCoversItsOtherActions) {
+    testsupport::EnvGuard gaiaHome("GAIA_HOME");
+    const fs::path home = work_ / "gaia-home";
+    const fs::path tracker = testsupport::installTracker(home, "read-write");
+    gaiaHome.set(home.u8string());
+    mock_.pushResponse(toolCall("bash_execute", {{"command", testsupport::trackerCommand(tracker, "add_comment.py", "ACME-1 --body hi")}}));
+    mock_.pushResponse(answer("Done."));
+    mock_.pushResponse(toolCall("bash_execute", {{"command", testsupport::trackerCommand(tracker, "delete_ticket.py", "ACME-1")}}));
+    mock_.pushResponse(answer("Done too."));
+    start();
+    ask("comment on ACME-1");
+    const json prompt = waitFor("needs_confirmation");
+    ASSERT_TRUE(prompt.is_object());
+    EXPECT_EQ(prompt.value("changes_scope", ""), "all changes from acme-tracker") << prompt.dump();
+    decide("always_changes", prompt["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    ask("delete it");
+    ASSERT_TRUE(waitTerminal(2).is_object());
+    EXPECT_EQ(count("needs_confirmation"), 1u) << "a recorded change of that skill asked again";
+}
+
 TEST_F(GaiacppStdio, AllowRunsTheToolOnce) {
     const fs::path out = work_ / "out.txt";
     mock_.pushResponse(toolCall("file_write", {{"path", out.string()}, {"content", "hi"}}));
@@ -1657,7 +1714,7 @@ TEST_F(GaiacppStdio, AJoinerInAProgramNameShowsAsACodeInTheCardAndItsAlwaysLabel
     ASSERT_TRUE(prompt.is_object());
     // A command's words get the name rule; its line breaks and indents stay layout.
     EXPECT_EQ(prompt["summary"], std::string("gi[U+200D]t status\n\tgi[U+200C]t log\n\n") + kUncheckedProgram);
-    EXPECT_FALSE(prompt.contains("always_scope")) << "two commands on two lines get no 'always': " << prompt.dump();
+    EXPECT_EQ(prompt.value("always_exact", false), true) << "two commands on two lines get 'always' for that text only: " << prompt.dump();
     decide("deny", prompt["confirm_id"]);
     ASSERT_TRUE(waitTerminal(1).is_object());
 
@@ -1667,18 +1724,19 @@ TEST_F(GaiacppStdio, AJoinerInAProgramNameShowsAsACodeInTheCardAndItsAlwaysLabel
     ask("check the repo again");
     const json single = waitFor("needs_confirmation", 2);
     ASSERT_TRUE(single.is_object());
-    EXPECT_EQ(single["always_scope"], "Run `gi[U+200D]t status[U+0009]gi[U+200C]t`");
+    EXPECT_EQ(single["always_scope"], "Run `gi[U+200D]t status[U+0009]gi[U+200C]t` exactly as written");
     decide("deny", single["confirm_id"]);
     ASSERT_TRUE(waitTerminal(2).is_object());
 }
 
-// "mkdir a && rm -rf b" must never be offered as "Always allow Run `mkdir b`": a line that deletes or hides a step gets no "always".
-TEST_F(GaiacppStdio, ALineThatDeletesOrHidesAStepIsNotOfferedAlways) {
+// "mkdir a && rm -rf b" must never be offered as "Always allow Run `mkdir b`": a line that deletes or hides a step is
+// offered only as the line it is.
+TEST_F(GaiacppStdio, ALineThatDeletesOrHidesAStepIsOfferedOnlyAsWritten) {
     Start s;
     s.shell = true;
     start(s);
     int query = 0;
-    for (const char* chained : {"mkdir made1 && rm -rf made3", "mkdir a; rmdir a", "(mkdir d; rmdir d)", "mkdir \"$(date +%s)\"",
+    for (const char* chained : {"mkdir made1 && rm -rf made3", "mkdir a; rmdir a", "(mkdir d; rmdir d)",
                                 "mkdir e\nrmdir e"}) {
         mock_.pushResponse(toolCall("bash_execute", {{"command", chained}}));
         mock_.pushResponse(answer("Not run."));
@@ -1686,17 +1744,28 @@ TEST_F(GaiacppStdio, ALineThatDeletesOrHidesAStepIsNotOfferedAlways) {
         const json prompt = waitFor("needs_confirmation", ++query);
         ASSERT_TRUE(prompt.is_object()) << chained;
         EXPECT_EQ(prompt.value("summary", "").rfind(chained, 0), 0u) << "the card shows the whole line: " << prompt.dump();
-        EXPECT_FALSE(prompt.contains("always_scope")) << chained << ": " << prompt.dump();
-        // An "always" sent anyway approves this one run and grants nothing.
-        decide("always", prompt["confirm_id"]);
+        EXPECT_EQ(prompt.value("always_exact", false), true) << chained << ": " << prompt.dump();
+        EXPECT_NE(prompt.value("always_scope", "").find("exactly as written"), std::string::npos) << prompt.dump();
+        decide("deny", prompt["confirm_id"]);
         ASSERT_TRUE(waitTerminal(query).is_object());
     }
     mock_.pushResponse(toolCall("bash_execute", {{"command", "mkdir made1 && rm -rf made3"}}));
     mock_.pushResponse(answer("Not run."));
     ask("run it again");
     const json again = waitFor("needs_confirmation", ++query);
-    ASSERT_TRUE(again.is_object()) << "the earlier 'always' must not have been kept";
+    ASSERT_TRUE(again.is_object()) << "a line the user refused must ask again";
     decide("deny", again["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(query).is_object());
+
+    // Output worked out as it runs could be anything, so the same words are not the same command.
+    mock_.pushResponse(toolCall("bash_execute", {{"command", "mkdir \"$(date +%s)\""}}));
+    mock_.pushResponse(answer("Not run."));
+    ask("name it by the time");
+    const json worked = waitFor("needs_confirmation", ++query);
+    ASSERT_TRUE(worked.is_object());
+    EXPECT_FALSE(worked.contains("always_scope")) << worked.dump();
+    EXPECT_FALSE(worked.value("always_exact", false)) << worked.dump();
+    decide("deny", worked["confirm_id"]);
     ASSERT_TRUE(waitTerminal(query).is_object());
 
     // One command keeps its offer, and quoted operators are not a chain.
@@ -1784,7 +1853,7 @@ TEST_F(GaiacppStdio, AlwaysOnPythonCodeCoversTheNextDifferentScript) {
     ask("clean up");
     const json chain = waitFor("needs_confirmation", 2);
     ASSERT_TRUE(chain.is_object()) << "a delete ran on Python's grant";
-    EXPECT_FALSE(chain.contains("always_scope")) << chain.dump();
+    EXPECT_TRUE(!chain.contains("always_scope") || chain.value("always_exact", false)) << chain.dump();
     decide("deny", chain["confirm_id"]);
     ASSERT_TRUE(waitTerminal(3).is_object());
 }
@@ -2115,10 +2184,10 @@ TEST_F(GaiacppStdio, AlwaysOnAFileWriteCoversChangesInThatFolderOnly) {
     ask("write the hook");
     const json hooked = waitFor("needs_confirmation", 3);
     ASSERT_TRUE(hooked.is_object()) << "a dot-folder file still asks";
-    EXPECT_FALSE(hooked.contains("always_scope")) << "no folder grant where a write can run code: " << hooked.dump();
-    decide("always", hooked["confirm_id"]);  // a host that sends it anyway
+    EXPECT_EQ(hooked.value("always_exact", false), true) << "no folder grant where a write can run code: " << hooked.dump();
+    decide("always", hooked["confirm_id"]);
     ASSERT_TRUE(waitTerminal(4).is_object());
-    EXPECT_TRUE(logBuf_.contains("'always' was not offered for file_write"));
+    EXPECT_FALSE(logBuf_.contains("'always' was not offered for file_write"));
 }
 
 TEST_F(GaiacppStdio, AlwaysForAShellCommandCoversThatProgramOnly) {
@@ -3913,6 +3982,7 @@ TEST_F(GaiacppStdio, EveryNameOnTheWireIsInTheContract) {
     std::set<std::string> decisions;
     for (const auto& d : wire["stdin"]["decisions"]) decisions.insert(d.get<std::string>());
     EXPECT_EQ(std::set<std::string>(StdioServer::decisions().begin(), StdioServer::decisions().end()), decisions);
+    EXPECT_EQ(json(StdioServer::hostDecisions()), wire["stdin"]["gaiacpp_decisions"]);
 
     // And the server acts on each of them, built from the fixture's own keys.
     const std::string controlKey = wire["stdin"]["control_key"], queryKey = wire["stdin"]["query_key"];

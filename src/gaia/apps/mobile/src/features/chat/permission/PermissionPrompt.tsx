@@ -1,12 +1,12 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { AccessibilityInfo, Keyboard, useWindowDimensions, View } from 'react-native';
 import { useKeyboardState } from 'react-native-keyboard-controller';
 import Animated, { FadeInDown, FadeOut, FadeOutDown, useReducedMotion } from 'react-native-reanimated';
 
-import { isolate, pluralKey, type Say } from '@webui/i18n/registry';
+import { isolate, pluralKey, type MessageKey, type Say } from '@webui/i18n/registry';
 import type { GaiaNotification } from '@webui/types/agent';
 import {
     alwaysScopeWith,
@@ -25,7 +25,7 @@ import {
     splitCommandSummary,
     summarize,
 } from '@webui/utils/permissionPrompts.core';
-import { calendarFacts, CALENDAR_WRITE_TOOLS } from '@webui/utils/calendarApproval.core';
+import { calendarFacts, CALENDAR_WRITE_TOOLS, visibleCommand, visibleStrict, visibleText } from '@webui/utils/calendarApproval.core';
 import { CHANGE_PREVIEW_LINES, fileChange, fileText, fileUnseen } from '@webui/utils/permissionChange.core';
 
 import { askedFiles, askedFilesText, askedFilesUnseen, askedPaths, FILES_SHOWN, type AskedFile, type AskedFiles } from '@webui/utils/permissionFiles.core';
@@ -34,7 +34,8 @@ import { useT } from '@/i18n/useT';
 import { Button, Disclosure, HScroll, Icon, Notice, Pressable, Row, ScrollBox, Stack, Surface, Text } from '@/ui';
 import { ShieldQuestion } from '@/ui/icons';
 
-import { useCountdown } from './useCountdown';
+import { commandFacts, type CommandFacts } from './commandFacts';
+import { useDeadline } from './useCountdown';
 
 export type PermissionChoice = 'once' | 'always' | 'always_changes' | 'deny';
 
@@ -45,9 +46,18 @@ export interface PermissionPromptProps {
     busy?: boolean;
     error?: string | null;
     fullAccessPending?: boolean;
+    onWindows?: boolean;
     onAnswer(choice: PermissionChoice): void;
     onExpired?(): void;
 }
+
+/** What an added skill's card asks, by what its command does; one its review doesn't list is said to be that. */
+const SKILL_HEADING: Record<'read' | 'change' | 'irreversible' | 'unlisted', MessageKey> = {
+    read: 'skill.ask.read',
+    change: 'skill.ask.change',
+    irreversible: 'skill.ask.irreversible',
+    unlisted: 'skill.ask.unlisted',
+};
 
 // Width where the buttons may sit side by side.
 const SIDE_BY_SIDE_MIN_WIDTH = 600;
@@ -246,8 +256,48 @@ function FilesDetails({ asked, args, newIn }: { asked: AskedFiles; args: Record<
     );
 }
 
+/** The call in plain words, and the switch that shows the command behind them. */
+function InWords({ words, canFold, open, onToggle }: { words: NonNullable<GaiaNotification['inWords']>; canFold: boolean; open: boolean; onToggle(): void }) {
+    const t = useT();
+    const text = visibleText(words.text, false);
+    return (
+        <Stack gap="xs">
+            <Text role="label" dir="auto" testID="perm-in-words">
+                {words.by === 'model' ? `${t('prompt.inWords.model')} \u2068${text}\u2069` : text}
+            </Text>
+            {canFold ? <Disclosure title={t('prompt.inWords.show')} open={open} onToggle={onToggle} headerTestID="perm-show-command" /> : null}
+        </Stack>
+    );
+}
+
+/** What the command really runs, where its own text hides it. */
+function CommandReadings({ facts, folded }: { facts: CommandFacts; folded: boolean }) {
+    const t = useT();
+    return (
+        <>
+            {facts.decoded ? (
+                <Stack gap="xs" testID="perm-decoded">
+                    <Text role="caption">{t('prompt.decodedCommand')}</Text>
+                    <Collapsible text={visibleCommand(facts.decoded)} />
+                </Stack>
+            ) : null}
+            {facts.reading && !folded ? (
+                <Stack gap="xs" testID="perm-cmd-reading">
+                    <Text role="caption">{t('prompt.cmdReading')}</Text>
+                    <Collapsible text={visibleCommand(facts.reading)} />
+                </Stack>
+            ) : null}
+            {facts.hidden ? (
+                <Text role="caption" tone="warning" testID="perm-hidden-note">
+                    {t('prompt.hiddenChars')}
+                </Text>
+            ) : null}
+        </>
+    );
+}
+
 /** What the call does, in the order the web card shows it. */
-function CallDetails({ prompt }: { prompt: GaiaNotification }) {
+function CallDetails({ prompt, facts, folded }: { prompt: GaiaNotification; facts: CommandFacts; folded: boolean }) {
     const t = useT();
     const tool = prompt.tool ?? '';
     const args = prompt.toolArgs ?? {};
@@ -271,10 +321,10 @@ function CallDetails({ prompt }: { prompt: GaiaNotification }) {
     const relayed = !hasArgs && COMMAND_SUMMARY_TOOLS.has(tool) ? splitCommandSummary(prompt.summary ?? '') : null;
     // The question already names the path of a folder or trust prompt.
     const own = tool === PATH_ACCESS_TOOL || tool === PROJECT_TRUST_TOOL;
-    const shownDetail = own ? '' : detail;
+    const shownDetail = own || folded ? '' : facts.command && detail === facts.command ? visibleCommand(detail) : visibleText(detail, true);
     const inFolder = (path: string) => (
         <Text role="caption" tone="secondary">
-            {t.bare('prompt.in')} <Text mono>{mark(path)}</Text>
+            {t.bare('prompt.in')} <Text mono>{mark(visibleStrict(path))}</Text>
         </Text>
     );
 
@@ -294,13 +344,14 @@ function CallDetails({ prompt }: { prompt: GaiaNotification }) {
                     {outsidePath ? t('prompt.outsideFolders', { path: mark(outsidePath) }) : riskNote}
                 </Text>
             ) : null}
-            {code ? <Collapsible text={code} /> : null}
+            {code ? <Collapsible text={visibleText(code, true)} /> : null}
             {exactText ? <Collapsible text={exactText} /> : null}
-            {relayed ? <Collapsible text={relayed.command} /> : null}
-            {relayed?.folder ? inFolder(relayed.folder) : null}
+            {relayed && !folded ? <Collapsible text={visibleCommand(relayed.command)} /> : null}
+            <CommandReadings facts={facts} folded={folded} />
+            {relayed?.folder && !folded ? inFolder(relayed.folder) : null}
             {relayed?.extras ? (
                 <Text role="caption" tone="secondary">
-                    {relayed.extras}
+                    {visibleText(relayed.extras, false)}
                 </Text>
             ) : null}
             {relayed?.note ? (
@@ -336,7 +387,7 @@ function CallDetails({ prompt }: { prompt: GaiaNotification }) {
             ) : (
                 <ChangePreview args={args} />
             )}
-            {hasArgs && !exactText ? (
+            {hasArgs && !exactText && !folded ? (
                 <Disclosure
                     title={t(fileChange(args) || asked ? 'prompt.technicalDetails' : 'prompt.details')}
                     open={showArgs}
@@ -361,6 +412,7 @@ export function PermissionPrompt({
     busy = false,
     error = null,
     fullAccessPending = false,
+    onWindows = true,
     onAnswer,
     onExpired,
 }: PermissionPromptProps) {
@@ -369,21 +421,20 @@ export function PermissionPrompt({
     // While the person types a queued message, only the question and its answers fit above the keyboard.
     const typing = useKeyboardState((k) => k.isVisible);
     const reduced = useReducedMotion();
-    const left = useCountdown(prompt.expiresAt, prompt.timeoutSeconds);
-    const expired = left !== null && left <= 0;
-
-    const expiredFired = useRef(false);
-    useEffect(() => {
-        if (!expired || expiredFired.current) return;
-        expiredFired.current = true;
-        onExpired?.();
-    }, [expired, onExpired]);
+    const { left, expired } = useDeadline(prompt, onExpired);
 
     useEffect(() => {
         Keyboard.dismiss();
     }, [prompt.id]);
 
-    const { heading, question } = permissionPromptText(prompt, t, mark);
+    const skill = prompt.skill;
+    const general = permissionPromptText(prompt, t, (s) => mark(visibleStrict(s)));
+    const heading = skill ? t(SKILL_HEADING[(skill.label && skill.kind) || 'unlisted'], { name: skill.name }) : general.heading;
+    const question = skill ? '' : general.question;
+    const words = prompt.inWords;
+    const facts = commandFacts(prompt, onWindows);
+    const [showCommand, setShowCommand] = useState(false);
+    const folded = facts.canFold && !showCommand;
     useEffect(() => {
         AccessibilityInfo.announceForAccessibility(heading);
     }, [heading]);
@@ -416,7 +467,9 @@ export function PermissionPrompt({
             />
             {scope ? (
                 <Button
-                    label={chatOnly
+                    label={skill
+                        ? t(skill.kind === 'irreversible' ? 'skill.ask.alwaysIrreversible' : 'skill.ask.always')
+                        : chatOnly
                         ? t(chatOnly.kind === 'new' ? 'prompt.files.allowFolder' : 'prompt.files.allowReading', { folder: mark(shortScope(` ${chatOnly.folder}`).trim()) })
                         : t.compose((say) => say('prompt.alwaysAllow', { scope: shortScope(scopeIn(say)) }))}
                     variant={suggestAlways ? 'primary' : 'secondary'}
@@ -447,14 +500,21 @@ export function PermissionPrompt({
                                     {question}
                                 </Text>
                             ) : null}
+                            {/* The details are hidden now, and the heading names only the skill. */}
+                            {typing && skill && (words || facts.command) ? (
+                                <Text role="label" mono={!words} dir="auto" testID="perm-skill-action">
+                                    {words ? visibleText(words.text, false) : visibleCommand(facts.command)}
+                                </Text>
+                            ) : null}
                         </Stack>
                     </Row>
                     {typing ? null : (
                         <ScrollBox maxHeight={bodyMax} testID="perm-details-scroll">
                             <Stack gap="md">
-                                <CallDetails prompt={prompt} />
+                                {words ? <InWords words={words} canFold={facts.canFold} open={showCommand} onToggle={() => setShowCommand((v) => !v)} /> : null}
+                                <CallDetails prompt={prompt} facts={facts} folded={folded} />
                                 {fullAccessPending ? <Notice tone="info" message={t('perm.fullPendingNote')} testID="perm-full-pending" /> : null}
-                                {suggestAlways && !chatOnly && !expired ? (
+                                {suggestAlways && !skill && !chatOnly && !expired ? (
                                     <Text role="caption" tone="secondary">
                                         {t.compose(
                                             (say) =>
@@ -481,7 +541,7 @@ export function PermissionPrompt({
                             {changes && !typing ? (
                                 <Disclosure title={t('prompt.files.more')} open={showMore} onToggle={() => setShowMore((v) => !v)} testID="perm-more">
                                     <Button
-                                        label={t.compose((say) => say('prompt.alwaysAllow', { scope: shortScope(scopeOf(changes)(say)) }))}
+                                        label={skill ? t('skill.ask.alwaysAll', { name: skill.name }) : t.compose((say) => say('prompt.alwaysAllow', { scope: shortScope(scopeOf(changes)(say)) }))}
                                         variant="secondary"
                                         full
                                         wrap

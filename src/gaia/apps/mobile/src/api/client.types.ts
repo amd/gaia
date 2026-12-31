@@ -13,6 +13,8 @@ import type {
     UserInputResponse,
 } from '@webui/types/api.gen';
 
+import type { SkillsClient } from './skills';
+
 export type { ActiveRuns, Message, PermissionMode, Schedule, ScheduleResult, Session, StreamEvent, SystemStatus } from '@webui/types';
 export type { Goal, GoalStatus, GoalTask, Priority as GoalPriority } from '@webui/services/memoryApi';
 export type { CreateSessionRequest, ToolConfirmRequest } from '@webui/types/api.gen';
@@ -82,4 +84,5 @@ export interface GaiaClient {
     /** A schedule's most recent runs, newest first. */
     listScheduleResults(name: string, limit: number, options?: RequestOptions): Promise<ScheduleResults>;
     getSystemStatus(options?: RequestOptions): Promise<SystemStatus>;
+    readonly skills: SkillsClient;
 }

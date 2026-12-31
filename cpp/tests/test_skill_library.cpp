@@ -1251,6 +1251,10 @@ TEST(SkillLibraryTest, EnabledClaudePluginsAreNamedAndLoadLikeClaudeCode) {
     EXPECT_EQ(activated.name, "garden-kit:plant-care");
     EXPECT_TRUE(lib.isLoaded("garden-kit:plant-care"));
     EXPECT_NE(lib.renderPrompt().find("PLANT-CARE-BODY"), std::string::npos);
+
+    lib.setStandingResolver([](const Skill&) { return SkillLibrary::Standing{true, ""}; });
+    EXPECT_EQ(lib.renderPrompt().find("PLANT-CARE-BODY"), std::string::npos) << "turned off after it was loaded";
+    EXPECT_THROW(lib.activateSkill("garden-kit:plant-care"), SkillError) << "a /name command can't use an Off skill";
 }
 
 TEST(SkillLibraryTest, ProjectSettingsOverrideClaudePluginsAndBrokenJsonFailsSafe) {
@@ -1696,17 +1700,58 @@ TEST(SkillLockTest, EachTierAllowsWhatPythonsCeilingAllows) {
             tieredSkill(root, "probe", tier, {declared});
             lockAsHubInstall(root, "probe", tier);
             SkillLibrary lib({SkillRoot{"user", root.u8string(), true, false}});
-            const bool expected = allowed.is_null() ||
-                                  std::find(allowed.begin(), allowed.end(), grantName) != allowed.end();
+            // No tier can be given what nothing here could hold a skill to.
+            const std::string domain = grant.substr(0, grant.find(':'));
+            const bool enforceable = !std::set<std::string>{"database", "desktop", "env", "filesystem"}.count(domain);
+            const bool expected = enforceable && (allowed.is_null() ||
+                                                  std::find(allowed.begin(), allowed.end(), grantName) != allowed.end());
             const std::string why = loadError(lib, "probe");
             EXPECT_EQ(why.empty(), expected) << tier << " / " << declared << ": " << why;
             if (!expected) {
-                EXPECT_NE(why.find("Install a published copy signed at"), std::string::npos) << why;
+                const char* said = enforceable ? "Install a published copy signed at" : "no sandbox that could hold";
+                EXPECT_NE(why.find(said), std::string::npos) << why;
             }
             ++checked;
         }
     }
     EXPECT_GE(checked, 36);
+}
+
+TEST(SkillLibraryTest, APermissionNothingCanEnforceIsRefusedAtLoad) {
+    TempTree t;
+    const fs::path root = t.path() / "root";
+    const auto declares = [&](const std::string& name, const std::string& permission) {
+        t.raw("root", name, "---\nname: " + name + "\ndescription: x\nmetadata:\n  gaia:\n    permissions:\n      - " +
+                                permission + "\n---\n\nBody.\n");
+        SkillLibrary lib({SkillRoot{"user", root.u8string(), true, false}});
+        return loadError(lib, name);
+    };
+    EXPECT_NE(declares("reads-files", "filesystem:read").find("no sandbox"), std::string::npos);
+    EXPECT_NE(declares("reads-env", "env:read").find("refused rather than loaded"), std::string::npos);
+    EXPECT_NE(declares("any-shell", "shell:execute").find("whole shell"), std::string::npos);
+    EXPECT_EQ(declares("one-tool", "shell:execute:gh"), "");
+    EXPECT_EQ(declares("says-no", "filesystem:none"), "") << "declaring less than the default is not a request";
+}
+
+TEST(SkillLibraryTest, AnAddedSkillCannotClaimAHigherTierToGetATool) {
+    TempTree t;
+    const fs::path root = t.path() / "root";
+    tieredSkill(root, "claims", "verified", {"shell:execute:gh"});
+    const auto granted = [&] {
+        SkillLibrary lib({SkillRoot{"user", root.u8string(), true, false}});
+        lib.loadSkill("claims");
+        return lib.grantsBinary("gh");
+    };
+    const auto record = [&](const std::string& tier) {
+        std::ofstream(root / "skill-lock.json", std::ios::binary | std::ios::trunc)
+            << json{{"schema_version", 1},
+                    {"skills", {{"claims", {{"name", "claims"}, {"version", "1.0.0"}, {"source", "local"},
+                                            {"installed_tier", tier}}}}}}.dump();
+    };
+    record("experimental");
+    EXPECT_FALSE(granted());
+    record("community");
+    EXPECT_TRUE(granted());
 }
 
 TEST(SkillLockTest, AFolderInstallIsNotRecordedAndDropsAStaleEntry) {

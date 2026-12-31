@@ -2569,7 +2569,7 @@ json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeL
         fs::path checkedFolder;
         bool folderHoldsCredentials = false;
         const auto holdsCredentials = [&](const fs::path& file, const std::string& filename) {
-            if (isCredentialFileName(filename)) return true;
+            if (isCredentialFileName(filename) || isGaiaPrivateFile(file)) return true;
             std::error_code linkEc;
             if (fs::is_symlink(file, linkEc) || linkEc) return !credentialFileReason(file.u8string()).empty();
             if (file.parent_path() != checkedFolder) {

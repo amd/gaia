@@ -363,3 +363,18 @@ def test_the_eval_runs_the_checked_checkout_not_the_gaia_on_path(tmp_path, monke
     assert gaia_calls
     for cmd in gaia_calls:
         assert cmd[:3] == [sys.executable, "-m", "gaia.cli"]
+
+
+@pytest.mark.parametrize("kind", ["skills", "plugins"])
+def test_the_agent_cannot_see_the_persons_own_skills(tmp_path, kind):
+    (tmp_path / "me" / ".claude" / kind).mkdir(parents=True)
+    home = tmp_path / "agent-home"
+    env = run_eval_lane._without_own_skills({"A": "1"}, home, tmp_path / "me")
+    assert env == {"A": "1", "HOME": str(home), "USERPROFILE": str(home)}
+    assert list(home.iterdir()) == []
+
+
+def test_a_pc_without_skills_of_its_own_keeps_its_home(tmp_path):
+    env = {"A": "1"}
+    assert run_eval_lane._without_own_skills(env, tmp_path / "new", tmp_path) is env
+    assert not (tmp_path / "new").exists()

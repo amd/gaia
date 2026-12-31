@@ -453,6 +453,29 @@ class SidecarProxy:
                 f"internet: {exc}"
             ) from exc
 
+    def set_skill_levels(self, session_id: str, levels: Dict[str, str]) -> dict:
+        """Replace the sidecar session's own skill levels, from its next command.
+
+        For a sidecar that lists ``capabilities.skill_access.chat_levels``.
+        """
+        import requests
+
+        path = f"{self.prefix}/sessions/{session_id}/skill_levels"
+        try:
+            resp = self._session.post(
+                f"{self.base_url}{path}",
+                json={"skill_levels": dict(levels)},
+                timeout=_SWITCH_TIMEOUT,
+                proxies=proxies_for(self.base_url),
+            )
+            self._raise_for_status(resp, path)
+            return resp.json()
+        except requests.exceptions.RequestException as exc:
+            raise SidecarError(
+                f"could not reach the {self.agent_id} sidecar to set the chat's "
+                f"skills: {exc}"
+            ) from exc
+
     def query_stream(
         self,
         body: dict,

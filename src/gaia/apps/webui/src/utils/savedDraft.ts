@@ -3,6 +3,7 @@
 
 import { editingDraft, updateEditing } from './interruptedDrafts';
 import { log } from './logger';
+import { mayHoldToken } from './mayHoldToken';
 import type { DraftChoices, PendingPrompt } from '../stores/chatStore';
 
 /** A browser send can't be replayed in the background. Its text can still survive a restart. */
@@ -18,6 +19,8 @@ const PREFIX = 'gaia:draft:';
 const temporary = new Map<string, string>();
 // Quota failures keep the latest edit in its window and show a warning.
 const unsaved = new Map<string, string>();
+// Drafts that may hold a token: kept in this window, never on disk.
+const withToken = new Map<string, string>();
 const warnings = new Set<() => void>();
 export const hasUnsavedDrafts = () => unsaved.size > 0;
 export function watchUnsavedDrafts(listener: () => void) {
@@ -42,7 +45,7 @@ export const isTemporaryDraft = (key: string) => temporary.has(key);
 /** The sidebar only needs keys. Never read the text of every draft to draw it. */
 export function draftKeys(): ReadonlySet<string> {
     if (keys) return keys;
-    keys = new Set([...temporary.keys(), ...unsaved.keys()]);
+    keys = new Set([...temporary.keys(), ...unsaved.keys(), ...withToken.keys()]);
     try {
         for (const name of Object.keys(localStorage)) {
             if (name.startsWith(PREFIX)) keys.add(name.slice(PREFIX.length));
@@ -102,6 +105,8 @@ export function moveNewChatDraft(sessionId: string, privateChat: boolean, refuse
 }
 
 export function readSavedDraft(key: string): string {
+    const kept = withToken.get(key);
+    if (kept !== undefined) return kept;
     try {
         return localStorage.getItem(PREFIX + key) ?? '';
     } catch (err) {
@@ -137,6 +142,7 @@ export function writeSavedDraft(key: string, value: string, privateChat = false)
                 return false;
             }
             retain(key, '');
+            withToken.delete(key);
             notifyDraft(key, true);
             return true;
         }
@@ -148,18 +154,22 @@ export function writeSavedDraft(key: string, value: string, privateChat = false)
         temporary.set(key, value);
         return true;
     }
+    const secret = !privateChat && mayHoldToken(value);
     if (privateChat && value) temporary.set(key, value);
-    if (privateChat || !value) retain(key, '');
+    if (secret) withToken.set(key, value);
+    else if (privateChat || !value) withToken.delete(key);
+    if (privateChat || secret || !value) retain(key, '');
     if (!value) temporary.delete(key);
     try {
-        if (value && !privateChat) localStorage.setItem(PREFIX + key, value);
+        if (value && !privateChat && !secret) localStorage.setItem(PREFIX + key, value);
         else localStorage.removeItem(PREFIX + key);
         window.gaiaWindow?.draftsChanged?.();
     } catch (err) {
         log.ui.warn(`Couldn't save the draft for ${key}`, err);
-        if (privateChat && value) notifyDraft(key, true);
+        if ((privateChat || secret) && value) notifyDraft(key, true);
         return false;
     }
+    if (!secret) withToken.delete(key);
     retain(key, '');
     notifyDraft(key, !!value);
     return true;

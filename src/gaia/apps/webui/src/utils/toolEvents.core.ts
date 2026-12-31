@@ -1,6 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+import type { SkillCard } from '../types/skillCard';
 import { PATH_ACCESS_TOOL, PROJECT_TRUST_TOOL, pathAccessQuestion, pathAccessTitle, isPathAccessFollowUp } from './permissionPrompts.core';
 import type { GaiaNotification } from '../types/agent';
 import type { StreamEvent, AgentStep } from '../types';
@@ -10,6 +11,11 @@ import { APP_NAME } from './constants';
 /** The prompt a re-attach replays for a `permission_request` already known, if any. */
 export function knownPermissionPrompt(event: StreamEvent, notifications: readonly GaiaNotification[]): GaiaNotification | undefined {
     return event.confirm_id ? notifications.find((n) => n.id === event.confirm_id) : undefined;
+}
+
+/** The added skill an event names; skill_use carries only a name there. */
+function skillCard(event: StreamEvent): SkillCard | undefined {
+    return typeof event.skill === 'object' && event.skill !== null && typeof event.skill.name === 'string' ? event.skill : undefined;
 }
 
 /** The notification for a `permission_request` that is not already known. */
@@ -57,6 +63,10 @@ export function permissionRequestNotification(
             ? undefined
             : event.always_label,
         changesScope: !rerunQuestion && typeof event.changes_scope === 'string' && event.changes_scope ? event.changes_scope : undefined,
+        skill: skillCard(event),
+        inWords: typeof event.in_words?.text === 'string' && event.in_words.text.trim()
+            ? { text: event.in_words.text.trim(), by: event.in_words.by === 'review' ? 'review' : 'model', showCommand: event.in_words.show_command !== false }
+            : undefined,
         toolLabel: event.tool_label || undefined,
         // Which connector an MCP call reaches, so the card names it instead of the raw id.
         mcpServer: event.mcp_server,
@@ -177,5 +187,9 @@ export function toolResultUpdates(event: StreamEvent): Partial<AgentStep> {
     // A relayed result carries it inside `data`.
     const relayed = event.data && typeof event.data === 'object' ? (event.data as { needs_model?: unknown }).needs_model : undefined;
     if ((event.needs_model ?? relayed) === 'vision') updates.needsModel = 'vision';
+    const skill = skillCard(event);
+    if (skill?.outcome === 'not_done') {
+        updates.skillNotDone = { name: skill.name, sentence: skill.sentence || skill.label || '', why: skill.why ?? '' };
+    }
     return updates;
 }

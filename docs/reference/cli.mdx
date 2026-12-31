@@ -2151,6 +2151,8 @@ gaia config set default_model Qwen4-35B-A3B-GGUF # persist a default model
 | `ask_mode` | `false` | Start new Agent UI chats in Ask, where every action that changes something asks. Off, they start in Auto, where GAIA asks only before actions that could do lasting harm. `full_access` wins when both are set. The terminal UI also starts in Ask when it is on, and otherwise in [accept edits](/guides/tui#permission-modes). See [Auto mode](/guides/agent-ui/control#auto-mode) |
 | `llamacpp_backend` | _(unset = auto)_ | llama.cpp backend GAIA asks Lemonade for when it loads a local chat model: `vulkan`, the one GAIA has tested, or `auto` to let Lemonade choose. Any other runnable backend Lemonade reports (such as `rocm`, `metal`, or `cpu`) is accepted only with `experimental_backends` on; one saved earlier still loads. Applies on the next load; the embedding model keeps its own. See [Which server and which GPU backend](/guides/agent-ui/settings#which-server-and-which-gpu-backend) |
 | `experimental_backends` | `false` | Offer backends GAIA hasn't tested: llama.cpp on ROCm, Metal or the CPU, and models on Lemonade engines such as gufo and Loom (other than `Qwen4-35B-A3B-Loom`, which GAIA has tested), each tagged Untested backend. Off, a backend or model already chosen still loads. See [Try backends GAIA hasn't tested](/guides/install#try-backends-gaia-hasnt-tested) |
+| `skill_files` | `false` | Add a skill from a zip or folder in the Agent UI, the terminal UI and on a paired phone. Off while it is new. See [Add a skill from a file](/guides/agent-ui/extend#add-a-skill-from-a-file) |
+| `experimental_skill_shapes` | `false` | Accept kinds of skill package GAIA hasn't tested, each tagged Untested: ones that add their own tools, ship a ready-built program or run scripts that aren't Python |
 | `hybrid_cheap_model` | `amd.DeepSeek-V4.1-Flash` | Model the `hybrid` model id runs routine turns on. `""` restores the default. See [Hybrid model](/guides/llm-gateway#hybrid-model) |
 | `hybrid_strong_model` | `amd.Claude-Opus-5-5` | Model `hybrid` runs every other turn on. Must differ from the cheap model |
 | `hybrid_classifier_model` | _(the cheap model)_ | Model that labels each turn for `hybrid` |
@@ -2724,6 +2726,11 @@ Visualize llama.cpp performance logs:
 gaia perf-vis ./logs/llama-server.log
 ```
 
+Test whether a model can be trusted to check a skill's scripts before they run ([details](/reference/eval#skill-safety-review)):
+```bash
+gaia eval skill-safety --model Qwen4-35B-A3B-GGUF --runs 5
+```
+
 Benchmark code search on real repositories (recall vs `git grep`, scale, robustness; no LLM):
 ```bash
 gaia eval retrieval --component code --suite pr --gate tests/fixtures/eval_baselines/code-retrieval/pr.json
@@ -3247,7 +3254,7 @@ Skills are discovered from these roots, highest precedence first:
     | `--dir` | Parent directory for the new skill (default: `~/.gaia/skills`) |
     | `--description` | Description / trigger signal — the text the model reads to decide relevance |
     | `--with-tools` | Also scaffold `tools.py` with an example `@tool` function |
-    | `--force` | Overwrite an existing skill directory |
+    | `--force` | Overwrite an existing skill directory. If that skill was added from somewhere else, its access level, "Always run" answers, saved tokens and the sign-in files its setup created are removed |
 
     Names must be lowercase-with-hyphens and match the directory name. The scaffold is validated through the real parser before it is written, so `create` can never emit a `SKILL.md` that `info` rejects.
   </Tab>
@@ -3260,7 +3267,7 @@ Skills are discovered from these roots, highest precedence first:
     | Option | Description |
     |--------|-------------|
     | `--name` | Install under this name instead of the source's |
-    | `--force` | Overwrite an existing installed skill |
+    | `--force` | Overwrite an existing installed skill. One from another source leaves nothing behind: its access level, "Always run" answers and saved tokens are removed |
     | `--allow-experimental` | Required when the skill ships code (`tools.py` or `scripts/`) |
 
     Copies into `~/.gaia/skills/` after the same checks used for published skills. **Imported skills re-earn trust:** the security tier is reset to `experimental` regardless of what the source claims, and the reset is reported.
@@ -3293,7 +3300,7 @@ Skills are discovered from these roots, highest precedence first:
     | `--list` | Show the skills behind the link, what each may do (its permissions), and their audit results; add nothing |
     | `--skill NAME` | Add only this skill (repeatable). Default: every skill behind the link |
     | `--allow-code` | Also add skills that ship code (`tools.py` or `scripts/`) |
-    | `--force` | Replace a same-named skill that came from somewhere else |
+    | `--force` | Replace a same-named skill that came from somewhere else. Its access level, "Always run" answers, saved tokens and the sign-in files its setup created are removed |
     | `--yes` | Skip the confirmation prompt |
     | `--pin VERSION` | Add only if the link still serves the version you reviewed: the `pin` value from `--list --json`. If it has changed, nothing is added and the command exits `4` |
     | `--json` | Machine-readable output |
@@ -3327,6 +3334,30 @@ Skills are discovered from these roots, highest precedence first:
     | `--output` | Destination `.zip` (default: `./<name>.zip`) |
 
     Bundles the whole skill directory. Import it elsewhere with `gaia skill import <file>.zip`.
+
+    A private skill is refused. See the `private` tab.
+  </Tab>
+
+  <Tab title="access">
+    ```bash
+    gaia skill access <name> [off|read-only|read-write] [--yes] [--forget-always-run] [--json]
+    ```
+
+    | Option | Description |
+    |--------|-------------|
+    | `--yes` | Confirm `read-write` without being asked |
+    | `--forget-always-run` | Ask again for every command you chose "Always run" for |
+    | `--json` | Emit JSON instead of text |
+
+    Shows or sets what a skill you added may do. `off` stops it, `read-only` lets it look things up, and `read-write` lets it change things, asking first unless you chose "Always run". It applies to every chat from the skill's next command. Only you can run it: GAIA is refused.
+  </Tab>
+
+  <Tab title="private">
+    ```bash
+    gaia skill private <name> [--off]
+    ```
+
+    A skill you added from a file, folder or link is private from the start. `export` and `publish` refuse it, and `gaia diagnostics` leaves out every log line that names it, its scripts or its commands, even after you remove it. `--off` allows sharing it. Skills you wrote with `gaia skill create` and skills from the Hub aren't private unless you say so.
   </Tab>
 
   <Tab title="audit">
@@ -3416,7 +3447,7 @@ Skills are discovered from these roots, highest precedence first:
     | Option | Description |
     |--------|-------------|
     | `--allow-experimental` | Required when the skill's **effective** tier is `experimental` |
-    | `--force` | Replace an already-installed copy |
+    | `--force` | Replace an already-installed copy. If that one was added from somewhere else, its access level, "Always run" answers, saved tokens and the sign-in files its setup created are removed |
     | `--yes` | Grant dangerous permissions without prompting (CI) |
     | `--hub-url` | Skill download server URL |
     | `--json` | Emit JSON instead of text |
@@ -3673,6 +3704,102 @@ to it can rewrite a digest. It defends against tampering with the *skill
 directory* (a swapped bundle, an edited manifest, a downgraded version), which
 until now was entirely silent.
 </Note>
+
+#### Reviewed-skill fields
+
+An entry can also record what GAIA learned when it reviewed a skill that runs
+its own programs. Every field is optional, and an entry without them keeps
+today's meaning. gaiacpp reads the same file, so both harnesses agree on what a
+skill may do.
+
+| Field | Meaning |
+|-------|---------|
+| `access` | `off`, `read-only` or `read-write`: what the user allowed this skill to do |
+| `commands` | The programs the skill may run. Each has an `id`, a `program` (relative to the skill folder, or absolute; never a `..` step or a drive-relative path such as `C:x`), a `kind` (`read`, `change` or `irreversible`; missing means `change`), and a plain-words `label` and `template` shown in place of the raw command |
+| `setup_state` | `needed`, `done` or `failed`: whether sign-in or other setup is finished |
+| `safety` | The safety check's outcome (`passed`, `review` or `blocked`), the scripted and model-review results, and the digest of the files it checked |
+| `always_run` | The user's "Always run" grants: one of the skill's `commands`, or every change (`all_changes: true`), with where it was granted |
+| `file_digests` | A digest per file, so a changed file can be named |
+| `sign_in_files` | Files outside the skill folder that its setup wrote and that hold its sign-in. No tool of GAIA's reads them |
+| `made_files` | Those of the `sign_in_files` the sign-in created in a folder of its own. Signing out deletes these and leaves the rest |
+| `secret_env` | Environment variables (`ACME_TOKEN`) a listed command gets its secrets in. The values stay in GAIA's secret store, under `skill:<name>:<variable>`, never in this file |
+| `token_names` | The names the skill's tokens are saved under in the PC's keychain, earlier versions' too, so removing the skill deletes them all. Never a token |
+| `private` | `true` or `false` once you chose with `gaia skill private`. Missing: private when you added it from a file, folder or link |
+| `goes_online` | `false` when the review found the skill's code never goes online. Missing counts as `true` |
+| `hosted_model` | `false` when the review found the skill can't reach a hosted model by itself. Missing counts as `true` |
+
+```json
+"acme-tracker": {
+  "name": "acme-tracker",
+  "source": "captured",
+  "captured": true,
+  "code_trusted": true,
+  "access": "read-only",
+  "setup_state": "done",
+  "commands": [
+    {"id": "ticket.comment", "program": "/opt/acme/bin/acme",
+     "subcommand": ["ticket", "comment"], "kind": "change",
+     "label": "Add a comment", "template": "Posts this comment on {1}: {--body}"}
+  ],
+  "safety": {"result": "passed", "scripted": "passed", "review": "passed"},
+  "always_run": [{"action": "ticket.comment", "via": "desktop"}]
+}
+```
+
+A missing or `null` field means its default. A value of the wrong type is never
+converted: it makes the file corrupt, with the same result as any other corrupt
+lock (see above), and the error names the skill and the field. Fields a newer
+GAIA added are kept untouched when this version rewrites the file, and an entry
+nobody reviewed is saved without any of these fields.
+
+How gaiacpp applies them to a shell command that runs a skill in your skills
+folder (bundled, project and plugin skills keep today's rules):
+
+- **Off:** the skill's commands don't run and the model isn't offered the skill.
+- **Read-only:** a listed read runs without asking. A change, or any command
+  that doesn't match a listed form exactly, is not run, and the model is told
+  plainly that it wasn't done. An entry with `commands` but no `access` is
+  Read-only.
+- **Read-write:** listed reads run; anything else asks first, offering "Always
+  run" for that one action, or for every listed change of the skill, never for
+  the whole program. A line that also pushes or prints a sign-in
+  (`git push`, `gh auth token`) asks every time. That answer is kept for the chat and lapses when the skill's
+  files or its reviewed commands change. A grant in
+  `always_run` skips the question; one with a `command_digest` lapses when the
+  command is reviewed differently.
+- A read matches only as one plain command: the listed sub-command, only listed
+  flags with one value each, and the listed number of other words. An extra or
+  shortened flag, `--flag=value`, an environment setting in front, a redirect,
+  a pipe, a substitution or a chained command makes it unknown, and so does a word
+  such as `clear` or `delete` where the read expects a value.
+- A changed file in the skill's folder (against `file_digests`), a replaced
+  program (against `program_sha256`), or `code_trusted: false` keeps its code
+  from running. Python's `__pycache__` folders are not counted. A skill with no
+  scripts of its own has no code to trust, so its program runs by its level alone.
+- A program two skills share follows the lower of their levels; a skill that
+  is Off doesn't count for it. An Off skill's own scripts never run, whatever
+  else is on the line.
+- The levels hold in every mode, Full access included, and no change runs when
+  nobody can approve it (a scheduled or one-shot run).
+- A chat can lower a skill's level for itself, never raise it.
+- When a skill's service signs you out mid-chat, the step waits on a card. Once
+  you have signed in again and allowed it, a lookup runs again; a change is
+  checked first, since it may have gone through.
+- A command with a token or password in it doesn't run. A listed command gets the
+  skill's secrets in its environment, and they are taken out of what it prints.
+- **Internet off** stops every command of a skill that goes online, and **Local
+  only** every command of a skill that can reach a hosted model by itself.
+- With a compact model (Gemma 4 E4B, Qwen3.5 4B or 2B) every added skill is
+  Read-only.
+- The code is checked again as an approved command starts, so an edit made while
+  the question was open doesn't run. A skill's Python writes no cache into its
+  folder and reads none from it.
+- A read also stops counting as one when the chat's shell has exported a
+  variable that changes which program runs (`PATH`, `PYTHONPATH` and the like),
+  or, under cmd.exe, when the current folder holds a program of the same name.
+
+These are rules gaiacpp keeps about the commands it runs, not a sandbox: once a
+skill's code runs, it can do whatever your account can.
 
 **Examples:**
 
@@ -4780,7 +4907,7 @@ The bundle includes:
 - The last 10 model-failure reports (`~/.gaia/failures/GF-*.json`), each saved with secrets redacted when a model call failed, omitted with `--no-logs` since each holds a Lemonade log tail
 - Log files, omitted with `--no-logs`: `~/.gaia/gaia.log`, the Electron logs (`electron-install.log`, `electron-main.log`, `electron-updater.log`), `~/.gaia/logs/*.log` (with `GAIA_HOME` set, `$GAIA_HOME/logs/*.log`, and what `~/.gaia/logs` still holds under `older-logs/`), the daemon log (`~/.gaia/host/daemon.log`), GAIA's Lemonade log (`~/.gaia/lemonade/lemond.log`) and agent sidecar logs (`~/.gaia/agents/*/logs/*.log`), each with its rotated copies (`gaia.log.1`, ...). A log over 50 MB is bundled as its last 50 MB, named `<file>.tail`.
 
-API keys and tokens in GAIA's state files (`lemonade/state.json`, `host/instance.json`) are never bundled.
+API keys and tokens in GAIA's state files (`lemonade/state.json`, `host/instance.json`) are never bundled. A line about a [private skill](#skills) is replaced with `[about a private skill, left out]`.
 
 ---
 

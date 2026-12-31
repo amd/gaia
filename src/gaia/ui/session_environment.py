@@ -624,6 +624,71 @@ def set_internet(db: ChatDatabase, session_id: str, on: bool) -> None:
         _tell_running_relay(session_id, internet_off=not on)
 
 
+@contextmanager
+def held_skill_levels(db: ChatDatabase, session_id: str) -> Iterator[Dict[str, str]]:
+    """The chat's own skill levels, with no change landing until the block exits."""
+    with _switch_lock(session_id):
+        yield db.get_session_skill_levels(session_id)
+
+
+def set_skill_level(
+    db: ChatDatabase, session_id: str, skill: str, level: Optional[str]
+) -> Dict[str, str]:
+    """Set this chat's own level for *skill*, or clear it with ``None``.
+
+    It only ever lowers what the skill may do. A turn running now is told, and an
+    approval waiting for the skill is closed.
+
+    Raises:
+        RelayedSwitchError: Saved, but the running turn couldn't be told and ended.
+    """
+    with _switch_lock(session_id):
+        levels = dict(db.get_session_skill_levels(session_id))
+        if level is None:
+            levels.pop(skill, None)
+        else:
+            levels[skill] = level
+        db.set_session_skill_levels(session_id, levels)
+        _tell_running_relay_skills(session_id, levels)
+    if level is not None:
+        from gaia.daemon.sidecars.errors import SidecarError
+
+        from ._chat_helpers import _active_sse_handlers
+
+        handler = _active_sse_handlers.get(session_id)
+        try:
+            if handler is not None:
+                handler.deny_relay_for_skill(skill)
+        except SidecarError as exc:
+            # The agent checks the level again before it runs anything.
+            logger.warning("Couldn't close a card waiting for %s: %s", skill, exc)
+    return levels
+
+
+def _tell_running_relay_skills(session_id: str, levels: Dict[str, str]) -> None:
+    from gaia.daemon.sidecars.errors import SidecarError
+
+    from ._chat_helpers import _active_sse_handlers
+
+    handler = _active_sse_handlers.get(session_id)
+    proxy = getattr(handler, "active_relay_proxy", None)
+    sidecar_session = getattr(handler, "active_relay_skill_session", None)
+    if proxy is None or sidecar_session is None:
+        return
+    try:
+        proxy.set_skill_levels(sidecar_session, levels)
+    except SidecarError as exc:
+        if _active_sse_handlers.get(session_id) is not handler:
+            return
+        handler.cancelled.set()
+        handler.close_active_relay_response()
+        raise RelayedSwitchError(
+            "The change applies from the next message, but the running agent "
+            f"couldn't be told ({exc}), so the Agent UI ended its turn. Send the "
+            "message again."
+        ) from exc
+
+
 def _tell_running_relay(session_id: str, internet_off: bool) -> None:
     """Carry the switch to a relayed turn of this chat that is running now.
 

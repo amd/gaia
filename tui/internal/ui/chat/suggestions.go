@@ -155,6 +155,15 @@ func readyTail(ss []starter) string {
 	return "\n" + firstPromptHint
 }
 
+// readyTailNow is readyTail with the line about an organization's skills.
+func (m ChatModel) readyTailNow() string {
+	tail := readyTail(m.starters)
+	if m.skillHint {
+		tail += "\n" + skillHintText
+	}
+	return tail
+}
+
 // refreshReadyLine rewrites the Ready line's ending when the suggestions
 // change after it was written: the agent's skill report can arrive after the
 // warm-up ends, and the line must show the list the user can pick from.
@@ -162,7 +171,7 @@ func (m *ChatModel) refreshReadyLine() {
 	if m.readyTail == "" || m.hasUserMessage() {
 		return
 	}
-	tail := readyTail(m.starters)
+	tail := m.readyTailNow()
 	if tail == m.readyTail {
 		return
 	}

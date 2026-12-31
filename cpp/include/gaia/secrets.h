@@ -13,6 +13,8 @@
 #pragma once
 
 #include <cstddef>
+#include <filesystem>
+#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -57,6 +59,19 @@ GAIA_API bool isCredentialFileName(const std::string& name);
 /// there is a key or a tool's credentials, whatever it is called (~/.ssh/config, ~/.kube/config).
 /// `bySpelling` judges the name as written and leaves the path untouched, for a network share.
 GAIA_API std::string credentialFolderOf(const std::string& path, bool bySpelling = false);
+
+/// Why @p path is one of the files that decide what GAIA may do or sign in as, "" when it isn't:
+/// the added skills' record (skill-lock.json), the apps' and the daemon's tokens, and each sign-in
+/// file an added skill's setup recorded. No approval opens one. `bySpelling` is as in credentialFolderOf().
+GAIA_API std::string gaiaPrivateFileReason(const std::string& path, bool bySpelling = false);
+
+/// The same question for a file met while walking a folder: judged as written, links not followed.
+GAIA_API bool isGaiaPrivateFile(const std::filesystem::path& file);
+
+/// Why a shell command that names one of those files, in any role, may not run; "" when it names none.
+/// A path `outsideShare` is true for (by default, any share but the one `cwd` is on) is judged by its spelling.
+GAIA_API std::string shellPrivateFileRefusal(const std::string& command, const std::string& cwd, bool posixShell,
+                                             const std::function<bool(const std::string&)>& outsideShare = nullptr);
 
 /// "" when the agent may open @p path; else why a credential file stays closed. Judged by
 /// the real file's name, so a link called notes.txt to .env is refused too, and by

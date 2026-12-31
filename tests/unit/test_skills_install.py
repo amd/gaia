@@ -29,8 +29,9 @@ from gaia.skills.errors import (
     SkillPermissionError,
     SkillValidationError,
 )
+from gaia.skills.human_only import SkillHumanOnlyError, agent_tool_running
 from gaia.skills.install import SkillInstallError, install_skill, remove_skill
-from gaia.skills.lock import SkillLock
+from gaia.skills.lock import LockEntry, SetupStepRecord, SkillLock
 from gaia.skills.publish import SkillPublishError, publish_skill
 from gaia.skills.signing import SkillSignatureError, TrustStore
 from gaia.utils.archive import safe_extract
@@ -579,6 +580,75 @@ def test_install_refuses_to_clobber_an_existing_install_without_force(
 
     result = marketplace.install("web-research", force=True)
     assert result.version == "1.0.0"
+
+
+TOKEN_SLOT = "skill:web-research:ACME_TOKEN"
+
+
+@pytest.fixture
+def token():
+    from gaia.connectors.store import delete_secret, save_secret
+
+    save_secret(TOKEN_SLOT, "made-up-token")
+    yield TOKEN_SLOT
+    delete_secret(TOKEN_SLOT)
+
+
+def test_a_hub_install_over_an_added_skill_starts_from_nothing(
+    marketplace, tmp_path, token
+):
+    from gaia.connectors.store import peek_secret
+
+    marketplace.trust(marketplace.keygen())
+    marketplace.publish(_write_source(tmp_path))
+    target, made = marketplace.skills_root / "web-research", tmp_path / "token.json"
+    target.mkdir(parents=True)
+    (target / "SKILL.md").write_text("mine", encoding="utf-8")
+    made.write_text("made up", encoding="utf-8")
+    step = SetupStepRecord(id="t", kind="token", variable="ACME_TOKEN", state="done")
+    with SkillLock.locked(marketplace.skills_root) as lock:
+        lock.record(
+            LockEntry(
+                name="web-research",
+                version="0.1.0",
+                source="local",
+                origin="local:web-research.zip#.",
+                captured=True,
+                code_trusted=False,
+                access="read-write",
+                private=False,
+                setup=[step],
+                file_digests={"SKILL.md": "sha256:0"},
+                sign_in_files=[str(made)],
+                made_files=[str(made)],
+            )
+        )
+        lock.save()
+
+    with agent_tool_running(), pytest.raises(SkillHumanOnlyError):
+        marketplace.install("web-research", force=True)
+    assert peek_secret(token) and made.exists()
+
+    assert marketplace.install("web-research", force=True).replaced_version == "0.1.0"
+    entry = SkillLock.load(marketplace.skills_root).get("web-research")
+    assert (entry.source, entry.access, entry.private) == ("hub", "", None)
+    assert entry.setup == [] and entry.sign_in_files == []
+    assert peek_secret(token) is None and not made.exists()
+
+
+def test_a_hub_update_keeps_the_level_and_the_token(marketplace, tmp_path, token):
+    from gaia.connectors.store import peek_secret
+
+    marketplace.trust(marketplace.keygen())
+    marketplace.publish(_write_source(tmp_path))
+    marketplace.install("web-research")
+    with SkillLock.locked(marketplace.skills_root) as lock:
+        lock.get("web-research").access = "off"
+        lock.save()
+    with agent_tool_running():
+        marketplace.install("web-research", force=True)
+    entry = SkillLock.load(marketplace.skills_root).get("web-research")
+    assert entry.access == "off" and peek_secret(token) == "made-up-token"
 
 
 def test_install_of_an_unknown_skill_names_search(marketplace):

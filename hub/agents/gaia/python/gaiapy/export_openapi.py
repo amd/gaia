@@ -50,6 +50,9 @@ class ChatSampling(TypedDict, total=False):
     ]
 
 
+SkillLevel = Literal["off", "read-only", "read-write"]
+
+
 class QueryRequest(models.QueryRequest):
     # Publish the same cross-field constraint the native parser enforces.
     model_config = ConfigDict(
@@ -112,6 +115,10 @@ class QueryRequest(models.QueryRequest):
             "scripted_declines capability."
         ),
     )
+    skill_levels: Optional[Dict[str, SkillLevel]] = Field(
+        default=None,
+        description="Levels for added skills in this chat, replacing any set before. Needs the skill_access capability.",
+    )
     allowed_tools: Optional[List[str]] = Field(
         default=None,
         min_length=1,
@@ -151,6 +158,31 @@ class QueryFollowUpResponse(models.QueryFollowUpResponse):
     tracks_taken: Literal[True]
 
 
+SkillLevels = Annotated[
+    Dict[str, SkillLevel],
+    Field(
+        description="A level for each named skill, for this chat only. It can lower a skill's own level, never raise it."
+    ),
+]
+
+
+class SkillAccessCapability(models._Strict):
+    # New parts may be advertised independently of the contract version.
+    model_config = {"extra": "allow"}
+    levels: List[SkillLevel]
+    chat_levels: bool
+    cards: bool
+    outcomes: bool
+
+
+class SkillLevelsRequest(models._Strict):
+    skill_levels: SkillLevels
+
+
+class SkillLevelsResponse(SkillLevelsRequest):
+    session_id: str
+
+
 class Capabilities(models._Strict):
     # New capabilities may be advertised independently of the contract version.
     model_config = {"extra": "allow"}
@@ -168,6 +200,7 @@ class Capabilities(models._Strict):
     unlisted_documents: bool = False
     browser_pane_file: bool = False
     scripted_declines: bool = False
+    skill_access: Optional[SkillAccessCapability] = None
 
 
 class HarnessSettings(models._Strict):
@@ -393,6 +426,16 @@ async def set_workspace(session_id: str, body: models.WorkspaceRequest):
 @router.post("/sessions/{session_id}/internet", response_model=models.InternetResponse)
 async def set_internet(session_id: str, body: models.InternetRequest):
     """Change the session's Internet filter from the next tool call."""
+    raise RuntimeError("Schema only")
+
+
+@router.post(
+    "/sessions/{session_id}/skill_levels",
+    response_model=SkillLevelsResponse,
+    responses={422: {"model": NativeError, "description": "Unknown level."}},
+)
+async def set_skill_levels(session_id: str, body: SkillLevelsRequest):
+    """Replace this chat's skill levels from the next command on."""
     raise RuntimeError("Schema only")
 
 

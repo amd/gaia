@@ -975,6 +975,7 @@ describe('status hues stay on status', () => {
 
     /** Status by meaning, not by name. Each entry says which status. */
     const ALSO_STATUS: Record<string, string> = {
+        '.skill-safety.is-blocked': 'a dropped skill the safety check refused',
         ':root': 'names --status-failed',
         '.btn-retry:hover': 'the retry inside an error banner',
         '.mem-cat-badge.reminder': 'a reminder is the attention category',

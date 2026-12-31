@@ -2568,6 +2568,13 @@ std::string BrowserPaneSession::currentOrigin() {
     return reply.contains("origin") && reply["origin"].is_string() ? reply["origin"].get<std::string>() : "";
 }
 
+std::string BrowserPaneSession::pageState() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    json seen = json::array({lastSnapshotUrl_});
+    for (const auto& [ref, meta] : refMeta_) seen.push_back({ref, meta.frameId, meta.role, meta.label, meta.href});
+    return seen.dump(-1, ' ', false, json::error_handler_t::replace);
+}
+
 std::string BrowserPaneSession::labelForRef(const std::string& ref) const {
     std::lock_guard<std::mutex> lock(mu_);
     auto meta = lookupRefMetaLocked(ref);

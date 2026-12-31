@@ -11,7 +11,8 @@ uses, over TLS pinned to that PC's certificate. It works on your home network.
 The phone shows your chats, live, and lets you start and continue them, stop a reply, approve
 permission requests, answer GAIA's questions and see its notifications. It shows the PC's scheduled
 tasks and goals, read-only. Models, files, memory and keys stay on the PC, and anything that
-changes the PC itself (setup, models, settings, documents, connectors) is done there. For pairing steps, what stays on the PC and user-facing troubleshooting, see
+changes the PC itself (setup, models, settings, documents, connectors) is done there, except added skills,
+which the phone can add, set up and limit. For pairing steps, what stays on the PC and user-facing troubleshooting, see
 the [Phone App guide](https://amd-gaia.ai/docs/guides/mobile). This page is for building and
 changing the app.
 

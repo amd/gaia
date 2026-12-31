@@ -10,6 +10,7 @@ import { middleTruncate } from '../utils/format';
 import { isVideoFile } from '../utils/mediaFiles';
 import { isEditLastKey } from '../utils/editLast';
 import { MAX_MESSAGE_CHARS } from '../utils/messageLimits';
+import { mayHoldToken } from '../utils/mayHoldToken';
 import { AddMenu, type AddItem } from './AddMenu';
 import { useSmoothGrow } from '../hooks/useSmoothGrow';
 import { useSkillCommands } from '../hooks/useSkillCommands';
@@ -20,6 +21,7 @@ import { findSkillCommand, namesASkill } from '../utils/skillCommand';
 import { expandDesktopCommands, hasGaiaBrowserCommand, mergeWithBuiltinCommands } from '../utils/builtinCommands';
 import { browserPaneApi } from '../stores/browserPaneStore';
 import type { Attachment } from '../types';
+import { takeDroppedSkills } from '../stores/skillDialogStore';
 import './Composer.css';
 
 function attachmentIcon(attachment: Attachment) {
@@ -146,7 +148,8 @@ export function Composer({
         const text = e.clipboardData.getData('text/plain').replace(/\r\n?/g, '\n');
         const lines = text ? text.split('\n').length : 0;
         // Let the browser paste normally; the user can choose to turn it into a file.
-        setLargePaste(lines >= LARGE_PASTE_LINES
+        // An attached file is saved on the server, where a token must not go.
+        setLargePaste(lines >= LARGE_PASTE_LINES && !mayHoldToken(text)
             ? { text, start: e.currentTarget.selectionStart, lines }
             : null);
     };
@@ -293,7 +296,8 @@ export function Composer({
         e.stopPropagation();
         if (creatingChat) { setDeferredFile(true); return; }
         if (disabled || starting) return;
-        attachments.addFiles(Array.from(e.dataTransfer.files));
+        const files = takeDroppedSkills(e.dataTransfer);
+        if (files.length > 0) attachments.addFiles(files);
     }, [attachments, disabled, starting, creatingChat]);
 
     const attach: AddItem = {

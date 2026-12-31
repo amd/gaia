@@ -149,6 +149,34 @@ that only uses tools the agent already has.
 The full rules are in [Agent Skills](/spec/agent-skills) and the
 [tier table](/reference/cli#security-tiers-at-install).
 
+### List what its commands do
+
+A skill that drives a program or its own scripts can ship `gaia-commands.json` next
+to `SKILL.md`. It tells GAIA which commands only read and which change something, so
+a person who [adds the skill from a file](/guides/agent-ui/extend#add-a-skill-from-a-file)
+isn't asked about look-ups:
+
+```json
+{
+  "commands": [
+    {"command": "acmecal events list", "kind": "read", "label": "Lists events"},
+    {"command": "acmecal events cancel ID", "kind": "irreversible", "label": "Cancels an event"}
+  ],
+  "setup": [
+    {"kind": "sign_in", "command": "acmecal login", "status": "acmecal whoami"}
+  ]
+}
+```
+
+- `kind` is `read`, `change` or `irreversible`. Anything else counts as a change.
+- Each `command` must also appear word for word in `SKILL.md` or another file of the
+  skill. GAIA leaves out one that doesn't.
+- A `read` that GAIA finds writing something is moved to the changes.
+- A command that isn't listed counts as a change.
+
+Without the file, GAIA's model drafts the list. The format is in
+[Agent Skills](/spec/agent-skills#skills-added-from-a-file).
+
 ## 4. Check it before you open the PR
 
 ```bash

@@ -319,6 +319,7 @@ add_library(gaia_core
     src/shell_private_fetch.cpp
     src/gh_policy.cpp
     src/one_time_commands.cpp
+    src/share_lookups.cpp
     src/internet_refusal.cpp
     src/sse_parser.cpp
     src/null_redirects.cpp
@@ -341,6 +342,8 @@ add_library(gaia_core
     src/skill_yaml.cpp
     src/skill_sets.cpp
     src/skill_library.cpp
+    src/skill_record.cpp
+    src/skill_gate.cpp
     src/skill_overlay.cpp
     src/skill_signing.cpp
     src/database.cpp
@@ -608,6 +611,10 @@ if(GAIA_BUILD_GAIA_AGENT)
         agents/gaiacpp/result_schema.cpp
         agents/gaiacpp/embedded_skills.cpp
     )
+    # gaia_agent.cpp exceeds COFF's default section limit.
+    if(MSVC)
+        target_compile_options(gaiacpp PRIVATE /bigobj)
+    endif()
     # The starter skills ride inside the binary, so every install has them.
     option(GAIACPP_EMBED_SKILLS "Carry the starter skills (hub/skills) inside gaiacpp" ON)
     if(GAIACPP_EMBED_SKILLS)
@@ -767,6 +774,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_workspace.cpp
         tests/test_read_guards.cpp
         tests/test_credential_read_guards.cpp
+        tests/test_gaia_private_files.cpp
         tests/test_document_index.cpp
         tests/test_pdf_text.cpp
         tests/test_gaia_agent.cpp
@@ -843,6 +851,9 @@ if(GAIA_BUILD_TESTS)
         tests/test_chunking.cpp
         tests/test_skill.cpp
         tests/test_skill_sets.cpp
+        tests/test_skill_record.cpp
+        tests/test_skill_standins.cpp
+        tests/test_skill_gate.cpp
         tests/test_database.cpp
         tests/test_api_server.cpp
         tests/test_plan_review_example.cpp

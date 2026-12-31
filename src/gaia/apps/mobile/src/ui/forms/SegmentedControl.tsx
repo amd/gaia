@@ -19,6 +19,7 @@ export interface SegmentedControlProps {
     value: string;
     onChange: (value: string) => void;
     accessibilityLabel?: string;
+    disabled?: boolean;
     testID?: string;
 }
 
@@ -26,7 +27,7 @@ const HEIGHT = 48;
 const PAD = 2;
 
 // Falls back to a ChoiceList when a label wouldn't fit its segment on one line.
-export function SegmentedControl({ options, value, onChange, accessibilityLabel, testID }: SegmentedControlProps) {
+export function SegmentedControl({ options, value, onChange, accessibilityLabel, disabled, testID }: SegmentedControlProps) {
     const { colors, radius } = useTheme();
     // The track is always laid out LTR and mirrored by hand: iOS swaps `left` in RTL, the web doesn't.
     const rtl = layoutDirection() === 'rtl';
@@ -106,13 +107,14 @@ export function SegmentedControl({ options, value, onChange, accessibilityLabel,
                             <View key={o.value} style={{ flex: 1 }}>
                                 <Pressable
                                     onPress={() => onChange(o.value)}
+                                    disabled={disabled}
                                     accessibilityRole="radio"
                                     accessibilityLabel={o.accessibilityLabel ?? o.label}
                                     accessibilityState={{ checked: on }}
                                     minSize={HEIGHT - PAD * 2}
                                 >
                                     <View style={{ alignItems: 'center', justifyContent: 'center', height: HEIGHT - PAD * 2 }}>
-                                        <Text role="ui" weight={on ? 'semibold' : 'medium'} tone={on ? 'primary' : 'secondary'} numberOfLines={1} compact>
+                                        <Text role="ui" weight={on ? 'semibold' : 'medium'} tone={disabled ? 'muted' : on ? 'primary' : 'secondary'} numberOfLines={1} compact>
                                             {o.label}
                                         </Text>
                                     </View>
@@ -122,7 +124,7 @@ export function SegmentedControl({ options, value, onChange, accessibilityLabel,
                     })}
                 </View>
             ) : (
-                <ChoiceList options={options as ChoiceOption[]} value={value} onChange={onChange} accessibilityLabel={accessibilityLabel} />
+                <ChoiceList options={options as ChoiceOption[]} value={value} onChange={onChange} accessibilityLabel={accessibilityLabel} disabled={disabled} />
             )}
         </View>
     );

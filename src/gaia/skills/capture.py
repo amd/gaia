@@ -33,9 +33,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, FrozenSet, Iterable, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, FrozenSet, Iterable, List, Optional, Tuple
 from urllib.parse import unquote, urlsplit
 
 from gaia.logger import get_logger
@@ -52,6 +53,8 @@ from gaia.skills.format import (
 )
 from gaia.skills.human_only import require_user_terminal
 from gaia.skills.lock import (
+    ACCESS_READ_ONLY,
+    SAFETY_PASSED,
     SOURCE_CAPTURED,
     UNVERSIONED,
     LockEntry,
@@ -62,6 +65,9 @@ from gaia.skills.manager import SkillManager
 from gaia.skills.naming import skill_directory, validated_skill_name
 from gaia.skills.permissions import refuse_unbridged_permissions
 from gaia.skills.tiers import LOWEST_TIER, effective_tier, enforce_tier_ceiling
+
+if TYPE_CHECKING:
+    from gaia.skills.safety import Checked
 
 log = get_logger(__name__)
 
@@ -751,6 +757,7 @@ def import_bundle(
     allow_experimental: bool = False,
     destination_root: Optional[Path] = None,
     source: str = SOURCE_IMPORTED,
+    checked: Optional["Checked"] = None,
 ) -> ImportResult:
     """Import a materialized skill folder into the user root at ``experimental``.
 
@@ -764,9 +771,19 @@ def import_bundle(
     the lock entry is written beside the skill either way. ``source`` is the
     lock ``source`` recorded for it.
 
+    ``checked`` is the two-tier check of a package dropped into an app
+    (:mod:`gaia.skills.safety`). It is recorded with the skill, and the code is
+    trusted only when it passed; code the person did not agree to lands turned off
+    instead of being refused.
+
+    A skill of this name from another source leaves nothing behind for this one: its
+    level, "Always run"s, sorted commands, setup, saved tokens, the sign-in files its
+    setup made and activity go first.
+
     Raises:
-        SkillInstallError: code shipped without ``allow_experimental``, or the
-            name is taken and ``force`` is unset.
+        SkillInstallError: code shipped without ``allow_experimental``, the name is
+            taken and ``force`` is unset, or the replaced skill's tokens or
+            sign-in files can't be deleted.
         SkillCaptureError: symlinks in the bundle, or an audit BLOCK.
         SkillPermissionError: a permission is un-bridged or above the ceiling.
         SkillValidationError: the ``SKILL.md`` fails the schema gate.
@@ -777,7 +794,13 @@ def import_bundle(
         content_digest,
         ignore_bytecode_caches,
     )
-    from gaia.skills.install import SkillInstallError, _gate_tier
+    from gaia.skills.install import (
+        SkillInstallError,
+        _gate_tier,
+        replacing,
+        sign_out_replaced,
+    )
+    from gaia.skills.link import same_source
 
     resolver = manager if manager is not None else SkillManager()
     skill = parse_skill_file(source_dir, check_directory_name=False)
@@ -802,7 +825,7 @@ def import_bundle(
         tier=LOWEST_TIER,
         claimed=skill.security_tier,
         signature=None,
-        allow_experimental=allow_experimental or not has_code,
+        allow_experimental=allow_experimental or not has_code or checked is not None,
         confirmer=lambda _prompt: False,
     )
     report = _gate_bundle(skill, source_dir, name=final_name, action="Import")
@@ -814,23 +837,32 @@ def import_bundle(
         )
 
     destination_root.mkdir(parents=True, exist_ok=True)
+    previous = SkillLock.load(destination_root).get(final_name)
+    replaced = None
+    if previous is not None and not same_source(previous.origin, origin):
+        replaced = previous
+    had_copy = target.exists()
     trusted = has_code and report.verdict == "ALLOW"
+    if checked is not None:
+        trusted = trusted and allow_experimental and checked.result == SAFETY_PASSED
     # Bundle and lock entry land together: without the entry the code would
     # read as an ordinary local skill and import on the next load.
     try:
-        if target.exists():
-            shutil.rmtree(target)
-        shutil.copytree(source_dir, target, ignore=ignore_bytecode_caches)
-        landed = parse_skill_file(target, check_directory_name=False)
-        landed.name = final_name
-        previous_tier = reset_security_tier(landed)
-        landed.write(target / SKILL_FILENAME)
+        with replacing(target) if had_copy else nullcontext():
+            if replaced is not None:
+                sign_out_replaced(destination_root, replaced)
+            shutil.copytree(
+                source_dir, target, ignore=ignore_bytecode_caches, dirs_exist_ok=True
+            )
+            landed = parse_skill_file(target, check_directory_name=False)
+            landed.name = final_name
+            previous_tier = reset_security_tier(landed)
+            landed.write(target / SKILL_FILENAME)
 
-        landed_digest = content_digest(target)
-        digest = landed_digest if trusted else ""
-        with SkillLock.locked(destination_root) as lock:
-            lock.record(
-                LockEntry(
+            landed_digest = content_digest(target)
+            digest = landed_digest if trusted else ""
+            with SkillLock.locked(destination_root) as lock:
+                entry = LockEntry(
                     name=final_name,
                     version=landed.version or UNVERSIONED,
                     requested="*",
@@ -846,9 +878,24 @@ def import_bundle(
                     code_trusted=trusted,
                     code_digest=digest,
                 )
-            )
-            lock.save()
+                if replaced is not None:
+                    lock.forget(final_name)
+                    entry.access = ACCESS_READ_ONLY if replaced.access else ""
+                if checked is not None:
+                    from gaia.skills.reviewed import fill_record
+
+                    fill_record(
+                        entry,
+                        target,
+                        checked,
+                        lock.get(final_name),
+                        code_agreed=has_code and allow_experimental,
+                    )
+                lock.record(entry)
+                lock.save()
     except Exception as exc:
+        if had_copy:
+            raise  # the old files and entry are back; a replaced skill is signed out
         shutil.rmtree(target, ignore_errors=True)
         # A busy lock means the entry was never written; don't wait on it again.
         if not isinstance(exc, SkillLockBusyError):
