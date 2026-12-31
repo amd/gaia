@@ -29,7 +29,9 @@ export function ModelThinkingLevel({ model }: { model: string }) {
     const t = useT();
     const [view, setView] = useState<ThinkingChoice | null>(null);
     const [error, setError] = useState<string | null>(null);
-    const [busy, setBusy] = useState(false);
+    const [saving, setSaving] = useState(false);
+    const [retrying, setRetrying] = useState(false);
+    const busy = saving || retrying;
     const [saved, setSaved] = useState(false);
     const [feedbackFor, setFeedbackFor] = useState<'thinking' | 'sampling'>('thinking');
 
@@ -37,7 +39,8 @@ export function ModelThinkingLevel({ model }: { model: string }) {
     const retry = () => {
         setError(null);
         setSaved(false);
-        setView(null);
+        setRetrying(true);
+        setFeedbackFor('thinking');
         setAttempt(n => n + 1);
     };
 
@@ -45,13 +48,14 @@ export function ModelThinkingLevel({ model }: { model: string }) {
         let active = true;
         thinkingApi.getThinkingChoice(model)
             .then(next => { if (active) setView(next); })
-            .catch(err => { if (active) setError(err instanceof Error ? err.message : String(err)); });
+            .catch(err => { if (active) setError(err instanceof Error ? err.message : String(err)); })
+            .finally(() => { if (active) setRetrying(false); });
         return () => { active = false; };
     }, [model, attempt]);
 
     const apply = async (value: string | SamplingValues | null) => {
         setFeedbackFor(typeof value === 'string' ? 'thinking' : 'sampling');
-        setBusy(true);
+        setSaving(true);
         setError(null);
         setSaved(false);
         try {
@@ -59,8 +63,12 @@ export function ModelThinkingLevel({ model }: { model: string }) {
             // clearing thinking. Recheck support before writing after a restart.
             if (typeof value !== 'string') {
                 const current = await thinkingApi.getThinkingChoice(model);
-                if (current.model !== model || !current.sampling) {
+                if (current.model !== model) {
                     setError(t('settings.sampling.unavailable'));
+                    return false;
+                }
+                if (!current.sampling) {
+                    setView(current);
                     return false;
                 }
             }
@@ -69,28 +77,23 @@ export function ModelThinkingLevel({ model }: { model: string }) {
                 : typeof value === 'string'
                     ? await thinkingApi.setThinkingChoice(model, value === AUTOMATIC ? null : value)
                     : await thinkingApi.setSampling(model, value);
-            // A backend can change between opening Settings and pressing Save.
-            // Keep the draft if it no longer confirms the sampling fields.
-            if (view?.sampling && !next.sampling) {
-                if (typeof value === 'string') {
-                    setView({ ...next, sampling: view.sampling, defaults: view.defaults });
-                }
-                setError(t('settings.sampling.unavailable'));
-                return false;
-            }
             setView(next);
+            // A legacy server can confirm thinking without supporting sampling.
+            // Only a sampling save or reset needs the sampling fields back.
+            if (typeof value !== 'string' && !next.sampling) return false;
             setSaved(true);
             return true;
         } catch (err) {
             setError(err instanceof Error ? err.message : String(err));
             return false;
         } finally {
-            setBusy(false);
+            setSaving(false);
         }
     };
 
     const retryButton = (
         <button type="button" className="link-btn" disabled={busy} onClick={retry}>
+            {retrying && <Loader2 size={13} className="spin" aria-hidden="true" />}
             {t('runMode.settings.retry')}
         </button>
     );
@@ -101,12 +104,12 @@ export function ModelThinkingLevel({ model }: { model: string }) {
             </p>
         );
     }
-    if (!view) return null;
+    if (!view) return retrying ? retryButton : null;
 
     const feedback = (<>
-        {busy && <span className="settings-hint"><Loader2 size={13} className="spin" /> {t('settings.ctx.applying')}</span>}
+        {saving && <span className="settings-hint"><Loader2 size={13} className="spin" /> {t('settings.ctx.applying')}</span>}
         {saved && <p className="settings-ok" role="status">{t('settings.think.saved')}</p>}
-        {error && <p className="settings-error" role="alert">{error}</p>}
+        {error && <p className="settings-error" role="alert">{isServerDown(error) ? t('serverDown.title') : error}</p>}
     </>);
 
     return (
@@ -141,17 +144,16 @@ export function ModelThinkingLevel({ model }: { model: string }) {
                 </details>
             </>)}
             {feedbackFor === 'thinking' && feedback}
-            {view.sampling ? (
-                <ModelSampling
-                    values={view.sampling}
-                    defaults={view.defaults}
-                    busy={busy}
-                    hasThinkingChoice={!!(view.chosen || view.stale)}
-                    onSave={apply}
-                    onEdit={() => setSaved(false)}
-                />
-            ) : (
-                <p className="settings-hint" role="status">
+            <ModelSampling
+                values={view.sampling}
+                defaults={view.sampling ? view.defaults : undefined}
+                busy={busy || !view.sampling}
+                hasThinkingChoice={!!(view.chosen || view.stale)}
+                onSave={apply}
+                onEdit={() => setSaved(false)}
+            />
+            {!view.sampling && (
+                <p className="settings-hint" role={feedbackFor === 'sampling' ? 'alert' : 'status'}>
                     {t('settings.sampling.unavailable')}{' '}{retryButton}
                 </p>
             )}

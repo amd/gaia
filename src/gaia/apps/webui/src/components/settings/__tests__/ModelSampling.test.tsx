@@ -43,6 +43,72 @@ describe('sampling in Model in use', () => {
         expect(fetchMock.mock.calls.map(([, init]) => init.method)).toEqual(['GET', 'GET']);
     });
 
+    it('keeps working choices visible across a failed retry and a later recovery', async () => {
+        const legacy = { ...view, chosen: 'medium', options: ['low', 'medium'], sampling: undefined };
+        let finish!: (response: Response) => void;
+        fetchMock.mockResolvedValueOnce(json(legacy))
+            .mockReturnValueOnce(new Promise<Response>(resolve => { finish = resolve; }))
+            .mockResolvedValueOnce(json({ ...legacy, sampling: {} }));
+        open();
+        const select = await screen.findByLabelText('Thinking level');
+        fireEvent.click(screen.getByText('Try again'));
+        expect(select).toBeVisible();
+        expect(select).toBeDisabled();
+        expect(screen.getByText('Try again')).toBeDisabled();
+        await act(async () => finish(json({ detail: 'Connection refused' }, 503)));
+        expect(await screen.findByRole('alert')).toBeVisible();
+        expect(select).toHaveValue('medium');
+        expect(select).toBeEnabled();
+        fireEvent.click(screen.getByText('Try again'));
+        expect(await screen.findByLabelText('Temperature')).toBeVisible();
+        expect(screen.queryByRole('alert')).toBeNull();
+        expect(select).toHaveValue('medium');
+        expect(fetchMock.mock.calls.map(([, init]) => init.method)).toEqual(['GET', 'GET', 'GET']);
+    });
+
+    it('confirms a thinking change even if sampling disappears and offers a read-only retry', async () => {
+        const current = { ...view, options: ['low', 'medium'], chosen: 'low', sampling: { temperature: 0.7 } };
+        const legacy = { ...current, chosen: 'medium', sampling: undefined };
+        fetchMock.mockResolvedValueOnce(json(current)).mockResolvedValueOnce(json(legacy))
+            .mockResolvedValueOnce(json({ ...legacy, sampling: { temperature: 0.2 } }));
+        open();
+        const select = await screen.findByLabelText('Thinking level');
+        fireEvent.change(select, { target: { value: 'medium' } });
+        expect(await screen.findByText('Saved. It applies from your next message.')).toBeVisible();
+        expect(select).toHaveValue('medium');
+        expect(screen.queryByRole('alert')).toBeNull();
+        expect(screen.queryByLabelText('Temperature')).toBeNull();
+        fireEvent.click(screen.getByText('Try again'));
+        expect(await screen.findByLabelText('Temperature')).toHaveValue(0.2);
+        expect(body(1)).toEqual({ model, level: 'medium' });
+        expect(fetchMock.mock.calls.map(([, init]) => init.method)).toEqual(['GET', 'PUT', 'GET']);
+    });
+
+    it('keeps only the draft during a downgrade and restores fresh defaults on retry', async () => {
+        const current = { ...view, options: ['low', 'medium'], chosen: 'low', sampling: { temperature: 0.7 } };
+        const legacy = { ...current, chosen: 'medium', sampling: undefined, defaults: undefined };
+        fetchMock.mockResolvedValueOnce(json(current)).mockResolvedValueOnce(json(legacy))
+            .mockResolvedValueOnce(json(legacy))
+            .mockResolvedValueOnce(json({ ...legacy, sampling: { temperature: 0.2 }, defaults: { top_k: 11 } }));
+        open();
+        fireEvent.change(await screen.findByLabelText('Top-p'), { target: { value: '0' } });
+        fireEvent.change(screen.getByLabelText('Thinking level'), { target: { value: 'medium' } });
+        await screen.findByText(/did not return sampling settings/);
+        expect(screen.getByLabelText('Top-p')).toHaveValue(0);
+        expect(screen.getByLabelText('Temperature')).toHaveValue(null);
+        expect(screen.getByText('Save sampling')).toBeDisabled();
+        expect(screen.getByText('Reset to defaults')).toBeDisabled();
+        fireEvent.click(screen.getByText('Try again'));
+        await waitFor(() => expect(screen.getByText('Try again')).toBeEnabled());
+        expect(screen.getByLabelText('Top-p')).toHaveValue(0);
+        fireEvent.click(screen.getByText('Try again'));
+        await waitFor(() => expect(screen.getByText('Save sampling')).toBeEnabled());
+        expect(screen.getByLabelText('Temperature')).toHaveValue(0.2);
+        expect(screen.getByLabelText('Top-k')).toHaveAttribute('placeholder', '11');
+        expect(screen.getByLabelText('Top-p')).toHaveValue(0);
+        expect(fetchMock.mock.calls.map(([, init]) => init.method)).toEqual(['GET', 'PUT', 'GET', 'GET']);
+    });
+
     it('offers recovery when the initial model settings request fails', async () => {
         fetchMock.mockResolvedValueOnce(json({ detail: 'Connection refused' }, 503))
             .mockResolvedValueOnce(json(view));
