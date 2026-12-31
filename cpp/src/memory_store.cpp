@@ -2026,9 +2026,42 @@ private:
                std::regex_search(first, last, m, setPrivateValue(), atStart);
     }
 
+    // A location or description can follow the value in the same turn.
+    // It cannot re-teach the value. Only an exact match in rememberValue
+    // can do that. Keep explicit corrections and new names authoritative.
+    static bool describesPrivateSubject(const std::string& previous, const std::string& lead,
+                                        const std::string& value, bool afterPronoun = false) {
+        static const std::regex description = detail::longTextRegex(
+            R"(^\s*(?:(?:in(?!\s+(?:fact|reality)\b)|on|at|from|under|beside|inside|an?)(?:\s+[\w'-]+){1,8}|)"
+            R"((my\s+(?:favou?rite|best\s+friend)(?:\s+[\w'-]+){0,3}))[.!]*\s*$)", std::regex::icase);
+        // If the first value was itself a location or description,
+        // another one can replace it ("under the red mat", not blue).
+        static const std::regex sameKind = detail::longTextRegex(
+            R"(^[\s'"*`]*(?:still\s+(?:(?:named|called)\s+)?[\s'"*`]*)?)"
+            R"((?:in|on|at|from|under|beside|inside|an?|my)\s+)", std::regex::icase);
+        if (previous.empty() || std::regex_search(previous, sameKind) || std::regex_search(value, privateRetraction())) {
+            return false;
+        }
+        static const std::regex changed = detail::longTextRegex(
+            R"(\b(?:instead|now|different|another|new|current|replacement|changed|updated|formerly|really|actually|)"
+            R"(named|called|set|correction|mean|meant|wrong|mistake|joke|lie|no|not|never|forget|withdraw|retract)\b)", std::regex::icase);
+        std::smatch detailMatch;
+        if (!std::regex_match(value, detailMatch, description) || std::regex_search(value, changed)) return false;
+        // "It's actually a mistake" withdraws the statement. Only the
+        // personal observations above can qualify a pronoun correction.
+        if (afterPronoun && !detailMatch[1].matched) return false;
+        // "It's actually my favourite" adds detail. "I meant ..." and
+        // "set my ... to" expressly replace an earlier statement.
+        static const std::regex replaces = detail::longTextRegex(
+            R"(^\s*actually\b|\b(?:new|current|updated|latest|named|called|set|correction|no|sorry|wait|mean|meant)\b)",
+            std::regex::icase);
+        return !std::regex_search(lead, replaces);
+    }
+
     struct PrivateMentions {
         bool named = false;
         bool endsOnAnotherSubject = false;
+        std::string lead;
         std::string lastValue;
     };
 
@@ -2038,6 +2071,7 @@ private:
         static const std::regex prefix(R"(^\s*(?:correction|actually|sorry|no|wait)[,;:]?\s+)", std::regex::icase);
         std::smatch m;
         auto first = std::regex_search(line, m, prefix) ? m[0].second : line.cbegin();
+        const auto opening = first;
         PrivateMentions result;
         while (first != line.cend()) {
             const bool direct = privateStatement(first, line.cend(), m);
@@ -2046,8 +2080,13 @@ private:
             if (direct) {
                 result.endsOnAnotherSubject = privateSubject(fact, m.str(1)).empty();
                 if (!result.endsOnAnotherSubject) {
-                    result.named = true;
-                    result.lastValue.assign(start, next.empty() ? line.cend() : next[0].first);
+                    std::string value(start, next.empty() ? line.cend() : next[0].first);
+                    const std::string lead(first == opening ? line.cbegin() : first, start);
+                    if (!describesPrivateSubject(result.lastValue, lead, value)) {
+                        result.named = true;
+                        result.lead = lead;
+                        result.lastValue = std::move(value);
+                    }
                 }
             }
             first = next.empty() ? line.cend() : next[0].second;
@@ -2070,6 +2109,7 @@ private:
         const auto original = privateMentions(fact, previous);
         if (original.endsOnAnotherSubject) return false;
         if (!original.named) return true;
+        if (describesPrivateSubject(original.lastValue, fix.str(), fix.suffix().str(), true)) return false;
         // Repeating the same spelling is confirmation, not a change.
         const auto literal = [](std::string value) {
             static const char* trim = " \t\r\n'\"*.!";
@@ -2121,9 +2161,13 @@ private:
             const auto name = m.str(1);
             auto words = privateSubject(fact, name);
             if (words.empty()) continue;
-            if (!subject.empty()) return false;  // Two assignments could contradict each other.
+            const std::string value(start, next.empty() ? line.cend() : next[0].first);
+            if (!subject.empty()) {
+                if (describesPrivateSubject(literal, m.str(), value)) continue;
+                return false;  // Two assignments could contradict each other.
+            }
             subject = std::move(words);
-            literal = detail::lowerAscii(std::string(start, next.empty() ? line.cend() : next[0].first));
+            literal = detail::lowerAscii(value);
         }
         if (stated && subject.empty()) return false;
         if (!stated) {
@@ -2328,7 +2372,12 @@ private:
                         if (i > 1 && !asks(part)) {
                             // Only the last statement about this subject counts.
                             // A correction may withdraw a value, never grant one.
-                            if (privateMentions(fact, part).named) {
+                            const auto current = privateMentions(fact, part);
+                            if (current.named) {
+                                const auto previous = privateMentions(fact, parts[i - 2]);
+                                if (describesPrivateSubject(previous.lastValue, current.lead, current.lastValue)) {
+                                    continue;
+                                }
                                 first = i - 1;
                                 break;
                             }

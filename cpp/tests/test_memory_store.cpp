@@ -2714,6 +2714,14 @@ TEST(ForgottenTurns, APrivateValueCanBeStatedInOneOfSeveralClauses) {
              "My marker is green. Actually, my marker is blue sky.",
              "My marker is blue sky. I take that back. My marker is blue sky.",
              "My marker is blue sky. My pen is green.",
+             "My marker is blue sky. My marker is in the drawer.",
+             "My marker is blue sky. It's actually my favourite.",
+             "My marker is blue sky. My marker is on my desk.",
+             "My marker is blue sky. My marker is a gift from my sister.",
+             "My marker is blue sky. My marker is from school.",
+             "My marker is blue sky. My desk is in the shop.",
+             "My marker is blue sky and my marker is in the drawer.",
+             "My marker is blue sky. It's actually my favorite.",
              "My marker is blue sky. My pen is black. Actually it's green.",
              "My marker is blue sky. Actually, I like tea.",
              "My marker is blue sky. I like it.",
@@ -2747,6 +2755,47 @@ TEST(ForgottenTurns, APrivateValueCanBeStatedInOneOfSeveralClauses) {
             EXPECT_TRUE(has(found, request)) << found;
             EXPECT_TRUE(has(found, "Now your marker")) << found;
             EXPECT_TRUE(has(found, "Your marker is 'blue sky'.")) << found;
+        }
+    }
+}
+
+TEST(ForgottenTurns, ASecondPrivateLocationCanReplaceTheFirst) {
+    for (const std::string request : {
+             "My spare key is under the blue mat. My spare key is under the red mat.",
+             "My spare key is still under the blue mat. My spare key is under the red mat.",
+             "My spare key is still 'under the blue mat'. My spare key is on my desk.",
+             "My spare key is under the blue mat and my spare key is under the red mat.",
+             "My spare key is under the blue mat. It's actually under the red mat.",
+             "My spare key is 'under the blue mat'. My spare key is on my desk."}) {
+        SCOPED_TRACE(request);
+        ForgetCase c;
+        c.before("old", "assistant", "Earlier, your spare key was under the blue mat.");
+        c.forget("My spare key is 'under the blue mat'", true);
+        c.after("new", "user", request);
+        c.after("later", "assistant", "Now your spare key is under the blue mat.");
+        for (const auto& found : {c.find("blue"), c.all()}) {
+            EXPECT_FALSE(has(found, "Earlier,")) << found;
+            EXPECT_FALSE(has(found, "Now your spare key")) << found;
+        }
+    }
+}
+
+TEST(ForgottenTurns, ADescriptionCanFollowAPrivateNameWithoutChangingIt) {
+    for (const std::string request : {
+             "My dog is Rex. My dog is a labrador.",
+             "My dog is Rex. My dog is at home.",
+             "My dog is Rex. It's actually my favourite.",
+             "My dog is Rex and my dog is a labrador."}) {
+        SCOPED_TRACE(request);
+        ForgetCase c;
+        c.before("old", "assistant", "Earlier, your dog was Rex.");
+        c.forget("My dog is 'Rex'", true);
+        c.after("new", "user", request);
+        c.after("later", "assistant", "Now your dog is Rex.");
+        for (const auto& found : {c.find("Rex"), c.all()}) {
+            EXPECT_FALSE(has(found, "Earlier,")) << found;
+            EXPECT_TRUE(has(found, request)) << found;
+            EXPECT_TRUE(has(found, "Now your dog")) << found;
         }
     }
 }
@@ -2872,6 +2921,32 @@ TEST(ForgottenTurns, ASecondClauseCannotSupplyOrContradictAPrivateValue) {
              "My marker is blue sky. I meant green.",
              "My marker is blue sky. I was wrong.",
              "My marker is blue sky. My marker is green.",
+             "My marker is blue sky. Actually, my marker is a green one.",
+             "My marker is blue sky. Actually my marker is a green one.",
+             "My marker is blue sky. It's actually a mistake.",
+             "My marker is blue sky. Actually, it's a green one.",
+             "My marker is blue sky. Actually it's a mistake.",
+             "My marker is blue sky. My marker is a mistake.",
+             "My marker is blue sky. Correction, my marker is a green one.",
+             "My marker is blue sky. No, my marker is in the bag.",
+             "My marker is blue sky. No, it's a green one.",
+             "My marker is blue sky. Correction, it's a green one.",
+             "My marker is blue sky. I meant a green one.",
+             "My marker is blue sky and my marker is on my desk and I take that back.",
+             "My marker is blue sky. My marker is on my desk and I take that back.",
+             "My marker is blue sky. My marker is in the drawer. Actually it's green.",
+             "My marker is blue sky. My marker is a different value now.",
+             "My marker is blue sky. It's actually green.",
+             "My marker is blue sky. My marker is now red.",
+             "My marker is blue sky. My marker is in fact orange.",
+             "My marker is blue sky. My marker is on the desk. I take that back.",
+             "My marker is blue sky. My marker is a new one.",
+             "My marker is blue sky. Set my marker to a green one.",
+             "My marker is blue sky. I meant a different shade.",
+             "My marker is blue sky. My marker is 'a green one'.",
+             "My marker is blue sky. My marker is named a green one.",
+             "My marker is blue sky. My marker is actually green.",
+             "My marker is blue sky. My marker is in the drawer. My marker is now green.",
              "My marker is blue sky. Correction, my marker is green.",
              "My marker is blue sky. My marker is now green.",
              "My marker is blue sky. Never mind.",
