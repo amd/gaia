@@ -1682,6 +1682,7 @@ private:
         const auto spoken = straightApostrophes(owner);
         std::smatch ask;
         std::string topic;
+        std::string askedName;
         if (!terms.empty() && std::regex_search(spoken, ask, ownerAsk())) {
             topic = ask.suffix().str();
             topic = detail::trimAllSpace(topic.substr(0, topic.find_first_of("?!.\n")));
@@ -1693,6 +1694,10 @@ private:
                 R"((?:last|previous|prior|earlier)\s+(?:chat|conversation|session|message))){1,4}$)",
                 std::regex::icase);
             topic = std::regex_replace(topic, trailing, "");
+            // "What is my festival mascot's name?" can refer to a saved
+            // "My festival mascot is ...". Keep the complete owner.
+            static const std::regex nameSuffix(R"('s\s+name$)", std::regex::icase);
+            if (std::regex_search(topic, ask, nameSuffix)) askedName = detail::lowerAscii(ask.prefix().str());
         }
         std::string match = "0";
         if (!topic.empty()) {
@@ -1705,7 +1710,12 @@ private:
             const auto content = rows.columnText(0);
             fact.stems = comparedStems(content);
             describe(fact);
-            if (rows.columnInt(1) && !privateSubject(fact, topic).empty()) continue;
+            if (rows.columnInt(1)) {
+                if (!privateSubject(fact, topic).empty()) continue;
+                std::smatch saved;
+                if (!askedName.empty() && std::regex_search(content, saved, privateAssignment()) &&
+                    detail::lowerAscii(saved.str(1)) == askedName) continue;
+            }
             // Preserve the literal form of short values even when the
             // usual word comparison drops them.
             Fact quoted;
@@ -2160,15 +2170,24 @@ private:
         return shared(fact, words) == words ? words : privateNameSubject(fact, name);
     }
 
-    // A time or frequency after "I call my sister" describes a phone
-    // call. Check the phrase itself: short names and common words like
-    // "Jo", "May" and "Hope" can all be a new name.
-    static bool callTime(std::string::const_iterator first, std::string::const_iterator last) {
+    // "I called my sister to say hi" is a phone call. An explicit
+    // nickname can be quoted, or a short name such as Jo or Mary Ann.
+    static bool givesName(std::string::const_iterator first, std::string::const_iterator last) {
         static const std::regex when = detail::longTextRegex(
-            R"(^(?:(?:yesterday|today|tonight|tomorrow|daily|weekly|monthly|often|regularly|recently|again|back|twice)\b|)"
+            R"(^(?:(?:yesterday|today|tonight|tomorrow|daily|weekly|monthly|often|regularly|recently|again|back|twice|)"
+            R"(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b|)"
             R"((?:every|each|last|this|next|on|at|before|after|during|once|twice)\s+\S))",
             std::regex::icase);
-        return std::regex_search(first, last, when, std::regex_constants::match_continuous);
+        static const std::regex name = detail::longTextRegex(
+            R"(^(?:["']|“|‘|(?:[A-Z]|[^\x00-\x7F])(?:[A-Za-z0-9'-]|[^\x00-\x7F]){0,47})"
+            R"((?:[ \t]+(?:[A-Z]|[^\x00-\x7F])(?:[A-Za-z0-9'-]|[^\x00-\x7F]){0,47}){0,2})"
+            R"((?=\s*(?:[.!]*$|[,;]|\band\s+(?:I|my|our)\b))))");
+        constexpr auto start = std::regex_constants::match_continuous;
+        if (std::regex_search(first, last, when, start)) return false;
+        if (std::regex_search(first, last, name, start)) return true;
+        std::smatch tail;
+        return std::regex_search(first, last, tail, teachingSuffix()) &&
+               std::regex_search(first, tail[0].first, name, start);
     }
 
     static bool privateStatement(std::string::const_iterator first, std::string::const_iterator last, std::smatch& m) {
@@ -2190,7 +2209,7 @@ private:
                std::regex_search(first, last, m, setPrivateValue(), atStart) ||
                std::regex_search(first, last, m, owned, atStart) || std::regex_search(first, last, m, named, atStart) ||
                std::regex_search(first, last, m, renamed, atStart) || std::regex_search(first, last, m, inUse, atStart) ||
-               (std::regex_search(first, last, m, call, atStart) && !callTime(m[0].second, last));
+               (std::regex_search(first, last, m, call, atStart) && givesName(m[0].second, last));
     }
 
     // A location or description can follow the value in the same turn.
@@ -2296,15 +2315,19 @@ private:
         PrivateValue key;
     };
 
-    // A direct statement restores only its exact value. "Blush sky" and
-    // "blue sky" can have the same saved stems. Keep their wording apart.
-    bool readPrivateTeaching(const Fact& fact, const ConversationTurn& turn, const std::string& line,
-                             PrivateTeaching& teaching, bool opening) {
+    static const std::regex& teachingSuffix() {
         static const std::regex suffix = detail::longTextRegex(
             R"((?:\s+(?:now|again)|[,;]?\s+(?:please\s+)?(?:remember|save|store)\s+(?:it|that|this)|)"
             R"([,;]\s*(?:thank(?:s|\s+you)(?:\s+(?:very\s+)?much)?|please|as\s+agreed|keep\s+that\s+in\s+mind)))"
             R"([.!?]*\s*$)",
             std::regex::icase);
+        return suffix;
+    }
+
+    // A direct statement restores only its exact value. "Blush sky" and
+    // "blue sky" can have the same saved stems. Keep their wording apart.
+    bool readPrivateTeaching(const Fact& fact, const ConversationTurn& turn, const std::string& line,
+                             PrivateTeaching& teaching, bool opening) {
         if (negatedText(line)) return false;
         std::smatch m;
         bool stated = false;
@@ -2394,7 +2417,7 @@ private:
         // "Still life" and "try again" may be the entire literal.
         const auto acceptLiteral = [&](const std::string& raw) {
             std::smatch tail;
-            return accept(raw) || (std::regex_search(raw, tail, suffix) && accept(tail.prefix().str()));
+            return accept(raw) || (std::regex_search(raw, tail, teachingSuffix()) && accept(tail.prefix().str()));
         };
         if (acceptLiteral(literal)) return true;
         if (!stated) return false;

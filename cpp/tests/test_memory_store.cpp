@@ -2481,6 +2481,10 @@ TEST(MemoryStoreTest, AskingAboutOnePrivateFactDoesNotExposeAnotherInTheSameAnsw
         return reg.executeTool("search_past_conversations", json{{"query", query}});
     };
     for (const auto* question : {"What's my festival mascot?", "What is my festival mascot called?",
+                                 "What is my festival mascot's name?", "What's my festival mascot’s name?",
+                                 "Do you remember my festival mascot's name?",
+                                 "What was my festival mascot's name in our last chat?",
+                                 "What's my festival mascot's name again, please?",
                                  "What was my festival mascot in our last chat?",
                                  "What was my festival mascot named in the previous conversation, please?"}) {
         SCOPED_TRACE(question);
@@ -2491,6 +2495,12 @@ TEST(MemoryStoreTest, AskingAboutOnePrivateFactDoesNotExposeAnotherInTheSameAnsw
         EXPECT_EQ(mascot.dump().find("Cinnamon"), std::string::npos) << mascot;
         EXPECT_EQ(find("lodging").value("count", 1), 0);
         EXPECT_EQ(reg.executeTool("search_past_conversations", json{{"days", 2}}).value("count", 1), 0);
+    }
+    for (const auto* question : {"What is my sister's festival mascot's name?",
+                                 "What is my festival mascot's color?", "What is my festival recipe's name?"}) {
+        SCOPED_TRACE(question);
+        said = question;
+        EXPECT_EQ(find("festival").value("count", 1), 0);
     }
     said = "Show me earlier chats.";
     EXPECT_EQ(find("festival").value("count", 1), 0);
@@ -3252,6 +3262,28 @@ TEST(ForgottenTurns, APhoneCallDoesNotChangeANameGivenAgain) {
              {"My sister is Ana. I called my sister yesterday.", true},
              {"My sister is Ana. I call my sister every Sunday.", true},
              {"My sister is Ana. I called my sister on Monday.", true},
+             {"My sister is Ana. I called my sister to say hi.", true},
+             {"My sister is Ana. I called my sister about dinner.", true},
+             {"My sister is Ana. I called my sister earlier.", true},
+             {"My sister is Ana. I called my sister and we talked.", true},
+             {"My sister is Ana. I called my sister Monday.", true},
+             {"I called my sister about dinner.", false},
+             {"My sister is Ana. I called my sister 'Monday'.", false},
+             {"My sister is Ana. I call my sister Mary Ann.", false},
+             {"My sister is Ana. I call my sister Mary Ann Lee.", false},
+             {"My sister is Ana. I call my sister \"little jay\".", false},
+             {"My sister is Ana. I called my sister Sunday evening.", true},
+             {"My sister is Ana. I called my sister Tuesday morning.", true},
+             {"My sister is Ana. I called my sister Mary-Ann.", false},
+             {"My sister is Ana. I called my sister 'Blue Jay'.", false},
+             {"My sister is Ana. I call my sister María.", false},
+             {"My sister is Ana. Actually, I call my sister Zoë.", false},
+             {"My sister is Ana. I call my sister Beth now.", false},
+             {"My sister is Ana. I call my sister Mary Anne again.", false},
+             {"My sister is Ana. I call my sister Éva, please remember that.", false},
+             {"I call my sister Ana now.", true},
+             {"My sister is Ana. I called my sister about dinner again.", true},
+             {"My sister is Ana. I call my sister 爱华.", false},
              {"I called my sister yesterday.", false},
              {"I call my sister Ana.", true},
              {"I call my sister 'Ana'.", true},
