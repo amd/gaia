@@ -422,7 +422,7 @@ class Runner:
             url = f"http://{GATEWAY}:{self.relay.port}/api/v1"
             for kwarg in (
                 f"binary={self.binary}",
-                f"base_url={url}",
+                f"relay_url={url}",
                 f"time_limit={limit}",
             ):
                 args += ["--ak", kwarg]

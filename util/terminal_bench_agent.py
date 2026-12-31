@@ -28,11 +28,11 @@ class GaiacppAgent(BaseInstalledAgent):
     """gaiacpp, headless, one turn per task."""
 
     def __init__(
-        self, *args, binary: str, base_url: str, time_limit: int, **kwargs
+        self, *args, binary: str, relay_url: str, time_limit: int, **kwargs
     ) -> None:
         super().__init__(*args, **kwargs)
         self.binary = Path(binary)
-        self.base_url = base_url
+        self.relay_url = relay_url
         self.time_limit = int(time_limit)
 
     @staticmethod
@@ -64,7 +64,7 @@ class GaiacppAgent(BaseInstalledAgent):
             command=(
                 f"{GAIACPP} -p --prompt-file /tmp/gaiacpp-instruction.md "
                 f"-m {shlex.quote(self.model_name or '')} "
-                f"--base-url {shlex.quote(self.base_url)} --api-key-env {KEY_ENV} "
+                f"--base-url {shlex.quote(self.relay_url)} --api-key-env {KEY_ENV} "
                 f"--output-format json --yolo --bare --max-steps 0 --time-limit {self.time_limit} "
                 f"> /logs/agent/{RESULT} 2> /logs/agent/gaiacpp.stderr.txt || true"
             ),

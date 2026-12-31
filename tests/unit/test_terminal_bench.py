@@ -430,7 +430,7 @@ def test_an_attempt_runs_the_released_binary_behind_the_relay(bench, relay):
     reference, attempt = harbor.cmds
     assert "oracle" in reference and str(runner.tasks["easy"].path) in reference
     assert "terminal_bench_agent:GaiacppAgent" in attempt
-    assert f"base_url=http://172.17.0.1:{relay.port}/api/v1" in attempt
+    assert f"relay_url=http://172.17.0.1:{relay.port}/api/v1" in attempt
     assert "time_limit=870" in attempt
     for env in harbor.envs:
         assert "real-key" not in env.values() and env["HARBOR_TELEMETRY"] == "off"
@@ -580,7 +580,8 @@ def test_a_pull_request_runs_only_the_free_check():
 
 
 def test_the_pipeline_check_leaves_time_for_its_task():
-    run = steps("pipeline")["Run one task with a stand-in model"]["run"]
+    named = {s.get("name"): s for s in JOBS["pipeline"]["steps"]}
+    run = named["Run one task with a stand-in model"]["run"]
     minutes = int(re.search(r"--minutes (\d+)", run)[1])
     # regex-log's own limits: 900 s for the agent and 900 s for the grader.
     needed = 900 + 900 + tb.OVERHEAD_SECONDS
