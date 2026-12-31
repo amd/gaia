@@ -1546,7 +1546,7 @@ public:
                 for (const auto& stem : detail::splitNonEmpty(kept, ' ')) {
                     // Python may have saved a private stem before folding Persian letter variants.
                     fact.stems.insert(withoutAccents(detail::searchFold(stem)));
-                    if (stem.front() == '\'') {
+                    if (stem.front() == '\'' || stem.back() == '\'') {
                         hasQuoted_ = true;
                         fact.quoted = true;
                     }

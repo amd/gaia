@@ -2654,6 +2654,19 @@ TEST(ForgottenTurns, TwoDigitsCanBePartOfAForgottenCodeWithoutHidingSoftwareName
     }
 }
 
+// A one-letter word is not kept, so only the closing quote is left of 'X ray'.
+TEST(ForgottenTurns, APrivateValueWhoseFirstQuotedWordIsNotKeptStaysHidden) {
+    ForgetCase c;
+    c.before("told", "user", "My code is 'X ray'.");
+    c.before("later", "assistant", "Your code is 'X ray'.");
+    c.before("other", "assistant", "The clinic opens at nine.");
+    c.forget("My code is 'X ray'", true);
+    const auto found = c.all();
+    EXPECT_FALSE(has(found, "X ray")) << found;
+    EXPECT_EQ(c.find("ray"), "");
+    EXPECT_TRUE(has(found, "The clinic opens at nine.")) << found;
+}
+
 TEST(ForgottenTurns, OldChatsCanRepeatTheForgottenWordInTheDeletionReply) {
     for (const bool sensitive : {false, true}) {
         for (const char* reply : {"Done, I've erased marigold from memory.", "I've removed marigold from memory.",
