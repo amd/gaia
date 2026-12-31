@@ -30,6 +30,7 @@ on:
   pull_request:
     paths:
       - 'website/**'
+      - 'README.md'
       - 'src/gaia/apps/webui/src/styles/index.css'
       - 'src/gaia/harness_modes.json'
       - 'tui/internal/ui/theme/theme.go'
@@ -44,6 +45,7 @@ on:
     branches: [main]
     paths:
       - 'website/**'
+      - 'README.md'
       - 'src/gaia/apps/webui/src/styles/index.css'
       - 'src/gaia/harness_modes.json'
       - 'tui/internal/ui/theme/theme.go'

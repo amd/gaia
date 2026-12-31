@@ -199,6 +199,7 @@ describe('the drift guard runs on every tree it reads', () => {
       '.github/workflows/build_tui.yml',
       '.github/workflows/publish.yml',
       '.github/workflows/website-ci.yml',
+      'README.md',
       'docs/docs.json',
       'docs/spec/gaia-design-language.mdx',
       'installer/tui/artifacts.py',

@@ -2,11 +2,9 @@
 // Copyright(C) 2024-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-// GAIA is an agent factory, and the page serves its two audiences equally:
-// people who want to use an agent harness (install the GAIA agent, top of the
-// page) and people who want to build one (skills, the SDKs). Everything
-// below the fold is what the GAIA agent does and how it is built, then the
-// open-source project behind it.
+// The page answers a first-time visitor's questions in the order they come: what
+// is it, show me, why this one, will it run on my PC, what can it do. People who
+// want to build an agent or embed one come next, then the open-source project.
 
 import Layout from '../layouts/Layout.astro';
 import Header from '../components/Header.astro';
@@ -29,7 +27,7 @@ import {
 } from '../data/github';
 // The page's copy lives in data/site.ts so the Markdown copy (/index.md) and
 // /llms.txt say the same thing.
-import { ARCHITECTURE, AUDIENCES, CAPABILITIES, DEMOS, DOCS, LEDE, NATIVE_AGENT, SUMMARY } from '../data/site';
+import { ARCHITECTURE, AUDIENCES, CAPABILITIES, DEMOS, DOCS, HEADLINE, LEDE, NATIVE_AGENT, SUMMARY, WHY, YOUR_PC } from '../data/site';
 
 const repoStats = await getRepoStats();
 const releaseStats = await getReleaseStats();
@@ -63,20 +61,18 @@ const STATS = [
 // the cadence. The full list is one link away.
 const RECENT_RELEASES = releaseStats.releases.slice(0, 6);
 
-// The telemetry strip over the headline. Each pair has to stay true for every
-// install: models run on the PC by default, and the same open-weights models can
-// run on Fireworks AI instead, so neither "local" nor "$0" alone would be.
+// The strip over the headline. Each pair has to stay true for every install.
 const TELEMETRY = [
-  { key: 'Source', value: 'Open, MIT' },
   { key: 'Built by', value: 'AMD' },
-  { key: 'Models', value: 'Open weights' },
-  { key: 'Runs', value: 'Local or cloud' },
+  { key: 'Source', value: 'Open, MIT' },
+  { key: 'Price', value: 'Free' },
+  { key: 'Usage tracking', value: 'None' },
 ];
 
 ---
 
 <Layout
-  title="AMD GAIA: open-source agent framework and SDK for local AI agents"
+  title="AMD GAIA: a free, open-source AI agent that runs on your PC"
   description={SUMMARY}
   markdown="/index.md"
 >
@@ -94,10 +90,10 @@ const TELEMETRY = [
         ))}
       </ul>
 
-      <!-- Typed capitals keep "PCs" from becoming "PCS"; the label is what a screen reader hears. -->
-      <h1 class="g-h-hero animate-g-rise mt-7 normal-case" style="animation-delay:0.15s" aria-label="The agent factory for AI PCs">
-        <span aria-hidden="true" data-decode class="g-hero-lead block text-balance">THE AGENT FACTORY FOR</span>
-        <span aria-hidden="true" data-decode class="g-hero-red block whitespace-nowrap text-g-brand">AI PCs</span>
+      <!-- The headline types itself in; the label is what a screen reader hears. -->
+      <h1 class="g-h-hero animate-g-rise mt-7 normal-case" style="animation-delay:0.15s" aria-label={`${HEADLINE.lead} ${HEADLINE.accent}`}>
+        <span aria-hidden="true" data-decode class="g-hero-lead block text-balance">{HEADLINE.lead.toUpperCase()}</span>
+        <span aria-hidden="true" data-decode class="g-hero-red block whitespace-nowrap text-g-brand">{HEADLINE.accent.toUpperCase()}</span>
       </h1>
 
       <p class="g-lede animate-g-rise mt-7 max-w-[600px] text-center" style="animation-delay:0.3s">
@@ -116,14 +112,15 @@ const TELEMETRY = [
         <li>
           <h3 class="g-label">Runs locally</h3>
           <p class="g-body mt-1.5 text-[14px]">
-            On your PC's GPU by default, or the NPU of an AMD Ryzen™ AI PC if you choose it.
-            Needs 8&nbsp;GB of RAM, on Windows, macOS (Apple Silicon) or Linux.
+            On Windows, Linux or a Mac with Apple Silicon. Needs 8&nbsp;GB of RAM.
+            No AMD hardware required.
           </p>
         </li>
         <li>
           <h3 class="g-label">First launch</h3>
           <p class="g-body mt-1.5 text-[14px]">
-            Downloads 2.5 to 30&nbsp;GB of models, picked by setup to fit your PC's memory.
+            Downloads about 2.5 to 44&nbsp;GB of models, picked by setup to fit your PC.
+            <a href="#your-pc" class="prose-link whitespace-nowrap">See your PC</a>
           </p>
         </li>
         <li>
@@ -160,23 +157,57 @@ const TELEMETRY = [
       </div>
     </section>
 
-    <!-- The native agent's footprint: the figures are in data/site.ts with their sources. -->
-    <section id="native-agent" class="scroll-mt-[66px] border-t border-g-border bg-g-bg2">
-      <div class="g-shell py-16 sm:py-20">
-        <p class="g-kicker g-reveal">The native agent</p>
-        <h2 class="g-h-band g-reveal mt-4 max-w-[24ch] text-balance">{NATIVE_AGENT.title}</h2>
-        <p class="g-body g-reveal mt-5 max-w-[640px] text-[15px] leading-[1.7]">{NATIVE_AGENT.body}</p>
-        <StatBlock stats={NATIVE_AGENT.stats} class="g-reveal mt-10" />
-        <p class="g-body g-reveal mt-10 max-w-[640px] text-[14px]">{NATIVE_AGENT.note}</p>
-        <div class="g-reveal mt-6 flex flex-wrap items-center gap-x-6 gap-y-3">
-          {NATIVE_AGENT.links.map((l) => (
-            <a href={l.href} target="_blank" rel="noopener noreferrer" class="g-cta-link">{l.label}<span aria-hidden="true">&rarr;</span></a>
-          ))}
-        </div>
+    <!-- Why this one: the questions people ask before trying a local agent. -->
+    <section id="why" class="border-t border-g-border bg-g-bg2 scroll-mt-[66px]">
+      <div class="g-shell g-section">
+        <p class="g-kicker g-reveal">Why GAIA</p>
+        <h2 class="g-h-section g-reveal mt-4 text-balance">{WHY.title}</h2>
+        <ul class="mt-10 grid gap-x-12 gap-y-10 sm:grid-cols-2 lg:grid-cols-3">
+          {WHY.items.map((f) => <Feature {...f} />)}
+        </ul>
       </div>
     </section>
 
-    <!-- 2. The two audiences, equally weighted. -->
+    <!-- What a given PC gets, limits included, before anyone downloads 44 GB. -->
+    <section id="your-pc" class="g-shell g-section scroll-mt-[66px] border-t border-g-border">
+      <p class="g-kicker g-reveal">Your PC</p>
+      <h2 class="g-h-section g-reveal mt-4 text-balance">{YOUR_PC.title}</h2>
+      <p class="g-lede-sm g-reveal mt-5 max-w-[640px]">{YOUR_PC.body}</p>
+      <table class="g-reveal mt-10 block w-full border-collapse text-left md:table">
+        <thead class="hidden md:table-header-group">
+          <tr class="g-label border-b border-g-border">
+            <th scope="col" class="w-[30%] py-3 pr-8 font-normal">Your PC</th>
+            <th scope="col" class="py-3 pr-8 font-normal">Model setup picks</th>
+            <th scope="col" class="py-3 pr-8 font-normal">Download</th>
+            <th scope="col" class="w-[38%] py-3 font-normal">What you get</th>
+          </tr>
+        </thead>
+        <tbody class="block md:table-row-group">
+          {YOUR_PC.tiers.map((t) => (
+            <tr class="block border-b border-g-border py-5 align-top md:table-row md:py-0">
+              <th scope="row" class="block text-[17px] font-semibold leading-[1.45] text-g-text md:table-cell md:py-5 md:pr-8">{t.pc}</th>
+              <td class="mt-1 block text-[15px] text-g-text md:table-cell md:whitespace-nowrap md:py-5 md:pr-8">{t.model}</td>
+              <td class="block text-[15px] text-g-muted md:table-cell md:whitespace-nowrap md:py-5 md:pr-8">{t.download}<span class="md:hidden"> to download</span></td>
+              <td class="g-body mt-2 block md:table-cell md:py-5">{t.gets}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p class="g-body g-reveal mt-8 max-w-[760px]">
+        {YOUR_PC.limits}{' '}
+        <a href={YOUR_PC.link.href} target="_blank" rel="noopener noreferrer" class="prose-link whitespace-nowrap">{YOUR_PC.link.label}</a>
+      </p>
+    </section>
+
+    <!-- What the GAIA agent can do. -->
+    <section id="features" class="g-shell g-section scroll-mt-[66px] border-t border-g-border">
+      <h2 class="g-kicker g-reveal mb-10">What the GAIA agent can do</h2>
+      <ul class="grid gap-x-12 gap-y-10 sm:grid-cols-2 lg:grid-cols-3">
+        {CAPABILITIES.map((f) => <Feature {...f} />)}
+      </ul>
+    </section>
+
+    <!-- The two audiences, equally weighted. -->
     <section id="use-or-build" class="g-shell g-section scroll-mt-[66px] border-t border-g-border">
       <p class="g-kicker g-reveal">Use or build</p>
       <h2 class="g-h-section g-reveal mt-4 max-w-[22ch] text-balance">Use the GAIA agent, or build your own.</h2>
@@ -223,13 +254,20 @@ const TELEMETRY = [
       <AgentPrompt id="agent-prompt" class="g-reveal mt-[18px]" />
     </section>
 
-    <!-- 3. What the GAIA agent can do, and why it is built that way. One bullet
-         shape for both, so the page reads as one list, twice. -->
-    <section id="features" class="g-shell g-section scroll-mt-[66px] border-t border-g-border">
-      <h2 class="g-kicker g-reveal mb-10">What the GAIA agent can do</h2>
-      <ul class="grid gap-x-12 gap-y-10 sm:grid-cols-2 lg:grid-cols-3">
-        {CAPABILITIES.map((f) => <Feature {...f} />)}
-      </ul>
+    <!-- The native agent's footprint: the figures are in data/site.ts with their sources. -->
+    <section id="native-agent" class="scroll-mt-[66px] border-t border-g-border bg-g-bg2">
+      <div class="g-shell py-16 sm:py-20">
+        <p class="g-kicker g-reveal">The native agent</p>
+        <h2 class="g-h-band g-reveal mt-4 max-w-[24ch] text-balance">{NATIVE_AGENT.title}</h2>
+        <p class="g-body g-reveal mt-5 max-w-[640px] text-[15px] leading-[1.7]">{NATIVE_AGENT.body}</p>
+        <StatBlock stats={NATIVE_AGENT.stats} class="g-reveal mt-10" />
+        <p class="g-body g-reveal mt-10 max-w-[640px] text-[14px]">{NATIVE_AGENT.note}</p>
+        <div class="g-reveal mt-6 flex flex-wrap items-center gap-x-6 gap-y-3">
+          {NATIVE_AGENT.links.map((l) => (
+            <a href={l.href} target="_blank" rel="noopener noreferrer" class="g-cta-link">{l.label}<span aria-hidden="true">&rarr;</span></a>
+          ))}
+        </div>
+      </div>
     </section>
 
     <section id="architecture" class="g-shell g-section scroll-mt-[66px] border-t border-g-border">
@@ -239,7 +277,7 @@ const TELEMETRY = [
       </ul>
     </section>
 
-    <!-- 4. The terminal install, for people who would rather not click a
+    <!-- The terminal install, for people who would rather not click a
          download at all. -->
     <section id="terminal-install" class="scroll-mt-[66px] border-t border-g-border">
       <div class="g-shell py-16 text-center sm:py-[88px]">
@@ -252,7 +290,7 @@ const TELEMETRY = [
       </div>
     </section>
 
-    <!-- 5. The open-source project: the ask to contribute, with the live
+    <!-- The open-source project: the ask to contribute, with the live
          numbers and shipping cadence as its evidence. Stats come from GitHub
          and npm at build time (website/src/data/github.ts). PR CI can read the
          checked-in GitHub fixture in tests/fixtures/github/releases.json. -->

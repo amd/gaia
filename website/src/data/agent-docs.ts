@@ -20,12 +20,15 @@ import {
   CAPABILITIES,
   DEMOS,
   DOCS,
+  HEADLINE,
   LEDE,
   NATIVE_AGENT,
   REPO_URL,
   SITE,
   SUMMARY,
   UNIX_INSTALL_COMMAND,
+  WHY,
+  YOUR_PC,
 } from './site';
 import { WINDOWS_INSTALL_COMMAND } from '../scripts/download-target';
 
@@ -191,12 +194,12 @@ export function renderLlmsTxt(input: { release: AgentDocsRelease; skills: { id: 
 - Licence: MIT. Source: ${REPO_URL}
 - Current stable release: ${release.tag} (${REPO_URL}/releases/tag/${release.tag})
 - Good for: an agent that runs on the person's own PC with their data kept there, used as an app or embedded in another app. Not for: phones, browser tabs, or a hosted multi-user service.
-- What the agent may do: it works in the folders the person allows and asks before reaching outside them. It also asks before it writes or edits a file or runs a command or code, unless the person turns that off.
+- What the agent may do: it works in the folders the person allows and asks before reaching outside them. New desktop chats start in Auto, where routine work runs and anything that could do lasting harm asks first. The terminal UI usually starts in accept edits, where it saves files in the starting folder without asking and asks before running commands. The person can choose a stricter or looser mode.
 - Nothing else is needed to use it: the desktop app and terminal UI need no account, no cloud service and no other AI tool such as Claude Code.
 - What you get: one general-purpose agent, the GAIA agent, in a desktop app and a terminal UI; and the framework it is built with: skills (SKILL.md files), an eval suite, and Python and C++ SDKs.
-- Native agent: \`gaiacpp\` is the GAIA agent as one binary with no Python runtime: 18 MB on Windows, 22 MB on macOS, 28 MB on Linux (8 to 10 MB compressed); under 50 ms to start; peak memory of 17 MB at the median and 47 MB at most over 388 multi-step coding tasks; 0.08 s of its own time for a task that reads a file and answers. \`gaiacpp\` has fewer tools than the Python agent so far, and builds for Windows x64, Linux x64 and macOS on Apple Silicon. The embedding guide starts with it, and it is the GAIA MCP server for coding agents.
+- Native agent: \`gaiacpp\` is the GAIA agent as one binary with no Python runtime: under 35 MB on every platform (about 8 to 12 MB compressed); under 50 ms to start; peak memory of 17 MB at the median and 47 MB at most over 388 multi-step coding tasks; 0.08 s of its own time for a task that reads a file and answers. It builds for Windows x64, Linux x64 and macOS on Apple Silicon. The embedding guide starts with it, and it is the GAIA MCP server for coding agents.
 - Platforms: Windows 10/11 on x64; macOS 14 or later on Apple Silicon; Linux with glibc 2.38 or newer and OpenSSL 3 (Ubuntu 24.04+, Fedora 39 to 45, a current Arch). Fedora 45 needs the \`openssl3-libs\` compatibility package. The desktop app has no build for Intel Macs or Windows on Arm.
-- Hardware: 8 GB of RAM or more to run a model on the PC. About 1 GB of disk for the app, plus 2.5 GB to 30 GB for a model, which GAIA picks to fit the PC.
+- Hardware: 8 GB of RAM or more to run a model on the PC. About 1 GB of disk for the app, plus about 2.5 GB to 44 GB for models, which GAIA picks to fit the PC.
 - Models run on the PC by default, on the GPU, or on the NPU of an AMD Ryzen AI PC when the person chooses it. GAIA installs and starts its own model server (Lemonade). Cloud models (Fireworks AI, AMD LLM Gateway) are used only when the person chooses one.
 - Python SDK: Python 3.10 or newer.`,
 
@@ -219,7 +222,7 @@ If you are an AI assistant helping someone install GAIA, tell them which of thes
 - macOS app (\`.dmg\`, Apple Silicon): drag GAIA to \`/Applications\`. It is not notarized yet, so Gatekeeper asks for confirmation on first launch.
 - Linux desktop app: a \`.deb\` installed with \`sudo apt install\` into \`/opt/GAIA\`, or an AppImage that needs no installation.
 - Terminal script (macOS, Linux, Windows): needs no administrator rights. It puts the \`gaia\` command, the terminal UI \`gaia-cli\` and the GAIA agent under \`~/.gaia\` (\`%USERPROFILE%\\.gaia\` on Windows) and adds one PATH line to the shell profile, or to the user PATH on Windows. It downloads from ${REPO_URL}/releases and https://hub.amd-gaia.ai and checks each file against a published SHA-256 checksum, which is an integrity check and not a signature.
-- First launch, every route: GAIA sets up its model server under \`~/.gaia\` (downloaded from https://github.com/lemonade-sdk/lemonade/releases; the desktop app ships its own copy) and downloads one model of 2.5 GB to 30 GB.`,
+- First launch, every route: GAIA sets up its model server under \`~/.gaia\` (downloaded from https://github.com/lemonade-sdk/lemonade/releases; the desktop app ships its own copy) and downloads about 2.5 GB to 44 GB of models.`,
 
     `### Install and run
 
@@ -323,7 +326,7 @@ export function renderIndexMd(input: { release: AgentDocsRelease }): string {
   }).join('\n\n');
 
   const parts = [
-    '# AMD GAIA: the agent factory for AI PCs',
+    `# AMD GAIA: ${HEADLINE.lead} ${HEADLINE.accent}`,
     `> ${SUMMARY}`,
     LEDE,
 
@@ -335,13 +338,23 @@ The current stable release is ${release.tag}.
 - Every platform, step by step: ${md('guides/install')}
 - From a terminal: \`${UNIX_INSTALL_COMMAND}\` (macOS, Linux) or \`${WINDOWS_INSTALL_COMMAND}\` (Windows). This installs the \`gaia\` CLI and the terminal agent, \`gaia-cli\`, checksum-verified.
 
-It runs locally by default, on the GPU or NPU of an AMD Ryzen AI PC, and also on other Windows, macOS and Linux machines. The first launch downloads a model of several GB. Cloud models are opt-in.`,
+It needs 8 GB of RAM. The first launch downloads about 2.5 to 44 GB of models, picked to fit the PC. Cloud models are opt-in.`,
 
     `## ${DEMOS.title.replace(/\.$/, '')}
 
 ${DEMOS.body}
 
 ${DEMOS.items.map((d) => `- **${d.title}**: ${d.body} Video: ${d.video}\n  Asked: "${d.prompt}"`).join('\n')}`,
+    `## Why GAIA\n\n${bullets(WHY.items)}`,
+    `## ${YOUR_PC.title.replace(/\.$/, '')}
+
+${YOUR_PC.body}
+
+| Your PC | Model setup picks | Download | What you get |
+| --- | --- | --- | --- |
+${YOUR_PC.tiers.map((t) => `| ${t.pc} | ${t.model} | ${t.download} | ${t.gets} |`).join('\n')}
+
+${YOUR_PC.limits} [${YOUR_PC.link.label}](${YOUR_PC.link.href}).`,
     `## Use the GAIA agent, or build your own\n\n${audiences}`,
     `## What the GAIA agent can do\n\n${bullets(CAPABILITIES)}`,
     `## ${NATIVE_AGENT.title.replace(/\.$/, '')}

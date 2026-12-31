@@ -9,21 +9,23 @@ export const SITE = 'https://amd-gaia.ai';
 export const DOCS = `${SITE}/docs`;
 export const REPO_URL = 'https://github.com/amd/gaia';
 
-// The one description of GAIA. The README opens with the same sentence, and
-// setup.py and the docs landing page carry a shorter form of it.
+// The one description of GAIA. The README opens with it and repeats WHY and
+// YOUR_PC below; readme.test.ts fails when the two differ.
 export const SUMMARY =
-  "GAIA is AMD's open-source (MIT) agent framework and harness, with Python and C++ SDKs, " +
-  'for building, running and embedding local AI agents. Its native agent, gaiacpp, is one 18 to 28 MB ' +
-  'binary that typically uses under 30 MB of memory. It runs models on your own PC by default, on ' +
-  'Windows, macOS (Apple Silicon) and Linux, is tuned for AMD Ryzen AI PCs, and can use ' +
-  'cloud models when you opt in.';
+  'GAIA is a free, open-source (MIT) AI agent from AMD that runs on your own PC. It works with your ' +
+  'files, documents, code and the web, in a desktop app or a terminal, on Windows, macOS (Apple Silicon) ' +
+  'and Linux. Models run locally by default, and cloud models are opt-in. Its engine, gaiacpp, is one ' +
+  'program of under 35 MB that you can embed in your own app, and Python and C++ SDKs let you build your ' +
+  'own agents.';
+
+// The headline, split where the page changes color. The Markdown copy joins the two.
+export const HEADLINE = { lead: 'An AI agent that runs on', accent: 'your PC' };
 
 // The hero's second line. It names no other AI tool: a mention of one reads as
 // something the app needs.
 export const LEDE =
-  'GAIA is a free, open-source local AI agent: it runs on your own PC. It works with your files, ' +
-  'your documents and the web, and what you give it stays on your machine by default. ' +
-  'No account and no other AI tool needed.';
+  'Give it your files, documents, code or a question for the web. It does the work on your own PC, ' +
+  'and what you give it stays there by default. No account and no other AI tool needed.';
 
 export const UNIX_INSTALL_COMMAND = 'curl -fsSL https://amd-gaia.ai/install.sh | sh';
 
@@ -85,7 +87,7 @@ export const AUDIENCES: Audience[] = [
   {
     id: 'build',
     title: 'Build with GAIA',
-    lede: 'Make your own agent, or put one inside your app, with the tools that built the GAIA agent.',
+    lede: 'Make your own agent, or put one inside your app, with the skills, tests and SDKs that built the GAIA agent.',
     paths: [
       {
         title: 'Skills',
@@ -101,7 +103,7 @@ export const AUDIENCES: Audience[] = [
       },
       {
         title: 'Embed it in your own app',
-        body: 'Run gaiacpp, the native agent, beside your app and call it from any OpenAI client or over MCP. It adds a few megabytes to your download.',
+        body: 'Run gaiacpp, the native agent, beside your app and call it from any OpenAI client or over MCP. It adds about 10 MB to your download.',
         code: 'gaiacpp serve --server-key-env SERVE_KEY',
         href: `${DOCS}/guides/embed`,
       },
@@ -115,10 +117,84 @@ export interface Bullet {
   link?: { label: string; href: string; emoji?: string };
 }
 
+// Why someone would pick GAIA, in the order people ask: will it run here, is it
+// a chore to set up, where does my work go, how much does it nag, what does it
+// cost me. Each line has to hold for a default install, and names its limit.
+export const WHY = {
+  title: 'Your work stays with you.',
+  items: [
+    {
+      title: 'Runs on the PC you have',
+      body: 'Windows, Linux or an Apple Silicon Mac, from 8 GB of RAM. You do not need an AMD processor or an NPU. If you have a Ryzen™ AI PC, GAIA can use its NPU too.',
+    },
+    {
+      title: 'Sets itself up',
+      body: 'No model server to configure and no API key to find. Setup picks a model that fits your memory, downloads it and starts it.',
+    },
+    {
+      title: 'Private by default',
+      body: 'No account and no usage tracking. With a local model, your chats and documents stay on your PC, and once set up, GAIA works without a connection, apart from the web, mail and calendar. One setting blocks cloud models entirely.',
+    },
+    {
+      title: 'Asks when it matters',
+      body: 'In the desktop app, routine work just runs. Anything that could do lasting harm stops and asks, and says why. Pick a stricter or looser mode at any time.',
+    },
+    {
+      title: 'No meter running',
+      body: 'A local model has no message limit, no subscription and no price per word. Leave it on a long job without watching a bill.',
+    },
+    {
+      title: 'Yours to open up',
+      body: 'MIT-licensed and developed in public. Read how it works, change it, teach it new skills or put it inside your own app.',
+    },
+  ] as Bullet[],
+};
+
+export interface PcTier {
+  pc: string;
+  model: string;
+  download: string;
+  gets: string;
+}
+
+// What setup picks, from docs/reference/cli.mdx "Choosing models" and the
+// download sizes in docs/guides/install.mdx. What starts switched off comes
+// from src/gaia/harness_modes.json.
+export const YOUR_PC = {
+  title: 'What to expect on your PC.',
+  body:
+    'Setup picks the model for you, and you can change it. A graphics card with its own memory can change the pick.',
+  tiers: [
+    {
+      pc: '8 to 16 GB of RAM',
+      model: 'Qwen3.5 2B',
+      download: 'About 2.5 GB',
+      gets: 'Chat, files, code and the web. Good for short, simple jobs. Memory and document search start switched off.',
+    },
+    {
+      pc: '24 GB of RAM or more',
+      model: 'Gemma 4 E4B',
+      download: 'About 6 GB',
+      gets: 'Adds answers from your documents, pictures it can read, memory and skills.',
+    },
+    {
+      pc: '64 GB or more with a large integrated GPU, such as Ryzen™ AI Max, or a 48 GB graphics card',
+      model: 'Qwen4 35B',
+      download: 'About 44 GB',
+      gets: 'Adds mail, calendar and spreadsheets, and suits longer jobs, like the two in the videos.',
+    },
+  ] as PcTier[],
+  limits:
+    'A model on your PC is usually slower and less capable than the largest cloud models, and small models make more mistakes, ' +
+    'so check answers that matter. For a harder job you can choose a cloud model with your own key. Your chat then goes to that ' +
+    'provider, and GAIA only switches when you do.',
+  link: { label: 'Local and cloud models', href: `${DOCS}/guides/ai-providers` },
+};
+
 // What the agent does in both apps, each with the limit that applies to it:
 // Light mode (16 GB of RAM or less, local model) keeps chat, files, code, the
-// shell and the web but not document search; automations deliver through
-// Discord; mail, calendar and spreadsheets are withheld on the compact model
+// shell and the web but not document search; automations deliver to the
+// desktop app, and to Discord once connected; mail, calendar and spreadsheets are withheld on the compact model
 // tier (Gemma E4B, the small Qwen3.5 models).
 export const CAPABILITIES: Bullet[] = [
   {
@@ -135,37 +211,26 @@ export const CAPABILITIES: Bullet[] = [
   },
   {
     title: 'Works while you are away',
-    body: 'Reminders, alerts and scheduled summaries it runs on its own and sends you on Discord. Pause or remove any of them.',
+    body: 'Reminders, alerts and scheduled summaries arrive in the desktop app, and on Discord if you connect it. Your PC has to be on.',
   },
   {
     title: 'More with a larger model',
     body: 'Mail, calendar and spreadsheets work with a large local model or a cloud model.',
   },
   {
-    title: 'Asks before it acts',
-    body: 'Writing a file, editing one, running a command or running code waits for your yes until you decide otherwise.',
+    title: 'Shows its work',
+    body: 'Every step it takes is listed as it runs, so you can see what it read, changed and ran.',
   },
 ];
 
-// Why it is built this way. Every line is a real property of the system: the
-// GPU and opt-in NPU path through Lemonade, the Light/Balanced/Full modes
-// chosen from installed RAM, the Local/Cloud run mode and the local_ai_only
-// policy, runtime-loaded signed skills, the shared tool-mixin registry, and
-// the gaiacpp harness. Its memory figures are the agent's own peak_rss_mb over
-// 388 benchmark trials on Linux; docs/cpp/gaia-agent.mdx states the same ones.
+// How it is built. Every line is a real property of the system: the GPU and
+// opt-in NPU path through Lemonade, runtime-loaded signed skills, and the
+// shared tool-mixin registry.
 export const ARCHITECTURE: Bullet[] = [
   {
     title: 'Your PC does the work',
-    body: 'Models run on the GPU, or on the NPU of a Ryzen™ AI 300-series or newer PC when you choose it, served locally by',
+    body: 'Models run on your GPU, or on the NPU of a Ryzen™ AI 300-series or newer PC when you choose it, served locally by',
     link: { label: 'Lemonade', href: 'https://lemonade-server.ai/', emoji: '🍋' },
-  },
-  {
-    title: 'Sized to your PC',
-    body: 'Setup picks a model and how much of the agent runs to fit your memory, from 8 GB of RAM up. You can change either.',
-  },
-  {
-    title: 'Local or cloud, your call',
-    body: 'One control switches between a model on your PC and a cloud one, and one setting blocks cloud entirely. Never a silent fallback.',
   },
   {
     title: 'Skills, not more installs',
@@ -174,11 +239,6 @@ export const ARCHITECTURE: Bullet[] = [
   {
     title: 'Tools snap together',
     body: 'Files, web, SQL and search: one set every agent composes by name.',
-  },
-  {
-    title: 'A native agent',
-    body: 'One small native program with no Python, in the desktop app, the terminal or your own app. Fewer tools than the Python agent so far. See',
-    link: { label: 'gaiacpp', href: `${DOCS}/cpp/gaia-agent` },
   },
 ];
 
@@ -194,7 +254,7 @@ export interface Demo {
 // Filmed on GAIA v0.28.2 with Qwen4-35B-A3B on a Strix Halo PC (128 GB); waiting is sped up and labelled in the videos.
 export const DEMOS = {
   title: 'Ask in plain words. Watch it work.',
-  body: 'Two real jobs, done by a model running on one PC. Waiting is sped up, and the videos say by how much.',
+  body: 'Two real jobs, done by a local model (Qwen4 35B) on one Ryzen™ AI Max PC with 128 GB of memory. Waiting is sped up, and the videos say by how much.',
   items: [
     {
       title: 'A solar system you can fly through',
@@ -220,24 +280,27 @@ export interface Stat {
   label: string;
 }
 
-// gaiacpp's own figures. Sizes are the v0.28.2 release files; memory is the
-// agent's peak_rss_mb over 388 benchmark trials on Linux, the figures
-// docs/cpp/gaia-agent.mdx states; start-up is launch to answering an MCP tools/list on Windows, warm;
-// the one-task time is gaiacpp -p against a model server that replies at once (docs/guides/embed.mdx).
+// gaiacpp's own figures. The size covers every platform's release file (the
+// largest, Linux, is 32 MB in v0.28.3); memory is the agent's peak_rss_mb over
+// 388 benchmark trials on Linux, the figures docs/cpp/gaia-agent.mdx states;
+// start-up is launch to answering an MCP tools/list on Windows, warm; the
+// one-task time is gaiacpp -p against a model server that replies at once
+// (docs/guides/embed.mdx).
 export const NATIVE_AGENT = {
-  title: 'gaiacpp: the whole agent in 18 to 28 MB.',
+  title: 'gaiacpp: the whole agent in under 35 MB.',
   body:
     'gaiacpp is the GAIA agent as one native program: files, shell, code, documents, web search and memory, ' +
-    'with no Python runtime. The model runs separately, so the agent stays this small on any PC.',
+    'with no Python runtime. The memory it saves goes to your model and your other apps. The model and the ' +
+    'desktop window run separately and need their own.',
   stats: [
-    { value: '18 MB', label: 'Binary on Windows (8 MB zipped)' },
+    { value: '< 35 MB', label: 'The whole engine, on any platform' },
     { value: '50 ms', label: 'To start and list its tools' },
     { value: '17 MB', label: 'Median peak memory' },
     { value: '47 MB', label: 'Most it used in 388 tasks' },
   ] as Stat[],
   note:
     'A task that reads a file and answers takes it 0.08 s of its own time; the rest is the model. ' +
-    'Choose gaiacpp in the desktop app under Settings › Agent & model, or with /agent gaiacpp in the terminal.',
+    'Run it by itself in a terminal or a script, or put it inside your own app.',
   links: [
     { label: 'Embed it in your app', href: `${DOCS}/guides/embed` },
     { label: 'gaiacpp guide', href: `${DOCS}/cpp/gaia-agent` },
