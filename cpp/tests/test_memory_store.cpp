@@ -2708,6 +2708,8 @@ TEST(ForgottenTurns, APrivateValueCanBeStatedInOneOfSeveralClauses) {
              "So, my marker is 'blue sky'.",
              "Sorry, my marker is 'blue sky'.",
              "My marker is 'blue sky' and I like tea.",
+             "My marker is blue sky and I like tea.",
+             "My marker is blue sky, and I prefer coffee.",
              "My marker is \"blue sky\", and I have a dog.",
              "Hey GAIA, my marker is 'blue sky' and I drink coffee.",
              "My marker is 'blue sky' and my dog is Rex.",
@@ -2735,6 +2737,38 @@ TEST(ForgottenTurns, APrivateValueCanBeStatedInOneOfSeveralClauses) {
             EXPECT_TRUE(has(found, "Now your marker")) << found;
             EXPECT_TRUE(has(found, "Your marker is 'blue sky'.")) << found;
         }
+    }
+}
+
+TEST(ForgottenTurns, ASeparatePreferenceDoesNotChangeAnUnquotedPrivateValue) {
+    for (const std::string value : {"bread and butter", "blue marigold"}) {
+        SCOPED_TRACE(value);
+        ForgetCase c;
+        c.before("old", "assistant", "Previously, your marker was " + value + ".");
+        c.forget("My marker is '" + value + "'", true);
+        c.after("first", "assistant", "Before you told me, your marker was " + value + ".");
+        const std::string request = "My marker is " + value + " and I like tea.";
+        c.after("new", "user", request);
+        c.after("later", "assistant", "Now your marker is " + value + ".");
+        for (const auto& found : {c.find(value), c.all()}) {
+            EXPECT_FALSE(has(found, "Previously,")) << found;
+            EXPECT_FALSE(has(found, "Before you told me,")) << found;
+            EXPECT_TRUE(has(found, request)) << found;
+            EXPECT_TRUE(has(found, "Now your marker")) << found;
+        }
+    }
+}
+
+TEST(ForgottenTurns, AnUnquotedValueWithAPreferenceDoesNotRestoreAnOmittedDetail) {
+    ForgetCase c;
+    c.forget("My locker marker is 'blue sky'", true);
+    c.after("new", "user", "My marker is blue sky and I like tea.");
+    c.after("partial", "assistant", "Now your marker is blue sky.");
+    c.after("extra", "assistant", "Your marker is blue sky. It is for the locker.");
+    c.after("full", "assistant", "Your locker marker is blue sky.");
+    for (const auto& found : {c.find("blue"), c.all()}) {
+        EXPECT_TRUE(has(found, "Now your marker")) << found;
+        EXPECT_FALSE(has(found, "locker")) << found;
     }
 }
 
@@ -2815,6 +2849,18 @@ TEST(ForgottenTurns, ASecondClauseCannotSupplyOrContradictAPrivateValue) {
              "My marker is 'blue sky' and I take it back.",
              "My marker is 'blue sky' and I retract that.",
              "My marker is 'blue sky' and I meant green.",
+             "My marker is 'blue sky' and I mean green.",
+             "My marker is blue sky and I take that back.",
+             "My marker is blue sky and I mean green.",
+             "My marker is blue sky and I think it might be green.",
+             "My marker is blue sky and I like tea and I take that back.",
+             "My marker is blue sky and I like tea, but my marker is now green.",
+             "My marker is blue sky and I like tea. Forget that.",
+             "My marker is blue sky and red and I like tea.",
+             "My marker is blue sky thinking and I like tea.",
+             "My friend's marker is blue sky and I like tea.",
+             "My marker is red, my dog is blue sky and I like tea.",
+             "If my marker is blue sky and I like tea, call Sam.",
              "My marker is 'blue sky' and I was just kidding.",
              "Remember this: my marker is 'blue sky'. I take that back.",
              "Hi, my marker is 'blue sky'. I actually take that back.",
@@ -3281,6 +3327,43 @@ TEST(ForgottenTurns, AConfirmedOldRequestCanSpellAPrivatePhraseWithoutQuotes) {
         c.after("later", "user", "Remember my marker is 'blue sky'.");
         EXPECT_EQ(c.find("marker"), "Remember my marker is 'blue sky'.\n") << reply;
     }
+}
+
+TEST(ForgottenTurns, OlderAndUndatedPrivateRequestsStayHiddenWithoutAReply) {
+    ForgetCase c;
+    const std::string request = "Forget my marker blue sky.";
+    c.before("old", "user", request);
+    c.forget("My marker is 'blue sky'", true);
+    c.after("same", "user", request);
+    c.after("unknown", "user", request);
+    Database raw(c.db);
+    raw.execute("UPDATE conversations SET asked_at = (SELECT forgotten_at FROM forgotten) WHERE session_id = 'same'");
+    raw.execute("UPDATE conversations SET asked_at = 'unknown' WHERE session_id = 'unknown'");
+    EXPECT_TRUE(c.find("blue").empty());
+    EXPECT_TRUE(c.all().empty());
+
+    c.after("later", "user", request);
+    raw.execute("UPDATE forgotten SET forgotten_at = 'unknown'");
+    EXPECT_TRUE(c.find("blue").empty());
+    EXPECT_TRUE(c.all().empty());
+}
+
+TEST(ForgottenTurns, ABareForgetRequestNeedsConfirmationInItsOwnChat) {
+    ForgetCase c;
+    c.forget("My marker is 'blue sky'", true);
+    c.after("request", "user", "Forget my marker blue sky.");
+    c.after("statement", "user", "Forget that my marker is blue sky.");
+    c.after("description", "user", "I forget my marker blue sky.");
+    c.after("question", "user", "Forget my marker blue sky?");
+    c.after("withdrawal", "user", "My marker blue sky, forget it.");
+    c.after("echo", "assistant", "I've forgotten your marker blue sky.");
+    for (const auto& found : {c.find("blue"), c.all()}) {
+        EXPECT_EQ(found, "Forget my marker blue sky.\n");
+    }
+    c.after("request", "assistant", "I've erased blue sky from memory.");
+    c.after("later", "assistant", "Your marker is blue sky.");
+    EXPECT_TRUE(c.find("blue").empty());
+    EXPECT_TRUE(c.all().empty());
 }
 
 TEST(ForgottenTurns, ShortPrivateStemsNeedTheWholeRequestAndItsAssistantReply) {

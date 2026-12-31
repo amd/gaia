@@ -1861,10 +1861,16 @@ private:
         });
     }
 
+    static const std::regex& firstPersonClause() {
+        static const std::regex clause = detail::longTextRegex(
+            R"((?:\s+and\s+|[,;]\s*(?:and\s+)?)(?=I\s+[\w-]+\s+\S))", std::regex::icase);
+        return clause;
+    }
+
     // Recover a value only when its words occur together. A blue marker
     // used to draw a sky does not tell us the marker is "blue sky".
     std::set<PrivateValue> privateValues(const Fact& fact, const ConversationTurn& turn, const std::string& line,
-                                         const Stems& words) {
+                                         const Stems& words, bool afterForget) {
         static const std::string breaks = " \t\r\n,.!?;:='\"*`";
         static const std::regex relation = detail::longTextRegex(
             R"(\b(?:is|was|are|were|called|named)\b|[:=])", std::regex::icase);
@@ -1895,6 +1901,7 @@ private:
                 return !low.compare(start, n, word, 1, n);
             });
             if (!begins) continue;
+            const bool quoted = start && (low[start - 1] == '\'' || low[start - 1] == '"');
             size_t at = start;
             std::optional<PrivateValue> match;
             for (size_t left = fact.stems.size() + 1; left && at < low.size(); --left) {
@@ -1917,8 +1924,15 @@ private:
                     if (!before || before->sentences.empty()) continue;
                     subject = shared(fact, before->sentences.back());
                     fromQuestion = before->userQuestion;
-                } else if (!linked && !onlyValue(parts, words)) {
-                    continue;
+                } else if (!linked) {
+                    if (!onlyValue(parts, words)) continue;
+                    // "Forget" shares a stem with the acknowledgment "forgotten".
+                    // Only a later command starting with "forget" can wait
+                    // for a reply in oldForgetExchange. Keep older and undated
+                    // values hidden, including statements like "I forget ...".
+                    static const std::regex command = detail::longTextRegex(R"(^\s*forget\b)", std::regex::icase);
+                    if (afterForget && turn.role == "user" && std::regex_search(line, command) &&
+                        MemoryStore::asksToForget(line)) continue;
                 }
                 if (subject.empty()) continue;
                 const auto together = joined(subject, value);
@@ -1936,22 +1950,28 @@ private:
                 }
                 // Stop words in the next clause ("and I ...") can otherwise
                 // extend the matched literal without adding a single stem.
-                if (match && start && stop < low.size() && low[start - 1] == low[stop] &&
-                    (low[stop] == '\'' || low[stop] == '"') &&
-                    (stop + 1 == low.size() || breaks.find(low[stop + 1]) != std::string::npos)) break;
+                if (!match) continue;
+                if (quoted) {
+                    if (stop < low.size() && low[start - 1] == low[stop] &&
+                        (stop + 1 == low.size() || breaks.find(low[stop + 1]) != std::string::npos)) break;
+                } else if (std::regex_search(low.cbegin() + stop, low.cend(), firstPersonClause(),
+                                             std::regex_constants::match_continuous)) {
+                    break;
+                }
             }
             if (match) matches.insert(std::move(*match));
         }
         return matches;
     }
 
-    // Split only at a new assertion outside the value. "And red" could
-    // extend a value, and "and my dog is Rex" could be part of a quote.
+    // Without a closing quote, split only at a clear new assertion such
+    // as "and I like tea". Keep "bread and butter" and "and I mean ..."
+    // together with the value. A quoted value can itself contain "and I".
     static std::smatch nextStatement(std::string::const_iterator first, std::string::const_iterator last) {
         static const std::regex token = detail::longTextRegex(
             R"((\B'|'\B|["\x60]|“|”)|(?:[,;]\s*(?:and\s+)?|\band\s+|\bbut\s+(?=(?:my|our)\s+)))"
             R"((?=(?:(?:my|our)\s+[^,;:!?=]{1,96}?(?:\s+(?:is|are)|(?:'|’)s(?=\s+['"]))|)"
-            R"(I\s+[\w-]+\s+(?:in|at|from))\s+\S))",
+            R"(I\s+(?:like|love|enjoy|prefer|drink|[\w-]+\s+(?:in|at|from)))\s+\S))",
             std::regex::icase);
         std::string quote;
         for (std::sregex_iterator i(first, last, token), end; i != end; ++i) {
@@ -1960,11 +1980,8 @@ private:
                 if (quote.empty()) quote = mark == "“" ? "”" : mark;
                 else if (mark == quote) {
                     quote.clear();
-                    // A closed quote separates the value from "and I like tea".
-                    static const std::regex another = detail::longTextRegex(
-                        R"((?:\s+and\s+|[,;]\s*(?:and\s+)?)(?=I\s+[\w-]+\s+\S))", std::regex::icase);
                     std::smatch next;
-                    if (std::regex_search((*i)[0].second, last, next, another,
+                    if (std::regex_search((*i)[0].second, last, next, firstPersonClause(),
                                           std::regex_constants::match_continuous)) return next;
                 }
             } else if (quote.empty()) {
@@ -2015,7 +2032,7 @@ private:
             if (!direct && subject.empty() && (next.empty() || !std::regex_match(first, next[0].first, location))) break;
             static const std::regex correction = detail::longTextRegex(
                 R"(\bI\s+(?:(?:actually|now|really|just)\s+)?(?:retract|withdraw|)"
-                R"(recant|revoke|meant|lied|changed?\s+my\s+mind|guess|suppose|think|doubt|heard|)"
+                R"(recant|revoke|mean|meant|lied|changed?\s+my\s+mind|guess|suppose|think|doubt|heard|)"
                 R"((?:am|was)\s+(?:(?:only|just)\s+)?(?:wrong|joking|kidding|mistaken))\b)", std::regex::icase);
             if (!direct) {
                 const auto end = next.empty() ? line.cend() : next[0].first;
@@ -2104,18 +2121,19 @@ private:
     // A reply can split a private fact over several sentences.
     std::optional<bool> hidePrivate(Fact& fact, const ConversationTurn& turn,
                                     const std::optional<std::int64_t>& said) {
+        const bool afterForget = said && fact.at && *said > *fact.at;
         bool matched = false;
         Stems again, stated, other;
         for (const auto& line : sentences(turn.content)) {
             const auto plain = comparedStems(line);
-            const auto values = privateValues(fact, turn, line, plain);
+            const auto values = privateValues(fact, turn, line, plain, afterForget);
             auto words = shared(fact, plain);
             if (line.find('\'') != std::string::npos) words = joined(words, shared(fact, comparedStems(line, true)));
             if (values.empty()) {
                 other = joined(other, words);
                 continue;
             }
-            if (!said || !fact.at || *said <= *fact.at) return true;
+            if (!afterForget) return true;
             const Position here{*said, turn.id};
             if (!matched) again = toldAgain(fact, here);
             matched = true;
