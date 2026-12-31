@@ -405,6 +405,7 @@ def report(
             "set": which,
             "attempts_per_task": 1,
             "budget_usd": None,
+            "spent_usd": None,
             "isolation": isolation,
         },
         tasks=tasks,

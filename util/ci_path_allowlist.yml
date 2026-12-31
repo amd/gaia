@@ -19,6 +19,16 @@ dependencies:
       every import, which test_unit.yml's unit and import-every-module jobs
       catch; they trigger on all of src/**.
 
+  eval_terminal_bench.yml:
+    .github/actions/setup-venv/action.yml: &release_lane >-
+      Only the scored jobs install GAIA, and they never run on a pull
+      request. The pull request check uses plain Python and Harbor.
+    setup.py: *release_lane
+    pyproject.toml: *release_lane
+    src/gaia/version.py: >-
+      The stand-in model server only reads the pinned Lemonade version to
+      report it. The check doesn't depend on its value.
+
   test_agent_ui_setup_hw.yml:
     src/gaia/apps/webui/**: >-
       A real model download on a fresh Strix Halo, hours of a scarce

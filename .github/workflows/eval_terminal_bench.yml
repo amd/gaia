@@ -62,7 +62,7 @@ on:
         default: ''
         type: string
       attach:
-        description: 'Attach the results to the release (not for a commit)'
+        description: 'Attach the results to the release. Needs BENCHMARK_RESULTS_PUBLIC'
         required: false
         default: false
         type: boolean
@@ -75,6 +75,14 @@ on:
       - 'util/model_relay.py'
       - 'util/benchmark_results.py'
       - 'util/benchmark_release.py'
+      - 'util/benchmark_setup.py'
+      - 'util/eval_tag_gate.py'
+      - 'util/fetch_ci_gaiacpp.py'
+      - 'util/release_tag.py'
+      - 'util/swebench_model_preflight.py'
+      - 'src/gaia/llm/pricing.py'
+      - 'installer/headless/fake_model_server.py'
+      - 'tests/fixtures/terminal_bench/stand_in_model.json'
 
 permissions:
   contents: read
@@ -134,6 +142,12 @@ jobs:
           args=(resolve --benchmark terminal-bench --binary "$BINARY" --version "$VERSION")
           if [ "$AUTOMATIC" = "true" ]; then args+=(--automatic); fi
           python util/benchmark_release.py "${args[@]}"
+
+      - name: Require that results may be public
+        if: ${{ inputs.attach && vars.BENCHMARK_RESULTS_PUBLIC != 'true' }}
+        run: |
+          echo "::error title=Results are not public::attach puts the result on the public release. A maintainer turns that on with: gh variable set BENCHMARK_RESULTS_PUBLIC --body true --repo $GITHUB_REPOSITORY. Or run this again without attach."
+          exit 1
 
       - name: Require the Fireworks key
         if: steps.release.outputs.run == 'true' && inputs.model != 'qwen4'
@@ -520,7 +534,7 @@ jobs:
   attach:
     name: Attach the results to the release
     needs: [plan, report]
-    if: ${{ !cancelled() && needs.report.result == 'success' && needs.plan.outputs.lane == 'cloud' && (inputs.attach || (github.event_name == 'workflow_run' && vars.BENCHMARK_RESULTS_PUBLIC == 'true')) }}
+    if: ${{ !cancelled() && needs.report.result == 'success' && needs.plan.outputs.lane == 'cloud' && vars.BENCHMARK_RESULTS_PUBLIC == 'true' && (github.event_name == 'workflow_run' || inputs.attach) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

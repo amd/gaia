@@ -91,7 +91,7 @@ KEYS = {
     "release": "tag version kind commit",
     "agent": "name version sha256 flags",
     "model": "id provider runs_on judge",
-    "run": "url started_at finished_at set attempts_per_task budget_usd isolation",
+    "run": "url started_at finished_at set attempts_per_task budget_usd spent_usd isolation",
     "setup": " ".join(SETUP) + " missing",
     **SETUP,
     "missing": " ".join(f"{p}.{k}" for p, v in SETUP.items() for k in v.split())
@@ -414,7 +414,7 @@ def markdown(data: dict[str, Any]) -> str:
         ):
             if change[key]:
                 lines.append(f"- {label}: {', '.join(f'`{i}`' for i in change[key])}")
-    cost = "n/a" if t["cost_usd"] is None else f"${t['cost_usd']:.2f}"
+    cost = "n/a" if run["spent_usd"] is None else f"${run['spent_usd']:.2f}"
     tokens = [t["input_tokens"], t["cached_tokens"], t["output_tokens"]]
     shown = " / ".join("n/a" if n is None else f"{int(n):,}" for n in tokens)
     lines += [

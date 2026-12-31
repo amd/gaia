@@ -359,6 +359,7 @@ def test_plan_refuses_an_unsafe_run(tmp_path, attempts, budget):
         ({"reward": 0}, {"last_status": 503}, ("error", "provider_error")),
         ({"reward": 0}, {"calls": 0}, ("error", "no_model_call")),
         ({"reward": 0, "exception": "AgentTimeoutError"}, {}, ("timeout", None)),
+        ({"reward": 0, "record": {"stop_reason": "time"}}, {}, ("timeout", None)),
         ({"exception": "VerifierTimeoutError"}, {}, ("fail", "grader_timeout")),
         ({"exception": "RuntimeError"}, {}, ("error", "RuntimeError")),
     ],
@@ -491,6 +492,7 @@ def test_an_image_the_machine_had_is_kept_and_each_row_is_saved(bench):
 
 def make_report(shares, attempts=1):
     planned = {"set": "small", "attempts": attempts, "budget_usd": 5.0}
+    planned["shards"] = [{}, {}]
     return tb.report(
         cfg=CFG,
         planned={**planned, "tasks": ["a", "b"]},
@@ -514,6 +516,7 @@ def share(*rows, **extra):
         "finished_at": "2026-12-31T02:00:00Z",
         "known_bad": [],
         "estimated_calls": 0,
+        "spent_usd": 0.25,
         "setup": tb.setup.nothing("not-reported"),
         "attempts": [
             {
@@ -531,11 +534,15 @@ def test_the_report_joins_the_shares():
     data = make_report([share(("a", "pass"), known_bad=["a"]), share(("b", "timeout"))])
     assert data["status"] == "complete" and data["totals"]["score"] == 50.0
     assert data["known_bad_tasks"] == ["a"] and "subset" in data["caveats"]
+    # All the money, not only what the graded attempts cost (0.1 each).
+    assert data["run"]["spent_usd"] == 0.5
+    assert "cost $0.50" in results.markdown(data)
 
 
 def test_a_lost_machine_makes_the_run_partial():
     data = make_report([share(("a", "pass"))])
     assert data["partial_reasons"] == ["machine_lost"]
+    assert data["run"]["spent_usd"] is None
     assert make_report([])["totals"]["measured"] == 0
     assert results.check(data)
 
@@ -639,7 +646,8 @@ def test_the_local_lane_starts_only_by_hand_and_checks_docker_first():
     local = JOBS["local"]
     assert "lane == 'qwen4'" in local["if"] and "lane == 'cloud'" in JOBS["run"]["if"]
     assert "lane == 'cloud'" in JOBS["attach"]["if"]
-    assert "vars.BENCHMARK_RESULTS_PUBLIC == 'true'" in JOBS["attach"]["if"]
+    # Not inside the "or" that hand-started runs go through.
+    assert "vars.BENCHMARK_RESULTS_PUBLIC == 'true' && (" in JOBS["attach"]["if"]
     assert local["steps"][0]["name"] == "Require Docker"
     assert local["steps"][-1]["name"] == "Leave the machine clean"
     assert "secrets." not in str(local)

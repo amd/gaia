@@ -60,6 +60,7 @@ def build(tasks=None, tag="v1.2.0", kind="final", which="full", **kwargs):
             "set": which,
             "attempts_per_task": 2,
             "budget_usd": 5.0,
+            "spent_usd": 0.5,
             "isolation": "container",
         },
         tasks=[
@@ -460,8 +461,10 @@ def test_a_trace_never_shows_a_command_or_a_made_up_file_name():
         {"name": "bash_execute", "args": '{"command": "A=1 /usr/bin/python3 -c x"}'},
         {"name": "bash_execute", "args": '{"command": "cut sho... (9000 bytes)'},
     ]
+    for command in ('NOTE="rent 1850"; echo "$NOTE"', "$(echo 1850)", "1850", "(rent)"):
+        calls.append({"name": "bash_execute", "args": json.dumps({"command": command})})
     got = setup.trace({"tool_calls": calls})
-    assert [s["target"] for s in got] == ["file.txt", "python3", None]
+    assert [s["target"] for s in got] == ["file.txt", "python3"] + [None] * 5
 
 
 def test_a_changing_window_is_a_caveat():

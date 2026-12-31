@@ -1090,7 +1090,8 @@ gh workflow run eval_pc_evals.yml -f version=main -f set=full -f model=Gemma-4-E
 commit runs the `gaiacpp` that CI built from it, which is kept for 45 days. If a commit
 has none, the error names the newest earlier commit that does. A commit's results stay a
 workflow artifact. Terminal-Bench also takes `tasks`, `attempts` and `budget_usd`, and
-attaches a hand-started run to its release only with `attach=true`.
+attaches a hand-started run to its release only with `attach=true`, once publishing is
+on (below).
 
 Results are workflow artifacts, kept 90 days, until a maintainer sets the repository
 variable `BENCHMARK_RESULTS_PUBLIC` to `true`. From then on each release's files are
@@ -1150,7 +1151,7 @@ says why.
 | `setup.engine` | Lemonade's version, the engine, backend and build, the context window, `temperature`, `top_p`, `top_k` and slots |
 | `setup.model_file` | Hugging Face repo and revision, file name and quantization |
 | `setup.device`, `setup.prices` | CPU, GPU, RAM, GPU driver and OS build; a cloud model's dollars per million tokens |
-| `run` | Link, start and finish, the set, attempts per task, the cap and the isolation |
+| `run` | Link, start and finish, the set, attempts per task, the cap, the isolation, and `spent_usd`: all the money spent, retries and cut-off attempts included |
 | `status`, `partial_reasons` | `complete`, or `partial` with why (`budget`, `time`, `machine_lost`, `provider_refused`) |
 | `totals` | Attempts passed and measured, `score` (percent, `null` when partial), `score_by_attempt`, time, steps, tokens and cost. A total is `null` when any part of it is unknown |
 | `tasks` | Each task's attempts: `status`, `quality`, time, steps, model calls, tool calls and errors, tokens and the share reused, cost |
@@ -1160,8 +1161,8 @@ says why.
 | `known_bad_tasks`, `caveats` | What to say next to the score |
 
 An attempt is `pass`, `fail`, `timeout` or `contaminated`, which count in the score, or
-`error`, `not_run` or `not_supported`, which don't. The trace leaves out whole commands
-and the names of files the agent wrote, since either can give an answer away. A run whose
+`error`, `not_run` or `not_supported`, which don't. The trace names only well-known
+programs, never the rest of a command or the name of a file the agent wrote, since either can give an answer away. A run whose
 tasks did not all have the same window carries the caveat `mixed-context-window`.
 
 ## Code Retrieval Benchmark

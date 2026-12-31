@@ -35,6 +35,15 @@ from model_relay import Relay  # noqa: E402
 
 SAMPLING = ("temperature", "top_p", "top_k")
 ENGINES = {"llamacpp": "llama.cpp", "flm": "FastFlowLM"}
+#: The only programs a trace names. Any other first word may be text of the command.
+PROGRAMS = frozenset(
+    """apt apt-get awk bash cargo cat cd chmod chown cmake cmd cp curl cut date dd diff
+    docker echo env export file find gcc g++ get-childitem get-content git go grep gunzip gzip
+    head java jq kill ls make mkdir mv nc node npm openssl perl pip pip3 powershell
+    printf ps pwd pwsh py pytest python python3 qemu-system-x86_64 rm rustc sed select-string
+    set-content sh sleep sort sqlite3 ssh strings sudo tail tar tee test timeout touch tr
+    uname uniq unzip uv wc wget which xargs xxd zip""".split()
+)
 READERS = re.compile(r"read|list|search|find|glob|grep|view", re.I)
 PROBE_KEY = "GAIA_BENCH_KEY"
 
@@ -219,7 +228,8 @@ def trace(record: dict[str, Any]) -> list[dict[str, Any]] | None:
             path = args.get("path") or args.get("file_path")
             if isinstance(command, str) and command.split():
                 words = [w for w in command.split() if not re.match(r"^\w+=", w)]
-                target = _name(words[0].strip("\"'();&")) if words else None
+                program = _name(words[0]).lower().removesuffix(".exe") if words else ""
+                target = program if program in PROGRAMS else None
             elif isinstance(path, str):
                 target = _name(path)
                 if not READERS.search(tool):

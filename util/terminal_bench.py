@@ -330,7 +330,7 @@ def judge(trial: dict[str, Any], meter: Meter) -> tuple[str, str | None]:
     if meter.last_status and meter.last_status != 200:
         return "error", "provider_error"
     exc = trial["exception"]
-    if exc == "AgentTimeoutError" or trial["record"].get("stop_reason") == "time_limit":
+    if exc == "AgentTimeoutError" or trial["record"].get("stop_reason") == "time":
         return "timeout", None
     if exc in GRADER_ERRORS:
         return "fail", GRADER_ERRORS[exc]
@@ -617,6 +617,13 @@ def report(
             "set": planned["set"],
             "attempts_per_task": planned["attempts"],
             "budget_usd": planned["budget_usd"],
+            # Retries and cut-off attempts included. Unknown once a share is lost.
+            "spent_usd": (
+                round(sum(s["spent_usd"] for s in shares), 6)
+                if cfg["runs_on"] == "cloud"
+                and len(shares) == len(planned["shards"])
+                else None
+            ),
             "isolation": "container",
         },
         tasks=tasks,
