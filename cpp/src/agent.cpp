@@ -6768,6 +6768,15 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         const bool mixed = verdict == CheckVerdict::Mixed;
         const bool confirmation = verdict == CheckVerdict::Confirmation;
         const bool changed = checked("changedFilesSince", [&] { return changedFilesSince(callsBeforeCheck); });
+        // A plain completion has no details to preserve. A second acknowledgement
+        // can stand on its own unless a later write still needs checking.
+        if (confirmation && !changed && !verdictQueried && answerBeforeCheck.size() <= 32) {
+            static const std::regex completion(R"(^\s*(?:done|finished|completed)[.!]?\s*$)", std::regex::icase);
+            static const std::regex receipt(R"(^\s*(?:checked|verified|confirmed)[.!]?\s*$)", std::regex::icase);
+            if (std::regex_match(answerBeforeCheck, completion) && std::regex_match(answer, receipt)) {
+                return std::nullopt;
+            }
+        }
         // A failed verification needs to stay visible even if the check
         // changed a file. A bare verdict on a retry cannot resolve it.
         if (verdict != CheckVerdict::Inconclusive && (mixed || confirmation || changed) &&

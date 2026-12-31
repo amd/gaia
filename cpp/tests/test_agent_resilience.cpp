@@ -5718,6 +5718,27 @@ TEST(AgentHeadlessChecks, AFileCheckAloneDoesNotReplaceTheRequestedDetails) {
     }
 }
 
+TEST(AgentHeadlessChecks, ACheckedCompletionDoesNotNeedAnotherCheck) {
+    for (const std::string previous : {"Done.", "Finished!", "Completed.", "Done. Saved both reports."}) {
+        const bool hasDetails = previous == "Done. Saved both reports.";
+        bench::MockLlmServer mock;
+        mock.pushResponse(call("c1", "add", R"({"a":1})"));
+        mock.pushResponse(answerReply(previous));
+        mock.pushResponse(answerReply("Checked."));
+        if (hasDetails) mock.pushResponse(answerReply("ANSWER STANDS"));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.headless = true;
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        const auto r = agent.processQuery("Finish the job.");
+        const std::string expected = hasDetails ? previous : "Checked.";
+        EXPECT_EQ(r["result"], expected) << r.dump();
+        EXPECT_EQ(agent.history().back().content, expected);
+        EXPECT_EQ(r["status"], "success") << r.dump();
+        EXPECT_EQ(mock.requestCount(), hasDetails ? 4 : 3);
+    }
+}
+
 TEST(AgentHeadlessChecks, AShortAnswerCanStillBeTheRequestedCorrection) {
     for (const std::string request : {"Show whether both files are valid.", "Show whether both files exist.",
                                       "Show whether both files are valid. Answer in one word.",
