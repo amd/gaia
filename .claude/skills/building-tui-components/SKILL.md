@@ -6,7 +6,9 @@ description: Use before changing Go code in the GAIA TUI (tui/) — adding or ex
 # Building TUI components
 
 This is for writing `tui/` code. To run the result and see it work, use
-[driving-the-tui](../driving-the-tui/SKILL.md).
+[driving-the-tui](../driving-the-tui/SKILL.md). For the process layout, building
+and the full control API, see the
+[TUI developer manual](../../../docs/reference/tui-dev.mdx).
 
 Each claim cites the line that proves it. If a line has moved, search for the
 name beside it, and fix the citation in the same PR.
@@ -69,8 +71,12 @@ forward the snapshot (`tui/internal/ui/repaint.go:51-56`).
 
 ## A new slash command or key
 
-A command is named in several places. Tests fail if you miss one of the first
-three, or skip the script in the last:
+A command is named in several places. For one handled in `submit`'s
+`switch query` (`tui/internal/ui/chat/model.go:1982`), tests fail if you miss one
+of the first three, or skip the script in the last. A command that takes
+free-form arguments is dispatched before that switch, where those tests can't see
+it. Add it to every place by hand, and to `seen` in
+`TestPaletteListsEverySubmitCommand` (`tui/internal/ui/chat/palette_test.go:338`):
 
 - `paletteCommands` (`tui/internal/ui/chat/palette.go:34`).
 - `chatHelpText` (`tui/internal/ui/components/helpoverlay.go:289`), and
