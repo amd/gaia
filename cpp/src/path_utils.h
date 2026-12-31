@@ -80,6 +80,38 @@ inline std::string fromShellPath(std::string p) {
     return p;
 }
 
+/// True when `path` names a place on another computer, as Windows reads it. Decided from the
+/// spelling alone, without looking the path up.
+inline bool namesShare(const std::string& path) {
+#ifdef _WIN32
+    const auto slash = [](char c) { return c == '/' || c == '\\'; };
+    if (path.size() < 2 || !slash(path[0])) return false;
+    const bool device = path.size() > 3 && slash(path[3]) &&
+                        ((slash(path[1]) && (path[2] == '?' || path[2] == '.')) || (path[1] == '?' && path[2] == '?'));
+    if (!device) return slash(path[1]);
+    int depth = 0;  // names below the prefix; the first is a drive, a volume or a device
+    for (std::string::size_type at = 4; at < path.size();) {
+        std::string::size_type end = path.find_first_of("/\\", at);
+        if (end == std::string::npos) end = path.size();
+        const std::string part = path.substr(at, end - at);
+        at = end + 1;
+        if (part.empty() || part == ".") continue;
+        if (part.find_first_not_of(". ") == std::string::npos) {
+            if (--depth < 1) return true;
+            continue;
+        }
+        const bool local = (part.size() == 2 && std::isalpha(static_cast<unsigned char>(part[0])) && part[1] == ':') ||
+                           detail::lowerAscii(part).rfind("volume{", 0) == 0;
+        if (depth == 0 && !local) return true;
+        ++depth;
+    }
+    return depth == 0;
+#else
+    (void)path;
+    return false;
+#endif
+}
+
 /// Expand $VAR and ${VAR}, plus %VAR% on Windows, in one pass, by the rules of
 /// os.path.expandvars: a variable that is not set keeps its original text. On
 /// Windows a name may hold '-', "$$" and "%%" are one character, and

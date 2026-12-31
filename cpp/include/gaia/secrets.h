@@ -55,12 +55,13 @@ GAIA_API bool isCredentialFileName(const std::string& name);
 /// The credential folder @p path is in (~/.ssh, ~/.gnupg, ~/.aws, ~/.azure, ~/.kube, ~/.docker
 /// or gcloud's), as written or once links are resolved; "" when it is in none. Every file
 /// there is a key or a tool's credentials, whatever it is called (~/.ssh/config, ~/.kube/config).
-GAIA_API std::string credentialFolderOf(const std::string& path);
+/// `bySpelling` judges the name as written and leaves the path untouched, for a network share.
+GAIA_API std::string credentialFolderOf(const std::string& path, bool bySpelling = false);
 
 /// "" when the agent may open @p path; else why a credential file stays closed. Judged by
 /// the real file's name, so a link called notes.txt to .env is refused too, and by
-/// credentialFolderOf().
-GAIA_API std::string credentialFileReason(const std::string& path);
+/// credentialFolderOf(), which also describes `bySpelling`.
+GAIA_API std::string credentialFileReason(const std::string& path, bool bySpelling = false);
 
 /// @p text with each line a search printed from a credential file ("./.env:3:KEY=...")
 /// cut after its file-name prefix and ended with "[credential file content hidden]".

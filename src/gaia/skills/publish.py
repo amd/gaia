@@ -139,7 +139,7 @@ def publish_skill(
 
     skill = parse_skill_file(source, check_directory_name=False)
     validate_skill(skill, source=str(source))
-    _assert_publishable(skill, source)
+    require_publishable_version(skill, source)
 
     # A skill that no GAIA release can load must not reach the catalog.
     refuse_unbridged_permissions(skill.parsed_permissions(), skill_name=skill.name)
@@ -232,7 +232,7 @@ def publish_skill(
     return result
 
 
-def _assert_publishable(skill: Skill, source: Path) -> None:
+def require_publishable_version(skill: Skill, source: Path) -> None:
     """Refuse a skill the hub would reject for a missing or reserved version."""
     if not skill.version:
         raise SkillValidationError(

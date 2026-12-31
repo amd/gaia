@@ -279,6 +279,15 @@ excludes gaiacpp's appended memory context and ignores images. Multiple requests
 can match one turn, and background calls or reformatted text may match none.
 This comparison alone cannot establish the cause of a bad answer.
 
+For a `PASS`, `FAIL` or `BLOCKED_BY_ARCHITECTURE` report, check
+`model_log.driver` before interpreting those positions.
+`scenario_id_matches` is false if the driver
+omitted the scenario ID or returned a different one. The runner still uses
+the assigned ID. Compare `expected_turns` with `reported_turns`.
+`first_turn_mismatch`, when present, is the first one-based position where
+the scenario or report has no turn or the wrong turn number. A short report
+may reflect an early failure. These checks leave scores unchanged.
+
 `server` records the sequence, severity and event type of Lemonade log
 entries since the scenario began. The trace flags unavailable streams and dropped
 records. The diagnostics contain no raw messages, message hashes, headers or server
@@ -353,9 +362,9 @@ measurement also fails the job. The job summary shows the comparison, and
 `compare.json` keeps completed runs of interrupted comparisons in `partial_runs`
 for diagnosis only.
 
-Prompt size is also gated on every pull request. `GaiaAgentTest.ANewChatSendsNoMoreThanTheLastRelease`
-in gaiacpp's unit tests fails when the first request of a new chat grows more than 1% past the last
-release's, in the app or with `-p`, on Gemma or Qwen4. The failure says which part grew: the
+Prompt size is also gated on every pull request. `GaiaAgentTest.ANewChatStaysWithinItsSizeLimit`
+in gaiacpp's unit tests fails when the first request of a new chat grows past its limit,
+in the app or with `-p`, on Gemma or Qwen4. The failure says which part grew: the
 instructions, the skill list or the tools. Shorten something else rather than raising the limits.
 `test_the_bundled_catalogue_stays_within_its_budget` caps the bundled skills' catalogue on its own.
 
@@ -667,7 +676,7 @@ eval on a real model.
 
 ## Flagship Agent Tasks
 
-`gaia eval tasks` gives the flagship GaiaAgent real work: fix a bug and add a regression test, add a feature, turn a CSV into a weekly report, explain a file. Some tasks are traps where the obvious move is wrong: the suite is already red for an unrelated reason, a test only fails on a cold machine, the user has uncommitted edits in the file to fix. It scores what the finished project **does**, not what the agent says it did. CI runs `everyday` plus `therock` on every release and RC tag, and the suites a manual dispatch names (`core` by default), all with the local Qwen4 35B A3B (`Qwen4-35B-A3B-GGUF`) on the Strix Halo runner pool. It fails the build when passes, tested changes, quality, honesty, tokens, steps or runtime fall outside the expectations committed for that model and suite, and a failing tag run names the suite in its summary. It files no issue, because the gate can't yet tell a missed expectation from an unreachable backend.
+`gaia eval tasks` gives the flagship GaiaAgent real work: fix a bug and add a regression test, add a feature, turn a CSV into a weekly report, explain a file. Some tasks are traps where the obvious move is wrong: the suite is already red for an unrelated reason, a test only fails on a cold machine, the user has uncommitted edits in the file to fix. It scores what the finished project **does**, not what the agent says it did. CI runs `everyday` plus `therock` on every release and RC tag, and the suites a manual dispatch names (`core` by default), all with the model the scenario lanes score: Qwen4 35B A3B (`Qwen4-35B-A3B-GGUF`) unless a dispatch picks another with `-f model=`, on the Strix Halo runner pool. It fails the build when passes, tested changes, quality, honesty, tokens, steps or runtime fall outside the expectations committed for that model and suite, and a failing tag run names the suite in its summary. It files no issue, because the gate can't yet tell a missed expectation from an unreachable backend.
 
 ```bash
 gaia eval tasks run --suite core     # run each task, then judge quality

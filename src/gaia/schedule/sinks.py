@@ -13,16 +13,24 @@ from __future__ import annotations
 import os
 import platform
 import subprocess
+import time
 from pathlib import Path
 from typing import Any, Dict
 
 import requests
 
-from gaia.messaging.telegram_api import redact_token
+from gaia.messaging.bridge import split_reply
+from gaia.messaging.telegram_api import (
+    TELEGRAM_MESSAGE_LIMIT,
+    redact_token,
+    telegram_length,
+)
 
 TELEGRAM_API = "https://api.telegram.org"
 _NOTIFICATION_SYSTEMS = ("Darwin", "Linux", "Windows")
 _WINDOWS_NOTIFICATION_STARTUP_GRACE_S = 3
+#: Telegram asks bots to send one chat at most about one message a second.
+_TELEGRAM_PAGE_INTERVAL_S = 1.0
 
 
 def validate(sink: str, sink_args: Dict[str, Any]) -> None:
@@ -215,17 +223,22 @@ def _to_telegram(output: str, sink_args: Dict[str, Any]) -> None:
             "(stored as sink_args.to)"
         )
     url = f"{TELEGRAM_API}/bot{token}/sendMessage"
-    try:
-        resp = requests.post(url, json={"chat_id": to, "text": output}, timeout=30)
-    except requests.RequestException as e:
-        # The request URL holds the token, so the original error is not chained.
-        raise RuntimeError(
-            f"telegram sink could not reach {TELEGRAM_API}: "
-            f"{redact_token(str(e), token)}. Check network connectivity."
-        ) from None
-    if resp.status_code != 200:
-        raise RuntimeError(
-            f"telegram sink got HTTP {resp.status_code} from sendMessage: "
-            f"{redact_token(resp.text[:200], token)}. Verify the bot token and "
-            f"that chat_id {to!r} has started a conversation with the bot."
-        )
+    pages = split_reply(output, TELEGRAM_MESSAGE_LIMIT, telegram_length)
+    for number, page in enumerate(pages, start=1):
+        if number > 1:
+            time.sleep(_TELEGRAM_PAGE_INTERVAL_S)
+        part = f" on part {number} of {len(pages)}" if len(pages) > 1 else ""
+        try:
+            resp = requests.post(url, json={"chat_id": to, "text": page}, timeout=30)
+        except requests.RequestException as e:
+            # The request URL holds the token, so the original error is not chained.
+            raise RuntimeError(
+                f"telegram sink could not reach {TELEGRAM_API}{part}: "
+                f"{redact_token(str(e), token)}. Check network connectivity."
+            ) from None
+        if resp.status_code != 200:
+            raise RuntimeError(
+                f"telegram sink got HTTP {resp.status_code} from sendMessage{part}: "
+                f"{redact_token(resp.text[:200], token)}. Verify the bot token and "
+                f"that chat_id {to!r} has started a conversation with the bot."
+            )

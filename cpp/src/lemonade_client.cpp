@@ -21,6 +21,7 @@
 #include "gaia/claude_compat.h"
 #include "gaia/sse_parser.h"
 #include "gaia/types.h" // getEnvVar
+#include "gpu_linux.h"
 #include "hardware_facts.h"
 #include "lemonade_error.h"
 #include "path_utils.h"
@@ -223,6 +224,16 @@ std::string savedLlamacppBackend(const json* catalogEntry) {
     const auto raw = opts->find("llamacpp_backend");
     if (raw == opts->end() || !raw->is_string()) return {};
     return detail::lowerAscii(detail::trim(raw->get<std::string>()));
+}
+
+// The llama.cpp backend a /system-info reply says Lemonade uses when a load names none, or "".
+std::string defaultLlamacppBackend(const json& info) {
+    const json* recipes = findObject(info, "recipes");
+    const json* llamacpp = recipes ? findObject(*recipes, "llamacpp") : nullptr;
+    if (!llamacpp) return {};
+    const auto name = llamacpp->find("default_backend");
+    if (name == llamacpp->end() || !name->is_string()) return {};
+    return detail::lowerAscii(detail::trim(name->get<std::string>()));
 }
 
 // Mirrors _GAIA_SAVED_CHAT_ARGS + users_llamacpp_args() in src/gaia/llm/lemonade_client.py:
@@ -596,6 +607,7 @@ LemonadeHealth LemonadeClient::healthCheck() {
         // the chat model, in any order: report this client's model when it is
         // loaded, else the server's current chat model.
         const json* entry = loadedModel(h.raw, model_);
+        const bool requested = entry != nullptr;
         // Null until the server's first load.
         if (!entry && h.raw.contains("model_loaded") && h.raw["model_loaded"].is_string()) {
             entry = loadedModel(h.raw, h.raw["model_loaded"].get<std::string>());
@@ -606,6 +618,11 @@ LemonadeHealth LemonadeClient::healthCheck() {
         }
         if (entry && entry->is_object()) {
             h.modelId = entry->value("model_name", "");
+            // loadedModel also accepts an id. Keep the identifier that matched the
+            // request so the caller can associate this window with the right model.
+            if (requested && !modelIdsMatch(h.modelId, model_)) {
+                h.modelId = entry->at("id").get<std::string>();
+            }
             h.contextSize = loadedContextSize(*entry);
         }
     } catch (const json::exception&) {
@@ -1091,26 +1108,26 @@ json LemonadeClient::loadWithPolicy(const std::string& modelName, int ctxSize, i
     // Vulkan0 must name the one GPU there is, on a server GAIA runs here, or llama-server won't start.
     const std::string configuredBackend = !chosenBackend.empty() ? chosenBackend : savedBackend;
     if (gaiaChatArgs && savedUserArgs.empty() &&
-        (configuredBackend.empty() || configuredBackend == "vulkan") && !isCpuTokenEmbdModel(modelName) &&
+        (configuredBackend.empty() || configuredBackend == "vulkan") &&
+        // With the GPU blocked, a model whose tables stay in RAM is checked too, for the warning below.
+        (!isCpuTokenEmbdModel(modelName) || gpu_linux::blockedGpu()) &&
         !usersServer_ && !isUsersServerUrl(baseUrl_, gaiaCfg) && isLocalServerUrl(baseUrl_)) {
         try {
             // Offline, Lemonade takes a minute to answer; the model loads fine without the facts.
             const json info = getHardwareInfo(kLoadHardwareWaitSec);
             std::string effectiveBackend = configuredBackend;
-            if (effectiveBackend.empty()) {
-                if (const json* recipes = findObject(info, "recipes")) {
-                    if (const json* lc = findObject(*recipes, "llamacpp")) {
-                        if (const auto db = lc->find("default_backend");
-                            db != lc->end() && db->is_string()) {
-                            effectiveBackend = detail::lowerAscii(detail::trim(db->get<std::string>()));
-                        }
-                    }
-                }
-            }
+            if (effectiveBackend.empty()) effectiveBackend = defaultLlamacppBackend(info);
             if (effectiveBackend == "vulkan") {
                 const json* devices = findObject(info, "devices");
                 if (devices && gpuCountInDevices(*devices) == 1) {
-                    llamacppArgs = withGpuTokenEmbd(llamacppArgs);
+                    // Lemonade lists a GPU this account can't open; llama.cpp then has no Vulkan0.
+                    const std::string blocked = gpu_linux::accessProblem();
+                    if (blocked.empty()) {
+                        llamacppArgs = withGpuTokenEmbd(llamacppArgs);
+                    } else {
+                        std::cerr << "[Lemonade] " << modelName << " will run on the CPU, slowly. " << blocked
+                                  << std::endl;
+                    }
                 }
             }
         } catch (const HttpError& e) {
@@ -1146,6 +1163,47 @@ json LemonadeClient::loadWithPolicy(const std::string& modelName, int ctxSize, i
     json result = parseBoundedJson(body);
     model_ = modelName; // store on success
     return result;
+}
+
+std::optional<CpuOnlyNotice> LemonadeClient::cpuOnlyNotice(const std::string& modelId) {
+    if (baseUrl_.size() < 7 || baseUrl_.substr(baseUrl_.size() - 7) != "/api/v1") return std::nullopt;
+    const auto gpu = gpu_linux::blockedGpu();
+    // Another server's account, or another PC's, may open what this one can't.
+    if (!gpu || usersServer_ || !isLocalServerUrl(baseUrl_) || isUsersServerUrl(baseUrl_, readGaiaConfig())) {
+        return std::nullopt;
+    }
+    const LemonadeHealth h = healthCheck();
+    const json* entry = loadedModel(h.raw, modelId);
+    if (!entry || entry->value("recipe", "") != "llamacpp") return std::nullopt;
+    if (const auto pid = entry->find("pid"); pid != entry->end() && pid->is_number_integer() &&
+                                             gpu_linux::ownedByAnotherAccount(pid->get<long long>())) {
+        return std::nullopt;
+    }
+    std::string backend = savedLlamacppBackend(entry);
+    if (backend.empty()) {
+        try {
+            backend = defaultLlamacppBackend(getHardwareInfo(kLoadHardwareWaitSec));
+        } catch (const std::exception& e) {
+            std::cerr << "[Lemonade] Could not tell whether " << modelId
+                      << " runs on the CPU: could not read /system-info: " << e.what() << std::endl;
+            return std::nullopt;
+        }
+    }
+    // On the CPU by choice, there is nothing to fix.
+    if (backend != "vulkan") return std::nullopt;
+
+    CpuOnlyNotice notice;
+    notice.message = modelId + " is running on the CPU, so replies are slow. " + gpu_linux::describe(*gpu);
+    notice.params = {{"model", modelId}, {"device", gpu->device}};
+    if (gpu->missing) {
+        notice.key = "chat.gpuBlocked.missing";
+    } else if (gpu->group.empty()) {
+        notice.key = "chat.gpuBlocked.access";
+    } else {
+        notice.key = "chat.gpuBlocked.group";
+        notice.params["group"] = gpu->group;
+    }
+    return notice;
 }
 
 bool LemonadeClient::wouldReload(int loadedCtx, int ctxSize) const {

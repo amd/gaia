@@ -37,7 +37,7 @@ const OPTIONS: Record<SettingsSection, string[]> = {
     setup: ['settings.setup.runAgain', 'settings.setup.chatRuns', 'settings.setup.cloudKeys', 'settings.setup.detected', 'settings.setup.server',
         'settings.setup.models', 'settings.setup.otherModels', 'settings.setup.context', 'settings.setup.signIn', 'model.restore.pick'],
     agent: ['setup.agent.gaiacpp', 'setup.agent.gaiapy', 'settings.model.inUseTitle', 'settings.ctx.label', 'settings.ctx.automatic',
-        'settings.cap.label', 'settings.think.label', 'settings.think.reset'],
+        'settings.cap.label', 'settings.think.label', 'settings.think.reset', 'settings.sampling.title', 'settings.sampling.save'],
     model: [
         'runMode.settings.use.', 'runMode.settings.reset', 'runMode.settings.chat', 'runMode.settings.moreModels', 'runMode.settings.change',
         'settings.providers.add', 'settings.providers.remove', 'settings.providers.connect', 'settings.model.prices', 'settings.key.checkAgain',

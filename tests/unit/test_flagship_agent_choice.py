@@ -545,7 +545,57 @@ def test_a_pip_installs_path_is_not_trusted_for_gaiacpp(monkeypatch, tmp_path):
 def test_a_build_of_your_own_is_named_explicitly(monkeypatch, tmp_path):
     mine = tmp_path / "build" / fetch.native_flagship_executable_name()
     monkeypatch.setenv(fetch.NATIVE_FLAGSHIP_PATH_ENV, str(mine))
-    assert fetch.native_flagship_candidates()[0] == mine
+    assert fetch.native_flagship_candidates() == [mine]
+
+
+@pytest.fixture(params=["missing", "folder", "not executable"])
+def bad_override(request, monkeypatch, tmp_path):
+    """GAIA_GAIACPP_PATH names something that can't run, beside a working install."""
+    if request.param == "not executable" and sys.platform == "win32":
+        pytest.skip("Windows has no executable bit")
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "home"))
+    installed = tmp_path / "home" / "bin" / fetch.native_flagship_executable_name()
+    installed.parent.mkdir(parents=True)
+    installed.write_bytes(b"the installed copy")
+    installed.chmod(0o755)
+    monkeypatch.delenv(fetch.NATIVE_FLAGSHIP_PATH_ENV, raising=False)
+    assert fetch.verified_native_flagship() == installed
+
+    named = tmp_path / "gaiacpp-typo"
+    if request.param == "folder":
+        named.mkdir()
+    elif request.param == "not executable":
+        named.write_bytes(b"x")
+        named.chmod(0o644)
+    monkeypatch.setenv(fetch.NATIVE_FLAGSHIP_PATH_ENV, str(named))
+    return named
+
+
+def test_a_bad_override_is_refused_by_name_not_swapped_for_another_copy(bad_override):
+    from gaia.daemon.sidecars.errors import IntegrityError
+
+    assert fetch.native_flagship() is None
+    with pytest.raises(IntegrityError) as e:
+        fetch.verified_native_flagship()
+    assert f"GAIA_GAIACPP_PATH names {bad_override}" in str(e.value)
+
+
+def test_the_daemon_refuses_a_bad_override_without_suggesting_a_repair(bad_override):
+    with pytest.raises(SidecarSpawnError) as e:
+        _flagship_manager().build_spawn_command(port=45123)
+    assert f"GAIA_GAIACPP_PATH names {bad_override}" in str(e.value)
+    assert "gaia init" not in str(e.value)
+
+
+def test_nothing_is_downloaded_while_the_override_is_bad(bad_override, monkeypatch):
+    from gaia.daemon.sidecars import gaiacpp_fetch
+    from gaia.daemon.sidecars.errors import PlatformError
+
+    read = []
+    monkeypatch.setattr(gaiacpp_fetch, "_read_text", lambda *a: read.append(a))
+    with pytest.raises(PlatformError, match="GAIA_GAIACPP_PATH names"):
+        gaiacpp_fetch.download()
+    assert read == []
 
 
 def test_a_downloaded_gaiacpp_that_was_changed_afterwards_is_not_run(

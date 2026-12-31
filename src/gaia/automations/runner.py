@@ -127,9 +127,11 @@ def _reminder(item: store.Automation, sink: Sink) -> None:
 
 def _summary(item: store.Automation, sink: Sink) -> None:
     # An exact window: "the last 3 hours" left to the model drifts at the edges.
-    start = time.strftime(
-        "%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - item.every_seconds)
-    )
+    # From the last run, not one interval: skipped days and a PC that was off count.
+    since = item.last_run_at or time.time() - item.every_seconds
+    if hasattr(sink, "covering"):
+        since = sink.covering(since)
+    start = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(since))
     sink.start_turn(
         f"{item.prompt}\n\n(This runs on a schedule the user set, not a message "
         f"they just typed. It covers what happened since {start} UTC. Keep the "

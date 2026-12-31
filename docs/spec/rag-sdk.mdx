@@ -146,8 +146,10 @@ class RAGSDK:
                 "image_pages_skipped": int (pages whose images were left unread),
                 "damaged_pages": List[int] (only when a PDF has pages whose text
                     could not be read; the other pages are indexed),
-                "damaged_pages_note": str (with damaged_pages: a sentence naming
-                    them),
+                "partly_read_pages": List[int] (only when a PDF has damaged
+                    pages that lost some of their text; the rest is indexed),
+                "damaged_pages_note": str (with either list: a sentence naming
+                    the pages),
                 "evicted": List[str] (only when the library hit max_indexed_files
                     or max_total_chunks; paths removed to make room, oldest first),
                 "error": str (if failed),

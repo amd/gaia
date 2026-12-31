@@ -147,7 +147,7 @@ test("the CommonJS bridge exposes the sandbox's methods and returns every reply 
   // Only these methods are fire-and-forget. A send in place of an invoke silently loses the reply.
   expect(sent.sort()).toEqual([
     "gaiaBrowserPane.claimDraft", "gaiaBrowserPane.forgetChat", "gaiaBrowserPane.setBounds",
-    "gaiaBrowserPane.setView", "gaiaTerminal.resize", "gaiaTerminal.write",
+    "gaiaBrowserPane.setView", "gaiaTerminal.resize", "gaiaTerminal.write", "gaiaWindow.draftsChanged",
   ]);
 });
 

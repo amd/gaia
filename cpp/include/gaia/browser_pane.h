@@ -222,7 +222,7 @@ private:
     static bool isDestructive(const RefMeta& meta);
 
     json loginHandoff(const std::string& reason, const std::string& url, bool wait, int timeoutSec,
-                      int pollIntervalMs, std::string& lastUrl);
+                      int pollIntervalMs, std::string& lastUrl, std::string& note);
     json postBridge(const std::string& op, const json& body, int timeoutSec = 45, int connectTimeoutSec = 5,
                     bool cancellable = true) const;
     /// Send one step to the page. Throws only when the page was sent nothing.
