@@ -950,13 +950,14 @@ bool relayedWithoutReason(const HttpError& e) {
 /// key for; returns otherwise. The provider's own words are left out: they can quote the key.
 void throwCloudAccountRefusal(const std::exception& e, const std::string& provider, const AgentConfig& cfg) {
     const std::string server = cloudServerName(cfg.baseUrl);  // the provider's own address, with no Lemonade between
-    if (provider.empty() && server.empty()) return;
     const auto* http = dynamic_cast<const HttpError*>(&e);
+    const bool unnamed = provider.empty() && server.empty();
+    if (unnamed && (!http || http->status() != 401)) return;
     std::string who = !server.empty()        ? (server == "Fireworks" ? cloudProviderPhrase("fireworks") : server)
                       : provider == "cloud" ? "the cloud provider"
                                             : cloudProviderPhrase(provider);
     const std::string said = detail::lowerAscii(http ? errorFieldsText(http->body()) : e.what());
-    if (server.empty() && said.find("no api key for cloud provider") != std::string::npos) {
+    if (!unnamed && server.empty() && said.find("no api key for cloud provider") != std::string::npos) {
         throw ModelNotListed("GAIA's AI engine lost its connection to " + who + " (it may have restarted), so `" +
                              cfg.modelId + "` isn't available. Reconnect " + who +
                              " in the TUI provider settings, then send your message again.");
@@ -969,6 +970,14 @@ void throwCloudAccountRefusal(const std::exception& e, const std::string& provid
         // Lemonade's own key check answers with a bare string; a provider's refusal it forwards is an object.
         const json body = json::parse(http->body(), nullptr, false);
         if (server.empty() && body.is_object() && body.contains("error") && body["error"].is_string()) return;
+        if (unnamed) {
+            // A relay can forward an API key rejection without identifying the provider.
+            // Don't interpret a server login challenge or echoed request as a key error.
+            if (!body.is_object() || !body.contains("error") || !body["error"].is_object()) return;
+            if (said.find("api key") == std::string::npos && said.find("api_key") == std::string::npos &&
+                said.find("api-key") == std::string::npos) return;
+            who = "The model server";
+        }
         // The hint is TUI_PROVIDER_AUTH_HINT, which the Agent UI and the CLI swap for their own (surface_hints.py).
         throw ProviderRefusal(who + " rejected the API key" + code + "it may be wrong, expired or revoked. " +
                                   (server.empty()

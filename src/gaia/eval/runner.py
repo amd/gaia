@@ -51,7 +51,11 @@ from gaia.eval.eval_lock import exclusive_eval
 from gaia.eval.fixture_env import SCENARIO_PORT, SCENARIO_ROOT, fixture_fingerprint
 from gaia.eval.fixture_env import from_env as fixture_env_from_env
 from gaia.eval.fixture_env import localize
-from gaia.eval.provider_fault import PROVIDER_FAULT_URL_ENV, validate_provider_fault
+from gaia.eval.provider_fault import (
+    PROVIDER_FAULT_URL_ENV,
+    fault_spec,
+    validate_provider_fault,
+)
 from gaia.eval.scenario_backend import ScenarioBackend, validate_approve_prompts
 from gaia.eval.scorecard import NOT_RUN, SKIPPED_STATUSES
 from gaia.home import gaia_home
@@ -2579,6 +2583,46 @@ def _apply_provider_fault(scenario_data: dict) -> Optional[str]:
     return None
 
 
+def _stamp_provider_fault(result: dict, scenario_data: dict) -> None:
+    """A failed turn alone does not show the provider failed after the save."""
+    value = _provider_fault_value(scenario_data)
+    if (
+        not value
+        or "after_save" not in value
+        or result.get("status") not in ("PASS", "FAIL")
+    ):
+        return
+    url = os.environ.get(PROVIDER_FAULT_URL_ENV, "").strip().rstrip("/")
+    try:
+        response = requests.get(
+            f"{url}/__provider_fault__/state", timeout=10, proxies=proxies_for(url)
+        )
+        response.raise_for_status()
+        state = response.json()
+        if (
+            not isinstance(state, dict)
+            or state.get("armed") is not True
+            or state.get("spec") != fault_spec(value)
+            or not isinstance(state.get("triggered"), bool)
+        ):
+            raise ValueError("fault proxy did not confirm the armed scenario")
+    except (requests.RequestException, ValueError) as exc:
+        message = f"Could not verify the provider interruption after the save ({exc})"
+        if result["status"] == "PASS":
+            result.update(status="INFRA_ERROR", error=message)
+        else:
+            result.setdefault("provenance_warning", []).append(message)
+        return
+    result["provider_fault_triggered"] = state["triggered"]
+    if not state["triggered"]:
+        message = (
+            f"The proxy did not interrupt the model after a successful save of "
+            f"{value['after_save']}. Check that the file was saved on its own before the next model request."
+        )
+        result["status"] = "FAIL"
+        result["error"] = " ".join(filter(None, (result.get("error"), message)))
+
+
 def _clear_provider_fault(scenario_data: dict) -> Optional[str]:
     """Disarm the fault proxy; ``None`` once clear or when no fault was set."""
     if _provider_fault_value(scenario_data) is None:
@@ -3207,6 +3251,7 @@ def run_scenario_subprocess(
 
     # After the re-derivation above, which would turn this FAIL back into a PASS.
     _stamp_last_run_status(result, scenario_data, backend_url)
+    _stamp_provider_fault(result, scenario_data)
 
     # After overwrite, warn on turns where dimensions were missing (recompute returned -1)
     score_warnings = _validate_turn_scores(result)
