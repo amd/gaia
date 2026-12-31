@@ -4309,8 +4309,8 @@ TEST(GaiaAgentTest, ANewChatStaysWithinItsSizeLimit) {
     const std::vector<Case> cases = {
         {"Gemma-4-E4B-it-GGUF", true, {14807, 7819, 17441}, 17900},
         {"Gemma-4-E4B-it-GGUF", false, {14047, 7081, 16579}, 15650},
-        {"Qwen4-35B-A3B-GGUF", true, {16144, 7931, 25029}, 39350},
-        {"Qwen4-35B-A3B-GGUF", false, {15384, 7931, 23401}, 35900},
+        {"Qwen4-35B-A3B-GGUF", true, {16144, 7931, 25029}, 44300},
+        {"Qwen4-35B-A3B-GGUF", false, {15384, 7931, 23401}, 40850},
     };
     for (const auto& c : cases) {
         const std::string name = c.model + (c.inApp ? " in the app" : " with -p");
@@ -4350,6 +4350,9 @@ TEST(GaiaAgentTest, ANewChatStaysWithinItsSizeLimit) {
         system.resize(env);
         const size_t skills = system.find("==== SKILLS ====");
         ASSERT_NE(skills, std::string::npos) << name;
+        // "good morning" picks check-in only through this clause, which a short prompt has no room for.
+        EXPECT_EQ(system.find("Use when the user says good morning") != std::string::npos,
+                  c.model == "Qwen4-35B-A3B-GGUF") << name;
         const size_t listed = (std::min)(system.find("==== AVAILABLE TOOLS ===="), system.size());
         const Sent now{skills, listed - skills, system.size() - listed + body["tools"].dump().size()};
         const auto part = [](const char* what, size_t is, size_t was) {
@@ -4994,7 +4997,7 @@ TEST(GaiaAgentTest, ASmallModelStartsWithAShortPromptAndAFewTools) {
             EXPECT_EQ(system.find(gone), std::string::npos) << gone << " isn't offered, yet the prompt names it";
         }
     }
-    EXPECT_LE(chars(sent("Qwen4-35B-A3B-GGUF", "hi")), 46000u);
+    EXPECT_LE(chars(sent("Qwen4-35B-A3B-GGUF", "hi")), 51000u);
 }
 
 // Held back is not gone: the request that needs a tool is told its name and arguments.
