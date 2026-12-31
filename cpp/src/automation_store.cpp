@@ -1596,8 +1596,18 @@ Automation proposedAutomation(const AutomationStore::CreateRequest& req, double 
     constexpr const char* repeatText =
         "Leave out 'say' and pass 'prompt'. For a reminder, use 'Reply only: ' followed by the message.";
     if (every.empty() && !days.empty()) {
+        const auto date = nextDateHint(days, at, now);
+        if (!date.empty()) {
+            // A single named day is not a request for a weekly reminder.
+            // End with the one-time repair so the retry keeps the date.
+            throw std::invalid_argument(
+                std::string("'days' requires 'every'. For a repeat, the user must ask for repetition "
+                            "(for example, 'every Friday'). Only then keep the days and time, use the "
+                            "requested interval ('1d' for once per selected day). ") +
+                repeatText + " A day and time alone mean one date. Do not add a repeat. " + oneTimeText + date);
+        }
         throw std::invalid_argument(
-            std::string("'days' requires 'every'. ") + nextDateHint(days, at, now) + oneTimeText +
+            std::string("'days' requires 'every'. ") + oneTimeText +
             "For a repeat, keep the days and time. To run once on each selected day, add every='1d'. "
             "For other intervals use the requested interval. " + repeatText);
     }

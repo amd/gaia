@@ -629,6 +629,8 @@ TEST(AutomationStoreTest, NamedDayCanMeanOneDateInsteadOfAWeeklyRepeat) {
     EXPECT_NE(advice.find("'at' (YYYY-MM-DDTHH:MM)"), std::string::npos) << invalid;
     EXPECT_NE(advice.find("message in 'say'"), std::string::npos) << invalid;
     EXPECT_NE(advice.find("For a repeat"), std::string::npos) << invalid;
+    EXPECT_NE(advice.find("the user must ask for repetition"), std::string::npos) << invalid;
+    EXPECT_NE(advice.find("A day and time alone mean one date"), std::string::npos) << invalid;
     EXPECT_EQ(cards, 0);
     EXPECT_TRUE(store.list().empty());
 
@@ -644,6 +646,21 @@ TEST(AutomationStoreTest, NamedDayCanMeanOneDateInsteadOfAWeeklyRepeat) {
     EXPECT_TRUE(saved.days.empty());
     EXPECT_DOUBLE_EQ(saved.nextAt, localEpoch(2026, 11, 13, 17, 0));
     EXPECT_EQ(store.list().size(), 1u);
+
+    // An explicit weekly request for the same time must still repeat.
+    auto weekly = once;
+    weekly.name = "Friday timesheets";
+    weekly.days = "fri";
+    weekly.at = "5pm";
+    weekly.every = "1d";
+    weekly.say.clear();
+    weekly.prompt = "Reply only: Send your timesheet.";
+    const auto repeating = store.create(weekly, localEpoch(2026, 11, 12, 14, 0));
+    EXPECT_TRUE(repeating.repeats());
+    EXPECT_EQ(repeating.everySeconds, 86400);
+    EXPECT_DOUBLE_EQ(repeating.nextAt, saved.nextAt);
+    EXPECT_EQ(AutomationStore::onAllowedDay(saved.nextAt + 86400, 86400, repeating.days),
+              localEpoch(2026, 11, 20, 17, 0));
 }
 
 TEST(AutomationStoreTest, AdviceUsesTheNextLocalOccurrenceWithoutSavingARequest) {
@@ -671,6 +688,8 @@ TEST(AutomationStoreTest, AdviceUsesTheNextLocalOccurrenceWithoutSavingARequest)
         EXPECT_NE(hint.find("at='2027-01-01T17:00'"), std::string::npos) << hint;
         EXPECT_NE(hint.find("keep 'name'"), std::string::npos) << hint;
         EXPECT_NE(hint.find("For a repeat"), std::string::npos) << hint;
+        EXPECT_LT(hint.find("For a repeat"), hint.find("one-time reminder")) << hint;
+        EXPECT_NE(hint.find("Do not add a repeat"), std::string::npos) << hint;
     }
     for (const double now : {fri, fri + 1, fri + 3600}) {
         const auto hint = advice("fri", "5pm", now);
