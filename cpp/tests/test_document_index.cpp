@@ -484,6 +484,10 @@ TEST(DocumentIndexTest, ExactSearchFindsAPhraseThatWrapsAndSaysWhenTheWholeTextH
     }
     EXPECT_NE(search("employees").value("note", "").find("All of the indexed text was searched"), std::string::npos);
     EXPECT_EQ(search("employees", "other.txt")["status"], "error") << "no file was searched";
+    idx.indexFile(d.write("staff.txt", "The authority has 212 employees."));
+    const std::string oneFile = search("employees", "report.txt").value("note", "");
+    EXPECT_NE(oneFile.find("The other indexed files were not searched"), std::string::npos) << oneFile;
+    EXPECT_EQ(oneFile.find("don't state it"), std::string::npos) << oneFile;
     EXPECT_EQ(search(" \n ")["status"], "error");
 }
 

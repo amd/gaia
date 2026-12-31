@@ -328,6 +328,7 @@ def folder_that_contains_itself(c: Case) -> None:
             ["cmd", "/c", "mklink", "/J", str(loop), str(c.work)],
             capture_output=True,
             check=True,
+            timeout=30,
         )
     else:
         loop.symlink_to(c.work, target_is_directory=True)

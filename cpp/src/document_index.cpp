@@ -2613,6 +2613,9 @@ constexpr const char* kNoTextNote =
 constexpr const char* kNotInTextNote =
     "All of the indexed text was searched and this exact text is not in it. Don't search for it again. If another "
     "common word for it is missing too, say the documents don't state it.";
+constexpr const char* kNotInFileNote =
+    "This exact text is not in the file you named. Don't search that file for it again. The other indexed files were "
+    "not searched.";
 constexpr const char* kDamagedNote =
     "The pages in pages_damaged are damaged in the file, so they could not be read and were not searched. They are not "
     "blank. Tell the user which pages are missing when their question may depend on them.";
@@ -3612,12 +3615,16 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
                 json results = json::array();
                 size_t count = 0;
                 std::set<std::string> searched;
+                bool leftOut = false;
                 json blank = json::object();
                 std::lock_guard<std::mutex> lock(mutex_);
                 const auto holds = [&pattern](const std::string& s) { return phraseForm(s).find(pattern) != std::string::npos; };
                 const DocumentChunk* before = nullptr;
                 for (const auto& chunk : chunks_) {
-                    if (!matchesDocument(chunk.file, filter, exact)) continue;
+                    if (!matchesDocument(chunk.file, filter, exact)) {
+                        leftOut = true;
+                        continue;
+                    }
                     searched.insert(chunk.file);
                     const DocumentChunk* last = std::exchange(before, &chunk);
                     if (!holds(chunk.text)) {
@@ -3649,7 +3656,7 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
                         response["pages_without_text"] = blank;
                         addNote(response, kNoTextNote);
                     } else if (!searched.empty() && damaged.empty() && partlyRead.empty()) {
-                        addNote(response, kNotInTextNote);
+                        addNote(response, leftOut ? kNotInFileNote : kNotInTextNote);
                     }
                 }
                 addDamaged(response);

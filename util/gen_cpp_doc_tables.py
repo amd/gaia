@@ -226,7 +226,7 @@ ENV_VARS: dict[str, EnvVar] = {
     ),
     "GAIA_CONTEXT_EVICTION": EnvVar(
         "`auto`",
-        "Evict old tool results from a request past half the loaded window: `off`, `on`, "
+        "Evict old tool results from a request past half the loaded window (more on a small one): `off`, `on`, "
         "or `auto` (on for a local model; an online model with very cheap cached input "
         "waits until the window is full). Read at each turn's start",
     ),

@@ -5655,9 +5655,13 @@ class MemoryMixin(ProceduralMemoryMixin):
     @classmethod
     def _inside_path(cls, text: str, pos: int) -> bool:
         """Whether the word around *pos* is a path, so a folder name is not a secret."""
-        while pos and text[pos - 1] not in " \t\r\n\"'`()<>=":
-            pos -= 1
-        return cls._PATH_START.match(text, pos) is not None
+        start = pos
+        while start and text[start - 1] not in " \t\r\n\"'`()<>=":
+            start -= 1
+        # "./notes.txt:3:CODE": the path ended before the code. A drive's own colon is part of it.
+        if any(c in ":,;|" for c in text[start + 2 : pos]):
+            return False
+        return cls._PATH_START.match(text, start) is not None
 
     @classmethod
     def _credential_spans(cls, text: str) -> List[tuple]:

@@ -136,7 +136,10 @@ bool precededByGpio(const std::string& text, std::size_t pos) {
 bool insidePath(const std::string& text, std::size_t pos) {
     if (pos == 0) return false;
     const std::size_t before = text.find_last_of(" \t\r\n\"'`()<>=", pos - 1);
-    const std::string word = text.substr(before == std::string::npos ? 0 : before + 1, 4);
+    const std::size_t start = before == std::string::npos ? 0 : before + 1;
+    // "./notes.txt:3:CODE": the path ended before the code. A drive's own colon is part of it.
+    if (text.find_first_of(":,;|", start + 2) < pos) return false;
+    const std::string word = text.substr(start, 4);
     const auto slash = [&word](std::size_t i) { return i < word.size() && (word[i] == '/' || word[i] == '\\'); };
     if (word.size() > 2 && std::isalpha(static_cast<unsigned char>(word[0])) != 0 && word[1] == ':') return slash(2);
     if (!word.empty() && word[0] == '~') return slash(1);
