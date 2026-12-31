@@ -3830,7 +3830,7 @@ gaia automation edit "main CI" --every 30m
 | `gaia automation pause` / `gaia automation resume` | – | – | Stop running it without removing it, and start again. |
 | `gaia automation run` | – | – | Run it now, once, on the next upkeep tick. |
 | `gaia automation remove` | `--all` | – | Remove one by name or id, or all of them. |
-| `gaia automation ci-status` | `--repo` (required), `--branch` | `main` | One line naming the GitHub Actions workflows failing on a branch's pushes; changes only when that does, so it suits `--check`. |
+| `gaia automation ci-status` | `--repo` (required), `--branch` | `main` | One line naming the GitHub Actions workflows failing on a branch's pushes; changes only when that does, so it suits `--check`. On a busy repository this looks past old runs, which needs GitHub sign-in (`gh auth login` or `GITHUB_TOKEN`); signed-out use is limited to about 60 requests an hour. |
 
 ---
 
