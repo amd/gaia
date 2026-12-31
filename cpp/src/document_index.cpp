@@ -3445,6 +3445,12 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
 void DocumentIndex::registerTools(ToolRegistry& registry,
                                   std::function<std::string(const std::string&)> checkPath,
                                   size_t maxChunks) {
+    registerTools(registry, std::move(checkPath), maxChunks, {});
+}
+
+void DocumentIndex::registerTools(ToolRegistry& registry,
+                                  std::function<std::string(const std::string&)> checkPath,
+                                  size_t maxChunks, std::function<bool()> canOpenFile) {
     const std::string mode = usesEmbeddings() ? "hybrid (keyword + " + embeddingModel_ + ")"
                                               : "keyword only (no embedding model configured)";
 
@@ -3545,8 +3551,8 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
     query.name = "query_documents";
     query.description =
         "Find the passages in indexed documents that answer a question. Returns text with file "
-        "and page. Index the documents first. Quote and cite what it returns; if nothing "
-        "relevant comes back, say the documents don't contain it.";
+        "and page. Quote and cite what it returns. If nothing relevant comes back, say "
+        "the documents don't contain it.";
     query.parameters = {
         {"query", ToolParamType::STRING, true, "The question or key terms."},
         {"top_k", ToolParamType::INTEGER, false, "Most passages (1-20). Omit to cover every file."},
@@ -3563,15 +3569,18 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
     // usual byte cutoff. Use the wider limit and keep normal paging beyond it.
     query.wideResult = true;
     query.usesWorkingFolder = false;
-    query.callback = [this, mode, maxChunks](const json& args) -> json {
+    query.callback = [this, mode, maxChunks, canOpenFile = std::move(canOpenFile)](const json& args) -> json {
         if (files().empty()) {
             // A document taken off the chat lands here too: never steer the model back to it.
+            std::string note;
+            if (!canOpenFile || canOpenFile()) {
+                note = "Open a file with index_document only when the user names it in this message. ";
+            }
+            note += "If they ask about a document that isn't attached, tell them it isn't attached and that they can "
+                    "attach it; don't look for a copy on disk.";
             return {{"status", "error"},
                     {"error", "No documents are attached to this chat."},
-                    {"note",
-                     "Open a file with index_document only when the user names it in this message. If "
-                     "they ask about a document that isn't attached, tell them it isn't attached and that they can "
-                     "attach it; don't look for a copy on disk."}};
+                    {"note", note}};
         }
         size_t k = static_cast<size_t>(std::clamp<long long>(args.value("top_k", 5LL), 1, 20));
         if (maxChunks) k = std::min(k, maxChunks);
