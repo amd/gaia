@@ -1480,16 +1480,16 @@ bool forbids(const std::string& clause, const std::string& after = {}, bool sour
         // to the source: "the cache" may be cleared, "my notes" may not.
         static const std::regex requirement = detail::longTextRegex(
             R"((?:(?:never|do\s+not|don't)\s+log(?:\s+[\w-]+){1,4}|)"
-            R"(create\s+(?:(?:a|the)\s+)?(?:folder|directory|file)\s+if\s+it\s+(?:does\s+not|doesn't)\s+exist|)"
+            R"(create\s+(?:(?:a|the)\s+)?(?:(?:output\s+)?(?:folder|directory|file)|table)\s+if\s+it\s+(?:does\s+not|doesn't)\s+exist|)"
             R"((?:make\s+sure|ensure)\s+(?:the\s+)?cache\s+(?:is\s+(?:not|never)|isn't)\s+cleared|)"
             R"((?:(?:make\s+sure|ensure)\s+((?:[\w-]+\s+){1,5})|)"
             R"((?:fix|repair|correct)\s+((?:[\w-]+\s+){1,5})(?:that|which|(?:where|if|when)\s+(?:[\w-]+\s+){1,5})))"
             R"(\s*(?:(?:does\s+not|doesn't)(?!\s+get\s+[\w-]+ed\b)(?:\s+[\w-]+){1,4}|)"
-            R"((?:is|are)(?:\s+(?:not|never)|n't)\s+(?:logged|printed|stored|leaked|swallowed|shown|sent|repeated|(accepted)))"
+            R"((?:is|are)(?:\s+(?:not|never)|n't)\s+(?:logged|printed|stored|leaked|swallowed|ignored|added|shown|sent|repeated|(accepted)))"
             R"((?:\s+[\w-]+){0,4})))"
             R"(\s+(?:in|inside|within|under)\s+(?:the\s+)?)", std::regex::icase);
         static const std::regex editor(
-            R"(\b(?:you|agent|assistant|GAIA|edit|changes?|modify|touch|updates?|write|rewrite|delete|remove)\b)",
+            R"(\b(?:you|my|our|your|agent|assistant|GAIA|edit|changes?|modify|touch|updates?|write|rewrite|delete|remove)\b)",
             std::regex::icase);
         const auto action = actionWords(clause);
         std::smatch predicate;
@@ -1855,7 +1855,7 @@ const std::regex& repairLocation() {
 // does not. Use this distinction again when locating the output.
 bool programFileAction(const std::string& action) {
     static const std::regex fileAction = detail::longTextRegex(
-        R"((?:create\s+(?:(?:a|the)\s+)?(?:folder|directory|file)|write\s+(?:(?:a|the)\s+)?header)\s+)",
+        R"((?:create\s+(?:(?:a|the)\s+)?(?:(?:output\s+)?(?:folder|directory|file)|table)|write\s+(?:(?:a|the)\s+)?header)\s+)",
         std::regex::icase);
     return std::regex_match(action, fileAction);
 }
@@ -1866,7 +1866,8 @@ bool programFileAction(const std::string& action) {
 bool programAction(const std::string& action) {
     static const std::regex operation(
         R"((?:return|raise|throw|validate|close|log|add|use|show|display|print|retry|skip|send|cache|cancel|ensure|make\s+sure|)"
-        R"((?:set|enable|disable|clear)\s+(?!(?:(?:a|the)\s+)?(?:tests?|patch|code|changes?)\b)[\w-]+)\b)",
+        R"((?:remove|update)\s+(?:(?:a|the)\s+)?(?:row|cell|total|count|balance|price|field|record|item|value)s?|)"
+        R"((?:set|enable|disable|clear|hide)\s+(?!(?:(?:a|the)\s+)?(?:tests?|patch|code|changes?)\b)[\w-]+)\b)",
         std::regex::icase);
     std::smatch m;
     // The generic verb matcher also consumes "the folder" as a path prefix.
@@ -1890,17 +1891,18 @@ const std::regex& applicationCheckFailure() {
 // An unrecognized time still leaves the edit on hold.
 bool programEvent(const std::string& condition) {
     static const std::regex event = detail::longTextRegex(
-        R"((?:after|once)\s+(?:(?:the|an?)\s+)?(?:)"
+        R"((?:before|after|once)\s+(?:(?:the|an?)\s+)?(?:)"
         R"(users?\s+(?:(?:sign|log)s?\s+(?:in|out)|)"
-        R"((?:clicks?|press(?:es)?|taps?|selects?|opens?|closes?|submits?|uploads?|changes?)\s+(?:[\w-]+\s+){0,2}[\w-]+)|)"
-        R"((?:[\w-]+\s+){1,4}(?:(?:restart|start|expire|exit|drop|close|drain|load|overflow|disconnect|time)s?(?:\s+out)?|)"
-        R"((?:is|are)\s+(?:full|empty|missing|opened|closed|invalid|locked|loaded))|)"
-        R"((?:reconnecting|restarting|logging|signing|opening|closing|uploading)(?:\s+[\w-]+){0,3}|)"
-        R"((?:[\w-]+\s+){0,2}(?:log(?:in|out)|sign[- ](?:in|out)|idle\s+period)|)"
+        R"((?:clicks?|press(?:es)?|taps?|selects?|opens?|closes?|submits?|uploads?|changes?|deletes?|removes?)\s+(?:[\w-]+\s+){0,2}[\w-]+)|)"
+        R"((?:[\w-]+\s+){1,4}(?:(?:restart|start|expire|exit|drop|close|drain|load|fail|crash|overflow|disconnect|time)s?(?:\s+out)?|)"
+        R"((?:is|are)\s+(?:full|empty|missing|opened|closed|invalid|locked|loaded|lost|deleted|removed|disconnected))|)"
+        R"((?:reconnecting|restarting|logging|signing|opening|closing|uploading|clicking|pressing|resizing|scrolling|switching)(?:\s+[\w-]+){0,3}|)"
+        R"((?:[\w-]+\s+){0,2}(?:log(?:in|out)|sign[- ](?:in|out)|refresh|upgrade|reboot|idle\s+period)|)"
         R"((?:repeated|two|multiple|several)\s+[\w-]+s))", std::regex::icase);
     static const std::regex timing = detail::longTextRegex(
         R"(\b(?:I|we|you|they|my|our|their|your|QA|CI|builds?|tests?|checks?|reviews?|)"
-        R"(meetings?|deadlines?|minutes?|hours?|days?|weeks?|tomorrow)\b)",
+        R"(meetings?|deadlines?|sprints?|tickets?|releases?|milestones?|branches|branch|deployments?|)"
+        R"(pipelines?|jobs?|workflows?|seconds?|minutes?|hours?|days?|weeks?|months?|tomorrow|next|today|tonight)\b)",
         std::regex::icase);
     return std::regex_match(condition, event) && !std::regex_search(condition, timing) && !namesProposedEdit(condition);
 }
@@ -1950,7 +1952,17 @@ bool approvalClause(const std::string& text, const std::string& edit, bool postp
             R"(after\s+(?:all|(?:running|executing)\s+(?:the\s+)?(?:tests?|checks?)|)"
             R"(my\s+last\s+change|(?:reading|saving|fixing|you\s+read)(?:\s+(?!(?:and|then|or|if|when)\b)[\w-]+){0,4})))",
             std::regex::icase);
-        if (postponed) return true;
+        if (postponed) {
+            // "When I click Save" can reproduce a named fault. Do not
+            // borrow that interpretation for an edit, a leading condition
+            // or "only when I click Save".
+            static const std::regex reproduce = detail::longTextRegex(
+                R"(\s*when\s+I\s+(?:click|press|tap|select)\s+(?:the\s+)?[\w-]+(?:\s+button)?\s*(?:$|[.!?](?:\s|$)))",
+                std::regex::icase);
+            const auto fault = actionWords(edit);
+            return !inSource || !matchesAtStart(text, m, reproduce) || !matchesAtStart(fault, m, repairAction()) ||
+                   !std::regex_search(fault, repairLocation()) || !programAction(fault);
+        }
         if (std::regex_match(condition, step)) return false;
         // A time given for doing the work still applies even when
         // described as an event ("once the meeting ends"). An if/when
@@ -1963,7 +1975,25 @@ bool approvalClause(const std::string& text, const std::string& edit, bool postp
         const bool leading = edit.empty() && !rest.empty() && rest.front() == ',';
         const auto action = actionWords(leading ? joinedClauses(rest.substr(1) + " ").back() : edit);
         if (editPrerequisite(condition, inSource ? action : std::string{})) return true;
-        if (matchesAtStart(condition, m, delay)) return !inSource || !programEvent(condition) || !programAction(action);
+        if (matchesAtStart(condition, m, delay)) {
+            if (!inSource || !programAction(action)) return true;
+            // The qualifier ends at a comma. A later clause could still
+            // require review, even after a perfectly valid bug report.
+            static const std::regex endOfEvent = detail::longTextRegex(
+                R"(\s*(?:$|[.!?](?:\s|$)|,\s*(?:do\s+not|don't|never)\s+change\s+anything\s+else\b))",
+                std::regex::icase);
+            if (!leading && !matchesAtStart(rest, m, endOfEvent)) return true;
+            // A duration after a symptom can be time to failure. A
+            // leading duration or a deadline for an edit still means wait.
+            static const std::regex elapsed = detail::longTextRegex(
+                R"(after\s+(?:a\s+few|one|two|several|\d+)\s+(?:seconds?|minutes?|hours?|days?))", std::regex::icase);
+            static const std::regex symptom = detail::longTextRegex(
+                R"(\b(?:leak|crash|freeze|hang|timeout|failure|error)\s+(?:in|inside|under|within)\s+(?:the\s+)?$)",
+                std::regex::icase);
+            if (!leading && std::regex_match(condition, elapsed) && matchesAtStart(action, m, repairAction()) &&
+                std::regex_search(action, symptom)) return false;
+            return !programEvent(condition);
+        }
         if (!matchesAtStart(condition, m, depends)) return false;
         static const std::regex subject(R"(\b(?:patch|edits?|diff|changes?)\b)", std::regex::icase);
         return std::regex_search(condition, subject) || std::regex_match(action, changeRequest()) ||
@@ -2050,7 +2080,7 @@ bool runtimeCondition(const std::string& clause, const std::smatch& marker) {
     const auto word = detail::lowerAscii(marker.str());
     if (word == "before" || word == "after" || word == "once") {
         if (std::regex_match(actionWords(clause), sequence)) return true;
-        if (word == "before" || !std::regex_search(condition, m, repairLocation())) return false;
+        if (!std::regex_search(condition, m, repairLocation())) return false;
         return programAction(action) && programEvent(detail::trim(word + m.prefix().str()));
     }
     return (word == "when" || word == "if") && programAction(action) && std::regex_match(condition, state);
