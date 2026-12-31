@@ -191,6 +191,16 @@ def test_the_stx_job_reports_the_kind_of_failure_and_keeps_the_server_log():
     # Installed Lemonade logs to %TEMP%; the artifact reads the workspace.
     assert '$env:TEMP "lemonade-server.log"' in run_tests
     assert "Tee-Object -FilePath cpp-integration-ctest.log" in run_tests
+    phases = [
+        'Set-Content -Path integration-phase.txt -Value "pull $env:GAIA_CPP_TOOL_MODEL"',
+        "lemonade pull $env:GAIA_CPP_TOOL_MODEL",
+        'Set-Content -Path integration-phase.txt -Value "load $env:GAIA_CPP_TOOL_MODEL"',
+        'Invoke-RestMethod -Method Post -Uri "$env:GAIA_CPP_BASE_URL/load"',
+        'Set-Content -Path integration-phase.txt -Value "tests"',
+        "ctest @common",
+    ]
+    positions = [run_tests.index(phase) for phase in phases]
+    assert positions == sorted(positions)
     # 2>&1 on a native command under ErrorAction Stop aborts the step mid-log.
     assert "2>&1 |" not in run_tests
     # A blocked compiler or test program is named from the logs these two steps keep.
