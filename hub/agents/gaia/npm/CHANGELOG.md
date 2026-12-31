@@ -65,6 +65,9 @@ Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
 - **Fewer harmless commands are refused.** A division or a closing HTML tag in a script
   is no longer taken for a folder. With the internet off, a command that only writes
   one script and runs it is read and allowed when the script stays offline.
+- **A skill can be used as soon as it is installed.** `gaiacpp` could install or save a
+  skill and then say no such skill was installed when it tried to load it in the same
+  message.
 - **An unattended run keeps its answer.** When GAIA's last check found nothing to
   change, `gaiacpp -p` could print its note about the check in place of the answer.
 - **A tool argument that doesn't exist is refused, not ignored.** The model is told

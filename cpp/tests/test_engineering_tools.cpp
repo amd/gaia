@@ -175,6 +175,42 @@ TEST_F(PythonServiceTest, AnInstallCheckWithNoResultInstallsNothingAndAsksNobody
     EXPECT_EQ(said.find("may already have succeeded"), std::string::npos) << said;
 }
 
+TEST_F(PythonServiceTest, ASkillCanBeLoadedInTheTurnThatInstalledIt) {
+    testsupport::EnvGuard python("GAIA_SKILL_PYTHON");
+    python.set(MCP_HOSTILE_SERVER_BIN);
+    const auto folder = dir / "skills" / "notes";
+    SkillLibrary library({SkillRoot{"user", "skills", true, false}});
+    ASSERT_THROW(library.loadFull("notes"), std::runtime_error);
+
+    ToolRegistry tools;
+    const json reply = {{"status", "success"}, {"name", "notes"}, {"version", "1.0.0"}};
+    const auto clear = registerSkillPackages(tools, library, true, [&] {
+        return json{{"arguments", {{"script", json::array({{{"reply", reply}}})}}}};
+    });
+    std::function<void()> change;
+    // The helper only answers, so the folder changes where the real one would change it.
+    tools.setConfirmCallback([&](const std::string&, const json&) {
+        change();
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    const auto write = [&] {
+        std::filesystem::create_directories(folder);
+        std::ofstream(folder / "SKILL.md") << "---\nname: notes\ndescription: Take notes\n---\n\nWrite it down.\n";
+    };
+    const auto erase = [&] { std::filesystem::remove_all(folder); };
+
+    for (const auto& [tool, args] : std::vector<std::pair<std::string, json>>{
+             {"install_skill", json{{"name", "notes"}}}, {"capture_skill", json{{"source", "notes.zip"}}}}) {
+        change = write;
+        EXPECT_EQ(tools.executeTool(tool, args).at("status"), "success") << tool;
+        EXPECT_NO_THROW(library.loadFull("notes")) << tool;
+        change = erase;
+        EXPECT_EQ(tools.executeTool("remove_skill", {{"name", "notes"}}).at("status"), "success");
+        EXPECT_EQ(library.skills().count("notes"), 0u) << tool;
+    }
+    clear();
+}
+
 TEST(EngineeringTools, OnlyTheEvaluatedModelMayUseTheService) {
     EXPECT_TRUE(developerModel(" FIREWORKS.accounts/fireworks/models/deepseek-v4p1-flash-1214 "));
     EXPECT_FALSE(developerModel("fireworks.accounts/elsewhere/models/deepseek-v4p1-flash-1214"));
