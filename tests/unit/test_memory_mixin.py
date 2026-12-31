@@ -2027,40 +2027,73 @@ class TestPostQueryHooks:
 
     def test_heuristic_extracts_preference(self, mixin_host):
         """'I prefer X' pattern is auto-extracted as a preference."""
+        mixin_host._extract_via_llm = MagicMock(
+            return_value=[
+                {
+                    "op": "add",
+                    "category": "preference",
+                    "content": "User prefers concise responses with code examples.",
+                    "grounded_in_user": True,
+                }
+            ]
+        )
         mixin_host._after_process_query(
             user_input="I prefer concise responses with code examples.",
             assistant_response="Got it, I'll keep things concise.",
         )
+        assert mixin_host.wait_for_memory_extraction(timeout=5)
 
         prefs = mixin_host.memory_store.get_by_category("preference")
-        # May or may not extract — test that it doesn't crash
-        # and if it does extract, the category is correct
-        for p in prefs:
-            assert p["category"] == "preference"
+        assert prefs
+        assert any("concise" in p["content"].lower() for p in prefs)
+        assert all(p["category"] == "preference" for p in prefs)
 
     def test_heuristic_extracts_name(self, mixin_host):
         """'my name is X' pattern is auto-extracted as a global fact."""
+        mixin_host._extract_via_llm = MagicMock(
+            return_value=[
+                {
+                    "op": "add",
+                    "category": "fact",
+                    "content": "User's name is Alex.",
+                    "entity": "user",
+                    "scope": "user",
+                    "grounded_in_user": True,
+                }
+            ]
+        )
         mixin_host._after_process_query(
-            user_input="My name is Alex.",
+            user_input="My name is Alex and I like building software.",
             assistant_response="Nice to meet you, Alex!",
         )
+        assert mixin_host.wait_for_memory_extraction(timeout=5)
 
         facts = mixin_host.memory_store.search("Alex")
-        # If extracted, should be a fact in global context
-        for f in facts:
-            if "Alex" in f["content"]:
-                assert f["context"] == "global"
+        matches = [f for f in facts if "Alex" in f["content"]]
+        assert matches
+        assert all(f["context"] == "global" for f in matches)
 
     def test_heuristic_extracts_always_never(self, mixin_host):
         """'always/never X' patterns are auto-extracted as preferences."""
+        mixin_host._extract_via_llm = MagicMock(
+            return_value=[
+                {
+                    "op": "add",
+                    "category": "preference",
+                    "content": "Always use dark mode for code examples.",
+                    "grounded_in_user": True,
+                }
+            ]
+        )
         mixin_host._after_process_query(
             user_input="Always use dark mode for code examples.",
             assistant_response="Will do.",
         )
+        assert mixin_host.wait_for_memory_extraction(timeout=5)
 
         prefs = mixin_host.memory_store.get_by_category("preference")
-        if len(prefs) > 0:
-            assert any("dark mode" in p["content"].lower() for p in prefs)
+        assert prefs
+        assert any("dark mode" in p["content"].lower() for p in prefs)
 
     def test_short_messages_no_false_positives(self, mixin_host):
         """Short/trivial messages don't produce false positive extractions."""
@@ -2078,16 +2111,25 @@ class TestPostQueryHooks:
     def test_heuristic_extraction_inherits_active_context(self, mixin_host):
         """Auto-extracted items inherit the active context."""
         mixin_host.set_memory_context("work")
+        mixin_host._extract_via_llm = MagicMock(
+            return_value=[
+                {
+                    "op": "add",
+                    "category": "preference",
+                    "content": "User prefers TypeScript over JavaScript for this project.",
+                    "grounded_in_user": True,
+                }
+            ]
+        )
         mixin_host._after_process_query(
             user_input="I prefer TypeScript over JavaScript for this project.",
             assistant_response="Noted, TypeScript it is.",
         )
+        assert mixin_host.wait_for_memory_extraction(timeout=5)
 
         prefs = mixin_host.memory_store.get_by_category("preference", context="work")
-        # If extracted, should be in work context
-        if len(prefs) > 0:
-            for p in prefs:
-                assert p["context"] == "work"
+        assert prefs
+        assert all(p["context"] == "work" for p in prefs)
 
 
 # ===========================================================================
@@ -4334,7 +4376,8 @@ class TestDynamicContextTemporal:
         )
 
         ctx = mixin_host.get_memory_dynamic_context()
-        assert "overdue" in ctx.lower() or "due" in ctx.lower() or ctx != ""
+        assert "Overdue reminder for dynamic context test" in ctx
+        assert "[OVERDUE " in ctx
 
     def test_dynamic_context_includes_upcoming_items(self, mixin_host):
         """Upcoming items due within 7 days appear in the dynamic context."""
@@ -4345,10 +4388,9 @@ class TestDynamicContextTemporal:
         )
 
         ctx = mixin_host.get_memory_dynamic_context()
-        # Should include either the reminder text or time info
-        assert (
-            ctx != "" or True
-        )  # Dynamic context may or may not be empty depending on implementation
+        assert "Upcoming reminder for dynamic context test" in ctx
+        assert "[DUE " in ctx
+        assert "[OVERDUE " not in ctx
 
     def test_dynamic_context_includes_current_time(self, mixin_host):
         """Dynamic context includes the current date/time."""
