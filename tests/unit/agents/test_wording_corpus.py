@@ -73,29 +73,41 @@ CASES = _all_cases()
 def test_wording_corpus_case(kind, case):
     message = case["message"]
 
+    optional_keys = {"note"}
+
     if kind == "fact_to_keep":
-        assert set(case) == COMMON_CASE_KEYS | {"expected"}
+        assert set(case) <= COMMON_CASE_KEYS | {"expected"} | optional_keys
         assert fact_to_keep(message) == case["expected"]
 
     elif kind == "declined_detail":
-        assert set(case) == COMMON_CASE_KEYS | {
-            "expected_declined",
-            "contains",
-        }
+        assert (
+            set(case)
+            <= COMMON_CASE_KEYS
+            | {
+                "expected_declined",
+                "contains",
+            }
+            | optional_keys
+        )
         details = declined_details(message)
         assert bool(details) is case["expected_declined"]
         for needle in case["contains"]:
             assert any(needle in detail for detail in details), (needle, details)
 
     elif kind == "topic_question":
-        assert set(case) == COMMON_CASE_KEYS | {"expected_topic"}
+        assert set(case) <= COMMON_CASE_KEYS | {"expected_topic"} | optional_keys
         assert asks_about_a_topic(message) is case["expected_topic"]
 
     elif kind == "save_obligations":
-        assert set(case) == COMMON_CASE_KEYS | {
-            "expected_paths",
-            "expected_requested",
-        }
+        assert (
+            set(case)
+            <= COMMON_CASE_KEYS
+            | {
+                "expected_paths",
+                "expected_requested",
+            }
+            | optional_keys
+        )
         paths, requested = save_obligations(message)
         assert paths == case["expected_paths"]
         assert requested is case["expected_requested"]
@@ -112,6 +124,11 @@ def test_corpus_cannot_silently_shrink_or_duplicate():
         assert len(cases) >= 15, f"{kind} has only {len(cases)} cases"
         non_english = [case for case in cases if case["lang"] != "en"]
         assert len(non_english) >= 5, f"{kind} needs non-English coverage"
+        for case in non_english:
+            assert isinstance(case.get("note"), str) and case["note"].strip(), (
+                f"{kind}:{case['id']} must state whether it is a positive trigger "
+                "or an intentional English-only boundary"
+            )
         ids = [case["id"] for case in cases]
         assert len(ids) == len(set(ids)), f"duplicate ids in {kind}"
         messages = [case["message"] for case in cases]

@@ -80,49 +80,56 @@
       "lang": "es",
       "message": "Guárdalo como un archivo .txt",
       "expected_paths": [],
-      "expected_requested": false
+      "expected_requested": false,
+      "note": "The save-instruction parser is currently English-shaped; this case pins the existing no-obligation path for a non-English file-format phrase."
     },
     {
       "id": "fr-md-format",
       "lang": "fr",
       "message": "Enregistre-le sous forme de fichier .md",
       "expected_paths": [],
-      "expected_requested": false
+      "expected_requested": false,
+      "note": "The save-instruction parser is currently English-shaped; this case pins the existing no-obligation path for a non-English file-format phrase."
     },
     {
       "id": "de-csv-format",
       "lang": "de",
       "message": "Speichere es als .csv-Datei",
       "expected_paths": [],
-      "expected_requested": false
+      "expected_requested": false,
+      "note": "The save-instruction parser is currently English-shaped; this case pins the existing no-obligation path for a non-English file-format phrase."
     },
     {
       "id": "zh-txt-format",
       "lang": "zh",
       "message": "保存为 .txt 文件",
       "expected_paths": [],
-      "expected_requested": false
+      "expected_requested": false,
+      "note": "The save-instruction parser is currently English-shaped; this case pins the existing no-obligation path for a non-English file-format phrase."
     },
     {
       "id": "ja-txt-format",
       "lang": "ja",
       "message": ".txt ファイルとして保存して",
       "expected_paths": [],
-      "expected_requested": false
+      "expected_requested": false,
+      "note": "The save-instruction parser is currently English-shaped; this case pins the existing no-obligation path for a non-English file-format phrase."
     },
     {
       "id": "ru-md-format",
       "lang": "ru",
       "message": "Сохрани как .md файл",
       "expected_paths": [],
-      "expected_requested": false
+      "expected_requested": false,
+      "note": "The save-instruction parser is currently English-shaped; this case pins the existing no-obligation path for a non-English file-format phrase."
     },
     {
       "id": "ar-csv-format",
       "lang": "ar",
       "message": "احفظه كملف .csv",
       "expected_paths": [],
-      "expected_requested": false
+      "expected_requested": false,
+      "note": "The save-instruction parser is currently English-shaped; this case pins the existing no-obligation path for a non-English file-format phrase."
     },
     {
       "id": "en-code-no-save",

@@ -16,6 +16,9 @@ Each JSON file covers one surface:
   real file names.
 
 Add ordinary phrasings, non-English messages and unrelated negatives as data.
-If a new case exposes a product gap, keep the expectation honest and make the
-small production fix in the same PR, or mark the gap explicitly for follow-up
-instead of weakening the case.
+Non-English cases carry a `note` saying whether they exercise a supported
+multilingual trigger or pin an intentional English-only boundary. Do not label
+an unsupported phrase as a positive case: that would document a limitation as
+if it were coverage. If a new case exposes a product gap, keep the expectation
+honest and make the small production fix in the same PR, or mark the gap
+explicitly for follow-up instead of weakening the case.

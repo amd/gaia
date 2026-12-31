@@ -89,49 +89,56 @@
       "lang": "es",
       "message": "No guardes mi número de teléfono.",
       "expected_declined": false,
-      "contains": []
+      "contains": [],
+      "note": "The declined-detail clause extractor is currently English-shaped; this case pins the existing no-clause behavior instead of pretending multilingual decline extraction exists."
     },
     {
       "id": "fr-decline-address",
       "lang": "fr",
       "message": "Ne mémorise pas mon adresse.",
       "expected_declined": false,
-      "contains": []
+      "contains": [],
+      "note": "The declined-detail clause extractor is currently English-shaped; this case pins the existing no-clause behavior instead of pretending multilingual decline extraction exists."
     },
     {
       "id": "de-decline-phone",
       "lang": "de",
       "message": "Speichere meine Telefonnummer nicht.",
       "expected_declined": false,
-      "contains": []
+      "contains": [],
+      "note": "The declined-detail clause extractor is currently English-shaped; this case pins the existing no-clause behavior instead of pretending multilingual decline extraction exists."
     },
     {
       "id": "zh-decline-phone",
       "lang": "zh",
       "message": "不要保存我的电话号码。",
       "expected_declined": false,
-      "contains": []
+      "contains": [],
+      "note": "The declined-detail clause extractor is currently English-shaped; this case pins the existing no-clause behavior instead of pretending multilingual decline extraction exists."
     },
     {
       "id": "ja-decline-address",
       "lang": "ja",
       "message": "私の住所を保存しないでください。",
       "expected_declined": false,
-      "contains": []
+      "contains": [],
+      "note": "The declined-detail clause extractor is currently English-shaped; this case pins the existing no-clause behavior instead of pretending multilingual decline extraction exists."
     },
     {
       "id": "ru-decline-address",
       "lang": "ru",
       "message": "Не сохраняй мой адрес.",
       "expected_declined": false,
-      "contains": []
+      "contains": [],
+      "note": "The declined-detail clause extractor is currently English-shaped; this case pins the existing no-clause behavior instead of pretending multilingual decline extraction exists."
     },
     {
       "id": "ar-decline-phone",
       "lang": "ar",
       "message": "لا تحفظ رقم هاتفي.",
       "expected_declined": false,
-      "contains": []
+      "contains": [],
+      "note": "The declined-detail clause extractor is currently English-shaped; this case pins the existing no-clause behavior instead of pretending multilingual decline extraction exists."
     }
   ]
 }
