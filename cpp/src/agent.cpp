@@ -2883,11 +2883,11 @@ namespace {
 // What the model replies when a check found nothing to change, instead of writing its answer again.
 constexpr const char* kAnswerStands = "ANSWER STANDS";
 
-enum class CheckVerdict { None, Stands, Mixed, Confirmation };
+enum class CheckVerdict { None, Stands, Mixed, Confirmation, Inconclusive };
 
 // Stands: the words are the whole reply, whatever punctuation, markdown or symbols surround them.
 // Mixed: they come with other text, which may be a remark or a correction.
-CheckVerdict readCheckVerdict(const std::string& reply) {
+CheckVerdict readCheckVerdict(const std::string& reply, const std::string& request) {
     const auto wordsOf = [](const std::string& text) {
         std::string words;
         for (size_t i = 0; i < text.size(); ++i) {
@@ -2908,10 +2908,31 @@ CheckVerdict readCheckVerdict(const std::string& reply) {
     if (reply.size() <= 96) {
         static const std::regex confirmation(
             R"(^\s*(?:(?:(?:verified|checked|confirmed)\s*:\s*)?(?:the file exists|(?:the|both|all) files exist)|)"
+            R"((?:I (?:have )?)?(?:checked|verified) (?:the file|(?:the|both|all) files)|)"
             R"(verified|checked|confirmed|checked and confirmed|looks good|all good|everything checks out|)"
             R"(no (?:changes|corrections) (?:are )?needed)[.!]?\s*$)",
             std::regex::icase);
         if (std::regex_match(reply, confirmation)) return CheckVerdict::Confirmation;
+        // "Yes" may be the entire requested answer. It cannot give the
+        // details of each file, unless the user asked for a short verdict.
+        static const std::regex affirmative(R"(^\s*(?:yes|correct)[.!]?\s*$)", std::regex::icase);
+        if (std::regex_match(reply, affirmative)) {
+            static const std::regex details(
+                R"(\b(?:show|list|give|report|include|display)\b[^.!?\n]{0,96}\b(?:each|both|every) (?:files?|documents?)\b)",
+                std::regex::icase);
+            static const std::regex shortAnswer(
+                R"(\b(?:(?:show|tell|report|give|list)(?: me)? (?:whether|if)|(?:one|single)[- ]word|)"
+                R"((?:yes|correct|true)(?:\s{1,8}or\s{1,8}|\s{0,8}[/\-]\s{0,8})(?:no|incorrect|false)|)"
+                R"((?:reply|answer|say|return)(?: only| with)? (?:yes|correct|true))\b)", std::regex::icase);
+            if (std::regex_search(request, details) && !std::regex_search(request, shortAnswer)) {
+                return CheckVerdict::Confirmation;
+            }
+        }
+        // An inability to finish checking is a limitation to disclose.
+        static const std::regex inconclusive(
+            R"(^\s*(?:unable to|I (?:cannot|can't|couldn't)) (?:check|verify) (?:anything else|any further)[.!]?\s*$)",
+            std::regex::icase);
+        if (std::regex_match(reply, inconclusive)) return CheckVerdict::Inconclusive;
     }
     if (reply.find(kAnswerStands) != std::string::npos) return CheckVerdict::Mixed;
     std::istringstream lines(reply);
@@ -6732,7 +6753,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         std::string answer = answerBeforeCheck;
         std::string remark;
         if (verdict == CheckVerdict::Mixed) remark = besideTheVerdict(reply);
-        if (verdict == CheckVerdict::Confirmation) remark = reply;
+        if (verdict == CheckVerdict::Confirmation || verdict == CheckVerdict::Inconclusive) remark = reply;
         if (!remark.empty()) {
             answer += "\n\nA last check of this answer added: " + remark;
             incomplete = true;
@@ -6742,12 +6763,15 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     };
     const auto settleCheck = [&](std::string& answer, size_t messageIndex) -> std::optional<Message> {
         if (answerBeforeCheck.empty()) return std::nullopt;
-        const CheckVerdict verdict = readCheckVerdict(answer);
+        const CheckVerdict verdict = readCheckVerdict(answer, userInput);
         if (verdict == CheckVerdict::None) return std::nullopt;
         const bool mixed = verdict == CheckVerdict::Mixed;
         const bool confirmation = verdict == CheckVerdict::Confirmation;
         const bool changed = checked("changedFilesSince", [&] { return changedFilesSince(callsBeforeCheck); });
-        if ((mixed || confirmation || changed) && !verdictQueried && stepsTaken + 1 < stepsLimit) {
+        // A failed verification needs to stay visible even if the check
+        // changed a file. A bare verdict on a retry cannot resolve it.
+        if (verdict != CheckVerdict::Inconclusive && (mixed || confirmation || changed) &&
+            !verdictQueried && stepsTaken + 1 < stepsLimit) {
             verdictQueried = true;
             std::string why = "Files changed after the answer was written.";
             if (mixed) why = "The reply mixed " + std::string(kAnswerStands) + " with other text.";
@@ -6761,7 +6785,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                         "the whole answer again as the user should read it, without those words.";
             return m;
         }
-        answer = checkedWithRemark(verdict, answer);
+        // A remark keeps the same underlying answer. Keep its original
+        // tool-call position so a later write still triggers a claim check.
+        answerBeforeCheck = checkedWithRemark(verdict, answer);
+        answer = answerBeforeCheck;
         messages[messageIndex].content = answer;
         return std::nullopt;
     };
@@ -8042,7 +8069,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 }
                 // The answer it agrees with is kept below, with the notes that go with it.
                 if (!answerBeforeCheck.empty() && closingResult.finishReason != "length") {
-                    const auto verdict = readCheckVerdict(text);
+                    const auto verdict = readCheckVerdict(text, userInput);
                     if (verdict != CheckVerdict::None) {
                         answerBeforeCheck = checkedWithRemark(verdict, text);
                         text.clear();

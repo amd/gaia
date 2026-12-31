@@ -5694,7 +5694,8 @@ TEST(AgentHeadlessChecks, AFileCheckAloneDoesNotReplaceTheRequestedDetails) {
     const std::string correction = "Verified: first.txt uses port 8080. second.txt uses port 8081.";
     for (const std::string receipt : {"Verified: both files exist.", "Verified: the file exists", "Checked and confirmed",
                                       "Looks good.", "All good!", "Everything checks out.", "No changes needed.",
-                                      "No corrections are needed.", "Confirmed.", "Verified.", "Both files exist."}) {
+                                      "No corrections are needed.", "Confirmed.", "Verified.", "Both files exist.",
+                                      "Correct.", "Yes.", "I checked both files.", "I have verified all files."}) {
         for (const std::string& reply : {std::string("ANSWER STANDS"), correction, receipt}) {
             bench::MockLlmServer mock;
             mock.pushResponse(call("c1", "add", R"({"a":1})"));
@@ -5717,10 +5718,75 @@ TEST(AgentHeadlessChecks, AFileCheckAloneDoesNotReplaceTheRequestedDetails) {
     }
 }
 
+TEST(AgentHeadlessChecks, AShortAnswerCanStillBeTheRequestedCorrection) {
+    for (const std::string request : {"Show whether both files are valid.", "Show whether both files exist.",
+                                      "Show whether both files are valid. Answer in one word.",
+                                      "Show the state of each file. Reply yes or no."}) {
+        const std::string reply = "Yes.";
+        bench::MockLlmServer mock;
+        mock.pushResponse(call("c1", "add", R"({"a":1})"));
+        mock.pushResponse(answerReply("No."));
+        mock.pushResponse(answerReply(reply));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.headless = true;
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        const auto r = agent.processQuery(request);
+        EXPECT_EQ(r["result"], reply) << r;
+        EXPECT_EQ(r["status"], "success");
+        EXPECT_EQ(mock.requestCount(), 3);
+    }
+}
+
+TEST(AgentHeadlessChecks, ADescriptionIsNotARequestForAOneWordAnswer) {
+    for (const std::string request : {"Show the correct port from each file. No extra text.",
+                                      "Show the correct port from each file. No changes."}) {
+        const std::string answer = "first.txt uses port 8080. second.txt uses port 9090.";
+        bench::MockLlmServer mock;
+        mock.pushResponse(call("c1", "add", R"({"a":1})"));
+        mock.pushResponse(answerReply(answer));
+        mock.pushResponse(answerReply("Yes."));
+        mock.pushResponse(answerReply("ANSWER STANDS"));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.headless = true;
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        const auto r = agent.processQuery(request);
+        EXPECT_EQ(r["result"], answer) << r;
+        EXPECT_EQ(r["status"], "success");
+        EXPECT_EQ(mock.requestCount(), 4);
+    }
+}
+
+TEST(AgentHeadlessChecks, AnUnfinishedCheckKeepsTheDetailsAndReportsTheLimitation) {
+    const std::string details = "first.txt uses port 8080. second.txt uses port 9090.";
+    for (bool askedAgain : {false, true}) {
+        for (const std::string note : {"Unable to check anything else.", "I can't verify any further."}) {
+            bench::MockLlmServer mock;
+            mock.pushResponse(call("c1", "add", R"({"a":1})"));
+            mock.pushResponse(answerReply(details));
+            if (askedAgain) mock.pushResponse(answerReply("Looks good."));
+            mock.pushResponse(answerReply(note));
+            AgentConfig cfg = cfgFor(mock);
+            cfg.headless = true;
+            ResilienceAgent agent(cfg);
+            agent.initForTest();
+            const auto r = agent.processQuery("Show me the port from each file.");
+            const auto both = details + "\n\nA last check of this answer added: " + note;
+            EXPECT_EQ(r["result"], both) << r;
+            EXPECT_EQ(r["status"], "incomplete");
+            EXPECT_EQ(agent.history().back().content, both);
+            EXPECT_EQ(mock.requestCount(), askedAgain ? 4 : 3);
+        }
+    }
+}
+
 TEST(AgentHeadlessChecks, ACorrectionAfterTheCheckIsDelivered) {
     for (const std::string reply : {"The total is 43, not 42.", "My answer stands corrected: 43.",
                                     "Looks good, except the second port is 8181.", "Confirmed: total is 43.",
                                     "No.", "Correct.", "Both files are empty.", "Both files exist, but one is blank.",
+                                    "I checked both files. The total is 43.", "Yes, but the total is 43.",
+                                    "Unable to check anything else. The total is wrong.",
                                     "Verified: only one file exists.", "Verified: the file exists, but it is empty."}) {
         bench::MockLlmServer mock;
         mock.pushResponse(call("c1", "add", R"({"a":1})"));
@@ -5785,6 +5851,25 @@ protected:
     }
 };
 }  // namespace
+
+TEST(AgentHeadlessChecks, AWriteDuringAnUnfinishedCheckDoesNotHideTheLimitation) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "add", R"({"a":1})"));
+    mock.pushResponse(answerReply("Added 5 tests."));
+    mock.pushResponse(call("c2", "add", R"({"a":2})"));
+    mock.pushResponse(answerReply("I can't verify any further."));
+    mock.pushResponse(answerReply("ANSWER STANDS"));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    ChangingAgent agent(cfg);
+    agent.initForTest();
+    const auto r = agent.processQuery("add tests");
+    EXPECT_EQ(r["result"], "Added 5 tests.\n\nA last check of this answer added: I can't verify any further.");
+    EXPECT_EQ(r["status"], "incomplete");
+    EXPECT_EQ(mock.requestCount(), 4);
+    EXPECT_GE(agent.claimChecks, 1);
+    for (const size_t since : agent.askedSince) EXPECT_EQ(since, 1u);
+}
 
 TEST(AgentHeadlessChecks, AnAnswerThatStandsAfterFilesChangedIsAskedAboutOnce) {
     bench::MockLlmServer mock;
