@@ -8,6 +8,8 @@ description: Use when testing or validating the GAIA TUI (tui/) by actually runn
 The TUI exposes a loopback control API so an assistant can operate it and read
 what a user would see. **Use it. Never sleep.**
 
+Changing the TUI's code? Read [building-tui-components](../building-tui-components/SKILL.md) first.
+
 ## Isolate memory before you start it — every time
 
 **Set `GAIA_MEMORY_DB` to a throwaway file in every drive.** The agent behind the
