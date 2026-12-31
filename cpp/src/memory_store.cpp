@@ -2275,15 +2275,28 @@ private:
         return privateDetail(first, last, m);
     }
 
-    // "My dog is Rex. The dog is lovely." adds a description. Be conservative:
-    // another name, a quoted value, or two statements starting with "the"
-    // might replace the first value, even when the new text is lowercase.
-    static bool personalObservation(PrivateForm prior, PrivateForm form, const std::string& value) {
+    // An unqualified "the dog is ..." after "my dog is Rex" can add
+    // detail. An unfamiliar single word could also be a lowercase name.
+    // Keep explicit corrections, quoted values and ambiguous names private.
+    static bool personalObservation(PrivateForm prior, PrivateForm form,
+                                    const std::string& lead, const std::string& value) {
         if (prior != PrivateForm::personal || form != PrivateForm::topic) return false;
         static const std::regex observation = detail::longTextRegex(
-            R"(^\s*(?:(?:very|quite|so|rather|pretty)\s+)?(?:old|young|lovely|adorable|cute|friendly|kind|)"
-            R"(happy|hungry|sleepy|tired|healthy|playful|sweet|gentle|quiet|beautiful|heavy|small|large|dirty|clean)[.!]*\s*$)");
-        return std::regex_match(value, observation);
+            R"(^\s*(?:(?:very|quite|so|rather|pretty|extremely)\s+)?(?:)"
+            R"((?:\d{1,3}|[a-z]{3,12})\s+(?:days?|weeks?|months?|years?)\s+old|)"
+            R"(old|young|lovely|adorable|cute|friendly|kind|great|asleep|awake|happy|hungry|sleepy|tired|healthy|)"
+            R"(playful|sweet|gentle|quiet|beautiful|heavy|small|large|dirty|clean)[.!]*\s*$)");
+        if (std::regex_match(value, observation)) return true;
+
+        // "The dog is brown" can describe a pet. "The marker is brown"
+        // can replace a colour, even if the preceding value was a phrase.
+        static const std::regex pet(
+            R"(^\s*the\s+(?:dog|cat|pet|puppy|kitten|rabbit|bird|horse|hamster)\s+is\s+$)", std::regex::icase);
+        static const std::regex petDetail = detail::longTextRegex(
+            R"(^(?:\s*(?:very|quite|so|rather|pretty|extremely)\s+[a-z][a-z-]{1,47}|)"
+            R"((?:(?:^\s*|\s+and\s+)(?:black|white|brown|tan|grey|gray|golden|red|ginger|orange|blue|green|)"
+            R"(yellow|cream)){1,2})[.!]*\s*$)");
+        return std::regex_match(lead, pet) && std::regex_match(value, petDetail);
     }
 
     // A location or description can follow the value in the same turn.
@@ -2308,7 +2321,9 @@ private:
             R"(\b(?:instead|now|different|another|new|current|replacement|changed|updated|formerly|really|actually|)"
             R"(named|called|set|correction|mean|meant|wrong|mistake|joke|lie|no|not|never|forget|withdraw|retract)\b)", std::regex::icase);
         std::smatch detailMatch;
-        if (!std::regex_match(value, detailMatch, description) && !personalObservation(prior, form, value)) return false;
+        if (!std::regex_match(value, detailMatch, description) && !personalObservation(prior, form, lead, value)) {
+            return false;
+        }
         if (std::regex_search(value, changed)) return false;
         // "It's actually a mistake" withdraws the statement. Only the
         // personal observations above can qualify a pronoun correction.
@@ -2319,6 +2334,13 @@ private:
             R"(^\s*actually\b|\b(?:new|current|updated|latest|named|called|set|correction|no|sorry|wait|mean|meant)\b)",
             std::regex::icase);
         return !std::regex_search(lead, replaces);
+    }
+
+    // "The name is ..." points back to the preceding subject. A
+    // subsequent "I meant Max" can still correct that subject.
+    static bool refersToName(const std::string& lead) {
+        static const std::regex plainName(R"(^\s*the\s+name\s+is\s+$)", std::regex::icase);
+        return std::regex_match(lead, plainName);
     }
 
     struct PrivateMentions {
@@ -2343,8 +2365,14 @@ private:
             const auto start = direct ? m[0].second : first;
             const auto next = nextStatement(start, line.cend());
             if (direct) {
-                result.endsOnAnotherSubject = privateSubject(fact, m.str(1)).empty();
-                if (!result.endsOnAnotherSubject) {
+                if (privateSubject(fact, m.str(1)).empty()) {
+                    if (!refersToName(m.str())) {
+                        result.endsOnAnotherSubject = true;
+                    } else if (first == opening && previous) {
+                        result.endsOnAnotherSubject = previous->endsOnAnotherSubject;
+                    }
+                } else {
+                    result.endsOnAnotherSubject = false;
                     std::string value(start, next.empty() ? line.cend() : next[0].first);
                     const std::string lead(first == opening ? line.cbegin() : first, start);
                     const auto& prior = previous && result.form == PrivateForm::absent ? *previous : result;
@@ -2362,8 +2390,7 @@ private:
     // "My marker is blue sky. Actually it's green." is not permission to show
     // blue sky again. A correction about a different item ("My pen is red.
     // I meant green.") should leave the marker alone.
-    static bool correctsPrevious(const Fact& fact, const std::string& previous, const std::string& line,
-                                 const std::string& lastValue) {
+    static bool correctsPrevious(const std::string& line, const std::string& lastValue) {
         static const std::regex correction = detail::longTextRegex(
             R"(^\s*(?:(?:sorry|no|actually|wait|correction)[,;:]?\s+(?:it|that)(?:(?:'|’)s|\s+is)\s+|)"
             R"((?:it|that)(?:(?:'|’)s|\s+is)\s+actually\s+|)"
@@ -2375,11 +2402,20 @@ private:
             std::regex::icase);
         std::smatch fix;
         if (!std::regex_search(line, fix, correction)) return false;
-        // The preceding subject disambiguates "it", but a description
-        // or a courtesy may have intervened since the last actual value.
-        if (privateMentions(fact, previous).endsOnAnotherSubject) return false;
         if (lastValue.empty()) return true;
-        if (describesPrivateSubject(lastValue, fix.str(), fix.suffix().str(), PrivateForm::pronoun)) return false;
+
+        // "Latin for king" describes a name. "Max for now" or
+        // "Max for short" can introduce a different one.
+        static const std::regex origin = detail::longTextRegex(
+            R"(^\s*(?:Latin|Greek|French|German|Italian|Spanish|Portuguese|English|Hebrew|Arabic|Japanese)\s+)"
+            R"(for\s+(?!(?:now|short)\b)[a-z-]{1,32}(?:\s+[a-z-]{1,32}){0,4}[.!]*\s*$)");
+        const bool name = refersToName(fix.str());
+        const auto replacement = fix.suffix().str();
+        if (name && std::regex_match(replacement, origin)) return false;
+        if (describesPrivateSubject(lastValue, fix.str(), replacement,
+                                    name ? PrivateForm::topic : PrivateForm::pronoun)) {
+            return false;
+        }
         // Repeating the same spelling is confirmation, not a change.
         const auto literal = [](std::string value) {
             static const char* trim = " \t\r\n'\"*.!";
@@ -2388,7 +2424,7 @@ private:
             value.erase(end + 1);
             return detail::lowerAscii(value.erase(0, value.find_first_not_of(trim)));
         };
-        return literal(lastValue) != literal(fix.suffix().str());
+        return literal(lastValue) != literal(replacement);
     }
 
     struct PrivateTeaching {
@@ -2414,6 +2450,7 @@ private:
         if (negatedText(line)) return false;
         std::smatch m;
         bool stated = false;
+        bool otherSubject = false;
         std::string literal;
         Stems subject;
         PrivateForm prior = PrivateForm::absent;
@@ -2436,8 +2473,7 @@ private:
             if (!direct) {
                 const auto end = next.empty() ? line.cend() : next[0].first;
                 // Apply the same correction to "and I renamed it ..." as to a new sentence.
-                if ((!subject.empty() && correctsPrevious(fact, std::string(line.cbegin(), first),
-                                                         std::string(first, end), literal)) ||
+                if ((!subject.empty() && !otherSubject && correctsPrevious(std::string(first, end), literal)) ||
                     std::regex_search(first, end, privateRetraction()) || std::regex_search(first, end, correction)) {
                     return false;
                 }
@@ -2448,12 +2484,17 @@ private:
             const auto name = m.str(1);
             auto words = privateSubject(fact, name);
             if (words.empty()) {
-                // A trailing "the ..." can replace a value without repeating
-                // its subject ("my dog is Rex, the correct name is Max").
-                // Only split off a description of the same subject.
-                if (form == PrivateForm::topic && !subject.empty()) return false;
+                // A different subject ("and the cat is old") leaves
+                // the dog alone. Apply the same correction rules as
+                // for a new sentence ("and the correct name is Max").
+                if (form == PrivateForm::topic && !subject.empty() && !otherSubject &&
+                    correctsPrevious(std::string(m[0].first, next.empty() ? line.cend() : next[0].first), literal)) {
+                    return false;
+                }
+                if (!refersToName(m.str())) otherSubject = true;
                 continue;
             }
+            otherSubject = false;
             if (form == PrivateForm::nameChange) return false;
             // Only a location can still have a second capture. The word
             // index discards "in", "on" and "at", so those can correct
@@ -2713,8 +2754,13 @@ private:
                             last = {};
                             continue;
                         }
-                        if (asks(part)) continue;
+                        // Track the active subject even when this part
+                        // supplies no value. "My cat is Leo. The name is
+                        // Latin for lion. I meant Max." corrects the cat.
+                        const bool otherSubject = last.endsOnAnotherSubject;
                         auto current = privateMentions(fact, part, &last);
+                        last.endsOnAnotherSubject = current.endsOnAnotherSubject;
+                        if (asks(part)) continue;
                         if (current.form != PrivateForm::absent) {
                             first = i;
                             last = std::move(current);
@@ -2726,7 +2772,7 @@ private:
                             if (readPrivateTeaching(fact, turn, part, answer, true)) {
                                 last.lastValue = std::move(answer.key.first);
                             }
-                        } else if (i > 0 && correctsPrevious(fact, parts[i - 1], part, last.lastValue)) {
+                        } else if (i > 0 && !otherSubject && correctsPrevious(part, last.lastValue)) {
                             first = i + 1;
                             last = {};
                         }
