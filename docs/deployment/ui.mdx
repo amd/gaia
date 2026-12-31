@@ -130,6 +130,46 @@ gaia diagnostics
 ```
 Attach the resulting `~/.gaia/diagnostics-*.tgz` to your GitHub issue.
 
+## Stopping the AppImage with systemd
+
+If `systemctl --user stop` leaves a disconnected `/tmp/.mount_gaia-…` mount
+and the journal reports `status=7/BUS` (SIGBUS), the AppImage's FUSE helper
+may have stopped while GAIA still needed its files. By default systemd sends
+`SIGTERM` to every process in the service at once.
+
+On systemd 250 or newer, try a temporary user service. Finish any running
+work and quit GAIA first. In a desktop terminal, set `image` to the full path
+of your executable AppImage.
+
+```bash
+image="$HOME/Downloads/gaia-agent-ui-X.Y.Z-x86_64.AppImage"
+unit="gaia-appimage-$(date +%s).service"
+systemd-run --user --unit="$unit" -p KillMode=mixed -p ExitType=cgroup -- "$image"
+```
+
+[`KillMode=mixed`](https://www.freedesktop.org/software/systemd/man/latest/systemd.kill.html)
+sends the initial signal only to GAIA's main process.
+[`ExitType=cgroup`](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html)
+lets the helper finish unmounting after GAIA exits. The service's stop
+timeout still applies. These settings affect only this launch.
+
+Once the window opens, run the following in the same terminal. Compare the
+mount paths before and after stopping the service.
+
+```bash
+awk 'index($5, "/.mount_") {print $5}' /proc/self/mountinfo
+systemctl --user stop "$unit"
+journalctl --user -u "$unit" --no-pager
+awk 'index($5, "/.mount_") {print $5}' /proc/self/mountinfo
+```
+
+This launch's mount should disappear. Look for `will-quit` followed by
+`Cleanup complete, quitting` without a cleanup error, timeout or `7/BUS`.
+If the journal omits GAIA's messages, check `~/.gaia/electron-main.log`.
+
+To run without FUSE, launch `"$image" --appimage-extract-and-run` directly
+from the terminal. [Extracting the AppImage](https://docs.appimage.org/user-guide/troubleshooting/fuse.html#extract-and-run-type-2-appimages)
+uses extra temporary disk space and makes startup slower.
 
 ## Troubleshooting — zombie backend processes
 
