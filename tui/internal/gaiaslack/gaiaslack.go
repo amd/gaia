@@ -91,36 +91,57 @@ func (s Status) workspace() string {
 	return " to " + s.TeamName
 }
 
-// Query asks the CLI for the current Slack status.
-func Query(ctx context.Context) (Status, error) {
+// reply is what one `gaia slack` call printed, and how it exited.
+type reply struct {
+	stdout, stderr string
+	// failed is the run's own error: a non-zero exit, a timeout, a bad binary.
+	failed error
+}
+
+// said is the last thing gaia printed, for quoting a failure.
+func (r reply) said() string { return textutil.LastLine(r.stderr + r.stdout) }
+
+// decode reads the JSON object in stdout. It starts at the first '{': the CLI
+// logs to stderr, but a stray banner on stdout would break a naive unmarshal.
+func (r reply) decode(into any) error {
+	return json.Unmarshal([]byte(r.stdout[max(0, strings.IndexByte(r.stdout, '{')):]), into)
+}
+
+// run calls `gaia slack args...` with stdin on its input. The error is a gaia
+// that could not be found; one that ran and failed is reply.failed.
+func run(ctx context.Context, stdin string, args ...string) (reply, error) {
 	bin, err := Binary()
 	if err != nil {
-		return Status{}, fmt.Errorf("%w: %w", ErrUnanswered, err)
+		return reply{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, StatusTimeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, bin, "slack", "status", "--json")
+	cmd := exec.CommandContext(ctx, bin, append([]string{"slack"}, args...)...)
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
+	}
 	var out, errBuf bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &errBuf
-	if runErr := cmd.Run(); runErr != nil {
-		return Status{}, fmt.Errorf("%w (%w). GAIA said: %s",
-			ErrUnanswered, runErr, textutil.LastLine(errBuf.String()+out.String()))
-	}
+	failed := cmd.Run()
+	return reply{stdout: out.String(), stderr: errBuf.String(), failed: failed}, nil
+}
 
-	// The CLI's logger writes to stderr, but a stray banner on stdout would
-	// still break a naive unmarshal — so decode from the first '{' rather than
-	// from byte zero.
-	raw := out.Bytes()
-	if i := bytes.IndexByte(raw, '{'); i > 0 {
-		raw = raw[i:]
+// Query asks the CLI for the current Slack status.
+func Query(ctx context.Context) (Status, error) {
+	r, err := run(ctx, "", "status", "--json")
+	if err != nil {
+		return Status{}, fmt.Errorf("%w: %w", ErrUnanswered, err)
+	}
+	if r.failed != nil {
+		return Status{}, fmt.Errorf("%w (%w). GAIA said: %s", ErrUnanswered, r.failed, r.said())
 	}
 	var status Status
-	if err := json.Unmarshal(raw, &status); err != nil {
+	if err := r.decode(&status); err != nil {
 		return Status{}, fmt.Errorf("%w: `gaia slack status --json` returned "+
 			"something that is not JSON (%w): %s",
-			ErrUnanswered, err, textutil.LastLine(out.String()))
+			ErrUnanswered, err, textutil.LastLine(r.stdout))
 	}
 	return status, nil
 }
@@ -129,24 +150,16 @@ func Query(ctx context.Context) (Status, error) {
 // difference between "not now" — reconsidered once if Slack appears later — and
 // "stop asking", which is honoured forever.
 func Decline(ctx context.Context, never bool) error {
-	bin, err := Binary()
-	if err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(ctx, StatusTimeout)
-	defer cancel()
-
-	args := []string{"slack", "decline"}
+	args := []string{"decline"}
 	if never {
 		args = append(args, "--never")
 	}
-	cmd := exec.CommandContext(ctx, bin, args...)
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &out
-	if runErr := cmd.Run(); runErr != nil {
-		return fmt.Errorf("could not record the Slack decision (%w). GAIA said: %s",
-			runErr, textutil.LastLine(out.String()))
+	r, err := run(ctx, "", args...)
+	if err != nil {
+		return err
+	}
+	if r.failed != nil {
+		return fmt.Errorf("could not record the Slack decision (%w). GAIA said: %s", r.failed, r.said())
 	}
 	return nil
 }
@@ -160,36 +173,24 @@ func Decline(ctx context.Context, never bool) error {
 // suspending itself and handing the terminal to `gaia slack setup` — a
 // suspended TUI cannot be drawn, driven by the control API, or tested.
 func Connect(ctx context.Context, appToken, botToken string) (string, error) {
-	bin, err := Binary()
+	r, err := run(ctx, appToken+"\n"+botToken+"\n", "connect")
 	if err != nil {
 		return "", err
 	}
-	ctx, cancel := context.WithTimeout(ctx, StatusTimeout)
-	defer cancel()
-
-	cmd := exec.CommandContext(ctx, bin, "slack", "connect")
-	cmd.Stdin = strings.NewReader(appToken + "\n" + botToken + "\n")
-	var out, errBuf bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &errBuf
-	if runErr := cmd.Run(); runErr != nil {
+	if r.failed != nil {
 		// The CLI prints its own actionable refusal (a swapped pair, a token
-		// Slack rejected); quoting it beats an exit code.
-		return "", fmt.Errorf("%s", textutil.LastLine(out.String()+errBuf.String()))
+		// Slack rejected) on stderr; quoting it beats an exit code.
+		return "", errors.New(textutil.LastLine(r.stdout + r.stderr))
 	}
 
 	var result struct {
 		Connected bool   `json:"connected"`
 		Team      string `json:"team"`
 	}
-	raw := out.Bytes()
-	if i := bytes.IndexByte(raw, '{'); i > 0 {
-		raw = raw[i:]
-	}
-	if err := json.Unmarshal(raw, &result); err != nil || !result.Connected {
+	if err := r.decode(&result); err != nil || !result.Connected {
 		return "", fmt.Errorf(
 			"Slack setup finished but said something unexpected: %s",
-			textutil.LastLine(out.String()))
+			textutil.LastLine(r.stdout))
 	}
 	return result.Team, nil
 }
@@ -198,22 +199,15 @@ func Connect(ctx context.Context, appToken, botToken string) (string, error) {
 // than rebuilt in Go: the manifest — scopes, Socket Mode, the DM event
 // subscription — is a security surface, and two copies of it would drift.
 func CreateAppURL(ctx context.Context) (string, error) {
-	bin, err := Binary()
+	r, err := run(ctx, "", "setup", "--print-url")
 	if err != nil {
 		return "", err
 	}
-	ctx, cancel := context.WithTimeout(ctx, StatusTimeout)
-	defer cancel()
-
-	cmd := exec.CommandContext(ctx, bin, "slack", "setup", "--print-url")
-	var out, errBuf bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &errBuf
-	if runErr := cmd.Run(); runErr != nil {
+	if r.failed != nil {
 		return "", fmt.Errorf("could not build the Slack create-app URL (%w). "+
-			"GAIA said: %s", runErr, textutil.LastLine(errBuf.String()+out.String()))
+			"GAIA said: %s", r.failed, r.said())
 	}
-	url := strings.TrimSpace(textutil.LastLine(out.String()))
+	url := textutil.LastLine(r.stdout)
 	if !strings.HasPrefix(url, "https://") {
 		return "", fmt.Errorf(
 			"expected a create-app URL from `gaia slack setup --print-url`, got: %s", url)

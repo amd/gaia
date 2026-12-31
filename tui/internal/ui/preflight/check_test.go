@@ -1464,7 +1464,7 @@ func TestTheShortfallRowShowsTheActualWindowAndTheExpectedOne(t *testing.T) {
 		newFake().with("GET /v1/gaia/init", 200, initCtxShortfall), testConfig())
 	row, _ := rep.Find(KeyModel)
 
-	for _, want := range []string{"25037", humanCtx(profileCtxTarget())} {
+	for _, want := range []string{"25037", humanCtx(ctxTarget(realHostProbe()))} {
 		if !strings.Contains(row.Line, want) {
 			t.Errorf("line = %q, want it to show %q", row.Line, want)
 		}
@@ -1508,7 +1508,7 @@ func TestTheShortfallRowShowsTheActualWindowAndTheExpectedOne(t *testing.T) {
 // loaded yet has no window to judge — reporting either as a shortfall would make
 // the warning fire constantly and mean nothing.
 func TestAnAdequateOrUnknownWindowIsNotWarnedAbout(t *testing.T) {
-	target := profileCtxTarget()
+	target := ctxTarget(realHostProbe())
 	cases := map[string]struct {
 		body      string
 		wantState State

@@ -13,7 +13,6 @@ type MessageRole string
 const (
 	RoleUser      MessageRole = "user"
 	RoleAssistant MessageRole = "assistant"
-	RoleTool      MessageRole = "tool"
 	RoleError     MessageRole = "error"
 	RoleStatus    MessageRole = "status"
 	// RoleCard is a typed `tool_result.render` card, drawn inline in the

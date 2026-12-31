@@ -265,3 +265,53 @@ func TestANonURLFromTheCLIIsRefused(t *testing.T) {
 		t.Error("a traceback must not be handed to the user as a URL")
 	}
 }
+
+// Each call quotes a failed gaia in its own words, and which stream it quotes
+// when both spoke is part of that.
+func TestAFailedCallQuotesWhatGaiaSaid(t *testing.T) {
+	skipWithoutPOSIXShell(t)
+	path := filepath.Join(t.TempDir(), "gaia")
+	script := "#!/bin/sh\necho 'from stderr' >&2\necho 'from stdout'\nexit 3\n"
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatalf("stub: %v", err)
+	}
+	original := Binary
+	t.Cleanup(func() { Binary = original })
+
+	ctx := context.Background()
+	calls := map[string]struct {
+		call            func() error
+		failed, missing string
+	}{
+		"Query": {
+			func() error { _, err := Query(ctx); return err },
+			"Slack readiness could not be determined (exit status 3). GAIA said: from stdout",
+			"Slack readiness could not be determined: no gaia here",
+		},
+		"Decline": {
+			func() error { return Decline(ctx, false) },
+			"could not record the Slack decision (exit status 3). GAIA said: from stdout",
+			"no gaia here",
+		},
+		"Connect": {
+			func() error { _, err := Connect(ctx, "a", "b"); return err },
+			"from stderr",
+			"no gaia here",
+		},
+		"CreateAppURL": {
+			func() error { _, err := CreateAppURL(ctx); return err },
+			"could not build the Slack create-app URL (exit status 3). GAIA said: from stdout",
+			"no gaia here",
+		},
+	}
+	for name, tc := range calls {
+		Binary = func() (string, error) { return path, nil }
+		if err := tc.call(); err == nil || err.Error() != tc.failed {
+			t.Errorf("%s: got %v, want %q", name, err, tc.failed)
+		}
+		Binary = func() (string, error) { return "", errors.New("no gaia here") }
+		if err := tc.call(); err == nil || err.Error() != tc.missing {
+			t.Errorf("%s with no gaia: got %v, want %q", name, err, tc.missing)
+		}
+	}
+}
