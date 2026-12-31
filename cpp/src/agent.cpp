@@ -6826,13 +6826,19 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         const std::optional<ClaimGap> unconfirmed =
             checked("unconfirmedClaims", [&] { return unconfirmedClaims(answer); });
         if (unconfirmed && !unconfirmed->text.empty()) {
-            notes += (notes.empty() ? "" : "\n\n") + unconfirmed->text;
+            const bool blocked = unconfirmed->kind == ClaimGap::Kind::BlockedEdit;
+            if (blocked) {
+                stopReason = "blocked_edit";
+                notes = unconfirmed->text + (notes.empty() ? "" : "\n\n" + notes);
+            } else {
+                notes += (notes.empty() ? "" : "\n\n") + unconfirmed->text;
+            }
             // A result the turn never showed is not a finished task.
             incomplete = true;
-            // A failure only on a fact: a test run after the last change that failed. What is only
+            // A failed test or a blocked edit contradicts the claimed result. What is only
             // inferred (no run seen, a result that can't be read, a run elsewhere or before the last
             // change) is a caveat on a finished turn: a nonzero exit reads as a harness failure.
-            if (unconfirmed->kind == ClaimGap::Kind::Contradicted) {
+            if (blocked || unconfirmed->kind == ClaimGap::Kind::Contradicted) {
                 caveated = false;
                 unresolvedNoted = true;
             } else {
@@ -6841,7 +6847,12 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         }
         if (notes.empty()) return answer;
         if (stepLogger_) stepLogger_({{"kind", "review"}, {"step", stepsTaken}, {"unresolved", notes}});
-        // Streamed text is already on screen; otherwise the note prints with the answer.
+        // The app replaces streamed text with the final answer. A terminal may
+        // have already printed the claim, so withdraw it explicitly there too.
+        if (stopReason == "blocked_edit") {
+            if (cfg.streaming && !cfg.structuredEvents) console_->printAnswerRetracted(notes);
+            return notes;
+        }
         if (cfg.streaming && !cfg.structuredEvents) console_->printWarning(notes);
         return answer + "\n\n" + notes;
     };
@@ -8274,6 +8285,23 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             m.content = std::move(it->second);
             // Consume one entry per result. Repeated reads can share a stub and output id.
             evictedOriginals.erase(it);
+        }
+    }
+
+    // A later turn must not replay a withdrawn answer as a successful edit.
+    // Keep native tool calls and their refusal results paired in the transcript.
+    if (stopReason == "blocked_edit") {
+        for (size_t i = turnStart; i < messages.size(); ++i) {
+            auto& message = messages[i];
+            if (message.role != MessageRole::ASSISTANT || !message.toolCalls.empty()) continue;
+            const bool last = i + 1 == messages.size();
+            if (!last) {
+                const auto& next = messages[i + 1];
+                if (next.role != MessageRole::USER || (next.content.rfind("[Check before finishing] ", 0) != 0 &&
+                                                       next.content.rfind("[Not done yet] ", 0) != 0)) continue;
+            }
+            message.content = last ? finalAnswer : "[Answer withdrawn after a blocked edit.]";
+            message.parts.reset();
         }
     }
 

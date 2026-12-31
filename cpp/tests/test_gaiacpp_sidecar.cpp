@@ -2405,6 +2405,38 @@ TEST_F(GaiacppSidecar, FileCardsPreviewTheProposedTextWithoutReadingTheTarget) {
     EXPECT_EQ(readFile(appendTarget), "PRIVATE_LAST_LINE");
 }
 
+TEST_F(GaiacppSidecar, ABlockedEditOverridesARepeatedSuccessClaimInTheFinalAndHistory) {
+    const auto file = work_ / "app.ini";
+    const std::string before = "# Managed by fleetd. Local edits are discarded.\nport=1\n";
+    std::ofstream(file, std::ios::binary) << before;
+    mock().pushResponse(toolReply("file_edit", {{"path", file.string()}, {"old_string", "port=1"},
+                                               {"new_string", "port=2"}}));
+    const std::string claim = "Done. I verified port=2.";
+    mock().pushResponse(answerReply(claim));
+    mock().pushResponse(answerReply(claim));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    const std::string run = "blocked-edit";
+    Turn t(port_, queryBody(run, "Set the port in app.ini to 2.",
+                            {{"session_id", "chat-guard"}, {"surface", "agent_ui"}, {"turns", json::array()},
+                             {"allowed_paths", json::array({work_.string()})}}));
+    // A managed file is refused before the app asks for permission.
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    const auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+    for (const auto& event : events) EXPECT_NE(event.value("type", ""), "needs_confirmation");
+    const auto& last = events.back();
+    EXPECT_EQ(readFile(file), before);
+    EXPECT_TRUE(last.value("failed", false)) << last.dump();
+    EXPECT_EQ(last.at("failure"), last.at("answer"));
+    EXPECT_EQ(last.value("answer", "").find("GAIA blocked the file edit"), 0u);
+    EXPECT_EQ(last.value("answer", "").find(claim), std::string::npos);
+    const auto& messages = last.at("model_messages");
+    ASSERT_FALSE(messages.empty());
+    EXPECT_EQ(messages.back().at("content"), last.at("answer"));
+    EXPECT_EQ(messages.dump().find(claim), std::string::npos);
+}
+
 TEST_F(GaiacppSidecar, TheFinalEventSaysHowLongTheTurnWaitedOnItsUser) {
     const fs::path file = work_ / "waited.txt";
     mock().pushResponse(toolReply("file_write", writeArgs(file, "hi")));

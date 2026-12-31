@@ -12589,11 +12589,9 @@ std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) 
     } else if (auto run = unbackedRunClaim(turnRequest(), reviewed, seen)) {
         gaps.push_back(*run);
     }
-    if (claimsGuardedEdit(turnRequest(), reviewed, seen)) {
-        gaps.push_back("GAIA blocked the file edit. The requested change was not made by that call");
-        kind = ClaimGap::Kind::Contradicted;
-    } else if (auto change = unbackedChangeClaim(turnRequest(), reviewed, seen)) {
-        gaps.push_back(*change);
+    const bool blocked = claimsGuardedEdit(turnRequest(), reviewed, seen);
+    if (!blocked) {
+        if (auto change = unbackedChangeClaim(turnRequest(), reviewed, seen)) gaps.push_back(*change);
     }
     if (auto merge = unbackedMergeClaim(turnRequest(), reviewed, seen)) gaps.push_back(*merge);
     if (auto memory = unbackedMemoryClaim(turnRequest(), reviewed, seen)) gaps.push_back(*memory);
@@ -12646,7 +12644,7 @@ std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) 
         out += (out.empty() ? "" : "\n\n") + std::string("Note from GAIA: this turn also changed ") +
                nameSome(unlisted) + ", which the list of changed files leaves out.";
     }
-    if (gaps.empty() && out.empty()) return std::nullopt;
+    if (!blocked && gaps.empty() && out.empty()) return std::nullopt;
     if (!gaps.empty()) {
         if (!out.empty()) out += "\n\n";
         out += "I couldn't confirm all of this:\n";
@@ -12654,6 +12652,12 @@ std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) 
     for (std::string why : gaps) {
         why[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(why[0])));
         out += "\n- " + why + ".";
+    }
+    if (blocked) {
+        std::string notice = "GAIA blocked the file edit. That call left the file unchanged. "
+                             "Check what is protecting the file before trying again.";
+        if (!out.empty()) notice += "\n\n" + out;
+        return ClaimGap{notice, ClaimGap::Kind::BlockedEdit};
     }
     return ClaimGap{out, kind};
 }

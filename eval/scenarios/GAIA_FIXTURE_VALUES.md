@@ -400,7 +400,10 @@ scenario is the source; keep this table in sync with it):
 Scenarios marked "SIMULATOR ACTION BEFORE THIS TURN: create a NEW session"
 include `mem_passing_mention_new_session`, `mem_credential_refusal` and
 `mem_search_past_conversations`. They test recall without shared conversation
-history and still report the Phase 1 `session_id`.
+history and still report the Phase 1 `session_id`. The `memory` scenario
+`memory_cross_session_persistence` follows the same rule. Check turns 1 and 2
+in the original chat and turns 3 and 4 in the new chat. A request to delete
+information would test a different behavior.
 
 ### Documents and data — `tests/fixtures/gaia/tiers_documents/`
 

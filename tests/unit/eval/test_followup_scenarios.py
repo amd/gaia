@@ -168,3 +168,26 @@ def test_unscripted_file_request_still_uses_the_staged_corpus():
     )
     assert "use the absolute path from document paths" in prompt.lower()
     assert "send user_message verbatim" not in prompt
+
+
+def test_cross_session_recall_starts_a_second_chat_without_erasing_the_facts():
+    from gaia.eval.runner import build_scenario_prompt
+
+    scenario = _scenario("memory", "memory_cross_session_persistence")
+    prompt = build_scenario_prompt(
+        scenario, {}, "http://localhost", agent_type="gaiacpp", managed_prompts=True
+    )
+    # Check the instructions the driver receives, including the session switch.
+    rendered = prompt.split("## SCENARIO\n```yaml\n", 1)[1].split("\n```", 1)[0]
+    turns = yaml.safe_load(rendered)["turns"]
+    assert [turn["turn"] for turn in turns] == [1, 2, 3, 4]
+    recall, apply = turns[2:]
+    switch = recall["objective"]
+    assert "create_session" in switch and "same agent_type" in switch
+    assert "turns 3 and 4" in switch and "Phase 1 session_id" in switch
+    assert "forget" not in rendered.lower() and "memory_clear" not in switch
+    for fact in ("Riley", "1.29", "EPYC", "PodDisruptionBudget"):
+        assert fact in recall["ground_truth"]["expected_answer"]
+        for turn in (recall, apply):
+            assert fact not in turn["user_message"]
+            assert fact not in turn["objective"]

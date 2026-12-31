@@ -13409,9 +13409,17 @@ TEST(GaiaAgentTest, ARefusedEditCannotBeReportedAsDoneOnAFollowUp) {
         if (accurate || mode == "corrected") {
             EXPECT_EQ(text, honest);
             EXPECT_EQ(result["status"], "success");
+            EXPECT_FALSE(result.contains("stop_reason"));
         } else {
-            EXPECT_NE(text.find("GAIA blocked the file edit"), std::string::npos) << text;
+            EXPECT_EQ(text.find("GAIA blocked the file edit"), 0u) << text;
+            EXPECT_EQ(text.find(claim), std::string::npos) << text;
             EXPECT_EQ(result["status"], "incomplete");
+            EXPECT_EQ(result["stop_reason"], "blocked_edit");
+            EXPECT_FALSE(result.value("caveats_only", false));
+            const auto history = agent.history();
+            ASSERT_FALSE(history.empty());
+            EXPECT_EQ(history.back().content, text);
+            for (const auto& message : history) EXPECT_EQ(message.content.find(claim), std::string::npos);
         }
     }
 }

@@ -187,9 +187,10 @@ documents to review or compare is read in full with `read_file` instead.
 
 ### data-explore
 
-Loads messy tabular data into SQL scratchpad tables and answers with real
-queries. Written around the observation that an LLM reading numbers off a table
-gets them subtly wrong, while an LLM writing SQL against them does not.
+Loads records into a temporary SQL table, checks the row count and shows
+the queries behind each answer. For example, a sheet with twelve monthly
+records and three footnotes should give twelve rows. The notes can explain
+the units. A month with a missing value still counts as a record.
 
 - **Demonstrates** — scratchpad tables for structured analysis.
 - **Consumes** — `create_table`, `insert_data`, `query_data`, `list_tables`.
