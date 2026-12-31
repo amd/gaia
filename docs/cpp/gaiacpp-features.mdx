@@ -15,6 +15,15 @@ gaiacpp is the agent behind the GAIA desktop app, the terminal app and `gaiacpp 
 
 | Feature | What it does | Desktop | Terminal | `-p` | Models |
 |---|---|---|---|---|---|
+| **Models and chats** | | | | | |
+| Choose where the model runs | On this PC, on your own server, or with a cloud provider | Yes | Yes | With `--base-url` or `--provider` | All |
+| Switch models | Changes the model without starting over | Yes | Yes | One per run, with `-m` | All |
+| Tune the model | Sets how long it thinks and how varied its answers are, where the model allows it | Yes | Yes | With flags such as `--effort` | All |
+| Compare two models | Answers the same question with another model, side by side | Yes | No | No | All |
+| Several chats at once | Open chats answer at the same time. Chats on different local models take turns | Yes | Yes | No | All |
+| Add to a running job | Takes a message while it works and reads it at the next step | Yes | Yes | No | All |
+| Private chat | Keeps a chat out of memory | Yes | No | With `--no-memory` | All |
+| See the cost of cloud models | Shows what a chat has cost, at list price | Yes, and you can set a monthly limit | Yes | Token counts only | All |
 | **Files and commands** | | | | | |
 | Find and read files | Finds files by name or content and reads them | Yes | Yes | Yes | All |
 | Write and edit files | Creates files and changes parts of them | Yes | Yes | Yes | All |
@@ -62,6 +71,8 @@ gaiacpp is the agent behind the GAIA desktop app, the terminal app and `gaiacpp 
 | Step list | Shows the stages of a long job and ticks them off | Yes | Yes | No | All |
 | Ask you a question | Stops to ask when it needs a decision | Yes | Yes | No | All |
 | Automations | Runs reminders, summaries and alerts on a schedule. Results arrive in the desktop app or Discord | Yes | Set up only | Set up only | All |
+| Checks its own claims | Sends an answer back once when it says a file was saved, a command ran or tests passed and nothing shows it | Yes | Yes | Yes, plus a last check of the work | All |
+| Breaks out of loops | Notices repeated steps, asks for another approach, then stops | Yes | Yes | Yes | All |
 | Background goals | Keeps working on a goal between chats | Yes | No | No | All |
 | Long chats | Drops old tool results and sums up old messages so a chat can keep going | Yes | Yes | Yes | All |
 | Continue a chat | Reopens an earlier session | Yes | Yes | With `--resume` or `--continue` | All |
@@ -72,6 +83,22 @@ gaiacpp is the agent behind the GAIA desktop app, the terminal app and `gaiacpp 
 | Help with the app | Answers questions about GAIA from its guides | Yes | Yes | Yes | All |
 | Project instructions | Follows `AGENTS.md` and `CLAUDE.md` in a folder you trust | Yes | Yes | Yes | All |
 | Developer mode | Hands work to a coding app and tracks fixes to GAIA. Still being tested, off by default | One Fireworks model | One Fireworks model | No | Larger only |
+
+## For scripts and automation
+
+These work with `gaiacpp -p`. [Headless runs](/cpp/gaia-agent#headless-runs) has examples.
+
+| Feature | How |
+|---|---|
+| Result as JSON, or live events | `--output-format json` or `stream-json` |
+| An answer that must fit your JSON schema | `--json-schema` |
+| Pipe text in, or read the prompt from a file | `... \| gaiacpp -p "..."` or `--prompt-file` |
+| Add your own standing instructions | `--append-system-prompt` |
+| Limit time, tokens or steps | `--time-limit`, `--max-turn-tokens`, `--max-steps` |
+| Choose which tools it may use | `--allowed-tools`, `--disallowed-tools` |
+| Hold it to some folders | `--allow-dir` |
+| Let it edit files but refuse everything else that needs approval | `--accept-edits` |
+| Leave whole features out | `--no-web`, `--no-memory`, `--no-documents`, `--no-skills`, or `--bare` for all of these and image reading |
 
 ## Which models get what
 
@@ -120,6 +147,8 @@ In the desktop and terminal apps, GAIA picks one of three settings from the PC's
 | **Headless runs** | `-p` uses every tool without asking, unless you [narrow it](/cpp/gaiacpp-recipes#run-one-task-from-a-script) |
 | **Folders** | Works in the chat's folder and the ones you add. [Where the agent may work](/cpp/gaia-agent#where-the-agent-may-work) |
 | **Outside text** | Warns the model when a page or file contains instructions aimed at an AI |
+| **Passwords and keys** | Hides access tokens it recognizes in tool results before the model sees them |
+| **Local only** | A [setting](/reference/cli#local-only) that blocks cloud models |
 | **Usage data** | Sends none. See the [FAQ](/reference/faq) |
 | **Offline** | Works without a network on a local model, apart from the features that need the web |
 
@@ -132,6 +161,8 @@ In the desktop and terminal apps, GAIA picks one of three settings from the PC's
 | One answer for a script | `gaiacpp -p "..."` |
 | OpenAI-compatible server | `gaiacpp serve` |
 | MCP server for another agent | `gaiacpp --mcp` |
+| The engine's own chat, in any terminal | `gaiacpp` |
+| Slack or Discord | [Slack](/guides/slack) and [Discord](/guides/discord) reach the full agent on your PC. [Telegram](/guides/telegram-adapter) only answers questions |
 | Editors such as Zed | `gaiacpp acp` |
 | Your own program | `gaiacpp --stdio`, or the [Python package](/reference/harnesses#calling-the-engine-from-python) |
 
