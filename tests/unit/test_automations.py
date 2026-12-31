@@ -1628,7 +1628,7 @@ def test_ci_status_reports_read_errors_to_stderr(monkeypatch, capsys):
     assert captured.out == ""
 
 
-def test_workflow_dir_names_handles_forbidden_and_missing_listings():
+def test_workflow_dir_names_returns_none_when_listing_cannot_be_read():
     class _Resp:
         def __init__(self, status_code, payload=None, headers=None, text=""):
             self.status_code = status_code
@@ -1660,7 +1660,7 @@ def test_workflow_dir_names_handles_forbidden_and_missing_listings():
     assert github._workflow_dir_names(_Client(denied), "amd/gaia", "main", {}) is None
 
     missing = _Resp(404, payload={"message": "Not Found"})
-    assert github._workflow_dir_names(_Client(missing), "amd/gaia", "main", {}) == set()
+    assert github._workflow_dir_names(_Client(missing), "amd/gaia", "main", {}) is None
 
 
 def test_ci_failures_preserves_failures_when_workflow_listing_unreadable(monkeypatch):
@@ -1703,7 +1703,7 @@ def test_ci_failures_preserves_failures_when_workflow_listing_unreadable(monkeyp
     assert github.ci_failures("amd/gaia", "main", None) == ["Lint"]
 
 
-def test_ci_failures_drops_removed_workflow_when_workflows_dir_missing(monkeypatch):
+def test_ci_failures_preserves_failures_when_workflows_dir_missing(monkeypatch):
     def fake_get(url, params=None, **_kwargs):
         if url.endswith("/actions/runs") and "/actions/workflows/" not in url:
             return _Response(_filler_runs(1), total_count=2)
@@ -1737,7 +1737,7 @@ def test_ci_failures_drops_removed_workflow_when_workflows_dir_missing(monkeypat
         raise AssertionError(url)
 
     _patch_http(monkeypatch, fake_get)
-    assert github.ci_failures("amd/gaia", "main", None) == []
+    assert github.ci_failures("amd/gaia", "main", None) == ["Lint"]
 
 
 def test_an_automation_change_is_never_offered_always():

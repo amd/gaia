@@ -243,7 +243,7 @@ def _workflow_dir_names(
         )
         rate_limited = bool(getattr(exc, "rate_limited", False))
         if status == 404:
-            return set()
+            return None
         if status == 403 and not rate_limited:
             return None
         raise
