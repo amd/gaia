@@ -2996,6 +2996,42 @@ TEST_F(FileToolsTest, FileEdit_APasswordInAnOrdinarySettingsFileCanBeChanged) {
     EXPECT_EQ(readFile(path), "db:\n  user: bo\n  password: s3cret-new\nport: 81\n");
 }
 
+TEST_F(FileToolsTest, SettingsRangesUseTheWholeFileBeforeSelectingLines) {
+    const auto read = FileIOTools::fileRead().callback;
+    const std::string path = writeFile("service.yaml", "#" + std::string(1100 * 1024, 'x') +
+                                                         "\nenv:\n  - name: DB_PASSWORD\n    value: sample-only\nport: 80\n");
+    const json line = read({{"path", path}, {"start_line", 4}, {"end_line", 4}});
+    ASSERT_FALSE(line.contains("error")) << line.dump();
+    EXPECT_TRUE(line.value("secrets_hidden", false));
+    EXPECT_EQ(line.value("lines", 0), 5);
+    EXPECT_NE(line.value("content", "").find("value: [redacted]"), std::string::npos);
+    EXPECT_EQ(line.dump().find("sample-only"), std::string::npos);
+
+    const std::string large = writeFile("too-large.yaml", std::string(4 * 1024 * 1024 + 1, 'x'));
+    const json limit = read({{"path", large}, {"start_line", 1}, {"end_line", 1}});
+    EXPECT_TRUE(limit.contains("error"));
+    EXPECT_FALSE(limit.contains("content"));
+}
+
+TEST_F(FileToolsTest, AHiddenBlockKeepsLaterSettingsAtTheirOriginalLines) {
+    const std::string block = "data: |\n  -----BEGIN PRIVATE KEY-----\n  sample-only\n  -----END PRIVATE KEY-----\n";
+    const std::string path = writeFile("settings/app.yaml", block + "port: 80\npassword: sample-before\n");
+    const auto read = FileIOTools::fileRead().callback;
+    const json line = read({{"path", path}, {"start_line", 5}, {"end_line", 5}});
+    ASSERT_FALSE(line.contains("error")) << line.dump();
+    EXPECT_EQ(line.value("lines", 0), 6);
+    EXPECT_NE(line.value("content", "").find("port: 80"), std::string::npos);
+    const json found = FileIOTools::fileSearch().callback(
+        {{"pattern", "app.yaml"}, {"path", (tempDir_ / "settings").string()}, {"content_pattern", "port"}});
+    ASSERT_EQ(found["total"], 1) << found.dump();
+    EXPECT_NE(found.dump().find("port: 80"), std::string::npos);
+    EXPECT_EQ(found.dump().find("sample-only"), std::string::npos);
+    const json edit = FileIOTools::fileEdit().callback(
+        {{"path", path}, {"old_string", "password: [redacted]"}, {"new_string", "password: sample-after"}});
+    ASSERT_FALSE(edit.contains("error")) << edit.dump();
+    EXPECT_EQ(readFile(path), block + "port: 80\npassword: sample-after\n");
+}
+
 TEST_F(FileToolsTest, AnOrdinarySettingsFileIsMaskedInEveryFormAndInSearch) {
     const auto read = FileIOTools::fileRead().callback;
     const std::string text = "env:\n  - name: DB_PASSWORD\n    value: hunter2-x\nport: 80\n";

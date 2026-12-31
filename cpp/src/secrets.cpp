@@ -950,14 +950,50 @@ void mapStrings(json& value, std::string (*mask)(const std::string&)) {
 }  // namespace
 
 namespace {
+using View = std::string_view;
+
+struct SettingLine {
+    View text;
+    View ending;
+    size_t next;
+};
+
+// Keep only the current line and lookahead, even for files with millions of blank lines.
+SettingLine settingLine(View input, size_t pos) {
+    const auto end = std::min(input.find_first_of("\r\n", pos), input.size());
+    const size_t next = end == input.size() ? end : end + (input.substr(end, 2) == "\r\n" ? 2 : 1);
+    return {input.substr(pos, end - pos), input.substr(end, next - end), next};
+}
+
 // A key printed by a command (cat id_rsa) is a credential no token pattern matches.
-std::string maskPrivateKeys(std::string text) {
+std::string maskPrivateKeys(std::string text, bool keepLines = false) {
     std::vector<std::pair<std::size_t, std::size_t>> spans;
     privateKeySpans(text, spans);
-    for (auto it = spans.rbegin(); it != spans.rend(); ++it) {
-        text.replace(it->first, it->second - it->first, "[redacted private key]");
+    if (spans.empty()) return text;
+    std::string out;
+    size_t copied = 0;
+    for (const auto& [begin, end] : spans) {
+        out.append(text, copied, begin - copied);
+        if (keepLines) {
+            // Search and edit match the displayed lines to their originals by number.
+            const View block = View(text).substr(begin, end - begin);
+            for (size_t pos = 0; pos < block.size();) {
+                const auto line = settingLine(block, pos);
+                out += pos == 0 ? kRedacted : kHiddenRest;
+                out += line.ending;
+                pos = line.next;
+            }
+        } else {
+            out += "[redacted private key]";
+        }
+        copied = end;
     }
-    return text;
+    out.append(text, copied, std::string::npos);
+    return out;
+}
+
+std::string maskFileText(const std::string& text, bool keepLines) {
+    return maskPrivateKeys(maskTokens(maskSecretQueries(maskUserinfo(text, true), true), true), keepLines);
 }
 }  // namespace
 
@@ -966,14 +1002,13 @@ std::string redactCredentials(const std::string& text) {
 }
 
 std::string redactFileText(const std::string& text) {
-    return maskPrivateKeys(maskTokens(maskSecretQueries(maskUserinfo(text, true), true), true));
+    return maskFileText(text, false);
 }
 
 namespace {
 // Settings-file indexing shares its contract with gaia.credential_shapes and
 // tests/fixtures/config_secret_cases.json. Scan, don't recursively parse, long
 // lines: a generated settings file may contain an entire table on one line.
-using View = std::string_view;
 
 View trimSetting(View s, View chars = " \t\"';,") {
     const auto first = s.find_first_not_of(chars);
@@ -1130,19 +1165,6 @@ InlineSetting nextInlineSetting(View line, size_t pos) {
 bool opensSettingMap(View value) {
     if (value.empty() || value.front() != '{') return false;
     return value.find_first_not_of(" \t", 1) == View::npos || !inlineSettingAt(value, 0).item.name.empty();
-}
-
-struct SettingLine {
-    View text;
-    View ending;
-    size_t next;
-};
-
-// Keep only the current line and lookahead, even for files with millions of blank lines.
-SettingLine settingLine(View input, size_t pos) {
-    const auto end = std::min(input.find_first_of("\r\n", pos), input.size());
-    const size_t next = end == input.size() ? end : end + (input.substr(end, 2) == "\r\n" ? 2 : 1);
-    return {input.substr(pos, end - pos), input.substr(end, next - end), next};
 }
 
 // Consume one quoted value or nested list, even across lines in an inline
@@ -1860,7 +1882,7 @@ std::string maskFlagValues(const std::string& masked) {
 }  // namespace
 
 std::string redactConfigSecrets(const std::string& text, bool keepLines) {
-    const std::string masked = maskFlagValues(redactFileText(text));
+    const std::string masked = maskFlagValues(maskFileText(text, keepLines));
     const View input(masked);
     std::string out;
     out.reserve(input.size());

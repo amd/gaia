@@ -1108,13 +1108,14 @@ static std::string tableSummary(const std::vector<std::string>& names,
 }
 
 namespace {
+constexpr std::uintmax_t kMaxSettingsBytes = 4u * 1024u * 1024u;
+
 /// "" when `path` was read into `content` as text whose setting names can be shown.
 std::string openCredentialSettings(const std::string& path, std::string& content) {
-    constexpr std::uintmax_t kLargest = 4u * 1024u * 1024u;
     std::error_code ec;
     const auto size = fs::file_size(fs::u8path(path), ec);
     if (ec) return "Cannot open file: " + path;
-    if (size > kLargest) return path + " holds credentials and is too large to show with its values hidden.";
+    if (size > kMaxSettingsBytes) return path + " holds credentials and is too large to show with its values hidden.";
     if (!readWholeFile(path, content)) return "Cannot open file: " + path;
     const TextKind kind = textKind(content.substr(0, 8192));
     if (kind == TextKind::Binary || kind == TextKind::Utf16) {
@@ -1204,30 +1205,41 @@ json FileIOTools::doFileRead(const json& args, const std::function<std::string(c
             }
             return details;
         }
-        // Masked as a whole, since a value can run over several lines.
-        constexpr std::uintmax_t kLargestMasked = 1024 * 1024;
+        // A setting's name can be outside the requested lines. Read the complete
+        // settings file once and apply the range to the same, masked snapshot.
+        std::vector<char> buffer(kChunkBytes);
         std::string onDisk;
-        std::istringstream maskedText;
-        std::error_code sizeEc;
+        std::istringstream settingsText;
         const bool settingsFile = isSettingsFile(path);
-        const bool tooLargeToMask = settingsFile && fs::file_size(fs::u8path(path), sizeEc) > kLargestMasked && !sizeEc;
-        std::string maskedWhole;
-        if (settingsFile && !tooLargeToMask && readWholeFile(path, onDisk)) {
-            const TextKind onDiskKind = textKind(onDisk.substr(0, 8192));
-            if (onDiskKind == TextKind::Utf8 || onDiskKind == TextKind::LegacyEncoding) {
-                maskedWhole = redactConfigSecrets(onDisk, true);
+        bool masked = false;
+        if (settingsFile) {
+            while (file.good()) {
+                file.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+                const auto count = static_cast<size_t>(file.gcount());
+                if (onDisk.size() + count > kMaxSettingsBytes) {
+                    return json{{"error", path + " exceeds the 4 MiB limit for reading a settings file with "
+                                                 "private values hidden. No lines were returned."},
+                                {"path", path}};
+                }
+                onDisk.append(buffer.data(), count);
+            }
+            if (file.bad() || !file.eof()) return json{{"error", "Cannot read the complete settings file: " + path}};
+            const TextKind kind = textKind(onDisk.substr(0, 8192));
+            if (kind == TextKind::Utf8 || kind == TextKind::LegacyEncoding) {
+                const auto safe = redactConfigSecrets(onDisk, true);
+                masked = safe != onDisk;
+                settingsText.str(safe);
+            } else {
+                settingsText.str(onDisk);  // UTF-16 is decoded before masking below.
             }
         }
-        const bool masked = !maskedWhole.empty() && maskedWhole != onDisk;
-        if (masked) maskedText.str(maskedWhole);
-        std::istream& source = masked ? static_cast<std::istream&>(maskedText) : file;
+        std::istream& source = settingsFile ? static_cast<std::istream&>(settingsText) : file;
         const int startLine = args.value("start_line", 0);
         const int endLine = args.value("end_line", 0);
 
         Sha256 sha;
         std::string content;
         std::string head;  // the first bytes, to tell text from binary
-        std::vector<char> buffer(kChunkBytes);
         int lineNumber = 1;        // line the next byte belongs to
         int emittedLines = 0;      // in-range lines started so far
         bool lineOpen = false;     // a line's first in-range byte was seen
@@ -1329,7 +1341,7 @@ json FileIOTools::doFileRead(const json& args, const std::function<std::string(c
         const bool pdf = metadata::hasPdfHeader(head);
         const TextKind kind = pdf ? TextKind::Binary : textKind(head);
         bool decodedUtf16 = false;
-        bool maskedLate = false;  // hidden after decoding, or in a file too large to mask as a whole
+        bool maskedLate = false;  // hidden after decoding UTF-16
         if (kind == TextKind::Utf16) {
             constexpr std::uint64_t kMaxDecoded = 256 * 1024;
             if (totalBytes > kMaxDecoded) {
@@ -1337,9 +1349,8 @@ json FileIOTools::doFileRead(const json& args, const std::function<std::string(c
                                           "program, for example Python's open(path, encoding='utf-16')."},
                             {"path", path}};
             }
-            std::ifstream again(fs::u8path(path), std::ios::binary);
-            const std::string raw((std::istreambuf_iterator<char>(again)), std::istreambuf_iterator<char>());
-            const std::string decoded = utf16ToUtf8(raw);
+            if (!settingsFile && !readWholeFile(path, onDisk)) return json{{"error", "Cannot read file: " + path}};
+            const std::string decoded = utf16ToUtf8(onDisk);
             const std::string safe = settingsFile ? redactConfigSecrets(decoded, true) : decoded;
             maskedLate = safe != decoded;
             std::istringstream lines(safe);
@@ -1360,11 +1371,6 @@ json FileIOTools::doFileRead(const json& args, const std::function<std::string(c
             }
             if (truncated) content += "\n... [output truncated at 32 KB]";
             decodedUtf16 = true;
-        }
-        if (tooLargeToMask && kind != TextKind::Utf16) {
-            const std::string safe = redactConfigSecrets(content, true);
-            maskedLate = safe != content;
-            content = safe;
         }
         const bool decodedWindows1252 = kind == TextKind::LegacyEncoding && looksLikeWindows1252(head);
         if (decodedWindows1252) content = windows1252ToUtf8(content);

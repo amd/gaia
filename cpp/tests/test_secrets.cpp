@@ -479,6 +479,16 @@ TEST(CredentialMaskParityTest, DenseLinesAndRepeatedLabelsReachTheLastSetting) {
     EXPECT_NE(masked.find("password=[redacted]"), std::string::npos);
 }
 
+TEST(SecretsTest, ConfigBlocksPreserveTheOriginalLineEndingsOnRequest) {
+    for (const std::string sep : {"\n", "\r\n", "\r"}) {
+        const std::string input = "-----BEGIN PRIVATE KEY-----" + sep + "sample-only" + sep +
+                                  "-----END PRIVATE KEY-----" + sep + "port: 80";
+        const std::string expected = "[redacted]" + sep + kHiddenRest + sep + kHiddenRest + sep + "port: 80";
+        EXPECT_EQ(redactConfigSecrets(input, true), expected);
+        EXPECT_EQ(redactFileText(input), "[redacted private key]" + sep + "port: 80");
+    }
+}
+
 TEST(CredentialMaskParityTest, SettingsFilesMatchThePythonIndex) {
     std::ifstream in(std::filesystem::u8path(GAIA_REPO_FIXTURES_DIR) / "config_secret_cases.json");
     ASSERT_TRUE(in) << "tests/fixtures/config_secret_cases.json is missing";
