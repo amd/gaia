@@ -31,6 +31,37 @@
 /* Inside a page its own name leads. My work steps back to being the way out. */
 .work-head[data-inside] { padding-block: 11px 3px; }
 .work-panel .work-head[data-inside] h1 { font: var(--fw-text) var(--fs-ui)/1.4 var(--font-sans); color: var(--text-secondary); }
+.work-way {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    max-width: 60%;
+    min-height: 32px;
+    margin-inline: -7px auto;
+    padding-inline: 7px 10px;
+    border-radius: var(--radius-md);
+    color: var(--text-secondary);
+    font-size: var(--fs-ui);
+}
+.work-way:hover { background: var(--bg-hover); color: var(--text-primary); }
+.work-way svg { flex-shrink: 0; }
+.work-way bdi {
+    overflow: hidden;
+    white-space: nowrap;
+    animation: fade-cut-inline both;
+    animation-timeline: scroll(self inline);
+}
+/* A page with no tabs above it shows an edge once it slides under the header. */
+.work-head[data-inside] ~ .work-body {
+    border-top: 1px solid transparent;
+    animation: work-edge both;
+    animation-timeline: scroll(self);
+    animation-range: 0 12px;
+}
+@keyframes work-edge { to { border-top-color: var(--border); } }
+[data-followed] svg { color: var(--accent); }
+.btn-icon[data-followed] { background: var(--accent-dim); }
 .work-tab-icon { position: relative; display: grid; }
 .work-tab-icon > .work-dot { position: absolute; top: -3px; inset-inline-end: -5px; box-shadow: 0 0 0 2px var(--bg-primary); }
 /* The faint English beside a translation has to read on a filled button. */
@@ -46,6 +77,7 @@
     color: var(--text-secondary);
     text-wrap: balance;
 }
+.work-blank button { margin-block-start: 8px; }
 .work-blank .work-pocket { width: 108px; }
 .work-search {
     padding-inline: 11px;
@@ -951,7 +983,7 @@
 }
 /* A narrow window has no room to float inside another one. */
 @media (max-width: 560px) {
-    .work-panel.modal-panel, .work-panel.modal-panel:is(:has(.work-follow), :has(.work-brief)) {
+    .work-panel.modal-panel, .work-panel.modal-panel:is(:has(.work-follow), :has(.work-brief), :has(.work-brief:not([data-sources]))) {
         width: 100vw;
         height: 100dvh;
         max-height: none;

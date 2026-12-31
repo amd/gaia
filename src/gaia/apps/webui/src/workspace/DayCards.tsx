@@ -4,7 +4,7 @@
 import { visibleName } from '../utils/calendarApproval.core';
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import {
-    ArrowUpRight, Bell, Check, ChevronDown, ChevronLeft, Eye, FolderPlus, History, Lightbulb, MessageCircleQuestion,
+    ArrowUpRight, Bell, CalendarClock, Check, ChevronDown, ChevronLeft, Eye, FolderPlus, History, Lightbulb, MessageCircleQuestion,
     MessageSquareText, MoreHorizontal, PencilLine, Shield, Shuffle, Undo2, X,
 } from 'lucide-react';
 import { TryChips, starterChoices } from '../components/TryChips';
@@ -377,7 +377,8 @@ function PersonalCards({ desk, checkingMemory, cards = [], onPick, onOpen, block
                     const history = s?.previous;
                     const turn = back ? t('work.back') : history ? plainTranslator(t.locale).plural('work.chatCount', history.length) : t('work.why');
                     const Signal = s?.reason === 'input' ? activity.awaiting[s.id] === 'permission' ? Shield : MessageCircleQuestion
-                        : s?.kind === 'repeat' ? PencilLine : s?.reason === 'finished' ? MessageSquareText : s?.kind === 'watch' ? Bell : ArrowUpRight;
+                        : s?.kind === 'repeat' ? PencilLine : s?.reason === 'finished' ? MessageSquareText : s?.kind === 'watch' ? Bell
+                        : s?.agenda ? CalendarClock : ArrowUpRight;
                     const follow = size === 1 && !history && s && (s.kind === 'chat' || s.kind === 'project' || s.kind === 'document')
                         ? { kind: s.kind, id: s.id } : null;
                     const clue = s?.kind === 'chat' ? s.detail : undefined;
@@ -391,7 +392,7 @@ function PersonalCards({ desk, checkingMemory, cards = [], onPick, onOpen, block
                     const path = file && visibleName(index.docs.get(file)?.filepath ?? '');
                     const hint = [card.title, card.label, path || detail, card.why].filter(Boolean).join(' · ');
                     return (
-                        <article key={card.id} className="day-paper" data-scene={order[pos]} data-kind={history ? 'repeat' : s?.kind} data-topic={card.topic} data-reason={s?.reason}
+                        <article key={card.id} className="day-paper" data-scene={order[pos]} data-kind={history ? 'repeat' : s?.kind} data-topic={card.topic} data-reason={s?.reason} data-overdue={s?.agenda === 'late' || undefined}
                             data-flip={back || undefined} data-follow={follow ? true : undefined} {...cardEvents(pos)}>
                             <button className="day-face" type="button" title={hint} onClick={(event) => pick(event, card)}
                                 aria-label={[card.label, card.title, path || detail].filter(Boolean).join(' · ')} inert={back || undefined}>

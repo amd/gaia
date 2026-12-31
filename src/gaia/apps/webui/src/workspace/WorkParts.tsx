@@ -6,7 +6,7 @@ import { foldText, splitMatch } from '../utils/chatSearch';
 import { visibleName } from '../utils/calendarApproval.core';
 import { useCallback, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { InfoBubble } from '../components/InfoBubble';
-import { ArrowUpRight, Check, ChevronRight, Eye, FileText, Folder, FolderPlus, MessagesSquare } from 'lucide-react';
+import { ArrowUpRight, ChevronRight, Eye, FileText, Folder, FolderPlus, MessagesSquare } from 'lucide-react';
 import type { WorkLink } from '../types/api.gen';
 import { useT } from '../i18n/useT';
 import { dateLocale, type Translate } from '../i18n/translator';
@@ -66,7 +66,9 @@ export function when(value: string | number | null, t: Translate, exact = false)
         year: date.getFullYear() !== now.getFullYear() ? 'numeric' : undefined });
     // A chosen day is stored as its midnight. Nobody picked twelve o'clock.
     if (date.getHours() + date.getMinutes() === 0 || (!near && !exact)) return label;
-    return t.bare('work.when.at', { day: label, time: date.toLocaleTimeString(dateLocale(t), { hour: 'numeric', minute: '2-digit' }) });
+    return t.bare('work.when.at', { day: label,
+        // "7:00" and "AM" stay on one line.
+        time: date.toLocaleTimeString(dateLocale(t), { hour: 'numeric', minute: '2-digit' }).replace(/\s/g, '\u00a0') });
 }
 
 export function FileStack({ group, count, tip, date }: {
@@ -202,8 +204,8 @@ export function WatchButton({ source, shelve = false, compact = false }: { sourc
     const description = compact ? sourceAction(label, source, index) : label;
     return (
         <button type="button" className={compact ? 'btn-icon' : 'work-secondary'}
-            data-work-action="watch" title={description} aria-label={description} onClick={() => navigate({ view: 'watch', source, shelve })}>
-            {watched && !shelve ? <Check size={16} /> : <Eye size={16} />}
+            data-followed={watched && !shelve || undefined} data-work-action="watch" title={description} aria-label={description} onClick={() => navigate({ view: 'watch', source, shelve })}>
+            <Eye size={16} />
             {!compact && label}
         </button>
     );

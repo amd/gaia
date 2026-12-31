@@ -100,6 +100,7 @@ export function MyWork({ onOpen, onPrepare, onDraft }: {
     const ready = useWorkStore((s) => s.sessionsReady);
     const [trail, setTrail] = useState<Page[]>(() => [firstPage(request)]);
     const page = trail[trail.length - 1];
+    const previous = trail[trail.length - 2];
     // Each screen can have a different return point. Do not keep hidden
     // lists, DOM nodes or search excerpts alive while reading a detail.
     const [places] = useState(() => new WeakMap<Page, ListPlace>());
@@ -126,6 +127,9 @@ export function MyWork({ onOpen, onPrepare, onDraft }: {
     // unmounting a project form and dropping the user's unsaved changes.
     const checked = useRef<Page | null>(null);
     const privateChat = useChatStore((s) => s.draftPrivate || !!s.sessions.find((c) => c.id === s.currentSessionId)?.private);
+    // Where Back goes: the list, or the project this page was opened from.
+    const book = previous?.view === 'project' ? index.projects.get(previous.id) : undefined;
+    const from = previous?.view === 'list' ? t.bare('work.title') : book && searchableProject(book, index) ? book.name : undefined;
     const changed = useMemo(() => desk?.watches.some((w) => {
         const state = watchState(w, index, now);
         return state === 'changed' || state === 'due';
@@ -185,7 +189,6 @@ export function MyWork({ onOpen, onPrepare, onDraft }: {
         setStatus('');
         if (trail.length === 1) close();
         else {
-            const previous = trail[trail.length - 2];
             setReturnTo(places.get(previous));
             places.delete(previous);
             setTrail(trail.slice(0, -1));
@@ -267,10 +270,12 @@ export function MyWork({ onOpen, onPrepare, onDraft }: {
                 onWheelCapture={returnTo && finishReturn}
                 onFocusCapture={returnTo && (e => { if (e.target !== search.current && e.target !== body.current) finishReturn(); })}>
                 <header className="work-head" data-inside={page.view !== 'list' || undefined}>
-                    {page.view !== 'list' && <button className="btn-icon" aria-label={t('work.back')} onClick={exit}>
-                        <ArrowLeft size={18} />
-                    </button>}
-                    <h1>{t('work.title')}</h1>
+                    {page.view !== 'list' && (from
+                        ? <button className="work-way" aria-label={t.bare('settings.backTo', { section: from })} onClick={exit}>
+                            <ArrowLeft size={18} /><bdi>{from}</bdi>
+                        </button>
+                        : <button className="btn-icon" aria-label={t('work.back')} onClick={exit}><ArrowLeft size={18} /></button>)}
+                    <h1 className={from ? 'visually-hidden' : undefined}>{t('work.title')}</h1>
                     {page.view === 'list' && <label className="work-search">
                         <Search size={16} />
                         <input ref={search} aria-label={searchLabel} placeholder={searchLabel}

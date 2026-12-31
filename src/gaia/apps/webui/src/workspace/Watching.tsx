@@ -3,7 +3,7 @@
 
 import { visibleName } from '../utils/calendarApproval.core';
 import { useLayoutEffect, useRef, useState } from 'react';
-import { ArrowUpRight, CalendarClock, Check, Eye, Pause, Pencil, Play, Undo2, X } from 'lucide-react';
+import { ArrowUpRight, BookOpen, CalendarClock, Check, Eye, FileText, MessagesSquare, Pause, Pencil, Play, Undo2, X } from 'lucide-react';
 import { InfoBubble } from '../components/InfoBubble';
 import { useT } from '../i18n/useT';
 import { formatSize } from '../utils/format';
@@ -116,9 +116,10 @@ export function Watching() {
                         : updates.length ? titleOf(updates[0].link, index) : activityDetail(w, w.seen, index, t);
                     const hidden = secret(w, index);
                     const title = shownTitle(w, index, t);
+                    const Kind = kindIcons[w.kind];
                     return <div className="work-row work-follows" key={sourceKey(w)}>
                         <button type="button" className="work-main" onClick={() => navigate({ view: 'watch', source: w })}>
-                            <Eye size={17} />
+                            <Kind size={17} />
                             <span className="work-row-text">
                                 <bdi>{title}</bdi>
                                 <small>{hidden ? t(`work.kind.${w.kind}`) : [distinguish(w, index), w.shelved && t('work.away'), w.note, activity, when(w.due, t)].filter(Boolean).join(' · ') || t(`work.kind.${w.kind}`)}</small>
@@ -142,6 +143,8 @@ export function Watching() {
     </>;
 }
 
+const kindIcons = { project: BookOpen, chat: MessagesSquare, document: FileText, schedule: CalendarClock };
+
 type FollowAction = 'complete' | 'review' | 'later';
 type Receipt = {
     previous: WorkWatch;
@@ -163,6 +166,7 @@ function FollowUp({ item, receipt, act, edit }: {
     const hidden = secret(item, index);
     const title = hidden ? undefined : titleOf(item, index);
     const note = hidden ? '' : item.note;
+    const Kind = kindIcons[item.kind];
     const file = !hidden && item.kind === 'document' && index.docs.get(item.id);
     const updated = projectChanges(item, index);
     const old = receipt && desk.revision !== receipt.revision;
@@ -190,7 +194,7 @@ function FollowUp({ item, receipt, act, edit }: {
             <div className="work-calendar" key={receipt?.action ?? 'ready'} aria-hidden="true">
                 {receipt ? receipt.action === 'later' ? <CalendarClock size={36} /> : <Check size={42} /> :
                     date ? <><span>{date.toLocaleString(dateLocale(t), { month: 'short' })}</span>
-                        <strong>{date.toLocaleString(dateLocale(t), { day: 'numeric' })}</strong></> : <Eye size={34} />}
+                        <strong>{date.toLocaleString(dateLocale(t), { day: 'numeric' })}</strong></> : <Kind size={34} />}
             </div>
             <div>
                 <span className="work-caption">

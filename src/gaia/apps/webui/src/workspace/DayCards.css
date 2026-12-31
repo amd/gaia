@@ -195,6 +195,7 @@
     line-height: 1.45;
 }
 .day-label svg { flex-shrink: 0; color: var(--accent); }
+.day-paper[data-overdue] .day-label :is(svg, span) { color: var(--danger); }
 .day-label span { flex-shrink: 0; max-width: calc(100% - 22px); }
 .day-label bdi { margin-inline-start: auto; }
 /* A deadline or your own note goes on a second line before it is cut. */

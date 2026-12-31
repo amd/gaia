@@ -222,3 +222,54 @@ for (const width of [1280, 360]) {
         await expect(panel.getByRole('alert').filter({ hasText: 'Pay the deposit' })).toBeVisible();
     });
 }
+
+test('Back names the page it returns to, and the header gets an edge once a page slides under it', async ({ page }) => {
+    const { panel } = await tasks(page);
+    await page.setViewportSize({ width: 1280, height: 600 });
+    await panel.locator('.work-tabs button').first().click();
+    await panel.locator('.work-body').getByText('Autumn release').first().click();
+    await expect(panel.getByRole('button', { name: 'Back to My work' })).toBeVisible();
+    const body = panel.locator('.work-body');
+    const edge = () => body.evaluate((el) => getComputedStyle(el).borderTopColor);
+    expect(await edge()).toBe('rgba(0, 0, 0, 0)');
+    await body.evaluate((el) => { el.scrollTop = 200; });
+    await expect.poll(edge).not.toBe('rgba(0, 0, 0, 0)');
+    if (process.env.TOUR_OUT) await page.screenshot({ path: `${process.env.TOUR_OUT}/scrolled.png` });
+    await panel.locator('[data-work-action="edit-task"]').first().click();
+    const back = panel.getByRole('button', { name: 'Back to Autumn release' });
+    if (process.env.TOUR_OUT) await page.screenshot({ path: `${process.env.TOUR_OUT}/back-to-project.png` });
+    // The words are part of the button, not a label beside it.
+    await back.getByText('Autumn release').click();
+    await expect(panel.locator('.work-book h2')).toHaveText('Autumn release');
+});
+
+test('an overdue task on Home is red, and followed things show what they are', async ({ page }) => {
+    const { panel } = await tasks(page);
+    await panel.locator('.work-tabs button').nth(4).click();
+    const icons = await panel.locator('.work-follows .work-main > svg:first-child').evaluateAll((all) => all.map((el) => el.getAttribute('class')));
+    expect(new Set(icons).size, icons.join()).toBeGreaterThan(1);
+    if (process.env.TOUR_OUT) await page.screenshot({ path: `${process.env.TOUR_OUT}/following-icons.png` });
+    await panel.getByRole('button', { name: 'Close', exact: true }).click();
+    const label = page.locator('.day-paper[data-overdue] .day-label > span');
+    await expect(label).toHaveText('Overdue');
+    const danger = await page.evaluate(() => {
+        const probe = document.body.appendChild(document.createElement('i'));
+        probe.style.color = 'var(--danger)';
+        const color = getComputedStyle(probe).color;
+        probe.remove();
+        return color;
+    });
+    await expect(label).toHaveCSS('color', danger);
+});
+
+test('a followed file shows its own icon and plain words, and its question fills a phone', async ({ page }) => {
+    const { panel } = await tasks(page);
+    await panel.locator('.work-tabs button').nth(4).click();
+    await panel.locator('.work-follows .work-main').filter({ hasText: 'Q3 budget.xlsx' }).click();
+    await expect(panel.locator('.work-calendar svg')).toHaveClass(/lucide-file-text/);
+    await expect(panel.locator('.work-follow')).toContainText('This file was updated in your library.');
+    await panel.getByRole('button', { name: 'Ask about this file' }).click();
+    await page.setViewportSize({ width: 390, height: 800 });
+    expect(await page.locator('.work-panel').boundingBox()).toEqual({ x: 0, y: 0, width: 390, height: 800 });
+    if (process.env.TOUR_OUT) await page.screenshot({ path: `${process.env.TOUR_OUT}/file-phone.png` });
+});

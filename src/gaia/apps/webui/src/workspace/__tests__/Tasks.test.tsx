@@ -200,7 +200,7 @@ describe('task list inside My work', () => {
         show();
         click(/Review the brief/);
         change('Task', 'Review the deck');
-        click('Back');
+        click(/^Back/);
         expect(screen.getByText('Discard your unsaved changes?')).toBeVisible();
         click('Save');
         await screen.findByRole('checkbox', { name: /Review the deck/ });
@@ -557,7 +557,7 @@ describe('task list inside My work', () => {
         click('Add with details');
         expect(screen.getByLabelText('Task')).toHaveValue('Plan the offsite');
         expect(screen.getByLabelText('Plan for')).toHaveValue(localDay(Date.now(), 1));
-        click('Back');
+        click(/^Back/);
         expect(screen.getByText('Discard your unsaved changes?')).toBeVisible();
     });
 
@@ -878,7 +878,7 @@ describe('task list inside My work', () => {
         click(/Divorce/);
         enter('Call lawyer');
         expect(await screen.findByRole('alert')).toHaveTextContent('Call lawyer');
-        click('Back');
+        click(/^Back/);
         expect(await screen.findByRole('alert')).toHaveTextContent('A task in a private project wasn’t saved.');
         expect(document.body).not.toHaveTextContent('Call lawyer');
     });
@@ -1369,6 +1369,18 @@ describe('task list inside My work', () => {
         change('Status', 'done');
         click('Save');
         await screen.findByText('All caught up');
+        expect(alerts()).toBe('');
+    });
+
+    it('finishes a task from its own page, but not over unsaved edits', async () => {
+        await failTick();
+        change('Task', 'Half a thought');
+        expect(screen.queryByRole('button', { name: 'Mark complete' })).toBeNull();
+        change('Task', 'Book hall');
+        click('Mark complete');
+        await screen.findByText('All caught up');
+        expect(getState().desk?.tasks?.[0]).toMatchObject({ title: 'Book hall', status: 'done' });
+        expect(getState().desk?.tasks?.[0].completed_at).toBeGreaterThan(0);
         expect(alerts()).toBe('');
     });
 

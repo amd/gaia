@@ -728,7 +728,7 @@ for (const condition of ['return', 'newer', 'removed', 'keep typing'] as const) 
         await save.press('Enter');
         await expect(panel).toContainText('Exchange 19');
         opening = false;
-        await panel.getByRole('button', { name: 'Back', exact: true }).click();
+        await panel.getByRole('button', { name: /^Back( to |$)/ }).click();
         try {
             await expect.poll(() => loadingOlder).toBe(true);
             await expect(search).toBeFocused();
@@ -854,7 +854,7 @@ test('a slide deck stays in reach beside 29 numbered layers, including after Bac
     const save = panel.getByRole('button', { name: 'Save exchange to project' });
     await save.click();
     await expect(panel).toContainText('Exchange 8');
-    await panel.getByRole('button', { name: 'Back', exact: true }).click();
+    await panel.getByRole('button', { name: /^Back( to |$)/ }).click();
     await expect(save).toBeFocused();
     await expect(twelve).toHaveAttribute('aria-expanded', 'true');
     await expect(panel.locator('.work-path')).toHaveText('C:/Strategy/Layer-12.svg');
@@ -894,7 +894,7 @@ test('Back in a project reopens the deck at the chosen exchange', async ({ page 
     const save = panel.getByRole('button', { name: 'Save exchange to project' });
     await save.click();
     await expect(panel).toContainText('Exchange 8');
-    await panel.getByRole('button', { name: 'Back', exact: true }).click();
+    await panel.getByRole('button', { name: /^Back( to |$)/ }).click();
     await expect(save).toBeFocused();
     await expect(save).toBeInViewport();
     await expect(panel.locator('.work-file-detail')).toContainText('C:/Summaries/Research/Board/Q3/Briefing.pptx');
@@ -1147,7 +1147,7 @@ async function openMatchingReceipt(page: Page) {
     await expect(target).toBeVisible();
     await target.focus();
     await page.keyboard.press('Enter');
-    await expect(panel.getByRole('button', { name: 'Back' })).toBeVisible();
+    await expect(panel.getByRole('button', { name: /^Back( to |$)/ })).toBeVisible();
     return { app, docs, panel, search, files, target };
 }
 
@@ -1224,7 +1224,7 @@ test('going back to unread work preserves the filter and the control that opened
     await panel.getByRole('button', { name: 'Next', exact: true }).click();
     const target = panel.getByRole('button', { name: 'Follow · Estimate 83', exact: true });
     await target.click();
-    await panel.getByRole('button', { name: 'Back', exact: true }).click();
+    await panel.getByRole('button', { name: /^Back( to |$)/ }).click();
     await expect(unread).toHaveAttribute('aria-pressed', 'true');
     await expect(target).toBeFocused();
     await expect(target).toBeInViewport();
@@ -1256,7 +1256,7 @@ for (const next of ['wait', 'type', 'tab', 'fail', 'title'] as const) {
         await found.getByRole('button', { name: 'Next' }).click();
         const watch = found.getByRole('button', { name: /Follow.*(Trip 7|Alpine notes)/ });
         await watch.click();
-        await panel.getByRole('button', { name: 'Back', exact: true }).click();
+        await panel.getByRole('button', { name: /^Back( to |$)/ }).click();
         try {
             await expect.poll(() => count).toBe(2);
             await expect(search).toBeFocused();
@@ -2714,7 +2714,7 @@ test('adding from a file card waits for verification and keeps earlier project u
     await panel.getByRole('button', { name: 'Try again' }).click();
     await choose.click();
     await expect(panel.locator('.work-book')).toBeVisible();
-    await expect(panel).toContainText('Activity changed');
+    await expect(panel).toContainText('New activity');
     expect(JSON.parse(app.desk.watches[0].seen)).toEqual(['4/', [bill.indexed_at, 'complete', bill.file_size].join('/')]);
     await panel.getByRole('button', { name: 'Close', exact: true }).click();
     await face(page, project.name).click();
