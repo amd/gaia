@@ -378,7 +378,9 @@ class TurnLedger:
             # rest of the stopped answer even if working copies may be among them.
             # Prioritize the last reports so early drafts cannot fill every slot.
             self._pending_changes = pending
-            logger.warning("Undo still pending after the answer was cut short. Keeping reported files.")
+            logger.warning(
+                "Undo still pending after the answer was cut short. Keeping reported files."
+            )
         except (file_snapshots.SnapshotError, OSError, ValueError) as exc:
             logger.error("Could not check this turn's file list: %s", exc)
             self._file_error = True
