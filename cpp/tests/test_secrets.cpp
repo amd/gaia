@@ -4,6 +4,8 @@
 // Same cases as tests/unit/test_memory_keeps_no_secrets.py, so both runtimes
 // agree on what never reaches memory.
 
+#include <sstream>
+#include <random>
 #include <gtest/gtest.h>
 #include <gaia/secrets.h>
 
@@ -489,6 +491,38 @@ TEST(SecretsTest, AHiddenBlockKeepsTheSettingsGroupUntilTheNextSection) {
         EXPECT_NE(shown.find("  service: [redacted]\npublic:\n  port: 80"), std::string::npos);
         EXPECT_EQ(shown.find("example-value"), std::string::npos);
         EXPECT_EQ(shown.find("sample-only"), std::string::npos);
+    }
+}
+
+TEST(SecretsTest, KeepingLinesNeverShowsMoreThanMaskingAlone) {
+    const auto lines = [](const std::string& s) { return std::count(s.begin(), s.end(), '\n'); };
+    const auto check = [&](const std::string& input) {
+        const std::string kept = redactConfigSecrets(input, true);
+        ASSERT_EQ(lines(kept), lines(input)) << input << "\n->\n" << kept;
+        std::string joined;
+        std::istringstream in(kept);
+        for (std::string line; std::getline(in, line);) {
+            if (line != kHiddenRest) joined += line + "\n";
+        }
+        std::string plain = redactConfigSecrets(input);
+        for (size_t at = 0; (at = plain.find("[redacted private key]", at)) != std::string::npos;) plain.replace(at, 22, "[redacted]");
+        ASSERT_EQ(joined, plain) << input;
+    };
+    check("secrets:\n  tls:\n    pem: \"-----BEGIN PRIVATE KEY-----\n    sampleonly\n    -----END PRIVATE KEY-----\"\n  other: hunter2-x\n");
+    check("tls_secret: |\n    -----BEGIN PRIVATE KEY-----\n    sampleonly\n    -----END PRIVATE KEY-----\n    tail-hunter2\n");
+    const std::vector<std::string> pieces = {
+        "secrets:", "tokens:", "[tokens]", "[server]", "tls:", "- name: DB_PASSWORD", "value: hunter2-x", "port: 80",
+        "password: |", "note: |", "plain text", "# comment", "", "- item", "other: hunter2-x", "api_token = \"abc",
+        "rest of it\"", "db: {password: hunter2-x,", "user: ann}", "-----BEGIN PRIVATE KEY-----\n    sampleonly\n    -----END PRIVATE KEY-----",
+        "pem: \"-----BEGIN PRIVATE KEY-----\n sampleonly\n-----END PRIVATE KEY-----\"", "password: [redacted]", "password=\"\"\"", "\"\"\""};
+    std::mt19937 rng(7);
+    for (int n = 0; n < 20000; ++n) {
+        std::string input;
+        for (int k = 1 + static_cast<int>(rng() % 9); k > 0; --k) {
+            input += std::string(2 * (rng() % 4), ' ') + pieces[rng() % pieces.size()] + "\n";
+        }
+        check(input);
+        if (HasFatalFailure()) return;
     }
 }
 

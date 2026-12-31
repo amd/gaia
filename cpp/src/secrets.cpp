@@ -7,6 +7,7 @@
 #include "windows_name.h"
 #include "text_util.h"
 
+#include <map>
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -965,35 +966,36 @@ SettingLine settingLine(View input, size_t pos) {
     return {input.substr(pos, end - pos), input.substr(end, next - end), next};
 }
 
+constexpr const char* kRedactedKey = "[redacted private key]";
+
 // A key printed by a command (cat id_rsa) is a credential no token pattern matches.
-std::string maskPrivateKeys(std::string text, bool keepLines = false) {
+// `breaks`, when given, gets the line breaks each masked key held, by the number of the line it is now on.
+using KeyBreaks = std::map<size_t, std::vector<std::string>>;
+std::string maskPrivateKeys(std::string text, KeyBreaks* breaks = nullptr) {
     std::vector<std::pair<std::size_t, std::size_t>> spans;
     privateKeySpans(text, spans);
-    if (spans.empty()) return text;
-    std::string out;
-    size_t copied = 0;
-    for (const auto& [begin, end] : spans) {
-        out.append(text, copied, begin - copied);
-        if (keepLines) {
-            // Search and edit match the displayed lines to their originals by number.
-            const View block = View(text).substr(begin, end - begin);
-            for (size_t pos = 0; pos < block.size();) {
-                const auto line = settingLine(block, pos);
-                out += pos == 0 ? kRedacted : kHiddenRest;
-                out += line.ending;
-                pos = line.next;
+    if (breaks && !spans.empty()) {
+        size_t row = 0, at = 0;
+        for (const auto& [begin, end] : spans) {
+            for (auto line = settingLine(text, at); line.next <= begin && line.next > at; line = settingLine(text, at)) {
+                at = line.next;
+                ++row;
             }
-        } else {
-            out += "[redacted private key]";
+            const View block = View(text).substr(0, end);
+            for (auto line = settingLine(block, begin); !line.ending.empty(); line = settingLine(block, line.next)) {
+                (*breaks)[row].emplace_back(line.ending);
+                at = line.next;
+            }
         }
-        copied = end;
     }
-    out.append(text, copied, std::string::npos);
-    return out;
+    for (auto it = spans.rbegin(); it != spans.rend(); ++it) {
+        text.replace(it->first, it->second - it->first, kRedactedKey);
+    }
+    return text;
 }
 
-std::string maskFileText(const std::string& text, bool keepLines) {
-    return maskPrivateKeys(maskTokens(maskSecretQueries(maskUserinfo(text, true), true), true), keepLines);
+std::string maskFileText(const std::string& text, KeyBreaks* breaks = nullptr) {
+    return maskPrivateKeys(maskTokens(maskSecretQueries(maskUserinfo(text, true), true), true), breaks);
 }
 }  // namespace
 
@@ -1002,7 +1004,7 @@ std::string redactCredentials(const std::string& text) {
 }
 
 std::string redactFileText(const std::string& text) {
-    return maskFileText(text, false);
+    return maskFileText(text);
 }
 
 namespace {
@@ -1882,7 +1884,10 @@ std::string maskFlagValues(const std::string& masked) {
 }  // namespace
 
 std::string redactConfigSecrets(const std::string& text, bool keepLines) {
-    const std::string masked = maskFlagValues(maskFileText(text, keepLines));
+    // The scan is the same either way, so keepLines never shows more: the lines a key or a value
+    // gave up are put back afterwards.
+    KeyBreaks keyBreaks;
+    const std::string masked = maskFlagValues(maskFileText(text, keepLines ? &keyBreaks : nullptr));
     const View input(masked);
     std::string out;
     out.reserve(input.size());
@@ -1895,20 +1900,38 @@ std::string redactConfigSecrets(const std::string& text, bool keepLines) {
     size_t commentAt = 0;
     CommentedGroup commentedGroup;
     size_t listEnd = 0, listTried = 0;  // the lines before listEnd are inside an open list
+    size_t row = 0;       // the line of `input` the loop is at
+    size_t written = 0;   // where this pass of the loop began in `out`
+    size_t passStart = 0;
+    const auto restoreLines = [&](const SettingLine& last) {
+        if (!keepLines) return;
+        std::vector<std::string> gone;
+        size_t lines = 0;
+        for (size_t at = passStart; at < last.next; ++lines) {
+            const auto held = keyBreaks.find(row + lines);
+            if (held != keyBreaks.end()) gone.insert(gone.end(), held->second.begin(), held->second.end());
+            const auto read = settingLine(input, at);
+            at = read.next;
+            if (at < last.next) gone.emplace_back(read.ending);
+        }
+        // A pass that wrote several lines itself needs only the missing ones.
+        for (size_t at = written; at < out.size() && !gone.empty();) {
+            const auto shown = settingLine(out, at);
+            if (shown.ending.empty()) break;
+            gone.erase(gone.begin());
+            at = shown.next;
+        }
+        for (const auto& lineBreak : gone) out += lineBreak + kHiddenRest;
+        row += lines;
+    };
     for (size_t offset = 0; offset < input.size();) {
+        passStart = offset;
+        written = out.size();
         auto current = settingLine(input, offset);
         const View line = current.text;
-        const View body = trimSetting(line, " \t");
-        // These lines stand in for one value. Neither their brackets nor their
-        // indentation start a new section or end the surrounding settings group.
-        if (keepLines && (body == kHiddenRest || body == kRedacted)) {
-            out += line;
-            out += current.ending;
-            offset = current.next;
-            continue;
-        }
         Setting item = readSetting(line);
         const bool commentHeld = commentedGroup.holds(line);
+        const View body = trimSetting(line, " \t");
         const auto indent = line.find_first_not_of(" \t");
         if (!body.empty() && !item.commented) {
             const View heading = offset < listEnd ? View{} : sectionHeading(line);
@@ -1922,6 +1945,7 @@ std::string redactConfigSecrets(const std::string& text, bool keepLines) {
                 } else {
                     appendInlineSettings(out, input, current, 0);
                 }
+                restoreLines(current);
                 out += current.ending;
                 offset = current.next;
                 continue;
@@ -1991,19 +2015,17 @@ std::string redactConfigSecrets(const std::string& text, bool keepLines) {
             if (present || last.next != current.next) {
                 out += line.substr(0, item.start);
                 out += kRedacted;
-                for (size_t at = current.next; keepLines && at < last.next;) {
-                    const auto rest = settingLine(input, at);
-                    out += current.ending;
-                    out += kHiddenRest;
-                    at = rest.next;
-                }
             } else {
                 out += line;
             }
             current = last;
         }
+        restoreLines(current);
         out += current.ending;
         offset = current.next;
+    }
+    if (keepLines && !keyBreaks.empty()) {
+        for (size_t at = 0; (at = out.find(kRedactedKey, at)) != std::string::npos;) out.replace(at, std::strlen(kRedactedKey), kRedacted);
     }
     return out;
 }

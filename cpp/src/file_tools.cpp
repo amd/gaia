@@ -2454,7 +2454,13 @@ json editHiddenSettings(const std::string& path, const std::string& content, con
     std::vector<std::string> wanted, given;
     for (const auto& line : linesWithBreaks(oldStr)) wanted.push_back(line.first);
     for (const auto& line : linesWithBreaks(newStr)) given.push_back(line.first);
-    if (disk.size() != shown.size() || wanted.empty()) return refuse("The lines of " + path + " can't be matched to what file_read shows.");
+    // Every line that differs from the disk must say so, or the two are out of step.
+    bool inStep = disk.size() == shown.size();
+    for (size_t n = 0; inStep && n < disk.size(); ++n) {
+        inStep = disk[n].first == shown[n].first || standsInForHidden(shown[n].first) ||
+                 shown[n].first.find("[redacted") != std::string::npos;
+    }
+    if (!inStep || wanted.empty()) return refuse("The lines of " + path + " can't be matched to what file_read shows.");
     constexpr size_t kLargestCompare = 4u * 1024u * 1024u;
     if ((wanted.size() + 1) * (given.size() + 1) > kLargestCompare) return refuse("That edit is too long to check. Change fewer lines at once.");
 
