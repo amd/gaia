@@ -1118,6 +1118,8 @@ with [Harbor](https://pypi.org/project/harbor/). Everything GAIA chose is in
   container reaches only package mirrors, plus the hosts that a task's own instruction or
   reference solution names. Harbor enforces this outside the container. An attempt that
   tries to fetch the benchmark's own sources counts as a fail (`contaminated`).
+  A run stops before it spends anything if Docker on the machine looks names up without
+  the host, because the filter would then cut the agent off from the mirrors too.
 - **The small set** has the full benchmark's mix of difficulty and category: one easy,
   seven medium and four hard tasks. A rule picks them by a hash of the name, never by
   results, and leaves out tasks GAIA was already tuned on. Don't tune GAIA on it. With
