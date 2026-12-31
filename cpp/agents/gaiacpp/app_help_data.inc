@@ -365,7 +365,8 @@ constexpr SectionEntry kSections[] = {
          "**Connect a cloud provider** lists the providers GAIA can set up:\n"
          "Fireworks AI, any provider you already added, Venice, and **Another\n"
          "OpenAI-compatible API**, which takes a name, the API address and the key (the\n"
-         "key header waits under **Key header**). The gateway appears only on AMD's network\n"
+         "key header waits under **Key header**). Leave the key blank if Lemonade already\n"
+         "has one for the provider you are adding. The gateway appears only on AMD's network\n"
          "or VPN, or when it is the model you already use.\n"
          "\n"
          "**Test and connect** shows each stage as it runs: testing the key, reading the\n"
@@ -1663,6 +1664,20 @@ constexpr SectionEntry kSections[] = {
          "such as `--password`. The setting's name stays searchable. A secret under another name,\n"
          "such as `license_key`, isn't recognized, so keep files that hold real secrets out of\n"
          "the library.",
+     "",
+     ""},
+    {"agent_ui",
+     "Documents, files and history \342\200\272 Ask about a document \342\200\272 Files that hold passwords and keys",
+     "When GAIA recognizes a settings file such as `.env`, `.env.staging`, `secrets.yaml`\n"
+         "or `terraform.tfstate`, its file reader shows the model the setting names and\n"
+         "hides the values and comments.\n"
+         "\n"
+         "You can still ask it to check which settings a file has, change one, add one or\n"
+         "remove one. Settings it doesn't touch keep their values. If a task needs a hidden\n"
+         "value, GAIA tells you which setting it is and you can fill it in yourself.\n"
+         "\n"
+         "GAIA doesn't open files that are a secret on their own, such as SSH keys, certificates\n"
+         "and token files.",
      "",
      ""},
     {"agent_ui",
@@ -5936,8 +5951,10 @@ constexpr SectionEntry kSections[] = {
          "in this session. A line combining a delete with another command has no `a`\n"
          "option.\n"
          "\n"
-         "GAIA refuses to read credential files\n"
-         "such as `.env`. It gives you no approval card for these reads.",
+         "GAIA handles sensitive files differently.\n"
+         "It keeps key and token files closed. In a recognized settings file such as `.env`,\n"
+         "GAIA can list the setting names without showing the values. Listing names does\n"
+         "not require an approval card. You can still ask GAIA to change or add a setting.",
      "",
      ""},
     {"tui",

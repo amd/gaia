@@ -336,17 +336,9 @@ TEST(SkillLibraryTest, ABriefCatalogGivesEachSkillOneSentence) {
     EXPECT_NE(prompt.find("- long: Pull " + std::string(40, 'x') + " and\xE2\x80\xA6\n"), std::string::npos) << prompt;
     EXPECT_NE(prompt.find("call load_skill"), std::string::npos);
     lib.setBriefCatalog(false);
-    EXPECT_NE(lib.renderPrompt().find("Use when the user asks to fix a bug."), std::string::npos);
-}
-
-TEST(SkillLibraryTest, ACombiningCatalogKeepsTheLongHeaderWithShortDescriptions) {
-    TempTree t;
-    t.skill("user", "coding", "Work on a codebase. Use when the user asks to fix a bug.", "Body.");
-    SkillLibrary lib({t.root("user", "user")});
-    lib.setBriefCatalog(true, true);
-    const std::string prompt = lib.renderPrompt();
-    EXPECT_NE(prompt.find("call load_skill for EVERY skill"), std::string::npos) << prompt;
-    EXPECT_NE(prompt.find("- coding: Work on a codebase.\n"), std::string::npos) << prompt;
+    const std::string full = lib.renderPrompt();
+    EXPECT_NE(full.find("Use when the user asks to fix a bug."), std::string::npos) << full;
+    EXPECT_NE(full.find("call load_skill for EVERY skill"), std::string::npos) << full;
 }
 
 TEST(SkillLibraryTest, ASkillCalledAsAToolIsPointedAtLoadSkill) {

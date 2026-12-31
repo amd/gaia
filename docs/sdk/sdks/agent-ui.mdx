@@ -1752,7 +1752,7 @@ Deleting a chat deletes its copies.
     (index it with `index-folder`); 400 for a file type GAIA doesn't index; 404
     for a missing file inside an allowed root; 403 for any path outside the
     allowed roots, whether or not it exists, and for files that hold
-    credentials or keys (the same files the agent's read tools refuse).
+    credentials or keys (the same files whose values the agent's read tools never show).
   </Accordion>
 
   <Accordion title="DELETE /api/documents/{doc_id}">
@@ -1892,7 +1892,7 @@ Deleting a chat deletes its copies.
     Return a preview (first N bytes / first N lines) of a text file. **403**
     for files that hold credentials or keys (`.env`, `id_rsa`, `*.pem` and
     `*.key` files, the Agent UI token, files in `~/.ssh` or `~/.aws`, and so
-    on), the same files the agent's read tools refuse.
+    on), the same files whose values the agent's read tools never show.
   </Accordion>
 
   <Accordion title="GET /api/media/{kind}/{name}">
@@ -3961,10 +3961,15 @@ credential store (the slot the TUI uses). A key is never echoed back or logged.
     `auth_header_prefix` (default `Authorization` / `Bearer `; an empty prefix
     sends the bare key). GAIA saves the provider in `config.json`'s
     `cloud_providers`, registers it in Lemonade, and connects with the key; it is
-    kept only if the key lists chat models, otherwise everything is taken back.
+    kept only if the key lists chat models, otherwise everything the add created
+    is taken back. A blank `api_key` uses the key Lemonade already has for the
+    provider; GAIA then sends and stores no key, and drops an old saved one.
     Returns the provider's view with `custom: true`. **409** under Local only, for
-    a name already in the list, or on the user's own Lemonade; **422** for a bad
-    address or header; **403** over the mobile tunnel.
+    a name already in the list, on the user's own Lemonade, when Lemonade has the
+    provider at another address or with another key header, or when a key is
+    pasted for one it already has a key for; **422** for a bad address or header,
+    or a blank key when Lemonade has none; **401** when the key lists no models;
+    **403** over the mobile tunnel; **503** when an old saved key can't be removed.
   </Accordion>
 
   <Accordion title="DELETE /api/providers/{provider}">
@@ -4007,11 +4012,12 @@ credential store (the slot the TUI uses). A key is never echoed back or logged.
     Ask a connected cloud provider for its model list again, so a newly
     released model shows without restarting GAIA. GAIA hands Lemonade the
     saved key again and returns the same body as
-    `GET /api/providers/{provider}/models`. On a Lemonade the user runs, it
-    re-reads the list without sending a key; while Fireworks is on its known
+    `GET /api/providers/{provider}/models`. On a Lemonade the user runs, or when
+    only Lemonade has the key, it sends no key and returns the models Lemonade
+    already found; while Fireworks is on its known
     models list it returns that list as is. **422** for `local`; **409** in
-    local-only mode, with no saved key, or while the OS asks to open the key
-    store; **423** when the key store is locked; **502** when the provider
+    local-only mode, with no key in GAIA or Lemonade, or while the OS asks to open
+    the key store; **423** when the key store is locked; **502** when the provider
     returns no models, so a list that is down never replaces a working one.
   </Accordion>
 

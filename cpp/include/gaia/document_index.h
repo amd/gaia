@@ -198,6 +198,10 @@ public:
     /// Bound query_documents results even when the model requests more. Zero keeps automatic coverage.
     void registerTools(ToolRegistry& registry, std::function<std::string(const std::string&)> checkPath,
                        size_t maxChunks);
+    /// An agent can turn off file opening while document search stays available.
+    /// Check at query time so the hint reflects the current chat settings.
+    void registerTools(ToolRegistry& registry, std::function<std::string(const std::string&)> checkPath,
+                       size_t maxChunks, std::function<bool()> canOpenFile);
 
 private:
     struct Term {

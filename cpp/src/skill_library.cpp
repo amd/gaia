@@ -1000,7 +1000,7 @@ std::string SkillLibrary::renderPromptWithStatus(json* status) const {
     for (const auto& [name, skill] : skills_) {
         if (!catalog) break;
         if (!offered(skill)) continue;
-        if (!any) out << (briefCatalog_ && !combiningHeader_ ? kBriefCatalogHeader : kCatalogHeader) << "\n";
+        if (!any) out << (briefCatalog_ ? kBriefCatalogHeader : kCatalogHeader) << "\n";
         any = true;
         out << "- " << name << ": "
             << (briefCatalog_ ? firstSentence(skill.description) : catalogDescription(skill.description));

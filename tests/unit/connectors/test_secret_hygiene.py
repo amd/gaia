@@ -76,11 +76,12 @@ class TestTracebacks:
         respx.post("https://oauth2.googleapis.com/token").mock(
             return_value=httpx.Response(400, json={"error": "invalid_grant"})
         )
-        try:
+        with pytest.raises(ConnectionRevokedError) as exc_info:
             await get_or_refresh("google")
-        except ConnectionRevokedError as e:
-            tb = "".join(traceback.format_exception(type(e), e, e.__traceback__))
-            assert SENTINEL not in tb
+        tb = "".join(
+            traceback.format_exception(exc_info.type, exc_info.value, exc_info.tb)
+        )
+        assert SENTINEL not in tb
 
 
 class TestPydanticDump:

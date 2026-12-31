@@ -556,7 +556,7 @@ class SkillService(SkillLibraryToolsMixin):
             "capture_skill",
         }:
             result["next_step"] = (
-                "Installed. Check list_skills next turn before loading instructions. "
+                "Installed. Call load_skill to use its instructions now. "
                 "Declared Python tools require trusted code and approval on each call."
             )
         return result

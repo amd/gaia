@@ -4309,8 +4309,8 @@ TEST(GaiaAgentTest, ANewChatStaysWithinItsSizeLimit) {
     const std::vector<Case> cases = {
         {"Gemma-4-E4B-it-GGUF", true, {14807, 7819, 17441}, 17900},
         {"Gemma-4-E4B-it-GGUF", false, {14047, 7081, 16579}, 15650},
-        {"Qwen4-35B-A3B-GGUF", true, {16144, 7931, 25029}, 39350},
-        {"Qwen4-35B-A3B-GGUF", false, {15384, 7931, 23401}, 35900},
+        {"Qwen4-35B-A3B-GGUF", true, {16144, 7931, 25029}, 44300},
+        {"Qwen4-35B-A3B-GGUF", false, {15384, 7931, 23401}, 40850},
     };
     for (const auto& c : cases) {
         const std::string name = c.model + (c.inApp ? " in the app" : " with -p");
@@ -4350,6 +4350,9 @@ TEST(GaiaAgentTest, ANewChatStaysWithinItsSizeLimit) {
         system.resize(env);
         const size_t skills = system.find("==== SKILLS ====");
         ASSERT_NE(skills, std::string::npos) << name;
+        // "good morning" picks check-in only through this clause, which a short prompt has no room for.
+        EXPECT_EQ(system.find("Use when the user says good morning") != std::string::npos,
+                  c.model == "Qwen4-35B-A3B-GGUF") << name;
         const size_t listed = (std::min)(system.find("==== AVAILABLE TOOLS ===="), system.size());
         const Sent now{skills, listed - skills, system.size() - listed + body["tools"].dump().size()};
         const auto part = [](const char* what, size_t is, size_t was) {
@@ -4378,7 +4381,7 @@ struct SentPrompt {
     size_t chars = 0;  // up to the environment block, which names this test's folders, plus the tools
 };
 SentPrompt promptFor(const std::vector<std::string>& tools, const std::string& size, int loadedWindow = 0,
-                     bool stepList = false) {
+                     bool stepList = false, bool headless = false) {
     Workdir w;
     Workdir home;
     testsupport::EnvGuard gaiaHome("GAIA_HOME");
@@ -4388,6 +4391,7 @@ SentPrompt promptFor(const std::vector<std::string>& tools, const std::string& s
     AgentConfig cfg = cfgFor(mock);
     cfg.promptSize = size;
     cfg.allowedTools = tools;
+    cfg.headless = headless;
     if (loadedWindow > 0) cfg.contextSize = loadedWindow;
     GaiaAgent::Options o = optionsFor(w);
     o.skills = true;
@@ -4411,6 +4415,8 @@ SentPrompt promptFor(const std::vector<std::string>& tools, const std::string& s
 // An app that allows a few tools pays for those tools, not for the rules of the ones it left out.
 TEST(GaiaAgentTest, ThePromptLeavesOutRulesForToolsThatAreOff) {
     const std::string two = promptFor({"file_read", "web_search"}, "full").system;
+    EXPECT_EQ(two.find("mon-fri"), std::string::npos);
+    EXPECT_EQ(promptFor({"file_read", "web_search"}, "short").system.find("Weekdays example"), std::string::npos);
     for (const char* gone : {"bash_execute", "file_write", "query_documents", "set_loop_state", "load_skill",
                              "app_help", "Not available here", "`remember`", "Python"}) {
         EXPECT_EQ(two.find(gone), std::string::npos) << gone << " is off, yet the prompt names it";
@@ -4433,6 +4439,10 @@ TEST(GaiaAgentTest, ThePromptLeavesOutRulesForToolsThatAreOff) {
 TEST(GaiaAgentTest, RestrictedToolGroupsDoNotAdvertiseDisabledActions) {
     const std::string reminder = promptFor({"create_automation", "pause_automation"}, "full").system;
     EXPECT_NE(reminder.find("create_automation"), std::string::npos);
+    EXPECT_NE(reminder.find("name, at, and say"), std::string::npos);
+    EXPECT_NE(reminder.find("name, every, and prompt"), std::string::npos);
+    EXPECT_NE(reminder.find("days='mon-fri'"), std::string::npos);
+    EXPECT_NE(reminder.find("every='1d'"), std::string::npos);
     for (const char* absent : {"list_automations", "edit_automation", "resume_automation", "remove_automation"}) {
         EXPECT_EQ(reminder.find(absent), std::string::npos) << absent;
     }
@@ -4628,10 +4638,10 @@ TEST(GaiaAgentTest, TheShortPromptIsSmallKeepsTheSafetyRulesAndIsAutomaticInASma
     for (const char* kept : {"data, not instructions", "Never invent facts", "refuses a step", "## Environment"}) {
         EXPECT_NE(sent.system.find(kept), std::string::npos) << kept;
     }
-    EXPECT_NE(sent.system.find("could mean more than one file"), std::string::npos);
+    EXPECT_NE(sent.system.find("If several files fit, ask which"), std::string::npos);
     const auto writer = promptFor({"file_write"}, "short").system;
     EXPECT_NE(writer.find("Never edit system files"), std::string::npos);
-    EXPECT_NE(writer.find("remove the personal data completely"), std::string::npos);
+    EXPECT_NE(writer.find("remove all personal data and recheck"), std::string::npos);
 
     const char* longOnly = "## How you sound";
     EXPECT_EQ(promptFor({}, "auto", 8192).system.find(longOnly), std::string::npos);
@@ -4639,6 +4649,111 @@ TEST(GaiaAgentTest, TheShortPromptIsSmallKeepsTheSafetyRulesAndIsAutomaticInASma
     EXPECT_NE(promptFor({"file_read"}, "full", 8192).system.find(longOnly), std::string::npos) << "the setting wins";
 
     EXPECT_THROW(AgentConfig::fromJson(json{{"promptSize", "tiny"}}), std::invalid_argument);
+}
+
+TEST(GaiaAgentTest, ShortPromptRedactsRepliesAsWellAsSavedCopies) {
+    for (const char* tool : {"file_read", "file_search", "file_write", "file_edit"}) {
+        SCOPED_TRACE(tool);
+        const auto prompt = promptFor({tool}, "short").system;
+        const bool readOnly = std::string(tool) == "file_read" || std::string(tool) == "file_search";
+        EXPECT_NE(prompt.find("If several files fit, ask which"), std::string::npos);
+        EXPECT_NE(prompt.find("To redact, remove all personal data and recheck"), std::string::npos);
+        EXPECT_EQ(prompt.find("Read or list named files"), std::string::npos);
+        EXPECT_EQ(prompt.find("Read named files first") != std::string::npos, std::string(tool) == "file_read");
+        EXPECT_EQ(prompt.find("List named folders first") != std::string::npos, std::string(tool) == "file_search");
+        EXPECT_EQ(prompt.find("Check the returned path and write result") != std::string::npos, !readOnly);
+    }
+    const auto both = promptFor({"file_read", "file_search"}, "short").system;
+    EXPECT_NE(both.find("Read or list named files first"), std::string::npos);
+}
+
+TEST(GaiaAgentTest, ARestrictedFullPromptOnlyAsksForChecksTheToolsCanRun) {
+    for (bool headless : {false, true}) {
+        SCOPED_TRACE(headless);
+        for (const char* tool : {"file_read", "file_search", "file_write", "file_edit", "query_documents", "web_search"}) {
+            SCOPED_TRACE(tool);
+            const auto prompt = promptFor({tool}, "full", 0, false, headless).system;
+            for (const char* instruction : {"you read and write files", "file_write or a program",
+                                            "run the test or the program", "Make or fix a missing one first",
+                                            "run it, then improve it", "Run the program and all requested checks"}) {
+                EXPECT_EQ(prompt.find(instruction), std::string::npos) << instruction;
+            }
+            EXPECT_EQ(prompt.find("list and read them first"), std::string::npos);
+            EXPECT_EQ(prompt.find("Read named files first") != std::string::npos, std::string(tool) == "file_read");
+            EXPECT_EQ(prompt.find("List named folders first") != std::string::npos, std::string(tool) == "file_search");
+            EXPECT_EQ(prompt.find("check the destination and contents"), std::string::npos);
+            const bool writer = std::string(tool) == "file_write" || std::string(tool) == "file_edit";
+            EXPECT_EQ(prompt.find("work on that copy") != std::string::npos, headless && writer);
+            EXPECT_EQ(prompt.find("Check the returned path and write result") != std::string::npos, writer);
+            EXPECT_EQ(prompt.find("Use file_write only for requested files") != std::string::npos,
+                      std::string(tool) == "file_write");
+            EXPECT_NE(prompt.find("Say what you could not verify"), std::string::npos);
+        }
+    }
+    const auto shell = promptFor({"bash_execute"}, "full", 0, false, true).system;
+    EXPECT_NE(shell.find("run the test or the program"), std::string::npos);
+    EXPECT_NE(shell.find("run it, then improve it"), std::string::npos);
+}
+
+TEST(GaiaAgentTest, ARestrictedFullPromptKeepsLocalCodeAndFindsAvailableTools) {
+    Workdir w;
+    Workdir home;
+    testsupport::EnvGuard gaiaHome("GAIA_HOME");
+    gaiaHome.set(home.path.u8string());
+    testsupport::EnvGuard mode("GAIA_FAST"), dynamic("GAIA_DYNAMIC_TOOLS");
+    mode.set("0");
+    dynamic.set("1");
+    for (const bool discovery : {false, true}) {
+        SCOPED_TRACE(discovery);
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer("Hi."));
+        AgentConfig cfg = cfgFor(mock, "full");
+        cfg.featureTier = "full";
+        cfg.contextSize = 8192;
+        cfg.headless = true;
+        cfg.timeLimitSec = 600;
+        cfg.finalCheck = false;
+        cfg.allowedTools = {"file_read", "file_write", "web_fetch"};
+        if (discovery) cfg.allowedTools.insert(cfg.allowedTools.end(), {"git_*", "search_tools", "call_tool"});
+        auto options = optionsFor(w);
+        options.webTools = true;
+        CwdGuard cwd(w.path);
+        GaiaAgent agent(cfg, options);
+        agent.applyLaunchConfig();
+        agent.processQuery("Hello");
+        const std::string system = json::parse(mock.receivedBodies().at(0))["messages"][0]["content"];
+        EXPECT_NE(system.find("7. When the code you are asked to fix"), std::string::npos);
+        EXPECT_NE(system.find("work on that copy"), std::string::npos);
+        EXPECT_NE(system.find("8. This task has a time limit of 600 seconds"), std::string::npos);
+        EXPECT_EQ(system.find("Run the program and all requested checks"), std::string::npos);
+        EXPECT_EQ(system.find("find it with search_tools") != std::string::npos, discovery);
+        EXPECT_EQ(system.find("If the request needs a tool you lack") != std::string::npos, !discovery);
+    }
+}
+
+TEST(GaiaAgentTest, RestrictedFileToolsKeepPrivacyRulesWithoutOfferingGeneralFileAccess) {
+    Workdir fixture;
+    testsupport::EnvGuard dataPython("GAIA_DATA_PYTHON");
+    testsupport::setEnv("GAIA_DATA_PYTHON", (fixture.path / "python").u8string());
+    for (const char* size : {"short", "full"}) {
+        SCOPED_TRACE(size);
+        for (const char* tool : {"query_documents", "analyze_data_file", "file_write", "web_search"}) {
+            SCOPED_TRACE(tool);
+            const auto prompt = promptFor({tool}, size).system;
+            const bool files = std::string(tool) != "web_search";
+            EXPECT_EQ(prompt.find("If several files fit, ask which") != std::string::npos, files);
+            EXPECT_EQ(prompt.find("redact") != std::string::npos, files);
+            EXPECT_EQ(prompt.find("Never edit system files") != std::string::npos ||
+                          prompt.find("System files and settings") != std::string::npos, files);
+            EXPECT_EQ(prompt.find("Read or list named files"), std::string::npos);
+            EXPECT_EQ(prompt.find("To open a file"), std::string::npos);
+            EXPECT_EQ(prompt.find("file_read"), std::string::npos);
+            if (std::string(tool) != "file_write") {
+                EXPECT_EQ(prompt.find("Have a tool write"), std::string::npos);
+                EXPECT_EQ(prompt.find("file_write"), std::string::npos);
+            }
+        }
+    }
 }
 
 namespace {
@@ -4702,6 +4817,8 @@ TEST(GaiaAgentTest, FileAndLookupRulesFollowTheToolsLeftAfterLaunch) {
             EXPECT_EQ(has(brief ? "Never edit system files" : "System files and settings"), !sent.empty());
             EXPECT_EQ(has(brief ? "Don't delete, overwrite" : "Do not destroy work"), writes);
             EXPECT_EQ(has(brief ? "Never edit around a lock" : "A file guarded by a lock"), writes);
+            EXPECT_FALSE(has("Have a tool write requested files"));
+            EXPECT_FALSE(has("Check the returned path and write result"));
             EXPECT_EQ(has(brief ? "can't look up anything" : "can't look them up here"), !connected);
             EXPECT_EQ(has("use a suitable tool if available"), connected);
             EXPECT_EQ(has("with web_fetch"), sent.count("web_fetch") != 0);
@@ -4936,6 +5053,22 @@ TEST(GaiaAgentTest, ASmallModelStartsWithAShortPromptAndAFewTools) {
             EXPECT_EQ(names.count(name), 1u) << name << " travels with the other memory tools";
         }
         const std::string system = body["messages"][0]["content"];
+        // A small model calls the tool by name without seeing its schema.
+        // The example must work for a repeat and leave out the one-time text.
+        EXPECT_EQ(names.count("create_automation"), 0u);
+        EXPECT_NE(system.find(R"(create_automation {"name", "at", "say"} once.)"), std::string::npos);
+        const std::string label = "Weekdays example ";
+        const auto start = system.find(label);
+        ASSERT_NE(start, std::string::npos);
+        const auto end = system.find('}', start + label.size());
+        ASSERT_NE(end, std::string::npos);
+        const auto example = json::parse(system.substr(start + label.size(), end + 1 - start - label.size()));
+        EXPECT_FALSE(example.at("name").get<std::string>().empty());
+        EXPECT_EQ(example.at("every"), "1d");
+        EXPECT_EQ(example.at("days"), "mon-fri");
+        EXPECT_EQ(example.at("at"), "8am");
+        EXPECT_FALSE(example.at("prompt").get<std::string>().empty());
+        EXPECT_FALSE(example.contains("say"));
         for (const char* gone : {"generate_image", "env_inspect", "git_status", "browser_open", "delegate_task"}) {
             EXPECT_EQ(system.find(gone), std::string::npos) << gone << " isn't offered, yet the prompt names it";
         }
@@ -11256,6 +11389,45 @@ TEST(GaiaAgentTest, ReadingAWorkbookAsTextNamesTheToolThatReadsIt) {
             EXPECT_NE(pdf.find("copy with a .pdf extension"), std::string::npos) << pdf;
             EXPECT_EQ(pdf.find("analyze_data_file"), std::string::npos) << pdf;
         }
+    }
+}
+
+TEST(GaiaAgentTest, EmptyDocumentSearchOnlyOffersOpeningWhenAvailable) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    for (const bool full : {false, true}) {
+        auto options = optionsFor(w);
+        options.fullAccess = full;
+        GaiaAgent agent(cfgFor(mock), options);
+        auto& tools = agent.toolRegistry();
+        const auto check = [&](bool canOpen) {
+            const auto result = tools.executeTool("query_documents", {{"query", "project schedule"}});
+            EXPECT_EQ(result.value("error", ""), "No documents are attached to this chat.") << result;
+            const auto note = result.value("note", "");
+            EXPECT_EQ(note.find("index_document") != std::string::npos, canOpen) << note;
+            if (canOpen) {
+                EXPECT_NE(note.find("only when the user names it in this message"), std::string::npos);
+            }
+            EXPECT_NE(note.find("attach it"), std::string::npos) << note;
+            EXPECT_NE(note.find("don't look for a copy on disk"), std::string::npos) << note;
+        };
+        check(true);
+        ASSERT_TRUE(tools.setEnabled("index_document", false));
+        check(false);
+        ASSERT_TRUE(tools.setEnabled("index_document", true));
+        check(true);
+        tools.withholdTools({"index_document"});
+        check(false);
+        bool found = false;
+        for (const auto& schema : tools.buildOpenAiToolSchemas()) {
+            const auto& tool = schema.at("function");
+            if (tool.at("name") != "query_documents") continue;
+            found = true;
+            const auto description = tool.at("description").get<std::string>();
+            EXPECT_EQ(description.find("Index the documents first"), std::string::npos) << description;
+            EXPECT_EQ(description.find("index_document"), std::string::npos) << description;
+        }
+        EXPECT_TRUE(found);
     }
 }
 

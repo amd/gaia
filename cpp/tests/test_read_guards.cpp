@@ -73,8 +73,8 @@ TEST(ReadGuards, IndexDocumentRefusesACredentialFile) {
 
     const std::string env = (dir / ".env").u8string();
     const json read = reg.executeTool("file_read", {{"path", env}});
-    ASSERT_TRUE(read.contains("error")) << read.dump();
-    EXPECT_NE(read["error"].get<std::string>().find("credentials"), std::string::npos);
+    EXPECT_TRUE(read.value("values_hidden", false)) << read.dump();
+    EXPECT_EQ(read.dump().find("hunter2"), std::string::npos) << read.dump();
 
     const json indexed = reg.executeTool("index_document", {{"path", env}});
     EXPECT_EQ(indexed.value("status", ""), "error") << indexed.dump();

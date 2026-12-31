@@ -60,11 +60,12 @@ halves.
 sweep. A hand-dispatched `mode=normal` with no recent successful run reviews the last 7 days
 and says in the summary what that leaves out.
 
-**Recent changes, read first.** The same first job writes `recent-changes.md`
-(`scripts/audit/recent_changes.py`): first-parent commits since the commit the last
-successful run checked out (exact; the run history is the state store), with PR titles,
-body excerpts and paths, capped at 30 KB. Without that commit it covers 3 days and says so.
-Lenses look there first; synthesis drops anything a listed PR already fixed.
+**Recent changes, read first.** The same first job writes `recent-changes-<dimension>.md`
+(`scripts/audit/recent_changes.py`) per reviewer: first-parent commits since the commit that
+reviewer last completed (exact; the run history is the state store), with PR titles, body
+excerpts and paths, capped at 30 KB. Without that commit it covers 3 days and says so. Lenses
+look there first (and the job also copies the file to `recent-changes.md` for shared
+checklists); synthesis drops anything a listed PR already fixed.
 
 **Missed bug classes.** All three prompts read `scripts/audit/missed_bug_classes.md`:
 per-lens checklists for the classes fix PRs show the audits missing (no deadline, shared
@@ -288,11 +289,14 @@ NOT trigger auto-fix; route promotions through `bug`.
 - **Cadence**: every third night via `claude-audit-rotation.yml` (above). Measured October
   2026, API-equivalent: code audit ~$10 a normal turn / ~$30 deep, security ~$10, walkthrough
   ~$7 per guide (10 guides a turn).
-- **Modes**: `normal` = everything merged since the last successful rotation run; `deep` =
-  whole codebase, whenever the last successful deep sweep is **over 8 days old** (every
-  third turn, and the very next turn after a deep sweep fails), or when there is no usable
-  history or the gap exceeds 7 days. The lens job is named `audit (<dim>, <mode>)` so the
-  history can tell a past deep sweep from a normal one.
+- **Modes**: resolved per reviewer lens. `normal` = everything merged since that reviewer last
+  completed a run; `deep` = whole codebase, whenever that reviewer's last successful deep
+  sweep is **over 8 days old** (every third turn, and the very next turn after a deep sweep
+  fails), or when there is no usable history or the gap exceeds 7 days. A lens cut off by its
+  turn ceiling fails its job after uploading findings, so only that reviewer rolls back next
+  turn while synthesis still files partial findings. Repeated deep-sweep cutoffs back off to a
+  normal window capped at 7 days and retry deep after the backoff window. The lens job is named
+  `audit (<dim>, <mode>)` so the history can tell a past deep sweep from a normal one.
   ⚠️ Never key deep mode off a weekday or day-of-month: at a 3-night cadence "Sunday" lands
   on this audit's night once in 21 days, and a day-of-month test once ran seven consecutive
   deep sweeps.
