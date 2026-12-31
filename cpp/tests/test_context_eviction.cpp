@@ -964,6 +964,81 @@ TEST(ContextEviction, ClippedPromptToolReadsKeepTheirSourceWithoutACallId) {
     EXPECT_EQ(page.dump().find(secretOf(1)), std::string::npos);
 }
 
+TEST(ContextEviction, ReplayedFileReadsMatchTheCallAndResultEvenWhenIdsRepeatOrAreAbsent) {
+    for (bool native : {false, true}) {
+        SCOPED_TRACE(native);
+        PathAgent agent;
+        std::vector<Message> prior;
+        for (const char* file : {"alpha.txt", "beta.txt"}) {
+            const json args = {{"path", file}};
+            Message request;
+            request.role = MessageRole::ASSISTANT;
+            Message result;
+            if (native) {
+                request.toolCalls.push_back({"reused", "read_path", args.dump()});
+                result.role = MessageRole::TOOL;
+                result.name = "read_path";
+                result.toolCallId = "reused";
+                result.content = "same";
+            } else {
+                request.content = json{{"tool", "read_path"}, {"tool_args", args}}.dump();
+                result.role = MessageRole::USER;
+                result.content = "[Result from read_path]: same";
+            }
+            auto stamp = std::make_shared<gaia::detail::ToolFileStamp>();
+            stamp->path = std::string("private/") + file;
+            result.toolSource = stamp;
+            EXPECT_EQ(result.toJson().dump().find("private/"), std::string::npos);
+            prior.push_back(request);
+            prior.push_back(result);
+        }
+        agent.setHistory(prior);
+        // The UI can return only the tail of the conversation. The result alone is ambiguous.
+        std::vector<Message> tail{prior[2], prior[3]};
+        tail.back().toolSource.reset();
+        agent.setHistory(tail);
+        auto restored = agent.history();
+        ASSERT_EQ(restored.size(), 2u);
+        EXPECT_EQ(restored.back().toolSource, prior[3].toolSource);
+        EXPECT_NE(restored.back().toolSource, prior[1].toolSource);
+        agent.clearHistory();
+        agent.setHistory(tail);
+        EXPECT_FALSE(agent.history().back().toolSource);
+    }
+}
+
+TEST(ContextEviction, ChangedOrAmbiguousReplayNeverInheritsAFileVersion) {
+    Message call;
+    call.role = MessageRole::ASSISTANT;
+    call.toolCalls.push_back({"r", "file_read", R"({"path":"a.txt"})"});
+    Message result;
+    result.role = MessageRole::TOOL;
+    result.name = "file_read";
+    result.toolCallId = "r";
+    result.content = "contents";
+    Message original = result;
+    original.toolSource = std::make_shared<gaia::detail::ToolFileStamp>();
+    PathAgent agent;
+    for (const std::string mode : {"changed text", "changed path", "changed id", "duplicate before", "duplicate after"}) {
+        SCOPED_TRACE(mode);
+        std::vector<Message> prior{call, original}, replay{call, result};
+        if (mode == "changed text") replay.back().content += "!";
+        if (mode == "changed path") replay.front().toolCalls[0].arguments = R"({"path":"b.txt"})";
+        if (mode == "changed id") {
+            replay.front().toolCalls[0].id = "different";
+            replay.back().toolCallId = "different";
+        }
+        if (mode == "duplicate before") prior.insert(prior.end(), {call, original});
+        if (mode == "duplicate after") replay.insert(replay.end(), {call, result});
+        agent.clearHistory();
+        agent.setHistory(prior);
+        agent.setHistory(replay);
+        const auto saved = agent.history();
+        ASSERT_EQ(saved.size(), replay.size());
+        for (const auto& m : saved) EXPECT_FALSE(m.toolSource);
+    }
+}
+
 TEST(ContextEviction, AStoredOutputOfAChangedFileIsRefusedAsOutOfDate) {
     const json page = recallAfter([](const std::filesystem::path& first) {
         std::ofstream(first, std::ios::binary | std::ios::app) << "one more line\n";

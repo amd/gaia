@@ -8508,6 +8508,94 @@ TEST_F(GaiacppSidecar, ACommandRedirectedToFileReadIsASkippedStepNotAFailure) {
     EXPECT_EQ(data.value("declined_by", ""), "agent") << data.dump();
 }
 
+// The desktop returns model_messages as JSON. A file may change before that result is first shortened.
+TEST_F(GaiacppSidecar, AFileChangedBeforeTheNextTurnCannotBeRecalledAsCurrent) {
+    const fs::path file = work_ / "notice.txt";
+    std::ofstream(file) << "original-notice-593\n" << std::string(1200, 'x');
+    mock().pushResponse(toolReply("file_read", {{"path", file.string()}}));
+    mock().pushResponse(answerReply("Read the notice."));
+    mock().pushResponse(toolReply("read_tool_output", {{"output_id", 1}}));
+    mock().pushResponse(answerReply("The file changed."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_CONTEXT_EVICTION", "on"}, {"GAIA_EVICT_THRESHOLD", "1"},
+                                          {"GAIA_EVICT_MIN_BATCH", "1"}, {"GAIA_EVICT_KEEP", "1"}}));
+    json chat = {{"session_id", "changed-read"}, {"allowed_paths", json::array({work_.string()})},
+                 {"turns", json::array()}};
+    Turn first(port_, queryBody("changed-1", "Read notice.txt.", chat));
+    ASSERT_TRUE(first.waitDone()) << first.describe();
+    const auto history = first.events().back().at("model_messages");
+    ASSERT_NE(history.dump().find("original-notice-593"), std::string::npos);
+    const auto before = modelRequests();
+    ASSERT_EQ(before.size(), 2u);
+    ASSERT_NE(before.back().at("messages").dump().find("original-notice-593"), std::string::npos);
+
+    std::ofstream(file) << "new notice\n";
+    chat["turns"].push_back(history);
+    Turn second(port_, queryBody("changed-2", "Check the earlier output.", chat));
+    ASSERT_TRUE(second.waitDone()) << second.describe();
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 4u) << second.describe();
+    ASSERT_NE(sent[2].at("messages").dump().find("read_tool_output(output_id=1)"), std::string::npos);
+    const auto last = sent.back().at("messages").back().dump();
+    EXPECT_NE(last.find("out of date"), std::string::npos) << last.substr(0, 300);
+    EXPECT_NE(last.find("notice.txt"), std::string::npos);
+    EXPECT_EQ(last.find("original-notice-593"), std::string::npos);
+}
+
+TEST_F(GaiacppSidecar, AShortenedFileReadKeepsItsIdWhenTheDesktopReturnsTheTurn) {
+    const fs::path file = work_ / "first.txt";
+    const fs::path other = work_ / "second.txt";
+    std::ofstream(file) << "retained-result-704\n" << std::string(1200, 'y');
+    std::ofstream(other) << "another";
+    // The provider repeats its call id in the next assistant reply.
+    mock().pushResponse(nativeToolReply("file_read", {{"path", file.string()}}));
+    mock().pushResponse(nativeToolReply("file_read", {{"path", other.string()}}));
+    mock().pushResponse(reply("Read both files."));
+    // Above the retained history budget for this 32K chat. The agent keeps a short
+    // reference for the first turn while the desktop still has the original text.
+    auto full = json::parse(reply("Understood."));
+    full["usage"] = {{"prompt_tokens", 23000}, {"completion_tokens", 8}, {"total_tokens", 23008}};
+    mock().pushResponse(full.dump());
+    mock().pushResponse(nativeToolReply("read_tool_output", {{"output_id", 1}}));
+    mock().pushResponse(reply("The file changed."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_CONTEXT_EVICTION", "on"}, {"GAIA_EVICT_THRESHOLD", "1"},
+                                          {"GAIA_EVICT_MIN_BATCH", "1"}, {"GAIA_EVICT_KEEP", "1"}},
+                                         "", {"--native-tools", "always"}));
+    json chat = {{"session_id", "shortened-read"}, {"allowed_paths", json::array({work_.string()})},
+                 {"turns", json::array()}};
+    Turn first(port_, queryBody("short-1", "Read first.txt and second.txt.", chat));
+    ASSERT_TRUE(first.waitDone()) << first.describe();
+    const auto history = first.events().back().at("model_messages");
+    ASSERT_NE(history.dump().find("retained-result-704"), std::string::npos);
+    const auto before = modelRequests();
+    ASSERT_EQ(before.size(), 3u) << first.describe();
+    ASSERT_NE(before.back().at("messages").dump().find("read_tool_output(output_id=1)"), std::string::npos);
+    ASSERT_EQ(before.back().at("messages").dump().find("retained-result-704"), std::string::npos);
+
+    chat["turns"].push_back(history);
+    Turn second(port_, queryBody("short-2", "Thanks.", chat));
+    ASSERT_TRUE(second.waitDone()) << second.describe();
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 4u) << second.describe();
+    const auto next = sent.back().at("messages").dump();
+    EXPECT_NE(next.find("read_tool_output(output_id=1)"), std::string::npos);
+    EXPECT_EQ(next.find("retained-result-704"), std::string::npos);
+    EXPECT_EQ(next.find("read_tool_output(output_id=2)"), std::string::npos);
+
+    std::ofstream(file) << "changed since the first turn\n";
+    chat["turns"].push_back(second.events().back().at("model_messages"));
+    Turn third(port_, queryBody("short-3", "Check the earlier output.", chat));
+    ASSERT_TRUE(third.waitDone()) << third.describe();
+    const auto after = modelRequests();
+    ASSERT_EQ(after.size(), 6u) << third.describe();
+    const auto replayed = after[4].at("messages").dump();
+    EXPECT_NE(replayed.find("read_tool_output(output_id=1)"), std::string::npos);
+    EXPECT_EQ(replayed.find("read_tool_output(output_id=2)"), std::string::npos);
+    EXPECT_EQ(replayed.find("retained-result-704"), std::string::npos);
+    const auto page = after.back().at("messages").back().dump();
+    EXPECT_NE(page.find("out of date"), std::string::npos) << page.substr(0, 300);
+    EXPECT_EQ(page.find("retained-result-704"), std::string::npos);
+}
+
 TEST_F(GaiacppSidecar, DocumentSummaryRunsUnaskedAndDropsDetachedEvidence) {
     const auto file = root_ / "outside" / "plan.txt";
     std::ofstream(file) << "The acquisition target is Alpha.";

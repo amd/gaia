@@ -54,6 +54,8 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
+#include <tuple>
 #include <utility>
 
 namespace gaia {
@@ -3688,27 +3690,94 @@ std::vector<size_t> Agent::resultsShortenedBefore(const std::vector<Message>& me
     return found;
 }
 
-long Agent::evictToolOutputs(std::vector<Message>& messages, const std::vector<size_t>& indices,
-                             std::multimap<std::string, std::string>& originals) {
+namespace {
+std::vector<const ToolCall*> callsForResults(const std::vector<Message>& messages) {
     // A provider may reuse an id in its next reply. Match only within the batch
     // that produced each result, without copying large arguments into the map.
-    std::vector<const std::string*> arguments(messages.size(), nullptr);
-    std::map<std::string, const std::string*> pending;
+    std::vector<const ToolCall*> calls(messages.size(), nullptr);
+    std::map<std::string_view, const ToolCall*> pending;
     for (size_t i = 0; i < messages.size(); ++i) {
         const auto& m = messages[i];
         if (!isToolResultMessage(m)) {
             pending.clear();
+            if (m.role != MessageRole::ASSISTANT) continue;
             for (const auto& call : m.toolCalls) {
-                auto [it, added] = pending.emplace(call.id, &call.arguments);
+                auto [it, added] = pending.emplace(call.id, &call);
                 if (!added) it->second = nullptr;  // an ambiguous id cannot label a result
             }
         } else if (m.toolCallId && !m.toolCallId->empty()) {
             const auto it = pending.find(*m.toolCallId);
             if (it == pending.end()) continue;
-            arguments[i] = it->second;
+            calls[i] = it->second;
             pending.erase(it);
         }
     }
+    return calls;
+}
+
+// Views into a single transcript. Never copy a large result or save this index across turns.
+using ResultKey = std::tuple<std::string_view, std::string_view, std::string_view, std::string_view, std::string_view>;
+
+struct SavedRead {
+    std::string_view callId;
+    std::string_view body;
+};
+using SavedReads = std::map<const detail::ToolFileStamp*, SavedRead>;
+
+std::map<ResultKey, size_t> uniqueToolResults(const std::vector<Message>& messages, const SavedReads& saved = {}) {
+    std::map<ResultKey, size_t> index;
+    const auto calls = callsForResults(messages);
+    for (size_t i = 1; i < messages.size(); ++i) {
+        const auto& m = messages[i];
+        if (!isToolResultMessage(m)) continue;
+        const auto offset = resultBodyOffset(m);
+        const std::string_view text = m.content;
+        auto body = text.substr(offset);
+        // The agent may have kept only a stub to fit its history. The desktop kept the
+        // full result. Follow the local stamp, never an output id supplied in chat text.
+        if (const auto it = saved.find(m.toolSource.get()); it != saved.end()) {
+            const auto& read = it->second;
+            if (!read.body.empty() && read.callId == m.toolCallId.value_or("") &&
+                body != read.body && isEvictedStub(m.content.substr(offset))) {
+                body = read.body;
+            }
+        }
+        ResultKey key;
+        if (const auto* call = calls[i]; call && m.role == MessageRole::TOOL) {
+            const std::string_view name = m.name ? std::string_view(*m.name) : std::string_view{};
+            key = {call->id, call->name, call->arguments, name, body};
+        } else if (offset && messages[i - 1].role == MessageRole::ASSISTANT &&
+                   messages[i - 1].toolCalls.empty()) {
+            // Prompt-JSON calls have no id. Their assistant text carries the request.
+            key = {"", "", messages[i - 1].content, text.substr(0, offset), body};
+        } else {
+            continue;
+        }
+        auto [it, added] = index.emplace(key, i);
+        if (!added) it->second = messages.size();
+    }
+    return index;
+}
+
+void restoreToolSources(const std::vector<Message>& previous, std::vector<Message>& incoming, const SavedReads& saved) {
+    // The desktop returns the transcript as JSON. Only this chat knows which file version
+    // produced a result. Stamping it again now would bless old text after an edit.
+    if (incoming.empty() || std::none_of(previous.begin(), previous.end(),
+                                         [](const Message& m) { return m.toolSource != nullptr; })) return;
+    const auto old = uniqueToolResults(previous, saved);
+    for (const auto& [key, i] : uniqueToolResults(incoming)) {
+        if (i == incoming.size() || incoming[i].toolSource) continue;
+        const auto it = old.find(key);
+        if (it != old.end() && it->second != previous.size()) {
+            incoming[i].toolSource = previous[it->second].toolSource;
+        }
+    }
+}
+}  // namespace
+
+long Agent::evictToolOutputs(std::vector<Message>& messages, const std::vector<size_t>& indices,
+                             std::multimap<std::string, std::string>& originals) {
+    const auto calls = callsForResults(messages);
     long freed = 0;
     for (const size_t i : indices) {
         Message& m = messages.at(i);
@@ -3719,8 +3788,9 @@ long Agent::evictToolOutputs(std::vector<Message>& messages, const std::vector<s
         if (what.empty()) what = "tool";
         const auto files = document_sources::fromText(what, body);
         const int id = storeToolOutput(body, files, m.toolCallId.value_or(""), m.toolSource, /*shortened=*/true);
-        if (const auto* value = arguments[i]; value && !value->empty()) {
-            std::string args = value->size() > 100 ? utf8Clip(*value, 99) + "..." : *value;
+        if (const auto* call = calls[i]; call && !call->arguments.empty()) {
+            const auto& value = call->arguments;
+            std::string args = value.size() > 100 ? utf8Clip(value, 99) + "..." : value;
             for (char& c : args) {
                 if (c == '\n' || c == '\r') c = ' ';
             }
@@ -5289,11 +5359,15 @@ void Agent::setHistory(std::vector<Message> history) {
             }
         }
     }
-    {
-        std::lock_guard<std::mutex> lock(toolOutputsMutex_);
-        if (named >= nextToolOutputId_) nextToolOutputId_ = static_cast<int>(named) + 1;
+    std::scoped_lock lock(configMutex_, toolOutputsMutex_);
+    if (named >= nextToolOutputId_) nextToolOutputId_ = static_cast<int>(named) + 1;
+    SavedReads saved;
+    for (const auto& [id, use] : toolOutputUses_) {
+        if (!use.shortened || !use.source) continue;
+        auto [it, added] = saved.emplace(use.source.get(), SavedRead{use.callId, toolOutputs_.at(id)});
+        if (!added) it->second = {};  // Never guess between two versions.
     }
-    std::lock_guard<std::mutex> lock(configMutex_);
+    restoreToolSources(conversationHistory_, history, saved);
     priorReasoning_.clear();
     conversationHistory_ = std::move(history);
 }

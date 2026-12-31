@@ -426,8 +426,13 @@ standard stop reasons such as `length`, `tool_calls` and `stop`.
 ## Reading a saved tool result
 
 When GAIA shortens a tool result, it can keep the original in memory and give the model
-an output ID. The model can ask `read_tool_output` for just the part it needs. The ID
-stays the same when GAIA shortens that result again in a later turn.
+an output ID. The model can ask `read_tool_output` for just the part it needs. While
+the original remains in memory, shortening the same result again reuses its ID.
+
+The desktop sends earlier turns back with each message. The running agent recognizes
+a file read when its call and result match exactly once in both histories. This keeps
+the file version and the shortened result together even if a model reuses a call ID.
+An edited or ambiguous entry cannot inherit another read's file version.
 
 For reads with a recorded file path, GAIA compares the file's size and modification time
 before returning the text. If either changed, GAIA asks the model to read the file again.
