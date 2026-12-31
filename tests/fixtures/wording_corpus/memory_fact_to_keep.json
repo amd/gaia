@@ -139,49 +139,56 @@
       "lang": "es",
       "message": "Recuerda que mi perro se llama Rex.",
       "expected": "",
-      "note": "The deterministic forced-save shape is ASCII and English-only; this ordinary non-English request is intentionally left to the model rather than force-saved."
+      "note": "The deterministic forced-save shape is ASCII and English-only; this ordinary non-English request is intentionally left to the model rather than force-saved.",
+      "note_kind": "boundary"
     },
     {
       "id": "fr-remember-dog",
       "lang": "fr",
       "message": "Rappelle-toi que mon chien s'appelle Rex.",
       "expected": "",
-      "note": "The deterministic forced-save shape is ASCII and English-only; this ordinary non-English request is intentionally left to the model rather than force-saved."
+      "note": "The deterministic forced-save shape is ASCII and English-only; this ordinary non-English request is intentionally left to the model rather than force-saved.",
+      "note_kind": "boundary"
     },
     {
       "id": "de-remember-dog",
       "lang": "de",
       "message": "Bitte merke dir, dass mein Hund Rex heisst.",
       "expected": "",
-      "note": "The deterministic forced-save shape is ASCII and English-only; this ordinary non-English request is intentionally left to the model rather than force-saved."
+      "note": "The deterministic forced-save shape is ASCII and English-only; this ordinary non-English request is intentionally left to the model rather than force-saved.",
+      "note_kind": "boundary"
     },
     {
       "id": "zh-remember-dog",
       "lang": "zh",
       "message": "记住我的狗叫雷克斯。",
       "expected": "",
-      "note": "The deterministic forced-save shape is ASCII and English-only; this ordinary non-English request is intentionally left to the model rather than force-saved."
+      "note": "The deterministic forced-save shape is ASCII and English-only; this ordinary non-English request is intentionally left to the model rather than force-saved.",
+      "note_kind": "boundary"
     },
     {
       "id": "ja-remember-dog",
       "lang": "ja",
       "message": "覚えておいて、私の犬の名前はレックスです。",
       "expected": "",
-      "note": "The deterministic forced-save shape is ASCII and English-only; this ordinary non-English request is intentionally left to the model rather than force-saved."
+      "note": "The deterministic forced-save shape is ASCII and English-only; this ordinary non-English request is intentionally left to the model rather than force-saved.",
+      "note_kind": "boundary"
     },
     {
       "id": "ru-remember-dog",
       "lang": "ru",
       "message": "Помни, мою собаку зовут Рекс.",
       "expected": "",
-      "note": "The deterministic forced-save shape is ASCII and English-only; this ordinary non-English request is intentionally left to the model rather than force-saved."
+      "note": "The deterministic forced-save shape is ASCII and English-only; this ordinary non-English request is intentionally left to the model rather than force-saved.",
+      "note_kind": "boundary"
     },
     {
       "id": "ar-remember-dog",
       "lang": "ar",
       "message": "تذكر أن اسم كلبي ريكس.",
       "expected": "",
-      "note": "The deterministic forced-save shape is ASCII and English-only; this ordinary non-English request is intentionally left to the model rather than force-saved."
+      "note": "The deterministic forced-save shape is ASCII and English-only; this ordinary non-English request is intentionally left to the model rather than force-saved.",
+      "note_kind": "boundary"
     }
   ]
 }

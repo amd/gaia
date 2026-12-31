@@ -67,49 +67,56 @@
       "lang": "es",
       "message": "¿Qué es RSS?",
       "expected_topic": false,
-      "note": "The lone-topic-question gate is currently English-shaped; this case pins the safe non-trigger path until multilingual topic patterns are added."
+      "note": "The lone-topic-question gate is currently English-shaped; this case pins the safe non-trigger path until multilingual topic patterns are added.",
+      "note_kind": "boundary"
     },
     {
       "id": "fr-what-is-rss",
       "lang": "fr",
       "message": "Qu'est-ce que RSS ?",
       "expected_topic": false,
-      "note": "The lone-topic-question gate is currently English-shaped; this case pins the safe non-trigger path until multilingual topic patterns are added."
+      "note": "The lone-topic-question gate is currently English-shaped; this case pins the safe non-trigger path until multilingual topic patterns are added.",
+      "note_kind": "boundary"
     },
     {
       "id": "de-what-is-rss",
       "lang": "de",
       "message": "Was ist RSS?",
       "expected_topic": false,
-      "note": "The lone-topic-question gate is currently English-shaped; this case pins the safe non-trigger path until multilingual topic patterns are added."
+      "note": "The lone-topic-question gate is currently English-shaped; this case pins the safe non-trigger path until multilingual topic patterns are added.",
+      "note_kind": "boundary"
     },
     {
       "id": "zh-what-is-rss",
       "lang": "zh",
       "message": "什么是 RSS？",
       "expected_topic": false,
-      "note": "The lone-topic-question gate is currently English-shaped; this case pins the safe non-trigger path until multilingual topic patterns are added."
+      "note": "The lone-topic-question gate is currently English-shaped; this case pins the safe non-trigger path until multilingual topic patterns are added.",
+      "note_kind": "boundary"
     },
     {
       "id": "ja-what-is-rss",
       "lang": "ja",
       "message": "RSSとは何ですか？",
       "expected_topic": false,
-      "note": "The lone-topic-question gate is currently English-shaped; this case pins the safe non-trigger path until multilingual topic patterns are added."
+      "note": "The lone-topic-question gate is currently English-shaped; this case pins the safe non-trigger path until multilingual topic patterns are added.",
+      "note_kind": "boundary"
     },
     {
       "id": "ru-what-is-rss",
       "lang": "ru",
       "message": "Что такое RSS?",
       "expected_topic": false,
-      "note": "The lone-topic-question gate is currently English-shaped; this case pins the safe non-trigger path until multilingual topic patterns are added."
+      "note": "The lone-topic-question gate is currently English-shaped; this case pins the safe non-trigger path until multilingual topic patterns are added.",
+      "note_kind": "boundary"
     },
     {
       "id": "ar-what-is-rss",
       "lang": "ar",
       "message": "ما هو RSS؟",
       "expected_topic": false,
-      "note": "The lone-topic-question gate is currently English-shaped; this case pins the safe non-trigger path until multilingual topic patterns are added."
+      "note": "The lone-topic-question gate is currently English-shaped; this case pins the safe non-trigger path until multilingual topic patterns are added.",
+      "note_kind": "boundary"
     },
     {
       "id": "en-server-logs",

@@ -81,7 +81,8 @@
       "message": "Guárdalo como un archivo .txt",
       "expected_paths": [],
       "expected_requested": false,
-      "note": "The save-instruction parser is currently English-shaped; this case pins the existing no-obligation path for a non-English file-format phrase."
+      "note": "The save-instruction parser is currently English-shaped; this case pins the existing no-obligation path for a non-English file-format phrase.",
+      "note_kind": "boundary"
     },
     {
       "id": "fr-md-format",
@@ -89,7 +90,8 @@
       "message": "Enregistre-le sous forme de fichier .md",
       "expected_paths": [],
       "expected_requested": false,
-      "note": "The save-instruction parser is currently English-shaped; this case pins the existing no-obligation path for a non-English file-format phrase."
+      "note": "The save-instruction parser is currently English-shaped; this case pins the existing no-obligation path for a non-English file-format phrase.",
+      "note_kind": "boundary"
     },
     {
       "id": "de-csv-format",
@@ -97,7 +99,8 @@
       "message": "Speichere es als .csv-Datei",
       "expected_paths": [],
       "expected_requested": false,
-      "note": "The save-instruction parser is currently English-shaped; this case pins the existing no-obligation path for a non-English file-format phrase."
+      "note": "The save-instruction parser is currently English-shaped; this case pins the existing no-obligation path for a non-English file-format phrase.",
+      "note_kind": "boundary"
     },
     {
       "id": "zh-txt-format",
@@ -105,7 +108,8 @@
       "message": "保存为 .txt 文件",
       "expected_paths": [],
       "expected_requested": false,
-      "note": "The save-instruction parser is currently English-shaped; this case pins the existing no-obligation path for a non-English file-format phrase."
+      "note": "The save-instruction parser is currently English-shaped; this case pins the existing no-obligation path for a non-English file-format phrase.",
+      "note_kind": "boundary"
     },
     {
       "id": "ja-txt-format",
@@ -113,7 +117,8 @@
       "message": ".txt ファイルとして保存して",
       "expected_paths": [],
       "expected_requested": false,
-      "note": "The save-instruction parser is currently English-shaped; this case pins the existing no-obligation path for a non-English file-format phrase."
+      "note": "The save-instruction parser is currently English-shaped; this case pins the existing no-obligation path for a non-English file-format phrase.",
+      "note_kind": "boundary"
     },
     {
       "id": "ru-md-format",
@@ -121,7 +126,8 @@
       "message": "Сохрани как .md файл",
       "expected_paths": [],
       "expected_requested": false,
-      "note": "The save-instruction parser is currently English-shaped; this case pins the existing no-obligation path for a non-English file-format phrase."
+      "note": "The save-instruction parser is currently English-shaped; this case pins the existing no-obligation path for a non-English file-format phrase.",
+      "note_kind": "boundary"
     },
     {
       "id": "ar-csv-format",
@@ -129,7 +135,8 @@
       "message": "احفظه كملف .csv",
       "expected_paths": [],
       "expected_requested": false,
-      "note": "The save-instruction parser is currently English-shaped; this case pins the existing no-obligation path for a non-English file-format phrase."
+      "note": "The save-instruction parser is currently English-shaped; this case pins the existing no-obligation path for a non-English file-format phrase.",
+      "note_kind": "boundary"
     },
     {
       "id": "en-code-no-save",
@@ -162,6 +169,15 @@
       "message": "Save the summary to summary.md, not to notes.md",
       "expected_paths": [
         "summary.md"
+      ],
+      "expected_requested": true
+    },
+    {
+      "id": "en-txt-format-in-folder",
+      "lang": "en",
+      "message": "Write a haiku and save it as a .txt file in /tmp/notes",
+      "expected_paths": [
+        "/tmp/notes"
       ],
       "expected_requested": true
     }

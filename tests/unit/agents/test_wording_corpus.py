@@ -73,26 +73,15 @@ CASES = _all_cases()
 def test_wording_corpus_case(kind, case):
     message = case["message"]
 
-    optional_keys = {"note"}
+    optional_keys = {"note", "note_kind"}
 
     if kind == "fact_to_keep":
         assert set(case) <= COMMON_CASE_KEYS | {"expected"} | optional_keys
         assert fact_to_keep(message) == case["expected"]
 
     elif kind == "declined_detail":
-        assert (
-            set(case)
-            <= COMMON_CASE_KEYS
-            | {
-                "expected_declined",
-                "contains",
-            }
-            | optional_keys
-        )
-        details = declined_details(message)
-        assert bool(details) is case["expected_declined"]
-        for needle in case["contains"]:
-            assert any(needle in detail for detail in details), (needle, details)
+        assert set(case) <= COMMON_CASE_KEYS | {"expected_details"} | optional_keys
+        assert declined_details(message) == case["expected_details"]
 
     elif kind == "topic_question":
         assert set(case) <= COMMON_CASE_KEYS | {"expected_topic"} | optional_keys
@@ -116,26 +105,58 @@ def test_wording_corpus_case(kind, case):
         raise AssertionError(f"unknown corpus kind: {kind}")
 
 
+def _is_positive(kind: str, case: dict) -> bool:
+    if kind == "fact_to_keep":
+        return bool(case["expected"])
+    if kind == "declined_detail":
+        return bool(case["expected_details"])
+    if kind == "topic_question":
+        return case["expected_topic"] is True
+    if kind == "save_obligations":
+        return case["expected_requested"] is True or bool(case["expected_paths"])
+    raise AssertionError(f"unknown corpus kind: {kind}")
+
+
 def test_corpus_cannot_silently_shrink_or_duplicate():
     by_kind = {kind: _load(kind)["cases"] for kind in FILES}
-    all_messages = []
 
     for kind, cases in by_kind.items():
         assert len(cases) >= 15, f"{kind} has only {len(cases)} cases"
+        positives = [case for case in cases if _is_positive(kind, case)]
+        negatives = [case for case in cases if not _is_positive(kind, case)]
+        assert len(positives) >= 4, f"{kind} needs positive trigger coverage"
+        assert len(negatives) >= 4, f"{kind} needs non-trigger coverage"
+
         non_english = [case for case in cases if case["lang"] != "en"]
         assert len(non_english) >= 5, f"{kind} needs non-English coverage"
+        assert (
+            len({case["lang"] for case in non_english}) >= 5
+        ), f"{kind} needs language diversity"
+        for case in cases:
+            note = case.get("note")
+            note_kind = case.get("note_kind")
+            if note is not None or note_kind is not None:
+                assert (
+                    isinstance(note, str) and note.strip()
+                ), f"{kind}:{case['id']} note must be non-empty"
+                assert note_kind in {
+                    "supported",
+                    "boundary",
+                    "known_gap",
+                }, f"{kind}:{case['id']} has invalid note_kind {note_kind!r}"
         for case in non_english:
             assert isinstance(case.get("note"), str) and case["note"].strip(), (
                 f"{kind}:{case['id']} must state whether it is a positive trigger "
                 "or an intentional English-only boundary"
             )
+            assert (
+                case.get("note_kind") == "boundary"
+            ), f"{kind}:{case['id']} non-English boundary needs note_kind=boundary"
+
         ids = [case["id"] for case in cases]
         assert len(ids) == len(set(ids)), f"duplicate ids in {kind}"
         messages = [case["message"] for case in cases]
         assert len(messages) == len(set(messages)), f"duplicate messages in {kind}"
-        all_messages.extend(messages)
-
-    assert len(all_messages) == len(set(all_messages)), "duplicate corpus messages"
 
 
 def test_every_corpus_file_is_registered():

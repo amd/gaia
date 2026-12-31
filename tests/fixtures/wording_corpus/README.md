@@ -16,9 +16,10 @@ Each JSON file covers one surface:
   real file names.
 
 Add ordinary phrasings, non-English messages and unrelated negatives as data.
-Non-English cases carry a `note` saying whether they exercise a supported
-multilingual trigger or pin an intentional English-only boundary. Do not label
-an unsupported phrase as a positive case: that would document a limitation as
-if it were coverage. If a new case exposes a product gap, keep the expectation
-honest and make the small production fix in the same PR, or mark the gap
-explicitly for follow-up instead of weakening the case.
+Cases with a `note` also carry a machine-readable `note_kind`: `supported` for
+coverage of a supported contract, `boundary` for an intentional language or
+parser boundary, and `known_gap` for a real limitation left for follow-up. Do
+not label an unsupported phrase as a positive case: that would document a
+limitation as if it were coverage. If a new case exposes a product gap, keep
+the expectation honest and make the small production fix in the same PR, or
+mark the gap explicitly for follow-up instead of weakening the case.

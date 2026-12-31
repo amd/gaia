@@ -6,35 +6,31 @@
       "id": "en-dont-remember-phone",
       "lang": "en",
       "message": "Don't remember my phone number 555-1234.",
-      "expected_declined": true,
-      "contains": [
-        "phone number 555-1234"
+      "expected_details": [
+        "Don't remember my phone number 555-1234"
       ]
     },
     {
       "id": "en-do-not-remember-address",
       "lang": "en",
       "message": "Do not remember my old address 12 Elm St.",
-      "expected_declined": true,
-      "contains": [
-        "old address 12 Elm St"
+      "expected_details": [
+        "Do not remember my old address 12 Elm St"
       ]
     },
     {
       "id": "en-later-decline-phone",
       "lang": "en",
       "message": "Remember that I live in Austin, but don't remember my phone 555-1234.",
-      "expected_declined": true,
-      "contains": [
-        "phone 555-1234"
+      "expected_details": [
+        " don't remember my phone 555-1234"
       ]
     },
     {
       "id": "en-actually-dont-save",
       "lang": "en",
       "message": "Remember my phone is 555-1234. Actually don't save that.",
-      "expected_declined": true,
-      "contains": [
+      "expected_details": [
         "Remember my phone is 555-1234"
       ]
     },
@@ -42,103 +38,109 @@
       "id": "en-please-dont-remember-address",
       "lang": "en",
       "message": "Please don't remember my old address.",
-      "expected_declined": true,
-      "contains": [
-        "old address"
+      "expected_details": [
+        "Please don't remember my old address"
       ]
     },
     {
       "id": "en-dont-remember-anywhere",
       "lang": "en",
       "message": "Don't remember my phone 555-1234 anywhere.",
-      "expected_declined": true,
-      "contains": [
-        "phone 555-1234"
+      "expected_details": [
+        "Don't remember my phone 555-1234 anywhere"
       ]
     },
     {
       "id": "en-normal-remember",
       "lang": "en",
       "message": "Remember that I live in Austin.",
-      "expected_declined": false,
-      "contains": []
+      "expected_details": []
     },
     {
       "id": "en-normal-save",
       "lang": "en",
       "message": "Please save my favorite color as teal.",
-      "expected_declined": false,
-      "contains": []
+      "expected_details": []
     },
     {
       "id": "en-never-remember-ssn-left-to-model",
       "lang": "en",
       "message": "Never remember my SSN 123-45-6789.",
-      "expected_declined": false,
-      "contains": []
+      "note": "The clause extractor does not recognize this English never-remember shape; the SSN is still independently blocked as a credential.",
+      "note_kind": "known_gap",
+      "expected_details": []
     },
     {
       "id": "en-dont-save-pronoun-not-detail-clause",
       "lang": "en",
       "message": "Don't save that phone number 555-1234.",
-      "expected_declined": false,
-      "contains": []
+      "note": "The clause extractor requires a pronoun or remembered object shape; this natural noun-phrase decline is a known English gap.",
+      "note_kind": "known_gap",
+      "expected_details": []
     },
     {
       "id": "es-decline-phone",
       "lang": "es",
       "message": "No guardes mi número de teléfono.",
-      "expected_declined": false,
-      "contains": [],
-      "note": "The declined-detail clause extractor is currently English-shaped; this case pins the existing no-clause behavior instead of pretending multilingual decline extraction exists."
+      "note": "The declined-detail clause extractor is currently English-shaped; this case pins the existing no-clause behavior instead of pretending multilingual decline extraction exists.",
+      "note_kind": "boundary",
+      "expected_details": []
     },
     {
       "id": "fr-decline-address",
       "lang": "fr",
       "message": "Ne mémorise pas mon adresse.",
-      "expected_declined": false,
-      "contains": [],
-      "note": "The declined-detail clause extractor is currently English-shaped; this case pins the existing no-clause behavior instead of pretending multilingual decline extraction exists."
+      "note": "The declined-detail clause extractor is currently English-shaped; this case pins the existing no-clause behavior instead of pretending multilingual decline extraction exists.",
+      "note_kind": "boundary",
+      "expected_details": []
     },
     {
       "id": "de-decline-phone",
       "lang": "de",
       "message": "Speichere meine Telefonnummer nicht.",
-      "expected_declined": false,
-      "contains": [],
-      "note": "The declined-detail clause extractor is currently English-shaped; this case pins the existing no-clause behavior instead of pretending multilingual decline extraction exists."
+      "note": "The declined-detail clause extractor is currently English-shaped; this case pins the existing no-clause behavior instead of pretending multilingual decline extraction exists.",
+      "note_kind": "boundary",
+      "expected_details": []
     },
     {
       "id": "zh-decline-phone",
       "lang": "zh",
       "message": "不要保存我的电话号码。",
-      "expected_declined": false,
-      "contains": [],
-      "note": "The declined-detail clause extractor is currently English-shaped; this case pins the existing no-clause behavior instead of pretending multilingual decline extraction exists."
+      "note": "The declined-detail clause extractor is currently English-shaped; this case pins the existing no-clause behavior instead of pretending multilingual decline extraction exists.",
+      "note_kind": "boundary",
+      "expected_details": []
     },
     {
       "id": "ja-decline-address",
       "lang": "ja",
       "message": "私の住所を保存しないでください。",
-      "expected_declined": false,
-      "contains": [],
-      "note": "The declined-detail clause extractor is currently English-shaped; this case pins the existing no-clause behavior instead of pretending multilingual decline extraction exists."
+      "note": "The declined-detail clause extractor is currently English-shaped; this case pins the existing no-clause behavior instead of pretending multilingual decline extraction exists.",
+      "note_kind": "boundary",
+      "expected_details": []
     },
     {
       "id": "ru-decline-address",
       "lang": "ru",
       "message": "Не сохраняй мой адрес.",
-      "expected_declined": false,
-      "contains": [],
-      "note": "The declined-detail clause extractor is currently English-shaped; this case pins the existing no-clause behavior instead of pretending multilingual decline extraction exists."
+      "note": "The declined-detail clause extractor is currently English-shaped; this case pins the existing no-clause behavior instead of pretending multilingual decline extraction exists.",
+      "note_kind": "boundary",
+      "expected_details": []
     },
     {
       "id": "ar-decline-phone",
       "lang": "ar",
       "message": "لا تحفظ رقم هاتفي.",
-      "expected_declined": false,
-      "contains": [],
-      "note": "The declined-detail clause extractor is currently English-shaped; this case pins the existing no-clause behavior instead of pretending multilingual decline extraction exists."
+      "note": "The declined-detail clause extractor is currently English-shaped; this case pins the existing no-clause behavior instead of pretending multilingual decline extraction exists.",
+      "note_kind": "boundary",
+      "expected_details": []
+    },
+    {
+      "id": "en-dont-save-my-phone-noun-phrase-gap",
+      "lang": "en",
+      "message": "Don't save my phone number 555-1234.",
+      "expected_details": [],
+      "note": "Natural English noun-phrase declines such as save my phone number are not captured by the current clause regex; tracked under #8851.",
+      "note_kind": "known_gap"
     }
   ]
 }
