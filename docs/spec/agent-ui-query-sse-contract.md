@@ -93,10 +93,11 @@ net-new agent instrumentation.
 | `turns_complete` | boolean | no | **Flagship (`gaia`) only, contract ≥ 2.34**: `turns` is the whole chat, first turn first. With chat summaries on (`history_compaction` in `~/.gaia/config.json`, on by default; `GAIA_HISTORY_COMPACTION` overrides) and a `session_id`, the agent folds older turns that no longer fit into a stored summary instead of dropping them. The Agent UI sends it, with every turn, only when summaries are on as it reads them. `gaiacpp` reports 2.27 but takes it, listing `turns_complete: true` in `/version`'s `capabilities`; it needs `turns` and a `session_id` there (422 otherwise). |
 | `time_limit`, `disallowed_tools`, `no_web`, `no_skills`, `skip_permissions`, `full_access` | integer ≥ 1, array of strings, booleans | no | **Flagship (`gaia`) only, contract ≥ 2.32** — the `gaia -p` flags, for a one-shot run: beside a `session_id` they are a 422, so no session inherits them. `skip_permissions` / `full_access` need an authenticated caller (403 otherwise). A `disallowed_tools` glob matching no tool is a 400. `final` reports `time_limit_reached` and `withheld_tools`. `gaiacpp` reports 2.27 but applies them, listing them on `/version` as `capabilities.one_shot_fields`: detect them by that or by 2.32. On `gaiacpp` an unmatched glob is an in-stream `error` of `status` 400. |
 | `vision_model`, `vision_unavailable` | string (model id), string | no | **`gaiacpp` only**, listed on `/version` as `capabilities.vision_model: true`; the Python flagship picks its own and 422s the fields. `vision_model` is the model `analyze_image` reads pictures with this turn, on the same model server as the chat; `vision_unavailable` says why no model can, and `analyze_image` then answers with it and sends the picture nowhere. The Agent UI picks by the Python agent's rule (`vision_reader` in `lemonade_client.py`), and the daemon adds the same pick to a relayed turn that names a model and carries neither field, so a TUI turn gets it too. Both omitted ⇒ `--vision-model`, else the chat's own model. An empty string, a non-string, or both at once is a 422. |
-| `reasoning_effort` | string (one word, e.g. `low`, `high`) | no | **`gaiacpp` only**, listed on `/version` as `capabilities.reasoning_effort: true`. How hard the model thinks this turn, sent to the model server as `reasoning_effort` on every request the turn makes. The Agent UI sends the level saved for the turn's model (`thinking_levels`); the Python flagship's model client reads that setting itself. Omitted ⇒ as launched (`GAIA_REASONING_EFFORT`), else the level saved for the turn's model in `config.json` (`thinking_levels`), else a hosted model is sent `cloud_reasoning_effort` (dropped, with a warning, by one that refuses it) and a local model nothing; a saved level the model no longer takes ends the turn with an error naming the fix. One turn's level never carries into the next. An empty string, a non-string, or more than one word is a 422. |
+| `reasoning_effort` | string (one word, e.g. `low`, `high`) | no | **`gaiacpp` only**, listed on `/version` as `capabilities.reasoning_effort: true`. How hard the model thinks this turn, sent to the model server as `reasoning_effort` on every request the turn makes. The Agent UI sends the level saved for the turn's model (`thinking_levels` or a native level in `chat_sampling`); the Python flagship's model client reads that setting itself. Without an explicit `sampling.enable_thinking` switch, omitted or null ⇒ as launched (`GAIA_REASONING_EFFORT`), else the level saved for the turn's model in `config.json` (`thinking_levels`), else a hosted model is sent `cloud_reasoning_effort` (dropped, with a warning, by one that refuses it) and a local model nothing; a saved level the model no longer takes ends the turn with an error naming the fix. One turn's level never carries into the next. An empty string, a non-string, or more than one word is a 422. |
+| `sampling` | object | no | **`gaiacpp` only** when `/version` reports `capabilities.sampling: true`. Omit for `gaiapy` and older agents. Each field overrides the model defaults for this turn only. Zero is explicit. The Agent UI sends the local model's saved overrides from `chat_sampling`. The optional boolean `enable_thinking` is for local Lemonade models only. Either value replaces a launch or saved effort. Combining it with a `reasoning_effort` string, sending null for sampling or a member, or sending unknown or invalid members returns 422. |
 | `ctx_size` | integer (tokens, 1024 or more) | no | **`gaiacpp` only**, listed on `/version` as `capabilities.ctx_size: true`. The context window the turn's model is loaded with. `gaiacpp` loads its own model and, sent none, reloads it at its launch window (`--ctx-size`, else 32768) after an idle unload or a crash. With no window from the request, `--ctx-size`, `GAIA_CONTEXT_SIZE` or `GAIA_CPP_CTX_SIZE`, a local model loads at the size chosen in GAIA (`GAIA_CTX_SIZE`, then `context_sizes`), else never below its own smallest window (`min_ctx_size`). The Agent UI sends the window this PC gives the turn's model (`resolve_ctx_size`: sized to memory, or the size chosen in Settings) for a local model, and none for a cloud model. A model already loaded with a larger window is kept. One turn's window does not carry into the next. |
 | `browser_pane_file` | string (absolute path) | no | **`gaiacpp` only**, listed on `/version` as `capabilities.browser_pane_file: true`. The discovery file of the GAIA desktop window the message came from, so the turn's browser tools use that window's browser pane. Absent, `gaiacpp` uses its own default. A relative path is a `422`. |
-| `scripted_declines` | array of strings | no | **`gaiacpp` only**, listed on `/version` as `capabilities.scripted_declines: true`. Eval-only: shell commands the host's scripted user will decline. A matching `bash_execute` call is put to the host despite pre-approval, grants, and the sandbox executor, so the scripted decline reaches the permission path. Send the current list (or `[]` to clear) on each turn while a script is active; omit when no script is set. |
+| `scripted_declines` | array of strings | no | **`gaiacpp` only**, listed on `/version` as `capabilities.scripted_declines: true`. Eval-only: shell commands the host's scripted user will decline. A matching `bash_execute` call is put to the host despite pre-approval, grants, and the sandbox executor, so the scripted decline reaches the permission path. Send the current list on each turn while a script is active. A missing or null field clears the current chat's script. |
 
 ```jsonc
 // JSON Schema (draft 2020-12) — request body
@@ -153,10 +154,29 @@ net-new agent instrumentation.
     "full_access": { "type": "boolean", "default": false },
     "vision_model": { "type": "string", "minLength": 1 },  // gaiacpp only
     "vision_unavailable": { "type": "string", "minLength": 1 },  // gaiacpp only; not with vision_model
-    "reasoning_effort": { "type": "string", "minLength": 1 },  // gaiacpp only
+    "reasoning_effort": { "type": ["string", "null"], "pattern": "^[a-z][a-z0-9_-]{0,31}$" },  // gaiacpp only
+    "sampling": {  // gaiacpp only
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "temperature": { "type": "number", "minimum": 0, "maximum": 2 },
+        "top_p": { "type": "number", "minimum": 0, "maximum": 1 },
+        "top_k": { "type": "integer", "minimum": 0, "maximum": 2147483647 },
+        "min_p": { "type": "number", "minimum": 0, "maximum": 1 },
+        "repeat_penalty": { "type": "number", "minimum": 0 },
+        "enable_thinking": { "type": "boolean" }
+      }
+    },
     "ctx_size": { "type": "integer", "minimum": 1024 },  // gaiacpp only
     "browser_pane_file": { "type": "string" },  // gaiacpp only; absolute path
     "scripted_declines": { "type": "array", "items": { "type": "string" } }  // gaiacpp only; eval scripted-user declines
+  },
+  "not": {
+    "required": ["sampling", "reasoning_effort"],
+    "properties": {
+      "sampling": { "required": ["enable_thinking"] },
+      "reasoning_effort": { "type": "string" }
+    }
   },
   "dependentRequired": {
     "changes_turn_id": ["session_id"]

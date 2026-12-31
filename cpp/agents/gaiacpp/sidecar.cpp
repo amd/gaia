@@ -2170,7 +2170,7 @@ private:
     }
 
     static json capabilities() { return {{"one_shot_fields", kOneShotFields}, {"vision_model", true},
-                                         {"reasoning_effort", true}, {"ctx_size", true},
+                                         {"reasoning_effort", true}, {"sampling", true}, {"ctx_size", true},
                                          {"workspace_folders", true}, {"workspace_commands_ask", workspaceCommandsAsk()},
                                          {"document_status", true}, {"unlisted_documents", true},
                                          {"browser_pane_file", true}, {"scripted_declines", true},
@@ -2501,6 +2501,17 @@ private:
         if (!validReasoningEffort(effort)) {
             throw BadRequest(422, "reasoning_effort must be one word such as low or high");
         }
+        ChatSampling sampling;
+        if (body.contains("sampling")) {
+            try {
+                sampling = parseChatSampling(body.at("sampling"));
+            } catch (const std::invalid_argument& e) {
+                throw BadRequest(422, e.what());
+            }
+            if (sampling.enableThinking && !effort.empty()) {
+                throw BadRequest(422, "send sampling.enable_thinking or reasoning_effort, not both");
+            }
+        }
         // The window the model is loaded with for this turn; 0 = as launched.
         int ctxSize = 0;
         if (body.contains("ctx_size") && !body["ctx_size"].is_null()) {
@@ -2519,16 +2530,16 @@ private:
             maxSteps = m.get<int>();
         }
         // The eval scripted user's commands for this turn (#8851): matching
-        // shell calls go to the host despite pre-approval. Absent leaves the
-        // session's list; an empty list clears it, as the relay sends both.
-        std::optional<std::vector<std::string>> scriptedDeclines;
+        // shell calls go to the host despite pre-approval. A missing or null
+        // field clears this chat's script so a stale list never leaks into a
+        // later turn.
+        std::vector<std::string> scriptedDeclines;
         if (body.contains("scripted_declines") && !body["scripted_declines"].is_null()) {
             const json& list = body["scripted_declines"];
             if (!list.is_array()) throw BadRequest(422, "scripted_declines must be a list of commands");
-            scriptedDeclines = std::vector<std::string>{};
             for (const auto& entry : list) {
                 if (!entry.is_string()) throw BadRequest(422, "scripted_declines must be a list of commands");
-                scriptedDeclines->push_back(entry.get<std::string>());
+                scriptedDeclines.push_back(entry.get<std::string>());
             }
         }
 
@@ -2671,9 +2682,9 @@ private:
         if (body.contains("internet_off") && body["internet_off"].is_boolean()) {
             s->internetOff->store(body["internet_off"].get<bool>());
         }
-        if (scriptedDeclines) {
+        {
             std::lock_guard<std::mutex> lock(s->scriptedMu);
-            s->scriptedDeclines = std::move(*scriptedDeclines);
+            s->scriptedDeclines = std::move(scriptedDeclines);
         }
         {
             json folders = json::array();
@@ -2690,7 +2701,7 @@ private:
         try {
         std::vector<std::string> attachedFiles = documents;
         attachedFiles.insert(attachedFiles.end(), allowed.begin(), allowed.end());
-        std::thread([this, s, run, history = std::move(history), text, model, effort, ctxSize, visionModel, visionUnavailable, maxSteps,
+        std::thread([this, s, run, history = std::move(history), text, model, effort, sampling, ctxSize, visionModel, visionUnavailable, maxSteps,
                      documents = hasDocuments ? documents : std::vector<std::string>(s->docRoots.begin(), s->docRoots.end()),
                      hasDocuments, attachedFiles, heldNote,
                      reasoning, hasTurns, turnsComplete, workdir, changes]() mutable {
@@ -2865,9 +2876,15 @@ private:
                 const auto hosted = [&] {
                     return isHostedModel(cfg.modelId, cfg.baseUrl) || !s->agent->resolveCloudProvider(cfg).empty();
                 };
-                cfg.reasoningEffort = !effort.empty() ? effort : s->launchEffort;
+                cfg.chatSampling = sampling;
                 cfg.reasoningEffortOptional = false;
-                if (cfg.reasoningEffort.empty()) applySavedEffort(cfg, hosted);
+                if (sampling.enableThinking.has_value()) {
+                    // An explicit template switch replaces the launch or saved effort, even when false.
+                    cfg.reasoningEffort.clear();
+                } else {
+                    cfg.reasoningEffort = !effort.empty() ? effort : s->launchEffort;
+                    if (cfg.reasoningEffort.empty()) applySavedEffort(cfg, hosted);
+                }
                 // The app sizes the window to the model and this PC; a reload at the launch size shrinks it.
                 cfg.contextSize = ctxSize > 0 ? ctxSize : s->launchCtx;
                 // With no window from the turn or the launch, a hosted model gets its provider's and

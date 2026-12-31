@@ -1182,12 +1182,12 @@ TEST(ContextEvictionAdversarial, TheStoreStaysBoundedAcrossTurnsAndPrivateToItsA
     bench::MockLlmServer mock;
     std::map<int, std::string> payloads;
     for (int n = 0; n < 24; ++n) payloads[n] = padTo("T-" + std::to_string(n) + " ", 9000, 't');
-    int stepInTurn = 0;
+    int stepInTurn = 0, calls = 0;
     mock.setResponder([&](const std::string&) {
         if (stepInTurn < 5) {
             ++stepInTurn;
             std::vector<Call> batch;
-            for (int k = 0; k < 24; ++k) batch.push_back({"t" + std::to_string(k), "emit", {{"n", k}}});
+            for (int k = 0; k < 24; ++k) batch.push_back({"t" + std::to_string(calls++), "emit", {{"n", k}}});
             return nativeCalls(batch);
         }
         stepInTurn = 0;

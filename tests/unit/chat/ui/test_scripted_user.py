@@ -487,7 +487,28 @@ class TestTheRelay:
 
         assert sent["scripted_declines"] == ["gh issue comment"]
 
+    def test_shared_decline_matching_fixture(self):
+        import json
+        from pathlib import Path
+
+        from gaia.ui import scripted_user
+
+        fixture = (
+            Path(__file__).resolve().parents[4]
+            / "tests"
+            / "fixtures"
+            / "scripted_decline_cases.json"
+        )
+        cases = json.loads(fixture.read_text(encoding="utf-8"))
+        for case in cases:
+            scripted_user.set_declined_commands([case["entry"]], decline_times=1)
+            got = scripted_user.declines(
+                "run_shell_command", {"command": case["command"]}
+            )
+            assert got is case["matches"], case
+
     def test_the_relayed_list_follows_the_capability(self):
+        from gaia.daemon.sidecars.errors import SidecarError
         from gaia.ui._chat_helpers import _relayed_scripted_declines
 
         class _Proxy:
@@ -502,12 +523,17 @@ class TestTheRelay:
         scripted_user.set_declined_commands(["pytest"], decline_times=1)
         native = _Proxy({"scripted_declines": True})
         assert _relayed_scripted_declines(native) == ["pytest"]
-        assert _relayed_scripted_declines(_Proxy({})) is None
 
-        # Clearing an active script sends one empty list so the sidecar drops
-        # the old commands, then stops consulting the capability.
+        # A separately running agent that does not advertise support gets a
+        # clear error when a non-empty script is requested.
+        with pytest.raises(SidecarError, match="scripted_declines is set"):
+            _relayed_scripted_declines(_Proxy({}))
+
+        # Clearing the script means the field is omitted; the sidecar clears on
+        # a missing field, so no capability lookup is needed.
         scripted_user.set_declined_commands([])
-        assert _relayed_scripted_declines(native) == []
-        assert native.asked == 2
         assert _relayed_scripted_declines(native) is None
-        assert native.asked == 2
+        assert native.asked == 1
+
+        # Ordinary turns with no active script also omit the field.
+        assert _relayed_scripted_declines(_Proxy({})) is None

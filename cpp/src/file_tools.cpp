@@ -743,6 +743,9 @@ ToolInfo FileIOTools::fileRead() { return fileRead({}); }
 ToolInfo FileIOTools::fileRead(std::function<std::string(const std::string&)> otherReader) {
     ToolInfo info;
     info.name = "file_read";
+    info.shortDescription =
+        "Read a file or line range. Later edits and writes refuse a file changed since this "
+        "read.";
     info.description =
         "Read a file, or only some of its lines. file_write and file_edit refuse "
         "to touch a file that changed after this read.";
@@ -2036,6 +2039,9 @@ ToolInfo FileIOTools::fileWrite() {
 ToolInfo FileIOTools::fileWrite(std::function<bool()> createOnly) {
     ToolInfo info;
     info.name = "file_write";
+    info.shortDescription =
+        "Write a file, creating parent folders. Replaces unless append is true. Read again if "
+        "the file changed.";
     info.description =
         "Write content to a file, creating parent directories. Replaces the file "
         "unless append is true, which adds to its end so a long file can go in "
@@ -2203,6 +2209,9 @@ json FileIOTools::doFileWrite(const json& args, bool createOnly) {
 ToolInfo FileIOTools::fileEdit() {
     ToolInfo info;
     info.name = "file_edit";
+    info.shortDescription =
+        "Replace one exact, unique match. Include enough context. Read again if the file "
+        "changed.";
     info.description =
         "Replace text in a file. old_string must match exactly one place: include "
         "enough surrounding lines to make it unique. If it doesn't, or the file "
@@ -2398,6 +2407,9 @@ json FileIOTools::doFileEdit(const json& args) {
 ToolInfo FileIOTools::fileSearch(std::chrono::milliseconds timeLimit) {
     ToolInfo info;
     info.name = "file_search";
+    info.shortDescription =
+        "Find files by glob, content or age. Patterns containing / match relative paths. "
+        "Git-ignored files and .git are skipped.";
     info.description =
         "Search for files by name, content or age. Skips .git and files that git ignores. Ignores case only "
         "when nothing matches exactly.";

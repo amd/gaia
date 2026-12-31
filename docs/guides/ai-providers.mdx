@@ -163,8 +163,9 @@ grows with memory exactly as Qwen3.6's does, from 65,536 up to 131,072.
 **Reasoning effort.** gpt-oss always reasons. When starting `gaiacpp`,
 choose `low`, `medium` or `high` with the `--effort` option or the
 `GAIA_REASONING_EFFORT` environment variable. For example, use `--effort high`
-for a complex plan. The desktop app has no thinking level selector for
-gpt-oss. If you leave the level unset, the local server chooses. See
+for a complex plan. When Lemonade reports native levels for a loaded model,
+you can also select one in **Settings → Models**. The server chooses the
+level when no preference is set. See
 [the native launch options](/cpp/gaia-agent#choosing-the-model-endpoint).
 
 ### Add a model from Hugging Face

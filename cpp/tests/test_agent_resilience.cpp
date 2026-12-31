@@ -1117,6 +1117,7 @@ TEST(AgentResilience, ARestoreWithNoRoomToTrimReportsTheFailureWithoutServerJson
     const json r = agent.processQuery("go");
     EXPECT_EQ(r["status"], "error");
     EXPECT_NE(r["result"].get<std::string>().find("could not restore the context window"), std::string::npos);
+    EXPECT_FALSE(r.value("context_full", false)) << "a failed restore does not prove the message is too large";
     EXPECT_EQ(r.dump().find("private backend detail"), std::string::npos);
     EXPECT_EQ(mock.requestCount(), 1);
     EXPECT_EQ(mock.loadRequestCount(), 1);
@@ -1155,6 +1156,7 @@ TEST(AgentResilience, ASharedWindowFilledByAnotherChatNeverReloadsTheModel) {
             agent.initForTest();
             const json r = agent.processQuery("go");
             EXPECT_EQ(r["status"], recovers ? "success" : "error") << r.dump();
+            EXPECT_FALSE(r.contains("context_full")) << r.dump();
             EXPECT_EQ(mock.loadRequestCount(), 0);
             EXPECT_EQ(mock.unloadRequestCount(), 0);
             EXPECT_EQ(agent.executed, (std::vector<std::string>{"big"}));
@@ -2844,17 +2846,72 @@ TEST(AgentResilience, ContextOverflowKeepsTrimmingUntilTheRequestFits) {
 
 TEST(AgentResilience, AnOverflowNothingCanTrimSaysWhatToDo) {
     bench::MockLlmServer mock;
-    mock.pushResponse(R"({"error":{"message":"request exceeds the available context size"}})", 400);
+    mock.pushResponse(R"({"error":{"message":"request exceeds the available context size","detail":"private backend detail"}})", 400);
     ResilienceAgent agent(cfgFor(mock));
     agent.initForTest();
     json r = agent.processQuery("go");
     EXPECT_EQ(r["status"], "error");
     const std::string result = r["result"].get<std::string>();
+    EXPECT_EQ(result.find("private backend detail"), std::string::npos);
     EXPECT_NE(result.find("no longer fits the model's context window"), std::string::npos) << result;
     EXPECT_NE(result.find("Start a new chat"), std::string::npos) << result;
     EXPECT_EQ(result.find("HTTP 400"), std::string::npos) << result;
     EXPECT_EQ(result.find(R"("error")"), std::string::npos) << result;
     EXPECT_EQ(mock.requestCount(), 1);
+}
+
+namespace {
+/// Answers every request as llama-server does when it needs `needed` tokens of an 8192-token window.
+json overflowTurn(const std::string& request, const std::string& instructions, int needed) {
+    class LongInstructions : public ResilienceAgent {
+    public:
+        LongInstructions(const AgentConfig& cfg, std::string text) : ResilienceAgent(cfg), text_(std::move(text)) {}
+
+    protected:
+        std::string getSystemPrompt() const override { return text_; }
+
+    private:
+        std::string text_;
+    };
+    bench::MockLlmServer mock;
+    const std::string n = std::to_string(needed);
+    mock.pushResponse(json{{"error", {{"code", 400},
+                                      {"type", "exceed_context_size_error"},
+                                      {"message", "request (" + n + " tokens) exceeds the available context size (8192 tokens), try increasing it"},
+                                      {"n_prompt_tokens", needed},
+                                      {"n_ctx", 8192}}}}
+                          .dump(),
+                      400);
+    LongInstructions agent(cfgFor(mock), instructions);
+    agent.initForTest();
+    return agent.processQuery(request);
+}
+}  // namespace
+
+// The server answered, and a new chat would send the same instructions: neither is the way out.
+TEST(AgentResilience, ASetUpLargerThanTheWindowSaysSoWithTheNumbers) {
+    const json r = overflowTurn("Hello", std::string(48000, 'p'), 12175);
+    EXPECT_EQ(r["status"], "error");
+    EXPECT_EQ(r["context_full"], true);
+    EXPECT_EQ(r["failure_log"],
+              "Unable to complete task due to LLM error: the conversation did not fit the context window");
+    const std::string said = r["result"];
+    for (const char* part : {"too small for this set-up", "12,175", "8,192", "fewer tools", "Settings > Models > Agent"}) {
+        EXPECT_NE(said.find(part), std::string::npos) << part << " missing from: " << said;
+    }
+    for (const char* wrong : {"new chat", "LLM error", "did not answer", "fewer or", "--ctx-size", "--allowed-tools"}) {
+        EXPECT_EQ(said.find(wrong), std::string::npos) << said;
+    }
+}
+
+TEST(AgentResilience, AFirstMessageLargerThanTheWindowIsNotToldToStartANewChat) {
+    const json r = overflowTurn(std::string(40000, 'x'), "short", 10400);
+    const std::string said = r["result"];
+    EXPECT_NE(said.find("This message doesn't fit"), std::string::npos) << said;
+    EXPECT_NE(said.find("10,400"), std::string::npos) << said;
+    EXPECT_NE(said.find("Settings > Models > Agent"), std::string::npos) << said;
+    EXPECT_EQ(said.find("--ctx-size"), std::string::npos) << said;
+    EXPECT_EQ(said.find("new chat"), std::string::npos) << said;
 }
 
 TEST(AgentResilience, StepLoggerSeesEachModelAndToolCallAsItHappens) {

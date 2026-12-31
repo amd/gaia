@@ -33,6 +33,7 @@ static ToolParameter makeParam(const std::string& name, ToolParamType type,
 
 class MockAgent : public Agent {
 public:
+    using Agent::askModelPlain;
     explicit MockAgent(const AgentConfig& config = {}) : Agent(config) {
         init();  // Must call init() to trigger registerTools() after construction
     }
@@ -385,6 +386,25 @@ std::string jsonAnswer(const std::string& text) {
 }
 
 }  // namespace
+
+TEST(AgentTest, APlainLocalRequestDoesNotSendBothAnEffortAndThinkingOff) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(jsonAnswer("Short text."));
+    auto cfg = mockLoopConfig(mock);
+    cfg.modelId = "Qwen4-35B-A3B-GGUF";
+    cfg.reasoningEffort = "high";
+    MockAgent agent(cfg);
+    Message request;
+    request.role = MessageRole::USER;
+    request.content = "Read the introduction.";
+    EXPECT_EQ(agent.askModelPlain({request}, "Write a short listening script."), "Short text.");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 1u);
+    const auto body = json::parse(bodies.front());
+    EXPECT_FALSE(body.contains("reasoning_effort"));
+    EXPECT_EQ(body.at("chat_template_kwargs").at("enable_thinking"), false);
+    EXPECT_EQ(agent.config().reasoningEffort, "high");
+}
 
 TEST(AgentTest, QueueFollowupRejectedWhenIdleOrBlank) {
     AgentConfig cfg;

@@ -370,6 +370,10 @@ struct ToolInfo {
     /// Arguments that only title the call for a person (a command's "description").
     /// The tool ignores them, and an approval or a no is remembered without them.
     std::vector<std::string> displayOnlyArgs;
+
+    /// Optional wording for native tool calls with a short prompt. A full prompt
+    /// or a client listing the tools always gets the original description.
+    std::string shortDescription;
 };
 
 // ---- LLM Usage Statistics ----
@@ -506,6 +510,17 @@ GAIA_API int localMaxOutputTokens(int contextSize);
 /// Which words an endpoint accepts is its own business.
 GAIA_API bool validReasoningEffort(const std::string& effort);
 
+/// Per-turn chat choices, applied over the model card. Unset fields keep the
+/// model defaults. Summaries and other internal calls use their own settings.
+struct ChatSampling {
+    std::optional<double> temperature;
+    std::optional<double> topP;
+    std::optional<int> topK;
+    std::optional<double> minP;
+    std::optional<double> repeatPenalty;
+    std::optional<bool> enableThinking;
+};
+
 struct AgentConfig {
     std::string baseUrl = defaultBaseUrl();
     std::string modelId = "Qwen3-4B-GGUF";
@@ -587,8 +602,8 @@ struct AgentConfig {
     /// part-way is sent again like any failed request (no one saw the text that streamed).
     bool headless = false;
 
-    /// Send the model card's own sampling (knownSampling) in place of `temperature` when
-    /// the model has one. gaiacpp turns it on unless the user chose a temperature.
+    /// Start with the model card's sampling (knownSampling) when available.
+    /// Chat overrides replace individual fields after the card is selected.
     bool cardSampling = false;
 
     /// Sent as ``reasoning_effort`` on every chat completion request (low, high,
@@ -688,6 +703,13 @@ struct AgentConfig {
     /// is offered fewer tools and no prose copy of the tool list.
     std::string featureTier = "auto";
 
+    /// "auto", "full" or "short". The short prompt keeps the safety rules and drops the long working
+    /// and style guidance. "auto" is short for a compact model, and when the window can't hold the full prompt.
+    std::string promptSize = "auto";
+    /// A window under this can't hold the full prompt and its tools (about 11,500 tokens) and a chat too.
+    static constexpr int kFullPromptWindow = 16384;
+    GAIA_API bool shortPrompt() const;
+
     /// Resolve featureTier against ``modelId``.
     GAIA_API bool compactFeatures() const;
 
@@ -701,8 +723,11 @@ struct AgentConfig {
     /// something its user can do instead.
     std::string nativeToolsRemedy;
 
+    /// Applied to chat turns by the host, never serialized into the general agent settings.
+    ChatSampling chatSampling;
+
     /// The window tool output and history are sized to: the loaded one on the user's own
-    /// server when known, else contextSize.
+    /// server when known and not about to be reloaded (reloadBelowWindow), else contextSize.
     GAIA_API int budgetWindow() const;
 
     /// The window the model serves: the loaded one on the user's own server when known,
@@ -732,8 +757,8 @@ struct AgentConfig {
     /// Throws std::runtime_error on file/parse error, std::invalid_argument on invalid values.
     GAIA_API static AgentConfig fromJsonFile(const std::string& path);
 
-    /// Serialize all fields to JSON (round-trips through fromJson). Never
-    /// includes apiKey.
+    /// Serialize persistent settings to JSON (round-trips through fromJson).
+    /// Excludes apiKey and per-turn chat choices.
     GAIA_API json toJson() const;
 };
 

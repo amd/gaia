@@ -525,7 +525,9 @@ def test_release_components_no_longer_attaches_installers_on_a_tag():
     tui = jobs["tui"]
     assert tui["uses"] == "./.github/workflows/tui_installers.yml"
     assert tui["with"]["sidecar"] == "pinned"
-    assert tui["with"]["installers"] == "${{ " + dispatch_only + " }}"
+    assert tui["with"]["installers"] == (
+        "${{ " + dispatch_only + " && needs.version.outputs.release_exists == 'true' }}"
+    )
     # A dispatch embeds the published release's desktop app, never a run's.
     assert "agent_ui_publish_run_sha" not in jobs["windows-setup"]["with"]
     attach = _step(jobs[ATTACH_JOB], "Attach the installers and their checksums")["run"]
