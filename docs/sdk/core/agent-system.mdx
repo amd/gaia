@@ -633,7 +633,9 @@ uncached once; the policy therefore fires rarely and in batches:
 `GAIA_EVICT_MIN_BATCH` override the four settings with absolute token counts
 (the keep budget follows the threshold, so setting the threshold alone
 reproduces a smaller window); a malformed value is an error at construction. The
-native harness, gaiacpp, applies the same shares, defaults and variables, and
+native harness, gaiacpp, applies the same shares, defaults and variables, except
+that on a small window its default threshold is the instructions and tools plus a
+quarter of the window when that is more than half of it. It
 reads the variables at the start of each turn; an empty or out-of-range value is an
 error too. Eligibility is judged from each result's own text (a stub already, or
 not), never a remembered id. A result the turn log replays at full size on a later

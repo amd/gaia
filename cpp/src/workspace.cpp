@@ -1545,6 +1545,7 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
                 if (!whole || !fsCommands.count(programBefore(at)) || isSearchPattern(at)) continue;
                 return refused(refusal(token));
             }
+            if (detail::gitBashSwitch(programBefore(at), token)) continue;
             bool share = true;  // //host/share
 #ifndef _WIN32
             // Outside Windows //name is /name and is judged below as that path: //TODO passes, //Users doesn't.

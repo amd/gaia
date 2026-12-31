@@ -418,6 +418,12 @@ public:
     /// so a turn that is killed or hangs still leaves a record.
     void setStepLogger(std::function<void(const json&)> logger) { stepLogger_ = std::move(logger); }
 
+    /// Keep every reply of a turn, with the model's reasoning, for replyTrace(). Never sent to a model
+    /// or a logger: it can hold anything the model read.
+    void setTraceReplies(bool on) { traceReplies_ = on; }
+    /// One entry per model call of the last turn: its timings and tokens, `reasoning`, `reply`, `tool_calls`.
+    const json& replyTrace() const { return replyTrace_; }
+
     /// Give the step logger the line for a tool a host ran itself, outside any turn (step 0).
     /// `result` is what the tool returned, already masked. Does nothing without a logger.
     void logHostToolCall(const std::string& name, const json& args, const json& result, double wallSeconds);
@@ -883,6 +889,7 @@ private:
         /// cfg.resendReasoning is off), kept on the assistant message for the rest of the turn.
         std::string reasoningText;
         std::string reasoningField;  // the field the server used for it
+        std::string tracedReasoning;  // the reply's reasoning, for replyTrace() only
         /// Set when the server reported a reply cut off at the limit as an error instead of a
         /// "length" finish: what it said, so the user sees the server's own words.
         std::string cutOffReport;
@@ -1144,6 +1151,8 @@ private:
     /// The reasoning of the reply callLlm() last read (streamed or not), for resendReasoning.
     std::string lastReasoning_;
     std::string lastReasoningField_;  // the field it came in
+    bool traceReplies_ = false;
+    json replyTrace_ = json::array();
     size_t lastToolSchemaBytes_ = 0;  // the latest request's `tools` field as sent; 0 when it had none
     /// A server turned a request away for a reasoning field: nothing is sent back for the rest of the run.
     bool reasoningRefused_ = false;

@@ -900,7 +900,9 @@ namespace {
 bool sourceQuestion(const std::string& text) {
     static const std::regex question(
         R"(\b(?:what does|how does|explain|summarize|describe)\b[^\n?]{0,192})"
-        "(?:" + kSourceExtension + R"(\b|\b[a-z_]\w*\([^\n()]{0,80}\)|\b[a-z][a-z0-9]{0,63}_[a-z0-9_]{1,96}\b))");
+        "(?:" + kSourceExtension + R"(\b|\b[a-z_]\w*\([^\n()]{0,80}\))"
+        // A name in code (parse_date), not part of a path or document name (reports/q3_summary.md).
+        R"(|(?:^|[^\w\\/.-])[a-z][a-z0-9]{0,63}_[a-z0-9_]{1,96}\b(?![\\/-]|\.\w)))");
     static const std::regex quote(R"(\b(?:verbatim|literal(?:ly)?|quote|print (?:it|the file)|exact text)\b)");
     return std::regex_search(text, question) && !std::regex_search(text, quote);
 }

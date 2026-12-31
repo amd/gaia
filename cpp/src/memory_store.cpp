@@ -3329,6 +3329,14 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
         "for one topic use forget. Cannot be undone.";
     forgetEverything.parameters = {};
     forgetEverything.policy = ToolPolicy::CONFIRM;
+    // {"topic": "work"} must not forget everything.
+    forgetEverything.validateArgs = [](const std::string&, const json& args) -> json {
+        if (args.is_object() && !args.empty()) {
+            throw std::invalid_argument("forget_everything takes no arguments, and was given '" + args.begin().key() +
+                                        "'. Use forget to delete one memory");
+        }
+        return args;
+    };
     if (userText)
         forgetEverything.needsConfirm = [userText](const json&) { return !asksToForgetEverything(userText()); };
     forgetEverything.callback = [this, writesAllowed](const json&) -> json {

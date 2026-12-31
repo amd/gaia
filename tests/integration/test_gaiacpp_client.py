@@ -927,7 +927,11 @@ def test_verbose_history_is_only_in_stdout(pc):
     messages = result.record["conversation"]
     assert messages[-1]["content"] == result.answer
     assert any(m["role"] == "user" and "say hello" in m["content"] for m in messages)
-    assert "conversation" not in json.loads(log.read_text(encoding="utf-8"))
+    assert result.record["llm_calls"][-1]["reply"] == result.answer
+    assert "reasoning" in result.record["llm_calls"][-1]
+    logged = json.loads(log.read_text(encoding="utf-8"))
+    assert "conversation" not in logged
+    assert all("reasoning" not in c and "reply" not in c for c in logged["llm_calls"])
 
 
 @pytest.mark.parametrize("fmt", ["json", "stream-json"])

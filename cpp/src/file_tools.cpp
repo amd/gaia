@@ -1252,7 +1252,7 @@ json FileIOTools::doFileRead(const json& args, const std::function<std::string(c
                         {"path", path},
                         {"truncated", false},
                         {"content_hash", shortHash(hash)},
-                        {"note", "The file is empty (0 bytes). Its data is missing, not zero: look for a log or "
+                        {"note", "The file is empty (0 bytes). If a figure was to come from it, that figure is missing, not zero: look for a log or "
                                  "error beside it that says why, and report the figure as unknown."}};
         }
 

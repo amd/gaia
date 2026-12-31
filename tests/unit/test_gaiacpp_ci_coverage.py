@@ -218,6 +218,20 @@ def test_the_chaos_test_runs_on_the_built_binary(workflow, job_name, runs):
     _loud(job, step)
 
 
+@pytest.mark.parametrize(
+    "workflow, job_name",
+    [("build_cpp.yml", "build-and-test"), ("build_agents.yml", "build")],
+)
+def test_the_corner_cases_run_on_the_built_binary(workflow, job_name):
+    job = _job(workflow, job_name)
+    index = _running(job, "cpp/tests/chaos/corner_gaiacpp.py")
+    step = job["steps"][index]
+    assert _running(job, "cmake --build cpp/build") < index
+    assert FIND_BUILT_GAIACPP in step["run"], "it must run the binary this job built"
+    assert "if" not in step
+    _loud(job, step)
+
+
 def test_release_binaries_are_tested_on_every_platform_they_ship_to():
     job = _job("build_agents.yml", "build")
     assert _matrix_values(job, "lemonade_os") == {"windows", "linux", "darwin"}
