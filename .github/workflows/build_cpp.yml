@@ -14,6 +14,7 @@ on:
     branches: [ main ]
     paths:
       - 'src/gaia/version.py'
+      - '.github/actions/cpp-build-jobs/**'
       - '.github/actions/install-lemonade/**'
       - '.github/scripts/**'
       - 'cpp/**'
@@ -74,6 +75,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review, labeled]
     paths:
       - 'src/gaia/version.py'
+      - '.github/actions/cpp-build-jobs/**'
       - '.github/actions/install-lemonade/**'
       - '.github/scripts/**'
       - 'cpp/**'
@@ -298,6 +300,9 @@ jobs:
           key: fetchcontent-install-${{ matrix.os }}-${{ hashFiles('cpp/CMakeLists.txt') }}
           restore-keys: fetchcontent-install-${{ matrix.os }}-
 
+      - name: Size the C++ build
+        uses: ./.github/actions/cpp-build-jobs
+
       - name: Build and install gaia_core
         shell: bash
         run: |
@@ -306,7 +311,7 @@ jobs:
                 -DGAIA_BUILD_INTEGRATION_TESTS=OFF \
                 -DCMAKE_INSTALL_PREFIX="${{ runner.temp }}/gaia_install" | tee cpp-configure.log
           grep -q "GAIA SSL: enabled" cpp-configure.log || { echo "::error::OpenSSL not found; gaia_core would build without HTTPS"; exit 1; }
-          cmake --build cpp/build --config Release --parallel 4
+          cmake --build cpp/build --config Release
           cmake --install cpp/build --config Release
 
       - name: Build consumer via find_package
@@ -326,7 +331,7 @@ jobs:
                 -DCMAKE_PREFIX_PATH="${{ runner.temp }}/gaia_install" \
                 -DUSE_FIND_PACKAGE=ON -DUSE_GAIA_TESTING=ON -DGAIA_CORE_VERSION="${minor}" \
                 "${toolchain_args[@]}"
-          cmake --build consumer/build --config Release --parallel
+          cmake --build consumer/build --config Release
           ctest --test-dir consumer/build -C Release --output-on-failure
 
   # Verify BUILD_SHARED_LIBS=ON (shared library / DLL) compiles cleanly
@@ -354,6 +359,9 @@ jobs:
           key: fetchcontent-shared-${{ matrix.os }}-${{ hashFiles('cpp/CMakeLists.txt') }}
           restore-keys: fetchcontent-shared-${{ matrix.os }}-
 
+      - name: Size the C++ build
+        uses: ./.github/actions/cpp-build-jobs
+
       - name: Build shared library
         shell: bash
         run: |
@@ -362,7 +370,7 @@ jobs:
                 -DGAIA_BUILD_TESTS=OFF -DGAIA_BUILD_EXAMPLES=OFF \
                 -DGAIA_BUILD_INTEGRATION_TESTS=OFF | tee cpp-configure.log
           grep -q "GAIA SSL: enabled" cpp-configure.log || { echo "::error::OpenSSL not found; gaia_core would build without HTTPS"; exit 1; }
-          cmake --build cpp/build-shared --config Release --parallel 4
+          cmake --build cpp/build-shared --config Release
 
   # Verify a portable MSVC build independently of STX hardware availability.
   integration-build:

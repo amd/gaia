@@ -1,0 +1,20 @@
+# Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+
+name: 'Size the C++ build'
+description: >-
+  Sets CMAKE_BUILD_PARALLEL_LEVEL from the runner's cores and memory, so a later
+  plain `cmake --build` compiles that many files at once. Never pass a bare
+  `--parallel`: it overrides this, and make then starts every compile together.
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Size the C++ build
+      shell: bash
+      env:
+        ACTION_DIR: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+        jobs="$(bash "$ACTION_DIR/build_jobs.sh")"
+        echo "CMAKE_BUILD_PARALLEL_LEVEL=$jobs" >> "$GITHUB_ENV"
