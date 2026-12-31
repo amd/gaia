@@ -793,6 +793,86 @@ class TestPurgeModels:
         assert code == uc.EXIT_OK
         assert "(--purge-hf-cache)" not in captured.text
 
+    @pytest.mark.parametrize("folder", ["home", "parent", "root"])
+    def test_hub_purge_refuses_home_and_drive_root(
+        self, fake_home, monkeypatch, folder, cleared_credentials
+    ):
+        _seed_gaia_tree(fake_home)
+        target = {
+            "home": fake_home,
+            "parent": fake_home.parent,
+            "root": Path(fake_home.anchor),
+        }[folder]
+        monkeypatch.setenv("HF_HUB_CACHE", str(target))
+        for dry in (True, False):
+            captured = _Capture()
+            code = uc.run(
+                _ns(purge=True, purge_hf_cache=True, yes=True, dry_run=dry),
+                printer=captured,
+            )
+            assert code == (uc.EXIT_OK if dry else uc.EXIT_ABORTED)
+            expected = "root of a drive" if folder == "root" else "home directory"
+            assert expected in captured.text
+            assert "Point HF_HUB_CACHE at" in captured.text
+            assert "No files were modified." in captured.text
+            assert (fake_home / ".gaia" / "chat" / "history.db").exists()
+            assert not cleared_credentials
+
+    @pytest.mark.parametrize("variable", ["HF_HUB_CACHE", "HF_HOME"])
+    @pytest.mark.parametrize("has_model", [False, True])
+    def test_hub_purge_refuses_a_folder_with_other_files(
+        self, fake_home, monkeypatch, variable, has_model, cleared_credentials
+    ):
+        """Hugging Face puts models--* in any folder the variable names."""
+        _seed_gaia_tree(fake_home)
+        folder = fake_home / "work" / "hub"
+        (folder / "Taxes").mkdir(parents=True)
+        (folder / "report.docx").write_text("mine")
+        if has_model:
+            _seed_hub_download(folder)
+        monkeypatch.setenv(
+            variable, str(folder if variable == "HF_HUB_CACHE" else folder.parent)
+        )
+        captured = _Capture()
+        code = uc.run(_ns(purge=True, purge_hf_cache=True, yes=True), printer=captured)
+        assert code == uc.EXIT_ABORTED
+        assert "(Taxes, report.docx)" in captured.text
+        assert f"Point {variable} at" in captured.text
+        assert (folder / "report.docx").read_text() == "mine"
+        assert (fake_home / ".gaia" / "chat" / "history.db").exists()
+        assert not cleared_credentials
+
+    def test_hub_purge_refuses_a_file(self, fake_home, monkeypatch):
+        _seed_gaia_tree(fake_home)
+        target = fake_home / "notes.txt"
+        target.write_text("mine")
+        monkeypatch.setenv("HF_HUB_CACHE", str(target))
+        captured = _Capture()
+        code = uc.run(_ns(purge=True, purge_hf_cache=True, yes=True), printer=captured)
+        assert code == uc.EXIT_ABORTED
+        assert "Point HF_HUB_CACHE at" in captured.text
+        assert target.read_text() == "mine"
+
+    @pytest.mark.parametrize("variable", ["HF_HUB_CACHE", "HF_HOME"])
+    def test_hub_purge_removes_a_real_cache_in_a_custom_place(
+        self, fake_home, monkeypatch, variable
+    ):
+        _seed_gaia_tree(fake_home)
+        folder = fake_home / "big-disk" / "hub"
+        _seed_hub_download(folder)
+        for name in ("datasets--org--corpus", "spaces--org--demo", ".locks"):
+            (folder / name).mkdir()
+        for name in ("version.txt", "version_diffusers_cache.txt", "CACHEDIR.TAG"):
+            (folder / name).write_text("1")
+        monkeypatch.setenv(
+            variable, str(folder if variable == "HF_HUB_CACHE" else folder.parent)
+        )
+        captured = _Capture()
+        code = uc.run(_ns(purge=True, purge_hf_cache=True, yes=True), printer=captured)
+        assert code == uc.EXIT_OK, captured.text
+        assert not folder.exists()
+        assert folder.parent.exists()
+
     def test_legacy_folder_inside_shared_downloads_blocks_purge(self, fake_home):
         _seed_gaia_tree(fake_home)
         legacy = _seed_models_cache(fake_home)

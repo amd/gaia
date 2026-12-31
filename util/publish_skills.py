@@ -9,7 +9,8 @@ final release tag; a maintainer can dispatch that workflow by hand.
 
 Hub versions are immutable, so for each skill:
 
-* version not on the hub → publish it;
+* held for older clients → verify the last compatible version still installs;
+* new version with a compatible minimum GAIA version → publish it;
 * version on the hub and its signed file digests match this folder → skip;
 * version on the hub but the files differ → FAIL: the skill changed without a
   version bump, and that change can never reach users until it gets one.
@@ -35,6 +36,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, List, Optional, Sequence
 
+from verify_published_skills import discover, release_version
+from verify_published_skills import run as verify_published
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_SKILLS_DIR = REPO_ROOT / "hub" / "skills"
 DEFAULT_KEY_NAME = "amd-skills"
@@ -42,6 +46,7 @@ DEFAULT_KEY_NAME = "amd-skills"
 STATUS_PUBLISHED = "published"
 STATUS_DRY_RUN = "ok (dry-run)"
 STATUS_SKIPPED = "already on hub"
+STATUS_HELD = "held for older GAIA"
 STATUS_FAILED = "failed"
 
 # fetch(url) -> bytes, or None for a 404; raises on any other failure.
@@ -161,21 +166,6 @@ def require_amd_key(key_name: str) -> str:
     return key.key_id
 
 
-def discover(skills_dir: Path, only: Sequence[str]) -> List[Path]:
-    found = sorted(p.parent for p in skills_dir.glob("*/SKILL.md"))
-    if only:
-        wanted = set(only)
-        unknown = wanted - {p.name for p in found}
-        if unknown:
-            raise PublishSkillsError(
-                f"No skill folder under {skills_dir} for: {', '.join(sorted(unknown))}"
-            )
-        found = [p for p in found if p.name in wanted]
-    if not found:
-        raise PublishSkillsError(f"No skills (*/SKILL.md) under {skills_dir}.")
-    return found
-
-
 def process_skill(
     directory: Path,
     *,
@@ -185,10 +175,35 @@ def process_skill(
     fetch: Fetch,
     run: Runner,
 ) -> SkillOutcome:
+    from gaia.skills.errors import SkillError, SkillValidationError
     from gaia.skills.format import parse_skill_file
 
-    skill = parse_skill_file(directory, check_directory_name=False)
+    skill = parse_skill_file(directory)
     name, version = skill.name, str(skill.version)
+    try:
+        expected = release_version(skill)
+    except SkillValidationError as exc:
+        return SkillOutcome(name, version, STATUS_FAILED, str(exc))
+    if expected != version:
+
+        def required(url: str) -> bytes:
+            data = fetch(url)
+            if data is None:
+                raise FileNotFoundError(url)
+            return data
+
+        try:
+            (check,) = verify_published(
+                directory.parent, hub_url, [name], fetcher=required
+            )
+        except SkillError as exc:
+            return SkillOutcome(name, version, STATUS_FAILED, str(exc))
+        return SkillOutcome(
+            name,
+            version,
+            STATUS_HELD if check.ok else STATUS_FAILED,
+            f"Expected {expected} on the hub. {check.detail}",
+        )
 
     remote = published_digests(name, version, hub_url, fetch)
     if remote is not None:
@@ -205,6 +220,15 @@ def process_skill(
             STATUS_FAILED,
             f"{version} is already published with different contents "
             f"({', '.join(changed)}). Bump 'version:' in {directory / 'SKILL.md'}.",
+        )
+
+    if not skill.gaia.min_gaia_version:
+        return SkillOutcome(
+            name,
+            version,
+            STATUS_FAILED,
+            f"Set metadata.gaia.min_gaia_version in {directory / 'SKILL.md'} "
+            "before publishing a new version.",
         )
 
     cmd = [
@@ -259,13 +283,15 @@ def main(
     fetch: Fetch = _fetch,
     run: Runner = _run,
 ) -> int:
+    from gaia.skills.errors import SkillValidationError
+
     args = parse_args(argv)
     hub_url = args.hub_url.rstrip("/")
     try:
         if not args.dry_run:
             print(f"Signing with built-in AMD key {require_amd_key(args.key_name)}")
         directories = discover(args.skills_dir, args.only)
-    except PublishSkillsError as exc:
+    except (PublishSkillsError, SkillValidationError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
@@ -282,7 +308,7 @@ def main(
                     run=run,
                 )
             )
-        except PublishSkillsError as exc:
+        except (PublishSkillsError, SkillValidationError) as exc:
             outcomes.append(SkillOutcome(d.name, "?", STATUS_FAILED, str(exc)))
 
     print(f"\n{'SKILL':<22} {'VERSION':<10} STATUS")

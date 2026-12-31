@@ -23,7 +23,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from gaia.agents.base.memory import MemoryMixin
-from gaia.agents.base.memory_store import MemoryStore
+from gaia.agents.base.memory_store import _SCHEMA_VERSION, MemoryStore
 
 FACT = "User's favourite colour is teal"
 
@@ -182,7 +182,7 @@ class TestStoreLevel:
         db = MemoryStore(db_path=path)
         try:
             version = db._conn.execute("SELECT version FROM schema_version").fetchone()
-            assert version[0] == 9
+            assert version[0] == _SCHEMA_VERSION
             db.forget(db.store(category="fact", content="User has a cat named Miso"))
             assert db.is_forgotten("User has a cat named Miso")
         finally:
@@ -386,6 +386,256 @@ class TestForgetInTheSameChat:
         assert host.wait_for_memory_extraction(timeout=10)
 
         assert _contents(store) == []
+
+
+@pytest.mark.parametrize(
+    "secret, stems",
+    [
+        ("Кодовое слово для шкафчика: фиалка", "для кодо слов фиал шкаф"),
+        ("Schwester Zoë wohnt in Köln", "köln schw wohn zoë"),
+        ("Zoe\u0308 Pen\u0303a", "pen peña zoe zoë"),
+        ("暗号は紫罗兰", "号は 暗号 紫罗 罗兰 は紫"),
+        ("كلمةُ سرّ", "كلمة"),
+        ("کیف قرمز", "كيف قرمز"),
+        ("My PIN is ٤٨٢١٣", "pin 48213"),
+    ],
+)
+def test_a_sensitive_tombstone_keeps_stems_in_any_script(store, secret, stems):
+    """gaiacpp's past-chat search finds the turns to hide by these."""
+    store.forget(store.store(category="fact", content=secret, sensitive=True))
+    kept = store._conn.execute("SELECT content FROM forgotten").fetchone()[0]
+    assert set(kept.split()) == set(stems.split())
+
+
+@pytest.mark.parametrize("sensitive", [False, True])
+@pytest.mark.parametrize(
+    "fact",
+    [
+        "Кодовое слово для шкафчика: фиалка",
+        "储物柜的暗号是紫罗兰",
+        "Therapist at École Émile",
+        "My PIN is ٤٨٢١٣",
+    ],
+)
+def test_a_fact_in_any_script_stays_forgotten_until_it_is_taught_again(
+    store, fact, sensitive
+):
+    store.forget(store.store(category="fact", content=fact, sensitive=sensitive))
+    assert store.is_forgotten(fact)
+    assert store.mentions_forgotten(f"Earlier: {fact}")
+    # The Memory page's Undo stores it from the "user" source.
+    store.store(category="fact", content=fact, source="user", sensitive=sensitive)
+    assert not store.is_forgotten(fact)
+    assert store._conn.execute("SELECT COUNT(*) FROM forgotten").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("sensitive", [False, True])
+@pytest.mark.parametrize(
+    "fact, text, hidden",
+    [
+        ("User's locker code word is violet-otter-92", "It's violet-otter-92", True),
+        ("User's gym locker code word is violet-otter-92", "violet-otter-92", True),
+        ("User's garage code is B7K2X9", "Forget the code B7K2X9.", True),
+        ("My garage code is A7BX3", "Can you text A7BX3 to Bob?", True),
+        ("My door code is 7CX3", "Please send 7CX3 to the front desk.", True),
+        ("I use 8DX5", "Please send 8DX5 to the front desk.", True),
+        ("My reference is AB2CD7EF", "Can you forward AB2CD7EF to the team?", True),
+        ("My project uses x3def4", "Can I install x3def4 today?", False),
+        ("My project uses foo2b3", "How does foo2b3 train?", False),
+        ("User's bike lock number is 48213", "Noted: 48213.", True),
+        ("User's garage code is B7K2X9", "The code review is done", False),
+        ("User's garage code is B7K2X9", "The garage door is stuck", False),
+        ("User's gym code word is marigold", "Plant marigold seeds", False),
+        ("User's locker code word is violet-otter-92", "Flight at gate 92", False),
+        ("User's project uses python3", "How do I install python3?", False),
+        ("My delivery reference is ABC123", "Saved: ABC123.", True),
+        ("My delivery reference is ABC123", "It's ABC123.", True),
+        ("My delivery reference is AB7CD", "Okay, saved: AB7CD.", True),
+        ("My delivery reference is AB7CD", "I've saved AB7CD.", True),
+        ("My delivery reference is AB7CD", "We've recorded AB7CD.", True),
+        ("My project uses python311", "It's easy to install python311.", False),
+        ("My artwork inventory label is A7502", "A7502", True),
+        ("My project uses LaTeX2e", "How do I install LaTeX2e?", False),
+        ("My project uses python311", "How do I install python311?", False),
+        ("User uses wav2vec2 at work", "How does wav2vec2 train?", False),
+        ("User's trip to Lima was in 2024", "The 2024 Olympics", False),
+    ],
+)
+def test_the_value_alone_is_kept_out_but_a_shared_word_is_not(
+    store, fact, text, hidden, sensitive
+):
+    _Host(store, [])
+    store.store_turn("chat", "assistant", text)
+    store.forget(store.store(category="fact", content=fact, sensitive=sensitive))
+    found = _tool("search_past_conversations")(days=7)
+    assert [r["content"] for r in found["results"]] == ([] if hidden else [text])
+
+
+@pytest.mark.parametrize("sensitive", [False, True])
+def test_teaching_a_different_number_keeps_the_previous_one_forgotten(store, sensitive):
+    # All the character pairs match. The locker number itself does not.
+    old, new = "我的储物柜号码是48213", "我的储物柜号码是79356"
+    store.forget(store.store(category="fact", content=old, sensitive=sensitive))
+    store.store(category="fact", content=new, source="user", sensitive=sensitive)
+    assert store.is_forgotten(old)
+    assert not store.is_forgotten(new)
+    store.store(category="fact", content=old, source="user", sensitive=sensitive)
+    assert not store.is_forgotten(old)
+
+
+@pytest.mark.parametrize("kept", ["كيف قرمز", "کیف قرمز"])
+def test_private_stems_from_either_writer_match_persian_text(store, kept):
+    # gaiacpp folds Persian kaf and yeh. Earlier Python rows kept both as written.
+    store._conn.execute(
+        "INSERT INTO forgotten (content, category, sensitive, forgotten_at) "
+        "VALUES (?, 'fact', 1, '2026-03-01T00:00:00+00:00')",
+        (kept,),
+    )
+    store._conn.commit()
+    assert store.is_forgotten("کیف قرمز")
+    assert store.mentions_forgotten("كيف قرمز")
+    store.store(category="fact", content="کیف قرمز", source="user", sensitive=True)
+    assert store._conn.execute("SELECT COUNT(*) FROM forgotten").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("options", [{"query": "teal"}, {"days": 7}])
+def test_native_chat_forgotten_before_reply_stays_out_of_search(store, options):
+    _Host(store, [])
+    store.store_turn("slow", "user", FACT)
+    ended = _iso(1)
+    with store._conn:
+        store._conn.execute(
+            "UPDATE conversations SET asked_at = ?, timestamp = ?",
+            (_iso(1 + 3 / 1440), ended),
+        )
+    _forget_fact(store, days_ago=1 + 2 / 1440)
+    assert _tool("search_past_conversations")(**options)["results"] == []
+    # An intentionally repeated fact is visible, with its public completion time.
+    with store._conn:
+        store._conn.execute(
+            "UPDATE conversations SET asked_at = ?", (_iso(1 + 1 / 1440),)
+        )
+    result = _tool("search_past_conversations")(**options)["results"][0]
+    assert result["timestamp"] == ended
+    assert "asked_at" not in result
+
+
+def test_slow_native_chat_forgotten_before_reply_is_not_relearned(store):
+    _old_session(store, "slow", days_ago=30)
+    with store._conn:
+        store._conn.execute(
+            "UPDATE conversations SET asked_at = ? WHERE id = 1",
+            (_iso(30 + 3 / 1440),),
+        )
+    _forget_fact(store, days_ago=30 + 2 / 1440)
+    host = _Host(store, [CONSOLIDATED])
+    result = host.consolidate_old_sessions()
+    assert result["windows"] == 1
+    assert result["extracted_items"] == 0
+    assert FACT in host.prompts[0]
+    assert FACT not in _contents(store)
+
+
+@pytest.mark.parametrize("sensitive", [False, True])
+@pytest.mark.parametrize(
+    "fact, reworded, replacement",
+    [
+        (
+            "Takes 20mg of fluoxetine every morning",
+            "Takes 20 mg of fluoxetine every morning",
+            "Takes 25 mg of fluoxetine every morning",
+        ),
+        ("Runs 20km daily", "Runs 20 km daily", "Runs 21 km daily"),
+        (
+            "Weekly piano lesson starts at 3pm in room 3",
+            "Weekly piano lesson starts at 3 pm in room 3",
+            "Weekly piano lesson starts at 4 pm in room 3",
+        ),
+        (
+            "Weekly piano lesson starts at 3 pm",
+            "Weekly piano lesson starts at 3pm",
+            "Weekly piano lesson starts at 4pm",
+        ),
+        (
+            "The target freezer temperature is -5C",
+            "The target freezer temperature is -5 C",
+            "The target freezer temperature is 5 C",
+        ),
+    ],
+)
+def test_number_spacing_does_not_restore_a_forgotten_fact(
+    store, fact, reworded, replacement, sensitive
+):
+    store.forget(store.store(category="fact", content=fact, sensitive=sensitive))
+    assert store.is_forgotten(reworded)
+    assert not store.is_forgotten(replacement)
+    store.store(
+        category="fact", content=replacement, source="user", sensitive=sensitive
+    )
+    assert store.is_forgotten(fact)
+    store.store(category="fact", content=reworded, source="user", sensitive=sensitive)
+    assert not store.is_forgotten(fact)
+
+
+@pytest.mark.parametrize("sensitive", [False, True])
+def test_extraction_cannot_restore_a_number_with_a_space_before_its_unit(
+    store, sensitive
+):
+    fact = "Walks 20km before breakfast every Saturday"
+    summary = fact.replace("20km", "20 km")
+    host = _Host(store, [_add_op(summary)])
+    host._turn_said_at = _iso(1)
+    store.forget(store.store(category="fact", content=fact, sensitive=sensitive))
+    host._after_process_query(fact, "Understood.")
+    assert host.wait_for_memory_extraction(timeout=10)
+    assert summary not in _contents(store)
+
+
+@pytest.mark.parametrize("sensitive", [False, True])
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        ("Weekly piano lesson starts at 3pm", "Weekly piano lesson starts at 3am"),
+        (
+            "Weekly piano lesson starts at 3pm in room 3",
+            "Weekly piano lesson starts at 3am in room 3",
+        ),
+        ("My office access code is A123", "My office access code is B123"),
+        ("My desk display height is 20cm", "My desk display height is 20mm"),
+    ],
+)
+def test_different_letters_on_the_same_number_do_not_restore_it(
+    store, old, new, sensitive
+):
+    store.forget(store.store(category="fact", content=old, sensitive=sensitive))
+    assert not store.is_forgotten(new)
+    store.store(category="fact", content=new, source="user", sensitive=sensitive)
+    assert store.is_forgotten(old)
+
+
+@pytest.mark.parametrize("sensitive", [False, True])
+def test_a_summary_omitting_the_year_does_not_restore_the_fact(store, sensitive):
+    old = "User owns blue kayak purchased in 2021"
+    shorter = "User owns blue kayak purchased"
+    store.forget(store.store(category="fact", content=old, sensitive=sensitive))
+    assert store.is_forgotten(shorter)
+    store.store(category="fact", content=shorter, source="user", sensitive=sensitive)
+    assert store.is_forgotten(old)
+
+
+@pytest.mark.parametrize("kept", ["pen pena zoe", "pen peña zoe zoë"])
+def test_decomposed_accents_match_private_stems_from_both_writers(store, kept):
+    secret = "Zoe\u0308 Pen\u0303a"
+    store._conn.execute(
+        "INSERT INTO forgotten (content, category, sensitive, forgotten_at) "
+        "VALUES (?, 'fact', 1, '2026-03-01T00:00:00+00:00')",
+        (kept,),
+    )
+    store._conn.commit()
+    assert store.is_forgotten(secret)
+    assert store.mentions_forgotten(secret)
+    store.store(category="fact", content=secret, source="user", sensitive=True)
+    assert store._conn.execute("SELECT COUNT(*) FROM forgotten").fetchone()[0] == 0
 
 
 def test_about_user_listing_leaves_out_gaias_own_records(store):

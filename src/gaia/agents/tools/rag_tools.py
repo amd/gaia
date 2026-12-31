@@ -467,49 +467,69 @@ def _note_not_searched(host: Any, rag: Any, result: Dict[str, Any]) -> None:
         )
 
 
-def _damaged_pages(rag: Any, path: str) -> List[int]:
-    """Pages of *path* that could not be read, so its indexed text lacks them."""
+def _damaged_pages(rag: Any, path: str, key: str = "damaged_pages") -> List[int]:
+    """Pages of *path* that could not be read, so its indexed text lacks them.
+
+    With *key* ``partly_read_pages``, the pages it holds only some of.
+    """
     records = getattr(rag, "file_metadata", None)
     record = records.get(str(path)) if isinstance(records, dict) else None
-    return list((record or {}).get("damaged_pages") or [])
+    return list((record or {}).get(key) or [])
 
 
 # Documents with damaged pages named in one result; the rest are counted.
 _DAMAGED_NAMED = 10
 
 
-def damaged_documents(rag: Any, paths: Iterable[str]) -> Dict[str, str]:
+def damaged_documents(
+    rag: Any, paths: Iterable[str], key: str = "damaged_pages"
+) -> Dict[str, str]:
     """``{file name: "3, 5-9"}``, the damaged pages of those *paths* that have any."""
     found: Dict[str, str] = {}
     for path in sorted(str(p) for p in paths):
-        pages = _damaged_pages(rag, path)
+        pages = _damaged_pages(rag, path, key)
         if pages:
             name = display_file_name(path)
             found[path if name in found else name] = page_ranges(pages)
     return found
 
 
-def damaged_documents_note(damaged: Dict[str, str]) -> str:
+def damaged_documents_note(
+    damaged: Dict[str, str], *, partly_read: bool = False
+) -> str:
     """What the model must know about pages missing from the indexed text."""
     named = "; ".join(
         f"{name}: {pages}" for name, pages in list(damaged.items())[:_DAMAGED_NAMED]
     )
     more = len(damaged) - _DAMAGED_NAMED
+    if more > 0:
+        named += f"; and {more} more documents"
+    if partly_read:
+        return (
+            "Damaged pages that were only partly read, so some of their text is not "
+            f"indexed: {named}. If an answer or a total may depend on one of them, "
+            "tell the user it may be incomplete."
+        )
     return (
         "Damaged pages that couldn't be read, so their text is not indexed: "
-        f"{named}{f'; and {more} more documents' if more > 0 else ''}. If the answer "
+        f"{named}. If the answer "
         "may be on one of them, tell the user which pages are missing."
     )
 
 
 def _note_damaged_pages(rag: Any, paths: Iterable[str], result: Dict[str, Any]) -> None:
-    """Tell the model which pages of the *paths* it used could not be read."""
-    damaged = damaged_documents(rag, paths)
-    if damaged:
-        result["damaged_pages"] = dict(list(damaged.items())[:_DAMAGED_NAMED])
-        result["instruction"] = (
-            f"{damaged_documents_note(damaged)}\n\n{result.get('instruction', '')}"
-        ).strip()
+    """Tell the model which pages of the *paths* it used could not be read whole."""
+    paths = list(paths)
+    for key in ("partly_read_pages", "damaged_pages"):
+        damaged = damaged_documents(rag, paths, key)
+        if damaged:
+            result[key] = dict(list(damaged.items())[:_DAMAGED_NAMED])
+            note = damaged_documents_note(
+                damaged, partly_read=key == "partly_read_pages"
+            )
+            result["instruction"] = (
+                f"{note}\n\n{result.get('instruction', '')}"
+            ).strip()
 
 
 def _indexing_in_progress(job: _IndexJob) -> Dict[str, Any]:
@@ -2747,8 +2767,12 @@ class RAGToolsMixin:
                     )
                     msg = f"Already indexed: {Path(file_path).name}"
                     pages = _damaged_pages(self.rag, real_file_path)
-                    if pages:
-                        msg += f". {damaged_pages_note(pages)} Tell the user."
+                    partly_read = _damaged_pages(
+                        self.rag, real_file_path, "partly_read_pages"
+                    )
+                    if pages or partly_read:
+                        note = damaged_pages_note(pages, partly_read)
+                        msg += f". {note} Tell the user."
                     return {
                         "status": "success",
                         "message": msg,
@@ -2758,6 +2782,11 @@ class RAGToolsMixin:
                         "from_cache": True,
                         "total_indexed_files": len(self.indexed_files),
                         **({"damaged_pages": page_ranges(pages)} if pages else {}),
+                        **(
+                            {"partly_read_pages": page_ranges(partly_read)}
+                            if partly_read
+                            else {}
+                        ),
                     }
 
                 # A document too big to index within the budget keeps indexing
@@ -2825,11 +2854,11 @@ class RAGToolsMixin:
                             if unread
                             else {}
                         ),
-                        **(
-                            {"damaged_pages": page_ranges(result["damaged_pages"])}
-                            if damaged
-                            else {}
-                        ),
+                        **{
+                            key: page_ranges(result[key])
+                            for key in ("damaged_pages", "partly_read_pages")
+                            if result.get(key)
+                        },
                     }
                 else:
                     if result.get("error_type") == "embedding_unavailable":
@@ -3114,13 +3143,18 @@ class RAGToolsMixin:
 
                 source_details = _planted_in_document(full_text)
                 damaged = (metadata or {}).get("damaged_pages") or []
+                partly_read = (metadata or {}).get("partly_read_pages") or []
                 if damaged:
                     source_details["damaged_pages"] = page_ranges(damaged)
+                if partly_read:
+                    source_details["partly_read_pages"] = page_ranges(partly_read)
+                if damaged or partly_read:
                     source_details["note"] = (
-                        f"{damaged_pages_note(damaged)} Tell the user which pages "
-                        "are missing from the summary. Those pages cannot be searched."
+                        f"{damaged_pages_note(damaged, partly_read)} Tell the user "
+                        "which pages are missing from the summary, whole or in part. "
+                        "The missing text cannot be searched."
                     )
-                status = "partial" if damaged else "success"
+                status = "partial" if damaged or partly_read else "success"
 
                 # Split text into sections based on page boundaries
                 # This is the simplest and most reliable semantic boundary

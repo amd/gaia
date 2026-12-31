@@ -4,8 +4,11 @@
 // Unit tests for LemonadeClient — no running server required.
 
 #include <gtest/gtest.h>
+#include <gaia/agent.h>
+#include <gaia/console.h>
 #include <gaia/lemonade_client.h>
 
+#include "gpu_linux.h"
 #include "hardware_facts.h"
 
 #include <atomic>
@@ -26,6 +29,10 @@
 #include "support/mock_llm_server.h"
 #include "support/unique_temp.h"
 #include "support/wait_until.h"
+
+#ifdef __linux__
+#include <unistd.h>
+#endif
 
 using namespace gaia;
 
@@ -1434,9 +1441,17 @@ struct TempFactsFile {
     }
 };
 
+// A root with no GPU under it, so no test is judged by the machine running it.
+std::filesystem::path emptyPc() {
+    return std::filesystem::temp_directory_path() / testsupport::perProcess("gaia_no_gpu_here");
+}
+
 class FactsOutsideTheRealHome : public ::testing::Environment {
 public:
-    void SetUp() override { hardware_facts::testing::setFactsFile(TempFactsFile::sharedFile()); }
+    void SetUp() override {
+        hardware_facts::testing::setFactsFile(TempFactsFile::sharedFile());
+        gpu_linux::testing::setRoot(emptyPc());
+    }
 };
 const auto* const kFactsOutsideTheRealHome = ::testing::AddGlobalTestEnvironment(new FactsOutsideTheRealHome);
 
@@ -1613,6 +1628,140 @@ TEST(LemonadeClientLoadParity, AddsGpuTokenEmbdOnlyOnVulkanWithGpuAndNeverForQwe
     ASSERT_EQ(srv.loadBodies.size(), 4u);
     EXPECT_EQ(srv.loadBodies[3].value("llamacpp_args", ""), LEMONADE_CHAT_LLAMACPP_ARGS);
 }
+
+#ifdef __linux__
+// Lemonade lists a GPU from sysfs even when this account can't open it; Vulkan0 then doesn't exist.
+TEST(LemonadeClientLoadParity, NoGpuTokenEmbdWhenTheAccountCannotOpenTheGpu) {
+    namespace fs = std::filesystem;
+    TempFactsFile facts;
+    TempGaiaConfig cfg;
+    LoadParityMockServer srv;
+    srv.models = {{"data", json::array({{{"id", "Gemma-4-E4B-it-GGUF"}, {"recipe", "llamacpp"}}})}};
+    srv.systemInfo = {
+        {"recipes", {{"llamacpp", {{"default_backend", "vulkan"}}}}},
+        {"devices", {{"amd_igpu", {{"available", true}}}}},
+    };
+    const fs::path root = cfg.dir / "pc";
+    const fs::path node = root / "dev/dri/renderD128";
+    fs::create_directories(root / "sys/class/drm/renderD128/device");
+    fs::create_directories(node.parent_path());
+    std::ofstream(root / "sys/class/drm/renderD128/device/vendor") << "0x1002\n";
+    gpu_linux::testing::setRoot(root);
+
+    LemonadeClient c(LemonadeClientConfig{srv.baseUrl()});
+    // No device node: what a container without /dev/dri has.
+    EXPECT_NE(gpu_linux::accessProblem().find("is missing"), std::string::npos);
+    c.loadModel("Gemma-4-E4B-it-GGUF", 65536);
+
+    std::ofstream(node) << "";
+    EXPECT_EQ(gpu_linux::accessProblem(), "");
+    c.loadModel("Gemma-4-E4B-it-GGUF", 65536);
+
+    fs::permissions(node, fs::perms::none);
+    if (::geteuid() != 0) {  // root opens anything
+        EXPECT_NE(gpu_linux::accessProblem().find("Your account can't open the GPU"), std::string::npos);
+    }
+    gpu_linux::testing::setRoot(emptyPc());
+
+    ASSERT_EQ(srv.loadBodies.size(), 2u);
+    EXPECT_EQ(srv.loadBodies[0].value("llamacpp_args", ""), LEMONADE_CHAT_LLAMACPP_ARGS);
+    EXPECT_EQ(srv.loadBodies[1].value("llamacpp_args", ""),
+              std::string(LEMONADE_CHAT_LLAMACPP_ARGS) + " " + LEMONADE_GPU_TOKEN_EMBD_ARGS);
+}
+#endif
+
+#ifdef __linux__
+namespace {
+// A PC whose one AMD GPU has no device node, which blocks it for every account, root included.
+struct PcWithoutGpuDevice {
+    explicit PcWithoutGpuDevice(const std::filesystem::path& root) {
+        std::filesystem::create_directories(root / "sys/class/drm/renderD128/device");
+        std::ofstream(root / "sys/class/drm/renderD128/device/vendor") << "0x1002\n";
+        gpu_linux::testing::setRoot(root);
+    }
+    ~PcWithoutGpuDevice() { gpu_linux::testing::setRoot(emptyPc()); }
+};
+
+json loadedOn(const std::string& backend) {
+    json entry = {{"model_name", "Qwen4-35B-A3B-GGUF"}, {"recipe", "llamacpp"}, {"recipe_options", json::object()}};
+    if (!backend.empty()) entry["recipe_options"]["llamacpp_backend"] = backend;
+    return entry;
+}
+}  // namespace
+
+TEST(LemonadeClientCpuOnly, SaysWhyALoadedModelRunsOnTheCpu) {
+    TempFactsFile facts;
+    TempGaiaConfig cfg;
+    LoadParityMockServer srv;
+    srv.systemInfo = {{"recipes", {{"llamacpp", {{"default_backend", "vulkan"}}}}}};
+    LemonadeClient c(LemonadeClientConfig{srv.baseUrl()});
+    const auto noticeFor = [&](const json& entry) {
+        {
+            std::lock_guard<std::mutex> lk(srv.mu);
+            srv.health["all_models_loaded"] = json::array({entry});
+        }
+        return c.cpuOnlyNotice("Qwen4-35B-A3B-GGUF");
+    };
+    EXPECT_FALSE(noticeFor(loadedOn("vulkan"))) << "a GPU that isn't blocked";
+
+    const PcWithoutGpuDevice pc(cfg.dir / "pc");
+    for (const char* backend : {"vulkan", ""}) {
+        const auto notice = noticeFor(loadedOn(backend));
+        ASSERT_TRUE(notice) << "backend '" << backend << "'";
+        EXPECT_EQ(notice->message.rfind("Qwen4-35B-A3B-GGUF is running on the CPU, so replies are slow. ", 0), 0u);
+        EXPECT_NE(notice->message.find("is missing"), std::string::npos);
+        EXPECT_EQ(notice->key, "chat.gpuBlocked.missing");
+        EXPECT_EQ(notice->params["model"], "Qwen4-35B-A3B-GGUF");
+    }
+    EXPECT_FALSE(noticeFor(loadedOn("cpu"))) << "the CPU was chosen";
+    json entry = loadedOn("vulkan");
+    entry["recipe"] = "flm";
+    EXPECT_FALSE(noticeFor(entry)) << "the NPU needs no GPU";
+    entry = loadedOn("vulkan");
+    entry["pid"] = static_cast<long long>(::getpid());
+    EXPECT_TRUE(noticeFor(entry));
+    c.setUsersServer(true);
+    EXPECT_FALSE(noticeFor(loadedOn("vulkan"))) << "the user's own server";
+}
+
+TEST(LemonadeClientCpuOnly, NamesTheGroupAndTheRestart) {
+    const std::string said = gpu_linux::describe({"/dev/dri/renderD128", "render", false});
+    EXPECT_NE(said.find("Add your account to the render group"), std::string::npos);
+    EXPECT_NE(said.find("restart GAIA"), std::string::npos);
+    EXPECT_FALSE(gpu_linux::ownedByAnotherAccount(::getpid()));
+}
+
+TEST(LemonadeClientCpuOnly, AChatIsToldOnce) {
+    TempFactsFile facts;
+    TempGaiaConfig cfg;
+    const PcWithoutGpuDevice pc(cfg.dir / "pc");
+    bench::MockLlmServer mock;
+    json entry = loadedOn("vulkan");
+    entry["recipe_options"]["ctx_size"] = 65536;
+    mock.setHealth(json{{"status", "ok"}, {"all_models_loaded", json::array({entry})}}.dump());
+
+    struct Keys : SilentConsole {
+        std::vector<std::string>* keys;
+        explicit Keys(std::vector<std::string>* k) : keys(k) {}
+        void printKeyedWarning(const std::string&, const std::string& key, const json&) override {
+            keys->push_back(key);
+        }
+    };
+    struct PlainAgent : Agent {
+        explicit PlainAgent(const AgentConfig& c) : Agent(c) { init(); }
+    };
+    AgentConfig config;
+    config.baseUrl = mock.baseUrl();
+    config.modelId = "Qwen4-35B-A3B-GGUF";
+    config.contextSize = 65536;
+    PlainAgent agent(config);
+    std::vector<std::string> keys;
+    agent.setOutputHandler(std::make_unique<Keys>(&keys));
+    agent.processQuery("hi");
+    agent.processQuery("hi again");
+    EXPECT_EQ(keys, std::vector<std::string>{"chat.gpuBlocked.missing"});
+}
+#endif
 
 // With no internet Lemonade takes a minute to answer /system-info; the load must not wait for it.
 TEST(LemonadeClientLoadParity, LoadGoesAheadWhileSystemInfoHangs) {

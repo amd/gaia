@@ -173,7 +173,10 @@ std::optional<bool> envOverride() {
 
 long tokensOf(size_t bytes) { return static_cast<long>((bytes + 2) / 3); }
 
-int summaryCap(long budgetTokens) { return static_cast<int>(std::clamp<long>(budgetTokens / 8, 512, 2048)); }
+int summaryCap(long budgetTokens) {
+    if (budgetTokens < 2048) return static_cast<int>(std::max(budgetTokens / 4, 256L));
+    return static_cast<int>(std::clamp<long>(budgetTokens / 8, 512, 2048));
+}
 
 bool carriesSummary(const std::string& content) {
     return detail::startsWith(content, std::string(kSummaryOpen) + "\n") &&

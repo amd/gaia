@@ -211,10 +211,11 @@ inline json inspect(const std::string& path, std::ifstream& input) {
         result["mime_type"] = "application/pdf";
         if (size <= limit) {
             try {
-                std::vector<int> damaged;
-                const auto pages = detail::pdfText(raw, limit, &damaged);
+                std::vector<int> damaged, partlyRead;
+                const auto pages = detail::pdfText(raw, limit, &damaged, &partlyRead);
                 result["pages"] = std::count(pages.begin(), pages.end(), '\f');
                 if (!damaged.empty()) result["pages_damaged"] = detail::pageRanges(damaged);
+                if (!partlyRead.empty()) result["pages_partly_read"] = detail::pageRanges(partlyRead);
             } catch (const std::runtime_error& e) {
                 result["pdf_notice"] = e.what();
             }

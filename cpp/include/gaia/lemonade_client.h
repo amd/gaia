@@ -81,6 +81,14 @@ struct GAIA_API ModelCapacity {
 
 // ---- Composite status ----
 
+/// A local model that ended up on the CPU: `message` in English, and the `key` and `params` of its
+/// translation (OutputHandler::printKeyedWarning).
+struct GAIA_API CpuOnlyNotice {
+    std::string message;
+    std::string key;
+    nlohmann::json params;
+};
+
 /// The server's status, read from /health.
 /// Mirrors Python LemonadeStatus dataclass.
 struct GAIA_API LemonadeStatus {
@@ -335,6 +343,10 @@ public:
 
     /// Keep the model's running window. If absent, load it at its last working size without saving options.
     void keepModelWindow(const std::string& modelName, int lastWorkingSize);
+
+    /// Why the loaded `modelId` runs on the CPU though this PC has a GPU: this account can't open
+    /// it. Empty when it can, when the CPU was chosen, and on a server GAIA doesn't run here.
+    std::optional<CpuOnlyNotice> cpuOnlyNotice(const std::string& modelId);
 
     /// Whether ensureModelLoaded() would reload a local model loaded at `loadedCtx` to serve `ctxSize`.
     bool wouldReload(int loadedCtx, int ctxSize) const;

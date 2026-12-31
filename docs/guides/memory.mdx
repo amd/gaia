@@ -242,7 +242,7 @@ You: "Forget what you know about the old deployment process"
 Agent: [recalls the entry, deletes it]
 ```
 
-Searching past conversations doesn't bring a forgotten memory back: a turn said before you forgot it is left out of the results.
+Searching past conversations doesn't bring a forgotten memory back. Messages that state it are left out of the results, both yours and GAIA's, including a short answer such as "It's violet-otter-92". The default agent, `gaiacpp`, also covers the chat where you asked to forget it, and a one-word reply such as "Saved: marigold" beside the message that states the fact. The Python agent, `gaiapy`, checks each message on its own and only those sent before you forgot the fact, so it can still find those two. If you tell GAIA the fact again, messages from then on can be found. **Undo** on the Memory page makes the earlier ones searchable again too, except for sensitive memories, which have no Undo. When messages were left out, GAIA is told so, but not what they said. GAIA compares words, so a message that puts the fact in entirely different words can still turn up. A message that only shares an ordinary word with it, such as "code", stays searchable. To remove a conversation completely, delete the chat.
 
 ### forget_everything
 

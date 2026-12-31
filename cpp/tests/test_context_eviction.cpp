@@ -289,6 +289,33 @@ TEST(ContextEviction, ASixteenKWindowNeverOverflowsAndAnEvictedFactReadsBack) {
     }
 }
 
+TEST(ContextEviction, AReusedCallIdKeepsTheOriginalArgumentsOnEachEvictionNotice) {
+    CleanEvictionEnv clean;
+    bench::MockLlmServer mock;
+    for (int n = 1; n <= 12; ++n) mock.pushResponse(callTool("reused", "read_file", {{"n", n}}));
+    mock.pushResponse(answerWith("done"));
+    AgentConfig cfg;
+    cfg.baseUrl = mock.baseUrl();
+    cfg.modelId = "Gemma-4-E4B-it-GGUF";
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    cfg.contextSize = 16384;
+    cfg.silentMode = true;
+    cfg.streaming = false;
+    cfg.llmRetries = 0;
+    cfg.maxToolResultChars = 20000;
+    FileAgent agent(cfg);
+    agent.initForTest();
+    agent.processQuery("read twelve files");
+    const auto texts = toolTexts(json::parse(mock.receivedBodies().back()).at("messages"));
+    ASSERT_EQ(texts.size(), 12u);
+    ASSERT_EQ(texts.front().find("[evicted: "), 0u);
+    for (size_t i = 0; i < texts.size(); ++i) {
+        if (texts[i].find("[evicted: ") != 0) continue;
+        const std::string args = json{{"n", i + 1}}.dump();
+        EXPECT_NE(texts[i].find("read_file " + args + ";"), std::string::npos) << texts[i];
+    }
+}
+
 TEST(ContextEviction, TheTurnResultCountsTheClearedResultsOfThatTurnOnly) {
     CleanEvictionEnv clean;
     constexpr int kReads = 12;
@@ -522,7 +549,9 @@ constexpr const char* kCheapCacheModel = "fireworks.deepseek-v4p1-flash";
 struct WarningCapture : SilentConsole {
     std::vector<std::string> keys;
     std::vector<json> params;
-    void printKeyedWarning(const std::string&, const std::string& key, const json& p) override {
+    std::string text;
+    void printKeyedWarning(const std::string& message, const std::string& key, const json& p) override {
+        text = message;
         keys.push_back(key);
         params.push_back(p);
     }
@@ -677,6 +706,10 @@ TEST(ContextEviction, ARequestClearingCannotFitIsSentWithOneWarningNamingTheCap)
         EXPECT_EQ(step.value("window", 0), 16384);
     }
     ASSERT_EQ(chat.warnings->keys, std::vector<std::string>{"chat.contextOverCap"});
+    // This is already the first message. Starting a new chat cannot make it fit.
+    EXPECT_NE(chat.warnings->text.find("shorter message"), std::string::npos) << chat.warnings->text;
+    EXPECT_EQ(chat.warnings->text.find("new chat"), std::string::npos) << chat.warnings->text;
+    EXPECT_EQ(chat.warnings->text.find("older tool results"), std::string::npos) << chat.warnings->text;
     const json& p = chat.warnings->params.front();
     EXPECT_EQ(p.value("window", ""), "16384");
     EXPECT_EQ(p.value("room", ""), std::to_string(chat.overCap.front().value("room", 0L)));
@@ -834,7 +867,7 @@ enum class ReadProtocol { Native, ReusedId, Prompt };
 // Reads eight real files on a 16K window, lets `between` change the first one, then reads output 1 back.
 // With `appendFirst`, the agent itself edits the first file right after reading it, before any eviction.
 json recallAfter(const std::function<void(const std::filesystem::path&)>& between, bool appendFirst = false,
-                 int resultLimit = 20000, ReadProtocol protocol = ReadProtocol::Native) {
+                 int resultLimit = 20000, ReadProtocol protocol = ReadProtocol::Native, bool copyFirst = false) {
     CleanEvictionEnv clean;
     const auto dir = std::filesystem::temp_directory_path() /
                      ("gaia_evict_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -842,7 +875,8 @@ json recallAfter(const std::function<void(const std::filesystem::path&)>& betwee
     std::vector<std::string> paths;
     for (int n = 1; n <= 8; ++n) {
         paths.push_back((dir / ("f" + std::to_string(n) + ".txt")).u8string());
-        std::ofstream(std::filesystem::u8path(paths.back()), std::ios::binary) << fileText(n);
+        std::ofstream(std::filesystem::u8path(paths.back()), std::ios::binary)
+            << fileText(copyFirst && n == 2 ? 1 : n);
     }
     bench::MockLlmServer mock;
     int step = 0;
@@ -904,6 +938,23 @@ TEST(ContextEviction, ReusingAProviderIdCannotChangeTheSourceOfAnEarlierRead) {
     EXPECT_NE(page.value("error", "").find("out of date"), std::string::npos);
     EXPECT_NE(page.value("error", "").find("f1.txt"), std::string::npos);
     EXPECT_EQ(page.dump().find(secretOf(1)), std::string::npos);
+}
+
+TEST(ContextEviction, IdenticalFileContentsDoNotShareAStoredReadAfterOneFileChanges) {
+    for (const auto protocol : {ReadProtocol::ReusedId, ReadProtocol::Prompt}) {
+        for (int limit : {1500, 20000}) {
+            SCOPED_TRACE(limit);
+            SCOPED_TRACE(static_cast<int>(protocol));
+            // One result is clipped on arrival or shortened later to make room. In both
+            // cases reading the identical second file must not retarget the first page.
+            const auto page = recallAfter([](const std::filesystem::path& first) {
+                std::ofstream(first, std::ios::binary | std::ios::app) << "changed\n";
+            }, false, limit, protocol, true);
+            EXPECT_NE(page.value("error", "").find("out of date"), std::string::npos);
+            EXPECT_NE(page.value("error", "").find("f1.txt"), std::string::npos);
+            EXPECT_EQ(page.dump().find(secretOf(1)), std::string::npos);
+        }
+    }
 }
 
 TEST(ContextEviction, ClippedPromptToolReadsKeepTheirSourceWithoutACallId) {
@@ -979,4 +1030,90 @@ TEST(ContextEviction, EarlierTurnsBecomeRetrievalStubsInsteadOfKeepingKeyLines) 
     EXPECT_TRUE(sawStub);
     EXPECT_NE(third.find("read twelve files"), std::string::npos);
     EXPECT_LT(third.size() / 3, 16384u);
+}
+
+TEST(ContextEviction, IdenticalEarlierToolResultsAreBothRestoredBeforeSavingHistory) {
+    CleanEvictionEnv clean;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answerWith("Both reads are complete."));
+    AgentConfig cfg;
+    cfg.baseUrl = mock.baseUrl();
+    cfg.modelId = "Gemma-4-E4B-it-GGUF";
+    cfg.contextSize = 65536;
+    cfg.contextEviction = "on";
+    cfg.evictThresholdTokens = 512;
+    cfg.evictMinBatchTokens = 1;
+    cfg.silentMode = true;
+    cfg.streaming = false;
+    cfg.llmRetries = 0;
+    FileAgent agent(cfg);
+    agent.initForTest();
+
+    // Prompt-JSON results in saved history do not carry call ids. Repeated
+    // reads can have the very same stub, yet each needs its own original.
+    const std::string original = "[Result from read_file]: " + fileText(1);
+    std::vector<Message> prior;
+    for (const char* request : {"Read file one.", "Read it again."}) {
+        Message user;
+        user.role = MessageRole::USER;
+        user.content = request;
+        prior.push_back(user);
+        user.content = original;
+        prior.push_back(user);
+        Message reply;
+        reply.role = MessageRole::ASSISTANT;
+        reply.content = "Done.";
+        prior.push_back(reply);
+    }
+    agent.setHistory(std::move(prior));
+    const auto turn = agent.processQuery("Did you complete both reads?");
+    ASSERT_EQ(turn.value("status", ""), "success") << turn.dump().substr(0, 1000);
+    const auto bodies = mock.receivedBodies();
+    ASSERT_FALSE(bodies.empty());
+    const auto& request = bodies.back();
+    const auto first = request.find("[evicted: read_file");
+    ASSERT_NE(first, std::string::npos);
+    EXPECT_NE(request.find("[evicted: read_file", first + 1), std::string::npos);
+    const auto saved = agent.history();
+    EXPECT_EQ(std::count_if(saved.begin(), saved.end(), [&](const Message& m) { return m.content == original; }), 2);
+    for (const auto& m : saved) EXPECT_EQ(m.content.find("[evicted:"), std::string::npos);
+}
+
+// Reading one file a turn, the engine may clear old results now and then, but not every turn: each clean-up
+// makes a local model read the rest of the chat again before its first word.
+TEST(ContextEviction, ALongChatClearsOldResultsInBatchesNotOnePerTurn) {
+    CleanEvictionEnv clean;
+    bench::MockLlmServer mock;
+    constexpr int kTurns = 48;
+    for (int n = 1; n <= kTurns; ++n) {
+        mock.pushResponse(callTool("t" + std::to_string(n), "read_file", {{"n", n}}));
+        mock.pushResponse(answerWith("ok"));
+    }
+    AgentConfig cfg;
+    cfg.baseUrl = mock.baseUrl();
+    cfg.modelId = "Gemma-4-E4B-it-GGUF";
+    cfg.contextSize = 65536;
+    cfg.maxHistoryMessages = 0;
+    cfg.silentMode = true;
+    cfg.streaming = false;
+    cfg.llmRetries = 0;
+    cfg.maxToolResultChars = 20000;
+    FileAgent agent(cfg);
+    agent.initForTest();
+    for (int n = 1; n <= kTurns; ++n) agent.processQuery("read file " + std::to_string(n));
+    const auto bodies = mock.receivedBodies();
+    std::vector<int> brokeAt;
+    json last;
+    for (size_t i = 0; i < bodies.size(); ++i) {
+        const json messages = json::parse(bodies[i])["messages"];
+        // The newest message of each request carries that turn's notes, so it may read differently later.
+        for (size_t k = 1; !last.is_null() && k + 1 < last.size() && k < messages.size(); ++k) {
+            if (messages[k] == last[k]) continue;
+            brokeAt.push_back(static_cast<int>(i));
+            break;
+        }
+        last = messages;
+    }
+    EXPECT_FALSE(brokeAt.empty()) << "the chat never grew enough to clear anything";
+    EXPECT_LE(brokeAt.size(), 5u) << ::testing::PrintToString(brokeAt);
 }

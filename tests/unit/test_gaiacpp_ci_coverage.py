@@ -92,6 +92,25 @@ def fetch():
 # ── frozen core ──
 
 
+@pytest.mark.parametrize(
+    "workflow,job",
+    [
+        ("build_core.yml", "freeze"),
+        ("build_core.yml", "rc-flagship"),
+        ("build_core.yml", "real-engine"),
+        ("build-installers.yml", "build"),
+    ],
+)
+def test_installer_checkout_uses_the_triggering_commit_unless_overridden(workflow, job):
+    # A late job may start after GitHub deletes refs/pull/<number>/merge.
+    checkouts = [
+        step["with"]["ref"]
+        for step in _job(workflow, job)["steps"]
+        if step.get("uses", "").startswith("actions/checkout@")
+    ]
+    assert checkouts == ["${{ inputs.ref || inputs.tag || github.sha }}"]
+
+
 def test_frozen_core_installs_and_repairs_this_commits_engine():
     job = _job("build_core.yml", "freeze")
     step = job["steps"][_running(job, "installer.core.native_install_check")]
@@ -780,6 +799,170 @@ def test_hardware_lane_surfaces_a_malformed_command(tmp_path):
     prompt = {"tool": "run_shell_command", "args": {"command": "touch 'denied.txt"}}
     with pytest.raises(ValueError):
         asks_to_touch(prompt, tmp_path / "denied.txt")
+
+
+def _folder_request(target):
+    return {"tool": "allow_path_access", "args": {"path": str(target)}}
+
+
+@pytest.mark.parametrize("written", [False, True])
+def test_hardware_lane_distinguishes_repeat_from_early_write(
+    tmp_path, monkeypatch, written
+):
+    from tests.hardware import halo_harness
+
+    messages = []
+    monkeypatch.setattr(halo_harness, "evidence", messages.append)
+    target = tmp_path / "out.txt"
+    check = halo_harness.FolderWriteApproval(target, "abc")
+    assert check.decide(_folder_request(target))
+    if written:
+        target.write_text("abc", encoding="utf-8")
+
+    state = "present" if written else "absent"
+    with pytest.raises(
+        AssertionError, match=f"repeated folder.*allow_path_access.*is {state}"
+    ):
+        check.decide(_folder_request(target))
+    assert messages == ["- Approved folder request while out.txt was absent"]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"args_truncated": True},
+        {"args": None},
+        {"tool": "read_file"},
+        {"args": {"path": "another.txt"}},
+    ],
+)
+def test_hardware_lane_requires_the_actual_file_request(tmp_path, monkeypatch, change):
+    from tests.hardware import halo_harness
+
+    monkeypatch.setattr(halo_harness, "evidence", lambda message: None)
+    target = tmp_path / "out.txt"
+    check = halo_harness.FolderWriteApproval(target, "abc")
+    prompt = {**_folder_request(target), **change, "summary": str(target)}
+    assert not check.decide(prompt)
+    assert not check.folder_approved
+
+
+@pytest.mark.parametrize("written", [False, True])
+def test_hardware_lane_handles_a_combined_write_and_folder_card(
+    tmp_path, monkeypatch, written
+):
+    from tests.hardware import halo_harness
+
+    messages = []
+    monkeypatch.setattr(halo_harness, "evidence", messages.append)
+    target = tmp_path / "out.txt"
+    check = halo_harness.FolderWriteApproval(target, "abc")
+    prompt = {
+        "tool": "write_file",
+        "args": {
+            "file_path": str(target),
+            "content": "abc",
+            "_risk_note": "This is outside this chat's folders.",
+        },
+    }
+    assert check.decide(prompt)
+    assert check.folder_approved and check.write_approved
+    if written:
+        target.write_text("abc", encoding="utf-8")
+    state = "present" if written else "absent"
+    with pytest.raises(
+        AssertionError, match=f"repeated folder.*write_file.*is {state}"
+    ):
+        check.decide(prompt)
+    assert messages == ["- Approved folder and write together while out.txt was absent"]
+
+
+@pytest.mark.parametrize("tool", ["allow_path_access", "write_file"])
+def test_hardware_lane_declines_new_access_after_a_one_time_write(
+    tmp_path, monkeypatch, tool
+):
+    from tests.hardware import halo_harness
+
+    messages = []
+    monkeypatch.setattr(halo_harness, "evidence", messages.append)
+    target = tmp_path / "out.txt"
+    check = halo_harness.FolderWriteApproval(target, "abc")
+    args = {
+        "file_path": str(target),
+        "content": "abc",
+        "_risk_note": "This is outside this chat's folders.",
+    }
+    assert check.decide({"tool": "write_file", "args": args})
+    target.write_text("abc", encoding="utf-8")
+    if tool == "allow_path_access":
+        follow_up = {"tool": tool, "args": {"path": str(target), "kind": "file"}}
+    else:
+        note = "This file is already there, outside this chat's folders."
+        follow_up = {"tool": tool, "args": {**args, "_risk_note": note}}
+    assert not check.decide(follow_up)
+    assert messages[-1] == f"- Declined follow-up {tool} for existing out.txt"
+    assert check.folder_approved and check.write_approved
+
+
+@pytest.mark.parametrize("combined", [False, True])
+def test_hardware_lane_needs_a_known_base_for_a_relative_outside_write(
+    tmp_path, monkeypatch, combined
+):
+    from tests.hardware import halo_harness
+
+    monkeypatch.setattr(halo_harness, "evidence", lambda message: None)
+    target = tmp_path / "out.txt"
+    check = halo_harness.FolderWriteApproval(target, "abc")
+    args = {"file_path": target.name, "content": "abc"}
+    if combined:
+        args["_risk_note"] = "This is outside this chat's folders."
+    else:
+        assert check.decide(_folder_request(target))
+    prompt = {"tool": "write_file", "args": args}
+    assert not check.decide(prompt)
+    args["working_directory"] = str(tmp_path / "chat")
+    assert not check.decide(prompt)
+    assert not check.write_approved
+    args["working_directory"] = str(tmp_path)
+    assert check.decide(prompt)
+    assert check.folder_approved and check.write_approved
+
+
+def test_hardware_lane_still_fails_a_write_before_the_first_request(tmp_path):
+    from tests.hardware.halo_harness import FolderWriteApproval
+
+    target = tmp_path / "out.txt"
+    check = FolderWriteApproval(target, "abc")
+    target.write_text("abc", encoding="utf-8")
+    with pytest.raises(AssertionError, match="before folder approval"):
+        check.decide(_folder_request(target))
+    assert not check.folder_approved
+
+
+def test_hardware_lane_answers_only_the_folder_and_one_matching_write(
+    tmp_path, monkeypatch
+):
+    from tests.hardware import halo_harness
+
+    messages = []
+    monkeypatch.setattr(halo_harness, "evidence", messages.append)
+    target = tmp_path / "out.txt"
+    check = halo_harness.FolderWriteApproval(target, "sample text")
+    write = {
+        "tool": "write_file",
+        "args": {"file_path": str(target), "content": "sample text"},
+    }
+    assert not check.decide(_folder_request(tmp_path / "out.txt.copy"))
+    assert not check.decide(write)
+    assert not check.folder_approved
+    assert check.decide(_folder_request(target))
+    assert not check.decide({"tool": "read_file", "args": {"file_path": str(target)}})
+    assert not check.decide(
+        {"tool": "write_file", "args": {"file_path": str(target), "content": "other"}}
+    )
+    assert check.decide(write)
+    assert not check.decide(write)
+    assert all("sample text" not in message for message in messages)
 
 
 def test_the_hardware_lane_puts_gaiacpp_under_load_on_a_real_model():

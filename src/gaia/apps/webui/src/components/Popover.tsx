@@ -28,6 +28,17 @@ function clippingBox(el: HTMLElement): DOMRect | null {
     return null;
 }
 
+/** A fixed parent breaks out of any columns above it. */
+function clippingColumns(el: HTMLElement): HTMLElement[] {
+    const columns: HTMLElement[] = [];
+    for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) {
+        const style = getComputedStyle(p);
+        if (style.overflowX && style.overflowX !== 'visible') columns.push(p);
+        if (style.position === 'fixed') break;
+    }
+    return columns;
+}
+
 /** A small anchored panel that closes on Escape or an outside click, and returns focus. */
 export function Popover({ open, onClose, anchor, label, placement = 'above', align = 'start', className, children }: PopoverProps) {
     const ref = useRef<HTMLDivElement>(null);
@@ -37,11 +48,25 @@ export function Popover({ open, onClose, anchor, label, placement = 'above', ali
 
     // Flip when the preferred side can't hold the menu, and cap it to the room it has.
     useLayoutEffect(() => {
-        if (!open) return;
+        const el = ref.current;
+        if (!open || !el) return;
+        const columns = clippingColumns(el);
+        let placedAt: DOMRect | undefined;
         const place = () => {
             const a = anchor.current?.getBoundingClientRect();
-            const el = ref.current;
-            if (!a || !el) return;
+            if (!a) return;
+            placedAt = a;
+            // Fit the chat before measuring: narrowing the menu can wrap rows and move its inline end.
+            let from = 0;
+            let to = window.innerWidth;
+            for (const column of columns) {
+                const box = column.getBoundingClientRect();
+                from = Math.max(from, box.left);
+                to = Math.min(to, box.right);
+            }
+            if (to <= from) return;
+            const span = Math.max(0, Math.floor(to - from) - 2 * EDGE_GAP);
+            el.style.setProperty('--popover-span', `${span}px`);
             // An ancestor that clips (the app's main column does) can end before the window does.
             const clip = clippingBox(el);
             const above = a.top - Math.max(0, clip?.top ?? 0) - EDGE_GAP;
@@ -51,32 +76,41 @@ export function Popover({ open, onClose, anchor, label, placement = 'above', ali
             const flip = el.scrollHeight > preferred && other > preferred;
             setSide(flip ? (placement === 'above' ? 'below' : 'above') : placement);
             setRoom(Math.max(0, Math.floor(flip ? other : preferred)));
-            // Slide sideways so a wide panel anchored near one edge stays inside the window.
+            // Slide sideways so a wide panel anchored near one edge stays in view.
             // Layout ignores the opening transform and any shift from the previous measurement.
             const parent = el.offsetParent;
             // The panel is position: absolute (Popover.css), so offsetParent is null only while it is closed or hidden.
             if (!parent) return;
             const naturalLeft = parent.getBoundingClientRect().left + parent.clientLeft - parent.scrollLeft + el.offsetLeft;
-            // Keep the box inside the window gutter; one too wide for it keeps its inline start.
+            // Keep the box inside the gutter; one too wide for it keeps its inline start.
             const width = el.offsetWidth;
-            const usable = window.innerWidth - 2 * EDGE_GAP;
             const rtl = getComputedStyle(el).direction === 'rtl';
-            const left = width > usable
-                ? (rtl ? window.innerWidth - EDGE_GAP - width : EDGE_GAP)
-                : Math.min(Math.max(naturalLeft, EDGE_GAP), window.innerWidth - EDGE_GAP - width);
+            const left = width > span
+                ? (rtl ? to - EDGE_GAP - width : from + EDGE_GAP)
+                : Math.min(Math.max(naturalLeft, from + EDGE_GAP), to - EDGE_GAP - width);
             setShift(left - naturalLeft);
         };
         place();
         // Content arrives after open (e.g. the model list), so re-measure when it changes.
         const observer = new MutationObserver(place);
-        if (ref.current) observer.observe(ref.current, { childList: true, subtree: true });
+        observer.observe(el, { childList: true, subtree: true });
         // Sizes can change with no DOM edit (a font arriving), and the box it hangs from moves it.
         const sized = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(place);
-        for (const target of [ref.current, anchor.current, ref.current?.offsetParent]) {
+        // Opening or dragging the browser pane can resize the chat without resizing the window or chip.
+        for (const target of [el, anchor.current, el.offsetParent, ...columns]) {
             if (target) sized?.observe(target);
         }
         window.addEventListener('resize', place);
+        // A growing message box or an arriving notice moves the anchor without resizing anything above.
+        let frame = 0;
+        const follow = () => {
+            const box = anchor.current?.getBoundingClientRect();
+            if (box && (box.left !== placedAt?.left || box.top !== placedAt?.top)) place();
+            frame = requestAnimationFrame(follow);
+        };
+        frame = requestAnimationFrame(follow);
         return () => {
+            cancelAnimationFrame(frame);
             observer.disconnect();
             sized?.disconnect();
             window.removeEventListener('resize', place);

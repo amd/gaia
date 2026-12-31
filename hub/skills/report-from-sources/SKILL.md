@@ -5,6 +5,7 @@ license: MIT
 version: 1.1.3
 metadata:
   gaia:
+    min_gaia_version: 0.28.3
     security_tier: community
     requirements:
       python: ">=3.10"

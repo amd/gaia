@@ -334,6 +334,10 @@ def download_info(
     session=None, *, core_version: Optional[str] = None
 ) -> NativeDownload:
     """What this release offers for this PC: URL, checksum and size."""
+    # A download would not be used while the variable names another file.
+    problem = fetch.own_build_problem()
+    if problem:
+        raise PlatformError(problem)
     _refuse_on_source()
     tag = release_tag(core_version)
     name = asset_name()

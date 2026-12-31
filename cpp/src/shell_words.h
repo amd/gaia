@@ -6,6 +6,7 @@
 #pragma once
 
 #include <cstddef>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -43,6 +44,8 @@ struct FolderWideRead {
 /// The credential file `words` (program first, spelled as programName() gives it) reaches from
 /// `cwd`: through a wildcard given to a program that prints or searches file contents, or
 /// through a search down a folder (grep -r, rg, find -exec).
-FolderWideRead folderWideCredentialRead(const std::vector<std::string>& words, const std::string& cwd);
+/// Words `outsideShare` is true for are never opened or listed.
+FolderWideRead folderWideCredentialRead(const std::vector<std::string>& words, const std::string& cwd,
+                                        const std::function<bool(const std::string&)>& outsideShare = nullptr);
 
 }  // namespace gaia::detail

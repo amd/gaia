@@ -4,14 +4,17 @@
 import { Component } from 'react';
 import type { ErrorInfo, ReactNode } from 'react';
 import { useT } from '../i18n/useT';
+import { crashText, reportUnexpected } from '../utils/unexpectedErrors';
 
 interface ErrorBoundaryProps {
     /** Names the screen in the console log, e.g. "sidebar" or "settings.connectors". */
     area: string;
     /** A change clears a shown error without remounting healthy children. */
     resetKey?: string;
-    /** `compact` keeps a sidebar's width; `window` replaces the whole app. */
-    variant?: 'fill' | 'compact' | 'window';
+    /** `compact` keeps a sidebar's width; `window` replaces the whole app; `hidden` shows nothing. */
+    variant?: 'fill' | 'compact' | 'window' | 'hidden';
+    /** Shown with the fallback, for what the replaced screen would have held. */
+    beside?: ReactNode;
     children: ReactNode;
 }
 
@@ -38,11 +41,18 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
     componentDidCatch(error: unknown, info: ErrorInfo): void {
         console.error(`[ErrorBoundary] ${this.props.area} failed to render:`, error, info.componentStack);
+        reportUnexpected(crashText(error, this.props.area));
     }
 
     render(): ReactNode {
         if (this.state.hasError) {
-            return <ErrorFallback variant={this.props.variant ?? 'fill'} onRetry={() => this.setState({ hasError: false })} />;
+            if (this.props.variant === 'hidden') return null;
+            return (
+                <>
+                    <ErrorFallback variant={this.props.variant ?? 'fill'} onRetry={() => this.setState({ hasError: false })} />
+                    {this.props.beside}
+                </>
+            );
         }
         return this.props.children;
     }

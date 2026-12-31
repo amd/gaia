@@ -291,7 +291,7 @@
 .composer-add svg { transition: transform var(--duration) var(--ease); }
 .composer-add.is-open svg { transform: rotate(45deg); }
 
-.add-menu { min-width: min(320px, calc(100vw - 32px)); }
+.add-menu { min-width: min(320px, calc(100vw - 32px), var(--popover-span)); }
 
 .add-menu .popover-item { gap: 10px; }
 

@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -97,8 +98,11 @@ GAIA_API bool isReadOnlyShellCommand(const std::string& command, bool posixShell
 /// and one sourced. Relative words resolve against `cwd` ("" = the current folder); a bare
 /// word counts only when that file exists, since grep's pattern is no file. A wildcard or a
 /// folder search is left to shellFolderWideCredentialRefusal() in gaia/workspace.h.
-/// No approval lifts this refusal.
-GAIA_API std::string shellCredentialReadRefusal(const std::string& command, const std::string& cwd);
+/// A file `outsideShare` is true for is judged by its spelling and never opened, and an upload
+/// of one is refused. No approval lifts this refusal.
+GAIA_API std::string shellCredentialReadRefusal(
+    const std::string& command, const std::string& cwd,
+    const std::function<bool(const std::string&)>& outsideShare = nullptr);
 
 /// Set to "1" in every process an agent's tool starts, and inherited by what that starts.
 /// `gaia skill`, `gaia trust` and `gaia project` refuse to run under it (gaia.skills.human_only).
@@ -136,9 +140,11 @@ struct ToolInfo;
 /// command that goes online, or a fetch of a remote URL.
 /// `shellEnv` and `shellCwd` are what the shell session holds (exported variables, its folder),
 /// so a program named by `$TOOL` or a script named by a relative path is found.
+/// A script on a network share `outsideShare` is true for is refused unread, as in judgeShellCommand().
 GAIA_API std::string internetRefusal(const ToolInfo& tool, const json& args,
                                      const std::map<std::string, std::string>& shellEnv = {},
-                                     const std::string& shellCwd = "");
+                                     const std::string& shellCwd = "",
+                                     const std::function<bool(const std::string&)>& outsideShare = nullptr);
 
 /// Why a shell command must not run while web access is off for a run, or ""
 /// when it does not fetch from the web: curl, wget or a PowerShell web request
@@ -157,7 +163,8 @@ GAIA_API std::string internetRefusal(const ToolInfo& tool, const json& args,
 /// is not a network sandbox. OS-level isolation is tracked in #4609.
 GAIA_API std::string webFetchRefusal(const ToolInfo& tool, const json& args,
                                      const std::map<std::string, std::string>& shellEnv = {},
-                                     const std::string& shellCwd = "");
+                                     const std::string& shellCwd = "",
+                                     const std::function<bool(const std::string&)>& outsideShare = nullptr);
 
 /// The folder GAIA keeps this user's files in: $GAIA_HOME when set, else
 /// .gaia under the home folder (USERPROFILE on Windows, HOME elsewhere).

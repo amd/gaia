@@ -17,11 +17,13 @@
 #include <array>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <iomanip>
+#include <tuple>
 #include <iostream>
 #include <limits>
 #include <optional>
@@ -524,15 +526,47 @@ std::string savedEmbeddingModel() {
     throw std::runtime_error("Unknown embedding_device in " + path.u8string() + ". Choose gpu, npu or auto.");
 }
 
-std::string savedThinkingLevel(const std::string& modelId) {
+static std::string choiceKey(std::string id) {
     // Lemonade lists a user-added model with and without its "user." prefix.
-    const auto key = [](std::string id) {
-        id = gaia::detail::trim(id);
-        id = gaia::detail::lowerAscii(std::move(id));
-        return id.rfind("user.", 0) == 0 ? id.substr(5) : id;
-    };
-    const fs::path path = gaiaConfigFile();
-    const json cfg = readJsonObject(path);
+    id = detail::lowerAscii(detail::trim(id));
+    return id.rfind("user.", 0) == 0 ? id.substr(5) : id;
+}
+
+ChatSampling parseChatSampling(const json& sampling) {
+    ChatSampling result;
+    if (!sampling.is_object()) throw std::invalid_argument("sampling must be an object");
+    for (const auto& item : sampling.items()) {
+        const auto& key = item.key();
+        const auto& value = item.value();
+        if (key == "enable_thinking") {
+            if (!value.is_boolean()) throw std::invalid_argument("sampling.enable_thinking must be true or false");
+            result.enableThinking = value.get<bool>();
+        } else if (key == "top_k") {
+            if (!value.is_number_integer() || value.get<double>() < 0 ||
+                value.get<double>() > (std::numeric_limits<int>::max)()) {
+                throw std::invalid_argument("sampling.top_k must be a whole number from 0 to 2147483647");
+            }
+            result.topK = value.get<int>();
+        } else {
+            const auto number = [&](int limit = 0) {
+                const double n = value.is_number() ? value.get<double>() : -1;
+                if (!std::isfinite(n) || n < 0 || (limit && n > limit)) {
+                    const std::string range = limit ? "from 0 to " + std::to_string(limit) : "at least 0";
+                    throw std::invalid_argument("sampling." + key + " must be a number " + range);
+                }
+                return n;
+            };
+            if (key == "temperature") result.temperature = number(2);
+            else if (key == "top_p") result.topP = number(1);
+            else if (key == "min_p") result.minP = number(1);
+            else if (key == "repeat_penalty") result.repeatPenalty = number();
+            else throw std::invalid_argument("unknown sampling field: " + key);
+        }
+    }
+    return result;
+}
+
+static std::string thinkingLevel(const json& cfg, const fs::path& path, const std::string& modelId) {
     const auto levels = cfg.find("thinking_levels");
     if (levels == cfg.end() || levels->is_null() || modelId.empty()) return "";
     const std::string fix = " Choose a thinking level under Settings > Models, or remove \"thinking_levels\" "
@@ -542,7 +576,7 @@ std::string savedThinkingLevel(const std::string& modelId) {
                                  ": \"thinking_levels\" must map model ids to a level." + fix);
     }
     for (const auto& [name, level] : levels->items()) {
-        if (key(name) != key(modelId)) continue;
+        if (choiceKey(name) != choiceKey(modelId)) continue;
         if (!level.is_string() || gaia::detail::trim(level.get<std::string>()).empty() ||
             !validReasoningEffort(gaia::detail::trim(level.get<std::string>()))) {
             throw std::runtime_error("GAIA's settings at " + path.u8string() + ": the thinking level for " + name +
@@ -560,6 +594,11 @@ std::string savedThinkingLevel(const std::string& modelId) {
         return chosen;
     }
     return "";
+}
+
+std::string savedThinkingLevel(const std::string& modelId) {
+    const fs::path path = gaiaConfigFile();
+    return thinkingLevel(readJsonObject(path), path, modelId);
 }
 
 std::string savedCloudEffort(const std::string& modelId) {
@@ -593,6 +632,69 @@ void applySavedEffort(AgentConfig& cfg, const std::function<bool()>& hosted) {
     if (effort.empty() || !hosted()) return;
     cfg.reasoningEffort = effort;
     cfg.reasoningEffortOptional = true;
+}
+
+bool applyChatChoices(AgentConfig& cfg, const ChatLaunch& launch, const std::function<bool()>& hosted,
+                      bool explicitTarget) {
+    const fs::path path = gaiaConfigFile();
+    json doc = json::object();
+    try {
+        doc = readJsonObject(path);
+    } catch (const std::runtime_error& e) {
+        // Naming both model and server is the documented way around an unreadable file.
+        if (!explicitTarget) throw;
+        std::cerr << "gaiacpp: cannot read saved chat settings: " << e.what() << '\n';
+    }
+    json choices = json::object();
+    if (auto rows = doc.find("chat_sampling"); rows != doc.end()) {
+        if (!rows->is_object()) throw std::invalid_argument(path.u8string() + ": chat_sampling must map model IDs to settings");
+        for (const auto& [name, row] : rows->items()) {
+            if (choiceKey(name) != choiceKey(cfg.modelId)) continue;
+            if (!row.is_object()) throw std::invalid_argument(path.u8string() + ": chat_sampling for " + name + " must be an object");
+            if (!hosted()) choices = row;
+            break;
+        }
+    }
+    const std::string before = cfg.reasoningEffort;
+    const bool optional = cfg.reasoningEffortOptional;
+    cfg.reasoningEffort = launch.effort;
+    cfg.reasoningEffortOptional = false;
+    if (launch.automaticThinking || !launch.effort.empty() || launch.sampling.contains("enable_thinking")) {
+        choices.erase("enable_thinking");
+        choices.erase("reasoning_effort");
+    } else {
+        cfg.reasoningEffort = thinkingLevel(doc, path, cfg.modelId);
+        if (auto effort = choices.find("reasoning_effort"); effort != choices.end()) {
+            const std::string level = effort->is_string() ? effort->get<std::string>() : "";
+            if (!cfg.reasoningEffort.empty() || level.empty() || level == "auto" || !validReasoningEffort(level)) {
+                throw std::invalid_argument("Invalid or conflicting thinking level for " + cfg.modelId +
+                                            ". Reset it in Settings > Models.");
+            }
+            cfg.reasoningEffort = level;
+            choices.erase(effort);
+        }
+        if (choices.contains("enable_thinking") && !cfg.reasoningEffort.empty()) {
+            throw std::invalid_argument("Conflicting thinking settings for " + cfg.modelId + ". Reset them in Settings > Models.");
+        }
+        if (cfg.reasoningEffort.empty() && !choices.contains("enable_thinking") && doc.contains("cloud_reasoning_effort")) {
+            const std::string effort = savedCloudEffort(cfg.modelId);
+            if (!effort.empty() && hosted()) {
+                cfg.reasoningEffort = effort;
+                cfg.reasoningEffortOptional = true;
+            }
+        }
+    }
+    choices.update(launch.sampling);
+    const auto previous = cfg.chatSampling;
+    try {
+        cfg.chatSampling = parseChatSampling(choices);
+    } catch (const std::invalid_argument& e) {
+        throw std::invalid_argument(path.u8string() + ": chat_sampling for " + cfg.modelId + ": " + e.what());
+    }
+    const auto fields = [](const ChatSampling& c) {
+        return std::tie(c.temperature, c.topP, c.topK, c.minP, c.repeatPenalty, c.enableThinking);
+    };
+    return fields(previous) != fields(cfg.chatSampling) || before != cfg.reasoningEffort || optional != cfg.reasoningEffortOptional;
 }
 
 int localWindowFor(LemonadeClient& client, const std::string& modelId, int automatic) {

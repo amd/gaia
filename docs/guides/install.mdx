@@ -485,6 +485,8 @@ downloads in a shared Hugging Face folder or the folder chosen during setup.
 The separate `--purge-hf-cache` option removes the entire Hugging Face hub
 cache, including datasets, Spaces and models used by other apps. Neither
 option selects a separate folder just because you chose it during setup.
+If `HF_HUB_CACHE` or `HF_HOME` points at a folder that holds anything besides a
+Hugging Face cache, GAIA names the variable and stops before removing anything.
 
 If the selected caches have no downloads but GAIA finds models elsewhere,
 it lists the folder and stops before removing anything. You can remove

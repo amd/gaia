@@ -45,6 +45,7 @@ from gaia.agents.tools.search_scope import (
     search_roots,
     session_workspace,
 )
+from gaia.canonical_path import is_off_this_pc
 from gaia.logger import get_logger
 from gaia.security import MISSING_REFUSAL_PREFIX
 from gaia.skills.context import (
@@ -769,6 +770,8 @@ def _deck_name(outline: Dict[str, Any]) -> str:
 
 
 def _in_skill_folder(path: Path) -> bool:
+    if is_off_this_pc(path):
+        return False
     resolved = path.resolve()
     return _SKILL_DIR == resolved or _SKILL_DIR in resolved.parents
 
@@ -1210,11 +1213,16 @@ def verify_deck(
     """
     try:
         deck = _built_deck(path, "path")
-        normalized = normalize_outline(outline) if outline else None
+        normalized = None
+        if outline:
+            data = dict(load_outline(outline))
+            data["slides"] = _scoped_slides(data["slides"])
+            normalized = normalize_outline(data)
         png_dir = None
         if render_dir:
             png_dir = _absolute(render_dir, "render_dir")
-            if not png_dir.is_dir():
+            # A share is not looked up: check_write below decides about it.
+            if not is_off_this_pc(png_dir) and not png_dir.is_dir():
                 raise OutlineError(
                     [
                         f"render_dir {png_dir} does not exist. Call again with "

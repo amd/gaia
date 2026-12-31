@@ -127,9 +127,10 @@ TEST_F(FileToolsTest, FileRead_MetadataCountsQuotedRecordsAndRespectsAccess) {
     EXPECT_EQ(result["columns"], json::array({"Name, full", "Qty"}));
     EXPECT_EQ(result["preview"], csv);
     EXPECT_FALSE(result.contains("content"));
-    const auto pdf = inspect({{"path", writeFile("damaged.pdf", gaia::test::pdfWithDamagedPages(4, {3}))}, {"metadata", true}});
+    const auto pdf = inspect({{"path", writeFile("damaged.pdf", gaia::test::pdfWithDamagedPages(4, {3}, {}, {}, {2}))}, {"metadata", true}});
     EXPECT_EQ(pdf.value("pages", 0), 4) << pdf.dump();
     EXPECT_EQ(pdf.value("pages_damaged", ""), "3") << pdf.dump();
+    EXPECT_EQ(pdf.value("pages_partly_read", ""), "2") << pdf.dump();
     EXPECT_TRUE(inspect({{"path", path}, {"metadata", true}, {"start_line", 1}}).contains("error"));
     EXPECT_TRUE(inspect({{"path", writeFile(".env", "secret")}, {"metadata", true}}).contains("error"));
     EXPECT_TRUE(inspect({{"path", writeFile("bad.csv", "\"open")}, {"metadata", true}}).contains("table_notice"));

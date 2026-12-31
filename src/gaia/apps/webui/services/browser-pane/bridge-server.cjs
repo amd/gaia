@@ -22,7 +22,7 @@ const { BridgeError } = require("./bridge-error.cjs");
 const { KEYS } = require("./input.cjs");
 const { appendBrowserTrace } = require("./trace-log.cjs");
 
-const TRACED_OPS = new Set(["tabs", "navigate", "act", "evaluate", "screenshot", "dialog", "script"]);
+const TRACED_OPS = new Set(["tabs", "navigate", "reopen", "act", "evaluate", "screenshot", "dialog", "script"]);
 const { envNameAllowed } = require("./dev-servers.cjs");
 
 /** @typedef {import("./contract").BridgeDiscovery} BridgeDiscovery */
@@ -264,6 +264,7 @@ const PARSERS = {
     return { sessionId, op };
   },
   navigate: (b) => ({ sessionId: session(b), tabId: tabIdOrActive(b), to: str(b, "to"), allowedOrigins: origins(b) }),
+  reopen: (b) => ({ sessionId: session(b), tabId: tabIdOrActive(b), allowedOrigins: origins(b) }),
   evaluate: (b) => {
     if (!("args" in b)) throw bad('"args" is required (use null for none).');
     const label = typeof b.label === "string" && b.label.trim() ? b.label.trim().slice(0, 80) : null;
@@ -420,6 +421,7 @@ function createHandlers({ getHost, devServers, appVersion, getTerminals = () => 
       return devServerOrigins.length ? { ...listing, devServerOrigins } : listing;
     },
     navigate: async (req) => host(req.sessionId).agentNavigate(req.sessionId, req.tabId, req.to, scope(req)),
+    reopen: async (req) => host(req.sessionId).agentReopen(req.sessionId, req.tabId, scope(req)),
     evaluate: async (req) => host(req.sessionId).agentEvaluate(req.sessionId, req.tabId, req.script, req.args, req.frames, scope(req), req.label),
     origin: async (req) => host(req.sessionId).agentOrigin(req.sessionId, req.tabId),
     screenshot: async (req) => host(req.sessionId).agentScreenshot(req.sessionId, req.tabId, req.clip, req.maxWidth, scope(req)),
