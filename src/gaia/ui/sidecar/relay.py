@@ -1350,8 +1350,8 @@ def relay_query(
     for a sidecar that lists ``capabilities.browser_pane_file``.
 
     *scripted_declines*: the eval scripted user's commands for this turn, for
-    a sidecar that lists ``capabilities.scripted_declines``; ``None`` (the
-    caller could not establish support) leaves the sidecar's list as launched.
+    a sidecar that lists ``capabilities.scripted_declines``. ``None`` omits the
+    field; a missing or null field clears that chat's script.
 
     *working_directory* — the chat workspace for relative file paths; sent only
     when the sidecar contract advertises support.
@@ -1508,9 +1508,8 @@ def relay_query(
     if ctx_size is not None:
         body["ctx_size"] = ctx_size
     if scripted_declines is not None:
-        # Sent (even empty) on every turn of a sidecar that takes it, so a
-        # cleared script clears the sidecar's list too. Such a sidecar puts
-        # matching commands to this relay despite pre-approval (#8851).
+        # Sent on turns where a script is active. A missing or null field
+        # clears the sidecar's list for that chat (#8851).
         body["scripted_declines"] = list(scripted_declines)
 
     syncs_mode = full_access is not None and bool(session_id)

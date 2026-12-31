@@ -572,7 +572,7 @@ bool isValidOpenAiFunctionName(const std::string& name) {
     return true;
 }
 
-json schemaFor(const ToolInfo& tool, bool compact) {
+json schemaFor(const ToolInfo& tool, bool compact, bool brief = false) {
     const auto& name = tool.name;
     if (!isValidOpenAiFunctionName(name)) {
         throw std::invalid_argument(
@@ -606,7 +606,8 @@ json schemaFor(const ToolInfo& tool, bool compact) {
         {"type", "function"},
         {"function",
          {{"name", name},
-          {"description", promptDescription(tool.description, compact, 512)},
+          {"description", brief && !tool.shortDescription.empty() ? tool.shortDescription
+                                                                   : promptDescription(tool.description, compact, 512)},
           {"parameters",
            {{"type", "object"},
             {"properties", properties},
@@ -615,10 +616,14 @@ json schemaFor(const ToolInfo& tool, bool compact) {
 } // namespace
 
 json ToolRegistry::buildOpenAiToolSchemas() const {
+    return buildOpenAiToolSchemas(false);
+}
+
+json ToolRegistry::buildOpenAiToolSchemas(bool brief) const {
     json schemas = json::array();
     for (const auto& [name, tool] : tools_) {
         if (!tool.enabled || !tool.listed) continue;
-        schemas.push_back(schemaFor(tool, compactMcp_ && tool.mcpServer));
+        schemas.push_back(schemaFor(tool, compactMcp_ && tool.mcpServer, brief));
     }
     return schemas;
 }
@@ -1143,27 +1148,183 @@ std::vector<std::string> commandShapes(const json& args) {
     return shapes;
 }
 
+std::string scriptedProgram(const std::string& token) {
+    std::string base = detail::lowerAscii(baseName(token));
+    if (base.size() > 4 && base.rfind(".exe") == base.size() - 4) base.resize(base.size() - 4);
+    for (const std::string& stem : {"pythonw", "python", "py"}) {
+        if (base.rfind(stem, 0) == 0) {
+            const std::string rest = base.substr(stem.size());
+            bool version = true;
+            for (char c : rest) {
+                if (!std::isdigit(static_cast<unsigned char>(c)) && c != '.') {
+                    version = false;
+                    break;
+                }
+            }
+            if (version) return "python";
+        }
+    }
+    return base;
+}
+
+bool scriptedPythonFlagTakesValue(const std::string& flag) {
+    return flag == "-W" || flag == "-X" || flag == "-Q" || flag == "-m" || flag == "-c";
+}
+
+std::vector<std::string> scriptedWordsFrom(const std::vector<std::string>& words, size_t start);
+
 // One segment's words for scripted-decline matching (#8851): leading env
 // assignments dropped, program by basename, everything lower-case, and the
 // test runners canonicalized so `python -m pytest`, `python -m unittest`,
 // and `pytest` are one entry, as the Python scripted user matches them.
-std::vector<std::string> scriptedWords(const std::string& segment) {
-    const auto words = shellWords(segment);
-    size_t i = 0;
+void appendScriptedCandidates(const std::string& segment, std::vector<std::vector<std::string>>& out);
+void appendScriptedCandidatesFromWords(const std::vector<std::string>& words, size_t start,
+                                       std::vector<std::vector<std::string>>& out);
+
+std::vector<std::string> scriptedWordsFrom(const std::vector<std::string>& words, size_t start) {
+    size_t i = start;
     while (i < words.size() && !words[i].empty() && words[i][0] != '-' &&
            words[i].find('=') != std::string::npos) {
         ++i;
     }
     if (i >= words.size()) return {};
-    const std::string program = detail::lowerAscii(baseName(words[i]));
-    if ((program == "python" || program == "python3" || program == "py") && i + 2 < words.size() &&
-        words[i + 1] == "-m" && (words[i + 2] == "pytest" || words[i + 2] == "unittest")) {
-        return {"pytest"};
+    const std::string program = scriptedProgram(words[i]);
+
+    if (program == "python") {
+        size_t j = i + 1;
+        while (j < words.size()) {
+            const std::string arg = words[j];
+            if (arg == "-m" && j + 1 < words.size()) {
+                const std::string module = detail::lowerAscii(words[j + 1]);
+                if (module == "pytest" || module == "unittest") return {"pytest"};
+                std::vector<std::string> out = {module};
+                for (size_t k = j + 2; k < words.size(); ++k) out.push_back(detail::lowerAscii(words[k]));
+                return out;
+            }
+            if (arg == "-c") return {};
+            if (!arg.empty() && arg[0] == '-') {
+                ++j;
+                if (j < words.size() && scriptedPythonFlagTakesValue(arg)) ++j;
+                continue;
+            }
+            break;
+        }
     }
+
     if (program == "pytest" || program == "py.test") return {"pytest"};
+
+    // Wrappers and shell bodies are handled by appendScriptedCandidatesFromWords.
+    const bool uvRun = program == "uv" && i + 1 < words.size() && detail::lowerAscii(words[i + 1]) == "run";
+    if (uvRun || program == "timeout" || program == "bash" || program == "sh" || program == "zsh" ||
+        program == "pwsh" || program == "powershell") {
+        return {};
+    }
+
     std::vector<std::string> out{program};
+    if (program == "gh") {
+        for (size_t j = i + 1; j < words.size(); ++j) {
+            const std::string arg = words[j];
+            const std::string lower = detail::lowerAscii(arg);
+            if (lower == "-r" || lower == "--repo" || lower == "-h" || lower == "--hostname" ||
+                lower == "-b" || lower == "--body") {
+                ++j; // skip value
+                continue;
+            }
+            if (lower.rfind("--repo=", 0) == 0 || lower.rfind("--hostname=", 0) == 0 ||
+                lower.rfind("--body=", 0) == 0) {
+                continue;
+            }
+            out.push_back(lower);
+        }
+        return out;
+    }
+
     for (++i; i < words.size(); ++i) out.push_back(detail::lowerAscii(words[i]));
     return out;
+}
+
+void appendScriptedCandidatesFromWords(const std::vector<std::string>& words, size_t start,
+                                       std::vector<std::vector<std::string>>& out) {
+    size_t i = start;
+    while (i < words.size() && !words[i].empty() && words[i][0] != '-' &&
+           words[i].find('=') != std::string::npos) {
+        ++i;
+    }
+    if (i >= words.size()) return;
+    const std::string program = scriptedProgram(words[i]);
+
+    if (program == "uv" && i + 1 < words.size() && detail::lowerAscii(words[i + 1]) == "run") {
+        size_t j = i + 2;
+        while (j < words.size()) {
+            const std::string arg = detail::lowerAscii(words[j]);
+            if (arg == "--") { ++j; break; }
+            if (!arg.empty() && arg[0] == '-') {
+                ++j;
+                if (j < words.size() && (arg == "--project" || arg == "--directory" || arg == "--python" ||
+                                         arg == "--with" || arg == "--group")) {
+                    ++j;
+                }
+                continue;
+            }
+            break;
+        }
+        if (j < words.size()) appendScriptedCandidatesFromWords(words, j, out);
+        return;
+    }
+
+    if (program == "timeout") {
+        size_t j = i + 1;
+        bool durationSeen = false;
+        while (j < words.size()) {
+            const std::string arg = words[j];
+            if (!arg.empty() && arg[0] == '-') {
+                ++j;
+                const std::string lower = detail::lowerAscii(arg);
+                if ((lower == "-k" || lower == "--kill-after" || lower == "-s" || lower == "--signal") && j < words.size()) {
+                    ++j;
+                } else if (lower.rfind("--kill-after=", 0) == 0 || lower.rfind("--signal=", 0) == 0) {
+                    // value attached
+                }
+                continue;
+            }
+            if (!durationSeen) {
+                durationSeen = true;
+                ++j;
+                continue;
+            }
+            appendScriptedCandidatesFromWords(words, j, out);
+            return;
+        }
+        return;
+    }
+
+    if (program == "bash" || program == "sh" || program == "zsh" || program == "pwsh" || program == "powershell") {
+        for (size_t j = i + 1; j < words.size(); ++j) {
+            const std::string w = detail::lowerAscii(words[j]);
+            if (w == "-c" || w == "/c" || w == "-command") {
+                if (j + 1 < words.size()) {
+                    for (const auto& innerSeg : shellSegments(words[j + 1])) {
+                        appendScriptedCandidates(innerSeg, out);
+                    }
+                }
+                return;
+            }
+        }
+        return;
+    }
+
+    auto direct = scriptedWordsFrom(words, start);
+    if (!direct.empty()) out.push_back(std::move(direct));
+}
+
+void appendScriptedCandidates(const std::string& segment, std::vector<std::vector<std::string>>& out) {
+    appendScriptedCandidatesFromWords(shellWords(segment), 0, out);
+}
+
+std::vector<std::string> scriptedWords(const std::string& segment) {
+    std::vector<std::vector<std::string>> candidates;
+    appendScriptedCandidates(segment, candidates);
+    return candidates.empty() ? std::vector<std::string>{} : candidates.front();
 }
 
 // The file a word names, if it looks like one: a bare word with no dot may be a
@@ -1537,12 +1698,14 @@ bool ToolRegistry::scriptedDeclineMatch(const json& args, const std::vector<std:
     }
     if (wanted.empty()) return false;
     for (const auto& segment : shellSegments(args["command"].get<std::string>())) {
-        const std::vector<std::string> candidate = scriptedWords(segment);
-        if (candidate.empty()) continue;
-        for (const auto& entryWords : wanted) {
-            if (entryWords.size() <= candidate.size() &&
-                std::equal(entryWords.begin(), entryWords.end(), candidate.begin())) {
-                return true;
+        std::vector<std::vector<std::string>> candidates;
+        appendScriptedCandidates(segment, candidates);
+        for (const auto& candidate : candidates) {
+            for (const auto& entryWords : wanted) {
+                if (entryWords.size() <= candidate.size() &&
+                    std::equal(entryWords.begin(), entryWords.end(), candidate.begin())) {
+                    return true;
+                }
             }
         }
     }

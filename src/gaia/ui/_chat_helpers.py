@@ -3846,32 +3846,29 @@ def _relayed_ctx_size(proxy, agent_type: str, model_id: str | None) -> int | Non
 def _relayed_scripted_declines(proxy) -> list | None:
     """The eval scripted user's commands for a sidecar that puts matching
     commands to the relay despite pre-approval (#8851), or ``None`` when no
-    script is set or the sidecar lacks the capability (the field is then
-    left out, as older peers require). Checking the script first keeps the
-    capability lookup off every ordinary turn. After a script is cleared,
-    one empty list is sent so a sidecar that still holds the old list clears
-    it.
+    script is active (the field is omitted and the sidecar clears its list).
+    A separately running agent that does not advertise the capability gets a
+    clear error when a non-empty script is requested.
     """
+    from gaia.daemon.sidecars.errors import SidecarError
     from gaia.ui import scripted_user
 
+    commands = scripted_user.declined_commands()
     if not scripted_user.active():
-        if not scripted_user.pending_clear():
-            return None
-        capabilities = getattr(proxy, "capabilities", None)
-        if (
-            not callable(capabilities)
-            or capabilities().get("scripted_declines") is not True
-        ):
-            return None
-        scripted_user.consume_pending_clear()
-        return []
-    capabilities = getattr(proxy, "capabilities", None)
-    if (
-        not callable(capabilities)
-        or capabilities().get("scripted_declines") is not True
-    ):
         return None
-    return scripted_user.declined_commands()
+    capabilities = getattr(proxy, "capabilities", None)
+    supported = (
+        callable(capabilities) and capabilities().get("scripted_declines") is True
+    )
+    if not supported:
+        if commands:
+            raise SidecarError(
+                "scripted_declines is set, but this agent does not support it. "
+                "Use the native gaiacpp agent for scripted-decline eval runs, or "
+                "clear the script."
+            )
+        return None
+    return commands
 
 
 def _dispatch_sidecar_query(
@@ -4352,17 +4349,17 @@ def _dispatch_sidecar_query(
     try:
         scripted_declines = _relayed_scripted_declines(proxy)
     except (SidecarError, requests.exceptions.RequestException) as exc:
-        sse_handler._emit(
-            {
-                "type": "agent_error",
-                "content": (
-                    f"Couldn't ask the {profile.display_name} agent whether it "
-                    f"takes scripted declines, so this turn was stopped: "
-                    f"{plain_error(exc)}. Send the message again; if it keeps "
-                    "failing, restart the agent from its card."
-                ),
-            }
-        )
+        message = plain_error(exc)
+        if isinstance(exc, SidecarError) and "scripted_declines is set" in message:
+            content = message
+        else:
+            content = (
+                f"Couldn't ask the {profile.display_name} agent whether it "
+                f"takes scripted declines, so this turn was stopped: "
+                f"{message}. Send the message again; if it keeps "
+                "failing, restart the agent from its card."
+            )
+        sse_handler._emit({"type": "agent_error", "content": content})
         return
 
     # /query is a strict contract. Older peers get no extra field and no

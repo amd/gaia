@@ -50,6 +50,20 @@ describe('Reply limit in the active model card', () => {
         expect(screen.queryByLabelText('Thinking level')).toBeNull();
     });
 
+    it('keeps hosted thinking usable without suggesting a local sampling retry', async () => {
+        const model = 'fireworks.deepseek-v4p1-flash-1214';
+        mocked.getContextCap.mockResolvedValue({ ...base, cloud_thinking: true });
+        vi.mocked(thinking).getThinkingChoice.mockResolvedValue({
+            model, display_name: 'Flash', options: ['none', 'low', 'high'], chosen: 'high', stale: null,
+        });
+        render(<ContextCap model={model} cloud />);
+        const select = await screen.findByRole('combobox', { name: 'Thinking level' });
+        expect(select).toHaveValue('high');
+        expect(select).toBeEnabled();
+        expect(screen.queryByText(/sampling settings/i)).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+    });
+
     it('saves for the shown model and restores automatic without touching the context cap', async () => {
         mocked.setReplyLimit.mockResolvedValueOnce({ ...base, reply_limit: 65536 }).mockResolvedValueOnce(base);
         render(<ContextCap model="fireworks.some-model" />);

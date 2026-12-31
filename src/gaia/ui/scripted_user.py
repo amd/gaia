@@ -28,9 +28,6 @@ _ledger: Optional[DeniedEffects] = None
 _commands: List[str] = []
 #: Declines left per ledger entry, parallel to ``_ledger.denials``; ``None`` is unlimited.
 _remaining: List[Optional[int]] = []
-# True after a script is cleared, until the relay has sent one empty list to
-# sidecars that may still hold the old one.
-_pending_clear = False
 
 
 def set_declined_commands(
@@ -42,7 +39,7 @@ def set_declined_commands(
     declined. A scenario that denies a command and later changes its mind
     sets it to 1, so the re-asked call reaches the normal approval path.
     """
-    global _ledger, _remaining, _commands, _pending_clear  # pylint: disable=global-statement
+    global _ledger, _remaining, _commands  # pylint: disable=global-statement
     if decline_times is not None and (
         isinstance(decline_times, bool)
         or not isinstance(decline_times, int)
@@ -66,11 +63,9 @@ def set_declined_commands(
                 "Give a shell command such as 'pytest'."
             )
     with _lock:
-        was_active = _ledger is not None
         _ledger = ledger if cleaned else None
         _commands = list(cleaned)
         _remaining = [decline_times] * len(ledger.denials)
-        _pending_clear = was_active and not cleaned
     return cleaned
 
 
@@ -98,21 +93,6 @@ def declined_commands() -> List[str]:
             for command, left in zip(_commands, _remaining)
             if left is None or left > 0
         ]
-
-
-def pending_clear() -> bool:
-    """True when a cleared script still needs one empty list sent to sidecars."""
-    with _lock:
-        return _pending_clear
-
-
-def consume_pending_clear() -> bool:
-    """Consume the post-clear notification; returns whether it was pending."""
-    global _pending_clear  # pylint: disable=global-statement
-    with _lock:
-        pending = _pending_clear
-        _pending_clear = False
-        return pending
 
 
 def _matched_entry(

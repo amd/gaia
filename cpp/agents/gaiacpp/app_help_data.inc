@@ -144,7 +144,7 @@ constexpr SectionEntry kSections[] = {
      "GAIA desktop app \342\200\272 Good to know",
      "A model on your PC is private and costs nothing to run, but it is smaller than the largest cloud models: answers can take longer, and hard tasks may need a second try. The run-mode chip in the message box always says whether chat runs **Local** or in the **Cloud**, and Compare shows two models' answers side by side.\n"
          "\n"
-         "The smaller models GAIA picks for most PCs (Gemma 4 E4B and Qwen3.5) leave out a few heavier features: mail and calendar tools, image creation and data tables. They need the large local model or a cloud model.\n"
+         "The smaller models GAIA picks for most PCs (Gemma 4 E4B and Qwen3.5) leave out a few heavier features, such as helper agents, music and image creation. They can use mail, calendar and data tables, but the large local model or a cloud model does those more reliably. See which models get what.\n"
          "\n"
          "GAIA is only reachable by the desktop app and the browser you opened it in. See Security.",
      "",
@@ -879,7 +879,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "What you can do \342\200\272 Connect and extend \342\200\272 Connectors",
-     "Give GAIA your mail, calendar, files, GitHub or web search. It still asks before it acts for you. Mail and calendar need the large local model or a cloud model.\n"
+     "Give GAIA your mail, calendar, files, GitHub or web search. It still asks before it acts for you. Mail and calendar work best with the large local model or a cloud model.\n"
          "\n"
          "**Good for:** asking about your inbox without opening it. \302\267 Connectors",
      "",
@@ -2480,7 +2480,7 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "| Task | What to check |\n"
          "|---|---|\n"
-         "| Create pictures | On a smaller model, select an image model to enable image creation. |\n"
+         "| Create pictures | Choose a larger chat model. |\n"
          "| Generate music or sound effects | Choose a larger chat model and set up audio generation. |\n"
          "| Read mail | Connect a mailbox and give GAIA read access. |\n"
          "| Install a skill | Use an interactive chat with web access and the skill service available. |\n"
@@ -2573,6 +2573,11 @@ constexpr SectionEntry kSections[] = {
          "sampling settings unchanged. For this model, **Automatic** uses **High**\n"
          "when the native agent builds an interactive web app with tools. Ordinary\n"
          "chat keeps the server's default. Choosing a level yourself takes priority.\n"
+         "\n"
+         "Sampling is available only for local models. If GAIA cannot load a local\n"
+         "model's sampling settings, **Try again** checks for them without changing\n"
+         "your saved choices. If they are still missing, update and restart GAIA,\n"
+         "then reload the app.\n"
          "\n"
          "On Fireworks DeepSeek V4.1 Flash 1214 (Standard and Ultra-fast), **Off**\n"
          "explicitly disables thinking for the main requests. **Low** still allows it.\n"
@@ -3301,7 +3306,7 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "What you've connected is under **Connected**. Other accounts are under **Accounts**; GitHub, Slack, Notion and the rest are under **Tools and services**. To stop using one, open its card and choose **Disconnect**. GAIA asks first, because any saved sign-in or key is deleted and can't be brought back. To pause a tool or service and keep its key, choose **Disable** in the **\342\213\257** menu on its closed card. To pause an account, open its card and switch GAIA off there.\n"
          "\n"
-         "Mail and calendar tools need a model that offers them. The smaller models GAIA picks for most PCs (Gemma 4 E4B and Qwen3.5) don't, so on those GAIA can't read your mail or calendar until you pick the large model or a cloud model.\n"
+         "Mail and calendar work best with the large local model or a cloud model. The smaller models GAIA picks for most PCs (Gemma 4 E4B and Qwen3.5) can use them too, but make more mistakes, so check what they tell you.\n"
          "\n"
          "For Google, the sign-in guide covers both personal Gmail (**External**, with a test user) and Google Workspace accounts in your organization only (**Internal**). See Connectors for each service's setup.",
      "",

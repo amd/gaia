@@ -75,7 +75,7 @@ GAIA offers fewer tools to smaller models such as Gemma 4 E4B and Qwen3.5 4B or 
 
 | Task | What to check |
 |---|---|
-| Create pictures | On a smaller model, select an image model to enable image creation. |
+| Create pictures | Choose a larger chat model. |
 | Generate music or sound effects | Choose a larger chat model and set up audio generation. |
 | Read mail | Connect a mailbox and give GAIA read access. |
 | Install a skill | Use an interactive chat with web access and the skill service available. |
@@ -157,6 +157,11 @@ and **Extra high**. Setting one of these leaves the model name and its
 sampling settings unchanged. For this model, **Automatic** uses **High**
 when the native agent builds an interactive web app with tools. Ordinary
 chat keeps the server's default. Choosing a level yourself takes priority.
+
+Sampling is available only for local models. If GAIA cannot load a local
+model's sampling settings, **Try again** checks for them without changing
+your saved choices. If they are still missing, update and restart GAIA,
+then reload the app.
 
 On Fireworks DeepSeek V4.1 Flash 1214 (Standard and Ultra-fast), **Off**
 explicitly disables thinking for the main requests. **Low** still allows it.

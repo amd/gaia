@@ -12,7 +12,7 @@ description: "One agent for every GAIA app, Send feedback, better document readi
 - GAIA reads past the start of long web pages and doesn't repeat an order it already placed.
 - A crash of the local model server no longer costs you the message or the reply so far.
 - Deleting a memory, goal or message can be undone.
-- 13 contributors merged 357 PRs and closed 163 issues since v0.28.2.
+- 14 contributors merged 372 PRs and closed 172 issues since v0.28.2.
 
 ## Breaking Changes
 
@@ -24,13 +24,14 @@ description: "One agent for every GAIA app, Send feedback, better document readi
 ## What's New
 
 - **Send feedback from the app** — you preview the report first; a screenshot is optional. (PR [#9679](https://github.com/amd/gaia/pull/9679))
+- **Set thinking and sampling for each local model** — in Settings or with `/sampling` in the terminal. (PR [#12176](https://github.com/amd/gaia/pull/12176))
 - **Unfinished messages stay with their chat** — drafts are marked, and long chat and document lists can be searched. (PR [#11594](https://github.com/amd/gaia/pull/11594))
-- **Every answer says what GAIA did for you** — such as "Created automation". (PR [#11577](https://github.com/amd/gaia/pull/11577))
+- **Every answer says what GAIA did for you** (PR [#11577](https://github.com/amd/gaia/pull/11577))
 - **Undo a deleted memory, goal or message** — for 6 seconds after you delete it. (PR [#11621](https://github.com/amd/gaia/pull/11621))
 - **"Always allow" covers the next Python script** — for the rest of that chat. (PR [#11585](https://github.com/amd/gaia/pull/11585))
 - **Connector questions name the connector** — and offer "Always allow" for that tool in this chat. (PR [#11385](https://github.com/amd/gaia/pull/11385))
 - **Quit GAIA with Ctrl+Q or from Settings** — on Windows and Linux. (PR [#11623](https://github.com/amd/gaia/pull/11623))
-- **Use the agent from Python** — `from gaiapy import Session`; see the [guide](/reference/harnesses). (PR [#11111](https://github.com/amd/gaia/pull/11111))
+- **Use the agent from Python** — see the [guide](/reference/harnesses). (PR [#11111](https://github.com/amd/gaia/pull/11111))
 
 ## Bug Fixes
 
@@ -125,6 +126,12 @@ description: "One agent for every GAIA app, Send feedback, better document readi
 - **Settings lists only chats with extra access** — not every ordinary chat. (PR [#12021](https://github.com/amd/gaia/pull/12021))
 - **Temperature shows in the resource strip during sustained CPU use** (PR [#12111](https://github.com/amd/gaia/pull/12111))
 - **`--enable-3d-tools` and `--enable-sd-edit-tools` work in `gaia -p` when media is off in Settings** (PR [#12138](https://github.com/amd/gaia/pull/12138))
+- **The terminal app sends GAIA the steps of earlier turns** — when GAIA runs in the background service, a follow-up question can use what earlier tools returned. (PR [#12064](https://github.com/amd/gaia/pull/12064))
+- **Summaries start where the last one ran** — a weekday summary now covers the weekend on Monday. (PR [#12169](https://github.com/amd/gaia/pull/12169))
+- **Long scheduled answers reach Telegram** — as several messages in order. (PR [#12167](https://github.com/amd/gaia/pull/12167))
+- **Discord reports GitHub activity past the first 100 items** (PR [#12166](https://github.com/amd/gaia/pull/12166))
+- **Ctrl+C during `gaia serve` start-up stops the agent too** — on Linux and macOS, so the next start finds its port free. (PR [#12163](https://github.com/amd/gaia/pull/12163))
+- **A wrong `GAIA_GAIACPP_PATH` is an error** — instead of running a different copy. (PR [#12168](https://github.com/amd/gaia/pull/12168))
 - **Starter skills on the download server keep working with v0.28.2** (PR [#12165](https://github.com/amd/gaia/pull/12165))
 
 ## Contributors
@@ -133,19 +140,20 @@ Thanks to the community members who contributed to this release:
 
 - [@KrishnDhola](https://github.com/KrishnDhola) — equations, footnotes and text boxes in Word files, equations and tables in PowerPoint files, testing of the Word text box and table row fixes, and the report that led to files being read again. (PRs [#11593](https://github.com/amd/gaia/pull/11593), [#11700](https://github.com/amd/gaia/pull/11700), [#11702](https://github.com/amd/gaia/pull/11702), [#11833](https://github.com/amd/gaia/pull/11833), [#11834](https://github.com/amd/gaia/pull/11834), [#11838](https://github.com/amd/gaia/pull/11838), [#11841](https://github.com/amd/gaia/pull/11841), [#11842](https://github.com/amd/gaia/pull/11842))
 - [@tylerbea](https://github.com/tylerbea) — browser fixes: long, frozen and embedded pages, repeated buttons, unsaved changes and purchases that always ask, plus clear messages for empty cloud accounts. (PRs [#11945](https://github.com/amd/gaia/pull/11945), [#11954](https://github.com/amd/gaia/pull/11954), [#11956](https://github.com/amd/gaia/pull/11956), [#11958](https://github.com/amd/gaia/pull/11958), [#11960](https://github.com/amd/gaia/pull/11960), [#11962](https://github.com/amd/gaia/pull/11962), [#11964](https://github.com/amd/gaia/pull/11964), [#12053](https://github.com/amd/gaia/pull/12053))
-- [@bniladridas](https://github.com/bniladridas) — clearer connector questions, a restart note for `gaia config set`, repeated category filters and mailbox state in evals, tests for the API and the Python client, and docs fixes. (PRs [#11385](https://github.com/amd/gaia/pull/11385), [#11725](https://github.com/amd/gaia/pull/11725), [#11683](https://github.com/amd/gaia/pull/11683), [#11689](https://github.com/amd/gaia/pull/11689), [#11718](https://github.com/amd/gaia/pull/11718), [#11721](https://github.com/amd/gaia/pull/11721), [#11828](https://github.com/amd/gaia/pull/11828), [#11829](https://github.com/amd/gaia/pull/11829), [#11911](https://github.com/amd/gaia/pull/11911), [#11914](https://github.com/amd/gaia/pull/11914), [#11929](https://github.com/amd/gaia/pull/11929), [#11930](https://github.com/amd/gaia/pull/11930), [#11932](https://github.com/amd/gaia/pull/11932), [#12112](https://github.com/amd/gaia/pull/12112), [#12113](https://github.com/amd/gaia/pull/12113), [#12114](https://github.com/amd/gaia/pull/12114))
-- [@SynthReaper](https://github.com/SynthReaper) — cancelled work that stops, sign-ins hidden in web and proxy addresses, clear errors for wrong proxy sign-ins and timeout settings, background service and messaging fixes, and safer saving of downloaded programs. (PRs [#11766](https://github.com/amd/gaia/pull/11766), [#11768](https://github.com/amd/gaia/pull/11768), [#11850](https://github.com/amd/gaia/pull/11850), [#11855](https://github.com/amd/gaia/pull/11855), [#11857](https://github.com/amd/gaia/pull/11857), [#11867](https://github.com/amd/gaia/pull/11867), [#11910](https://github.com/amd/gaia/pull/11910), [#11915](https://github.com/amd/gaia/pull/11915), [#11919](https://github.com/amd/gaia/pull/11919), [#12031](https://github.com/amd/gaia/pull/12031), [#12048](https://github.com/amd/gaia/pull/12048), [#12055](https://github.com/amd/gaia/pull/12055), [#12060](https://github.com/amd/gaia/pull/12060), [#12067](https://github.com/amd/gaia/pull/12067), [#12102](https://github.com/amd/gaia/pull/12102), [#12103](https://github.com/amd/gaia/pull/12103), [#12104](https://github.com/amd/gaia/pull/12104))
+- [@bniladridas](https://github.com/bniladridas) — clearer connector questions, a restart note for `gaia config set`, repeated category filters and mailbox state in evals, tests for the API and the Python client, an eval for a changed mind after a refusal, and docs fixes. (PRs [#11385](https://github.com/amd/gaia/pull/11385), [#11725](https://github.com/amd/gaia/pull/11725), [#11683](https://github.com/amd/gaia/pull/11683), [#11689](https://github.com/amd/gaia/pull/11689), [#11718](https://github.com/amd/gaia/pull/11718), [#11721](https://github.com/amd/gaia/pull/11721), [#11828](https://github.com/amd/gaia/pull/11828), [#11829](https://github.com/amd/gaia/pull/11829), [#11911](https://github.com/amd/gaia/pull/11911), [#11914](https://github.com/amd/gaia/pull/11914), [#11929](https://github.com/amd/gaia/pull/11929), [#11930](https://github.com/amd/gaia/pull/11930), [#11932](https://github.com/amd/gaia/pull/11932), [#12112](https://github.com/amd/gaia/pull/12112), [#12113](https://github.com/amd/gaia/pull/12113), [#12114](https://github.com/amd/gaia/pull/12114), [#12151](https://github.com/amd/gaia/pull/12151), [#12174](https://github.com/amd/gaia/pull/12174))
+- [@SynthReaper](https://github.com/SynthReaper) — cancelled work that stops, sign-ins hidden in web and proxy addresses, clear errors for wrong proxy sign-ins and timeout settings, background service and messaging fixes, and safer saving of downloaded programs. (PRs [#11766](https://github.com/amd/gaia/pull/11766), [#11768](https://github.com/amd/gaia/pull/11768), [#11850](https://github.com/amd/gaia/pull/11850), [#11855](https://github.com/amd/gaia/pull/11855), [#11857](https://github.com/amd/gaia/pull/11857), [#11867](https://github.com/amd/gaia/pull/11867), [#11910](https://github.com/amd/gaia/pull/11910), [#11915](https://github.com/amd/gaia/pull/11915), [#11919](https://github.com/amd/gaia/pull/11919), [#12031](https://github.com/amd/gaia/pull/12031), [#12048](https://github.com/amd/gaia/pull/12048), [#12055](https://github.com/amd/gaia/pull/12055), [#12060](https://github.com/amd/gaia/pull/12060), [#12067](https://github.com/amd/gaia/pull/12067), [#12102](https://github.com/amd/gaia/pull/12102), [#12103](https://github.com/amd/gaia/pull/12103), [#12104](https://github.com/amd/gaia/pull/12104), [#12178](https://github.com/amd/gaia/pull/12178))
 - [@miticky-bit](https://github.com/miticky-bit) — headers and footers in Word files. (PR [#11969](https://github.com/amd/gaia/pull/11969))
 - [@kodespire](https://github.com/kodespire) — stopping repeated failing commands. (PR [#12024](https://github.com/amd/gaia/pull/12024))
 - [@theonlychant](https://github.com/theonlychant) — cleared results on long reading jobs. (PR [#11501](https://github.com/amd/gaia/pull/11501))
 - [@jeeva-m-21](https://github.com/jeeva-m-21) — fewer repeated pull request reviews. (PR [#11588](https://github.com/amd/gaia/pull/11588))
-- [@NullLabTests](https://github.com/NullLabTests) — an easier-to-copy build prompt on the website, and media switches for `gaia -p`. (PRs [#11578](https://github.com/amd/gaia/pull/11578), [#12138](https://github.com/amd/gaia/pull/12138))
+- [@NullLabTests](https://github.com/NullLabTests) — an easier-to-copy build prompt on the website, media switches for `gaia -p`, and clearer directions for coding agents that build on GAIA. (PRs [#11578](https://github.com/amd/gaia/pull/11578), [#12138](https://github.com/amd/gaia/pull/12138), [#12134](https://github.com/amd/gaia/pull/12134), [#12135](https://github.com/amd/gaia/pull/12135))
 - [@akshat-lakhera](https://github.com/akshat-lakhera) — installer tests that use an up-to-date release list. (PR [#11853](https://github.com/amd/gaia/pull/11853))
-- [@arsalanghogari](https://github.com/arsalanghogari) — `gaia eval tasks` runs on your saved default model, and skills checked before the install question; a first contribution. (PRs [#11928](https://github.com/amd/gaia/pull/11928), [#12001](https://github.com/amd/gaia/pull/12001))
+- [@arsalanghogari](https://github.com/arsalanghogari) — `gaia eval tasks` runs on your saved default model, skills checked before the install question, and full earlier turns in the terminal app; a first contribution. (PRs [#11928](https://github.com/amd/gaia/pull/11928), [#12001](https://github.com/amd/gaia/pull/12001), [#12064](https://github.com/amd/gaia/pull/12064))
 - [@naslouby-salahe](https://github.com/naslouby-salahe) — which settings apply only to Python agents, in the command-line reference; a first contribution. (PR [#11908](https://github.com/amd/gaia/pull/11908))
+- [@ChinmayShringi](https://github.com/ChinmayShringi) — a corrected file access guide; a first contribution. (PR [#12108](https://github.com/amd/gaia/pull/12108))
 
 ## Full Changelog
 
-**357 commits** since v0.28.2. The PR links above are the changelog.
+**372 commits** since v0.28.2. The PR links above are the changelog.
 
 Full Changelog: [v0.28.2...v0.28.3](https://github.com/amd/gaia/compare/v0.28.2...v0.28.3)

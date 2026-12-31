@@ -62,6 +62,7 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 | `--api-key-env VAR` | A variable name (`GAIA_API_KEY`, then `LEMONADE_API_KEY`) | All | The variable holding the endpoint's key. A named variable that is unset stops the run |
 | `--api-key-header NAME` | An HTTP header name (`Authorization: Bearer <key>`) | All but daemon | Sends the key as `NAME: <key>`, for a gateway that checks a named header such as `api-key`. `""` goes back to Bearer when a settings file names one |
 | `--native-tools MODE` | `auto` (default), `always`, `never` | All, daemon | Whether tools go to the model as OpenAI tool definitions. `auto` asks GAIA's model table, then the server. In the daemon it applies to every chat and turn; unset, `fireworks.*` uses `always` and other models `auto` |
+| `--prompt-size SIZE` | `auto` (default), `short`, `full` | All but `--mcp` and daemon | `short` keeps the safety rules, drops the long working and style guidance, and lists a core of tools; the rest run through `call_tool`. `auto` is short for the small models GAIA picks (Gemma 4 E4B, Qwen3.5 4B and 2B) and in a window under 16384 |
 | `--feature-tier TIER` | `auto` (default), `full`, `compact` | All | `compact` offers fewer tools for a shorter prompt. Env `GAIA_FEATURE_TIER` |
 | `--ctx-size N` | Whole number above 0 ([the size chosen in GAIA](/cpp/gaia-agent#context-size-chosen-in-gaia), else 32768 or the model's own minimum; for a hosted model, such as a `fireworks.` or `amd.` one, the window its catalogue lists, else 131072, capped by `max_context_tokens`) | All | Context window. gaiacpp loads the model at this size only through Lemonade's `/api/v1`. A model already loaded with a larger window keeps it, and gaiacpp uses it up to `max_context_tokens`. On a server you name, one loaded with a smaller window [keeps it too](/cpp/gaia-agent#lemonade-integration) unless you give a larger size here. Env `GAIA_CONTEXT_SIZE` |
 | `--max-tokens N` | Whole number above 0 (model preference or automatic) | All | Maximum output for one model call, including reasoning and tool arguments. See [Reply limits](#reply-limits). Env `GAIA_MAX_TOKENS` |
@@ -291,6 +292,7 @@ Every [`AgentConfig`](/cpp/api-reference) field is accepted too, and each is typ
 | `toolChoice` | `"auto"`, `"required"` | `"auto"` | `tool_choice` sent with native tool calls |
 | `responseMode` | `"conversational"`, `"planning"` | `"conversational"` (`"planning"`) | Reply shape asked for on the text tool protocol |
 | `featureTier` | `"auto"`, `"full"`, `"compact"` | `"auto"` | Tool tier |
+| `promptSize` | `"auto"`, `"short"`, `"full"` | `"auto"` | As `--prompt-size` |
 | `llmRetries` | integer ≥ 0 | 3 by default, 6 for `-p` | Extra tries after a failed model call. An unreachable server or a damaged stream before an answer begins gets at most 3 retries |
 | `maxToolResultChars` | integer ≥ 1000 | 16000 | Longer tool output is clipped; the model reads the rest with `read_tool_output` |
 | `maxHistoryMessages` | integer ≥ 0 | 0 (40) | Message cap between turns; 0 = none. History is fitted to the window either way |
@@ -483,8 +485,11 @@ The tools a model can use depend on its tier, the session, flags, installed skil
 | Files | `file_read`, `file_search`, `list_files` | Free | Always |
 | Files | `analyze_data_file` | Free | With `GAIA_DATA_PYTHON`. Reads a CSV, TSV or XLSX snapshot up to 8 MiB |
 | Files | `file_write`, `file_edit` | Ask | Always |
+| Files | `download_file` | Ask | Interactive chat with web access |
+| Files | `bookmark` | Ask to add or remove | Interactive chat with memory on |
 | Shell | `bash_execute`, `wait_for_condition` | Ask, except a read-only command GAIA can check that names no dot-file | Always |
 | Shell | `get_shell_state`, `reset_shell_session`, `get_system_info` | Free | Always |
+| Shell | `sleep` (up to 300 seconds) | Free | Always |
 | Shell | `env_inspect` (shell, OS, developer tools, and which Python libraries for documents are installed) | Free | Not on the compact tier |
 | Git | `git_status`, `git_diff`, `git_log`, `git_show` | Ask if the repository's settings name a program to run or can't be read | Not on the compact tier |
 | Web | `web_search` | Free | Not with `--no-web`, `--bare` |
@@ -495,7 +500,15 @@ The tools a model can use depend on its tier, the session, flags, installed skil
 | Browser pane | `browser_snapshot` | Ask for a site you haven't allowed | Saved Agent UI chats with a browser pane |
 | Browser pane | `browser_browse`, `browser_click`, `browser_type` | Ask unless a site approval covers the action | Saved Agent UI chats with a browser pane |
 | Browser pane | `browser_upload` | Ask each time | Saved Agent UI chats with a browser pane |
+| Separate browser | `browser_login` | Ask | Interactive chat without a pane, with `GAIA_BROWSER_PYTHON` |
+| Separate browser | `browser_sessions` | Free | Same as `browser_login` |
 | Documents | `index_document`, `query_documents`, `list_indexed_documents` | Free | Not with `--no-documents`, `--bare` |
+| Documents | `summarize_document` | Free | Interactive chat; not with `--no-documents`, `--bare` |
+| Documents | `add_watch_directory` | Ask each time | Interactive chat; not with `--no-documents`, `--bare` |
+| Documentation | `search_documentation` | Follows the connector's rules | With the [Context7 connector](/reference/harnesses#library-documentation) and web access |
+| Mail | `check_mailbox_access`, `list_connected_mailboxes`, `list_mail_folders`, `list_inbox`, `search_email`, `read_email`, `get_thread`, `list_waiting_on_you` | Free, within the read access you gave | With `GAIA_MAIL_PYTHON`; not with `--no-web` or in messaging apps |
+| Tables | `list_tables`, `query_data` | Free | [Temporary tables](/reference/harnesses#temporary-tables) always, saved ones in interactive chats with memory on |
+| Tables | `create_table`, `insert_data`, `drop_table` | Ask for a saved table | Same as `list_tables` |
 | Code | `index_codebase`, `search_code`, `get_index_status`, `clear_code_index` | Free | Not with `--no-documents`, `--bare`, or on the compact tier |
 | Memory | `remember`, `recall`, `search_past_conversations` | Free | Not with `--no-memory`, `--bare` |
 | Memory | `forget`, `forget_everything` | Ask, unless your own message asked for the change | Not with `--no-memory`, `--bare` |
@@ -504,15 +517,18 @@ The tools a model can use depend on its tier, the session, flags, installed skil
 | Automations | `create_automation`, `edit_automation`, `pause_automation`, `resume_automation`, `remove_automation` | Ask, never "always" | Always |
 | Learning | `list_skill_suggestions` | Free | With `--learning` or `GAIA_LEARNING=1` on the full tier, with skills, learned corrections and non-private memory enabled |
 | Learning | `review_skill_suggestion`, `dismiss_skill_suggestion`, `undo_skill_changes` | Ask each time | Same as `list_skill_suggestions` |
+| Learning | `remember_skill_lesson` | Free; saving it asks through `review_skill_suggestion` | Same as `list_skill_suggestions` |
 | Skills | `search_skill_hub` | Free | Interactive chat with the skill service and web access |
 | Skills | `capture_skill`, `install_skill`, `remove_skill` | Ask each time | Interactive chat with the skill service. Hub installs and URL capture need web access |
 | Skills | `list_skills`, `skill_status`, `load_skill`, `unload_skill` | Free | When a skill is installed; not with `--no-skills`, `--bare` |
+| Skills | `run_skill_tool` (runs a loaded skill's own tool) | Ask, unless a built-in skill's tool only reads | Interactive chat with `GAIA_SKILL_PYTHON` |
 | Images | `analyze_image` | Free | Not with `--no-vision`, `--bare` |
 | Desktop | `read_clipboard`, `write_clipboard`, `list_windows`, `notify_desktop` | Ask, with "always" | Interactive, non-API stdio and persistent Agent UI sessions, subject to desktop support |
 | Images | `take_screenshot` | Ask | Only with `--screenshots` |
 | Images | `generate_image` (uses [GAIA's saved `image_model`](/cpp/gaia-agent#audio-and-image-generation) or `SDXL-Turbo` unless overridden) | Ask only when `output_path` is set | Full tier without `--no-media`. On compact models, also use `--image-model` or set `imageModel` in the settings file |
 | Images | `list_sd_models`, `get_generation_history` | Free | Same as `generate_image` |
 | Images | `edit_image`, `upscale_image` | Ask each time | With `--enable-sd-edit-tools` and image generation enabled. Each operation reads the source and saves new PNG files. |
+| Images | `generate_3d_model` | Ask each time | With `--enable-3d-tools` and image generation enabled |
 | Audio | `list_audio_generation_models` | Free | Full tier without `--no-media` |
 | Dictation | `dictate_document` | Ask before reading | Windows and Linux without `--no-media`. Reads text, PDF or Office documents. [Listening mode](/reference/harnesses#speech-recordings) uses the configured chat model and saves a script. |
 | Speech | `text_to_speech` | Ask before saving a copy | Windows and Linux without `--no-media`. Uses downloaded Kokoro on a loopback Lemonade server. Returns a WAV by default or MP3 for a new `.mp3` output path. |
@@ -529,6 +545,9 @@ The tools a model can use depend on its tier, the session, flags, installed skil
 | Other | `app_help` (answers questions about the GAIA app from its guides, compiled in) | Free | Always |
 | Other | `set_loop_state` | Free; refused outside a background goal run | Always |
 | Other | `update_plan` (the step list the app shows over a multi-step task) | Free | In the Agent UI and the TUI (`--stdio`) |
+| Other | `request_user_input` (asks you a question) | Free | In the Agent UI and the TUI (`--stdio`) |
+| Developer mode | `engineering_status`, `gaia_fix_status` | Free | [Developer mode](/reference/harnesses#developer-mode) on, with its supported model |
+| Developer mode | `share_engineering_context`, `append_engineering_context`, `revoke_engineering_context`, `approve_engineering_code`, `open_engineering_app`, `start_gaia_fix` | Ask each time | Same as `engineering_status` |
 | MCP | `mcp_<server>_<tool>` | Ask, unless the server marks the tool read-only or `alwaysAllow` lists it | With servers from `--mcp-config` (or `mcpConfig`), else the ones [connected in GAIA](/cpp/gaia-agent#mcp-servers). `serve` and `--mcp` use only the first |
 | MCP | `list_mcp_resources`, `read_mcp_resource` | Free | When a connected server offers resources |
 | MCP | `list_mcp_prompts`, `get_mcp_prompt` | Free | When a connected server offers prompts |

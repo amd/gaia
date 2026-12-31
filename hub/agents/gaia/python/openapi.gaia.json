@@ -951,7 +951,7 @@
                 "type": "null"
               }
             ],
-            "description": "Eval-only: shell commands the host's scripted user will decline. Matching calls are put to the host despite pre-approval. Needs the scripted_declines capability.",
+            "description": "Eval-only: shell commands the host's scripted user will decline. Matching calls are put to the host despite pre-approval. A missing or null field clears the current chat's script. Needs the scripted_declines capability.",
             "title": "Scripted Declines"
           },
           "session_id": {
