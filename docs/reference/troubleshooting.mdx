@@ -596,6 +596,14 @@ error. To run the chat model in the cloud instead, see
     happening.
   </Accordion>
 
+  <Accordion title="The model lost coherence" icon="shuffle">
+    A model can drift into a long chain of unrelated words, most often in a long answer.
+    GAIA stops the reply once about 200 such words arrive in a row, removes them from the
+    chat and ends the turn. Send your message again, or pick another model if it keeps
+    happening. If you asked for more than 200 words with only spaces between them, such as
+    a word list, ask for one per line or with commas: GAIA can't tell the two apart.
+  </Accordion>
+
   <Accordion title="Wrong model version installed" icon="code-branch">
     Force re-download to get the latest version:
     ```bash

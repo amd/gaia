@@ -1941,6 +1941,81 @@ TEST(AgentStreaming, ThreeFloodsInARowEndTheTurn) {
     EXPECT_EQ(mock.requestCount(), 3);
 }
 
+namespace {
+// Different words with only spaces between them, as a model that has lost coherence writes (#3735).
+std::string wordSalad(int words) {
+    std::string out;
+    for (int i = 0; i < words; ++i) {
+        out += std::string("word") + static_cast<char>('a' + i / 26 % 26) + static_cast<char>('a' + i % 26) + " ";
+    }
+    return out;
+}
+
+// The answer text a chat has on screen.
+struct ShownText : SilentConsole {
+    void printStreamToken(const std::string& token) override {
+        text += token;
+        longest = std::max(longest, text.size());
+    }
+    void printAnswerRetracted(const std::string&) override { text.clear(); }
+    std::string text;
+    size_t longest = 0;
+};
+}  // namespace
+
+TEST(AgentStreaming, AReplyOfUnrelatedWordsIsStoppedAndNotRetried) {
+    for (const bool headless : {false, true}) {
+        bench::MockLlmServer mock;
+        mock.enableSseStreaming(true);
+        std::string salad = wordSalad(600);
+        for (int i = 0; i < 3; ++i) salad += salad.substr(0, 4200);
+        std::string reply;
+        for (size_t i = 0; i < salad.size(); i += 40) {
+            reply += "data: " + delta({{"content", salad.substr(i, 40)}}).dump() + "\n\n";
+        }
+        mock.pushPacedSseStream(reply + "data: [DONE]\n\n", 20);  // over 8 seconds to the end
+        mock.pushSseStream(sse({delta({{"content", "The answer is 4."}}, "stop")}));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.streaming = true;
+        cfg.headless = headless;
+        cfg.llmRetries = 3;
+        ResilienceAgent agent(cfg);
+        auto console = std::make_unique<ShownText>();
+        const ShownText& screen = *console;
+        agent.setOutputHandler(std::move(console));
+        agent.initForTest();
+        const auto started = std::chrono::steady_clock::now();
+        const json r = agent.processQuery("go");
+        EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::seconds(5)) << "the rest is not waited for";
+
+        EXPECT_GT(screen.longest, 0u);
+        EXPECT_LE(screen.longest, 1400u) << "stopped within the first 200 words";
+        EXPECT_EQ(screen.text, "") << "the words already shown are taken back";
+        EXPECT_EQ(mock.requestCount(), 1) << "asking again would hide that the model can't do this";
+        EXPECT_EQ(r["status"], "error") << r.dump();
+        EXPECT_EQ(r["result"], "The model lost coherence and its answer turned into unrelated words, so GAIA stopped "
+                               "it. Send your message again, or try another model.");
+        EXPECT_GT(r["usage"]["completion_tokens"], 300) << "the words sent before the stop are counted";
+        EXPECT_FALSE(r.contains("reply_cut")) << "none of the text is kept: " << r.dump();
+
+        EXPECT_EQ(agent.processQuery("again")["result"], "The answer is 4.");
+        EXPECT_EQ(mock.receivedBodies().back().find("wordab"), std::string::npos);
+    }
+}
+
+TEST(AgentResilience, AWholeReplyOfUnrelatedWordsIsRefusedToo) {
+    bench::MockLlmServer mock;
+    mock.pushResponses(answer(wordSalad(300)), 4);
+    AgentConfig cfg = cfgFor(mock);
+    cfg.llmRetries = 3;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const json r = agent.processQuery("go");
+    EXPECT_EQ(mock.requestCount(), 1);
+    EXPECT_EQ(r["status"], "error") << r.dump();
+    EXPECT_NE(r["result"].get<std::string>().find("lost coherence"), std::string::npos) << r.dump();
+}
+
 TEST(AgentStreaming, AStreamedCallTimesItsFirstWord) {
     bench::MockLlmServer mock;
     mock.enableSseStreaming(true);
@@ -5593,6 +5668,21 @@ protected:
     }
 };
 }  // namespace
+
+TEST(AgentHeadlessChecks, AnAnswerWhoseCheckTurnsIntoUnrelatedWordsIsKept) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "add", R"({"a":1})"));
+    mock.pushResponse(answerReply("Done, the total is 42."));
+    mock.pushResponses(answerReply(wordSalad(300)), 3);
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const json r = agent.processQuery("fix it");
+    EXPECT_EQ(r["result"], "Done, the total is 42.") << r.dump();
+    EXPECT_EQ(r["status"], "success") << r.dump();
+    EXPECT_EQ(mock.requestCount(), 3);
+}
 
 // From DeepSWE: all five failures ended "success" with tests still failing. Unattended, the first
 // answer of a turn that did work goes back once, to be checked against the task.

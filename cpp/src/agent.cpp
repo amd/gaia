@@ -33,6 +33,7 @@
 #include "think_tags.h"
 #include "tool_limits.h"
 #include "visible_file_reads.h"
+#include "word_salad.h"
 
 #include <algorithm>
 #include <cctype>
@@ -857,6 +858,15 @@ struct ReasoningBudgetSpent : std::runtime_error {
     UsageStats usage;  // what the stopped request cost: the server's count, or an estimate
 };
 
+/// A reply that turned into a chain of unrelated words. Not retried: the model is what failed.
+struct IncoherentReply : std::runtime_error {
+    explicit IncoherentReply(const UsageStats& usage)
+        : std::runtime_error("The model lost coherence and its answer turned into unrelated words, so GAIA "
+                             "stopped it. Send your message again, or try another model."),
+          usage(usage) {}
+    UsageStats usage;
+};
+
 /// The last `keep` bytes of `text` or fewer, from a line start when one is near, never inside a
 /// UTF-8 character.
 std::string reasoningTail(const std::string& text, size_t keep) {
@@ -1361,6 +1371,7 @@ std::string failureForLog(const std::exception& e) {
     if (dynamic_cast<const PartialStreamError*>(&e)) return "the reply broke off part-way";
     if (dynamic_cast<const ToolCallFlood*>(&e)) return "the reply had too many tool calls";
     if (dynamic_cast<const EmptyLlmReply*>(&e)) return "the reply was empty";
+    if (dynamic_cast<const IncoherentReply*>(&e)) return "the reply was unrelated words";
     if (dynamic_cast<const UnreadableLlmReply*>(&e)) return "the reply could not be read";
     if (dynamic_cast<const ReplyLimitReached*>(&e)) return "the reply reached its token limit";
     if (dynamic_cast<const TimeLimitReached*>(&e)) return "the time limit was reached";
@@ -1742,6 +1753,8 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         // A server that leaves the thinking in the reply text, inside <think> tags, gets the same progress.
         bool inThink = false;
         std::string heldTag;
+        detail::WordSaladCheck salad;
+        bool incoherent = false;
         // A file being written shows as it grows rather than only once it is saved.
         bool draftShown = false;
         ToolDraftReporter drafts(
@@ -1782,19 +1795,31 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             about.peakContextTokens = about.totalTokens;
             return about;
         };
+        const auto refuseIncoherent = [&] {
+            if (!incoherent || cancelRequested()) return;
+            console_->printStreamEnd();
+            console_->printAnswerRetracted("The model lost coherence, so its answer was stopped");
+            reasonedBytes += accumulated.size();  // the estimate counts the words sent too
+            throw IncoherentReply(stoppedUsage(summarizeStream(rawResponse).usage));
+        };
         lemonade_.setMaxToolCallsPerReply(nativeTools ? kMaxStreamedToolCallsPerReply : 0);
         StreamSummary toolSummary;
         try {
             rawResponse = lemonade_.chatCompletionsStreaming(
                 requestBody,
-                [this, &accumulated, &inThink, &heldTag, &countReasoning](const std::string& token) {
+                [this, &accumulated, &inThink, &heldTag, &countReasoning, &salad, &incoherent](const std::string& token) {
                     if (!firstPieceAt_) firstPieceAt_ = std::chrono::steady_clock::now();
                     // Answer text in the same network chunk as the reasoning that passed the budget:
                     // the reply has begun, so it is not stopped.
                     reasoningStopped_ = false;
                     accumulated += token;
-                    const std::string thought = detail::splitThinkTags(token, inThink, heldTag).inside;
-                    if (!thought.empty()) countReasoning(thought);
+                    const auto parts = detail::splitThinkTags(token, inThink, heldTag);
+                    if (!parts.inside.empty()) countReasoning(parts.inside);
+                    incoherent = salad.add(parts.outside);
+                    if (incoherent) {
+                        reasoningStopped_ = true;  // ends the stream
+                        return;
+                    }
                     console_->printStreamToken(token);
                 },
                 streamedToolCalls,
@@ -1806,6 +1831,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                 validateStreamedToolCalls(streamedToolCalls, toolSummary.usage);
             }
         } catch (const std::exception& e) {
+            refuseIncoherent();
             auto shown = stripReasoning(accumulated);
             const bool visible = draftShown || !shown.empty();
             replyBegan_ = acted || visible;
@@ -1850,6 +1876,8 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                                    "Check the connection to the model server, then send your message again.",
                 accumulated, dropped.empty() ? replyCutCause(e, cfg.baseUrl) : dropped, !dropped.empty(), usage);
         }
+
+        refuseIncoherent();
 
         // The whole stream may arrive before the stop is seen. Past the budget with no answer and no
         // tool call is a runaway think all the same; with either, the reply stands.
@@ -2647,6 +2675,7 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                     "... repeated), so the server's copy of the model is in a bad state. Unload and reload the "
                     "model in Lemonade, then try again.");
             }
+            if (detail::WordSaladCheck().add(r.content)) throw IncoherentReply(r.usage);
             return r;
         } catch (const std::exception& e) {
             if (cancelRequested() || dynamic_cast<const TimeLimitReached*>(&e)) throw;
@@ -2662,6 +2691,10 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                 cut.usage = spent->usage;
                 if (traceReplies_) cut.tracedReasoning = lastReasoning_;
                 return cut;
+            }
+            if (const auto* incoherent = dynamic_cast<const IncoherentReply*>(&e)) {
+                countDiscarded(incoherent->usage);
+                throw;
             }
             if (const auto* limit = dynamic_cast<const ReplyLimitReached*>(&e);
                 limit && windowFull(limit->usage) && freeRoom()) {
@@ -6469,7 +6502,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         // establish that the user's message is too big for the requested window.
         const bool loadFailed = dynamic_cast<const WindowLoadFailed*>(&e) != nullptr;
         contextFull = !loadFailed && dynamic_cast<const ContextWindowFull*>(&e) != nullptr;
-        saidPlainly = loadFailed || dynamic_cast<const ModelNotListed*>(&e) || dynamic_cast<const ProviderRefusal*>(&e);
+        saidPlainly = loadFailed || dynamic_cast<const ModelNotListed*>(&e) || dynamic_cast<const ProviderRefusal*>(&e) ||
+                      dynamic_cast<const IncoherentReply*>(&e);
     };
     std::string droppedBy;  // providerDropCause of that failure, "" for any other
     bool serverStopped = false;   // localEngineDied of that failure
@@ -7228,6 +7262,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                     messages.push_back(std::move(kept));
                 }
                 if (askForCorrectedCall(e.what())) continue;
+                break;
+            }
+            if (dynamic_cast<const IncoherentReply*>(&e) && !answerBeforeCheck.empty()) {
+                keepCheckedAnswer();
                 break;
             }
             // A streamed reply that thought to the reply limit with someone watching: once more

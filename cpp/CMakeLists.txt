@@ -741,6 +741,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_utf8.cpp
         tests/test_retry_after.cpp
         tests/test_think_tags.cpp
+        tests/test_word_salad.cpp
         tests/test_mcp_client.cpp
         tests/test_mcp_registry.cpp
         tests/test_mcp_stdio_server.cpp
