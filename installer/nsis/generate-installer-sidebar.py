@@ -42,7 +42,7 @@ GLOW_COLOR = (70, 80, 130)                # cool purple-blue glow
 TITLE_COLOR = (232, 232, 240)             # --text-primary
 SUBTITLE_COLOR = (152, 152, 176)          # --text-secondary
 TAGLINE_COLOR = (133, 133, 160)           # --text-muted
-ACCENT_COLOR = (237, 28, 36)              # --amd-red
+ACCENT_COLOR = (217, 183, 124)            # brass
 WORDMARK_COLOR = (120, 120, 145)          # muted brand mark
 
 
@@ -208,7 +208,7 @@ def main() -> None:
         fill=SUBTITLE_COLOR,
     )
 
-    # AMD red accent line — a thin horizontal rule below the subtitle.
+    # Accent line: a thin horizontal rule below the subtitle.
     accent_y = sub_y + 24
     accent_w = 24
     accent_x0 = (WIDTH - accent_w) // 2
