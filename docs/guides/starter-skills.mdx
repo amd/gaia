@@ -58,9 +58,10 @@ newest version (`<name>@<range>` pins one). To remove one, run
 
 Starting with v0.28.3, if a skill needs a newer GAIA, the installer asks you
 to update GAIA first. Even `--force` keeps your installed copy and its lock
-record intact. For v0.28.2 users, the hub keeps the last compatible versions
-of `log-triage`, `report-from-sources`, `send-email` and `slide-decks`.
-Update GAIA to get the newer built-in copies.
+record intact. For v0.28.2 users, the hub keeps the earlier versions of
+`data-explore`, `log-triage`, `report-from-sources`, `send-email` and
+`slide-decks`. Update GAIA to get the newer built-in copies. The native
+agent needs v0.28.3 to run the table tools used by `data-explore`.
 
 You can also ask the GAIA agent in chat: "find a skill that does X and install
 it". It searches the hub (`search_skill_hub`) and installs (`install_skill`), but

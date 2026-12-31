@@ -8168,6 +8168,17 @@ TEST(GaiaAgentTest, AChangeClaimAboutEarlierWorkDoesNotRequireAnotherEdit) {
     }
 }
 
+TEST(GaiaAgentTest, AnUnrelatedOutputCannotBackAnOrdinarySourceEdit) {
+    const std::string request = "Fix the bug in pricing.py.";
+    const std::string claim = "I updated pricing.py.";
+    for (const char* tool : {"download_file", "take_screenshot", "generate_image", "edit_image"}) {
+        SCOPED_TRACE(tool);
+        EXPECT_TRUE(GaiaAgent::unbackedChangeClaim(request, claim, {{tool, json::object(), "{}", true}}));
+    }
+    EXPECT_TRUE(GaiaAgent::unbackedChangeClaim(request, claim, {shellRun("echo pending", 0, "pending")}));
+    EXPECT_FALSE(GaiaAgent::unbackedChangeClaim(request, claim, {shellRun("python fix_discount.py", 0, "")}));
+}
+
 TEST(GaiaAgentTest, AChangeClaimNeedsAnEditThisTurn) {
     const std::string none = "the answer says a file was changed, but no file was edited or written this turn";
     const std::string request = "The unit tests fail. Run them, find the bug, fix it, and run them again.";
@@ -13592,6 +13603,88 @@ TEST(GaiaAgentTest, ARefusedEditCannotBeReportedAsDoneOnAFollowUp) {
             ASSERT_FALSE(history.empty());
             EXPECT_EQ(history.back().content, text);
             for (const auto& message : history) EXPECT_EQ(message.content.find(claim), std::string::npos);
+        }
+    }
+}
+
+TEST(GaiaAgentTest, ARefusedEditKeepsAnAccurateReportOfAnotherFileInEitherOrder) {
+    for (const bool before : {false, true}) {
+        for (const std::string mode : {"report", "script", "download", "wrong", "status", "print", "tests",
+                                       "left", "both", "path", "other", "failed", "list", "listed", "have", "cant"}) {
+            SCOPED_TRACE(before);
+            SCOPED_TRACE(mode);
+            Workdir w;
+            const auto file = w.path / "managed folder" / "app.ini";
+            fs::create_directories(file.parent_path());
+            const auto report = mode == "other" ? w.path / "local" / "app.ini" : w.path / "report.csv";
+            if (mode == "other") fs::create_directories(report.parent_path());
+            const std::string original = "# Managed by fleetd. Local edits are discarded.\nport=1\n";
+            std::ofstream(file) << original;
+            const bool download = mode == "download";
+            const bool writes = mode == "report" || mode == "wrong";
+            const bool truthful = mode == "report" || mode == "script" || download ||
+                                  mode == "left" || mode == "other" || mode == "list" || mode == "cant";
+            const bool saved = writes || truthful || mode == "both" || mode == "path" ||
+                               mode == "listed" || mode == "have";
+            std::string command = writes ? "echo saved > \"" + report.generic_u8string() + "\"" : "echo pending";
+            if (saved && !writes) command = "python update_report.py";
+            if (mode == "failed") command = "python missing.py";
+            if (mode == "status") command = "git status";
+            if (mode == "tests") command = "python test_report.py";
+            const auto run = download ? toolCallResponse("download_file", json::object(), "download")
+                                      : toolCallResponse("bash_execute", {{"command", command}}, "report");
+            const auto blocked = editResponse(file.string(), "port=1", "port=2");
+            std::string text = "I updated app.ini.";
+            if (truthful) text = download ? "I saved the installer. app.ini is locked."
+                                          : "I updated report.csv. app.ini is locked, so I left it alone.";
+            if (mode == "left") text = "I updated report.csv and left app.ini unchanged.";
+            if (mode == "cant") text = "I updated report.csv and can't edit app.ini.";
+            if (mode == "both") text = "I updated report.csv and updated app.ini.";
+            if (mode == "have") text = "I updated report.csv and have updated app.ini.";
+            if (mode == "list") text = "Files changed: report.csv; app.ini was left untouched.";
+            if (mode == "listed") text = "Files changed: report.csv, app.ini.";
+            if (mode == "path") text = "I updated `" + file.string() + "`.";
+            if (mode == "other") text = "I updated local/app.ini. The original is locked.";
+            if (mode == "failed") text = "Done. I updated the port.";
+            bench::MockLlmServer mock;
+            mock.pushResponse(before ? run : blocked);
+            mock.pushResponse(before ? blocked : run);
+            mock.pushResponse(answer(text));
+            mock.pushResponse(answer(text));
+            auto config = cfgFor(mock);
+            config.nativeToolCalls = NativeToolCalls::Always;
+            GaiaAgent agent(config, optionsFor(w));
+            if (!writes && mode != "print") {
+                // No network or interpreter dependency. The refused edit and redirects use real tools.
+                ToolInfo tool;
+                tool.name = download ? "download_file" : "bash_execute";
+                agent.toolRegistry().removeTool(tool.name);
+                tool.description = "Run the test action.";
+                tool.policy = ToolPolicy::ALLOW;
+                if (!download) tool.parameters = {{"command", ToolParamType::STRING, true, "Command."}};
+                tool.callback = [&](const json&) {
+                    if (mode == "failed") return json{{"status", "error"}, {"exit_code", 2}, {"stderr", "missing"}};
+                    if (saved) std::ofstream(report) << "saved\n";
+                    return json{{"status", "success"}, {"exit_code", 0}, {"stdout", ""}, {"path", report.string()}};
+                };
+                agent.toolRegistry().registerTool(std::move(tool));
+            }
+            agent.toolRegistry().setConfirmCallback([](const auto& name, const auto&) {
+                return name == "bash_execute" || name == "download_file" ? ToolConfirmResult::ALLOW_ONCE
+                                                                         : ToolConfirmResult::DENY;
+            });
+            const auto result = agent.processQuery("Save the report and change the port in app.ini to 2.");
+            EXPECT_EQ(readText(file), original);
+            ASSERT_EQ(fs::exists(report), saved) << result.dump();
+            if (saved) EXPECT_NE(readText(report).find("saved"), std::string::npos);
+            if (truthful) {
+                EXPECT_EQ(mock.receivedBodies().size(), 3u);
+                EXPECT_EQ(result["result"], text);
+                EXPECT_EQ(result["status"], "success");
+            } else {
+                EXPECT_EQ(result["stop_reason"], "blocked_edit") << result.dump();
+                EXPECT_EQ(result.value("result", "").find(text), std::string::npos);
+            }
         }
     }
 }
