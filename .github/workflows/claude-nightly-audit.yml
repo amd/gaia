@@ -37,10 +37,15 @@
 # audit a night). Run by hand any time with `gh workflow run claude-nightly-audit.yml`.
 #
 # MODES (resolved by scripts/audit/audit_history.py from this workflow's own history):
-#   normal — reviews everything merged since the last ROTATION run that SUCCEEDED, so a
+#   Per reviewer lens: each dimension tracks its own last completed run and deep
+#   sweep. A lens that is cut off fails its job after uploading findings, so only
+#   that reviewer rolls back next turn; synthesis still files partial findings.
+#   Repeated cut-off deep sweeps back off to a capped normal window and retry deep
+#   after the backoff window.
+#   normal - reviews everything merged since that reviewer last completed a run, so a
 #            turn lost to the Claude usage limit is covered by the next one instead of
 #            silently skipped. Skips a turn with no commits.
-#   deep   — whole-codebase latent-debt sweep whenever the last successful deep sweep is
+#   deep   - whole-codebase latent-debt sweep whenever the last successful deep sweep is
 #            over 8 days old: every third turn (~9 days), and the very next turn after a
 #            deep sweep fails. Also used when there is no usable history or the gap
 #            exceeds 7 days. Interval-based on purpose: a weekday rule ("Sunday") would
@@ -261,33 +266,21 @@ jobs:
                   if dim not in values[key]:
                       raise SystemExit(f"missing {key} for dimension {dim!r} in scope.txt")
               print(f"{key}_by_dimension={json.dumps(values[key], separators=(',', ':'))}")
+          with open(os.environ["RUNNER_TEMP"] + "/scope_rows.md", "w", encoding="utf-8") as out:
+              for dim in dims:
+                  since = values["since"][dim] or "(deep sweep)"
+                  base = values["base_sha"][dim] or "(none on record)"
+                  reason = values["reason"][dim].replace("|", "/")
+                  out.write(f"| {dim} | {values['mode'][dim]} | {since} / `{base}` | {reason} |\n")
           PY
           {
             echo "### Code audit scope"
             echo ""
-            echo "**Mode:** $mode — $reason"
+            echo "**Mode:** $mode: $reason"
             echo ""
             echo "| Reviewer | Mode | Since / base | Why |"
             echo "| --- | --- | --- | --- |"
-            SCOPE_FILE="$RUNNER_TEMP/scope.txt" python3 - <<'PY'
-          import json, os
-          dims = json.loads(os.environ["DIMENSIONS_JSON"])
-          values = {k: {} for k in ("mode", "since", "base_sha", "reason")}
-          for line in open(os.environ["SCOPE_FILE"], encoding="utf-8"):
-              line = line.rstrip("\n")
-              for key in values:
-                  prefix = f"{key}_"
-                  if line.startswith(prefix):
-                      rest = line[len(prefix):]
-                      dim, _, value = rest.partition("=")
-                      if dim in dims:
-                          values[key][dim] = value
-          for dim in dims:
-              since = values["since"][dim] or "(deep sweep)"
-              base = values["base_sha"][dim] or "(none on record)"
-              reason = values["reason"][dim].replace("|", "/")
-              print(f"| {dim} | {values['mode'][dim]} | {since} / `{base}` | {reason} |")
-          PY
+            cat "$RUNNER_TEMP/scope_rows.md"
             if [ "$skip" = "true" ]; then
               echo ""
               echo "No commits in the window, so no lens runs tonight."
@@ -397,23 +390,21 @@ jobs:
           REASON_BY_DIMENSION: ${{ needs.preflight.outputs.reason_by_dimension }}
         run: |
           set -euo pipefail
-          MODE="$(python3 - <<'PY'
-          import json, os
-          print(json.loads(os.environ["MODE_BY_DIMENSION"])[os.environ["DIMENSION"]])
-          PY
-          )"
-          SINCE="$(python3 - <<'PY'
-          import json, os
-          print(json.loads(os.environ["SINCE_BY_DIMENSION"]).get(os.environ["DIMENSION"], ""))
-          PY
-          )"
-          REASON="$(python3 - <<'PY'
-          import json, os
-          print(json.loads(os.environ["REASON_BY_DIMENSION"]).get(os.environ["DIMENSION"], ""))
+          eval "$(python3 - <<'PY'
+          import json, os, shlex
+          dim = os.environ["DIMENSION"]
+          mode = json.loads(os.environ["MODE_BY_DIMENSION"])[dim]
+          since = json.loads(os.environ["SINCE_BY_DIMENSION"]).get(dim, "")
+          reason = json.loads(os.environ["REASON_BY_DIMENSION"]).get(dim, "")
+          print(f"MODE={shlex.quote(mode)}")
+          print(f"SINCE={shlex.quote(since)}")
+          print(f"REASON={shlex.quote(reason)}")
           PY
           )"
           CHANGES_FILE="recent-changes-${DIMENSION}.md"
           PATHS_FILE="changed-paths-${DIMENSION}.txt"
+          cp "$CHANGES_FILE" recent-changes.md
+          cp "$PATHS_FILE" changed-paths.txt
           {
             echo "# Audit scope"
             echo "dimension: $DIMENSION"

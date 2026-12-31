@@ -848,3 +848,12 @@ def test_a_cutoff_lens_fails_after_uploading_its_findings(nightly: dict):
     run = str(verify.get("run", ""))
     assert '"complete"' in run
     assert "findings-${{ matrix.dimension }}.json" in run
+
+
+def test_audit_scope_copies_dimension_recent_changes_for_shared_checklist(
+    nightly: dict,
+):
+    scope = [s for s in _steps(nightly) if s.get("name") == "Build audit scope"][0]
+    run = str(scope.get("run", ""))
+    assert 'cp "$CHANGES_FILE" recent-changes.md' in run
+    assert 'cp "$PATHS_FILE" changed-paths.txt' in run

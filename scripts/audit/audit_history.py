@@ -16,7 +16,9 @@ Both decisions now come from the workflow's own run history:
   ``--dimensions`` the window is resolved per lens reviewer instead: each
   reviewer is judged by its own matrix job (and that run's ``synthesize``), so
   one reviewer cut off by its turn ceiling rolls back alone instead of
-  skipping the changes it never reached for every reviewer.
+  skipping the changes it never reached for every reviewer. A reviewer that is
+  cut off repeatedly backs off deep sweeps to a normal window capped at seven
+  days, then retries deep after the backoff window.
 * ``rotate`` — the doc walkthrough walks the guides walked least recently, so a
   guide skipped by a failed night is first in line on the next one. Each guide is
   judged by its own matrix job, so one guide that keeps failing neither stops the
@@ -387,6 +389,31 @@ def _window_from_record(
     """One reviewer's window from its record, mirroring resolve_window's branches."""
     completed_at = record["completed_at"]
     base_sha = record["completed_sha"] or ""
+    failures = int(record.get("failures") or 0)
+    last_attempt = record.get("last_attempt")
+    deep_backed_off = (
+        mode == "auto"
+        and failures >= BACKOFF_AFTER
+        and last_attempt is not None
+        and now - last_attempt < BACKOFF_RETRY
+    )
+
+    def _deep(reason: str) -> dict[str, str]:
+        if deep_backed_off:
+            floor = now - MAX_NORMAL_GAP
+            retry_at = last_attempt + BACKOFF_RETRY
+            return {
+                "mode": "normal",
+                "since": floor.isoformat(),
+                "base_sha": base_sha,
+                "reason": (
+                    f"{dimension} would need a deep sweep ({reason}) but it was cut off or failed "
+                    f"{failures} turns in a row; backing off to a normal window capped at "
+                    f"{MAX_NORMAL_GAP.days} days until {retry_at:%Y-%m-%d %H:%M} UTC"
+                ),
+            }
+        return {"mode": "deep", "since": "", "base_sha": base_sha, "reason": reason}
+
     if mode == "deep":
         return {
             "mode": "deep",
@@ -405,23 +432,12 @@ def _window_from_record(
     if mode == "auto" and deep_every is not None:
         deep_at = record["deep_completed_at"]
         if deep_at is None:
-            return {
-                "mode": "deep",
-                "since": "",
-                "base_sha": base_sha,
-                "reason": f"no successful deep sweep for {dimension} on record",
-            }
+            return _deep(f"no successful deep sweep for {dimension} on record")
         age = now - deep_at
         if age > deep_every:
-            return {
-                "mode": "deep",
-                "since": "",
-                "base_sha": base_sha,
-                "reason": (
-                    f"the last successful deep sweep for {dimension} was "
-                    f"{age.days} days ago"
-                ),
-            }
+            return _deep(
+                f"the last successful deep sweep for {dimension} was {age.days} days ago"
+            )
     if completed_at is not None and now - completed_at <= MAX_NORMAL_GAP:
         return {
             "mode": "normal",
@@ -449,7 +465,7 @@ def _window_from_record(
                 "Older changes are not covered; dispatch mode=deep for those"
             ),
         }
-    return {"mode": "deep", "since": "", "base_sha": base_sha, "reason": gap}
+    return _deep(gap)
 
 
 def resolve_windows(
