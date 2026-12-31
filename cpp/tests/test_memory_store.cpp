@@ -2443,7 +2443,13 @@ TEST(MemoryStoreTest, OrdinaryHistorySearchWithholdsPrivateTurnsBeforeTheLimit) 
     size_t forgotten = 99;
     EXPECT_TRUE(m.searchConversations("mascot", 0, 10, "", "", &forgotten).empty());
     EXPECT_EQ(forgotten, 0u);
-    const json hidden = reg.executeTool(tool, json{{"query", "mascot"}, {"sensitive", true}});
+    // Supplying an unsupported option cannot authorize a private search.
+    const json unsupported = reg.executeTool(tool, json{{"query", "mascot"}, {"sensitive", true}});
+    EXPECT_EQ(unsupported.value("count", 0), 0) << unsupported;
+    EXPECT_EQ(unsupported.dump().find("ember-toucan-73"), std::string::npos) << unsupported;
+
+    // Only a valid search reaches the privacy filter and counts withheld matches.
+    const json hidden = reg.executeTool(tool, json{{"query", "mascot"}});
     EXPECT_EQ(hidden.value("status", ""), "empty") << hidden;
     EXPECT_EQ(hidden.value("sensitive_withheld", 0), 2) << hidden;
     EXPECT_EQ(hidden.dump().find("No stored conversation matched"), std::string::npos) << hidden;
