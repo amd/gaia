@@ -331,6 +331,8 @@ def reviewer_records(
             "deep_completed_at": None,
             "failures": 0,
             "last_attempt": None,
+            "deep_failures": 0,
+            "last_deep_attempt": None,
         }
         for d in dimensions
     }
@@ -359,22 +361,26 @@ def reviewer_records(
             failed = conclusion in FAILED or (
                 conclusion == "cancelled" and run.get("conclusion") != "cancelled"
             )
+            effective = mode
+            if effective is None:
+                effective = "deep" if was_deep(run, jobs_of) else "normal"
             if conclusion == "success" or failed:
                 record["last_attempt"] = record["last_attempt"] or when
+                if effective == "deep":
+                    record["last_deep_attempt"] = record["last_deep_attempt"] or when
             if conclusion == "success" and synthesized:
                 if dimension in unresolved:
                     record["completed_at"] = when
                     record["completed_sha"] = run.get("head_sha") or ""
                     unresolved.discard(dimension)
-                if dimension in deep_unresolved:
-                    effective = mode
-                    if effective is None:
-                        effective = "deep" if was_deep(run, jobs_of) else "normal"
-                    if effective == "deep":
-                        record["deep_completed_at"] = when
-                        deep_unresolved.discard(dimension)
-            elif failed and some_finished and dimension in unresolved:
-                record["failures"] += 1
+                if dimension in deep_unresolved and effective == "deep":
+                    record["deep_completed_at"] = when
+                    deep_unresolved.discard(dimension)
+            elif failed and some_finished:
+                if dimension in unresolved:
+                    record["failures"] += 1
+                if dimension in deep_unresolved and effective == "deep":
+                    record["deep_failures"] += 1
     return records
 
 
@@ -389,26 +395,26 @@ def _window_from_record(
     """One reviewer's window from its record, mirroring resolve_window's branches."""
     completed_at = record["completed_at"]
     base_sha = record["completed_sha"] or ""
-    failures = int(record.get("failures") or 0)
-    last_attempt = record.get("last_attempt")
+    deep_failures = int(record.get("deep_failures") or 0)
+    last_deep_attempt = record.get("last_deep_attempt")
     deep_backed_off = (
         mode == "auto"
-        and failures >= BACKOFF_AFTER
-        and last_attempt is not None
-        and now - last_attempt < BACKOFF_RETRY
+        and deep_failures >= BACKOFF_AFTER
+        and last_deep_attempt is not None
+        and now - last_deep_attempt < BACKOFF_RETRY
     )
 
     def _deep(reason: str) -> dict[str, str]:
         if deep_backed_off:
             floor = now - MAX_NORMAL_GAP
-            retry_at = last_attempt + BACKOFF_RETRY
+            retry_at = last_deep_attempt + BACKOFF_RETRY
             return {
                 "mode": "normal",
                 "since": floor.isoformat(),
                 "base_sha": base_sha,
                 "reason": (
-                    f"{dimension} would need a deep sweep ({reason}) but it was cut off or failed "
-                    f"{failures} turns in a row; backing off to a normal window capped at "
+                    f"{dimension} would need a deep sweep ({reason}) but deep runs were cut off or failed "
+                    f"{deep_failures} turns in a row; backing off to a normal window capped at "
                     f"{MAX_NORMAL_GAP.days} days until {retry_at:%Y-%m-%d %H:%M} UTC"
                 ),
             }

@@ -407,6 +407,154 @@ def test_backed_off_deep_retries_after_backoff_window(hist):
     assert "last successful deep sweep for docs" in out["docs"]["reason"]
 
 
+def test_deep_backoff_holds_across_normal_successes_then_retries(hist):
+    history = [
+        audit_run(
+            16,
+            conclusions={
+                "docs": ("success", "normal"),
+                "correctness": ("success", "normal"),
+            },
+        ),
+        audit_run(
+            15,
+            conclusions={
+                "docs": ("success", "normal"),
+                "correctness": ("success", "normal"),
+            },
+        ),
+        audit_run(
+            14,
+            conclusions={
+                "docs": ("success", "normal"),
+                "correctness": ("success", "normal"),
+            },
+        ),
+        audit_run(
+            13,
+            conclusions={
+                "docs": ("failure", "deep"),
+                "correctness": ("success", "normal"),
+            },
+        ),
+        audit_run(
+            12,
+            conclusions={
+                "docs": ("failure", "deep"),
+                "correctness": ("success", "normal"),
+            },
+        ),
+        audit_run(
+            11,
+            conclusions={
+                "docs": ("failure", "deep"),
+                "correctness": ("success", "normal"),
+            },
+        ),
+        audit_run(
+            1,
+            conclusions={
+                "docs": ("success", "deep"),
+                "correctness": ("success", "deep"),
+            },
+        ),
+    ]
+    backed_off = hist.resolve_windows(
+        datetime(2026, 10, 17, 10, 47, tzinfo=timezone.utc),
+        "auto",
+        "",
+        history,
+        ["docs", "correctness"],
+        DEEP_EVERY,
+    )
+    assert backed_off["docs"]["mode"] == "normal"
+    assert "backing off" in backed_off["docs"]["reason"]
+
+    retried = hist.resolve_windows(
+        datetime(2026, 10, 23, 10, 47, tzinfo=timezone.utc),
+        "auto",
+        "",
+        history,
+        ["docs", "correctness"],
+        DEEP_EVERY,
+    )
+    assert retried["docs"]["mode"] == "deep"
+
+
+def test_deep_backoff_not_reset_by_normal_failures(hist):
+    history = [
+        audit_run(
+            16,
+            conclusions={
+                "docs": ("failure", "normal"),
+                "correctness": ("success", "normal"),
+            },
+        ),
+        audit_run(
+            15,
+            conclusions={
+                "docs": ("failure", "normal"),
+                "correctness": ("success", "normal"),
+            },
+        ),
+        audit_run(
+            14,
+            conclusions={
+                "docs": ("failure", "normal"),
+                "correctness": ("success", "normal"),
+            },
+        ),
+        audit_run(
+            13,
+            conclusions={
+                "docs": ("failure", "deep"),
+                "correctness": ("success", "normal"),
+            },
+        ),
+        audit_run(
+            12,
+            conclusions={
+                "docs": ("failure", "deep"),
+                "correctness": ("success", "normal"),
+            },
+        ),
+        audit_run(
+            11,
+            conclusions={
+                "docs": ("failure", "deep"),
+                "correctness": ("success", "normal"),
+            },
+        ),
+        audit_run(
+            1,
+            conclusions={
+                "docs": ("success", "deep"),
+                "correctness": ("success", "deep"),
+            },
+        ),
+    ]
+    backed_off = hist.resolve_windows(
+        datetime(2026, 10, 17, 10, 47, tzinfo=timezone.utc),
+        "auto",
+        "",
+        history,
+        ["docs", "correctness"],
+        DEEP_EVERY,
+    )
+    assert backed_off["docs"]["mode"] == "normal"
+    assert "backing off" in backed_off["docs"]["reason"]
+
+    retried = hist.resolve_windows(
+        datetime(2026, 10, 23, 10, 47, tzinfo=timezone.utc),
+        "auto",
+        "",
+        history,
+        ["docs", "correctness"],
+        DEEP_EVERY,
+    )
+    assert retried["docs"]["mode"] == "deep"
+
+
 def test_window_cli_supports_dimensions(hist, tmp_path):
     history = [
         audit_run(

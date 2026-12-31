@@ -1019,9 +1019,11 @@ jobs:
           if [ -f triage-report.md ]; then
             cat triage-report.md >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "## ⚠️ No triage report" >> "$GITHUB_STEP_SUMMARY"
-            echo "" >> "$GITHUB_STEP_SUMMARY"
-            echo "The synthesis step wrote no \`triage-report.md\`. See the step status below." >> "$GITHUB_STEP_SUMMARY"
+            {
+              echo "## ⚠️ No triage report"
+              echo ""
+              echo "The synthesis step wrote no \`triage-report.md\`. See the step status below."
+            } >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Verify the audit filed output
