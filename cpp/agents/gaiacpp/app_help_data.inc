@@ -749,6 +749,13 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"agent_ui",
+     "What you can do \342\200\272 Work with your files \342\200\272 Find large files and see disk usage by folder",
+     "Choose a folder to see its largest files and subfolders. GAIA checks names and sizes without reading file contents.\n"
+         "\n"
+         "**Try:** *\"What's using the most space in this project folder\?\"* \302\267 See what is filling your disk",
+     "",
+     ""},
+    {"agent_ui",
      "What you can do \342\200\272 Work with your files \342\200\272 Compare rows from several documents",
      "GAIA can collect structured rows in temporary tables, then group and total\n"
          "them. Clearing or closing the conversation discards temporary tables.\n"
@@ -1834,6 +1841,17 @@ constexpr SectionEntry kSections[] = {
          "If nothing matches, the search stops at that folder. In **Ask** mode, GAIA\n"
          "asks about each additional folder before searching it. Choosing **Deny**\n"
          "keeps that folder out of the search. You can ask again in a later message.",
+     "",
+     ""},
+    {"agent_ui",
+     "Documents, files and history \342\200\272 Find anything on your PC \342\200\272 See what is filling your disk",
+     "> *\"What's using the most space in this project folder\?\"*\n"
+         "\n"
+         "GAIA shows which files and subfolders take up the most space in the folder you choose. It checks names and sizes without reading file contents, downloading cloud files or changing anything.\n"
+         "\n"
+         "For a folder outside this chat, give its path. In **Ask** mode, GAIA asks for permission before scanning it. Choose **Deny** to leave it out.\n"
+         "\n"
+         "GAIA spends up to about 20 seconds on the scan. If time runs out or GAIA can't read part of a folder, it marks the result as partial. A size marked \"at least\" can be larger than shown. Ask about a smaller folder to narrow the search.",
      "",
      ""},
     {"agent_ui",

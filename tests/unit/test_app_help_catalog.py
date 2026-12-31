@@ -217,6 +217,8 @@ def test_no_security_setting_is_a_control():
         ("what does full access mean", "Permissions"),
         ("pin a chat", "Your chats"),
         ("where are the logs", "Logs"),
+        ("disk usage", "disk usage by folder"),
+        ("how do I find large files", "Find large files"),
         ("export a chat", "Export a chat"),
         ("How do I make GAIA's text bigger?", "Text size and zoom"),
         ("bigger text", "Text size and zoom"),

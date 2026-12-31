@@ -25,6 +25,8 @@ func TestToolNarration(t *testing.T) {
 		{"find a skill", "search_skill_hub", `{"query":"email"}`, "", "Searching skills for email"},
 		{"curated with argument", "load_skill", `{"name":"github-triage"}`, "", "Loading the github-triage skill"},
 		{"shell shows the command", "run_shell_command", `{"command":"gh issue view 2924"}`, "", "gh issue view 2924"},
+		{"a file search names its pattern", "file_search", `{"pattern":"*.md"}`, "", "Looking for files matching *.md"},
+		{"measuring folders is not looking for files", "file_search", `{"pattern":"*","largest":true}`, "", "Adding up folder sizes"},
 		{"derived verb + object", "unload_skill_set", `{}`, "", "Unloading skill set"},
 		{"derived with argument", "fetch_report", `{"name":"q3"}`, "", "Fetching report: q3"},
 		{"unknown verb stays honest", "frob_widget", `{}`, "", "Running frob_widget"},

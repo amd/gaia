@@ -90,6 +90,7 @@ ToolInfo BashTools::bashExecute(std::shared_ptr<ShellSession> session) {
         "rather than %i. A command gets " +
         std::to_string(detail::kShellTimeoutMs / 1000) +
         " seconds unless timeout_ms asks for more, for example for a long build. "
+        "If file_search is available, use it with largest: true for folder sizes or file counts. "
         "Set description: what it's for, in plain words.";
     info.parameters = {
         {"command", ToolParamType::STRING, /*required=*/true,
@@ -123,6 +124,8 @@ constexpr char kNoProgress[] =
     " Its output doesn't show it getting nearer to an end, so don't just repeat it with a longer wait. If it follows, "
     "watches, repeats or waits for input, use a form that ends by itself. If it is a build, install or other work you "
     "know will finish, do less at once or allow more time with timeout_ms.";
+constexpr char kFolderSizes[] = " For folder sizes, if file_search is available, use it with largest: true. "
+                                "It reports what it counted in about 20 seconds.";
 
 std::string durationText(int ms) {
     if (ms % 60000 == 0) return std::to_string(ms / 60000) + (ms == 60000 ? " minute" : " minutes");
@@ -432,7 +435,7 @@ private:
 
 void BashTools::noteUnfinishedSuite(json& result) {
     std::string note = result.value("note", "");
-    for (const std::string advice : {kRetryLonger, kNoProgress}) {
+    for (const std::string advice : {kFolderSizes, kRetryLonger, kNoProgress}) {
         if (const auto at = note.find(advice); at != std::string::npos) note.erase(at, advice.size());
     }
     if (!note.empty()) note += " ";
@@ -504,6 +507,7 @@ json BashTools::doBashExecute(ShellSession& session, const json& args) {
                         "won't help. " + follow.ends;
             } else {
                 note += showsProgress(result.stdoutText()) || showsProgress(result.stderrText()) ? kRetryLonger : kNoProgress;
+                if (result.stdoutText().empty()) note += kFolderSizes;
             }
         }
     }

@@ -4280,10 +4280,10 @@ TEST(GaiaAgentTest, ANewChatStaysWithinItsSizeLimit) {
         size_t limit;
     };
     const std::vector<Case> cases = {
-        {"Gemma-4-E4B-it-GGUF", true, {14807, 7819, 17441}, 17600},
-        {"Gemma-4-E4B-it-GGUF", false, {14047, 7081, 16579}, 15350},
-        {"Qwen4-35B-A3B-GGUF", true, {16144, 7931, 25029}, 39050},
-        {"Qwen4-35B-A3B-GGUF", false, {15384, 7931, 23401}, 35600},
+        {"Gemma-4-E4B-it-GGUF", true, {14807, 7819, 17441}, 17900},
+        {"Gemma-4-E4B-it-GGUF", false, {14047, 7081, 16579}, 15650},
+        {"Qwen4-35B-A3B-GGUF", true, {16144, 7931, 25029}, 39350},
+        {"Qwen4-35B-A3B-GGUF", false, {15384, 7931, 23401}, 35900},
     };
     for (const auto& c : cases) {
         const std::string name = c.model + (c.inApp ? " in the app" : " with -p");
@@ -4724,7 +4724,7 @@ TEST(GaiaAgentTest, ASmallWindowSendsACoreOfToolsAndTheRestStayReachable) {
     const std::string system = body["messages"][0]["content"];
     const size_t chars = system.find("## Environment") + body["tools"].dump().size();
     std::cout << "[prompt budget] short, every tool: " << chars << " chars\n";
-    EXPECT_LE(chars, 13950u) << "an 8K window needs what is left for the chat and the reply";
+    EXPECT_LE(chars, 14250u) << "an 8K window needs what is left for the chat and the reply";
     EXPECT_NE(system.find("index_document {\"path\"} opens a file for query_documents"),
               std::string::npos);
 }

@@ -372,6 +372,11 @@ SECTIONS = (
     ),
     (
         "agent_ui",
+        "What you can do › Work with your files › Find large files and see disk usage by folder",
+        'Choose a folder to see its largest files and subfolders. GAIA checks names and sizes without reading file contents.\n\n**Try:** *"What\'s using the most space in this project folder?"* · See what is filling your disk',
+    ),
+    (
+        "agent_ui",
         "What you can do › Work with your files › Compare rows from several documents",
         "GAIA can collect structured rows in temporary tables, then group and total\nthem. Clearing or closing the conversation discards temporary tables.\n\nTo reuse the rows in another chat, ask GAIA to save the table for future\nchats. With memory enabled, GAIA asks before each change to a saved table.\nReading one doesn't ask. Clearing the chat leaves saved tables in place. To remove one, ask\nGAIA to delete the saved table by name.\n\n**Try** *“Collect the amounts from these invoices and total them by vendor.”*\n\nHow temporary and saved tables work",
     ),
@@ -824,6 +829,11 @@ SECTIONS = (
         "agent_ui",
         "Documents, files and history › Find anything on your PC",
         'Ask GAIA to find files by name, type, content or date. Name the folder to\nsearch, or use the chat\'s working folder. Use **Add a folder** in the **+**\nmenu to give the chat access to another folder.\n\n> *"Find all Python files in my Downloads folder"*\n>\n> *"Show me the largest files on my Desktop"*\n>\n> *"Search my project for files that import pandas"*\n\nWhen you search file contents for "passport", GAIA shows only lines with\n"passport" if it finds any. Otherwise it also looks for spellings such as\n"Passport" and "PASSPORT".\n\nIf nothing matches, the search stops at that folder. In **Ask** mode, GAIA\nasks about each additional folder before searching it. Choosing **Deny**\nkeeps that folder out of the search. You can ask again in a later message.',
+    ),
+    (
+        "agent_ui",
+        "Documents, files and history › Find anything on your PC › See what is filling your disk",
+        '> *"What\'s using the most space in this project folder?"*\n\nGAIA shows which files and subfolders take up the most space in the folder you choose. It checks names and sizes without reading file contents, downloading cloud files or changing anything.\n\nFor a folder outside this chat, give its path. In **Ask** mode, GAIA asks for permission before scanning it. Choose **Deny** to leave it out.\n\nGAIA spends up to about 20 seconds on the scan. If time runs out or GAIA can\'t read part of a folder, it marks the result as partial. A size marked "at least" can be larger than shown. Ask about a smaller folder to narrow the search.',
     ),
     (
         "agent_ui",
