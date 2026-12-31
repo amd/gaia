@@ -252,8 +252,17 @@ def _workflow_dir_names(
                     {},
                     headers,
                 )
-            except Exception:
-                return None
+            except Exception as branch_exc:
+                response = getattr(branch_exc, "response", None)
+                branch_status = getattr(branch_exc, "status_code", None) or getattr(
+                    response, "status_code", None
+                )
+                branch_rate_limited = bool(getattr(branch_exc, "rate_limited", False))
+                if branch_status == 404 or (
+                    branch_status == 403 and not branch_rate_limited
+                ):
+                    return None
+                raise
             return set()
         if status == 403 and not rate_limited:
             return None

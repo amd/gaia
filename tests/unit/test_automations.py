@@ -1686,6 +1686,72 @@ def test_workflow_dir_names_handles_missing_dir_and_unreadable_branch():
     )
     assert github._workflow_dir_names(missing_branch, "amd/gaia", "main", {}) is None
 
+    branch_access_denied = _Client(
+        {
+            "/contents/.github/workflows": _Resp(404, payload={"message": "Not Found"}),
+            "/branches/main": _Resp(
+                403,
+                payload={"message": "Resource not accessible by integration"},
+                headers={"x-ratelimit-remaining": "4999"},
+            ),
+        }
+    )
+    assert (
+        github._workflow_dir_names(branch_access_denied, "amd/gaia", "main", {}) is None
+    )
+
+
+def test_workflow_dir_names_reraises_rate_limited_or_unexpected_branch_lookup_errors():
+    class _Resp:
+        def __init__(self, status_code, payload=None, headers=None, text=""):
+            self.status_code = status_code
+            self._payload = payload or {}
+            self.headers = headers or {}
+            self.text = text
+
+        def json(self):
+            return self._payload
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                err = Exception(f"HTTP {self.status_code}")
+                err.response = self
+                raise err
+
+    class _Client:
+        def __init__(self, responses):
+            self._responses = responses
+
+        def get(self, url, *_args, **_kwargs):
+            for key, response in self._responses.items():
+                if key in url:
+                    if isinstance(response, Exception):
+                        raise response
+                    return response
+            raise AssertionError(url)
+
+    rate_limited = _Client(
+        {
+            "/contents/.github/workflows": _Resp(404, payload={"message": "Not Found"}),
+            "/branches/main": _Resp(
+                403,
+                payload={"message": "API rate limit exceeded"},
+                headers={"x-ratelimit-remaining": "0"},
+            ),
+        }
+    )
+    with pytest.raises(RuntimeError, match="rate-limited"):
+        github._workflow_dir_names(rate_limited, "amd/gaia", "main", {})
+
+    unexpected = _Client(
+        {
+            "/contents/.github/workflows": _Resp(404, payload={"message": "Not Found"}),
+            "/branches/main": RuntimeError("boom"),
+        }
+    )
+    with pytest.raises(RuntimeError, match="boom"):
+        github._workflow_dir_names(unexpected, "amd/gaia", "main", {})
+
 
 def test_ci_failures_preserves_failures_when_workflow_listing_unreadable(monkeypatch):
     def fake_get(url, params=None, **_kwargs):
