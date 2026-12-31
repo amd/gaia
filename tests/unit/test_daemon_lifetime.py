@@ -716,19 +716,28 @@ def test_the_broker_reports_how_long_the_slot_sat_unused():
 
 
 @pytest.mark.parametrize(
-    "pending,discord_running,paused,keeps_alive",
+    "pending,running_bridge,paused,keeps_alive",
     [
-        (1, False, (), True),
-        (0, True, (), True),
-        (0, False, (False,), True),
-        (0, False, (True, False), True),
-        (0, False, (True,), False),
-        (0, False, (), False),
+        (1, None, (), True),
+        (0, "discord", (), True),
+        (0, "slack", (), True),
+        (0, None, (False,), True),
+        (0, None, (True, False), True),
+        (0, None, (True,), False),
+        (0, None, (), False),
     ],
-    ids=["pending-job", "discord", "automation", "mixed-automations", "paused", "none"],
+    ids=[
+        "pending-job",
+        "discord",
+        "slack",
+        "automation",
+        "mixed-automations",
+        "paused",
+        "none",
+    ],
 )
 def test_startup_keeps_the_daemon_for_work_after_apps_close(
-    registered, monkeypatch, tmp_path, pending, discord_running, paused, keeps_alive
+    registered, monkeypatch, tmp_path, pending, running_bridge, paused, keeps_alive
 ):
     """Exercise run()'s real apps-closed callback, without starting services."""
     from gaia.automations import store as automations
@@ -737,6 +746,7 @@ def test_startup_keeps_the_daemon_for_work_after_apps_close(
     monkeypatch.setenv("GAIA_HOME", str(tmp_path / "gaia-home"))
     from gaia.daemon.constants import BROKER_URL_ENV_VAR
     from gaia.messaging.discord import state as discord
+    from gaia.messaging.slack import state as slack
 
     # Startup side effects are outside this test; retain DaemonIdle and the
     # actual closure passed from run() to LifetimeWatch. No sockets or threads.
@@ -782,8 +792,9 @@ def test_startup_keeps_the_daemon_for_work_after_apps_close(
         for i, value in enumerate(paused)
     ]
     monkeypatch.setattr(automations, "snapshot", lambda: entries)
-    bridge = [discord_running]
-    monkeypatch.setattr(discord, "is_running", lambda: bridge[0])
+    bridge = [running_bridge]
+    monkeypatch.setattr(discord, "is_running", lambda: bridge[0] == "discord")
+    monkeypatch.setattr(slack, "is_running", lambda: bridge[0] == "slack")
     watches = []
     watch_type = lifetime.LifetimeWatch
 
@@ -806,7 +817,7 @@ def test_startup_keeps_the_daemon_for_work_after_apps_close(
 
     # Work finishing must release the daemon, not latch it alive forever.
     counts["pending"] = 0
-    bridge[0] = False
+    bridge[0] = None
     for entry in entries:
         entry.paused = True
     assert "last GAIA app closed" in lifetime.exit_reason(apps_closed_seconds=probe())

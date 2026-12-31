@@ -5,8 +5,8 @@
 Called on every pass of :class:`gaia.daemon.scheduler.clock.DaemonClock`. It
 takes the tick (:mod:`.tick`), then runs what is due through the
 :class:`~gaia.automations.outbox.OutboxSink`. The GAIA app delivers the outbox
-while it is open, and the Discord bridge while it is connected; what neither
-can deliver yet waits there and says it is late when it arrives.
+while it is open, and the Discord and Slack bridges while they are connected;
+what cannot be delivered yet waits there and says it is late when it arrives.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ import threading
 import time
 import uuid
 from dataclasses import replace
-from typing import Dict, List, Optional
+from typing import Collection, Dict, List, Optional
 
 from gaia.automations import files, outbox, runner, store, tick
 from gaia.logger import get_logger
@@ -34,18 +34,43 @@ def discord_paired() -> bool:
         return False
 
 
+def slack_linked() -> bool:
+    """Whether Slack gets a copy; an unreadable state costs that copy, not the run."""
+    from gaia.messaging.slack import state
+
+    try:
+        return state.load_config().linked
+    except files.StateFileError as e:
+        log.error("Slack gets no copy of what is due now: %s", e)
+        return False
+
+
+def connected_bridges() -> List[str]:
+    """The chat bridges that get a copy of every message, besides the app."""
+    return [
+        place
+        for place, connected in (
+            (outbox.TO_DISCORD, discord_paired()),
+            (outbox.TO_SLACK, slack_linked()),
+        )
+        if connected
+    ]
+
+
 def _check_env() -> Optional[Dict[str, str]]:
     from gaia.messaging.discord.adapter import agent_env
 
     return agent_env()
 
 
-def run_due(now: float, *, discord: bool) -> List[store.Automation]:
+def run_due(now: float, *, bridges: Collection[str]) -> List[store.Automation]:
     """Run what is due into the outbox; for whoever holds the tick."""
-    return runner.run_due(outbox.OutboxSink(_check_env, discord=discord), now)
+    return runner.run_due(outbox.OutboxSink(_check_env, bridges=bridges), now)
 
 
-def report_damage(error: files.DamagedStateFile, now: float, *, discord: bool) -> None:
+def report_damage(
+    error: files.DamagedStateFile, now: float, *, bridges: Collection[str]
+) -> None:
     """Tell the user, in every place that delivers, that the file was damaged."""
     log.error("Automations file was damaged: %s", error)
     text = f"{error} Ask me to set up your automations again."
@@ -59,17 +84,11 @@ def report_damage(error: files.DamagedStateFile, now: float, *, discord: bool) -
         to=outbox.TO_APP,
         failed=True,
     )
-    copies = [notice]
-    if discord:
-        copies.append(
-            replace(
-                notice,
-                id=uuid.uuid4().hex[:8],
-                text=f"⚠️ {text}",
-                to=outbox.TO_DISCORD,
-            )
-        )
-    outbox.enqueue(*copies)
+    copies = [
+        replace(notice, id=uuid.uuid4().hex[:8], text=f"⚠️ {text}", to=place)
+        for place in bridges
+    ]
+    outbox.enqueue(notice, *copies)
 
 
 class AutomationsTick:
@@ -103,10 +122,10 @@ class AutomationsTick:
             if not any(store.may_be_due(a, now) for a in store.snapshot()):
                 self._say("")
                 return
-            ran = run_due(now, discord=discord_paired())
+            ran = run_due(now, bridges=connected_bridges())
         except files.DamagedStateFile as e:
             # The file was moved aside; the user hears it, once.
-            report_damage(e, now, discord=discord_paired())
+            report_damage(e, now, bridges=connected_bridges())
             return
         except (files.StateFileError, OSError, RuntimeError) as e:
             self._say(f"Automations could not run: {e}")

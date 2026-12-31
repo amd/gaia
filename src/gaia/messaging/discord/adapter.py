@@ -940,9 +940,9 @@ class DiscordAdapter:
         now = self._clock()
         if automation_tick.claim(automation_tick.OWNER_DISCORD, now):
             try:
-                daemon_tick.run_due(now, discord=True)
+                daemon_tick.run_due(now, bridges=_bridges())
             except state.DamagedStateFile as e:
-                daemon_tick.report_damage(e, now, discord=True)
+                daemon_tick.report_damage(e, now, bridges=_bridges())
         sink = _DiscordSink(self)
         for delivery in outbox.pending(outbox.TO_DISCORD):
             note = outbox.late_note(delivery, now)
@@ -960,8 +960,8 @@ class DiscordAdapter:
                         delivery.heading + late,
                         # A retry shows no placeholder: one dead message is enough.
                         quiet=delivery.quiet or delivery.id in self._stalled,
-                        answer_filter=outbox.copying_filter(delivery),
-                        on_failure=outbox.copying_failure(delivery),
+                        answer_filter=outbox.copying_filter(delivery, _bridges),
+                        on_failure=outbox.copying_failure(delivery, _bridges),
                     )
                 except Exception as e:  # noqa: BLE001 - kept queued, said once
                     self._stalled.add(delivery.id)
@@ -1909,6 +1909,12 @@ def _grant_keys(action: str, event: Dict[str, Any]) -> Tuple[str, ...]:
 
 def _record(label: str) -> str:
     return f"`{neutralize(label)}`" if label else ""
+
+
+def _bridges() -> List[str]:
+    """Where a copy goes. Always this DM: the bridge that asks is connected."""
+    others = [b for b in daemon_tick.connected_bridges() if b != outbox.TO_DISCORD]
+    return [outbox.TO_DISCORD, *others]
 
 
 class _DiscordSink:

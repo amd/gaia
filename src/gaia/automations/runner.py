@@ -5,7 +5,7 @@
 Whoever owns the tick (see :mod:`.tick`) supplies a :class:`Sink`: how to
 post a message, and how to run an agent turn whose final answer may be
 filtered before anyone sees it. The sink in use queues both in the
-:mod:`.outbox`, which the GAIA app and the Discord bridge deliver. Everything about *when GAIA speaks* lives here, so
+:mod:`.outbox`, which the GAIA app and the chat bridges deliver. Everything about *when GAIA speaks* lives here, so
 each app behaves the same:
 
 * a reminder speaks once; a summary always;

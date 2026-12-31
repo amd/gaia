@@ -448,16 +448,19 @@ def _serve(host: str) -> None:
     )
 
     def _work_without_apps() -> bool:
-        """Work this daemon does with no app open: jobs, automations, Discord."""
+        """Work this daemon does with no app open: jobs, automations, chat bridges."""
         if clock.job_counts()["pending"]:
             return True
         from gaia.automations import store as automations
         from gaia.messaging.discord import state as discord
+        from gaia.messaging.slack import state as slack
 
-        # The daemon's clock runs automations, and the Discord bridge relays
-        # chats to its agents, while no app is open.
-        return discord.is_running() or any(
-            not item.paused for item in automations.snapshot()
+        # The daemon's clock runs automations, and the Discord and Slack bridges
+        # relay chats to their agents, while no app is open.
+        return (
+            discord.is_running()
+            or slack.is_running()
+            or any(not item.paused for item in automations.snapshot())
         )
 
     idle_after_apps = DaemonIdle(

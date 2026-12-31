@@ -4,15 +4,16 @@
 
 Whoever holds the tick (see :mod:`.tick`) does the model-free part (timing,
 trigger checks) and queues the rest here: a message to post, or an agent turn
-to run. Two places deliver:
+to run. These places deliver:
 
 * the GAIA app, always: a message in the chat the automation came from, or a
   notification (:mod:`gaia.ui.automation_delivery`);
-* the Discord bridge, when Discord is paired.
+* the Discord bridge, when Discord is paired;
+* the Slack bridge, once it has connected on this PC.
 
 A message is queued once per place, so one that is closed never holds up or
-repeats the other. A turn is queued once for either: one place claims it, runs
-it, and its answer is then a message for both. An entry leaves the queue only
+repeats another. A turn is queued once for all: one place claims it, runs it,
+and its answer is then a message for each. An entry leaves the queue only
 once it is delivered. Removing or pausing an automation drops what waits for it.
 
 A repeating automation keeps one entry per place: a newer run replaces the one
@@ -27,7 +28,7 @@ import time
 import uuid
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Sequence
+from typing import Callable, Collection, Dict, List, Optional, Sequence
 
 from gaia.automations import files, store
 from gaia.automations.runner import AlertFilter, AnswerFilter, reminder_text
@@ -40,11 +41,14 @@ KIND_TURN = "turn"
 
 TO_APP = "app"
 TO_DISCORD = "discord"
-#: A turn: whichever place is up runs it, and both get the answer.
+TO_SLACK = "slack"
+#: A turn: whichever place is up runs it, and every place gets the answer.
 TO_EITHER = "either"
 
-#: Messages kept for an app nobody opens; past it the oldest go.
-MAX_WAITING_FOR_APP = 200
+#: Messages kept for an app or a Slack bridge nobody opens; past it the oldest go.
+MAX_WAITING = 200
+
+_PLACE_NAMES = {TO_APP: "GAIA app", TO_SLACK: "Slack bridge"}
 
 #: Delivered this long after it came due, a message says it is late.
 LATE_SECONDS = 120
@@ -117,15 +121,17 @@ def _add(items: List[Delivery], new: Sequence[Delivery]) -> List[Delivery]:
                 != (delivery.automation_id, delivery.kind, delivery.to)
             ]
         items.append(delivery)
-    for_app = [d for d in items if d.to == TO_APP]
-    for old in for_app[: max(0, len(for_app) - MAX_WAITING_FOR_APP)]:
-        log.warning(
-            "Dropped the message from %r due %s: %d newer ones wait for the GAIA app",
-            old.name,
-            time.ctime(old.due_at),
-            MAX_WAITING_FOR_APP,
-        )
-        items.remove(old)
+    for place, name in _PLACE_NAMES.items():
+        waiting = [d for d in items if d.to == place]
+        for old in waiting[: max(0, len(waiting) - MAX_WAITING)]:
+            log.warning(
+                "Dropped the message from %r due %s: %d newer ones wait for the %s",
+                old.name,
+                time.ctime(old.due_at),
+                MAX_WAITING,
+                name,
+            )
+            items.remove(old)
     return items
 
 
@@ -136,7 +142,7 @@ def enqueue(*deliveries: Delivery) -> None:
 
 
 def pending(place: Optional[str] = None) -> List[Delivery]:
-    """What waits for *place* (a turn waits for either), or everything."""
+    """What waits for *place* (a turn waits for any), or everything."""
     with _locked():
         items = _load()
     return [d for d in items if place is None or d.to in (place, TO_EITHER)]
@@ -198,9 +204,9 @@ def finish_turn(turn: Delivery, answers: Sequence[Delivery]) -> bool:
 
 
 def answers_for(
-    turn: Delivery, text: str, *, discord: bool, failed: bool = False
+    turn: Delivery, text: str, *, bridges: Collection[str], failed: bool = False
 ) -> List[Delivery]:
-    """The messages a turn that ran in the app becomes, one per place."""
+    """The messages a turn that ran becomes: one for the app, one per bridge."""
 
     def message(place: str, body: str) -> Delivery:
         return replace(
@@ -214,54 +220,65 @@ def answers_for(
             claimed_by="",
         )
 
-    out = [message(TO_APP, text)]
-    if discord:
-        out.append(
-            message(
-                TO_DISCORD,
-                (
-                    f"⚠️ {turn.name} could not run: {text}"
-                    if failed
-                    else f"{turn.heading}\n{text}"
-                ),
-            )
-        )
-    return out
+    said = (
+        f"⚠️ {turn.name} could not run: {text}" if failed else f"{turn.heading}\n{text}"
+    )
+    return [message(TO_APP, text)] + [message(place, said) for place in bridges]
 
 
-def _copy_for_app(turn: Delivery, text: str, failed: bool) -> None:
+def answer_turn(
+    turn: Delivery, text: str, *, bridges: Collection[str], failed: bool = False
+) -> None:
+    """Queue what a claimed turn ended with, for every place, in its stead."""
+    keep = None if failed else answer_filter(turn)
+    kept = keep(text) if keep is not None else text
+    answers = (
+        [] if kept is None else answers_for(turn, kept, bridges=bridges, failed=failed)
+    )
+    if not finish_turn(turn, answers):
+        log.info("Automation %r was stopped while it ran", turn.name)
+
+
+#: The bridges that get a copy right now.
+Bridges = Callable[[], Collection[str]]
+
+
+def _copy_from_discord(
+    turn: Delivery, text: str, bridges: Bridges, failed: bool
+) -> None:
+    others = [place for place in bridges() if place != TO_DISCORD]
     try:
-        enqueue(*answers_for(turn, text, discord=False, failed=failed))
+        enqueue(*answers_for(turn, text, bridges=others, failed=failed))
     except (files.StateFileError, OSError) as e:
-        log.error("Could not queue %s for the GAIA app: %s", turn.name, e)
+        log.error("Could not queue a copy of %s: %s", turn.name, e)
 
 
 def without_discord_notes(text: str) -> str:
-    """*text* less Discord's small-print lines (``-# …``), which mean nothing in the app."""
+    """*text* less Discord's small-print lines (``-# …``), which mean nothing elsewhere."""
     kept = "\n".join(
         line for line in text.splitlines() if not line.lstrip().startswith("-# ")
     ).strip()
     return kept or text
 
 
-def copying_filter(turn: Delivery) -> AnswerFilter:
-    """For the Discord bridge: *turn*'s own filter, and a copy for the app."""
+def copying_filter(turn: Delivery, bridges: Bridges) -> AnswerFilter:
+    """For the Discord bridge: *turn*'s own filter, and a copy for the other places."""
     own = answer_filter(turn)
 
     def keep(answer: str) -> Optional[str]:
         kept = own(answer) if own is not None else answer
         if kept is not None:
-            _copy_for_app(turn, without_discord_notes(kept), failed=False)
+            _copy_from_discord(turn, without_discord_notes(kept), bridges, failed=False)
         return kept
 
     return keep
 
 
-def copying_failure(turn: Delivery) -> Callable[[str], None]:
-    """For the Discord bridge: why *turn* failed, copied to the app."""
+def copying_failure(turn: Delivery, bridges: Bridges) -> Callable[[str], None]:
+    """For the Discord bridge: why *turn* failed, copied to the other places."""
 
     def copy(why: str) -> None:
-        _copy_for_app(turn, why.removeprefix("⚠️ ").strip(), failed=True)
+        _copy_from_discord(turn, why.removeprefix("⚠️ ").strip(), bridges, failed=True)
 
     return copy
 
@@ -308,6 +325,11 @@ def drop_named(name: str) -> List[Delivery]:
     return _drop(lambda d: bool(d.automation_id) and d.name.lower() == lowered)
 
 
+def drop_place(place: str) -> int:
+    """Drop the messages waiting for *place* alone; returns how many."""
+    return len(_drop(lambda d: d.to == place))
+
+
 def drop_all() -> int:
     """Drop everything waiting for an automation (not GAIA's own notices)."""
     return len(_drop(lambda d: bool(d.automation_id)))
@@ -317,13 +339,13 @@ def is_late(delivery: Delivery, now: float) -> bool:
     return (delivery.started_at or now) - delivery.due_at >= LATE_SECONDS
 
 
-def late_note(delivery: Delivery, now: float) -> str:
-    """Discord's line saying the message is late, or "" when it is on time."""
+def late_note(delivery: Delivery, now: float, bridge: str = "Discord") -> str:
+    """*bridge*'s line saying the message is late, or "" when it is on time."""
     if not is_late(delivery, now):
         return ""
     when = time.strftime("%a %H:%M", time.localtime(delivery.due_at))
     return (
-        f"-# Due {when}; sent late because this PC or the Discord bridge "
+        f"-# Due {when}; sent late because this PC or the {bridge} bridge "
         "wasn't running."
     )
 
@@ -333,19 +355,19 @@ def answer_filter(delivery: Delivery) -> Optional[AnswerFilter]:
 
 
 class OutboxSink:
-    """Queues each automation's output for the app, and Discord when paired."""
+    """Queues each automation's output for the app and the connected *bridges*."""
 
     def __init__(
         self,
         check_env: Callable[[], Optional[Dict[str, str]]],
         *,
-        discord: bool = False,
+        bridges: Collection[str] = (),
     ) -> None:
         self._check_env = check_env
-        self._discord = discord
+        self._bridges = bridges
 
     def for_item(self, item: store.Automation) -> "_ItemSink":
-        return _ItemSink(store.readable(item), self._check_env, self._discord)
+        return _ItemSink(store.readable(item), self._check_env, self._bridges)
 
 
 class _ItemSink:
@@ -353,11 +375,11 @@ class _ItemSink:
         self,
         item: store.Automation,
         check_env: Callable[[], Optional[Dict[str, str]]],
-        discord: bool,
+        bridges: Collection[str],
     ) -> None:
         self._item = item
         self._env = check_env
-        self._discord = discord
+        self._bridges = bridges
         # Now: a failed reminder is given a new time before its failure is posted.
         self._due_at = item.next_at or item.last_run_at or time.time()
         self._since = 0.0
@@ -395,8 +417,7 @@ class _ItemSink:
         said = bool(self._item.say) and text == reminder_text(self._item)
         plain = self._item.say if said else text.removeprefix("⚠️ ")
         messages = [self._delivery(KIND_POST, TO_APP, plain, failed=not said)]
-        if self._discord:
-            messages.append(self._delivery(KIND_POST, TO_DISCORD, text))
+        messages += [self._delivery(KIND_POST, to, text) for to in self._bridges]
         try:
             enqueue(*messages)
         except (files.StateFileError, OSError) as e:

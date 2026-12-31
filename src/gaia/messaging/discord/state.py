@@ -28,6 +28,7 @@ from gaia.automations.files import (  # noqa: F401 - re-exported for the bridge
     write_json,
 )
 from gaia.logger import get_logger
+from gaia.messaging import bridge_lock
 
 log = get_logger(__name__)
 
@@ -54,10 +55,7 @@ LIVE_STATES = frozenset(
 
 # One copy of the crash-safe JSON helpers, shared with gaia.automations.
 BridgeStateError = StateFileError
-
-
-class BridgeAlreadyRunning(RuntimeError):
-    """Another Discord bridge holds the lock on this machine."""
+BridgeAlreadyRunning = bridge_lock.BridgeAlreadyRunning
 
 
 def discord_dir() -> Path:
@@ -314,53 +312,16 @@ def start_lock_target() -> Path:
     return discord_dir() / "start"
 
 
-class BridgeLock:
+class BridgeLock(bridge_lock.BridgeLock):
     """Exclusive, process-lifetime lock: at most one bridge per machine.
 
     Two bridges on one token both receive every DM and would answer each twice.
     """
 
     def __init__(self) -> None:
-        self._fd: Optional[int] = None
-
-    def acquire(self) -> "BridgeLock":
-        from gaia.daemon.lock import try_lock
-
-        path = lock_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(str(path), os.O_RDWR | os.O_CREAT, 0o600)
-        if not try_lock(fd):
-            os.close(fd)
-            raise BridgeAlreadyRunning(
-                "A Discord bridge is already running on this machine."
-            )
-        self._fd = fd
-        return self
-
-    def release(self) -> None:
-        if self._fd is None:
-            return
-        from gaia.daemon.lock import unlock
-
-        try:
-            unlock(self._fd)
-        finally:
-            os.close(self._fd)
-            self._fd = None
-
-    def __enter__(self) -> "BridgeLock":
-        return self.acquire()
-
-    def __exit__(self, *exc: Any) -> None:
-        self.release()
+        super().__init__(lock_path(), "Discord")
 
 
 def is_running() -> bool:
     """True while some process holds the bridge lock."""
-    probe = BridgeLock()
-    try:
-        probe.acquire()
-    except BridgeAlreadyRunning:
-        return True
-    probe.release()
-    return False
+    return BridgeLock().held()

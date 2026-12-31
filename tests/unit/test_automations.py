@@ -970,6 +970,34 @@ def test_a_new_reminder_names_only_places_that_can_deliver_it(
     assert ("your Discord DM" in note) is paired
 
 
+@pytest.mark.parametrize(
+    "app, discord, slack, arrives",
+    [
+        (
+            True,
+            True,
+            True,
+            "in the GAIA desktop app, in your Discord DM and in your Slack DM.",
+        ),
+        (True, True, False, "in the GAIA desktop app and in your Discord DM."),
+        (False, True, True, "in your Discord DM and in your Slack DM."),
+        (False, False, True, "in your Slack DM."),
+    ],
+)
+def test_a_new_reminder_names_every_connected_place(
+    app, discord, slack, arrives, monkeypatch
+):
+    monkeypatch.setattr(store, "desktop_app_used", lambda: app)
+    monkeypatch.setattr("gaia.automations.daemon_tick.discord_paired", lambda: discord)
+    monkeypatch.setattr("gaia.automations.daemon_tick.slack_linked", lambda: slack)
+
+    note = cli._delivery_note()
+
+    assert f" It arrives {arrives}" in note
+    # The Slack bridge delivers, but only the daemon or the app runs what is due.
+    assert ("gaia daemon start" in note) is not (app or discord)
+
+
 @pytest.fixture
 def mac_stub_dir(tmp_path, monkeypatch):
     """A Mac whose stub folder holds a git that would open Apple's installer."""

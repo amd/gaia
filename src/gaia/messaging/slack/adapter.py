@@ -28,17 +28,23 @@ Three further rules, each load-bearing:
   from a workspace other than the one it was set up for.
 * **Bypass is unreachable.** The bridge exposes no way to send the agent's
   ``bypass`` control verb, so no Slack message or button can disarm the gate.
+
+While it is connected it also delivers automations to that one member's DM, from
+the queue in :mod:`gaia.automations.outbox`. The daemon or the GAIA app fills it.
 """
 
 from __future__ import annotations
 
 import re
 import threading
+import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set
 
+from gaia.automations import daemon_tick, outbox
+from gaia.automations.files import StateFileError
 from gaia.home import gaia_home
 from gaia.logger import get_logger
 from gaia.messaging.bridge import (
@@ -54,6 +60,8 @@ from gaia.messaging.bridge import (
     wrapped_tool_name,
     written_file_path,
 )
+from gaia.messaging.bridge_lock import BridgeAlreadyRunning, BridgeLock
+from gaia.messaging.slack import state
 from gaia.security import SENSITIVE_EXTENSIONS, SENSITIVE_FILE_NAMES, is_scratch_path
 
 log = get_logger(__name__)
@@ -141,6 +149,10 @@ MULTI_USER_ERROR = (
 #: otherwise block every later message.
 CONFIRM_TIMEOUT_SECONDS = 600
 
+#: Seconds between looks at the automations queue, and after a look that failed.
+AUTOMATION_POLL_SECONDS = 5.0
+AUTOMATION_RETRY_SECONDS = 60.0
+
 _UNSAFE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
 
 #: Domains a shared file may be fetched from. The bot token rides along as a
@@ -223,6 +235,27 @@ class ReplyTarget:
     pending_upload: str = ""
     last_tool: str = ""
     wrapped_tool: str = ""
+    #: The queued automation this turn runs; "" thread and no placeholder then.
+    automation: Optional[outbox.Delivery] = None
+    #: An automation's answer so far, used when the final event carries none.
+    text: str = ""
+
+
+def _escape(text: str) -> str:
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def automation_mrkdwn(text: str) -> str:
+    """An automation's message in Slack's own markup.
+
+    Escaped first: it can quote pages and checks that strangers write, and an
+    unescaped ``<url|label>`` or ``<!channel>`` would render as a link or a ping.
+    """
+    lines = []
+    for line in _escape(text).splitlines():
+        line = re.sub(r"\*\*(\S(?:.*?\S)?)\*\*", r"*\1*", line)
+        lines.append(re.sub(r"^\s*-# (.+)$", r"_\1_", line))
+    return "\n".join(lines)
 
 
 def _truncate(text: str) -> str:
@@ -233,14 +266,15 @@ def _truncate(text: str) -> str:
 
 
 def confirmation_blocks(
-    action: str, summary: str, always_scope: str = ""
+    action: str, summary: str, always_scope: str = "", asked_by: str = ""
 ) -> List[dict]:
     """Render a pending tool approval as Block Kit.
 
     ``always_scope`` decides whether "Always allow" appears at all. The agent
     supplies it only when the call has a scope narrow enough to grant standing
     permission to; offering the button without one would grant far more than the
-    user believes they are granting.
+    user believes they are granting. ``asked_by`` names the automation that asks,
+    when no message of the user's led here.
     """
     elements = [
         {
@@ -266,7 +300,7 @@ def confirmation_blocks(
             "style": "danger",
         }
     )
-    body = f"*GAIA wants to {action}*"
+    body = f"{asked_by}*GAIA wants to {action}*"
     if summary:
         body += f"\n```{summary}```"
     return [
@@ -327,6 +361,18 @@ class SlackAdapter:
         self._targets: Dict[str, ReplyTarget] = {}
         self._lock = threading.RLock()
         self._confirmations: Dict[str, _Confirmation] = {}
+        self._member_id = next(iter(self.allowed_users))
+        #: The bot's DM with the member. Slack posts to a member id, but edits
+        #: and uploads need the DM's own id.
+        self._dm_channel_id = ""
+        #: Held while this bridge is the one that delivers automations.
+        self._delivery_lock: Optional[BridgeLock] = None
+        #: The automation turn that is running; one at a time.
+        self._automation_turn = ""
+        self._automation_problem = ""
+        self._closing = False
+        self._wake = threading.Event()
+        self._automations: Optional[threading.Thread] = None
         audit.info(
             "Slack adapter configured for %d allowed member id(s)%s",
             len(self.allowed_users),
@@ -406,6 +452,12 @@ class SlackAdapter:
         self._channel.start()
         if connect:
             self._connect()
+            self._automations = threading.Thread(
+                target=self._automations_loop,
+                name="gaia-slack-automations",
+                daemon=True,
+            )
+            self._automations.start()
 
     def _connect(self) -> None:
         try:
@@ -440,6 +492,10 @@ class SlackAdapter:
 
     def close(self) -> None:
         """Disconnect and stop the agent child."""
+        self._closing = True
+        self._wake.set()
+        if self._automations is not None:
+            self._automations.join(timeout=5)
         if self._socket is not None:
             try:
                 self._socket.close()
@@ -452,6 +508,145 @@ class SlackAdapter:
             prompt.timer.cancel()
         if self._channel is not None:
             self._channel.close()
+        self._stop_delivering()
+
+    # ------------------------------------------------------------------
+    # Automations
+    # ------------------------------------------------------------------
+
+    def _automations_loop(self) -> None:
+        while not self._closing:
+            self._wake.clear()
+            try:
+                self.deliver_automations()
+                self._automation_problem = ""
+                pause = AUTOMATION_POLL_SECONDS
+            except Exception as e:  # noqa: BLE001 - the next look must still come
+                # Said once, not every look; what waits stays queued.
+                if str(e) != self._automation_problem:
+                    log.error("Automations could not be delivered to Slack: %s", e)
+                self._automation_problem = str(e)
+                pause = AUTOMATION_RETRY_SECONDS
+            if not self._closing:
+                self._wake.wait(pause)
+
+    def _start_delivering(self) -> bool:
+        """Become the bridge that delivers; False while another one is.
+
+        Two that both deliver would post everything twice.
+        """
+        if self._delivery_lock is not None:
+            return True
+        lock = state.bridge_lock()
+        try:
+            lock.acquire()
+        except BridgeAlreadyRunning:
+            return False
+        try:
+            self._link()
+        except Exception:
+            lock.release()
+            raise
+        self._delivery_lock = lock
+        return True
+
+    def _link(self) -> None:
+        """Record who automations go to, so they are queued for Slack from now on."""
+        try:
+            known = state.load_config()
+        except StateFileError as e:
+            log.warning("Rewriting the Slack bridge's settings: %s", e)
+            known = state.BridgeConfig()
+        same = (known.member_id, known.team_id) == (self._member_id, self.team_id)
+        if same and not self._dm_channel_id:
+            self._dm_channel_id = known.dm_channel_id
+        state.save_config(
+            state.BridgeConfig(self._member_id, self.team_id or "", self._dm_channel_id)
+        )
+
+    def _learn_dm(self, channel: Optional[str]) -> None:
+        if not channel or not channel.startswith("D") or channel == self._dm_channel_id:
+            return
+        self._dm_channel_id = channel
+        if self._delivery_lock is None or not daemon_tick.slack_linked():
+            return  # Saved when this bridge starts delivering, if it ever does.
+        try:
+            self._link()
+        except (StateFileError, OSError) as e:
+            log.warning("Could not save the Slack DM's id: %s", e)
+
+    def _stop_delivering(self) -> None:
+        with self._lock:
+            unfinished, self._automation_turn = self._automation_turn, ""
+        try:
+            if unfinished:
+                outbox.unclaim(unfinished)  # It runs again, here or in the app.
+        except (StateFileError, OSError) as e:
+            log.error("Could not give back a running automation: %s", e)
+        if self._delivery_lock is not None:
+            self._delivery_lock.release()
+            self._delivery_lock = None
+
+    def deliver_automations(self) -> None:
+        """Post what waits for Slack, and start the next queued turn.
+
+        Raises:
+            RuntimeError: Something could not be sent or started; it stays queued.
+        """
+        if not self._start_delivering() or not daemon_tick.slack_linked():
+            return
+        problem: Optional[RuntimeError] = None
+        for delivery in outbox.pending(outbox.TO_SLACK):
+            if self._closing:
+                return
+            try:
+                if delivery.kind == outbox.KIND_TURN:
+                    self._start_automation(delivery)
+                else:
+                    self._post_automation(delivery)
+            except RuntimeError as e:
+                problem = e  # The rest may still get through.
+        if problem is not None:
+            raise problem
+
+    def _post_automation(self, delivery: outbox.Delivery) -> None:
+        note = outbox.late_note(delivery, time.time(), "Slack")
+        text = f"{delivery.text}\n{note}" if note else delivery.text
+        self._post(self._member_id, automation_mrkdwn(text))
+        outbox.remove(delivery.id)
+
+    def _start_automation(self, delivery: outbox.Delivery) -> None:
+        """Run one queued turn. It stays queued, claimed, until it is answered."""
+        with self._lock:
+            if self._automation_turn or not outbox.claim(delivery.id):
+                return
+            self._automation_turn = delivery.id
+        try:
+            # Read back: claiming recorded when it started.
+            turn = next((d for d in outbox.pending() if d.id == delivery.id), None)
+            if turn is None:  # Its automation was removed or paused just now.
+                self._automation_turn = ""
+                return
+            target = ReplyTarget(self._member_id, thread_ts="", automation=turn)
+            self._agent().submit(
+                Turn(text=turn.text, context=target, sender=self._member_id)
+            )
+        except Exception:
+            self._automation_turn = ""
+            outbox.unclaim(delivery.id)
+            raise
+
+    def _finish_automation(
+        self, turn: outbox.Delivery, text: str, *, failed: bool
+    ) -> None:
+        """Queue the answer for every place; this bridge then posts Slack's copy."""
+        with self._lock:
+            if self._automation_turn != turn.id:
+                return  # Given back while closing: it runs again.
+            self._automation_turn = ""
+        bridges = daemon_tick.connected_bridges()
+        outbox.answer_turn(turn, text, bridges=bridges, failed=failed)
+        self._wake.set()
 
     # ------------------------------------------------------------------
     # Inbound
@@ -535,6 +730,7 @@ class SlackAdapter:
             return
 
         audit.info("Authorized Slack member %s in %s", user, channel)
+        self._learn_dm(channel)
         text = (event.get("text") or "").strip()
         note = self._ingest_files(event.get("files") or [])
         question = f"{text} {note}".strip()
@@ -722,7 +918,7 @@ class SlackAdapter:
     def _on_busy(self, turn: Turn, ahead: int) -> None:
         """Tell the sender their message is queued behind a running turn."""
         target = turn.context
-        if not isinstance(target, ReplyTarget):
+        if not isinstance(target, ReplyTarget) or target.automation is not None:
             return
         self._update(
             target,
@@ -740,7 +936,17 @@ class SlackAdapter:
             log.warning("Dropped an agent event with no Slack reply target")
             return
         etype = event.get("type")
-        if etype == "token":
+        if target.automation is not None and etype in ("token", "final", "error"):
+            # Nothing shows while it runs: it may end in silence, and only a new
+            # message, not an edit, notifies the phone.
+            if etype == "token":
+                target.text += str(event.get("delta") or "")
+                return
+            failed = etype == "error"
+            text = str(event.get("detail" if failed else "answer") or "")
+            text = text or ("The agent failed." if failed else target.text)
+            self._finish_automation(target.automation, text, failed=failed)
+        elif etype == "token":
             if target.throttle is not None:
                 target.throttle.add(str(event.get("delta") or ""))
         elif etype == "status":
@@ -752,6 +958,7 @@ class SlackAdapter:
             self._note_stage(target, event.get("args"))
         elif etype == "tool_call":
             tool = str(event.get("tool") or "a tool")
+            target.text = ""  # What came before a tool call is not the answer.
             self._remember_written_file(target, tool, event.get("args"))
             self._note_tool(target, target.wrapped_tool or tool)
         elif etype == "tool_result" and event.get("tool") == PLAN_TOOL:
@@ -785,8 +992,7 @@ class SlackAdapter:
         line = stage_line(args)
         if line and target.throttle is not None and not target.throttle.text:
             # Model-written, so a "<!channel>" in it must not ping anyone.
-            safe = line.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-            self._update(target, f"_{safe}…_")
+            self._update(target, f"_{_escape(line)}…_")
 
     def _ask_confirmation(self, target: ReplyTarget, event: Dict[str, Any]) -> None:
         """Post the approval buttons — or refuse outright when locked down."""
@@ -809,8 +1015,13 @@ class SlackAdapter:
             audit.warning("Denied %r: the approval request carried no id", action)
             self._agent().decide(DECISION_DENY, None)
             return
+        asked_by = ""
+        if target.automation is not None:
+            # No message of the user's led here: say which automation asks.
+            heading = automation_mrkdwn(target.automation.heading)
+            asked_by = f"_Asked by the automation_ {heading}\n"
         blocks = confirmation_blocks(
-            action, summary, str(event.get("always_scope") or "")
+            action, summary, str(event.get("always_scope") or ""), asked_by
         )
         for block in blocks:
             if block.get("type") != "actions":
@@ -933,8 +1144,8 @@ class SlackAdapter:
         """Upload one file. ``files_upload_v2`` — ``files.upload`` is retired."""
         web = self._build_web_client()
         web.files_upload_v2(
-            channel=target.channel,
-            thread_ts=target.thread_ts,
+            channel=self._dm_id(target.channel),
+            thread_ts=target.thread_ts or None,
             file=str(path),
             filename=path.name,
             initial_comment=f"Here's `{path.name}`.",
@@ -974,6 +1185,10 @@ class SlackAdapter:
     # Slack primitives
     # ------------------------------------------------------------------
 
+    def _dm_id(self, channel: str) -> str:
+        """*channel*, or the DM's own id where it names the member."""
+        return (channel == self._member_id and self._dm_channel_id) or channel
+
     def _post(
         self,
         channel: str,
@@ -990,7 +1205,7 @@ class SlackAdapter:
         web = self._build_web_client()
         # No previews: Slack fetching a URL in a reply would send it out.
         kwargs: Dict[str, Any] = {
-            "channel": channel,
+            "channel": self._dm_id(channel),
             "text": _truncate(text),
             "unfurl_links": False,
             "unfurl_media": False,
@@ -1007,6 +1222,8 @@ class SlackAdapter:
                 "is still installed and has the chat:write scope."
             ) from e
         data = response.data if hasattr(response, "data") else response
+        if channel == self._member_id:
+            self._learn_dm(data.get("channel"))
         ts = str(data.get("ts") or "")
         if not ts:
             raise SlackPostError(
@@ -1028,7 +1245,11 @@ class SlackAdapter:
         unchanged. The final-answer path uses it to tell the user what happened.
         """
         web = self._build_web_client()
-        kwargs: Dict[str, Any] = {"channel": channel, "ts": ts, "text": _truncate(text)}
+        kwargs: Dict[str, Any] = {
+            "channel": self._dm_id(channel),
+            "ts": ts,
+            "text": _truncate(text),
+        }
         if blocks is not None:
             kwargs["blocks"] = blocks
         try:
