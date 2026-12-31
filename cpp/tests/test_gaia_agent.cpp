@@ -3056,7 +3056,10 @@ TEST(GaiaAgentTest, ClaimedAppendCannotHideAnEncodingRefusalOnTheRequestedFile) 
                                 mode == "first-extension" || mode == "backup-dash" || mode == "first-slash" ||
                                 mode == "copy-number";
         mock.pushResponse(answer(incidental ? "The task is complete." : "Appended text to " + name + "."));
-        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        // The process-wide shell would keep this temporary folder after the case ends.
+        auto options = optionsFor(w);
+        options.shell = BashTools::newSession(w.path.u8string());
+        GaiaAgent agent(cfgFor(mock), options);
         agent.toolRegistry().setConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
         const auto result = agent.processQuery(
             mode == "second" ? "Read notes.txt. Append text to audit.txt." :
@@ -11699,7 +11702,9 @@ TEST(GaiaAgentTest, RejectedClosingBatchCountsOnceAndWritesNothing) {
         measured(answer("No output saved."));
         auto cfg = cfgFor(mock);
         cfg.headless = true;
-        GaiaAgent agent(cfg, optionsFor(w));
+        auto options = optionsFor(w);
+        options.shell = BashTools::newSession(w.path.u8string());
+        GaiaAgent agent(cfg, options);
         agent.setToolConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
         const auto result = agent.processQuery("Read orders.csv and write clean.csv and rejected.csv.");
         EXPECT_FALSE(fs::exists("clean.csv"));
