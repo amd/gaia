@@ -661,14 +661,6 @@ def test_silence_posts_nothing_and_adds_no_marker(tmp_path):
     assert not body.exists() and not log.exists()
 
 
-def _is_same_repo_autofix_head(pr_head: dict) -> bool:
-    """The identity rule the workflow prompt asks the handler to apply."""
-    repository = pr_head.get("headRepository") or {}
-    return repository.get("nameWithOwner") == "amd/gaia" and str(
-        pr_head.get("headRefName", "")
-    ).startswith("autofix/")
-
-
 def test_autofix_branch_requests_get_a_read_only_push_explanation():
     workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
     jobs = workflow["jobs"]
@@ -682,36 +674,13 @@ def test_autofix_branch_requests_get_a_read_only_push_explanation():
         assert (
             "Do not say that you" in prompt or "Do not claim to have changed" in prompt
         )
+        assert "asks for a code change" in prompt
+        assert "Answer" in prompt and "questions as usual" in prompt
+        assert "push the change to the branch by hand" in prompt
+        assert "close this PR" in prompt
+        assert "delete its branch" in prompt
         assert "re-run auto-fix" in prompt
         assert "--json headRefName,headRepository" in prompt
         assert "headRepository.nameWithOwner" in prompt
         assert "headRepositoryOwner" not in prompt
         assert "equals `${{ github.repository }}`" in prompt
-
-
-def test_autofix_head_identity_uses_full_repository_name_not_owner_fields():
-    same_repo = {
-        "headRefName": "autofix/issue-8579",
-        "headRepository": {"nameWithOwner": "amd/gaia"},
-        "headRepositoryOwner": {"login": "amd", "name": "AMD"},
-    }
-    fork_with_matching_owner_fields = {
-        "headRefName": "autofix/issue-8579",
-        "headRepository": {"nameWithOwner": "amd-fork/gaia"},
-        "headRepositoryOwner": {"login": "amd", "name": "AMD"},
-    }
-    fork_with_same_repo_name = {
-        "headRefName": "autofix/issue-8579",
-        "headRepository": {"nameWithOwner": "bniladridas/gaia"},
-        "headRepositoryOwner": {"login": "bniladridas", "name": "Niladri Das"},
-    }
-    non_autofix_branch = {
-        "headRefName": "fix/something",
-        "headRepository": {"nameWithOwner": "amd/gaia"},
-        "headRepositoryOwner": {"login": "amd", "name": "AMD"},
-    }
-
-    assert _is_same_repo_autofix_head(same_repo) is True
-    assert _is_same_repo_autofix_head(fork_with_matching_owner_fields) is False
-    assert _is_same_repo_autofix_head(fork_with_same_repo_name) is False
-    assert _is_same_repo_autofix_head(non_autofix_branch) is False
