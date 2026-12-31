@@ -372,8 +372,8 @@ SECTIONS = (
     ),
     (
         "agent_ui",
-        "What you can do › Work with your files › See what is filling your disk",
-        'GAIA adds up the largest folders and files in about 20 seconds, by name and size only.\n\n**Try:** *"What\'s using the most space in my home folder?"* · See what is filling your disk',
+        "What you can do › Work with your files › Find large files and see disk usage by folder",
+        'Choose a folder to see its largest files and subfolders. GAIA checks names and sizes without reading file contents.\n\n**Try:** *"What\'s using the most space in this project folder?"* · See what is filling your disk',
     ),
     (
         "agent_ui",
@@ -833,7 +833,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Documents, files and history › Find anything on your PC › See what is filling your disk",
-        "> *\"What's using the most space in my home folder?\"*\n\nGAIA adds up the largest folders and files in one step that takes at most about 20 seconds. It only reads names and sizes: it opens, moves and deletes nothing, and never downloads a file kept in the cloud. If the folder is outside the folders this chat may use, it asks you once first. In a very full folder the time can run out; GAIA then says which folders it didn't finish, and you can ask about one of those.",
+        '> *"What\'s using the most space in this project folder?"*\n\nGAIA shows which files and subfolders take up the most space in the folder you choose. It checks names and sizes without reading file contents, downloading cloud files or changing anything.\n\nFor a folder outside this chat, give its path. In **Ask** mode, GAIA asks for permission before scanning it. Choose **Deny** to leave it out.\n\nGAIA spends up to about 20 seconds on the scan. If time runs out or GAIA can\'t read part of a folder, it marks the result as partial. A size marked "at least" can be larger than shown. Ask about a smaller folder to narrow the search.',
     ),
     (
         "agent_ui",
