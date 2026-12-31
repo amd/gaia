@@ -1514,13 +1514,14 @@ bool forbids(const std::string& clause, const std::string& after = {}, bool sour
             R"(imports?|parameters?|constants?|scripts?|modules?|paths?)\b))"
             R"((?:user\s+comments?|blank\s+lines?|)"
             R"((?!(?:[\w-]+\s+){0,4}(?:comments?|lines?)\b)(?:[\w-]+\s+){0,4}[\w-]+)\s*)", std::regex::icase);
-        // In "make sure the file is not overwritten in a.py", a.py
+        // In "make sure the log file is not overwritten in a.py", a.py
         // implements the behavior. Check the data noun on its own, so
         // "the function" and "the license" stay protected.
         static const std::regex keepData = detail::longTextRegex(
             R"((?:make\s+sure|ensure)\s+(?:(?:the\s+)?(?:logs\s+are|temp(?:orary)?\s+files?\s+(?:is|are))|)"
             R"(test\s+data\s+(?:is|are)|source\s+files\s+are|)"
-            R"(the\s+(?:(?:original|input|output)\s+file|((?!pages?\b)(?:user\s+)?[\w-]+))\s+is))"
+            R"(the\s+(?:(?:original|input|output|config(?:uration)?|log)\s+file|)"
+            R"(((?!pages?\b)(?:user\s+)?[\w-]+))\s+is))"
             R"(\s+(?:not|never)\s+(?:removed|deleted|overwritten)\s+(?:in|inside|within|under)\s+(?:the\s+)?)",
             std::regex::icase);
         if (std::regex_match(action, predicate, keepData)) {
@@ -1810,7 +1811,7 @@ bool requiresEditApproval(const std::string& condition, bool fault) {
     // both paths, including "approval has been granted".
     static const std::regex grant = detail::longTextRegex(
         R"(\b(?:(permission)|consent|approval|confirmation|authori[sz]ation)(?:\s+(?:from|by|to|for|of)\b|)"
-        R"(\s+(?:(?:is|has\s+been)\s+)?(?:given|granted|received|obtained|secured)\b|$))", std::regex::icase);
+        R"(\s+(?:(?:is|has\s+been)\s+)?(?:given|granted|received|obtained|secured|ready)\b|$))", std::regex::icase);
     static const std::regex forEdit = detail::longTextRegex(
         R"(\b(?:permission\s+(?:from|by|of|to\s+(?:modify|update|change|write\s+to|save\s+the))|)"
         R"(approved\s+by\s+(?:me|us))\b)", std::regex::icase);
@@ -2031,6 +2032,10 @@ bool approvalClause(const std::string& text, const std::string& edit, bool postp
         R"([^,;.!?\n]{0,180}))", std::regex::icase);
     std::smatch m;
     if (!matchesAtStart(text, m, qualifier)) return postponed;
+    // The same failure can be described with an ordinary runtime event
+    // or with a user interaction such as clicking an approval button.
+    static const std::string symptomName =
+        R"(\b(?:bug|issue|problem|exception|race(?:\s+condition)?|leak|crash|freeze|hang|timeout|failure|error)\s+)";
     const auto condition = detail::trim(m.str(1));
     // "After running tests" gives the editor a task to do first.
     // "After the tests pass" makes permission depend on their result.
@@ -2040,6 +2045,7 @@ bool approvalClause(const std::string& text, const std::string& edit, bool postp
             R"(after\s+(?:all|(?:running|executing)\s+(?:the\s+)?(?:tests?|checks?)|)"
             R"(my\s+last\s+change|(?:reading|saving|fixing|you\s+read)(?:\s+(?!(?:and|then|or|if|when)\b)[\w-]+){0,4})))",
             std::regex::icase);
+        static const std::regex only(R"(\bonly\b)", std::regex::icase);
         if (postponed) {
             // A first-person reproduction step can describe a fault
             // in a named source file. A leading condition, a separate
@@ -2067,7 +2073,6 @@ bool approvalClause(const std::string& text, const std::string& edit, bool postp
                 R"(unlock\s+(?:(?:the|this|your)\s+)?(?:file|project|repo\w*)|)"
                 R"(go[- ]ahead|review\w*|decide|agree|want|ready)\b)",
                 std::regex::icase);
-            static const std::regex only(R"(\bonly\b)", std::regex::icase);
             const auto fault = actionWords(edit);
             return !inSource || std::regex_search(edit, only) || !matchesAtStart(text, m, reproduce) ||
                    std::regex_search(m[1].first, m[1].second, workSchedule()) ||
@@ -2095,26 +2100,37 @@ bool approvalClause(const std::string& text, const std::string& edit, bool postp
             std::regex::icase);
         static const std::regex elapsed = detail::longTextRegex(
             R"(after\s+(?:the\s+(?:test\s+finishes|user\s+replies)|(?:a\s+few|one|two|several|\d+)\s+(?:seconds?|minutes?|hours?|days?)))", std::regex::icase);
+        // "Fix the bug after 10 minutes" can be a direction to wait.
+        // Only a specific symptom can describe an elapsed runtime.
+        static const std::regex timedSymptom(
+            R"(\b(?:leak|crash|freeze|hang|timeout|failure|error)\s+(?:in|inside|under|within)\b)", std::regex::icase);
         static const std::regex symptom = detail::longTextRegex(
-            R"(\b(?:leak|crash|freeze|hang|timeout|failure|error)\s+(?:in|inside|under|within)\s+(?:the\s+)?$)",
+            symptomName + R"((?:in|inside|under|within)\s+(?:the\s+)?$)",
             std::regex::icase);
+        // "If the test fails" makes the edit depend on a test result.
+        // "When the test fails" can describe how to reproduce the fault.
+        // A readiness event must name a program component. People,
+        // reviews and unknown subjects can be conditions on the edit.
         static const std::regex trigger = detail::longTextRegex(
             R"((?:after\s+(?:merging\s+((?:[\w-]+\s+){0,3}[\w-]+)|(?:the\s+)?merge\s+step|)"
             R"(a\s+client\s+call|(?:a|the)\s+(?:(?:client|network|api|function|method)\s+)?call\s+)"
             R"((?:fails?|times?\s+out|(?:returns?|throws?)(?:\s+[\w-]+){0,3}|)"
             R"(with\s+(?:[\w-]+\s+){1,3}(?:arguments?|parameters?)|from\s+(?:the\s+)?(?:worker|thread|process)))|)"
-            R"(when\s+(?:the|an?)\s+(?:test\s+fails|([\w-]+)\s+is\s+(?:not\s+)?ready)))",
+            R"(when\s+(?:(?:the|a)\s+test\s+fails|(?:the\s+)?tests\s+fail)|)"
+            R"((?:when|if)\s+(?:the|an?)\s+(?:app(?:lication)?|server|service|queue|socket|browser|API|endpoint|)"
+            R"(connection|network|database|cache|stream|buffer|device|process|model|UI)\s+is\s+(?:not\s+)?ready))",
             std::regex::icase);
         static const std::regex projectPhase = detail::longTextRegex(
             R"(\b(?:work|changes?|updates?|code|drafts?|spec(?:ification)?s?|milestones?|project|patch|pull|requests?|)"
             R"(to|into|from|main|master|production|staging|reports?|)"
             R"(repository|repo|files?|customer|client|user|author|editor|developer|person)\b)", std::regex::icase);
         const bool complete = matchesAtStart(rest, m, endOfEvent);
-        if (!leading && inSource && complete && matchesAtStart(action, m, repairAction()) &&
+        if (!leading && inSource && complete && !std::regex_search(edit, only) &&
+            matchesAtStart(action, m, repairAction()) &&
             std::regex_search(action, symptom) && programAction(action)) {
-            if (std::regex_match(condition, elapsed)) return false;
+            if (std::regex_match(condition, elapsed) && std::regex_search(action, timedSymptom)) return false;
             if (std::regex_match(condition, m, trigger) && !namesProposedEdit(condition)) {
-                const auto object = m[1].matched ? m.str(1) : m.str(2);
+                const auto object = m.str(1);
                 if (!std::regex_search(object, workSchedule()) && !std::regex_search(object, projectPhase)) return false;
             }
         }
@@ -2136,8 +2152,7 @@ bool approvalClause(const std::string& text, const std::string& edit, bool postp
     // a location and a repair or symptom. "Make changes in a.py when I
     // click Approve" also has a location, but it still needs approval.
     static const std::regex symptomInFile = detail::longTextRegex(
-        R"(\b(?:bug|crash|failure|error|hang|freeze|issue|problem|exception)\s+)"
-        R"((?:in|inside|under|within|caused\s+by)\b)", std::regex::icase);
+        symptomName + R"((?:in|inside|under|within|caused\s+by)\b)", std::regex::icase);
     // "After approval" is a direction to wait. "After the user denies
     // permission" can instead describe the action that caused the fault.
     static const std::regex scenario = detail::longTextRegex(
