@@ -80,6 +80,7 @@ setup(
         "gaia.eval.bench",
         "gaia.eval.retrieval",
         "gaia.eval.memory",
+        "gaia.eval.learning",
         "gaia.eval.code_retrieval",
         "gaia.installer",
         "gaia.hub",
@@ -118,6 +119,7 @@ setup(
         "gaia": ["harness_modes.json"],
         "gaia.ui": ["csp.json", "release_highlights.json"],
         "gaia.eval.memory": ["scenarios/*.yaml"],
+        "gaia.eval.learning": ["*.yaml", "skills/*/SKILL.md"],
         "gaia.eval.bench": ["swebench_verified_ids.json"],
         # Browser-mode Agent UI bundle. Recursive globs in package_data are
         # unreliable across setuptools versions, so we list shallow patterns

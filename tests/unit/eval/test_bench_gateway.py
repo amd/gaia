@@ -218,6 +218,32 @@ def test_a_streamed_reply_reports_the_timing_on_its_last_event():
     assert gw.response_timings(body) == {"prompt_n": 9, "prompt_ms": 3.0}
 
 
+def test_usage_and_timing_survive_the_optional_space_after_data():
+    body = (
+        b'data: {"usage":{"prompt_tokens":7,"completion_tokens":1}}\n\n'
+        b'data:{"usage":{"completion_tokens":5},"timings":{"predicted_n":5}}\r\n\r\n'
+        b"data:[DONE]\n\n"
+    )
+    assert gw.response_usage(body) == {"prompt_tokens": 7, "completion_tokens": 5}
+    assert gw.response_timings(body) == {"predicted_n": 5}
+
+
+def test_the_final_usage_of_a_finished_text_stream_survives_a_clean_close():
+    body = (
+        b'data:{"choices":[{"finish_reason":"stop"}]}\n\n'
+        b'data:{"usage":{"prompt_tokens":5,"completion_tokens":3}}\n\n'
+    )
+    assert gw.response_usage(body, require_finished=True)["completion_tokens"] == 3
+    call = b'data: {"choices":[{"delta":{"tool_calls":[{}]}}]}\n\n'
+    assert not gw.response_usage(call + body, require_finished=True)
+    assert (
+        gw.response_usage(call + body + b"data:[DONE]\n\n", require_finished=True)[
+            "completion_tokens"
+        ]
+        == 3
+    )
+
+
 def test_a_backend_that_measured_nothing_reports_no_timing():
     """A cloud-routed model sends usage only; no speed is invented for it."""
     body = json.dumps({"choices": [], "usage": {"prompt_tokens": 3}}).encode()

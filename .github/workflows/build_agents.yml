@@ -80,6 +80,7 @@ on:
       - 'src/gaia/native_service.py'
       - 'src/gaia/skill_service.py'
       - 'src/gaia/workspace_command.py'
+      - 'src/gaia/this_pc.py'
       - 'src/gaia/connectors/**'
       - 'src/gaia/engineering/**'
       - 'src/gaia/agents/tools/rag_tools.py'
@@ -118,9 +119,12 @@ on:
       - 'tests/fixtures/__init__.py'
       - 'tests/fixtures/daemons.py'
       - 'tests/fixtures/toy_mcp_server.py'
+      - 'tests/fixtures/fake_proxy.py'
       - 'tests/fixtures/wheel_builder.py'
       - 'tests/integration/test_gaia_p_other_model_server.py'
       - 'tests/integration/test_gaiacpp_memory_contract.py'
+      - 'tests/integration/test_gaiacpp_learning_contract.py'
+      - 'src/gaia/eval/learning/**'
       - 'tests/integration/test_gaiacpp_undo_contract.py'
       - 'tests/integration/harness_contract/**'
       - 'tests/fixtures/gaia/mcp_stub/**'
@@ -394,11 +398,12 @@ jobs:
 
       # Both entry points must drive this build before packaging. Release
       # calls from publish.yml keep their existing smoke and chaos tests.
+      # Each scripted correction waits for a quiet turn before review.
       - &harness-contract
         name: Harness contract suite
         if: ${{ !inputs.version }}
         shell: bash
-        timeout-minutes: 25
+        timeout-minutes: 29
         env:
           GAIA_MEMORY_DISABLED: "1"
           GAIA_TEST_REQUIRE_GAIACPP: "1"
@@ -427,6 +432,7 @@ jobs:
             tests/integration/test_gaiacpp_client.py \
             tests/integration/test_gaia_p_other_model_server.py \
             tests/integration/test_gaiacpp_memory_contract.py \
+            tests/integration/test_gaiacpp_learning_contract.py \
             tests/integration/test_gaiacpp_undo_contract.py -q --timeout=300
 
       # build_tui.yml also checks compatibility with main's last build.
