@@ -1504,6 +1504,14 @@ bool forbids(const std::string& clause, const std::string& after = {}, bool sour
             std::regex::icase);
         const auto action = actionWords(clause);
         std::smatch predicate;
+        // In "test data" and "source files", the first word describes
+        // the application's data. Never drop the guard on "these source
+        // files", "my test data" or an instruction to preserve the code.
+        static const std::regex keepData = detail::longTextRegex(
+            R"((?:make\s+sure|ensure)\s+(?:(?:the\s+)?cache\s+is|test\s+data\s+(?:is|are)|source\s+files\s+are))"
+            R"(\s+(?:not|never)\s+(?:removed|deleted)\s+(?:in|inside|within|under)\s+(?:the\s+)?)",
+            std::regex::icase);
+        if (std::regex_match(action, keepData)) return false;
         if (!std::regex_match(action, predicate, requirement) || std::regex_search(action, editor) ||
             (std::regex_search(action, approvalWords()) && !predicate[3].matched)) return true;
         // A generic object can describe program data, regardless of
@@ -1934,14 +1942,16 @@ const std::regex& workSchedule() {
         R"((?:code|edit|editing|change|work|project|deployment|merge|release|development)\s+)(?:bans?|moratoriums?|embargo(?:es)?|prohibitions?)|)"
         R"(holds?|freezes?|blockers?|restrictions?|pause|later|lunch|dinner|morning|afternoon|evening|)"
         R"((?:mon|tues|wednes|thurs|fri|satur|sun)day|weekends?|weekdays?|\d+\s*(?:am|pm)|noon|midnight|)"
-        R"(january|february|march|april|may|june|july|august|september|october|november|december|)"
+        R"((?:january|february|march|april|may|june|july|august|september|october|november|december)(?!\s+update\b)|)"
         R"(\d{4}-\d{1,2}-\d{1,2}|\d+(?:st|nd|rd|th)(?=\s*$|\s+of\b)|)"
         R"((?:the|of)\s+\d+(?=\s*$)|)"
         R"(holidays?|vacation|break|leave|feedback|repl(?:y|ies)|reviewers?|)"
         R"((?:customer|client|owner|team|reviewer)\s+(?:responds?|says?|gets?\s+back)|)"
         R"((?:comments?|response|message|answer)\s+(?:(?:arrives?|comes?|returns?)\s+)?from|)"
         R"((?:code|work|project|editing)\s+blocks?|)"
-        R"(word|hearing\s+back|discuss\w*|sign[- ]?off|call(?=\s*(?:$|(?:with|from|ends?|finishes?)\b))|)"
+        R"(word|hearing\s+back|discuss\w*|sign[- ]?off|call\s+(?:with|from|ends?|finishes?)|)"
+        R"((?:phone|conference|last|scheduled|video|zoom)\s+call|stand[- ]?ups?|interviews?|handoffs?|)"
+        R"((?:after|before|once)\s+(?:(?:the|an?)\s+)?(?:call|vote|launch)\s*$|)"
         R"(wait|defer|postpone|hold\s+off|not\s+yet|owner|maintainers?|manager|team|)"
         R"(merg\w+|rebas\w+|committing|packaging|reviewing|testing|waiting|ready|only|until|unless)\b)",
         std::regex::icase);
@@ -1949,10 +1959,10 @@ const std::regex& workSchedule() {
 }
 
 bool programEvent(const std::string& condition) {
-    // Require an action, a state, or a named event. A bare date or
-    // other unknown time doesn't tell us when to start editing.
+    // A fault can follow an action ("a click") or a named operation
+    // ("the call to load()"). Check work schedules separately.
     static const std::regex event = detail::longTextRegex(
-        R"((?:before|after|once)\s+(?:(?:an?|the)\s+(?:[\w-]+\s+){0,8}[\w-]+|)"
+        R"((?:before|after|once)\s+(?:(?:an?|the)\s+(?:[\w-]+\s+){0,8}[\w-]+(?:\(\))?|)"
         R"((?:failed|repeated|successful|cancelled|canceled|interrupted)\s+(?:[\w-]+\s+){0,2}[\w-]+|)"
         R"(\d+\s+(?:[\w-]+\s+){0,2}[\w-]+s|[\w-]+ing(?:\s+[\w-]+){0,6}|)"
         R"((?:[\w-]+\s+){1,6}(?:is|are|was|were|has|have|gets?|[\w-]+s)(?:\s+[\w-]+){0,4}|)"
@@ -2022,10 +2032,17 @@ bool approvalClause(const std::string& text, const std::string& edit, bool postp
             static const std::regex reproduce = detail::longTextRegex(
                 R"(\s*when\s+I\s+([\w-]+(?:\s+[\w-]+){0,8})\s*(?:$|[.!?](?:\s|$)))",
                 std::regex::icase);
+            // "Request it in writing" still postpones the edit. With
+            // another object ("request a refund"), the same verb can
+            // describe an interaction that triggers the problem.
             static const std::regex permission = detail::longTextRegex(
-                R"(\b(?:say|tell|request|finish|complete|respond|allow|grant|)"
-                R"((?:send|check)\s+it|give(?!\s+(?:it|(?:the|a)\s+[\w-]+)\s+an?\b)|)"
-                R"((?:send|check)\s+(?:(?:the|my|our|your|this)\s+)?(?:word|you|code|tests?|changes?|feedback|work|results?|files?|patch)|)"
+                R"(\b(?:tell|finish|respond|allow|grant|call\s*$|)"
+                R"(say(?!\s+(?:hello|hi|hey)\b)|(?:request|complete)\s+it|)"
+                R"((?:give|request|complete)(?:\s*$|\s+(?:you|it\s*$|(?:[\w-]+\s+){0,4})"
+                R"((?:changes?|updates?|edits?|instructions?|permission|consent|)"
+                R"(all[- ]clear|signals?|green[- ]light|ok(?:ay)?)))|)"
+                R"((?:send|check)\s+it|(?:send|check)\s+(?:(?:the|my|our|your|this)\s+)?)"
+                R"((?:word|you|code|tests?|changes?|feedback|work|results?|files?(?!\s+(?:twice|again|repeatedly|\d+\s+times)\b)|patch)|)"
                 R"(am\s+(?:(?:at|in)\s+(?:the\s+)?)?(?:home|work|office|back|away)|)"
                 R"((?:am|have)\s+(?:done|finished|free|time|available|through|checked|sent|reviewed|decided)|)"
                 R"(return(?!\s+to\b)|(?:come|get)\s+(?:home|back(?!\s+to\b))|)"
@@ -2242,11 +2259,42 @@ bool asksForInformation(const std::string& action) {
 bool describesDisplay(const std::string& action) {
     static const std::regex response = detail::longTextRegex(
         R"((?:show|display|print)\s+(?:an?\s+(?:start|stop)\s+(?:[\w-]+\s+)?(?:prompt|sign|button)|)"
-        R"((?:(?!(?:me|us|my|our|you|diff|source|code|files?|changes?|edits?|patch|if|when)\b)[\w-]+\s+){1,5})"
-        R"((?:if|when)\s+(?:starting|stopping|online|offline|(?:[\w'-]+\s+){1,8}[\w'-]+)))"
+        R"((?:(?:error|status)\s+code\s+|file\s+(?:count|name|size)\s+|)"
+        R"((?!(?:me|us|my|our|you|diff|source|code|files?|changes?|edits?|patch|if|when)\b)[\w-]+\s+){1,5})"
+        R"(((?:if|when)\s+(?:starting|stopping|online|offline|(?:[\w'-]+\s+){1,8}[\w'-]+))))"
         R"(\s+(?:in|inside|within)\s+(?:the\s+)?)",
         std::regex::icase);
-    return std::regex_match(action, response);
+    std::smatch displayed;
+    if (!std::regex_match(action, displayed, response)) return false;
+    // A label like "Build" can name a button or field. Check the
+    // interaction before treating the label as a project milestone.
+    if (!displayed[1].matched) return true;
+    const auto event = displayed.str(1);
+    static const std::regex interaction = detail::longTextRegex(
+        R"((?:if|when)\s+(?:(?:[\w-]+\s+){1,5}field\s+is\s+(?:invalid|empty|missing)|)"
+        R"((?:(?:the|a)\s+)?users?\s+(?:press(?:es)?|clicks?|taps?|selects?)\s+(?:[\w-]+\s+){0,3}[\w-]+))",
+        std::regex::icase);
+    return !namesProposedEdit(event) && !editPrerequisite(event, action) &&
+           (!std::regex_search(event, workSchedule()) || applicationAccessCheck(event) ||
+            std::regex_match(event, applicationCheckFailure()) || std::regex_match(event, interaction));
+}
+
+// Treat "show the total in a.py when the cart changes" like
+// "show the total when the cart changes in a.py". Only move a
+// complete trigger. A second instruction must keep its own scope.
+void moveDisplayTrigger(std::string& lead, std::string& after, bool complete) {
+    static const std::regex trailing = detail::longTextRegex(
+        R"(\s+((?:when|if)\s+(?:[\w'-]+\s+){1,8}[\w'-]+)(?=\s*(?:[.!?](?:\s|$)|$)))",
+        std::regex::icase);
+    std::smatch trigger, location;
+    if (!matchesAtStart(after, trigger, trailing) || !std::regex_search(lead, location, repairLocation())) return;
+    if (!complete && trigger.suffix().str().find_first_of(".!?") == std::string::npos) return;
+    const auto condition = trigger.str(1);
+    const auto reordered = location.prefix().str() + condition + " " + location.str();
+    if (!describesDisplay(actionWords(reordered))) return;
+    const auto length = trigger.length();
+    lead = reordered;
+    after.erase(0, length);
 }
 
 bool describesProgramResponse(const std::string& text, size_t at, const std::string& action, bool sourceLocation) {
@@ -2987,13 +3035,14 @@ OtherFiles relativeTargets(std::string text, const std::vector<std::pair<size_t,
         const auto& group = groups[i];
         const size_t next = i + 1 < groups.size() ? groups[i + 1].begin : text.size();
         const size_t last = i + 1 < groups.size() ? groups[i + 1].first : out.mentioned.size();
-        const auto after = text.substr(group.end, 100);
+        auto after = text.substr(group.end, 100);
         std::smatch match;
         if (matchesAtStart(after, match, leftAlone())) continue;
         auto lead = implementationClause(lastClauseBefore(text, group.begin));
         const bool inSource = std::regex_search(lead, locationStart) &&
                               std::all_of(out.mentioned.begin() + group.first, out.mentioned.begin() + last,
                                           namesSourceFile);
+        if (inSource) moveDisplayTrigger(lead, after, group.end + after.size() == text.size());
         const bool sourceLocation = inSource && matchesAtStart(after, match, locationEnd);
         const auto location = !inSource ? SourceLocation::None
                                       : sourceLocation ? SourceLocation::Complete : SourceLocation::Qualified;
