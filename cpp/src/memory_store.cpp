@@ -2061,13 +2061,13 @@ private:
     struct PrivateMentions {
         bool named = false;
         bool endsOnAnotherSubject = false;
-        std::string lead;
         std::string lastValue;
     };
 
     // A later sentence can replace the marker even in "My pen is black and
     // my marker is green." Use the same clause boundaries as rememberValue.
-    static PrivateMentions privateMentions(const Fact& fact, const std::string& line) {
+    static PrivateMentions privateMentions(const Fact& fact, const std::string& line,
+                                           const std::string& previous = {}) {
         static const std::regex prefix(R"(^\s*(?:correction|actually|sorry|no|wait)[,;:]?\s+)", std::regex::icase);
         std::smatch m;
         auto first = std::regex_search(line, m, prefix) ? m[0].second : line.cbegin();
@@ -2082,9 +2082,9 @@ private:
                 if (!result.endsOnAnotherSubject) {
                     std::string value(start, next.empty() ? line.cend() : next[0].first);
                     const std::string lead(first == opening ? line.cbegin() : first, start);
-                    if (!describesPrivateSubject(result.lastValue, lead, value)) {
+                    const auto& prior = result.named ? result.lastValue : previous;
+                    if (!describesPrivateSubject(prior, lead, value)) {
                         result.named = true;
-                        result.lead = lead;
                         result.lastValue = std::move(value);
                     }
                 }
@@ -2097,7 +2097,8 @@ private:
     // "My marker is blue sky. Actually it's green." is not permission to show
     // blue sky again. A correction about a different item ("My pen is red.
     // I meant green.") should leave the marker alone.
-    static bool correctsPrevious(const Fact& fact, const std::string& previous, const std::string& line) {
+    static bool correctsPrevious(const Fact& fact, const std::string& previous, const std::string& line,
+                                 const std::string& lastValue) {
         static const std::regex correction = detail::longTextRegex(
             R"(^\s*(?:(?:sorry|no|actually|wait|correction)[,;:]?\s+(?:it|that)(?:(?:'|’)s|\s+is)\s+|)"
             R"((?:it|that)(?:(?:'|’)s|\s+is)\s+actually\s+|)"
@@ -2106,10 +2107,11 @@ private:
             std::regex::icase);
         std::smatch fix;
         if (!std::regex_search(line, fix, correction)) return false;
-        const auto original = privateMentions(fact, previous);
-        if (original.endsOnAnotherSubject) return false;
-        if (!original.named) return true;
-        if (describesPrivateSubject(original.lastValue, fix.str(), fix.suffix().str(), true)) return false;
+        // The preceding subject disambiguates "it", but a description
+        // or a courtesy may have intervened since the last actual value.
+        if (privateMentions(fact, previous).endsOnAnotherSubject) return false;
+        if (lastValue.empty()) return true;
+        if (describesPrivateSubject(lastValue, fix.str(), fix.suffix().str(), true)) return false;
         // Repeating the same spelling is confirmation, not a change.
         const auto literal = [](std::string value) {
             static const char* trim = " \t\r\n'\"*.!";
@@ -2118,7 +2120,7 @@ private:
             value.erase(end + 1);
             return detail::lowerAscii(value.erase(0, value.find_first_not_of(trim)));
         };
-        return literal(original.lastValue) != literal(fix.suffix().str());
+        return literal(lastValue) != literal(fix.suffix().str());
     }
 
     // A direct statement restores only its exact value. "Blush sky" and
@@ -2357,8 +2359,11 @@ private:
                 if (fact.quoted) {
                     static const std::regex withdraw = detail::longTextRegex(
                         R"(\b(?:forget|delete|erase|remove)\s+everything\b)", std::regex::icase);
-                    for (size_t i = parts.size(); i > 0; --i) {
-                        const auto& part = parts[i - 1];
+                    // Track the last assigned value across the whole message. A
+                    // description neither supplies a value nor displaces one.
+                    std::string lastValue;
+                    for (size_t i = 0; i < parts.size(); ++i) {
+                        const auto& part = parts[i];
                         const auto commands = forgetCommands(part);
                         const auto cancels = [&](const std::string& command) {
                             return refersToPrevious(command) || std::regex_search(command, withdraw) ||
@@ -2366,25 +2371,18 @@ private:
                         };
                         if (std::regex_match(part, privateRetraction()) ||
                             std::any_of(commands.begin(), commands.end(), cancels)) {
-                            first = i;
-                            break;
+                            first = i + 1;
+                            lastValue.clear();
+                            continue;
                         }
-                        if (i > 1 && !asks(part)) {
-                            // Only the last statement about this subject counts.
-                            // A correction may withdraw a value, never grant one.
-                            const auto current = privateMentions(fact, part);
-                            if (current.named) {
-                                const auto previous = privateMentions(fact, parts[i - 2]);
-                                if (describesPrivateSubject(previous.lastValue, current.lead, current.lastValue)) {
-                                    continue;
-                                }
-                                first = i - 1;
-                                break;
-                            }
-                            if (correctsPrevious(fact, parts[i - 2], part)) {
-                                first = i;
-                                break;
-                            }
+                        if (asks(part)) continue;
+                        auto current = privateMentions(fact, part, lastValue);
+                        if (current.named) {
+                            first = i;
+                            lastValue = std::move(current.lastValue);
+                        } else if (i > 0 && correctsPrevious(fact, parts[i - 1], part, lastValue)) {
+                            first = i + 1;
+                            lastValue.clear();
                         }
                     }
                 }

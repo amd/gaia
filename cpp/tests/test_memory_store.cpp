@@ -2715,6 +2715,7 @@ TEST(ForgottenTurns, APrivateValueCanBeStatedInOneOfSeveralClauses) {
              "My marker is blue sky. I take that back. My marker is blue sky.",
              "My marker is blue sky. My pen is green.",
              "My marker is blue sky. My marker is in the drawer.",
+             "My marker is blue sky. My marker is in the drawer. It’s actually my favourite.",
              "My marker is blue sky. It's actually my favourite.",
              "My marker is blue sky. My marker is on my desk.",
              "My marker is blue sky. My marker is a gift from my sister.",
@@ -2761,6 +2762,7 @@ TEST(ForgottenTurns, APrivateValueCanBeStatedInOneOfSeveralClauses) {
 
 TEST(ForgottenTurns, ASecondPrivateLocationCanReplaceTheFirst) {
     for (const std::string request : {
+             "My spare key is under the blue mat. Keep it safe. My spare key is under the red mat.",
              "My spare key is under the blue mat. My spare key is under the red mat.",
              "My spare key is still under the blue mat. My spare key is under the red mat.",
              "My spare key is still 'under the blue mat'. My spare key is on my desk.",
@@ -2782,6 +2784,14 @@ TEST(ForgottenTurns, ASecondPrivateLocationCanReplaceTheFirst) {
 
 TEST(ForgottenTurns, ADescriptionCanFollowAPrivateNameWithoutChangingIt) {
     for (const std::string request : {
+             "My dog is Rex. He is lovely. It’s actually my favourite.",
+             "My dog is Rex. My dog is a labrador. It's actually my favourite.",
+             "My dog is Rex. My dog is at home. Actually it's Rex.",
+             "My dog is Rex. He is lovely. My dog is a labrador.",
+             "My dog is Rex. My dog is a labrador. My dog is at home.",
+             "My dog is Rex. My cat is Max. My dog is a labrador.",
+             "My dog is Rex. My dog is a labrador. My dog is from Oxford. My dog is at home.",
+             "My dog is Rex. My dog is now Max. My dog is Rex. My dog is at home.",
              "My dog is Rex. My dog is a labrador.",
              "My dog is Rex. My dog is at home.",
              "My dog is Rex. It's actually my favourite.",
@@ -2796,6 +2806,30 @@ TEST(ForgottenTurns, ADescriptionCanFollowAPrivateNameWithoutChangingIt) {
             EXPECT_FALSE(has(found, "Earlier,")) << found;
             EXPECT_TRUE(has(found, request)) << found;
             EXPECT_TRUE(has(found, "Now your dog")) << found;
+        }
+    }
+}
+
+TEST(ForgottenTurns, ALaterDescriptionCannotRestoreAWithdrawnOrReplacedName) {
+    for (const std::string request : {
+             "My dog is Rex. He is lovely. Actually it’s Max.",
+             "My dog is Rex. My dog is a labrador. My dog is at home. Actually it's Max.",
+             "My dog is Rex. He is lovely. My dog is at home. My dog is now Max.",
+             "My dog is Rex. My dog is a labrador. Actually it’s Max. My dog is at home.",
+             "My dog is Rex. He is lovely. I take that back. My dog is a labrador.",
+             "My dog is Rex. My dog is at home. Forget it. My dog is a labrador.",
+             "My dog is Rex. My dog is now Max. My dog is at home.",
+             "My dog is Rex. He is lovely. Correction, my dog is a labrador.",
+             "My dog is Rex. He is lovely. My dog is a labrador. I take that back."}) {
+        SCOPED_TRACE(request);
+        ForgetCase c;
+        c.before("old", "assistant", "Earlier, your dog was Rex.");
+        c.forget("My dog is 'Rex'", true);
+        c.after("new", "user", request);
+        c.after("later", "assistant", "Now your dog is Rex.");
+        for (const auto& found : {c.find("Rex"), c.all()}) {
+            EXPECT_FALSE(has(found, "Earlier,")) << found;
+            EXPECT_FALSE(has(found, "Now your dog")) << found;
         }
     }
 }
