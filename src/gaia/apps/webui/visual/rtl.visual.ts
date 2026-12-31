@@ -14173,6 +14173,32 @@ test('the Add menu and sidebar button share the corner of a new chat', async ({ 
     await shot(page, 'add-menu-new-chat-390');
 });
 
+test('a menu closes once its button scrolls out of view', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 640 });
+    await open(page, '', 'en');
+    const anchor = page.locator('.composer-add');
+    await anchor.click();
+    const menu = page.locator('.add-menu');
+    await expect(menu).toBeVisible();
+    // A long page: suggestions, an unsent draft and an error can stack up here.
+    const scroll = (by: number) => anchor.evaluate((el, by) => {
+        let p = el.parentElement;
+        while (p && !/auto|scroll/.test(getComputedStyle(p).overflowY)) p = p.parentElement;
+        if (!p!.querySelector('[data-tall]')) {
+            const tall = p!.appendChild(document.createElement('div'));
+            tall.dataset.tall = '';
+            tall.style.cssText = 'height: 1500px; flex: none';
+        }
+        p!.scrollBy(0, by);
+        return p!.scrollTop;
+    }, by);
+    expect(await scroll(5), 'the page can scroll').toBeGreaterThan(0);
+    await page.waitForTimeout(200);
+    await expect(menu).toBeVisible();
+    await scroll(1200);
+    await expect(menu).toHaveCount(0);
+});
+
 test('an open menu stays in the window when the message box grows', async ({ page }) => {
     await page.setViewportSize({ width: 760, height: 560 });
     await open(page, '', 'en');
