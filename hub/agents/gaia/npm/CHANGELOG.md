@@ -50,6 +50,9 @@ Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
 
 ### Fixed
 
+- **A skill can be used as soon as it is installed.** `gaiacpp` could install or save a
+  skill and then say no such skill was installed when it tried to load it in the same
+  message.
 - **An unattended run keeps its answer.** When GAIA's last check found nothing to
   change, `gaiacpp -p` could print its note about the check in place of the answer.
 - **A tool argument that doesn't exist is refused, not ignored.** The model is told
