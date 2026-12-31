@@ -205,7 +205,7 @@ std::vector<std::pair<std::string, std::string>> linesWithBreaks(std::string_vie
 }
 
 bool standsInForHidden(std::string_view text) {
-    for (const char* marker : {"[redacted]", kHiddenValue, kHiddenRest, "[line hidden]"}) {
+    for (const char* marker : {"[redacted]", "[redacted private key]", kHiddenValue, kHiddenRest, "[line hidden]"}) {
         if (text.find(marker) != std::string_view::npos) return true;
     }
     return false;

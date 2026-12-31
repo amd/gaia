@@ -2950,7 +2950,7 @@ TEST_F(FileToolsTest, FileWrite_NoMaskMarkersInNewOrChangedSettings) {
     const auto edit = FileIOTools::fileEdit().callback;
     for (const char* name : {"app.yaml", "app.env", ".env", ".env.stage"}) {
         const std::string path = (tempDir_ / name).string();
-        for (const char* marker : {"[redacted]", "[hidden]", "[line hidden]", "[rest of value hidden]"}) {
+        for (const char* marker : {"[redacted]", "[redacted private key]", "[hidden]", "[line hidden]", "[rest of value hidden]"}) {
             const std::string text = std::string("LABEL=") + marker + "\n";
             for (bool append : {false, true}) {
                 const auto result = write({{"path", path}, {"content", text}, {"append", append}});
@@ -2976,6 +2976,23 @@ TEST_F(FileToolsTest, FileWrite_NoMaskMarkersInNewOrChangedSettings) {
     const auto bad = edit({{"path", plain}, {"old_string", "mode=spring"}, {"new_string", "mode=[hidden]"}});
     EXPECT_EQ(bad.value("error_type", ""), "redacted_secret") << bad.dump();
     EXPECT_EQ(readFile(plain), "mode=spring\n");
+}
+
+TEST_F(FileToolsTest, FileWrite_NeverSavesTheLabelShownForAKeyOnOneLine) {
+    const std::string original =
+        "server:\n  tls: \"-----BEGIN PRIVATE KEY-----\\nsampleonly\\n-----END PRIVATE KEY-----\"\n  port: 80\n";
+    const auto path = writeFile("app.yaml", original);
+    std::string shown = FileIOTools::fileRead().callback({{"path", path}}).value("content", "");
+    ASSERT_EQ(shown.find("sampleonly"), std::string::npos) << shown;
+    const size_t port = shown.find("port: 80");
+    ASSERT_NE(port, std::string::npos) << shown;
+    shown.replace(port, 8, "port: 81");
+    const auto whole = FileIOTools::fileWrite().callback({{"path", path}, {"content", shown}});
+    EXPECT_EQ(whole.value("error_type", ""), "redacted_secret") << whole.dump();
+    EXPECT_EQ(readFile(path), original);
+    const auto line = FileIOTools::fileEdit().callback({{"path", path}, {"old_string", "port: 80"}, {"new_string", "port: 81"}});
+    ASSERT_FALSE(line.contains("error")) << line.dump();
+    EXPECT_NE(readFile(path).find("sampleonly\\n-----END PRIVATE KEY-----\"\n  port: 81"), std::string::npos);
 }
 
 TEST_F(FileToolsTest, SettingsWritesRespectTheOriginalEncoding) {
