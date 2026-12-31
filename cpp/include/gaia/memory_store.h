@@ -134,7 +134,9 @@ public:
 
     /// Keep forgotten facts out of the model's copy of earlier messages, including tool calls
     /// and their replies. Does not change the stored chat, message positions or call IDs.
-    void filterForgottenHistory(const std::string& sessionId, std::vector<Message>& history);
+    // When present, askedAt[i] dates the request that produced history[i], including in a private chat.
+    void filterForgottenHistory(const std::string& sessionId, std::vector<Message>& history,
+                                const std::vector<std::string>& askedAt = {});
 
     /// Turns matching every word of `query` (else any word), newest-first
     /// when there is no query; `days` and the ISO bounds narrow by time. Turns that repeat

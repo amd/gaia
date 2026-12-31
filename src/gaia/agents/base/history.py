@@ -495,10 +495,18 @@ def _plan_history(turns: list[list[dict[str, Any]]], budget: int) -> _HistoryPla
     )
 
 
-def transcript_turns(messages: list[dict]) -> list[list[dict]]:
-    """Restore persisted model messages, or text for legacy completed turns."""
+def transcript_turns(
+    messages: list[dict], *, asked_at: list[str | None] | None = None
+) -> list[list[dict]]:
+    """Restore recorded messages, or text for legacy completed turns.
+
+    If supplied, fill *asked_at* with the date of each turn's first user
+    message. Keep dates outside the model messages and summary keys. A
+    missing request must never borrow the time of an answer or a later turn.
+    """
     turns = []
     pending = None
+    started = None
     for message in messages:
         role = message.get("role")
         if role == "user":
@@ -507,16 +515,22 @@ def transcript_turns(messages: list[dict]) -> list[list[dict]]:
             content = message["content"]
             if pending is not None:
                 content = pending["content"] + "\n\n" + content
+            else:
+                started = message.get("created_at")
             pending = {"role": "user", "content": content}
         elif role in ("assistant", "autonomous"):
             recorded = message.get("model_messages")
+            turn = None
             if recorded is not None:
                 # Turns saved before checks were dropped at record time.
-                turns.append(without_superseded_drafts(recorded))
+                turn = without_superseded_drafts(recorded)
             elif role == "assistant" and pending is not None:
-                turns.append(
-                    [pending, {"role": "assistant", "content": message["content"]}]
-                )
+                turn = [pending, {"role": "assistant", "content": message["content"]}]
+            if turn is not None:
+                turns.append(turn)
+                if asked_at is not None:
+                    asked_at.append(started)
+            started = None
             pending = None
     return turns
 

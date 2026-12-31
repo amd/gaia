@@ -1080,6 +1080,119 @@ TEST(MemoryStoreTest, ReplayCanUseARepeatedFactOnlyWhereItWasToldAgain) {
     EXPECT_EQ(replay[1].content.find("marigold"), std::string::npos);
     EXPECT_EQ(replay[2].content.find("marigold"), std::string::npos);
     EXPECT_EQ(replay[3].content, "Thanks.");
+
+    // A structured reply still dates the preceding user message. A
+    // different answer or an arbitrary object must not supply that date.
+    for (const auto& reply : {json{{"answer", "Thanks."}}, json{{"thought", "done"}, {"answer", "Thanks."}}}) {
+        replay = original;
+        replay.back().content = reply.dump();
+        store.filterForgottenHistory("a", replay);
+        EXPECT_EQ(replay[0].content.find("marigold"), std::string::npos);
+        EXPECT_EQ(replay[2].content, fact);
+        EXPECT_EQ(replay.back().content, reply.dump());
+    }
+    for (const auto& reply : {R"({"answer":"No."})", R"({"answer":"Thanks.","tool":"search"})",
+                              R"({"answer":"Thanks.","thought":42})", R"({"answer":)"}) {
+        replay = original;
+        replay.back().content = reply;
+        store.filterForgottenHistory("a", replay);
+        EXPECT_EQ(replay[2].content.find("marigold"), std::string::npos) << reply;
+    }
+    // Matching the visible answer cannot excuse a different forgotten
+    // fact in the rest of the reply.
+    const std::string other = "My favourite tea is Zorbelline";
+    ASSERT_TRUE(store.forget(store.remember(other), "b"));
+    replay = original;
+    replay.back().content = json{{"answer", "Thanks."}, {"thought", other}}.dump();
+    store.filterForgottenHistory("a", replay);
+    EXPECT_EQ(replay.back().content.find("Zorbelline"), std::string::npos);
+
+    // A partial match on "tea" can cache the next plain reply before
+    // the raw response is examined. Its thought must still be checked.
+    const std::string tea = "Let's discuss tea.";
+    store.storeTurn("c", "user", tea, later, later);
+    store.storeTurn("c", "assistant", "Thanks.", later, later);
+    replay = {{MessageRole::USER, tea},
+              {MessageRole::ASSISTANT, json{{"answer", "Thanks."}, {"thought", other}}.dump()}};
+    store.filterForgottenHistory("c", replay);
+    EXPECT_EQ(replay.back().content.find("Zorbelline"), std::string::npos);
+}
+
+TEST(MemoryStoreTest, AStructuredReplyIsCheckedTogetherInItsOriginalOrder) {
+    MemoryStore store(":memory:");
+    const std::string fact = "My marker is marigold";
+    ASSERT_TRUE(store.forget(store.remember(fact), "a"));
+    const auto later = std::chrono::system_clock::now() + std::chrono::minutes(5);
+    const std::string question = "What do you remember?";
+    store.storeTurn("c", "user", question, later, later);
+    store.storeTurn("c", "assistant", "Marigold.", later, later);
+    const auto split = json{{"answer", "Marigold."}, {"thought", "The user's marker"}}.dump();
+    std::vector<Message> replay{{MessageRole::USER, question}, {MessageRole::ASSISTANT, split}};
+    store.filterForgottenHistory("c", replay);
+    EXPECT_EQ(replay.back().content.find("Marigold"), std::string::npos);
+
+    // When both rows have the same time, the reply follows the user.
+    const std::string answer = "Your marker is marigold.";
+    store.storeTurn("d", "user", fact, later, later);
+    store.storeTurn("d", "assistant", answer, later, later);
+    const auto raw = json{{"answer", answer}, {"thought", "done"}}.dump();
+    replay = {{MessageRole::USER, fact}, {MessageRole::ASSISTANT, raw}};
+    store.filterForgottenHistory("d", replay);
+    EXPECT_EQ(replay.front().content, fact);
+    EXPECT_EQ(replay.back().content, raw);
+}
+
+TEST(MemoryStoreTest, OnlyADatedStatementCanRestoreAForgottenFactWithinPrivateReplay) {
+    testsupport::ScopedHome home;
+    const auto db = (fs::path(home.str()) / "replay.db").string();
+    MemoryStore store(db);
+    const std::string fact = "My marker is marigold";
+    ASSERT_TRUE(store.forget(store.remember(fact, "fact", "", "", true), "seed"));
+    Database(db).execute("UPDATE forgotten SET forgotten_at = '2025-02-10T12:00:00.000100+00:00'");
+    const std::string old = "2025-02-10T12:00:00.000100+00:00";
+    const std::string later = "2025-02-10T12:00:00.000101+00:00";
+    const std::vector<Message> history{
+        {MessageRole::USER, fact}, {MessageRole::ASSISTANT, "Saved: marigold."},
+        {MessageRole::USER, fact}, {MessageRole::ASSISTANT, "Your marker is marigold."},
+        {MessageRole::USER, "Plan a trip."}, {MessageRole::ASSISTANT, "(The user stopped this reply.)"}};
+    auto replay = history;
+    store.filterForgottenHistory("private", replay, {old, old, later, later, later, later});
+    EXPECT_EQ(replay[0].content.find("marigold"), std::string::npos);
+    EXPECT_EQ(replay[1].content.find("marigold"), std::string::npos);
+    for (size_t i = 2; i < replay.size(); ++i) EXPECT_EQ(replay[i].content, history[i].content);
+    // Neither tool protocol carries a new statement from the user, even
+    // when the tool returned text in the first person after the deletion.
+    for (bool native : {false, true}) {
+        SCOPED_TRACE(native);
+        Message tool{native ? MessageRole::TOOL : MessageRole::USER,
+                     native ? fact : "[Result from file_read]: " + fact};
+        if (native) tool.toolCallId = "r1";
+        replay = {{MessageRole::USER, "Read my notes."}, tool, {MessageRole::ASSISTANT, "Your marker is marigold."}};
+        store.filterForgottenHistory("private", replay, {later, later, later});
+        EXPECT_EQ(replay[0].content, "Read my notes.");
+        EXPECT_EQ(replay[1].content.find("marigold"), std::string::npos);
+        EXPECT_EQ(replay[2].content.find("marigold"), std::string::npos);
+    }
+    // A later check has no knowledge of what was said in the private chat.
+    for (const std::string stamp : {"", "missing", "2025-02-11T12:00:00", "2025-02-11T12:00:00Zunknown"}) {
+        SCOPED_TRACE(stamp);
+        replay = history;
+        store.filterForgottenHistory("imported", replay, {old, old, stamp, stamp, later, later});
+        EXPECT_EQ(replay[2].content.find("marigold"), std::string::npos);
+        EXPECT_EQ(replay[3].content.find("marigold"), std::string::npos);
+    }
+    for (const auto& line : {"Was my marker marigold?", "My marker is marigold. Forget it."}) {
+        SCOPED_TRACE(line);
+        replay = history;
+        replay[2].content = line;
+        store.filterForgottenHistory("private", replay, {old, old, later, later, later, later});
+        EXPECT_EQ(replay[3].content.find("marigold"), std::string::npos);
+    }
+    EXPECT_EQ(store.count(), 0u);
+    Database raw(db);
+    auto rows = raw.prepare("SELECT COUNT(*) FROM conversations");
+    ASSERT_TRUE(rows.step());
+    EXPECT_EQ(rows.columnInt(0), 0);
 }
 
 TEST(MemoryStoreTest, ForgetResultNamesTheMemoryUnlessPrivate) {
@@ -4682,6 +4795,12 @@ TEST(ForgottenTurns, TheExchangeThatRanTheForgetIsHiddenWhateverItSays) {
             const auto ended = Clock::now() + std::chrono::seconds(1);
             c.m->storeTurn("forget", "user", request, ended, asked);
             c.m->storeTurn("forget", "assistant", reply, ended, asked);
+            // The desktop also supplies its own question date on replay.
+            // Keep the stored end of this exchange to link it to the forget.
+            std::vector<Message> replay{{MessageRole::USER, request}, {MessageRole::ASSISTANT, reply}};
+            const std::string start = "2020-01-01T00:00:00.000100+00:00";
+            c.m->filterForgottenHistory("forget", replay, {start, start});
+            for (const auto& line : replay) EXPECT_FALSE(has(line.content, "marigold")) << line.content;
             // A longer chat that was still being answered when the forget ran in the other one.
             const auto earlier = asked - std::chrono::minutes(3), later = ended + std::chrono::seconds(9);
             c.m->storeTurn("slow", "user", "Which code draws a marigold field?", later, earlier);

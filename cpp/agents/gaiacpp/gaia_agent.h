@@ -310,7 +310,7 @@ public:
     /// Refresh before filtering prior tool results for removed documents.
     void prepareWatchedDocuments(std::vector<Message>* active = nullptr);
     /// The app retains the displayed chat. Filter only the copy it sends back for this request.
-    void setReplayedHistory(std::vector<Message> history);
+    void setReplayedHistory(std::vector<Message> history, const std::vector<std::string>& askedAt);
     /// The UI can restore a transcript on every turn. Revoke cached pages too.
     void prepareAttachedDocuments(std::vector<Message>& history, const std::set<std::string>& detached,
                                   const std::set<std::string>& lost, const std::set<std::string>& refreshed,

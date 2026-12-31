@@ -2174,7 +2174,7 @@ private:
                                          {"workspace_folders", true}, {"workspace_commands_ask", workspaceCommandsAsk()},
                                          {"document_status", true}, {"unlisted_documents", true},
                                          {"browser_pane_file", true}, {"scripted_declines", true},
-                                         {"turns_complete", true}, {"end_session", true}}; }
+                                         {"turns_complete", true}, {"replay_dates", true}, {"end_session", true}}; }
 
     // What every chat's agent is built with, so a launcher can check its flags took.
     json harnessSettings() const {
@@ -2585,11 +2585,26 @@ private:
 
         // The UI sends the conversation every turn.
         std::vector<Message> history;
+        std::vector<std::string> replayDates;
         try {
             if (hasTurns) {
                 for (const auto& turn : body["turns"]) {
                     if (!turn.is_array()) throw std::invalid_argument("each turn must be a list of messages");
-                    for (const auto& m : turn) history.push_back(messageFromJson(m));
+                    // The UI dates a whole exchange from its original request.
+                    // Keep the clock out of model messages and transcript exports.
+                    std::string started;
+                    for (const auto& m : turn) {
+                        history.push_back(messageFromJson(m));
+                        if (&m == &turn.front() && history.back().role == MessageRole::USER) {
+                            const auto it = m.find("gaia_asked_at");
+                            if (it != m.end() && it->is_string() && it->get_ref<const std::string&>().size() <= 40) {
+                                started = it->get<std::string>();
+                            }
+                        }
+                        // Later role=user messages may be synthetic tool results.
+                        const bool authored = &m == &turn.front() || history.back().role == MessageRole::ASSISTANT;
+                        replayDates.push_back(authored ? started : "");
+                    }
                 }
             } else {
                 for (const auto& m : body["context"]) {
@@ -2701,7 +2716,8 @@ private:
         try {
         std::vector<std::string> attachedFiles = documents;
         attachedFiles.insert(attachedFiles.end(), allowed.begin(), allowed.end());
-        std::thread([this, s, run, history = std::move(history), text, model, effort, sampling, ctxSize, visionModel, visionUnavailable, maxSteps,
+        std::thread([this, s, run, history = std::move(history), replayDates = std::move(replayDates),
+                     text, model, effort, sampling, ctxSize, visionModel, visionUnavailable, maxSteps,
                      documents = hasDocuments ? documents : std::vector<std::string>(s->docRoots.begin(), s->docRoots.end()),
                      hasDocuments, attachedFiles, heldNote,
                      reasoning, hasTurns, turnsComplete, workdir, changes]() mutable {
@@ -2930,7 +2946,7 @@ private:
                 s->agent->prepareAttachedDocuments(history, gone, lostDocuments, refreshedDocuments, s->documentReplay);
                 s->agent->rebuildSystemPrompt();  // memory or indexed documents may have changed
                 compactBrowserSnapshots(history);
-                s->agent->setReplayedHistory(std::move(history));
+                s->agent->setReplayedHistory(std::move(history), replayDates);
                 const size_t before = s->agent->history().size();
                 if (run->cancelled) throw std::runtime_error("cancelled");
                 GaiaAgent* liveAgent = s->agent.get();

@@ -19,6 +19,7 @@
 #include <sstream>
 #include <unordered_map>
 
+#include "gaia/context_eviction.h"
 #include "gaia/history_summary.h"
 #include "gaia/json_utils.h"
 #include "gaia/secrets.h"
@@ -1583,6 +1584,18 @@ public:
 
     bool hidesPrior(const ConversationTurn& turn, const std::string& askedAt, const ConversationTurn* before,
                     const ConversationTurn* after) {
+        // A private chat and a stopped reply may have no matching rows.
+        // Learn only from a dated statement in this replay. This object
+        // lasts for one history check and never writes it to the database.
+        if (turn.id < 0 && turn.role == "user") {
+            const auto said = instantOf(askedAt);
+            for (auto& fact : facts_) {
+                if (!said || !fact.at || *said <= *fact.at || !mayHold(fact, turn.content)) continue;
+                loadStatements(fact);
+                beside_[0] = {turn.id, before ? read(*before) : nullptr};
+                noteStatement(fact, turn, *said);
+            }
+        }
         // Imported chats may have no stored rows. Compare a short reply with the messages
         // that actually surround it, never with an arbitrary row near the start of the database.
         if (turn.id < 0) {
@@ -1613,9 +1626,9 @@ public:
     }
 
     // Said before the forget, or since then with a part of the fact the user has not told GAIA again.
-    bool hides(const ConversationTurn& turn, const std::string& askedAt) {
+    bool hides(const ConversationTurn& turn, const std::string& askedAt, bool useStoredText = true) {
         if (facts_.empty()) return false;
-        const auto plain = read(turn);
+        const auto plain = useStoredText ? read(turn) : parseText(turn);
         const auto said = instantOf(askedAt);
         for (auto& fact : facts_) {
             if (fact.quoted && fact.stems.size() >= 2) {
@@ -2267,7 +2280,7 @@ private:
     static const std::regex& replyNamePattern() {
         static const std::regex answered = detail::longTextRegex(
             R"(\byour\s+([a-z]{3,48})(?:(?:'|’)s\s+name)?\s+(?:(?:is|was)\s+(?:(?:named|called)\s+)?|(?:named|called)\s+))"
-            R"((?:['"*_\x60]|‘|“){0,5}([a-z]{2,48})(?=\b|_)(?:['"*_\x60]|’|”){0,5}[.!]?)",
+            R"((?:['"*_\x60]|‘|“){0,5}([a-z]{2,48})(?![a-z0-9])(?:['"*_\x60]|’|”){0,5}[.!]?)",
             std::regex::icase);
         return answered;
     }
@@ -2886,123 +2899,132 @@ private:
         return true;
     }
 
-    // The fact's stems the user has given again since the forget, up to turn `upTo`. A question tells GAIA
-    // nothing ("Where does Ana live?"), and neither does asking to forget it.
-    Stems toldAgain(Fact& fact, Position upTo) {
-        if (!fact.told) {
-            fact.told.emplace();
-            // The stored text sorts by local time, so start two days early and compare instants.
-            const auto from = std::chrono::system_clock::time_point(
-                std::chrono::duration_cast<std::chrono::system_clock::duration>(std::chrono::microseconds(*fact.at)));
-            auto s = db_.prepare(
-                "SELECT id, session_id, role, content, timestamp, COALESCE(asked_at, timestamp) FROM conversations "
-                "WHERE role = 'user' AND timestamp >= ? ORDER BY id");
-            s.bindText(1, localIso(from - std::chrono::hours(48)));
-            while (s.step()) {
-                const ConversationTurn turn = rowToTurn(s);
-                const auto said = instantOf(s.columnText(5));
-                if (!said || *said <= *fact.at || !mayHold(fact, turn.content)) continue;
-                TurnText text, plain;
-                const auto parts = sentences(turn.content);
-                // A later withdrawal in the same message can be separated
-                // from the answer by a newline or a courtesy. Statements
-                // following that withdrawal can still supply a new value.
-                size_t first = 0;
-                size_t answerAt = 0;
-                // Curly quotation marks leave no quote on the stored stems.
-                // Corrections still apply before collecting words the user gave again.
-                if (fact.sensitive && fact.stems.size() >= 2) {
-                    // A greeting doesn't answer the preceding question.
-                    // Only skip whole courtesies. A question, another
-                    // answer or a change of subject ends this opening.
-                    static const std::regex courtesy = detail::longTextRegex(
-                        R"(\s*(?:(?:hi|hey|hello|ok(?:ay)?|sure|certainly|of\s+course|)"
-                        R"(thank(?:s|\s+you)(?:\s+for\s+asking)?)(?:,?\s+(?:gaia|there))?[.!]*\s*)?)",
-                        std::regex::icase);
-                    while (answerAt + 1 < parts.size() && std::regex_match(parts[answerAt], courtesy)) ++answerAt;
+    // Use the same rules for saved and replay-only statements, including
+    // corrections and withdrawals in the same message.
+    void noteStatement(Fact& fact, const ConversationTurn& turn, std::int64_t said) {
+        TurnText text, plain;
+        const auto parts = sentences(turn.content);
+        // A later withdrawal in the same message can be separated
+        // from the answer by a newline or a courtesy. Statements
+        // following that withdrawal can still supply a new value.
+        size_t first = 0;
+        size_t answerAt = 0;
+        // Curly quotation marks leave no quote on the stored stems.
+        // Corrections still apply before collecting words the user gave again.
+        if (fact.sensitive && fact.stems.size() >= 2) {
+            // A greeting doesn't answer the preceding question.
+            // Only skip whole courtesies. A question, another
+            // answer or a change of subject ends this opening.
+            static const std::regex courtesy = detail::longTextRegex(
+                R"(\s*(?:(?:hi|hey|hello|ok(?:ay)?|sure|certainly|of\s+course|)"
+                R"(thank(?:s|\s+you)(?:\s+for\s+asking)?)(?:,?\s+(?:gaia|there))?[.!]*\s*)?)",
+                std::regex::icase);
+            while (answerAt + 1 < parts.size() && std::regex_match(parts[answerAt], courtesy)) ++answerAt;
 
-                    static const std::regex withdraw = detail::longTextRegex(
-                        R"(\b(?:forget|delete|erase|remove)\s+everything\b)", std::regex::icase);
-                    // Track the last assigned value across the whole message. A
-                    // description neither supplies a value nor displaces one.
-                    PrivateMentions last;
-                    for (size_t i = 0; i < parts.size(); ++i) {
-                        const auto& part = parts[i];
-                        const auto commands = forgetCommands(part);
-                        const auto cancels = [&](const std::string& command) {
-                            if (refersToPrevious(command) || std::regex_search(command, withdraw) ||
-                                !shared(fact, comparedStems(command)).empty()) return true;
-                            // Apply the same "dog" / "dog's name" comparison to
-                            // withdrawals, even if several targets are listed.
-                            static const std::regex target = detail::longTextRegex(
-                                R"(\b(?:my|our)\s+([a-z]{3,48}(?:(?:'|’)s\s+name)?)(?=[\s,;.!?]|$))",
-                                std::regex::icase);
-                            for (std::sregex_iterator m(command.begin(), command.end(), target), end; m != end; ++m) {
-                                if (!privateNameSubject(fact, m->str(1)).empty()) return true;
-                            }
-                            return false;
-                        };
-                        if (std::regex_match(part, privateRetraction()) ||
-                            std::any_of(commands.begin(), commands.end(), cancels)) {
-                            first = i + 1;
-                            last = {};
-                            continue;
-                        }
-                        // Track the active subject even when this part
-                        // supplies no value. "My cat is Leo. The name is
-                        // Latin for lion. I meant Max." corrects the cat.
-                        const bool otherSubject = last.endsOnAnotherSubject;
-                        auto current = privateMentions(fact, part, &last);
-                        last.endsOnAnotherSubject = current.endsOnAnotherSubject;
-                        if (asks(part)) continue;
-                        if (current.withdrawn) {
-                            first = i + 1;
-                            last = {};
-                        } else if (current.form != PrivateForm::absent) {
-                            first = i;
-                            last = std::move(current);
-                        } else if (i == answerAt && parts.size() > 1) {
-                            // "It's Rex. My dog is a labrador." A short answer can
-                            // supply context, but only the pass after corrections
-                            // may record it as a value the user has given again.
-                            PrivateTeaching answer;
-                            if (readPrivateTeaching(fact, turn, part, answer, true)) {
-                                last.lastValue = std::move(answer.key.first);
-                            }
-                        } else if (i > 0 && !otherSubject && correctsPrevious(part, last.lastValue)) {
-                            first = i + 1;
-                            last = {};
-                        }
+            static const std::regex withdraw = detail::longTextRegex(
+                R"(\b(?:forget|delete|erase|remove)\s+everything\b)", std::regex::icase);
+            // Track the last assigned value across the whole message. A
+            // description neither supplies a value nor displaces one.
+            PrivateMentions last;
+            for (size_t i = 0; i < parts.size(); ++i) {
+                const auto& part = parts[i];
+                const auto commands = forgetCommands(part);
+                const auto cancels = [&](const std::string& command) {
+                    if (refersToPrevious(command) || std::regex_search(command, withdraw) ||
+                        !shared(fact, comparedStems(command)).empty()) return true;
+                    // Apply the same "dog" / "dog's name" comparison to
+                    // withdrawals, even if several targets are listed.
+                    static const std::regex target = detail::longTextRegex(
+                        R"(\b(?:my|our)\s+([a-z]{3,48}(?:(?:'|’)s\s+name)?)(?=[\s,;.!?]|$))",
+                        std::regex::icase);
+                    for (std::sregex_iterator m(command.begin(), command.end(), target), end; m != end; ++m) {
+                        if (!privateNameSubject(fact, m->str(1)).empty()) return true;
                     }
+                    return false;
+                };
+                if (std::regex_match(part, privateRetraction()) ||
+                    std::any_of(commands.begin(), commands.end(), cancels)) {
+                    first = i + 1;
+                    last = {};
+                    continue;
                 }
-                for (size_t i = first; i < parts.size(); ++i) {
-                    if (asks(parts[i])) continue;
-                    // "My code is marigold. Forget it." does not teach the code again.
-                    if (!fact.quoted && i + 1 < parts.size()) {
-                        const auto next = forgetCommands(parts[i + 1]);
-                        if (std::any_of(next.begin(), next.end(), refersToPrevious)) continue;
+                // Track the active subject even when this part
+                // supplies no value. "My cat is Leo. The name is
+                // Latin for lion. I meant Max." corrects the cat.
+                const bool otherSubject = last.endsOnAnotherSubject;
+                auto current = privateMentions(fact, part, &last);
+                last.endsOnAnotherSubject = current.endsOnAnotherSubject;
+                if (asks(part)) continue;
+                if (current.withdrawn) {
+                    first = i + 1;
+                    last = {};
+                } else if (current.form != PrivateForm::absent) {
+                    first = i;
+                    last = std::move(current);
+                } else if (i == answerAt && parts.size() > 1) {
+                    // "It's Rex. My dog is a labrador." A short answer can
+                    // supply context, but only the pass after corrections
+                    // may record it as a value the user has given again.
+                    PrivateTeaching answer;
+                    if (readPrivateTeaching(fact, turn, part, answer, true)) {
+                        last.lastValue = std::move(answer.key.first);
                     }
-                    if (fact.quoted && fact.stems.size() >= 2) {
-                        // Do not let a second sentence or a quotation grant more than the user stated.
-                        if (rememberValue(fact, turn, parts[i], {*said, turn.id}, i == answerAt) ||
-                            !fact.eitherSpelling) continue;
-                    }
-                    if (const auto name = simplePrivateName(fact, parts[i])) {
-                        const Position when{*said, turn.id};
-                        const auto [it, added] = fact.values.emplace(*name, when);
-                        if (!added && when < it->second) it->second = when;
-                    }
-                    add(text, parts[i], fact.quoted);
-                    if (fact.eitherSpelling) add(plain, parts[i], false);
-                }
-                for (const auto* spelling : {&text, &plain}) {
-                    Stems given = shared(fact, spelling->all);
-                    if (given.empty()) continue;
-                    if (!answered(fact, turn, *spelling, given) && !says(fact, *spelling)) continue;
-                    fact.told->emplace_back(Position{*said, turn.id}, std::move(given));
+                } else if (i > 0 && !otherSubject && correctsPrevious(part, last.lastValue)) {
+                    first = i + 1;
+                    last = {};
                 }
             }
         }
+        for (size_t i = first; i < parts.size(); ++i) {
+            if (asks(parts[i])) continue;
+            // "My code is marigold. Forget it." does not teach the code again.
+            if (!fact.quoted && i + 1 < parts.size()) {
+                const auto next = forgetCommands(parts[i + 1]);
+                if (std::any_of(next.begin(), next.end(), refersToPrevious)) continue;
+            }
+            if (fact.quoted && fact.stems.size() >= 2) {
+                // Do not let a second sentence or a quotation grant more than the user stated.
+                if (rememberValue(fact, turn, parts[i], {said, turn.id}, i == answerAt) ||
+                    !fact.eitherSpelling) continue;
+            }
+            if (const auto name = simplePrivateName(fact, parts[i])) {
+                const Position when{said, turn.id};
+                const auto [it, added] = fact.values.emplace(*name, when);
+                if (!added && when < it->second) it->second = when;
+            }
+            add(text, parts[i], fact.quoted);
+            if (fact.eitherSpelling) add(plain, parts[i], false);
+        }
+        for (const auto* spelling : {&text, &plain}) {
+            Stems given = shared(fact, spelling->all);
+            if (given.empty()) continue;
+            if (!answered(fact, turn, *spelling, given) && !says(fact, *spelling)) continue;
+            fact.told->emplace_back(Position{said, turn.id}, std::move(given));
+        }
+    }
+
+    void loadStatements(Fact& fact) {
+        if (fact.told) return;
+        fact.told.emplace();
+        // The stored text sorts by local time, so start two days early and compare instants.
+        const auto from = std::chrono::system_clock::time_point(
+            std::chrono::duration_cast<std::chrono::system_clock::duration>(std::chrono::microseconds(*fact.at)));
+        auto s = db_.prepare(
+            "SELECT id, session_id, role, content, timestamp, COALESCE(asked_at, timestamp) FROM conversations "
+            "WHERE role = 'user' AND timestamp >= ? ORDER BY id");
+        s.bindText(1, localIso(from - std::chrono::hours(48)));
+        while (s.step()) {
+            const ConversationTurn turn = rowToTurn(s);
+            const auto said = instantOf(s.columnText(5));
+            if (!said || *said <= *fact.at || !mayHold(fact, turn.content)) continue;
+            noteStatement(fact, turn, *said);
+        }
+    }
+
+    // The fact's stems the user has given again since the forget, up to turn `upTo`. A question tells GAIA
+    // nothing ("Where does Ana live?"), and neither does asking to forget it.
+    Stems toldAgain(Fact& fact, Position upTo) {
+        loadStatements(fact);
         Stems out;
         for (const auto& [when, given] : *fact.told) {
             if (when <= upTo) out.insert(given.begin(), given.end());
@@ -3092,6 +3114,13 @@ private:
 
     Text read(const ConversationTurn& turn) {
         if (const auto it = texts_.find(turn.id); it != texts_.end()) return it->second;
+        auto text = parseText(turn);
+        if (texts_.size() >= 512) texts_.clear();
+        texts_[turn.id] = text;
+        return text;
+    }
+
+    Text parseText(const ConversationTurn& turn) {
         auto text = std::make_shared<TurnText>();
         text->assistant = turn.role == "assistant";
         const auto parts = sentences(detail::trimAllSpace(turn.content));
@@ -3134,8 +3163,6 @@ private:
                 }
             }
         }
-        if (texts_.size() >= 512) texts_.clear();
-        texts_[turn.id] = text;
         return text;
     }
 
@@ -3173,9 +3200,25 @@ private:
     std::pair<std::int64_t, Text> beside_[2];
 };
 
+// The sidecar replays the whole model response. The database stores
+// the visible answer. Only a recognized reply can supply a match.
+json replayAnswer(const ConversationTurn& row, const ConversationTurn& turn) {
+    if (row.role != "assistant") return nullptr;
+    const auto start = turn.content.find_first_not_of(" \t\r\n");
+    if (start == std::string::npos || turn.content[start] != '{') return nullptr;
+    auto reply = parseBoundedJsonOrDiscarded(turn.content);
+    if (!reply.is_object() || !reply.contains("answer") || reply.at("answer") != row.content) return nullptr;
+    if (reply.size() != 1 &&
+        (reply.size() != 2 || !reply.contains("thought") || !reply.at("thought").is_string())) {
+        return nullptr;
+    }
+    return reply;
+}
+
 }  // namespace
 
-void MemoryStore::filterForgottenHistory(const std::string& sessionId, std::vector<Message>& history) {
+void MemoryStore::filterForgottenHistory(const std::string& sessionId, std::vector<Message>& history,
+                                         const std::vector<std::string>& askedAt) {
     if (history.empty()) return;
     std::lock_guard<std::mutex> lock(mutex_);
     // A current chat may use a saved fact. Only apply the filter for forgotten ones.
@@ -3184,7 +3227,10 @@ void MemoryStore::filterForgottenHistory(const std::string& sessionId, std::vect
 
     // The UI replays the whole exchange, including tool arguments, results and multipart
     // messages. Keep its message count and tool call pairs intact. Leave the displayed chat alone.
-    std::int64_t nextId = -1;  // Distinct from both the stored rows and the empty neighbour cache.
+    // Use increasing negative ids in the transcript so a reply follows its question
+    // at the same instant. Give incidental content a separate range below these.
+    const auto base = -static_cast<std::int64_t>(history.size());
+    std::int64_t nextId = base - 1;
     const auto hidden = [&](const std::string& text) {
         if (text.empty()) return false;
         // A tool may spell the same text with JSON Unicode escapes.
@@ -3206,12 +3252,15 @@ void MemoryStore::filterForgottenHistory(const std::string& sessionId, std::vect
         size_t index;
         ConversationTurn turn;
         std::string askedAt;
+        std::string thought;
     };
     std::vector<Line> lines;
     for (size_t i = 0; i < history.size(); ++i) {
         auto& m = history[i];
         if (m.role != MessageRole::USER && m.role != MessageRole::ASSISTANT) continue;
-        if (!m.toolCalls.empty()) continue;
+        // A tool can speak with role=user in the text tool protocol.
+        // Its output cannot teach a forgotten fact again.
+        if (!m.toolCalls.empty() || isToolResultMessage(m)) continue;
         // A replay can include GAIA's own notes. Match the actual request with its saved
         // date, and check the notes separately so an old memory hint cannot return with it.
         auto words = m.role == MessageRole::USER ? history_summary::userWords(m.content) : m.content;
@@ -3221,7 +3270,17 @@ void MemoryStore::filterForgottenHistory(const std::string& sessionId, std::vect
                 m.content = words;
             }
         }
-        lines.push_back({i, {nextId--, sessionId, roleToString(m.role), std::move(words), ""}, ""});
+        std::string date;
+        if (askedAt.size() == history.size() && !askedAt[i].empty()) {
+            // ChatDatabase writes an offset-aware UTC timestamp. An ambiguous
+            // legacy date cannot establish that the user repeated a fact.
+            static const std::regex utc(
+                R"([0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])T(?:[01][0-9]|2[0-3]):)"
+                R"([0-5][0-9]:[0-5][0-9](?:\.[0-9]{1,6})?(?:Z|\+00:00))");
+            if (askedAt[i].size() <= 32 && std::regex_match(askedAt[i], utc)) date = askedAt[i];
+        }
+        const auto id = base + static_cast<std::int64_t>(i);
+        lines.push_back({i, {id, sessionId, roleToString(m.role), std::move(words), ""}, std::move(date), {}});
     }
 
     // Match only a consecutive suffix in this chat. Repeated identical messages on opposite
@@ -3235,9 +3294,24 @@ void MemoryStore::filterForgottenHistory(const std::string& sessionId, std::vect
         for (auto it = lines.rbegin(); it != lines.rend() && s.step(); ++it) {
             auto row = rowToTurn(s);
             if (row.role == "user") row.content = history_summary::userWords(row.content);
-            if (row.role != it->turn.role || row.content != it->turn.content) break;
-            it->turn = std::move(row);
-            it->askedAt = s.columnText(5);
+            if (row.role != it->turn.role) break;
+            if (row.content != it->turn.content) {
+                const auto reply = replayAnswer(row, it->turn);
+                if (reply.is_null()) break;
+                // A neighbouring question may already have cached the visible
+                // answer under this row's id. Check the other field on its own,
+                // as for m.reasoning, before reusing the id for the same text.
+                if (reply.contains("thought")) it->thought = reply.at("thought").get<std::string>();
+                it->turn.content = std::move(row.content);
+            }
+            if (it->askedAt.empty()) {
+                it->turn.id = row.id;
+                it->askedAt = s.columnText(5);
+            }
+            // A deletion can name only one word of a fact. Its own exchange
+            // is identified by the interval around the forget, so preserve
+            // the matching completion time even for dated replays.
+            it->turn.timestamp = std::move(row.timestamp);
         }
     }
 
@@ -3248,14 +3322,24 @@ void MemoryStore::filterForgottenHistory(const std::string& sessionId, std::vect
         if (next < lines.size() && lines[next].index == i) {
             const auto& line = lines[next++];
             const auto* after = next < lines.size() ? &lines[next].turn : nullptr;
-            if (privacy.hidesPrior(line.turn, line.askedAt, before, after)) hide(m);
+            if (privacy.hidesPrior(line.turn, line.askedAt, before, after)) {
+                hide(m);
+            } else if (!line.thought.empty()) {
+                // A subject in the thought and its value in the answer can
+                // reveal a fact together. Preserve the order of this reply,
+                // but never reuse the cached text of its visible answer.
+                auto both = line.turn;
+                both.content = line.thought + " " + both.content;
+                if (hidden(line.thought) || privacy.hides(both, line.askedAt, /*useStoredText=*/false)) hide(m);
+            }
         } else if (m.role == MessageRole::ASSISTANT && !m.content.empty()) {
             // Intermediate text can itself quote a value. It must not displace the user
             // as the neighbour of a later short answer after the tool returns.
             const auto* after = next < lines.size() ? &lines[next].turn : nullptr;
             if (privacy.hidesPrior({nextId--, sessionId, "assistant", m.content, ""}, "", before, after)) hide(m);
         }
-        if ((m.role == MessageRole::TOOL || m.role == MessageRole::SYSTEM) && hidden(m.content)) {
+        if ((m.role == MessageRole::TOOL || m.role == MessageRole::SYSTEM || isToolResultMessage(m)) &&
+            hidden(m.content)) {
             hide(m);
         }
         if (m.parts) {

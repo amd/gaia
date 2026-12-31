@@ -6246,7 +6246,9 @@ TEST_F(GaiacppSidecar, ReplayingTheOpenChatOmitsAForgottenFactAndReturnsOnlyTheN
     ASSERT_EQ(added.size(), 2u);
     EXPECT_EQ(gaia::history_summary::userWords(added.front().at("content").get<std::string>()),
               "What else should I pack?");
-    EXPECT_EQ(added.back().at("content"), "A raincoat.");
+    EXPECT_EQ(events.back().at("answer"), "A raincoat.");
+    const auto reply = json::parse(added.back().at("content").get<std::string>());
+    EXPECT_EQ(reply.at("answer"), "A raincoat.");
 
     // Use the actual messages the app would replay. GAIA can append notes to the user's text.
     auto replay = history;
@@ -6268,6 +6270,39 @@ TEST_F(GaiacppSidecar, ReplayingTheOpenChatOmitsAForgottenFactAndReturnsOnlyTheN
     const auto later = received.back().at("messages").dump();
     EXPECT_NE(later.find(fact), std::string::npos);
     EXPECT_EQ(later.find("Your favourite tea is Zorbelline."), std::string::npos);
+}
+
+TEST_F(GaiacppSidecar, PrivateAndInterruptedChatUseTheQuestionDateWithoutSendingItToTheModel) {
+    const auto path = (root_ / "home" / "memory.db").u8string();
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_MEMORY_DB", path}}));
+    gaia::MemoryStore store(path);
+    const std::string fact = "My daughter is allergic to peanuts.";
+    ASSERT_TRUE(store.forget(store.remember(fact), "old-chat"));
+    gaia::Database(path).execute("UPDATE forgotten SET forgotten_at = '2025-02-10T12:00:00+00:00'");
+    for (const std::string mode : {"private", "stopped", "failed"}) {
+        SCOPED_TRACE(mode);
+        const auto note = mode == "failed" ? "The previous reply failed." : "(The user stopped this reply.)";
+        auto turns = json::array({
+            json::array({{{"role", "user"}, {"content", fact + " Plan a dinner."},
+                          {"gaia_asked_at", "2025-02-11T12:00:00.000500+00:00"}},
+                         {{"role", "assistant"}, {"content", "I can help."}}})});
+        if (mode != "private") {
+            turns.push_back(json::array({{{"role", "user"}, {"content", "Include dessert."}},
+                                         {{"role", "assistant"}, {"content", note}}}));
+        }
+        mock().pushResponse(answerReply("Vegetable soup."));
+        Turn follow(port_, queryBody("run-" + mode, "Make it vegetarian.",
+                                     {{"session_id", "chat-" + mode}, {"memory", mode == "private" ? "private" : "on"},
+                                      {"turns_complete", true}, {"turns", turns}}));
+        ASSERT_TRUE(follow.waitDone()) << follow.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(follow.events(), "final"));
+        const auto calls = modelRequests();
+        ASSERT_FALSE(calls.empty());
+        const auto text = calls.back().at("messages").dump();
+        EXPECT_NE(text.find(fact), std::string::npos);
+        EXPECT_EQ(text.find("gaia_asked_at"), std::string::npos);
+        EXPECT_EQ(text.find("2025-02-11T12:00:00"), std::string::npos);
+    }
 }
 
 TEST_F(GaiacppSidecar, AResizeSummaryOpensAMultipartTurnWithoutChangingTheQuestion) {
