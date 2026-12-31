@@ -858,6 +858,8 @@ TEST(JsonEventStdio, PreviewAndNarrationAreTheStdioServersOwn) {
     EXPECT_EQ(toolNarration("delegate_task", {{"tasks", json::array({1, 2})}}), "Handing 2 tasks to helpers");
     EXPECT_EQ(toolNarration("search_skill_hub", json::object()), "Searching skills");
     EXPECT_EQ(toolNarration("unknown_tool", json::object()), "");
+    EXPECT_EQ(toolNarration("file_search", {{"pattern", "*"}}), "Searching files");
+    EXPECT_EQ(toolNarration("file_search", {{"pattern", "*"}, {"largest", true}}), "Adding up folder sizes");
 }
 
 // The replies these tools really send: fields for the model, with no line for a person.
