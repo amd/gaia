@@ -1811,13 +1811,16 @@ bool requiresEditApproval(const std::string& condition, bool fault) {
     // both paths, including "approval has been granted".
     static const std::regex grant = detail::longTextRegex(
         R"(\b(?:(permission)|consent|approval|confirmation|authori[sz]ation)(?:\s+(?:from|by|to|for|of)\b|)"
-        R"(\s+(?:(?:is|has\s+been)\s+)?(?:given|granted|received|obtained|secured|ready)\b|$))", std::regex::icase);
+        R"(\s+(?:(?:is|has\s+been)\s+)?(?:given|granted|received|obtained|secured|((?:not\s+)?ready))\b|$))",
+        std::regex::icase);
     static const std::regex forEdit = detail::longTextRegex(
         R"(\b(?:permission\s+(?:from|by|of|to\s+(?:modify|update|change|write\s+to|save\s+the))|)"
         R"(approved\s+by\s+(?:me|us))\b)", std::regex::icase);
     if (fault && std::regex_search(condition, forEdit)) return true;
     for (std::sregex_iterator it(condition.begin(), condition.end(), grant), end; it != end; ++it) {
-        if (!fault || !(*it)[1].matched) return true;
+        // Permission can be part of an app failure. Explicitly checking
+        // whether permission is ready still conditions the edit.
+        if (!fault || !(*it)[1].matched || (*it)[2].matched) return true;
     }
     return false;
 }
@@ -2109,28 +2112,37 @@ bool approvalClause(const std::string& text, const std::string& edit, bool postp
             std::regex::icase);
         // "If the test fails" makes the edit depend on a test result.
         // "When the test fails" can describe how to reproduce the fault.
-        // A readiness event must name a program component. People,
-        // reviews and unknown subjects can be conditions on the edit.
+        // "When the widget is not ready" can describe a failure even for
+        // an unfamiliar component. "If" or a positive "is ready" can
+        // condition the repair itself, so require a known component.
         static const std::regex trigger = detail::longTextRegex(
             R"((?:after\s+(?:merging\s+((?:[\w-]+\s+){0,3}[\w-]+)|(?:the\s+)?merge\s+step|)"
             R"(a\s+client\s+call|(?:a|the)\s+(?:(?:client|network|api|function|method)\s+)?call\s+)"
             R"((?:fails?|times?\s+out|(?:returns?|throws?)(?:\s+[\w-]+){0,3}|)"
             R"(with\s+(?:[\w-]+\s+){1,3}(?:arguments?|parameters?)|from\s+(?:the\s+)?(?:worker|thread|process)))|)"
             R"(when\s+(?:(?:the|a)\s+test\s+fails|(?:the\s+)?tests\s+fail)|)"
+            R"(when\s+(?:the|an?)\s+([\w-]+)\s+is\s+not\s+ready|)"
+            R"(if\s+(?:the|an?)\s+(?:page|data|extension|preview|input|widget|camera|printer|GPU|(?:micro-?)?controller))"
+            R"(\s+is\s+not\s+ready|)"
             R"((?:when|if)\s+(?:the|an?)\s+(?:app(?:lication)?|server|service|queue|socket|browser|API|endpoint|)"
+            R"(worker|backend|plugin|response|)"
             R"(connection|network|database|cache|stream|buffer|device|process|model|UI)\s+is\s+(?:not\s+)?ready))",
             std::regex::icase);
         static const std::regex projectPhase = detail::longTextRegex(
             R"(\b(?:work|changes?|updates?|code|drafts?|spec(?:ification)?s?|milestones?|project|patch|pull|requests?|)"
             R"(to|into|from|main|master|production|staging|reports?|)"
-            R"(repository|repo|files?|customer|client|user|author|editor|developer|person)\b)", std::regex::icase);
+            R"(repository|repo|files?|hotfix(?:es)?|schedule|customer|client|user|author|editor|developer|person|)"
+            R"(supervisor|contractor|engineer|auditor)\b)",
+            std::regex::icase);
         const bool complete = matchesAtStart(rest, m, endOfEvent);
         if (!leading && inSource && complete && !std::regex_search(edit, only) &&
             matchesAtStart(action, m, repairAction()) &&
             std::regex_search(action, symptom) && programAction(action)) {
             if (std::regex_match(condition, elapsed) && std::regex_search(action, timedSymptom)) return false;
             if (std::regex_match(condition, m, trigger) && !namesProposedEdit(condition)) {
-                const auto object = m.str(1);
+                // Check both the object being merged and the subject
+                // of "is not ready" for project or timing instructions.
+                const auto object = m[1].matched ? m.str(1) : m.str(2);
                 if (!std::regex_search(object, workSchedule()) && !std::regex_search(object, projectPhase)) return false;
             }
         }
