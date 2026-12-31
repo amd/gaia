@@ -1295,6 +1295,23 @@ bool readScript(const std::string& path, std::string& text) {
     return true;
 }
 
+// The file and its text when a command does only this: cat > f <<'EOF' … EOF, then run f. Anything more
+// (another file, an unquoted marker, a command between) could change what runs, so it doesn't match.
+bool writesAndRunsOne(const std::string& command, std::string& text) {
+    static const std::regex head(R"(^cat > ([A-Za-z0-9_][A-Za-z0-9_./-]*) <<'([A-Za-z_]+)'\n)");
+    static const std::regex tail(R"(^(?:python3?|bash|sh|node) ([A-Za-z0-9_./-]+)((?: [A-Za-z0-9_][A-Za-z0-9_./-]*)*)\s*$)");
+    if (command.find('\r') != std::string::npos) return false;
+    std::smatch start, run;
+    if (!std::regex_search(command, start, head, std::regex_constants::match_continuous)) return false;
+    const std::string rest = "\n" + start.suffix().str(), end = "\n" + start[2].str() + "\n";
+    const size_t at = rest.find(end);
+    if (at == std::string::npos) return false;
+    const std::string after = rest.substr(at + end.size());
+    if (!std::regex_match(after, run, tail) || run[1] != start[1]) return false;
+    text = at == 0 ? "" : rest.substr(1, at);
+    return true;
+}
+
 // Why a command can't be shown to stay offline by what the shell guard found in it: a program that
 // reaches another computer, a fetch hidden in a wrapper, a script that connects, or a command whose
 // program is decided while it runs. "" when none was found.
@@ -1316,14 +1333,15 @@ std::string guardedRouteOnline(const std::string& asked, const std::map<std::str
     }
     for (const auto& [language, path] : judged.scripts) {
         // Written and run by one line: what will run is not there to read yet.
-        if (std::find(judged.written.begin(), judged.written.end(), path) != judged.written.end()) {
+        std::string text;
+        const bool written = std::find(judged.written.begin(), judged.written.end(), path) != judged.written.end();
+        if (written && (depth > 0 || !writesAndRunsOne(asked, text))) {
             return "which writes " + path + " and then runs it, so GAIA can't read what will run";
         }
         if (detail::offLimitsShare(path, cwd, outsideShare)) {
             return "which runs " + path + ", a script on another computer, so GAIA can't read what will run";
         }
-        std::string text;
-        if (!readScript(path, text)) continue;
+        if (!written && !readScript(path, text)) continue;
         if (text.find('\0') != std::string::npos) continue;  // a compiled program
         std::string kind = language;
         if (kind == "file") {

@@ -4309,8 +4309,8 @@ TEST(GaiaAgentTest, ANewChatStaysWithinItsSizeLimit) {
     const std::vector<Case> cases = {
         {"Gemma-4-E4B-it-GGUF", true, {14807, 7819, 17441}, 17900},
         {"Gemma-4-E4B-it-GGUF", false, {14047, 7081, 16579}, 15650},
-        {"Qwen4-35B-A3B-GGUF", true, {16144, 7931, 25029}, 39350},
-        {"Qwen4-35B-A3B-GGUF", false, {15384, 7931, 23401}, 35900},
+        {"Qwen4-35B-A3B-GGUF", true, {16144, 7931, 25029}, 39250},
+        {"Qwen4-35B-A3B-GGUF", false, {15384, 7931, 23401}, 35800},
     };
     for (const auto& c : cases) {
         const std::string name = c.model + (c.inApp ? " in the app" : " with -p");
@@ -16369,7 +16369,7 @@ TEST(GaiaAgentTest, RanTheTestsToConfirmTheyPassIsAClaimNotAdvice) {
 // A run nobody watches is told to write files early and to work from what is there: in
 // Terminal-Bench a model drafted whole files in its reasoning, and one fetched the upstream source
 // of the code it was asked to fix (fix-ocaml-gc).
-TEST(GaiaAgentTest, AnUnattendedRunIsToldToWorkInSmallStepsAndFromWhatIsHere) {
+TEST(GaiaAgentTest, AnUnattendedRunIsToldToActEarlyAndFromWhatIsHere) {
     Workdir w;
     for (const bool headless : {true, false}) {
         bench::MockLlmServer mock;
@@ -16379,7 +16379,12 @@ TEST(GaiaAgentTest, AnUnattendedRunIsToldToWorkInSmallStepsAndFromWhatIsHere) {
         GaiaAgent agent(cfg, optionsFor(w));
         agent.processQuery("hi");
         const std::string system = json::parse(mock.receivedBodies().at(0))["messages"][0]["content"];
-        EXPECT_EQ(system.find("Work in small steps") != std::string::npos, headless) << headless;
+        EXPECT_EQ(system.find("Act early") != std::string::npos, headless) << headless;
+        // Each step is a round trip: one long office job took 53 of them where 32 were enough.
+        EXPECT_NE(system.find("Let one script answer every question you have now"), std::string::npos) << headless;
+        EXPECT_NE(system.find("add tests to its suite"), std::string::npos) << headless;
+        EXPECT_NE(system.find("check it against itself and today's date"), std::string::npos) << headless;
+        EXPECT_NE(system.find("name the places you left"), std::string::npos) << headless;
         EXPECT_EQ(system.find("work on that copy: don't replace it with, or copy the fix from, an upstream version") !=
                       std::string::npos,
                   headless)

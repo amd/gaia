@@ -1723,6 +1723,63 @@ private:
         }
     }
 
+    // Whether code[at] is in a string, reading the quotes on its own line or from the start of the code.
+    static bool insideQuotes(const std::string& code, size_t at) {
+        const auto open = [&](size_t from) {
+            char quote = '\0';
+            for (size_t i = from; i < at; ++i) {
+                const char c = code[i];
+                if (c == '\\') ++i;
+                else if (quote != '\0') quote = c == quote ? '\0' : quote;
+                else if (c == '\'' || c == '"' || c == '`') quote = c;
+            }
+            return quote != '\0';
+        };
+        const size_t line = at == 0 ? std::string::npos : code.rfind('\n', at - 1);
+        return open(0) || open(line == std::string::npos ? 0 : line + 1);
+    }
+
+    // </b>, </c:chart>, </\1> in a regex. Anything else, as in `cat </secret>out`, can be a file.
+    static bool closesTag(const std::string& code, const std::string& name) {
+        static const std::set<std::string> kTags = {"a", "b", "body", "div", "em", "h1", "h2", "h3", "head", "html", "i", "li",
+                                                    "ol", "p", "pre", "script", "span", "strong", "style", "table", "td",
+                                                    "th", "title", "tr", "u", "ul"};
+        if (name[0] == '\\' || kTags.count(name) > 0) return true;
+        for (size_t open = code.find("<" + name); open != std::string::npos; open = code.find("<" + name, open + 1)) {
+            const size_t end = open + 1 + name.size();
+            if (end < code.size() && std::string(" >:").find(code[end]) != std::string::npos) return true;
+        }
+        return false;
+    }
+
+    // The slashes at code[at] divide, start a comment, close a markup tag or belong to a web address,
+    // so `token` names no place.
+    static bool slashIsCodeSyntax(const std::string& code, size_t at, const std::string& token) {
+        if (token[0] != '/') return false;
+        const char before = at > 0 ? code[at - 1] : '\0';
+        const char after = at + token.size() < code.size() ? code[at + token.size()] : '\0';
+        const size_t name = token.find_first_not_of('/');
+        const bool lone = name == std::string::npos || token.find('/', name) == std::string::npos;
+        // (a+b)/n, xs[i]//n
+        if (lone && (before == ')' || before == ']')) return true;
+        if (lone && name == 1 && before == '<' && (after == '>' || after == ':')) return closesTag(code, token.substr(1));
+        // http://host/page
+        if (before == ':' && name == 2) {
+            for (const char* scheme : {"http", "https"}) {
+                const std::string s = scheme;
+                if (at > s.size() && code.compare(at - 1 - s.size(), s.size(), s) == 0 &&
+                    (at - 1 == s.size() || !std::isalnum(static_cast<unsigned char>(code[at - 2 - s.size()])))) {
+                    return true;
+                }
+            }
+        }
+        // a // b, x //4 and a comment: `ls //` ends there, so a slash pair with more after it is no folder.
+        if (token.rfind("//", 0) != 0 || insideQuotes(code, at)) return false;
+        if (name != std::string::npos) return token.find_first_not_of("0123456789", name) == std::string::npos;
+        const size_t next = code.find_first_not_of(" \t", at + token.size());
+        return next != std::string::npos && (std::isalnum(static_cast<unsigned char>(code[next])) || code[next] == '_' || code[next] == '(');
+    }
+
     // Path-shaped text inside a script given on the command line.
     void pathsInCode(const std::string& code, const State& st, PathUse use = PathUse::File) {
         static const std::string kBreaks = " \t\r\n'\"`;|&()<>=,[]{}+:";
@@ -1730,10 +1787,9 @@ private:
         for (size_t start = code.find_first_not_of(kBreaks); start != std::string::npos && checked < 256;) {
             const size_t end = code.find_first_of(kBreaks, start);
             const std::string token = code.substr(start, end == std::string::npos ? end : end - start);
-            const char before = start > 0 ? code[start - 1] : '\0';
+            const size_t at = start;
             start = end == std::string::npos ? end : code.find_first_not_of(kBreaks, end);
-            // (a+b)/n or xs[i]/n divides, so a lone word after ) or ] names no place.
-            if ((before == ')' || before == ']') && token.find('/', 1) == std::string::npos) continue;
+            if (slashIsCodeSyntax(code, at, token)) continue;
             // `..` alone is a range in several languages, so only a path that climbs counts.
             const bool climbs = token.rfind("../", 0) == 0 || token.find("/../") != std::string::npos ||
                                 (token.size() > 3 && token.compare(token.size() - 3, 3, "/..") == 0);
@@ -2264,6 +2320,7 @@ private:
         opaque(name + " runs code, which can read and write anywhere you can");
         bool codeGiven = false, fileGiven = false;
         bool moduleGiven = false;  // python -m: what follows is the module's to read, not a script to run
+        bool fromStdin = false;    // python - a.csv: the script is read from its input, what follows is the script's to read
         for (size_t i = from + 1; i < fields.size(); ++i) {
             if (fields[i].unknown) continue;
             const std::string t = fields[i].text();
@@ -2308,10 +2365,12 @@ private:
                 }
                 continue;
             }
+            // First only: `php -c - get.php` gives `-` to an option.
+            if (t == "-" && language == "python" && i == from + 1) fromStdin = true;
             if (!codeGiven && !fileGiven && t != "-" && language != "powershell") {
                 fileGiven = true;
                 path(fields[i], st);
-                if (!moduleGiven) noteScript(language, fields[i], st);
+                if (!moduleGiven && !fromStdin) noteScript(language, fields[i], st);
                 continue;
             }
             if (t.find_first_of(" \t\n;()'\"") != std::string::npos) pathsInCode(t, st);

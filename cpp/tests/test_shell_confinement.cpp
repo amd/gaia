@@ -796,6 +796,18 @@ TEST(ShellConfinement, CdBesideAnAttachedFileReadsOnlyThatFile) {
 }
 
 // The check reads hostile text in time that grows with its length.
+// A slash that divides or closes a tag names no folder. One in a string handed to a shell does.
+TEST(ShellConfinement, ASlashInAStringIsStillAFolder) {
+    const std::string ws = fs::canonical(fs::temp_directory_path()).string();
+    gaia::Workspace workspace({ws});
+    const auto outside = [&](const std::string& code) {
+        return gaia::judgeShellCommand("python - <<'EOF'\n" + code + "\nEOF", ws, {}, &workspace).outsideWord;
+    };
+    EXPECT_EQ(outside("k = 9\nprint(k // 2, '</b>', k // len('ab'))"), "");
+    EXPECT_NE(outside("import os\nos.system('ls -R // x')"), "");
+    EXPECT_NE(outside("import os\nos.system('cat </secret>out')"), "");
+}
+
 TEST(ShellConfinement, JudgingHostileTextIsQuick) {
     const gaia::Workspace workspace({fs::current_path().string()});
     const std::string cwd = fs::current_path().string();
