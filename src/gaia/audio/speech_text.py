@@ -58,7 +58,7 @@ def _cells(row: str) -> list[str]:
 
 def _describe_table(match: re.Match) -> str:
     columns = _cells(match[1])
-    rows = [_cells(row) for row in match[2].splitlines()]
+    rows = [[speakable_text(c) for c in _cells(row)] for row in match[2].splitlines()]
     size = " and ".join(
         f"{n} {word}" + ("" if n == 1 else "s")
         for n, word in ((len(rows), "row"), (len(columns), "column"))

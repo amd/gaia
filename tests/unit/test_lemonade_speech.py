@@ -834,6 +834,16 @@ class TestKokoroPlayer:
         assert len(audio) == 200
         assert stats["audio_duration"] == pytest.approx(200 / TTS_SAMPLE_RATE, abs=1e-3)
 
+    def test_a_dot_inside_a_number_or_name_does_not_split_a_sentence(self, fake_sd):
+        client = MagicMock()
+        client.synthesize.return_value = (np.zeros(100, np.float32), TTS_SAMPLE_RATE)
+        tts = self._player(fake_sd, client)
+        tts.chunk_size = 1
+        tts.generate_speech("It takes 5.5 GB. Run setup.py.")
+
+        texts = [c.args[0] for c in client.synthesize.call_args_list]
+        assert texts == ["It takes 5.5 GB.", "Run setup.py."]
+
     def test_audio_at_another_rate_is_refused(self, fake_sd):
         client = MagicMock()
         client.synthesize.return_value = (np.zeros(100, np.float32), 22050)
