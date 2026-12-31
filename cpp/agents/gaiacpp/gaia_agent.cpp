@@ -1778,7 +1778,7 @@ std::string scriptStamp(const NamedFile& named) {
     const std::uintmax_t size = fs::file_size(file, ec);
     if (!ec && size <= kHashed) return "\n" + word + "=" + SkillGate::fileDigest(file.u8string());
     return "\n" + word + "=" + std::to_string(size) + "@" +
-           std::to_string(fs::last_write_time(file, ec).time_since_epoch().count());
+           std::to_string(static_cast<long long>(fs::last_write_time(file, ec).time_since_epoch().count()));
 }
 
 NamedFiles filesNamedFrom(const std::string& command, const std::string& cwd) {

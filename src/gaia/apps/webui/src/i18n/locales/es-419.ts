@@ -4089,7 +4089,6 @@ const messages: Messages = {
     'skill.manageAria': 'Administrar {name}',
     'skill.openSettings': 'Abrir ajustes de la skill',
     'skill.notAllowed': '{name} no tiene permiso para hacer esto, así que no se hizo.',
-    'skill.needsNative': 'Estas skills funcionan con gaiacpp. Elígelo como agente para usarlas.',
     'skill.folderTooBig': '{name} es demasiado grande para ser una skill. Elige la carpeta que contiene SKILL.md.',
     'skill.folderUnreadable': 'GAIA no pudo leer la carpeta {name}. Prueba con un zip de ella.',
     'skill.files.title': 'Agregar skills desde un archivo o una carpeta',

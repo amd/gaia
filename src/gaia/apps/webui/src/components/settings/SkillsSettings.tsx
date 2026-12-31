@@ -15,7 +15,6 @@ import { SkillFilesSwitch } from '../skills/SkillFilesSwitch';
 import { LEVEL_LABEL, SkillStatusMark } from '../skills/skillStatus';
 import { listAddedSkills, type SkillLevel } from '../../services/skillsApi';
 import { useSkillDialogStore } from '../../stores/skillDialogStore';
-import { useActiveAgentStore } from '../../stores/activeAgentStore';
 import type { AddedSkill } from '../../types/api.gen';
 import { log } from '../../utils/logger';
 import { SkillDescription } from './SkillDescription';
@@ -52,7 +51,6 @@ export function SkillsSettings({ onUseSkill }: { onUseSkill: (name: string) => v
     const search = useRef<HTMLInputElement>(null);
     const revision = useSkillDialogStore((s) => s.revision);
     const { open: openSkill } = useSkillDialogStore.getState();
-    const native = useActiveAgentStore((s) => s.current) === 'gaiacpp';
     const active = useRef(true);
 
     const load = useCallback(() => {
@@ -150,7 +148,6 @@ export function SkillsSettings({ onUseSkill }: { onUseSkill: (name: string) => v
             <SkillDropArea title={t('skill.drop.title')} turnsOn />
             <AddSkillsFromLink onAdded={load} />
             <SkillFilesSwitch />
-            {!native && Object.keys(added).length > 0 && <p className="settings-hint" role="status">{t('skill.needsNative')}</p>}
             {error && <p className="settings-error" role="alert">{error}</p>}
             {removeError && <p className="settings-error" role="alert">{removeError}</p>}
             {!skills && !error && <p className="settings-hint"><Loader2 size={13} className="spin" /> {t('settings.loading')}</p>}

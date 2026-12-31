@@ -604,10 +604,6 @@
   "AddedSkills": {
     "additionalProperties": true,
     "properties": {
-      "agent": {
-        "title": "Agent",
-        "type": "string"
-      },
       "skills": {
         "items": {
           "$ref": "#/components/schemas/AddedSkill"
@@ -617,8 +613,7 @@
       }
     },
     "required": [
-      "skills",
-      "agent"
+      "skills"
     ],
     "title": "AddedSkills",
     "type": "object"

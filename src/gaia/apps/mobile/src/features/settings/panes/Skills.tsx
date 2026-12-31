@@ -82,7 +82,6 @@ export default function Skills() {
                     {t('settings.skills.lede')}
                 </Text>
                 {shownError ? <Notice tone="danger" message={shownError} testID="skills-error" /> : null}
-                {list.length > 0 && added.data?.agent !== 'gaiacpp' ? <Notice tone="info" role="status" message={t('skill.needsNative')} testID="skills-needs-native" /> : null}
             </Stack>
             {added.isPending ? <ListSkeleton /> : null}
             {list.map((s) => (

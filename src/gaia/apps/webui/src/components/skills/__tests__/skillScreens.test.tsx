@@ -6,7 +6,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as mainApi from '../../../services/api';
 import { ApiError } from '../../../services/apiErrors';
 import * as api from '../../../services/skillsApi';
-import { useActiveAgentStore } from '../../../stores/activeAgentStore';
 import { useSkillDialogStore } from '../../../stores/skillDialogStore';
 import type { SkillAccess, SkillLinkEntry, SkillSafety, SkillSetup, SkillSetupStep } from '../../../types/api.gen';
 import { SkillDialog } from '../SkillDialog';
@@ -239,13 +238,12 @@ describe('setup and the skill page', () => {
 
 describe('SkillsChip', () => {
     beforeEach(() => {
-        useActiveAgentStore.setState({ current: 'gaiacpp' } as never);
         mocked.getChatSkillLevels.mockResolvedValue({ session_id: 'c1', skill_levels: {} });
     });
-    const added = (level: 'read-only' | 'read-write') => mocked.listAddedSkills.mockResolvedValue({ skills: [{ name: 'acme-tracker', level, status: 'working', detail: '', checked_at: '' }], agent: 'gaiacpp' });
+    const added = (level: 'read-only' | 'read-write') => mocked.listAddedSkills.mockResolvedValue({ skills: [{ name: 'acme-tracker', level, status: 'working', detail: '', checked_at: '' }] });
 
     it('stays away until a skill was added', async () => {
-        mocked.listAddedSkills.mockResolvedValue({ skills: [], agent: 'gaiacpp' });
+        mocked.listAddedSkills.mockResolvedValue({ skills: [] });
         const { container } = render(<SkillsChip sessionId="c1" />);
         await waitFor(() => expect(mocked.listAddedSkills).toHaveBeenCalled());
         expect(container).toBeEmptyDOMElement();

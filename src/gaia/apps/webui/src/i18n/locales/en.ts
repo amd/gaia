@@ -4146,7 +4146,6 @@ export const enMessages = {
     'skill.manageAria': 'Manage {name}',
     'skill.openSettings': 'Open skill settings',
     'skill.notAllowed': '{name} isn\'t allowed to do this, so it wasn\'t done.',
-    'skill.needsNative': 'These skills run on gaiacpp. Choose it as the agent to use them.',
     'skill.folderTooBig': '{name} is too big to be a skill. Choose the folder that holds SKILL.md.',
     'skill.folderUnreadable': 'GAIA couldn\'t read the folder {name}. Try a zip of it instead.',
     'skill.files.title': 'Add skills from a file or folder',

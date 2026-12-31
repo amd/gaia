@@ -168,7 +168,6 @@ def test_an_allowed_phone_does_all_of_it_and_is_named(app, root):
     phone = TestClient(on_listener(app, ALLOWED), client=PC)
     added = phone.get("/api/skills/added").json()
     assert added["skills"][0]["name"] == NAME
-    assert added["agent"] in ("gaiacpp", "gaiapy")
     assert _save_token(phone).status_code == 200
     _wait()
     level = phone.put(f"/api/skills/{NAME}/access", json={"level": "off"})

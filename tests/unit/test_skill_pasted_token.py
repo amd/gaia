@@ -4,6 +4,7 @@
 
 import json
 import logging
+import time
 import types
 
 import pytest
@@ -17,6 +18,7 @@ from gaia.skills.pasted_token import (
     PastedTokenError,
     _find,
     holds_token,
+    may_hold_token,
     take,
     token_spans,
 )
@@ -368,3 +370,20 @@ def test_the_terminal_gets_the_message_to_send(daemon):
     assert answer.json() == {"text": f"here is {MARKER}", "skill": NAME}
     _wait()
     assert peek_secret(SLOT) == TOKEN
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "+" * 100_000,
+        "-" * 100_000,
+        "://" + "a" * 100_000,
+        "eyJaaaaaaaa." * 9_000,
+        ("sk-" + "a" * 22 + " ") * 4_000,
+    ],
+    ids=["plus", "dash", "link", "one word", "many words"],
+)
+def test_text_made_to_be_slow_is_read_quickly(text):
+    started = time.perf_counter()
+    may_hold_token(text)
+    assert time.perf_counter() - started < 5

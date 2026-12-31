@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from bisect import bisect_right
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
@@ -55,7 +56,7 @@ _NAMED = re.compile(
 _WORD = re.compile(r"[!#-&*+\-./0-9:=?@A-Z\\^_a-z|~]+")
 #: The label of `ACME_TOKEN=X` and `token:X`, not the scheme of a link.
 _LABEL = re.compile(
-    r"\W*(?:[A-Za-z_][\w-]*[:=]|[\w.+-]+@[\w-]+(?:\.[\w-]+)+:)(?=[^=/])"
+    r"\W{0,8}(?:[A-Za-z_][\w-]*[:=]|[\w.+-]+@[\w-]+(?:\.[\w-]+)+:)(?=[^=/])"
 )
 #: "here it is X", "here you go: X".
 _LEADS_IN = re.compile(
@@ -65,7 +66,7 @@ _LEADS_IN = re.compile(
 )
 _EMAIL_FIRST = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+:(?=[^/])")
 #: https://jane:X@git.acme.example/repo.git
-_IN_LINK = re.compile(r"://[^/\s:@]*:?[^/\s@]{12,}@")
+_IN_LINK = re.compile(r"://[^/\s@]{12,}@")
 _SHORTCUT = re.compile(r"(?:ctrl|alt|shift|cmd|command|win|super|meta|fn)\+", re.I)
 _UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE)
 _DATE = re.compile(r"\d{4}-\d\d(?:-\d\d)?(?:[T_ -]?\d\d[:.-]?\d\d.*)?")
@@ -198,13 +199,18 @@ def _find(text: str) -> Tuple[List[Tuple[int, int]], bool]:
     words = list(_WORD.finditer(text))
     found: List[Tuple[int, int]] = []
     unsure = bool(_IN_LINK.search(text))
+    starts = [m.start() for m in words]
+    ends: Dict[int, int] = {}  # where each word looked at ends, less its punctuation
     for shape in _SHAPES:
         for m in shape.finditer(text):
             start, end = m.span()
             # A newer format can go on past what its shape knows.
-            for word in words:
-                if word.start() <= start < word.end() and "://" not in word.group():
-                    end = max(end, _trimmed(text, word)[1])
+            at = bisect_right(starts, start) - 1
+            if at >= 0 and start < words[at].end():
+                if at not in ends:
+                    link = "://" in words[at].group()
+                    ends[at] = 0 if link else _trimmed(text, words[at])[1]
+                end = max(end, ends[at])
             found.append((start, end))
     for m in _NAMED.finditer(text):
         start, end = m.span("value")

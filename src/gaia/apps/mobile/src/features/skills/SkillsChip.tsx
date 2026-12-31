@@ -31,7 +31,6 @@ export function SkillsChip({ sessionId }: { sessionId: string }) {
 
     const levels = chat.data ?? {};
     const count = { on: list.filter((s) => chatLevel(s, levels) !== 'off').length, all: list.length };
-    const native = added.data?.agent === 'gaiacpp';
     const shownError = error ?? (chat.error ? describeError(chat.error, t) : null);
 
     const show = () => {
@@ -55,7 +54,6 @@ export function SkillsChip({ sessionId }: { sessionId: string }) {
             <SmallButton icon={Sparkles} label={`${count.on}/${count.all}`} accessibilityLabel={t('skill.chip.label', count)} onPress={show} testID="skills-chip" />
             <Sheet open={open} onClose={() => setOpen(false)} title={t('skill.chip.title')}>
                 <Stack gap="lg">
-                    {!native ? <Notice tone="info" role="status" message={t('skill.needsNative')} testID="chip-needs-native" /> : null}
                     {list.map((s) => (
                         <Stack key={s.name} gap="sm">
                             <Row gap="md" justify="between">
@@ -72,7 +70,6 @@ export function SkillsChip({ sessionId }: { sessionId: string }) {
                                     value={chatLevel(s, levels)}
                                     onChange={(level) => void set(s, level as SkillLevel)}
                                     accessibilityLabel={t('skill.chip.levelAria', { name: s.name })}
-                                    disabled={!native}
                                     testID={`chip-level-${s.name}`}
                                 />
                             ) : null}

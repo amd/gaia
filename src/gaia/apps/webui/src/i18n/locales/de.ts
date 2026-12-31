@@ -3793,7 +3793,6 @@ const messages: Messages = {
     'skill.manageAria': '{name} verwalten',
     'skill.openSettings': 'Skill-Einstellungen öffnen',
     'skill.notAllowed': '{name} darf das nicht, daher wurde es nicht ausgeführt.',
-    'skill.needsNative': 'Diese Skills laufen mit gaiacpp. Wähle es als Agent, um sie zu nutzen.',
     'skill.folderTooBig': '{name} ist zu groß für einen Skill. Wähle den Ordner mit SKILL.md.',
     'skill.folderUnreadable': 'GAIA konnte den Ordner {name} nicht lesen. Versuche es mit einer ZIP-Datei davon.',
     'skill.files.title': 'Skills aus Datei oder Ordner hinzufügen',

@@ -336,7 +336,7 @@ func TestShowLowersAtOnceAndAsksBeforeRaising(t *testing.T) {
 	}
 	m, _ = press(t, m, "enter")
 	has(t, m, "Read-write in every chat")
-	m, _ = press(t, m, "o")
+	press(t, m, "o")
 	if !f.called("level acme-tracker read-write true") || !f.called("level acme-tracker off false") {
 		t.Errorf("calls: %q", f.calls)
 	}

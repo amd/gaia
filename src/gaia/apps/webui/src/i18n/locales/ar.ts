@@ -4143,7 +4143,6 @@ const messages: Messages = {
     'skill.manageAria': 'إدارة {name}',
     'skill.openSettings': 'فتح إعدادات المهارة',
     'skill.notAllowed': 'لا يُسمح للمهارة {name} بذلك، لذا لم يُنفَّذ.',
-    'skill.needsNative': 'تعمل هذه المهارات مع gaiacpp. اختره وكيلًا لاستخدامها.',
     'skill.folderTooBig': 'حجم {name} أكبر من أن يكون مهارة. اختر المجلد الذي يحتوي على SKILL.md.',
     'skill.folderUnreadable': 'تعذّر على GAIA قراءة المجلد {name}. جرّب ملف zip منه.',
     'skill.files.title': 'إضافة المهارات من ملف أو مجلد',

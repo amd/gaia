@@ -278,6 +278,7 @@ def test_eval_surface_state_is_derived_not_asserted(matrix):
     assert matrix.eval_suites["quality"]["enforce"] is True
     assert matrix.eval_suites["perf"]["enforce"] is False
     assert matrix.scenario_categories == [
+        "gaia_added_skills",
         "gaia_code",
         "gaia_core",
         "gaia_data",

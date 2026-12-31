@@ -633,7 +633,6 @@ export interface AddedSkill {
   [k: string]: unknown | undefined;
 }
 export interface AddedSkills {
-  agent: string;
   skills: AddedSkill[];
   [k: string]: unknown | undefined;
 }

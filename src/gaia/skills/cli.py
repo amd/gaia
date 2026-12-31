@@ -586,8 +586,6 @@ def _changes_trust(action: str, args: argparse.Namespace) -> bool:
 
 def handle(args: argparse.Namespace) -> int:
     """Dispatch a parsed ``gaia skill ...`` command. Returns an exit code."""
-    from gaia.skills.human_only import require_user_terminal
-
     action = getattr(args, "skill_action", None)
     if action is None:
         sys.stderr.write("gaia skill: missing subcommand. Try 'gaia skill --help'.\n")

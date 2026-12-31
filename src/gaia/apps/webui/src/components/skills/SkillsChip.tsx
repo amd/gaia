@@ -6,7 +6,6 @@ import { ChevronDown, Sparkles } from 'lucide-react';
 import type { AddedSkill, SessionSkillLevels } from '../../types/api.gen';
 import * as api from '../../services/skillsApi';
 import { useT } from '../../i18n/useT';
-import { useActiveAgentStore } from '../../stores/activeAgentStore';
 import { useSkillDialogStore } from '../../stores/skillDialogStore';
 import { requestErrorText } from '../../utils/requestErrors';
 import { log } from '../../utils/logger';
@@ -28,7 +27,6 @@ export function SkillsChip({ sessionId, disabled }: { sessionId: string; disable
     const t = useT();
     const revision = useSkillDialogStore((s) => s.revision);
     const openSkill = useSkillDialogStore((s) => s.open);
-    const native = useActiveAgentStore((s) => s.current) === 'gaiacpp';
     const [skills, setSkills] = useState<AddedSkill[]>([]);
     const [levels, setLevels] = useState<Levels>({});
     const [open, setOpen] = useState(false);
@@ -71,7 +69,6 @@ export function SkillsChip({ sessionId, disabled }: { sessionId: string; disable
                 <ChevronDown size={12} aria-hidden="true" />
             </button>
             <Popover open={open} onClose={() => setOpen(false)} anchor={anchor} label={t('skill.chip.title')} className="skill-chip-menu">
-                {!native && <div className="popover-message" role="status">{t('skill.needsNative')}</div>}
                 {skills.map((s) => {
                     const own = (s.level || 'read-only') as api.SkillLevel;
                     const now = here(s, levels);
@@ -86,7 +83,7 @@ export function SkillsChip({ sessionId, disabled }: { sessionId: string; disable
                                 : own !== 'off' && (
                                     <div className="skill-levels is-small" role="group" aria-label={t('skill.chip.levelAria', { name: s.name })}>
                                         {LEVELS.filter((l) => LEVELS.indexOf(l) <= LEVELS.indexOf(own)).map((l) => (
-                                            <button key={l} type="button" aria-pressed={now === l} disabled={!native} onClick={() => void set(s, l)}>{t(LEVEL_LABEL[l])}</button>
+                                            <button key={l} type="button" aria-pressed={now === l} onClick={() => void set(s, l)}>{t(LEVEL_LABEL[l])}</button>
                                         ))}
                                     </div>
                                 )}

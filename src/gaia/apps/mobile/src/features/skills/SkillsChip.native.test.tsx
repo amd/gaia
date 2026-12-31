@@ -28,7 +28,7 @@ describeNative('SkillsChip', () => {
         const setChatLevel = jest.fn(async (_id: string, skill: string, level: string | null) => ({ session_id: 'c1', skill_levels: level ? { [skill]: level } : {} }) as never);
         const client = createFakeClient({
             skills: {
-                listAdded: async () => ({ agent: 'gaiacpp', skills: [addedSkill({ level: 'read-only' }), addedSkill({ name: 'acme-notes', status: 'needs_setup' })] }),
+                listAdded: async () => ({ skills: [addedSkill({ level: 'read-only' }), addedSkill({ name: 'acme-notes', status: 'needs_setup' })] }),
                 getChatLevels: async () => ({ session_id: 'c1', skill_levels: {} }),
                 setChatLevel,
             },
@@ -39,7 +39,6 @@ describeNative('SkillsChip', () => {
         await fireEvent.press(chip);
 
         await screen.findByLabelText(t('skill.level.off'));
-        expect(screen.queryByText(t('skill.needsNative'))).toBeNull();
         expect(screen.queryByLabelText(t('skill.level.readWrite'))).toBeNull();
         await fireEvent.press(screen.getByLabelText(t('skill.level.off')));
         await waitFor(() => expect(setChatLevel).toHaveBeenLastCalledWith('c1', 'acme-tracker', 'off'));
@@ -49,24 +48,6 @@ describeNative('SkillsChip', () => {
 
         await fireEvent.press(screen.getByTestId('chip-setup-acme-notes'));
         expect(router.push).toHaveBeenCalledWith({ pathname: '/settings/skill/[name]', params: { name: 'acme-notes', setup: '1' } });
-    });
-
-    it('says levels need the native agent, and locks them, when chats run on the other one', async () => {
-        const setChatLevel = jest.fn();
-        const client = createFakeClient({
-            skills: {
-                listAdded: async () => ({ agent: 'gaiapy', skills: [addedSkill()] }),
-                getChatLevels: async () => ({ session_id: 'c1', skill_levels: {} }),
-                setChatLevel,
-            },
-        });
-        await mountWith(client, <SkillsChip sessionId="c1" />);
-        await fireEvent.press(await screen.findByTestId('skills-chip'));
-        expect(await screen.findByText(t('skill.needsNative'))).toBeTruthy();
-        const off = screen.getByLabelText(t('skill.level.off'));
-        expect(off).toBeDisabled();
-        await fireEvent.press(off);
-        expect(setChatLevel).not.toHaveBeenCalled();
     });
 });
 

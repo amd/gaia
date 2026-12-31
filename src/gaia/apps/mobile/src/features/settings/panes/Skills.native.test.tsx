@@ -27,7 +27,7 @@ const mount = (over: Partial<SkillsClient> = {}) =>
     mountWith(
         createFakeClient({
             skills: {
-                listAdded: async () => ({ agent: 'gaiacpp', skills: [addedSkill({ status: 'signed_out' })] }),
+                listAdded: async () => ({ skills: [addedSkill({ status: 'signed_out' })] }),
                 getFiles: async () => ({ enabled: true }),
                 getReviewer: async () => ({ model: 'Test-Model', hosted: true }),
                 ...over,
@@ -45,12 +45,6 @@ describeNative('Skills settings', () => {
         expect(await screen.findByText(t('skill.drop.hosted', { model: 'Test-Model' }))).toBeTruthy();
         await fireEvent.press(screen.getByTestId('skill-acme-tracker'));
         expect(router.push).toHaveBeenCalledWith({ pathname: '/settings/skill/[name]', params: { name: 'acme-tracker' } });
-        expect(screen.queryByText(t('skill.needsNative'))).toBeNull();
-    });
-
-    it('says levels need the native agent when chats run on the other one', async () => {
-        await mount({ listAdded: async () => ({ agent: 'gaiapy', skills: [addedSkill()] }) });
-        expect(await screen.findByText(t('skill.needsNative'))).toBeTruthy();
     });
 
     it('tries a skill in a new chat, without opening its screen', async () => {

@@ -48,7 +48,7 @@ export interface FakeGaiaClient extends GaiaClient {
 }
 
 function fakeSkills(scripted: Partial<SkillsClient> = {}): SkillsClient {
-    return new Proxy({ listAdded: async () => ({ agent: 'gaiacpp', skills: [] }), ...scripted } as unknown as SkillsClient, {
+    return new Proxy({ listAdded: async () => ({ skills: [] }), ...scripted } as unknown as SkillsClient, {
         get: (calls, name: keyof SkillsClient) =>
             calls[name] ?? (() => Promise.reject(new GaiaApiError(501, `This fake client has no skills.${String(name)}`))),
     });

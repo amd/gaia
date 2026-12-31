@@ -2096,7 +2096,7 @@ def _reaches_real_home(path: Path, real_home: Path) -> bool:
 
 def _start_added_skill(scenario_data: dict):
     """``(skill, error)`` for ``setup.added_skill``; both ``None`` without one."""
-    from gaia.home import default_gaia_home, gaia_home
+    from gaia.home import default_gaia_home
 
     value = (scenario_data.get("setup") or {}).get("added_skill")
     if value is None:

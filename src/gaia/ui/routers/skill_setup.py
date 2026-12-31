@@ -58,8 +58,6 @@ class AddedSkill(WireModel):
 
 class AddedSkills(WireModel):
     skills: List[AddedSkill]
-    #: The agent chats run on. Only gaiacpp holds a skill to its level.
-    agent: str
 
 
 class SkillStepLive(WireModel):
@@ -357,7 +355,6 @@ def list_added_skills(request: Request) -> Dict[str, Any]:
     from gaia.skills.access import effective_level
     from gaia.skills.activity import recent
     from gaia.skills.lock import SkillLock
-    from gaia.ui.routers.harness import _harness_in_use
 
     _require_person(request)
     root = _skills_root()
@@ -378,10 +375,7 @@ def list_added_skills(request: Request) -> Dict[str, Any]:
                     "checked_at": seen.checked_at,
                 }
             )
-    return {
-        "skills": sorted(rows, key=lambda r: r["name"]),
-        "agent": _harness_in_use(),
-    }
+    return {"skills": sorted(rows, key=lambda r: r["name"])}
 
 
 @router.get(
