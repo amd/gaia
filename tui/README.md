@@ -91,7 +91,7 @@ cp bin/gaia-cli ~/.local/bin/       # somewhere on your PATH
 gaia-cli
 ```
 
-That opens on a splash frame (the GAIA mascot), then a readiness gate, then
+That opens on a splash frame (the GAIA logo), then a readiness gate, then
 chat. The gate checks the few things that would otherwise make the agent fail —
 is `gaiacpp` on this machine, is the local model server running, are the
 models downloaded. Anything not ready is shown with the exact command that

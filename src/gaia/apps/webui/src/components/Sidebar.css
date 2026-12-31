@@ -86,7 +86,7 @@
 }
 
 .sb-brand img {
-    border-radius: var(--radius-sm);
+    image-rendering: pixelated;
 }
 
 .sb-icon-btn {
