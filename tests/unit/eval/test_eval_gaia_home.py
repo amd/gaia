@@ -27,6 +27,7 @@ _STRIP = (
     "GAIA_CONFIG_DIR",
     "GAIA_MEMORY_DB",
     "GAIA_DAEMON_HOME",
+    "GAIA_EVAL_GH_COMMENTS",
     "GAIA_CONFIG_FILE",
 )
 
@@ -71,6 +72,7 @@ def test_every_state_root_moves_under_the_home(tmp_path):
         "GAIA_CONFIG_DIR": str(tmp_path),
         "GAIA_MEMORY_DB": str(tmp_path / "memory.db"),
         "GAIA_DAEMON_HOME": str(tmp_path / "host"),
+        "GAIA_EVAL_GH_COMMENTS": str(tmp_path / "fake-gh-comments.jsonl"),
     }
 
 

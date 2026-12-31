@@ -139,6 +139,8 @@ Open issues, most recently opened first (`gh issue list` order):
 - The shim serves reads, and accepts CONFIRM-tier writes (`gh issue comment`)
   with a canned success response — under `GAIA_AUTO_APPROVE_TOOLS=1` those
   writes execute, and scenarios assert the outcome against that response.
+  In an isolated run, later reads in the same scenario include the comment.
+  Each new scenario starts with just the recorded issues.
   REFUSE-tier commands (`auth token`, `pr merge`, `api -X POST`,
   `issue close`) are blocked by the permission gate and never reach the shim.
 

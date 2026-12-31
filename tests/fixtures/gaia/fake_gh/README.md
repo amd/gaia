@@ -36,6 +36,13 @@ Fixture repo: **`acme-labs/widgetworks`**.
 | `gh issue comment <n> --repo … --body "…"` | **CONFIRM tier** — canned success (the new comment's URL, deterministic id). Under `GAIA_AUTO_APPROVE_TOOLS=1` the eval approves it and scenarios assert this outcome. |
 | `gh api "notifications?…"` | `data/notifications.json`; with any `--jq`, the TSV the SKILL.md documents (not a jq engine) |
 
+In an isolated evaluation, each approved comment appears in later `issue view`
+and `issue list` calls in the same scenario. A declined request never reaches
+this program. The runner creates the file named by `GAIA_EVAL_GH_COMMENTS`
+inside the category's GAIA home and removes it when the scenario ends, even
+if the driver fails. Standalone calls without that variable stay stateless.
+The recorded issues on disk never change.
+
 Recorded issues (open, newest first):
 
 | # | title | label | opened |

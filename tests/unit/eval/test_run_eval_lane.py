@@ -178,6 +178,21 @@ def test_an_agent_package_from_another_checkout_is_refused(tmp_path):
     run_eval_lane.require_checkout_imports({**env, "GAIA_ALLOW_EXTERNAL_IMPORTS": "1"})
 
 
+def test_an_installed_copy_inside_the_checkout_is_not_the_source(tmp_path, monkeypatch):
+    """A venv under the repo can carry an earlier GAIA release."""
+    monkeypatch.setattr(run_eval_lane, "REPO_ROOT", tmp_path)
+    installed = tmp_path / ".venv" / "site-packages"
+    for name in run_eval_lane.ANCHOR_MODULES:
+        (installed / name).mkdir(parents=True)
+        (installed / name / "__init__.py").write_text("")
+    env = {**os.environ, "PYTHONPATH": str(installed)}
+    env.pop("GAIA_ALLOW_EXTERNAL_IMPORTS", None)
+
+    with pytest.raises(SystemExit, match="gaia ->") as error:
+        run_eval_lane.require_checkout_imports(env)
+    assert "gaiapy ->" in str(error.value)
+
+
 class _FakeSubprocess:
     """Stands in for ``subprocess`` in run_eval_lane: the eval writes a scorecard."""
 

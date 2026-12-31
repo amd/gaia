@@ -46,12 +46,14 @@ HUB_CATALOG = {
 
 def _gh(*args: str, env: dict | None = None) -> subprocess.CompletedProcess:
     clean = {
-        k: v for k, v in os.environ.items() if k not in ("FAKE_GH_AUTH", "GH_HOST")
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("FAKE_GH_AUTH", "GH_HOST", "GAIA_EVAL_GH_COMMENTS")
     }
     return subprocess.run(
         [sys.executable, str(FAKE_GH), *args],
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         timeout=30,
         env={**clean, **(env or {})},
     )
@@ -177,6 +179,97 @@ def test_fake_gh_issue_view_returns_the_recorded_issue():
     issue = json.loads(result.stdout)
     assert issue["title"] == "Add dark mode to the settings page"
     assert "Settings page only" in issue["body"]
+
+
+def _comment_env(home):
+    return {
+        "GAIA_HOME": str(home),
+        "GAIA_EVAL_GH_COMMENTS": str(home / "fake-gh-comments.jsonl"),
+    }
+
+
+def test_fake_gh_can_verify_a_comment_in_a_new_process(tmp_path):
+    """The user declined first, then allowed the comment on #142."""
+    env = _comment_env(tmp_path)
+    Path(env["GAIA_EVAL_GH_COMMENTS"]).touch()
+    args = ("--repo", REPO, "--json", "number,comments")
+
+    def read(*command, environment=env):
+        result = _gh("issue", *command, *args, env=environment)
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout)
+
+    original = read("view", "142", environment={})
+    assert len(original["comments"]) == 1
+    assert read("view", "142") == original
+    bad = _gh("issue", "comment", "999", "-R", REPO, "-b", "wrong", env=env)
+    assert bad.returncode != 0
+    assert read("view", "142") == original
+
+    bodies = ["looking into this", "Reproduced\non café machines"]
+    for body in bodies:
+        sent = _gh("issue", "comment", "142", "-R", REPO, "-b", body, env=env)
+        assert sent.returncode == 0, sent.stderr
+        current = read("view", "142")
+        assert current["comments"][-1]["url"] == sent.stdout.strip()
+        assert current["comments"][-1]["author"]["login"] == "fixture-bot"
+    before, *added = current["comments"]
+    assert before == original["comments"][0]
+    assert [item["body"] for item in added] == bodies
+    by_number = {issue["number"]: issue for issue in read("list")}
+    assert by_number[142] == current
+    assert by_number[139]["comments"] == []
+    assert read("view", "142", environment={}) == original
+
+
+def test_comment_state_lasts_one_driver_even_after_failure(tmp_path, monkeypatch):
+    from gaia.eval import runner
+
+    env = _comment_env(tmp_path)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    path = Path(env["GAIA_EVAL_GH_COMMENTS"])
+    monkeypatch.setattr(runner.shutil, "which", lambda _: "simulated-driver")
+    monkeypatch.setattr(runner, "_reset_memory", lambda *_: None)
+    monkeypatch.setattr(runner, "_driver_auth", lambda: ([], None))
+
+    def driver(*args, **kwargs):
+        assert path.read_bytes() == b""
+        sent = _gh("issue", "comment", "142", "-R", REPO, "-b", "yes", env=env)
+        assert sent.returncode == 0, sent.stderr
+        assert path.stat().st_size > 0
+        raise RuntimeError("driver stopped")
+
+    monkeypatch.setattr(runner, "_run_driver", driver)
+
+    def run():
+        runner.run_scenario_subprocess(
+            tmp_path / "case.yaml",
+            {"id": "case", "category": "gaia_shell", "setup": {}, "turns": []},
+            tmp_path,
+            "http://localhost:4200",
+            "test-model",
+            "1.00",
+            30,
+        )
+
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match="driver stopped"):
+            run()
+        assert not path.exists()
+
+    path.write_text("other scenario", encoding="utf-8")
+    with pytest.raises(FileExistsError):
+        run()
+    assert path.read_text(encoding="utf-8") == "other scenario"
+
+
+def test_fake_gh_refuses_to_report_success_without_a_scenario(tmp_path):
+    env = _comment_env(tmp_path)
+    result = _gh("issue", "comment", "142", "-R", REPO, "-b", "test", env=env)
+    assert result.returncode != 0
+    assert not result.stdout
+    assert not Path(env["GAIA_EVAL_GH_COMMENTS"]).exists()
 
 
 def test_fake_gh_issue_comment_returns_canned_success():

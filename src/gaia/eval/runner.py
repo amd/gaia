@@ -2710,6 +2710,30 @@ def _driver_auth():
     return credential.cli_flags(), (None if env == dict(os.environ) else env)
 
 
+@contextlib.contextmanager
+def _scenario_comments():
+    """Let fake gh processes share writes only while this scenario runs.
+
+    The backend inherits the category's environment before the first scenario.
+    Create the file exclusively so an overlapping run or stale data fails loud.
+    """
+    name = os.environ.get("GAIA_EVAL_GH_COMMENTS")
+    if name is None:
+        yield
+        return
+    path = Path(name)
+    if (
+        not path.is_absolute()
+        or path != Path(os.environ["GAIA_HOME"]) / "fake-gh-comments.jsonl"
+    ):
+        raise ValueError("GAIA_EVAL_GH_COMMENTS must name the eval home's comment file")
+    path.touch(exist_ok=False)
+    try:
+        yield
+    finally:
+        path.unlink()
+
+
 def _run_driver(
     cmd, *, input, timeout, cwd, env=None
 ):  # pylint: disable=redefined-builtin
@@ -2878,9 +2902,10 @@ def run_scenario_subprocess(
 
     assert_provider_permitted("the Claude Code CLI")
     try:
-        proc = _run_driver(
-            cmd, input=prompt, timeout=timeout, cwd=str(REPO_ROOT), env=driver_env
-        )
+        with _scenario_comments():
+            proc = _run_driver(
+                cmd, input=prompt, timeout=timeout, cwd=str(REPO_ROOT), env=driver_env
+            )
         driver_proc = proc
         elapsed = time.time() - start
 
