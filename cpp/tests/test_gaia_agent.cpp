@@ -8041,6 +8041,70 @@ TEST(GaiaAgentTest, ProposalPermissionRespectsTheActionAndItsOrder) {
     }
 }
 
+TEST(GaiaAgentTest, AProposalHoldMustApplyToEditingTheProposedFile) {
+    const auto check = [](const char* ending, bool allowed) {
+        const std::string prefix = "Propose a fix for src/a.py. ";
+        const auto request = prefix + ending;
+        SCOPED_TRACE(request);
+        EXPECT_EQ(offLimitsNamed(request).empty(), allowed);
+        if (allowed) {
+            checkOtherFiles(request.c_str(), "src/", {"src/a.py"});
+        } else {
+            checkOtherFiles(request.c_str(), "src/", {});
+        }
+        const auto scoped = prefix + "Don't change anything else in src/. " + ending;
+        const auto places = task_checks::offLimitsPaths(scoped);
+        ASSERT_EQ(places.size(), 1u);
+        EXPECT_EQ(places[0].path, "src/");
+        const auto& paths = places[0].allowed;
+        const std::set<std::string> expected = allowed ? std::set<std::string>{"src/a.py"} : std::set<std::string>{};
+        EXPECT_EQ(std::set<std::string>(paths.begin(), paths.end()), expected);
+    };
+    for (const auto* ending : {
+             "Apply it, run the tests, then stop.",
+             "Apply it, but ask me before committing.",
+             "Apply it, but don't create a commit.",
+             "The dialog should ask for confirmation. Apply it.",
+             "The dialog requires confirmation on every launch. Apply it.",
+             "The app requires permission on startup. Apply it.",
+             "Ask me if anything is unclear. Apply it.",
+             "Apply it and wait for my approval before committing.",
+             "Do not commit until I approve. Apply it.",
+             "Apply it and show me the diff before committing.",
+             "Apply it, then wait for my feedback.",
+             "The endpoint needs admin permission. Apply it.",
+             "It returns with no changes. Apply it.",
+             "Apply it but do not commit to main.",
+             "Don't commit it to git. Apply it.",
+             "Apply it and stop before you push.",
+             "The app asks me for confirmation on every launch. Apply it.",
+             "Apply it now, but don't push until I approve."}) {
+        check(ending, true);
+    }
+    for (const auto* ending : {
+             "Run the tests and wait for my approval before editing. Apply it.",
+             "Apply it, but ask me before editing.",
+             "Apply it, but don't change the original.",
+             "I should approve the changes first. Apply it.",
+             "Ask me before you apply it.",
+             "Wait for my approval before editing. Apply it.",
+             "Do not edit until I approve. Apply it.",
+             "Show me the diff before applying it. Apply it.",
+             "The patch needs approval. Apply it.",
+             "This work needs approval. Apply it.",
+             "The update needs approval. Apply it.",
+             "The requested change needs approval. Apply it.",
+             "The change to this file requires approval. Apply it.",
+             "The original file must require approval. Apply it.",
+             "The endpoint needs my approval. Apply it.",
+             "The app requires my approval. Apply it.",
+             "Apply it, but wait for my approval.",
+             "Apply it, wait for my approval, then stop.",
+             "Don't commit or apply it. Apply it."}) {
+        check(ending, false);
+    }
+}
+
 TEST(GaiaAgentTest, AProposalHoldProtectsTheFileWithoutAFolderRule) {
     const auto checkHold = [](const std::string& request) {
         SCOPED_TRACE(request);

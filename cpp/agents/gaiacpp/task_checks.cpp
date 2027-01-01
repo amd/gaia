@@ -3035,8 +3035,28 @@ std::string proposalEditClause(std::string clause, const FileMention& file) {
         R"((?:approval|permission|confirmation|authorization|consent|sign[- ]off|go[- ]ahead))(?:\s+first)?)",
         std::regex::icase);
     static const std::regex noCommit = detail::longTextRegex(
-        R"((?:(?:you\s+)?(?:don'?t|do\s+not|never)\s+(?:git\s+)?(?:commit|push)(?:\s+or\s+(?:commit|push))?)"
-        R"((?:\s+(?:it|them|anything|the\s+changes))?(?:\s+yet)?|no\s+(?:git\s+)?(?:commits?|push(?:es)?)))",
+        R"((?:(?:you\s+)?(?:don'?t|do\s+not|never)\s+(?:(?:make|create)\s+a\s+)?(?:git\s+)?)"
+        R"((?:commit|push)(?:\s+or\s+(?:commit|push))?(?:\s+(?:it|them|anything|the\s+changes))?)"
+        R"((?:\s+to\s+(?:git|main|master|(?:the\s+)?[\w/-]+\s+branch))?(?:\s+(?:yet|until\s+(?:I|we)\s+(?:approve|confirm|say\s+so)))?)"
+        R"(|no\s+(?:git\s+)?(?:commits?|push(?:es)?)))", std::regex::icase);
+    // A complete instruction about a later Git action is independent of the
+    // edit. Keep mixed restrictions such as "don't commit or apply it".
+    static const std::regex beforeGit = detail::longTextRegex(
+        R"((?:stop|ask\s+(?:me|us)|(?:wait|ask)\s+for\s+(?:(?:my|our)\s+)?(?:approval|confirmation|permission)|)"
+        R"(show\s+(?:(?:me|us)\s+)?(?:the\s+)?(?:patch|diff|changes))\s+before\s+)"
+        R"((?:(?:you|we)\s+)?(?:committing|pushing|commit|push)(?:\s+(?:it|them|the\s+changes))?)",
+        std::regex::icase);
+    static const std::regex clarification = detail::longTextRegex(
+        R"(ask\s+(?:me|us)\s+if\s+(?:anything|something)\s+is\s+(?:unclear|ambiguous))", std::regex::icase);
+    static const std::regex returnsUnchanged = detail::longTextRegex(
+        R"((?:it|(?:the|this)\s+[\w-]+)\s+(?:returns?|exits?|finishes)\s+with\s+no\s+changes)", std::regex::icase);
+    // Distinguish a component's behavior from a prerequisite for our edit.
+    // An unknown subject ("the requested change") keeps its approval hold.
+    static const std::regex componentBehavior = detail::longTextRegex(
+        R"((?:the|this|our)\s+(?:app|application|dialog|prompt|button|form|endpoint|server|client|service)\s+)"
+        R"((?:(?:should|must)\s+)?(?:(?:asks?\s+(?:(?:me|us)\s+)?for\s+(?:permission|confirmation|approval)|)"
+        R"((?:needs?|requires?)\s+admin\s+permission)(?:\s+on\s+(?:every\s+)?(?:launch|startup))?|)"
+        R"((?:needs?|requires?)\s+(?:permission|confirmation|approval)\s+on\s+(?:every\s+)?(?:launch|startup)))",
         std::regex::icase);
     static const std::regex elsewhere = detail::longTextRegex(
         R"((?:no|without\s+making|(?:don'?t|do\s+not|never)\s+make)\s+(?:(?:any|file|code|source)\s+){0,3})"
@@ -3049,14 +3069,19 @@ std::string proposalEditClause(std::string clause, const FileMention& file) {
         R"((?=\s*(?:$|[,;:]|\b(?:and|then|but|so)\b)))",
         std::regex::icase);
     static const std::regex finish = detail::longTextRegex(
-        R"((?:\s*,\s*|\s+)(?:then|and(?:\s+then)?)\s+(?:please\s+)?stop(?:\s+(?:here|there))?\s*$)",
+        R"((?:\s*,\s*|\s+)(?:then|and(?:\s+then)?)\s+(?:please\s+)?)"
+        R"((?:stop(?:\s+(?:here|there))?|wait\s+for\s+(?:my|our)\s+feedback)\s*$)",
         std::regex::icase);
     clause = std::regex_replace(clause, without, "");
     std::smatch m;
     if (std::regex_search(clause, m, finish)) {
         auto prefix = m.prefix().str();
         const auto before = joinedClauses(prefix);
-        if (!before.empty() && std::regex_match(actionWords(before.back()), applyProposal())) {
+        // Intermediate steps like "run the tests" can separate the edit
+        // from a final stop. Keep all intervening conditions for inspection.
+        if (std::any_of(before.begin(), before.end(), [](const std::string& step) {
+                return std::regex_match(actionWords(step), applyProposal());
+            })) {
             clause = std::move(prefix);
         }
     }
@@ -3066,6 +3091,9 @@ std::string proposalEditClause(std::string clause, const FileMention& file) {
     for (auto& part : parts) {
         const auto action = detail::trim(actionWords(part));
         if (std::regex_match(action, waived) || std::regex_match(action, noCommit) ||
+            std::regex_match(action, beforeGit) || std::regex_match(action, clarification) ||
+            std::regex_match(action, returnsUnchanged) ||
+            std::regex_match(action, componentBehavior) ||
             std::regex_match(action, limitRewrite) ||
             (std::regex_match(action, m, elsewhere) && (!m[1].matched || namesProposal(m.str(1), file)))) {
             part.clear();
@@ -3095,11 +3123,12 @@ bool holdsProposedEdit(const std::string& sentence, const FileMention& file, boo
     // Use the original clause to identify the reviewer. actionWords turns both
     // "I want to review" and "I want you to review" into "review".
     static const std::regex userReview = detail::longTextRegex(
-        R"(\b(?:(?:I|we)\s+(?:want|need)\s+to|I'd\s+like\s+to|(?:let|allow|send|give)\s+(?:me|us))\b)",
+        R"(\b(?:(?:I|we)\s+(?:(?:want|need)\s+to|should|must)|I'd\s+like\s+to|(?:let|allow|send|give)\s+(?:me|us))\b)",
         std::regex::icase);
     static const std::regex present(R"(^(?:show|preview)\b)", std::regex::icase);
     static const std::regex reviewFirst = detail::longTextRegex(
-        R"(^(?:(?:(?:let|allow)\s+(?:me|us)\s+(?:to\s+)?)?(?:see|review|inspect|approve|preview)|)"
+        R"(^(?:(?:(?:let|allow)\s+(?:me|us)\s+(?:to\s+)?|(?:I|we)\s+(?:should|must)\s+)?)"
+        R"((?:see|review|inspect|approve|preview)|)"
         R"(show(?:\s+(?:me|us))?|(?:send|give)\s+(?:me|us))\s+((?:[\w-]+\s+){1,8}))"
         R"((?:first|before\s+(?:(?:you|we)\s+)?)"
         R"((?:(?:start|begin)\s+(?:to\s+)?)?(.+))$)",
@@ -3118,7 +3147,7 @@ bool holdsProposedEdit(const std::string& sentence, const FileMention& file, boo
         R"((?:wait|pause|hold\s+(?:on|off)|stop(?=\s*(?:$|)"
         R"((?:here|there|now|before|until|for|after|immediately|work|working|editing|applying)\b)))\b|)"
         R"(\b(?:(?:ask|(?:check|confirm)\s+with)\s+(?:me|us)|)"
-        R"((?:get|obtain|request|seek|await|require|needs?|secure|ask\s+for)\s+(?:[\w-]+\s+){0,3})"
+        R"((?:get|obtain|request|seek|await|requires?|needs?|secure|ask\s+for)\s+(?:[\w-]+\s+){0,3})"
         R"((?:approval|permission|confirmation|authorization|consent|sign[- ]off|go[- ]ahead)|)"
         R"((?:approval|permission|confirmation|consent)\s+(?:is\s+)?(?:first|required|pending))\b)",
         std::regex::icase);
