@@ -1631,11 +1631,32 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
                              {"loaded", wasOpened || isLoaded(name)}});
         }
         json out = {{"status", "success"}, {"skills", items}, {"failed", failures_}, {"shadowed", shadowed_}};
+        const auto available = [this](const std::string& name, bool listed) {
+            const auto* tool = registry_->findTool(name);
+            return tool && tool->listed == listed && tool->enabled && tool->policy != ToolPolicy::DENY &&
+                   !registry_->isWithheld(name);
+        };
+        std::string note;
+        // The Python agent gives compact models no hub, so never point one at it here either.
+        if (!compact_) {
+            std::string search;
+            if (available("search_skill_hub", true)) {
+                search = "call search_skill_hub";
+            } else if (available("search_skill_hub", false) && available("call_tool", true)) {
+                search = "use call_tool with name search_skill_hub and arguments {\"query\": \"...\"}";
+            }
+            if (!search.empty()) {
+                note = "These are only the installed skills. If the user wants one that isn't here, or asks what else "
+                       "is available, " + search + " before answering. An empty query lists every published skill.";
+            }
+        }
         // The instructions are a tool result, which a cleared or trimmed history no longer holds.
         if (anyOpened) {
-            out["note"] = "If a loaded skill's instructions are no longer in this conversation, call load_skill "
-                          "again before using it.";
+            note += std::string(note.empty() ? "" : " ") +
+                    "If a loaded skill's instructions are no longer in this conversation, call load_skill "
+                    "again before using it.";
         }
+        if (!note.empty()) out["note"] = note;
         return out;
     };
     registry.registerTool(std::move(list));

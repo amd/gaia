@@ -34,6 +34,7 @@ const (
 // shapes that catch layout maths that assumes a roughly 4:3 screen.
 var terminalSizes = [][2]int{
 	{80, 24}, {80, 25}, {60, 20}, {40, 15}, {30, 10},
+	{36, 28}, {40, 28}, {41, 28}, // The splash caption is wider than the pixel logo.
 	{100, 30}, {120, 40}, {200, 90}, {237, 120}, {300, 12}, {45, 200},
 }
 
