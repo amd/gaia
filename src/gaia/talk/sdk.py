@@ -323,9 +323,21 @@ class TalkSDK:
         """
         Update configuration dynamically.
 
+        A new ``base_url`` applies to messages at once, and to listening and
+        speaking when the next voice session starts.
+
         Args:
             **kwargs: Configuration parameters to update
         """
+        # The chat goes first: if it refuses a change, nothing changes
+        chat_updates = {
+            key: value
+            for key, value in kwargs.items()
+            if hasattr(self.config, key) and hasattr(self.chat_sdk.config, key)
+        }
+        if chat_updates:
+            self.chat_sdk.update_config(**chat_updates)
+
         # Update our config
         for key, value in kwargs.items():
             if hasattr(self.config, key):
@@ -338,22 +350,11 @@ class TalkSDK:
         # Update AudioClient configuration
         if "silence_threshold" in kwargs:
             self.audio_client.silence_threshold = kwargs["silence_threshold"]
-
-        # Update AgentSDK configuration
-        chat_updates = {}
+        if "base_url" in kwargs:
+            self.audio_client.base_url = kwargs["base_url"]
         if "system_prompt" in kwargs:
-            chat_updates["system_prompt"] = kwargs["system_prompt"]
             # Also update AudioClient's system prompt for consistency
             self.audio_client.llm_client.system_prompt = kwargs["system_prompt"]
-        if "max_tokens" in kwargs:
-            chat_updates["max_tokens"] = kwargs["max_tokens"]
-        if "max_history_length" in kwargs:
-            chat_updates["max_history_length"] = kwargs["max_history_length"]
-        if "assistant_name" in kwargs:
-            chat_updates["assistant_name"] = kwargs["assistant_name"]
-
-        if chat_updates:
-            self.chat_sdk.update_config(**chat_updates)
 
     def clear_history(self) -> None:
         """Clear the conversation history."""
