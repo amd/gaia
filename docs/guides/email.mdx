@@ -106,7 +106,7 @@ Skip the grant and the first mail tool call fails, naming what to fix — see [T
 gaia init          # add --yes for scripted, non-interactive runs
 ```
 
-Email-body inference runs on Lemonade — `gaia init` installs GAIA's own instance, downloads the model, and starts it. It is a six-step interactive flow that pauses at `Continue? [Y/n]` before the download, and refuses to run without a terminal unless you pass `--yes`. A Lemonade you already run yourself is separate: GAIA installs and serves its own on its own port.
+Email-body inference runs on Lemonade — `gaia init` normally installs GAIA's own instance, downloads the model, and starts it. It is a six-step interactive flow that pauses at `Continue? [Y/n]` before the download, and refuses to run without a terminal unless you pass `--yes`. If you already run Lemonade, the first `gaia init` may find it and ask `Use your Lemonade Server?`. Yes is the default: GAIA then downloads its models into your server and uses it. Answer `n` to install GAIA's own instead. With `--yes`, GAIA never switches to a server it finds, but it does use one set in `LEMONADE_BASE_URL`. See [Use a Lemonade you already run](/guides/install#use-a-lemonade-you-already-run).
 
 ### 3. Ask for your mail
 
