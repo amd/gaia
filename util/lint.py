@@ -915,6 +915,38 @@ def check_test_lanes() -> CheckResult:
     return CheckResult("Test Lane Coverage", True, False, 0, "")
 
 
+def check_mocked_contracts() -> CheckResult:
+    """Reject new mocked payload pins and integration tests that cannot fail."""
+    print("\nChecking tests for mocked-contract patterns...")
+    print("-" * 40)
+
+    try:
+        from check_mocked_contracts import run_check
+    except ImportError:
+        util_dir = str(Path(__file__).parent)
+        if util_dir not in sys.path:
+            sys.path.insert(0, util_dir)
+        try:
+            from check_mocked_contracts import run_check
+        except ImportError as exc:
+            print(f"[!] Could not import check_mocked_contracts.py: {exc}")
+            return CheckResult("Mocked Contracts", False, False, 1, str(exc))
+
+    exit_code = run_check()
+
+    if exit_code != 0:
+        return CheckResult(
+            "Mocked Contracts",
+            False,
+            False,
+            1,
+            "See output above; fix the test, or change its count in "
+            "util/mocked_contract_allowlist.yml (#3328).",
+        )
+
+    return CheckResult("Mocked Contracts", True, False, 0, "")
+
+
 def check_ci_paths() -> CheckResult:
     """Reject CI lanes whose path filter misses a file they run, import or read."""
     print("\nChecking every CI lane triggers on what it depends on...")
@@ -1273,6 +1305,11 @@ def main():
         help="Reject test files that no CI lane runs (see util/test_lane_allowlist.yml)",
     )
     parser.add_argument(
+        "--mocked-contracts",
+        action="store_true",
+        help="Reject mocked payload pins and integration tests that cannot fail",
+    )
+    parser.add_argument(
         "--ci-paths",
         action="store_true",
         help="Reject CI lanes whose path filter misses a file they depend on",
@@ -1338,6 +1375,7 @@ def main():
                 ("--workflow-triggers", args.workflow_triggers),
                 ("--workflow-ancestor-skip", args.workflow_ancestor_skip),
                 ("--test-lanes", args.test_lanes),
+                ("--mocked-contracts", args.mocked_contracts),
                 ("--ci-paths", args.ci_paths),
                 ("--tool-descriptions", args.tool_descriptions),
                 ("--doc-versions", args.doc_versions),
@@ -1371,6 +1409,7 @@ def main():
             args.workflow_triggers,
             args.workflow_ancestor_skip,
             args.test_lanes,
+            args.mocked_contracts,
             args.ci_paths,
             args.cpp_helpers,
             args.tool_descriptions,
@@ -1487,6 +1526,9 @@ def run_checks(
 
     if args.test_lanes or run_all:
         results.append(check_test_lanes())
+
+    if args.mocked_contracts or run_all:
+        results.append(check_mocked_contracts())
 
     if args.ci_paths or run_all:
         results.append(check_ci_paths())

@@ -1,0 +1,24 @@
+# Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+#
+# Sites that predate util/check_mocked_contracts.py, counted per test file.
+# The check fails when a file goes over its number, and when it drops under it,
+# so the numbers only go down.
+
+payload_pins:
+  tests/unit/agents/test_answer_check_hook.py: 1
+  tests/unit/agents/test_approval_gaps.py: 3
+  tests/unit/mcp/client/test_mcp_client.py: 2
+  tests/unit/rag/test_lemonade_reranking.py: 1
+  tests/unit/test_browser_tools.py: 1
+  tests/unit/test_daemon_scheduler_failure_notifications.py: 1
+  tests/unit/test_diarize_child.py: 1
+  tests/unit/test_lemonade_availability_probe.py: 1
+  tests/unit/test_npu_device_support.py: 1
+  tests/unit/test_schedule_daemon.py: 2
+  tests/unit/test_search_web_resilience.py: 2
+
+cannot_fail:
+  tests/integration/test_code_index_live.py: 1
+  tests/integration/test_lemonade_backend_contract.py: 1
+  tests/test_agent_sdk.py: 1
