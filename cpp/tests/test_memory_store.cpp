@@ -3597,13 +3597,16 @@ TEST(ForgottenTurns, ADeletedProviderKeepsUnrelatedWordsInFolderNotesAndFileCont
         SCOPED_TRACE(sensitive);
         for (const std::string role : {"therapist", "physician", "surgeon"}) {
             SCOPED_TRACE(role);
-            for (const bool named : {false, true}) {
+            const auto exercise = [&](const std::string& contact, bool named,
+                                      const std::vector<std::string>& keep, const std::vector<std::string>& hide,
+                                      const std::string& join = ", then ") {
+                SCOPED_TRACE(contact);
                 SCOPED_TRACE(named);
                 ForgetCase c;
                 const auto input = std::string(named ? "Forget that my " : "Forget my ") + role +
-                                   (named ? " is Dr. Willis, then " : ". ") + task;
+                                   (named ? " is Dr. " + contact + join : ". ") + task;
                 MemoryStore::TurnProviders providers;
-                const auto id = c.m->remember("My " + role + " is Dr. Willis.", "fact", "", "", sensitive);
+                const auto id = c.m->remember("My " + role + " is Dr. " + contact + ".", "fact", "", "", sensitive);
                 ASSERT_TRUE(c.m->forget(id, "friends", &providers, input));
                 ASSERT_EQ(providers.size(), named ? 1u : 0u);
                 const auto check = [&](const std::string& word, bool secret) {
@@ -3615,7 +3618,11 @@ TEST(ForgottenTurns, ADeletedProviderKeepsUnrelatedWordsInFolderNotesAndFileCont
                     c.m->filterForgottenHistory("friends", history, {}, 0, 0, providers);
                     EXPECT_TRUE(has(history[0].content, task));
                     EXPECT_EQ(has(history[0].content, file), !secret);
-                    EXPECT_FALSE(has(history[0].content, "Dr. Willis"));
+                    EXPECT_FALSE(has(history[0].content, "Dr. " + contact));
+                    // A clinic name split at "and" must not leave its last word in the prompt.
+                    const auto& filtered = history[0].content;
+                    const auto question = filtered.substr(0, filtered.find("[GAIA Memory Context]"));
+                    for (const auto& term : hide) EXPECT_FALSE(has(question, term));
                     Message call{MessageRole::ASSISTANT, ""};
                     call.toolCalls = {{"read", "file_read", json{{"path", file}}.dump()}};
                     Message result{MessageRole::TOOL, word + " joined the project."};
@@ -3626,7 +3633,7 @@ TEST(ForgottenTurns, ADeletedProviderKeepsUnrelatedWordsInFolderNotesAndFileCont
                         c.m->filterForgottenHistory("friends", history, {}, 0, 0, providers);
                         EXPECT_TRUE(has(history[0].content, task));
                         EXPECT_EQ(has(history[0].content, file), !secret);
-                        EXPECT_FALSE(has(history[0].content, "Dr. Willis"));
+                        EXPECT_FALSE(has(history[0].content, "Dr. " + contact));
                         EXPECT_EQ(history[1].toolCalls.at(0).arguments, secret ? "{}" : call.toolCalls.at(0).arguments);
                         EXPECT_EQ(has(history[2].content, "omitted"), secret);
                         EXPECT_EQ(history[2].toolCallId, result.toolCallId);
@@ -3634,14 +3641,41 @@ TEST(ForgottenTurns, ADeletedProviderKeepsUnrelatedWordsInFolderNotesAndFileCont
                     }
                 };
                 for (const auto* word : {"Therefore", "Physical", "Physics", "Surgery"}) check(word, false);
-                check("Willis", true);
-                if (named) {
-                    for (const auto* word : {"William", "Therefore William"}) check(word, false);
-                    for (const auto* word : {"willis", "Willis-Report", "Willis—Report", "Dr. Willis’s office"})
-                        check(word, true);
-                }
-            }
+                for (const auto& word : keep) check(word, false);
+                for (const auto& word : hide) check(word, true);
+            };
+            exercise("Willis", false, {}, {"Willis"});
+            exercise("Willis", true, {"William", "Therefore William"},
+                     {"Willis", "willis", "Willis-Report", "Willis—Report", "Dr. Willis’s office"});
+            exercise("Willis", true, {"William", "Therefore William"}, {"willis", "Willis"}, " and then ");
+            exercise("Sarah Willis at the Center for Health", true, {"The report for Monday", "Centerpiece"},
+                     {"Sarah", "Willis", "Center", "Health"});
+            exercise("Okafor at Heart and Mind", true, {"Notes and attachments", "The report for Monday"},
+                     {"Okafor", "Heart", "Mind", "mind"}, " and then ");
+            exercise("Sarah Wu at Heart and Mind", true, {"Wuhan", "Notes and attachments", "The report for Monday"},
+                     {"Sarah", "Wu", "wu", "Heart", "Mind"}, " and then ");
+            exercise("Wu at Wellpath Counseling", true, {"Wuhan", "Wellington"}, {"Wu", "wu", "Wellpath"});
+            exercise("Okafor at The Wellpath Clinic", true, {"The project is on track"},
+                     {"Okafor", "Wellpath", "Clinic"});
+            exercise("Okafor at Wellpath Counseling", true, {"Wellington", "Count", "Therefore Wellington"},
+                     {"Okafor", "okafor", "Wellpath", "Counseling"});
+            exercise("Sarah Willis", true, {"William", "Sarasota", "Therefore William"},
+                     {"Sarah", "Willis", "willis", "Sarah Willis"});
+            exercise("Theresa Willis at Wellpath Counseling", true, {"Thermal", "Therefore William"},
+                     {"Theresa", "Willis", "Wellpath", "Counseling"});
         }
+    }
+}
+
+TEST(ForgottenTurns, SimilarProviderNamesRequireTheWholeContactInThisRequest) {
+    for (const auto* request : {"Dr. Sarah", "Dr. Sarah Williams", "Dr. Sarah Willis",
+                                "Dr. Sarah Willis at Wellness Center"}) {
+        SCOPED_TRACE(request);
+        ForgetCase c;
+        MemoryStore::TurnProviders providers;
+        const auto id = c.m->remember("My therapist is Dr. Sarah Willis at Wellpath Counseling.", "fact", "", "", true);
+        ASSERT_TRUE(c.m->forget(id, "friends", &providers, std::string("Forget that my therapist is ") + request + "."));
+        EXPECT_TRUE(providers.empty());
     }
 }
 

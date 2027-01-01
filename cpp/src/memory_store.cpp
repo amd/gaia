@@ -1079,6 +1079,48 @@ std::vector<MemoryEntry> retireCorrected(Database& db, const std::string& newId,
     return retired;
 }
 
+// Match words against a complete saved name, including the clinic when
+// given. "Willis and then" ends at Willis, "Heart and Mind" stays intact.
+// Return the exact span from this request, never text from a deleted row.
+std::string confirmedProvider(const std::string& role, const std::string& stated, const std::string& content) {
+    static const std::regex contact = detail::longTextRegex(
+        R"(^\s*my\s+([a-z]+)\s+is\s+(?:dr\.?|doctor)\s+)"
+        R"(([a-z]{2,64}(?:\s+(?!at\b)[a-z]{2,64})?(?:\s+at(?:\s+[a-z]{2,64}){1,6})?)[.!]?\s*$)",
+        std::regex::icase);
+    std::smatch match;
+    if (!std::regex_match(content, match, contact) || role != detail::lowerAscii(match.str(1))) return {};
+    std::istringstream words(detail::lowerAscii(match.str(2)));
+    size_t end = 0;
+    for (std::string word; words >> word;) {
+        if (end) {
+            const auto start = stated.find_first_not_of(" \t\n\r\f\v", end);
+            if (start == end || start == std::string::npos) return {};
+            end = start;
+        }
+        if (stated.compare(end, word.size(), word) != 0) return {};
+        end += word.size();
+    }
+    static const std::regex boundary = detail::longTextRegex(R"(^(?:[,;.!?]|\s+(?:and|then|but)\b|\s*$))");
+    if (!std::regex_search(stated.cbegin() + end, stated.cend(), boundary)) return {};
+    return stated.substr(0, end);
+}
+
+std::set<std::string> providerWords(const std::string& contact) {
+    std::set<std::string> names;
+    bool clinic = false;
+    std::istringstream words(contact);
+    for (std::string word; words >> word;) {
+        if (!names.empty() && word == "at") {
+            clinic = true;
+            continue;
+        }
+        // "The report for Monday" says nothing about a clinic.
+        static const std::set<std::string> connectors = {"the", "and", "for", "of", "in", "on", "an", "or", "to"};
+        if (!clinic || !connectors.count(word)) names.insert(word);
+    }
+    return names;
+}
+
 }  // namespace
 
 bool MemoryStore::update(const std::string& id, const std::string& rawContent) {
@@ -1217,19 +1259,18 @@ std::optional<MemoryEntry> MemoryStore::forget(const std::string& id, const std:
     bool groupSensitive = false;
     for (const auto& m : members) groupSensitive = groupSensitive || m.sensitive;
 
-    // Compare before erasing the source rows. Two people named Willis and
-    // William can leave identical private markers, even in one deletion.
-    // Carry only the name already in the request and only for its matching row.
+    // Two contacts may leave identical private markers. Compare the entire
+    // name and any clinic before deleting the row, while we still can.
+    // Only carry words that were already in the user's current request.
     TurnProviders confirmed;
-    std::string role, name;
+    std::string role, stated;
     if (providers && request.size() <= 65536) {
         static const std::regex named = detail::longTextRegex(
-            R"(\bmy\s+([a-z]+)\s+(?:is\s+)?(?:dr\.?|doctor)\s+([a-z]{3,64})(?=\s|[,;.!?]|$))",
-            std::regex::icase);
+            R"(\bmy\s+([a-z]+)\s+(?:is\s+)?(?:dr\.?|doctor)\s+)", std::regex::icase);
         std::smatch m;
         if (std::regex_search(request, m, named)) {
             role = detail::lowerAscii(m.str(1));
-            name = detail::lowerAscii(m.str(2));
+            stated = detail::lowerAscii(m.suffix().str());
         }
     }
 
@@ -1252,12 +1293,9 @@ std::optional<MemoryEntry> MemoryStore::forget(const std::string& id, const std:
                "VALUES (?, ?, ?, ?, NULLIF(?, ''))")
             .bindAll(tombstone, m.category, groupSensitive ? 1 : 0, now, sessionId)
             .execute();
-        if (!name.empty()) {
-            static const std::regex contact = detail::longTextRegex(
-                R"(^\s*my\s+([a-z]+)\s+is\s+(?:dr\.?|doctor)\s+([a-z]{3,64})[.!]?\s*$)", std::regex::icase);
-            std::smatch match;
-            if (std::regex_match(m.content, match, contact) && role == detail::lowerAscii(match.str(1)) &&
-                name == detail::lowerAscii(match.str(2))) confirmed.emplace(db_->lastInsertRowId(), name);
+        if (!stated.empty()) {
+            auto name = confirmedProvider(role, stated, m.content);
+            if (!name.empty()) confirmed.emplace(db_->lastInsertRowId(), std::move(name));
         }
         db_->prepare("DELETE FROM knowledge_fts WHERE rowid = (SELECT rowid FROM knowledge WHERE id = ?)")
             .bindAll(m.id)
@@ -1633,7 +1671,10 @@ public:
                 hasProviders_ = true;
                 if (!fact.sensitive) fact.providerWords = withoutAccents(wholeWords(kept));
                 const auto it = providers.find(s.columnInt64(4));
-                if (it != providers.end()) fact.toolProvider = it->second;
+                if (it != providers.end() && !it->second.empty()) {
+                    fact.toolProviderWords = providerWords(it->second);
+                    currentContacts_.insert(it->second);
+                }
             }
             fact.at = instantOf(s.columnText(2));
             if (!s.isNull(3)) fact.origin = s.columnText(3);
@@ -1645,18 +1686,18 @@ public:
 
     // The word boundaries in a filename include both an em dash and a
     // curly apostrophe. SQLite search terms keep some punctuation attached.
-    static bool containsProvider(const std::string& content, const std::string& name) {
+    static bool containsProvider(const std::string& content, const std::set<std::string>& names) {
         const auto text = withoutAccents(detail::searchFold(content));
         size_t start = 0;
         for (size_t i = 0; i < text.size();) {
             const auto [cp, len] = decodeUtf8At(text, i);
             if (!len || !wordCodePoint(cp)) {
-                if (text.compare(start, i - start, name) == 0) return true;
+                if (names.count(text.substr(start, i - start))) return true;
                 start = i + (len ? len : 1);
             }
             i += len ? len : 1;
         }
-        return text.compare(start, std::string::npos, name) == 0;
+        return names.count(text.substr(start)) != 0;
     }
 
     // The current request can contain work still to do. Redact the
@@ -1709,7 +1750,17 @@ public:
             }
             start = next;
         };
-        for (std::sregex_iterator it(text.begin(), text.end(), split), end; it != end; ++it) {
+        // Locate clause boundaries on a copy. A clinic's own "and" must
+        // not leave the rest of its name attached to an unrelated task.
+        auto boundaries = detail::lowerAscii(text);
+        for (const auto& name : currentContacts_) {
+            size_t from = 0;
+            while ((from = boundaries.find(name, from)) != std::string::npos) {
+                std::fill_n(boundaries.begin() + from, name.size(), 'x');
+                from += name.size();
+            }
+        }
+        for (std::sregex_iterator it(boundaries.begin(), boundaries.end(), split), end; it != end; ++it) {
             if (++pieces > 32) return;
             const auto stop = static_cast<size_t>(it->position());
             if (stop < start) continue;  // whitespace already removed with the previous clause
@@ -1785,10 +1836,10 @@ public:
                     continue;
                 }
             }
-            // Compare before the general stem check. Even two unrelated words
-            // ("Therefore William") could otherwise appear to state the entire fact.
-            if (currentTool && !fact.toolProvider.empty()) {
-                if (containsProvider(turn.content, fact.toolProvider)) return true;
+            // Check every word in a confirmed name or clinic before using stems.
+            // "Therefore William" can otherwise look like "therapist Willis".
+            if (currentTool && !fact.toolProviderWords.empty()) {
+                if (containsProvider(turn.content, fact.toolProviderWords)) return true;
                 continue;
             }
             // Private memories can still contain the original quoted stems.
@@ -1857,7 +1908,7 @@ private:
         std::map<std::string, std::map<Position, bool>> salaryChanges;
         std::map<PrivateValue, Position> namedAgain;
         std::string providerWords;  // Whole words for ordinary records only, never private markers.
-        std::string toolProvider;  // From this request only, never stored in the database.
+        std::set<std::string> toolProviderWords;  // Only from this request. Never stored in the database.
         std::optional<std::string> shortProvider;  // For this history check only.
         std::string statement;
         Stems core;                      // without "called" and "named": "my dog Biscuit" says it too
@@ -4141,6 +4192,7 @@ private:
 
     Database& db_;
     std::vector<Fact> facts_;
+    std::set<std::string> currentContacts_;  // Exact contact spans from the current request only.
     std::vector<Fact> saved_;
     std::vector<std::string> literal_;
     bool hasQuoted_ = false;
