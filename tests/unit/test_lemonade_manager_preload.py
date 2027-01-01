@@ -481,6 +481,49 @@ def test_idle_preload_clamps_to_known_ceiling(mock_cls):
     )
 
 
+@pytest.mark.parametrize(
+    "ceiling, blames_model",
+    [(131072, False), (None, False), (32768, True)],
+)
+@patch("gaia.llm.lemonade_manager.LemonadeClient")
+def test_preload_blames_the_model_only_at_its_ceiling(
+    mock_cls, capsys, ceiling, blames_model
+):
+    """A window GAIA chose below the device profile is not the model's limit."""
+    model = "Gemma-4-E4B-it-GGUF"
+    client = _make_client_mock(_status())
+    client.get_model_max_context_window.return_value = ceiling
+    client.get_status.side_effect = [
+        _status(),
+        _status(
+            context_size=32768,
+            loaded_models=[{"id": model, "model_name": model}],
+        ),
+    ]
+    mock_cls.return_value = client
+
+    with (
+        patch(
+            "gaia.llm.lemonade_manager.resolve_ctx_size",
+            side_effect=lambda model=None, **_: 32768 if model else 65536,
+        ),
+        patch(
+            "gaia.llm.lemonade_manager.fit_ctx_to_free_memory",
+            side_effect=lambda _model, ctx, _url: ctx,
+        ),
+        patch.object(LemonadeManager, "_log"),
+    ):
+        assert LemonadeManager.ensure_ready(quiet=False, model=model) is True
+
+    client.load_model.assert_called_once()
+    assert client.load_model.call_args.kwargs["ctx_size"] == 32768
+    assert LemonadeManager.get_context_size() == 32768
+    captured = capsys.readouterr()
+    output = captured.out + captured.err
+    assert ("trained context" in output) is blames_model
+    assert ("regardless of configuration" in output) is blames_model
+
+
 # ---------------------------------------------------------------------------
 # Case 10 — reload path clamps to a known ceiling and reports honestly
 # ---------------------------------------------------------------------------
