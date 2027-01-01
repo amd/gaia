@@ -5736,6 +5736,277 @@
     "title": "FeaturesUpdate",
     "type": "object"
   },
+  "FeedbackFile": {
+    "description": "A screenshot, image or document added to a report, sent as it is.",
+    "properties": {
+      "data": {
+        "maxLength": 2000000,
+        "minLength": 1,
+        "title": "Data",
+        "type": "string"
+      },
+      "name": {
+        "maxLength": 400,
+        "minLength": 1,
+        "title": "Name",
+        "type": "string"
+      }
+    },
+    "required": [
+      "name",
+      "data"
+    ],
+    "title": "FeedbackFile",
+    "type": "object"
+  },
+  "FeedbackOffer": {
+    "description": "Whether to offer Send feedback after an unexpected error.",
+    "properties": {
+      "blocked": {
+        "anyOf": [
+          {
+            "enum": [
+              "offline",
+              "local_only",
+              "internet_off"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Blocked"
+      },
+      "enabled": {
+        "title": "Enabled",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "enabled"
+    ],
+    "title": "FeedbackOffer",
+    "type": "object"
+  },
+  "FeedbackPreview": {
+    "description": "Exactly what would be sent, so the user can check it first.",
+    "properties": {
+      "blocked": {
+        "anyOf": [
+          {
+            "enum": [
+              "offline",
+              "local_only",
+              "internet_off"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Blocked"
+      },
+      "destination": {
+        "title": "Destination",
+        "type": "string"
+      },
+      "details": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "title": "Details",
+        "type": "object"
+      },
+      "key_unread": {
+        "default": false,
+        "title": "Key Unread",
+        "type": "boolean"
+      },
+      "payload": {
+        "additionalProperties": true,
+        "title": "Payload",
+        "type": "object"
+      },
+      "token": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Token"
+      }
+    },
+    "required": [
+      "destination",
+      "payload",
+      "details"
+    ],
+    "title": "FeedbackPreview",
+    "type": "object"
+  },
+  "FeedbackRequest": {
+    "description": "What the Send feedback dialog holds; the backend adds the app details.",
+    "properties": {
+      "email": {
+        "anyOf": [
+          {
+            "maxLength": 254,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Email"
+      },
+      "error": {
+        "anyOf": [
+          {
+            "maxLength": 4000,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Error"
+      },
+      "include_logs": {
+        "default": false,
+        "title": "Include Logs",
+        "type": "boolean"
+      },
+      "include_system": {
+        "default": false,
+        "title": "Include System",
+        "type": "boolean"
+      },
+      "include_transcript": {
+        "default": false,
+        "title": "Include Transcript",
+        "type": "boolean"
+      },
+      "kind": {
+        "anyOf": [
+          {
+            "enum": [
+              "bug",
+              "idea",
+              "comment"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Kind"
+      },
+      "leave_out": {
+        "items": {
+          "enum": [
+            "app_version",
+            "os",
+            "model",
+            "harness",
+            "surface"
+          ],
+          "type": "string"
+        },
+        "title": "Leave Out",
+        "type": "array"
+      },
+      "message": {
+        "maxLength": 20000,
+        "title": "Message",
+        "type": "string"
+      },
+      "session_id": {
+        "anyOf": [
+          {
+            "maxLength": 100,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Session Id"
+      },
+      "surface": {
+        "default": "browser",
+        "enum": [
+          "desktop",
+          "browser"
+        ],
+        "title": "Surface",
+        "type": "string"
+      }
+    },
+    "required": [
+      "message"
+    ],
+    "title": "FeedbackRequest",
+    "type": "object"
+  },
+  "FeedbackSend": {
+    "description": "Send the snapshot a preview showed, with the files the dialog showed.",
+    "properties": {
+      "files": {
+        "items": {
+          "$ref": "#/components/schemas/FeedbackFile"
+        },
+        "title": "Files",
+        "type": "array"
+      },
+      "session_id": {
+        "anyOf": [
+          {
+            "maxLength": 100,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Session Id"
+      },
+      "token": {
+        "maxLength": 64,
+        "minLength": 1,
+        "title": "Token",
+        "type": "string"
+      }
+    },
+    "required": [
+      "token"
+    ],
+    "title": "FeedbackSend",
+    "type": "object"
+  },
+  "FeedbackSent": {
+    "properties": {
+      "duplicate": {
+        "default": false,
+        "title": "Duplicate",
+        "type": "boolean"
+      },
+      "id": {
+        "title": "Id",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "id"
+    ],
+    "title": "FeedbackSent",
+    "type": "object"
+  },
   "FileDiff": {
     "additionalProperties": true,
     "properties": {
@@ -14473,6 +14744,17 @@
         },
         "title": "Decline Commands",
         "type": "array"
+      },
+      "decline_commands_times": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Decline Commands Times"
       }
     },
     "title": "ScriptedUserRequest",
@@ -15180,6 +15462,11 @@
         "title": "Feature Tier Locked",
         "type": "boolean"
       },
+      "feedback_after_errors": {
+        "default": true,
+        "title": "Feedback After Errors",
+        "type": "boolean"
+      },
       "flagship_agent": {
         "default": "gaiacpp",
         "title": "Flagship Agent",
@@ -15347,6 +15634,18 @@
         ],
         "description": "Force one feature tier for every chat model: full (every tool) or compact (the small-model set). An empty string follows the model again. A developer setting: small models have not passed the evals for the tools full adds. Applies from the next message. GAIA_FEATURE_TIER overrides the saved value. Omit to leave it unchanged.",
         "title": "Feature Tier"
+      },
+      "feedback_after_errors": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Offer Send feedback after an unexpected error, in the apps and on the command line. Omit the field to leave the saved value unchanged.",
+        "title": "Feedback After Errors"
       },
       "flagship_agent": {
         "anyOf": [
@@ -19626,7 +19925,8 @@
     "type": "object"
   },
   "ThinkingRequest": {
-    "description": "``level`` None returns the model to its own default.",
+    "additionalProperties": false,
+    "description": "Replace one group at a time. Empty sampling resets only that group.",
     "properties": {
       "level": {
         "anyOf": [
@@ -19642,6 +19942,23 @@
       "model": {
         "title": "Model",
         "type": "string"
+      },
+      "reset": {
+        "default": false,
+        "title": "Reset",
+        "type": "boolean"
+      },
+      "sampling": {
+        "anyOf": [
+          {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Sampling"
       }
     },
     "required": [

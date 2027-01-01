@@ -132,6 +132,12 @@ export interface ApiSchemas {
   ExperimentalBackendsRequest: ExperimentalBackendsRequest;
   FailedRedemption: FailedRedemption;
   FeaturesUpdate: FeaturesUpdate;
+  FeedbackFile: FeedbackFile;
+  FeedbackOffer: FeedbackOffer;
+  FeedbackPreview: FeedbackPreview;
+  FeedbackRequest: FeedbackRequest;
+  FeedbackSend: FeedbackSend;
+  FeedbackSent: FeedbackSent;
   FileDiff: FileDiff;
   FileEntry: FileEntry;
   FileListResponse: FileListResponse;
@@ -1923,6 +1929,62 @@ export interface FeaturesUpdate {
   overrides?: {
     [k: string]: boolean | undefined;
   };
+}
+/**
+ * A screenshot, image or document added to a report, sent as it is.
+ */
+export interface FeedbackFile {
+  data: string;
+  name: string;
+}
+/**
+ * Whether to offer Send feedback after an unexpected error.
+ */
+export interface FeedbackOffer {
+  blocked?: ("offline" | "local_only" | "internet_off") | null;
+  enabled: boolean;
+}
+/**
+ * Exactly what would be sent, so the user can check it first.
+ */
+export interface FeedbackPreview {
+  blocked?: ("offline" | "local_only" | "internet_off") | null;
+  destination: string;
+  details: {
+    [k: string]: string | undefined;
+  };
+  key_unread?: boolean;
+  payload: {
+    [k: string]: unknown | undefined;
+  };
+  token?: string | null;
+}
+/**
+ * What the Send feedback dialog holds; the backend adds the app details.
+ */
+export interface FeedbackRequest {
+  email?: string | null;
+  error?: string | null;
+  include_logs?: boolean;
+  include_system?: boolean;
+  include_transcript?: boolean;
+  kind?: ("bug" | "idea" | "comment") | null;
+  leave_out?: ("app_version" | "os" | "model" | "harness" | "surface")[];
+  message: string;
+  session_id?: string | null;
+  surface?: "desktop" | "browser";
+}
+/**
+ * Send the snapshot a preview showed, with the files the dialog showed.
+ */
+export interface FeedbackSend {
+  files?: FeedbackFile[];
+  session_id?: string | null;
+  token: string;
+}
+export interface FeedbackSent {
+  duplicate?: boolean;
+  id: number;
 }
 export interface FileDiff {
   after_size: number;
@@ -3860,6 +3922,7 @@ export interface ScopeEntry {
  */
 export interface ScriptedUserRequest {
   decline_commands?: string[];
+  decline_commands_times?: number | null;
 }
 /**
  * Text around a search hit, split so the UI can highlight ``match``.
@@ -4046,6 +4109,7 @@ export interface SettingsResponse {
   dynamic_tools_locked?: boolean;
   feature_tier?: "" | "full" | "compact";
   feature_tier_locked?: boolean;
+  feedback_after_errors?: boolean;
   flagship_agent?: string;
   gaiacpp_available?: boolean;
   history_compaction?: boolean;
@@ -4091,6 +4155,10 @@ export interface SettingsUpdateRequest {
    * Force one feature tier for every chat model: full (every tool) or compact (the small-model set). An empty string follows the model again. A developer setting: small models have not passed the evals for the tools full adds. Applies from the next message. GAIA_FEATURE_TIER overrides the saved value. Omit to leave it unchanged.
    */
   feature_tier?: ("" | "full" | "compact") | null;
+  /**
+   * Offer Send feedback after an unexpected error, in the apps and on the command line. Omit the field to leave the saved value unchanged.
+   */
+  feedback_after_errors?: boolean | null;
   /**
    * The native GAIA agent (gaiacpp). The legacy gaiapy name is accepted as an alias. Applies from the next message. Choosing gaiacpp where it is not installed is refused. Omit the field to leave the choice unchanged.
    */
@@ -4861,11 +4929,15 @@ export interface TaskStatusUpdate {
   status: string;
 }
 /**
- * ``level`` None returns the model to its own default.
+ * Replace one group at a time. Empty sampling resets only that group.
  */
 export interface ThinkingRequest {
   level?: string | null;
   model: string;
+  reset?: boolean;
+  sampling?: {
+    [k: string]: unknown | undefined;
+  } | null;
 }
 /**
  * Request body for the tool confirmation endpoint.
