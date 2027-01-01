@@ -85,8 +85,13 @@ class AppHelpToolsMixin:
         surface = agent_surface(self)
         apps = _APPS_BY_SURFACE.get(surface or "", _ALL_APPS)
         in_app = surface == AGENT_UI
-        controls = app_help.controls_for(topic) if in_app else []
-        named = app_help.named_places(topic) if "agent_ui" in apps else []
+        desktop_guide = "agent_ui" in apps
+        controls = (
+            app_help.controls_for(topic, mixed_guides=not in_app)
+            if desktop_guide
+            else []
+        )
+        named = app_help.named_places(topic) if desktop_guide else []
         homes = [app_help.CONTROLS[c].place for c in controls]
         sections = app_help.search(topic, apps, prefer=homes + named)
         result: Dict[str, Any] = {

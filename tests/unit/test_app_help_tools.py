@@ -123,6 +123,25 @@ def test_a_headless_caller_gets_both_guides_and_no_card():
     assert len(result["sections"]) == app_help.MAX_SECTIONS
 
 
+@pytest.mark.parametrize(
+    "topic",
+    ["turn on dark mode", "change the desktop theme", "turn on dark mode in Agent UI"],
+)
+def test_external_clients_can_find_appearance_without_getting_a_control(topic):
+    result = _ask(topic, surface=None)
+    first = result["sections"][0]
+    assert first["app"] == "GAIA desktop app"
+    assert "Appearance" in first["text"]
+    assert app_help.APP_HELP_CARD_KEY not in result
+
+
+@pytest.mark.parametrize("app", ["terminal", "TUI"])
+def test_a_terminal_question_from_an_external_client_keeps_terminal_help_first(app):
+    result = _ask(f"dark mode in the {app}", surface=None)
+    assert result["sections"][0]["app"] == "GAIA terminal app"
+    assert app_help.APP_HELP_CARD_KEY not in result
+
+
 def test_nothing_found_says_so_and_points_at_the_docs():
     result = _ask("zxqv")
     assert result["sections"] == []

@@ -440,9 +440,16 @@ def _matches(keywords: Sequence[str], words: FrozenSet[str]) -> int:
     return total
 
 
-def controls_for(topic: str) -> List[str]:
+def controls_for(topic: str, *, mixed_guides: bool = False) -> List[str]:
     """Controls *topic* names, best match first."""
     words = frozenset(_tokens(topic))
+    # A desktop setting can guide a search without showing a card. Keep an
+    # explicit terminal question focused on the terminal guide.
+    if mixed_guides and (
+        words & {"terminal", "tui", "cli", "shell", "console"}
+        or {"command", "line"} <= words
+    ):
+        return []
     scored = [(_matches(c.keywords, words), cid) for cid, c in CONTROLS.items()]
     ranked = sorted((s for s in scored if s[0] > 0), key=lambda pair: -pair[0])
     return [cid for _, cid in ranked[:MAX_CONTROLS]]

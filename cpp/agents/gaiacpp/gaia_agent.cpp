@@ -11789,23 +11789,60 @@ const std::regex& reminderRequest() {
     return asks;
 }
 
-// Looking up an existing schedule does not require creating another one.
+// Identify the object of "remind me", not a fixed ending. A lookup can
+// include the saved reminder's name ("my reminder to call Sam") or a
+// relative clause ("what alarms I have set"). An action after a trigger
+// ("when my alarm rings to call Sam") still asks for a new notification.
+bool reminderLookup(const std::ssub_match& tail) {
+    static const std::regex schedule(
+        R"(\s+(what|which|whether|how|when|if|of|about)\s+)"
+        R"((?:(?!(?:to|at|tomorrow|tonight|every)\b)[\w'-]+\s+){0,7})"
+        R"((?:alarms?|reminders?|automations?|schedule)\b)", std::regex::icase);
+    std::smatch found;
+    if (!std::regex_search(tail.first, tail.second, found, schedule, std::regex_constants::match_continuous))
+        return false;
+    const auto word = detail::lowerAscii(found.str(1));
+    if (word == "if" || word == "when") {
+        static const std::regex action(
+            R"(^[^.?!;\n]{0,64}\b(?:rings?|fires?|go(?:es)?\s+off|starts?|runs?|ends?|changes?)\b)"
+            R"([^.!?;\n]{0,48}\b(?:to|that|about)\s+\w+)", std::regex::icase);
+        if (std::regex_search(found.suffix().first, tail.second, action)) return false;
+    }
+    if (word == "of" || word == "about") {
+        // A topic can intervene before the requested time ("about the
+        // schedule change tomorrow"). Stop at the end of this clause.
+        static const std::regex future(
+            R"(^[^.!?;\n]{0,80}\b(?:(?:tomorrow|tonight|today|every|next)\b)"
+            R"(|at\s+(?:\d|noon\b|midnight\b|sunset\b|sunrise\b|\w+\s+o'clock\b))"
+            R"(|in\s+(?:[\w-]+\s+){0,3}(?:\d+\s*)?(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?)\b)"
+            R"(|on\s+(?:mon|tue|wed|thu|fri|sat|sun|\d)))",
+            std::regex::icase);
+        if (std::regex_search(found.suffix().first, tail.second, future)) return false;
+    }
+    return true;
+}
+
 bool asksForReminder(const std::string& request) {
-    static const std::regex lookup(
-        R"(\s+(?:(?:what(?:\s+(?:time|day))?|which|when|whether|if|how\s+(?:often|many))\s+)"
-        R"((?:[\w-]+\s+){0,4}(?:alarms?|reminders?|automations?|schedule)\b)"
-        R"((?:\s+(?:go(?:es)?\s+off|rings?|(?:is|are)(?:\s+(?:set|scheduled)(?:\s+for)?)?|starts?|runs?))?)"
-        R"(|of\s+(?:my|the|our)\s+(?:(?:current|next|existing)\s+)?(?:alarm|reminder)\s+(?:time|date|schedule))"
-        R"()\s*(?=[?!.;,]|$))", std::regex::icase);
-    static const std::regex already(R"(\b(?:did|have)\s+(?:i|we|you)\s+(?:already\s+)?$)", std::regex::icase);
+    static const std::regex already(
+        R"(\b(?:(?:did|have)\s+(?:i|we|you)|(?:if|whether|when|what\s+time)\s+(?:i|we|you)(?:\s+have)?)\s+)"
+        R"((?:already\s+)?$)", std::regex::icase);
     for (std::sregex_iterator it(request.begin(), request.end(), reminderRequest()), end; it != end; ++it) {
         if (std::regex_search(it->prefix().first, it->prefix().second, already)) continue;
-        if ((*it)[1].matched && std::regex_search(it->suffix().first, it->suffix().second, lookup,
-                                                 std::regex_constants::match_continuous))
-            continue;
+        if ((*it)[1].matched && reminderLookup(it->suffix())) continue;
         return true;
     }
     return false;
+}
+
+// Only a known empty list is just preparation. Keep the report if it can
+// contain an existing schedule, even if a long result was clipped.
+bool hasScheduleReport(const std::vector<GaiaAgent::CallSeen>& calls) {
+    return std::any_of(calls.begin(), calls.end(), [](const GaiaAgent::CallSeen& c) {
+        if (c.name != "list_automations" || !c.succeeded) return false;
+        const auto out = json::parse(c.output, nullptr, false);
+        return !out.is_object() || !out.contains("automations") || !out["automations"].is_array() ||
+               !out["automations"].empty();
+    });
 }
 
 // Only withdraw the entire reply for an unambiguous, standalone reminder.
@@ -11814,6 +11851,7 @@ bool reminderOnly(const std::string& request, const std::string& answer,
                   const std::vector<GaiaAgent::CallSeen>& calls) {
     static const std::regex opening(R"([ \t]{0,16}(?:(?:can|could|would) you )?(?:please )?)", std::regex::icase);
     static const std::regex more(R"([,;\n&]|[.!?][ \t]+\S|\b(?:and|also|then|plus)\b)", std::regex::icase);
+    if (hasScheduleReport(calls)) return false;
     // A conjunction can join names or days. Even then, a bare confirmation
     // contains no independent result to keep. Match the entire answer.
     static const std::regex confirmation(
@@ -13541,10 +13579,17 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
     if (auto note = honourMemoryRequest(answer)) notes.push_back(*note);
     if (unbackedReminderClaim(turnRequest(), answer, seen)) {
         const bool canCreate = tools().hasTool("create_automation") && tools().isEnabled("create_automation");
-        notes.push_back(std::string("Your answer says a reminder is set, but no automation was created this turn, so "
-                                    "nothing will remind the user. ") +
-                        (canCreate ? "Create it now with create_automation, or say plainly that it wasn't set."
-                                   : "Reminders can't be set here: say so plainly instead."));
+        std::string note = "Your answer says a reminder is set, but no automation was created this turn. ";
+        if (hasScheduleReport(seen)) {
+            note += "Describe existing reminders from the list without creating a duplicate. "
+                    "If the user asked for a new one, say that it wasn't set.";
+        } else if (canCreate) {
+            note += "Only use create_automation if the user asked for a new reminder. "
+                    "Otherwise report what you found without changing the schedule.";
+        } else {
+            note += "Reminders can't be set here. Say so plainly.";
+        }
+        notes.push_back(std::move(note));
     }
     if (appSurface_ == "agent_ui" && unbackedDocumentListing(answer, seen)) {
         notes.push_back("Your answer says the Document library holds documents, but list_indexed_documents found "

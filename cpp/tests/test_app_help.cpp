@@ -63,6 +63,19 @@ TEST(AppHelpTest, OnlyTheAgentUiGetsACard) {
     for (const auto& s : appHelp("reopen a session", "tui")["sections"]) EXPECT_EQ(s["app"], "GAIA terminal app");
 }
 
+TEST(AppHelpTest, ExternalClientsCanFindAppearanceWithoutGettingAControl) {
+    for (const char* topic : {"turn on dark mode", "change the desktop theme", "turn on dark mode in Agent UI"}) {
+        const auto out = appHelp(topic, "cli");
+        ASSERT_FALSE(out.at("sections").empty()) << topic;
+        const auto& first = out.at("sections").at(0);
+        EXPECT_EQ(first.at("app"), "GAIA desktop app") << topic;
+        EXPECT_NE(first.at("text").get<std::string>().find("Appearance"), std::string::npos) << topic;
+        EXPECT_FALSE(out.contains("app_card"));
+    }
+    const auto terminal = appHelp("dark mode in the terminal", "cli");
+    EXPECT_EQ(terminal.at("sections").at(0).at("app"), "GAIA terminal app");
+}
+
 TEST(AppHelpTest, NoMatchSaysSoAndPointsAtTheGuide) {
     json ui = appHelp("  xyzzy frobnicate ", "agent_ui");
     EXPECT_EQ(ui["status"], "success");

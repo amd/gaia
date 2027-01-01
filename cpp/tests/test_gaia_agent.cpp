@@ -8042,6 +8042,63 @@ TEST(GaiaAgentTest, LookingUpAnAlarmDoesNotPromptAnotherCreation) {
     EXPECT_EQ(r.at("result"), report);
 }
 
+TEST(GaiaAgentTest, LookingUpExistingRemindersDoesNotAskForAnotherOne) {
+    const std::string report = "Your reminder to call Sam is set for 5pm.";
+    for (const char* ask : {"Remind me what reminders I have.", "Remind me what reminders I have set.",
+                            "Remind me what time I set my alarm for.", "Remind me when my reminder to call Sam is.",
+                            "Remind me of my current reminders.", "Remind me if I set an alarm to call Sam.",
+                            "Remind me of my alarm time in 24-hour format.",
+                            "Remind me of my existing reminders at work.",
+                            "Remind me of my reminder in the list.", "Remind me about the alarms on my phone.",
+                            "Remind me which alarms are active.", "Remind me how many reminders I have."}) {
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, report, {})) << ask;
+    }
+    for (const char* ask : {"Remind me what reminders I have, then set a reminder for 6pm.",
+                            "Remind me if my alarm goes off tomorrow to call Sam.",
+                            "Remind me when my alarm rings that the oven is on.",
+                            "Remind me about my schedule change at 6pm tomorrow.",
+                            "Remind me about the schedule change tomorrow at 6pm.",
+                            "Remind me of my schedule change in 30 minutes.",
+                            "Remind me about my schedule in five minutes.",
+                            "Remind me at 6pm what time I set my alarm for.", "Can you set an alarm?",
+                            "Remind me about my alarm at 6pm.", "Remind me to check which alarms I have."}) {
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, report, {})) << ask;
+    }
+    for (const bool create : {false, true}) {
+        SCOPED_TRACE(create);
+        Workdir w;
+        auto options = optionsFor(w);
+        const auto file = w.path / "automations.json";
+        options.automationsPath = file.u8string();
+        const std::string saved = R"({"automations":[{"id":"sam","name":"Call Sam","kind":"once","next_at":1900000000}]})";
+        std::ofstream(file) << saved;
+        bench::MockLlmServer mock;
+        mock.pushResponse(toolCallResponse("list_automations", json::object()));
+        const auto reply = create ? report + " Your reminder to call Pat has been set." : report;
+        mock.pushResponse(answer(reply));
+        mock.pushResponse(answer(reply));
+        auto cfg = cfgFor(mock);
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        GaiaAgent agent(cfg, options);
+        const auto result = agent.processQuery(create ? "Remind me to call Pat at 6pm." : "Remind me what reminders I have.");
+        const auto sent = mock.receivedBodies();
+        ASSERT_EQ(sent.size(), create ? 3u : 2u);
+        EXPECT_NE(sent[1].find("Call Sam"), std::string::npos);
+        EXPECT_EQ(readText(file), saved);
+        const auto text = result.at("result").get<std::string>();
+        if (create) {
+            EXPECT_NE(sent[2].find("without creating a duplicate"), std::string::npos);
+            EXPECT_EQ(sent[2].find("Create it now"), std::string::npos);
+            EXPECT_EQ(result.at("stop_reason"), "reminder_not_set");
+            EXPECT_EQ(text.find("I couldn't verify a reminder"), 0u);
+            EXPECT_NE(text.find(report), std::string::npos);
+        } else {
+            EXPECT_EQ(result.at("status"), "success");
+            EXPECT_EQ(text, report);
+        }
+    }
+}
+
 TEST(GaiaAgentTest, AnHonestReminderCorrectionStands) {
     Workdir w;
     bench::MockLlmServer mock;
