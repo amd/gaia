@@ -1280,7 +1280,39 @@ std::wstring reservedNulFile(const std::wstring& dir) {
 
 } // namespace
 
+/// Beside the state file: the names of the shell's exported variables.
+constexpr char kNamesSuffix[] = ".names";
+
+#ifdef _WIN32
+/// Git for Windows' bin/bash.exe only sets a few variables and starts usr/bin/bash.exe, which doubles
+/// the start of every command. The real shell's quoted path, with `setup` set to the script line that
+/// sets those variables; any other shell comes back as given.
+std::string withoutGitWrapper(const std::string& shell, std::string& setup) {
+    const std::string path = shell.size() > 2 && shell.front() == '"' && shell.back() == '"' ? shell.substr(1, shell.size() - 2) : shell;
+    const sfs::path wrapper = sfs::u8path(path);
+    const sfs::path root = wrapper.parent_path().parent_path();
+    std::error_code ec;
+    if (detail::lowerAscii(wrapper.filename().u8string()) != "bash.exe" ||
+        detail::lowerAscii(wrapper.parent_path().filename().u8string()) != "bin" ||
+        !sfs::is_regular_file(root / "cmd" / "git.exe", ec)) {
+        return shell;
+    }
+    const sfs::path real = root / "usr" / "bin" / "bash.exe";
+    if (!sfs::is_regular_file(real, ec)) return shell;
+    for (const char* system : {"ucrt64", "mingw64", "clangarm64", "mingw32"}) {
+        if (!sfs::is_directory(root / system / "bin", ec)) continue;
+        std::string name = system;
+        for (char& ch : name) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+        setup = "export MSYSTEM=" + name + " PLINK_PROTOCOL=\"${PLINK_PROTOCOL:-ssh}\" PATH=\"/" +
+                system + "/bin:/usr/bin:$HOME/bin:$PATH\"\n";
+        return "\"" + real.u8string() + "\"";
+    }
+    return shell;
+}
+#endif
+
 struct ShellSession::Impl {
+    std::string shellSetup;  ///< run before anything else, in place of the wrapper that was left out
     mutable std::mutex mutex;
     std::string startCwd;
     std::string cwd;
@@ -1312,10 +1344,18 @@ struct ShellSession::Impl {
             // bash lists its own exported variables; another sh needs awk, whose ENVIRON gives
             // NUL-delimited records (`env` output cannot be parsed unambiguously, see parseEnvRecordsNul).
             // The command ran in this shell, so the loop reads lines and never relies on IFS.
-            s << "__gaia_env() {\n"
+            std::string listNames, names = "<<< \"$(compgen -e)\"";
+#ifdef _WIN32
+            // $( ) is a process of its own, about 0.3 s in Git Bash, on every command.
+            const std::string namesFile = posixQuote(genericPath(stateFile + kNamesSuffix));
+            listNames = "  [ -z \"${BASH_VERSION:-}\" ] || compgen -e >| " + namesFile + "\n";
+            names = "< \"$__gaia_names\"";
+            s << "__gaia_names=" << namesFile << "\n";
+#endif
+            s << "__gaia_env() {\n" << listNames <<
                  "  if [ -n \"${BASH_VERSION:-}\" ]; then\n"
                  "    eval 'while IFS= read -r __gaia_k; do printf \"%s=%s\\0\" \"$__gaia_k\" \"${!__gaia_k}\"; done "
-                 "<<< \"$(compgen -e)\"'\n"
+              << names << "'\n"
                  "  else\n"
                  "    awk 'BEGIN { for (k in ENVIRON) printf \"%s=%s%c\", k, ENVIRON[k], 0 }'\n"
                  "  fi\n"
@@ -1324,6 +1364,7 @@ struct ShellSession::Impl {
             if (const std::string home = shellHomeFallback(); !home.empty()) {
                 s << "export HOME=" << posixQuote(home) << "; cd \"$HOME\" 2>/dev/null && HOME=$PWD && cd \"$OLDPWD\"\n";
             }
+            s << shellSetup;
             s << "cd " << posixQuote(genericPath(cwd)) << " || exit 127\n";
             if (!baselineFile.empty()) {
                 s << "__gaia_env > " << posixQuote(genericPath(baselineFile)) << " 2>/dev/null\n";
@@ -1463,7 +1504,7 @@ ShellSession::ShellSession(const std::string& startCwd, const std::string& shell
 #ifdef _WIN32
     // A POSIX shell is used when one was named (gaiacpp detects Git
     // Bash / MSYS / WSL); otherwise commands run as a cmd.exe batch script.
-    impl_->shell = shell;
+    impl_->shell = withoutGitWrapper(shell, impl_->shellSetup);
     impl_->posixScript = !shell.empty();
 #else
     impl_->shell = shell.empty() ? std::string("/bin/sh") : shell;
@@ -1504,6 +1545,7 @@ ProcessResult runSessionScript(
         return result;
     }
     temps.add(stateFile);
+    temps.add(stateFile + kNamesSuffix);
 
     // The command gets its own file so it cannot splice into the script's
     // bookkeeping; on Windows it must be a .cmd for `call` to accept it.
@@ -1672,7 +1714,7 @@ size_t ShellSession::removeStaleTempFiles() {
             !std::all_of(suffix.begin(), suffix.end(), [](unsigned char c) { return std::isalnum(c) != 0; })) {
             continue;
         }
-        if (!ext.empty() && ext != ".state" && ext != ".sh" && ext != ".cmd") continue;
+        if (!ext.empty() && ext != ".state" && ext != ".state.names" && ext != ".sh" && ext != ".cmd") continue;
 
         const unsigned long long pid = std::stoull(digits);
         if (pid == 0 || pid > 0x7fffffffULL) continue;  // not a process id

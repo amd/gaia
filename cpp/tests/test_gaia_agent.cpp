@@ -11209,6 +11209,46 @@ TEST(GaiaAgentTest, AMissingPathDoesNotExcuseAnUnlookedFact) {
     EXPECT_TRUE(sentBack("`policy.md` does not exist.", {shellCall("ls policy.md", 0, "policy.md\n")}));
 }
 
+// After the folder, which differs per chat, it stops a local server reusing what it read for the last one.
+TEST(GaiaAgentTest, TheRuleToCheckADocumentComesBeforeTheFolder) {
+    for (const char* model : {"Qwen4-35B-A3B-GGUF", "Gemma-4-E4B-it-GGUF"}) {
+        Workdir w;
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer("Hi."));
+        AgentConfig c = cfgFor(mock);
+        c.modelId = model;
+        GaiaAgent agent(c, optionsFor(w));
+        agent.processQuery("Hello");
+        const std::string prompt = json::parse(mock.receivedBodies().at(0))["messages"][0]["content"];
+        const size_t rule = prompt.find("check it against itself and today's date"), folder = prompt.find("- Working folder: ");
+        ASSERT_NE(folder, std::string::npos);
+        if (std::string(model).rfind("Gemma", 0) == 0) {
+            EXPECT_EQ(rule, std::string::npos) << "small models don't gain from it";
+        } else {
+            EXPECT_LT(rule, folder);
+        }
+    }
+}
+
+// llama-server resumes about 512 tokens before the end of the last prompt. What differs per chat must start later
+// than that, or every new chat waits while the whole prompt is read again (24 s instead of 13 s on Qwen4).
+TEST(GaiaAgentTest, ANewChatInAnotherFolderSharesTheStartOfItsPrompt) {
+    std::string prompts[2];
+    for (std::string& prompt : prompts) {
+        Workdir w;
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer("Hi."));
+        AgentConfig c = cfgFor(mock);
+        c.modelId = "Qwen4-35B-A3B-GGUF";
+        GaiaAgent agent(c, optionsFor(w));
+        agent.processQuery("Hello");
+        prompt = json::parse(mock.receivedBodies().at(0))["messages"][0]["content"];
+    }
+    size_t same = 0;
+    while (same < prompts[0].size() && same < prompts[1].size() && prompts[0][same] == prompts[1][same]) ++same;
+    EXPECT_LE(prompts[0].size() - same, 1600u) << "text after the first difference:\n" << prompts[0].substr(same);
+}
+
 TEST(GaiaAgentTest, ACorrectNotThereAnswerIsAcceptedThroughTheAgent) {
     Workdir w;
     std::ofstream(w.path / "blank.csv") << "region,rep\n";
@@ -16421,7 +16461,7 @@ TEST(GaiaAgentTest, RanTheTestsToConfirmTheyPassIsAClaimNotAdvice) {
 // A run nobody watches is told to write files early and to work from what is there: in
 // Terminal-Bench a model drafted whole files in its reasoning, and one fetched the upstream source
 // of the code it was asked to fix (fix-ocaml-gc).
-TEST(GaiaAgentTest, AnUnattendedRunIsToldToWorkInSmallStepsAndFromWhatIsHere) {
+TEST(GaiaAgentTest, AnUnattendedRunIsToldToActEarlyAndFromWhatIsHere) {
     Workdir w;
     for (const bool headless : {true, false}) {
         bench::MockLlmServer mock;
@@ -16431,7 +16471,10 @@ TEST(GaiaAgentTest, AnUnattendedRunIsToldToWorkInSmallStepsAndFromWhatIsHere) {
         GaiaAgent agent(cfg, optionsFor(w));
         agent.processQuery("hi");
         const std::string system = json::parse(mock.receivedBodies().at(0))["messages"][0]["content"];
-        EXPECT_EQ(system.find("Work in small steps") != std::string::npos, headless) << headless;
+        EXPECT_EQ(system.find("Act early") != std::string::npos, headless) << headless;
+        EXPECT_NE(system.find("add tests to its suite"), std::string::npos) << headless;
+        EXPECT_NE(system.find("check it against itself and today's date"), std::string::npos) << headless;
+        EXPECT_NE(system.find("name the places you left"), std::string::npos) << headless;
         EXPECT_EQ(system.find("work on that copy: don't replace it with, or copy the fix from, an upstream version") !=
                       std::string::npos,
                   headless)
