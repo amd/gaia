@@ -6,6 +6,8 @@
 #   minor release (vX.Y.0) - all 89 tasks, three attempts each
 #   patch release          - 12 fixed tasks, one attempt each
 #   release candidate      - nothing
+#   The two release runs wait for the repository variable BENCHMARKS_ON_RELEASE
+#   to be `true`.
 #   manual dispatch        - either set, or named tasks, on any published
 #                            release or any commit on main, with the cloud model
 #                            or with Qwen4 on a lab PC
@@ -103,7 +105,8 @@ jobs:
     name: Pick the release and the tasks
     if: >-
       github.repository == 'amd/gaia' && github.event_name != 'pull_request' &&
-      (github.event_name != 'workflow_run' || (github.event.workflow_run.event == 'push' &&
+      (github.event_name != 'workflow_run' || (vars.BENCHMARKS_ON_RELEASE == 'true' &&
+      github.event.workflow_run.event == 'push' &&
       startsWith(github.event.workflow_run.head_branch, 'v')))
     runs-on: ubuntu-latest
     timeout-minutes: 15

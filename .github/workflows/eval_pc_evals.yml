@@ -4,7 +4,8 @@
 # Runs ai-pc-evals (https://github.com/amd/ai-pc-evals) for each release: the
 # release's own gaiacpp on local models, on the Strix Halo pool. A candidate runs
 # the everyday suite on the main model, a full release on every model GAIA picks
-# by itself, one PC each. Started by hand, it runs that or every suite, on any
+# by itself, one PC each, once the repository variable BENCHMARKS_ON_RELEASE is
+# `true`. Started by hand, it runs that or every suite, on any
 # model, published release or commit on main. Writes one
 # benchmark-ai-pc-evals-<model>.json per model.
 #
@@ -74,7 +75,8 @@ jobs:
     name: Pick the release and check the secrets
     if: >-
       github.repository == 'amd/gaia' &&
-      (github.event_name != 'workflow_run' || (github.event.workflow_run.event == 'push' &&
+      (github.event_name != 'workflow_run' || (vars.BENCHMARKS_ON_RELEASE == 'true' &&
+      github.event.workflow_run.event == 'push' &&
       startsWith(github.event.workflow_run.head_branch, 'v')))
     runs-on: ubuntu-latest
     timeout-minutes: 20

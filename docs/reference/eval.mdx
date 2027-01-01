@@ -1062,7 +1062,9 @@ An abridged, illustrative file:
 ## Release benchmarks
 
 Two public benchmarks measure each release's own `gaiacpp`, so the numbers GAIA quotes
-can be checked. Both start when Publish Release finishes, download the released binary,
+can be checked. A maintainer turns on the runs for releases by setting the repository
+variable `BENCHMARKS_ON_RELEASE` to `true`, because they take lab PCs and spend money;
+until then they start only by hand. Once on, both start when Publish Release finishes. They download the released binary,
 check it against `gaiacpp-SHA256SUMS.txt`, and write one results file. They report and
 never hold up a release. A candidate tagged with `[skip eval]` is skipped.
 
@@ -1093,7 +1095,8 @@ workflow artifact. Terminal-Bench also takes `tasks`, `attempts` and `budget_usd
 attaches a hand-started run to its release only with `attach=true`, once publishing is
 on (below).
 
-Results are workflow artifacts, kept 90 days, until a maintainer sets the repository
+Results are workflow artifacts, kept up to 90 days, and the run's summary shows the
+scores. Anyone signed in to GitHub can read both. They stay there until a maintainer sets the repository
 variable `BENCHMARK_RESULTS_PUBLIC` to `true`. From then on each release's files are
 attached to it, where anyone can download them without signing in.
 

@@ -697,3 +697,11 @@ def test_the_local_lane_starts_only_by_hand_and_checks_docker_first():
     assert local["steps"][0]["name"] == "Require Docker"
     assert local["steps"][-1]["name"] == "Leave the machine clean"
     assert "secrets." not in str(local)
+
+
+def test_a_release_starts_it_only_once_a_maintainer_turned_that_on():
+    gate = " ".join(JOBS["plan"]["if"].split())
+    assert (
+        "github.event_name != 'workflow_run' || "
+        "(vars.BENCHMARKS_ON_RELEASE == 'true' &&" in gate
+    )

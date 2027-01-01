@@ -458,3 +458,11 @@ def test_the_job_outlasts_its_steps_and_powershell_stays_ascii():
     assert JOBS["bench"]["timeout-minutes"] > sum(limits)
     for step in JOBS["bench"]["steps"]:
         assert step.get("run", "").isascii() and "${{" not in step.get("run", "")
+
+
+def test_a_release_starts_it_only_once_a_maintainer_turned_that_on():
+    gate = " ".join(JOBS["plan"]["if"].split())
+    assert (
+        "github.event_name != 'workflow_run' || "
+        "(vars.BENCHMARKS_ON_RELEASE == 'true' &&" in gate
+    )
