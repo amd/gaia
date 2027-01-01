@@ -37,12 +37,18 @@ def _running_daemon(monkeypatch, tmp_path):
 
 @pytest.fixture
 def lemonade():
-    """A loopback server answering only Lemonade's health route."""
+    """A loopback server answering only Lemonade's health route.
+
+    Set ``health_status`` to change its reply, or clear ``answer`` to hold it.
+    """
 
     class _Health(BaseHTTPRequestHandler):
         def do_GET(self):
+            if not self.server.answer.is_set():
+                self.server.answer.wait(10)
+                return
             ok = self.path == "/api/v1/health"
-            self.send_response(200 if ok else 404)
+            self.send_response(self.server.health_status if ok else 404)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
             self.wfile.write(b'{"status": "ok"}' if ok else b"{}")
@@ -51,9 +57,13 @@ def lemonade():
             pass
 
     server = HTTPServer(("127.0.0.1", 0), _Health)
+    server.health_status = 200
+    server.answer = threading.Event()
+    server.answer.set()
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     yield server
+    server.answer.set()
     server.shutdown()
     server.server_close()
     thread.join(timeout=5)
@@ -86,6 +96,54 @@ def test_a_chosen_server_that_is_down_is_named(lemonade, monkeypatch, capsys):
     assert "Model server: not answering at http://***@127.0.0.1" in out
     assert "pw@" not in out
     assert "gaia daemon logs" not in out
+    assert "gaia: stopped" in out
+
+
+@pytest.mark.allow_network
+def test_a_busy_server_is_not_called_down(lemonade, monkeypatch, capsys):
+    port = lemonade.server_address[1]
+    lemonade.answer.clear()
+    monkeypatch.setattr("gaia.llm.lemonade_supervisor._PROBE_TIMEOUT", (0.5, 0.2))
+    monkeypatch.setenv("LEMONADE_BASE_URL", f"http://user:pw@127.0.0.1:{port}")
+
+    cli._handle_daemon_status()
+
+    out = capsys.readouterr().out
+    assert f"Model server: busy at http://***@127.0.0.1:{port}/api/v1" in out
+    assert "not answering" not in out
+    assert "start" not in out.lower()
+    assert "pw@" not in out
+    assert "gaia: stopped" in out
+
+
+@pytest.mark.allow_network
+@pytest.mark.parametrize(
+    "gaias_own, fix",
+    [(False, "gaia lemonade connect <url>"), (True, "gaia daemon restart")],
+)
+def test_a_refused_key_names_the_setting(gaias_own, fix, lemonade, monkeypatch, capsys):
+    address = f"http://127.0.0.1:{lemonade.server_address[1]}"
+    lemonade.health_status = 401
+    monkeypatch.setenv("LEMONADE_API_KEY", "wrong-key")
+    if gaias_own:
+        monkeypatch.delenv("LEMONADE_BASE_URL", raising=False)
+        monkeypatch.setattr(
+            "gaia.llm.lemonade_launcher.gaia_runs_lemonade", lambda base_url=None: True
+        )
+        monkeypatch.setattr(
+            "gaia.llm.lemonade_client.running_embedded_lemonade_url", lambda: address
+        )
+    else:
+        monkeypatch.setenv("LEMONADE_BASE_URL", address)
+
+    cli._handle_daemon_status()
+
+    out = capsys.readouterr().out
+    assert "but it refused GAIA's API key" in out
+    assert "Check LEMONADE_API_KEY." in out
+    assert fix in out
+    assert "not answering" not in out
+    assert "wrong-key" not in out
     assert "gaia: stopped" in out
 
 
@@ -127,10 +185,10 @@ def test_a_malformed_address_does_not_hide_the_agents(address, monkeypatch, caps
 def test_an_unreadable_choice_does_not_hide_the_daemon(monkeypatch, capsys):
     from gaia.llm.lemonade_choice import LemonadeChoiceError
 
-    def _bad_choice(base_url=None):
+    def _bad_choice():
         raise LemonadeChoiceError("lemonade_base_url is not a URL")
 
-    monkeypatch.setattr(cli, "_lemonade_answers", _bad_choice)
+    monkeypatch.setattr(cli, "_lemonade_state", _bad_choice)
 
     cli._handle_daemon_status()
 
