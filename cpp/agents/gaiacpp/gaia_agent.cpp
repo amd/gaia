@@ -12343,7 +12343,10 @@ bool GaiaAgent::OffLimitsPlace::holds(const std::string& full, const std::string
     const auto in = [&](const std::string& place) {
         return anywhere ? hasTail(path, place) : samePlaceOrUnder(full, place);
     };
-    return in(root) && std::none_of(allowed.begin(), allowed.end(), in);
+    if (!in(root)) return false;
+    if (group != task_checks::FileGroup::Named &&
+        !task_checks::matchesFileGroup(group, path.substr(comparablePath(root).size()))) return false;
+    return std::none_of(allowed.begin(), allowed.end(), in);
 }
 
 std::function<bool(const std::string&)> GaiaAgent::outsideShares(const std::string& from) const {
@@ -12361,7 +12364,10 @@ void GaiaAgent::noteOffLimits(const std::vector<task_checks::OffLimits>& named) 
         OffLimitsPlace place;
         place.named = ban.path;
         place.ask = ban.ask;
-        place.root = resolvedPath(ban.path, fs::u8path(here), outsideShare);
+        place.group = ban.group;
+        place.root = ban.group == task_checks::FileGroup::Named
+                         ? resolvedPath(ban.path, fs::u8path(here), outsideShare)
+                         : here;
         std::error_code ec;
         const fs::path root = fs::u8path(place.root);
         if (outsideShare(place.root)) {
@@ -12384,7 +12390,7 @@ void GaiaAgent::noteOffLimits(const std::vector<task_checks::OffLimits>& named) 
     for (auto& place : places) {
         // Said twice, it is one rule with the exceptions of both.
         const auto same = std::find_if(turnOffLimits_.begin(), turnOffLimits_.end(), [&](const auto& known) {
-            return known.ask == place.ask && known.anywhere == place.anywhere &&
+            return known.ask == place.ask && known.group == place.group && known.anywhere == place.anywhere &&
                    comparablePath(known.root) == comparablePath(place.root);
         });
         if (same == turnOffLimits_.end()) turnOffLimits_.push_back(std::move(place));
@@ -12398,13 +12404,18 @@ void GaiaAgent::onFollowupTaken(const std::string& text) {
     const std::string here = resolvedPath(".", fs::u8path(workingFolder()));
     const auto outsideShare = outsideShares(here);
     const auto names = [&](const std::string& name, const OffLimitsPlace& place) {
+        // "Edit tests/" grants the folder, not the test files elsewhere.
+        if (place.group != task_checks::FileGroup::Named && name.find_first_of("/\\") != std::string::npos)
+            return false;
         const std::string tail = detail::lowerAscii(pathTail(name));
         if (tail.find('/') != std::string::npos) {
             return place.anywhere ? tail == detail::lowerAscii(place.root)
                                   : comparablePath(resolvedPath(name, fs::u8path(here), outsideShare)) == comparablePath(place.root);
         }
         // "The tests" and "the test files" are tests/.
-        const std::string known = detail::lowerAscii(fs::u8path(comparablePath(place.root)).filename().u8string());
+        const std::string known = place.group == task_checks::FileGroup::Named
+                                      ? detail::lowerAscii(fs::u8path(comparablePath(place.root)).filename().u8string())
+                                      : place.named;
         return tail == known || tail + "s" == known || tail == known + "s";
     };
     {

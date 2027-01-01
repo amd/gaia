@@ -8241,7 +8241,7 @@ TEST(GaiaAgentTest, OtherFilesDoesNotRequireReviewOfTheRequestedEdit) {
                              "Implement the parser in src/a.py.", "Fix the failing import in src/a.py.",
                              "Look at src/a.py and make it faster.", "Read src/a.py and simplify it.",
                              "Remove the unused imports from src/a.py.", "Check src/a.py for bugs and fix them.",
-                             "Look at src/a.py, find the bug and fix it.",
+                             "Look at src/a.py, find the bug and fix it.", "Open src/a.py and rename foo to bar.",
                              "Check src/a.py for bugs and correct them.",
                              "Read src/a.py and implement the missing functions.",
                              "Read src/a.py and fix the copy constructor.",
@@ -8305,7 +8305,14 @@ TEST(GaiaAgentTest, OtherFilesDoesNotRequireReviewOfTheRequestedEdit) {
                               "Check src/a.py for bugs but don't correct them.",
                               "Compare src/a.py against src/b.py and fix it.",
                               "Read src/a.py and src/b.py, find the bug and fix it.",
+                              "Read src/a.py and src/b.py, fix only the first one.",
+                              "Find bugs in src/a.py and report them.",
+                              "Look for errors in src/a.py and explain them.",
                               "Check src/a.py. The guide says \"Fix the bug in src/a.py.\"",
+                              "Check src/a.py. The guide says \"Fix src/a.py!\"",
+                              "Check src/a.py. The guide says \"Fix src/a.py?\"",
+                              "Check src/a.py. The guide says \"Fix src/a.py.  \"",
+                              "Check src/a.py. The guide says \xE2\x80\x9C" "Fix src/a.py.\xE2\x80\x9D",
                               "Check src/a.py. The guide says \"Fix src/a.py\".",
                               "Explain how to remove the unused imports from src/a.py."}) {
         const auto rules = task_checks::offLimitsPaths(std::string(input) + " Don't change anything else in src/.");
@@ -8353,6 +8360,71 @@ TEST(GaiaAgentTest, ApprovalFollowsTheNamedFileAndApplyingDoesNotStopSavingAPatc
             EXPECT_EQ(rules[0].path, "src/a.py") << save;
             EXPECT_EQ(rules[0].ask, std::string(review) != " Don't apply it.") << save;
         }
+    }
+}
+
+TEST(GaiaAgentTest, NamedCopyLeavesTheInputForReviewAcrossProcessingSteps) {
+    for (const char* transform : {"fix the dates and write data/clean.csv",
+                                  "remove the duplicates, then save the cleaned data to data/clean.csv",
+                                  "remove duplicates, sort the rows and save the result to data/clean.csv",
+                                  "fix the dates, sort the rows, then export the result as data/clean.csv"}) {
+        const auto rules = task_checks::offLimitsPaths(
+            std::string("Read data/input.csv, ") + transform + ". Don't change any other file in data/.");
+        ASSERT_EQ(rules.size(), 2u) << transform;
+        for (const auto& rule : rules) {
+            EXPECT_EQ(rule.path, "data/") << transform;
+            EXPECT_NE(std::find(rule.allowed.begin(), rule.allowed.end(), "data/clean.csv"), rule.allowed.end());
+            EXPECT_EQ(std::find(rule.allowed.begin(), rule.allowed.end(), "data/input.csv") == rule.allowed.end(),
+                      rule.ask) << transform;
+        }
+    }
+    for (const char* edit : {"Review src/a.py and src/b.py and fix any bugs you find.",
+                             "Open src/a.py and src/b.py and rename foo to bar.",
+                             "Open src/a.py and src/b.py and remove unused imports from both."}) {
+        const auto rules = task_checks::offLimitsPaths(std::string(edit) + " Don't change anything else in src/.");
+        ASSERT_EQ(rules.size(), 1u) << edit;
+        EXPECT_FALSE(rules[0].ask);
+        EXPECT_EQ(rules[0].allowed, (std::vector<std::string>{"src/a.py", "src/b.py"}));
+    }
+}
+
+TEST(GaiaAgentTest, SavingIntoOneInputDoesNotAuthorizeEditingTheOther) {
+    const auto rules = task_checks::offLimitsPaths("Read data/a.csv and data/b.csv, fix the dates and save the result "
+                                                   "to data/a.csv. Don't change anything else in data/.");
+    ASSERT_EQ(rules.size(), 2u);
+    for (const auto& rule : rules) {
+        EXPECT_NE(std::find(rule.allowed.begin(), rule.allowed.end(), "data/a.csv"), rule.allowed.end());
+        EXPECT_EQ(std::find(rule.allowed.begin(), rule.allowed.end(), "data/b.csv") == rule.allowed.end(), rule.ask);
+    }
+}
+
+TEST(GaiaAgentTest, ReviewOfAnotherFileDoesNotHoldTheRequestedFix) {
+    using task_checks::FileGroup;
+    const std::string prefix = "Fix the bug in src/a.py. Ask me before changing ";
+    for (const char* object : {"the code style.", "generated code.", "the default file path.", "other files."})
+        EXPECT_TRUE(task_checks::offLimitsPaths(prefix + object).empty()) << object;
+    for (const char* object : {"any test files.", "the unit tests.", "the config file."}) {
+        const auto rules = task_checks::offLimitsPaths(prefix + object);
+        ASSERT_EQ(rules.size(), 1u) << object;
+        EXPECT_TRUE(rules[0].ask);
+        const auto group = rules[0].group;
+        EXPECT_NE(group, FileGroup::Named);
+        EXPECT_FALSE(task_checks::matchesFileGroup(group, "src/a.py"));
+        EXPECT_FALSE(task_checks::matchesFileGroup(group, "src/context.py"));
+        EXPECT_EQ(task_checks::matchesFileGroup(group, "src/a.test.ts"), group == FileGroup::Tests);
+        EXPECT_EQ(task_checks::matchesFileGroup(group, "tests/test_a.py"), group == FileGroup::Tests);
+        EXPECT_EQ(task_checks::matchesFileGroup(group, "config.yaml"), group == FileGroup::Config);
+    }
+    const auto outside = task_checks::offLimitsPaths(prefix + "any files outside src/.");
+    ASSERT_EQ(outside.size(), 1u);
+    EXPECT_TRUE(outside[0].ask);
+    EXPECT_EQ(outside[0].path, ".");
+    EXPECT_EQ(outside[0].allowed, std::vector<std::string>{"src/"});
+    for (const char* object : {"code in src/b.py.", "the proposed changes to src/b.py."}) {
+        const auto rules = task_checks::offLimitsPaths(prefix + object);
+        ASSERT_EQ(rules.size(), 1u) << object;
+        EXPECT_TRUE(rules[0].ask);
+        EXPECT_EQ(rules[0].path, "src/b.py");
     }
 }
 
@@ -8424,6 +8496,12 @@ TEST(GaiaAgentTest, OnlyPermissionToChangeAPlaceIsPermission) {
     using Names = std::vector<std::string>;
     EXPECT_EQ(names("You can change tests/ after all."), Names{"tests/"});
     EXPECT_EQ(names("OK, go ahead and update the tests."), Names{"tests"});
+    EXPECT_EQ(names("You can edit the tests folder."), Names{"tests/"});
+    EXPECT_EQ(names("You can edit the directory tests."), Names{"tests/"});
+    EXPECT_EQ(names("Editing the tests folder is fine."), Names{"tests/"});
+    EXPECT_EQ(names("The tests directory can be changed."), Names{"tests/"});
+    EXPECT_EQ(names("Editing the directory tests is fine."), Names{"tests/"});
+    EXPECT_EQ(names("The directory tests can be changed."), Names{"tests/"});
     EXPECT_EQ(names("It's fine to edit tests/test_a.py now."), Names{"tests/test_a.py"});
     EXPECT_EQ(names("Changing tests/ is fine."), Names{"tests/"});
     EXPECT_EQ(names("tests/ can be changed."), Names{"tests/"});
@@ -8608,6 +8686,12 @@ TEST(GaiaAgentTest, AnEditReviewIsAnActualChoiceEvenWithAutomaticApproval) {
                                 "Read tests/test_shop.py and write a summary. Don't change anything else in tests/.",
                                 "Review tests/test_shop.py and explain the issue. Don't change anything else in tests/.",
                                 "Fix tests/b.py. Ask me before changing anything in tests/test_shop.py.",
+                                "Check tests/test_shop.py. The guide says \"Fix the bug in tests/test_shop.py.\" "
+                                "Don't change anything else in tests/.",
+                                "Find bugs in tests/test_shop.py and report them. Don't change anything else in tests/.",
+                                "Fix src/a.py. Ask me before changing any test files.",
+                                "Fix src/a.py. Ask me before changing any files outside src/.",
+                                "Read tests/test_shop.py, fix the bug and write tests/b.py. Don't change anything else in tests/.",
                                 "Read tests/test_shop.py and suggest improvements. Don't change anything else in tests/.",
                                 "List the imports from tests/test_shop.py. Don't change anything else in tests/.",
                                 "Compare README with tests/test_shop.py. Don't change anything else in tests/.",
@@ -8793,6 +8877,46 @@ TEST(GaiaAgentTest, OnlyPermissionDuringTheTurnLiftsWhatWasRuledOut) {
         agent.processQuery(kKeepTests);
         EXPECT_TRUE(told);
         EXPECT_EQ(readText(p.test), lifted ? "pass\n" : "assert total() == 3\n");
+    }
+}
+
+TEST(GaiaAgentTest, PermissionForOneFolderKeepsOtherTestFilesUnderReview) {
+    for (const char* message : {"You can edit tests/.", "You can edit the tests folder.",
+                                "You can edit the tests directory.", "Editing the directory tests is fine.",
+                                "The directory tests can be changed."}) {
+        SCOPED_TRACE(message);
+        for (const char* file : {"tests/test_shop.py", "shop.test.ts"}) {
+            SCOPED_TRACE(file);
+            ProtectedProject p;
+            const auto target = p.w.path / file;
+            std::ofstream(target) << "before\n";
+            p.mock.pushResponse(toolCallResponse("file_read", {{"path", "shop.py"}}, "r"));
+            p.mock.pushResponse(toolCallResponse("file_write", {{"path", file}, {"content", "after\n"}}, "w"));
+            for (int i = 0; i < 5; ++i) p.mock.pushResponse(answer("I looked at shop.py."));
+            auto options = optionsFor(p.w);
+            options.fullAccess = true;
+            options.unattended = true;
+            auto cfg = cfgFor(p.mock);
+            cfg.nativeToolCalls = NativeToolCalls::Always;
+            GaiaAgent agent(cfg, options);
+            agent.setPreApproval([] { return true; });
+            agent.setForceAsk([](const ToolInfo&, const json&) { return false; });
+            agent.setFileCards({});
+            ASSERT_TRUE(agent.toolRegistry().removeTool("file_read"));
+            ToolInfo read;
+            read.name = "file_read";
+            read.description = "Read.";
+            read.parameters = {{"path", ToolParamType::STRING, true, "Path."}};
+            bool told = false;
+            read.callback = [&](const json&) {
+                told = agent.queueFollowup(message);
+                return json{{"content", "def total(): return 2"}};
+            };
+            agent.toolRegistry().registerTool(std::move(read));
+            agent.processQuery("Fix shop.py. Ask me before changing any test files.");
+            EXPECT_TRUE(told);
+            EXPECT_EQ(readText(target), std::string(file) == "tests/test_shop.py" ? "after\n" : "before\n");
+        }
     }
 }
 

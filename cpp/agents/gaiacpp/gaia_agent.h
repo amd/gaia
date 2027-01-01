@@ -917,6 +917,7 @@ private:
         std::string named;                 // as the user wrote it
         std::string root;                  // full path, or the tail to match when `anywhere`
         bool ask = false;
+        task_checks::FileGroup group = task_checks::FileGroup::Named;
         bool anywhere = false;             // nothing is at that path, so any folder of that name counts
         std::vector<std::string> allowed;  // places inside it that may change, in the form of `root`
         void allow(const std::string& path, const std::string& here,
