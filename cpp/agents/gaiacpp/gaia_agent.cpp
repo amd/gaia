@@ -11952,6 +11952,8 @@ struct PauseReference {
     std::string ref;         // empty for "that reminder"
     bool exact = false;      // a quoted title or "named ..."
     std::string time;        // local HH:MM, as in AutomationStore::describe
+    std::string day;         // a day or "weekday" following the time
+    bool recurring = false;  // "every Friday", distinct from "on Friday"
     bool stateOnly = false;  // "is paused", without attributing a change
     bool current = false;    // "is paused" or "is now paused"
 };
@@ -11978,7 +11980,9 @@ void splitReminderTime(PauseReference& result) {
     // Check the title and the reported local time
     // separately, including in "the meeting at 5:00 pm".
     static const std::regex clockTime(
-        R"((?:(.+)\s+at\s+)?(\d{1,2})(?::([0-5]\d))?\s*(am|pm)?(?:\s+(?:every|on)\s+.+)?)", std::regex::icase);
+        R"((?:(.+)\s+at\s+)?(\d{1,2})(?::([0-5]\d))?\s*(am|pm)?)"
+        R"((?:\s+(every|on)\s+(mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|)"
+        R"(fri(?:day)?|sat(?:urday)?|sun(?:day)?|weekday|day))?)", std::regex::icase);
     std::smatch clock;
     if (!result.exact && std::regex_match(ref, clock, clockTime) &&
         (clock[3].matched || clock[4].matched)) {
@@ -11988,6 +11992,8 @@ void splitReminderTime(PauseReference& result) {
             hour = hour % 12 + (detail::lowerAscii(clock[4].str()) == "pm" ? 12 : 0);
         }
         result.time = (hour < 10 ? "0" : "") + std::to_string(hour) + ":" + (clock[3].matched ? clock[3].str() : "00");
+        result.recurring = detail::lowerAscii(clock[5].str()) == "every";
+        result.day = detail::lowerAscii(clock[6].str());
         ref = clock[1].str();
     }
 }
@@ -12035,10 +12041,42 @@ bool matchesReminderRef(const json& item, const std::string& ref) {
            detail::lowerAscii(strArg(item, "name")) == detail::lowerAscii(ref);
 }
 
+bool isReminderRecord(const json& item) {
+    if (!item.contains("kind") || item["kind"] == "reminder") return true;
+    // The automation store represents repeating reminders as summaries with a
+    // fixed reply. A paused digest or alert is not evidence of a paused reminder.
+    static const std::regex fixedReply(R"(^\s*reply\s+(?:with\s+)?only\s*:\s*\S)", std::regex::icase);
+    return item["kind"] == "summary" && !strArg(item, "every").empty() &&
+           std::regex_search(strArg(item, "prompt"), fixedReply);
+}
+
+// AutomationStore returns the allowed days as "mon,wed,fri" and the next
+// local occurrence as "Fri 24 Jan 17:00". A time alone cannot prove the day.
+bool matchesPauseSchedule(const json& item, const PauseReference& description) {
+    if (description.time.empty()) return true;
+    const auto next = strArg(item, "next");
+    if (!detail::endsWith(next, " " + description.time)) return false;
+    if (description.day.empty()) return true;
+    const auto days = strArg(item, "days");
+    const auto nextDay = detail::lowerAscii(next.substr(0, 3));
+    const auto every = strArg(item, "every");
+    if (description.recurring && every.empty()) return false;
+    if (description.day == "day")
+        return description.recurring && every == "1 day" && (days.empty() || days == "mon,tue,wed,thu,fri,sat,sun");
+    if (description.day == "weekday")
+        return every == "1 day" && days == "mon,tue,wed,thu,fri";
+    const auto day = description.day.substr(0, 3);
+    if (description.recurring) {
+        if (every == "1 week") return nextDay == day;
+        return every == "1 day" && days == day;
+    }
+    return days.empty() ? nextDay == day : ("," + days + ",").find("," + day + ",") != std::string::npos;
+}
+
 // Once one item is known, "timesheet" can describe "Send timesheet".
 // A time alone can't select one row from a list of several reminders.
 bool describesPausedItem(const json& item, const PauseReference& reported, bool changed) {
-    if (!reported.time.empty() && !detail::endsWith(strArg(item, "next"), " " + reported.time)) return false;
+    if (!matchesPauseSchedule(item, reported)) return false;
     if (matchesReminderRef(item, reported.ref)) return true;
     if (reported.exact) return false;
     const auto name = detail::lowerAscii(strArg(item, "name"));
@@ -12046,6 +12084,28 @@ bool describesPausedItem(const json& item, const PauseReference& reported, bool 
     if (label == "the " + name || (label.find(' ') == std::string::npos && detail::endsWith(name, " " + label)))
         return true;
     return changed && (detail::startsWith(label, name + " every ") || detail::startsWith(label, name + " on "));
+}
+
+// A successful pause identifies the item by id. The person asking for
+// "my weekly timesheet reminder" may have called it "Send weekly timesheet".
+// Match whole words in order. Never use a short description to select an item
+// from a listing, prove a removal or override a quoted name.
+bool describesConfirmedPause(const json& item, const PauseReference& description) {
+    if (!matchesPauseSchedule(item, description)) return false;
+    if (describesPausedItem(item, description, /*changed=*/true)) return true;
+    if (description.exact || description.ref.empty()) return false;
+    std::istringstream title(detail::lowerAscii(strArg(item, "name")));
+    std::istringstream words(detail::lowerAscii(description.ref));
+    bool matched = false;
+    for (std::string word; words >> word;) {
+        if (!matched && (word == "my" || word == "your" || word == "the" || word == "a" || word == "an")) continue;
+        std::string next;
+        do {
+            if (!(title >> next)) return false;
+        } while (next != word);
+        matched = true;
+    }
+    return matched;
 }
 
 bool listedPausedReminder(const GaiaAgent::CallSeen& latest, const std::string& requested,
@@ -12065,12 +12125,7 @@ bool listedPausedReminder(const GaiaAgent::CallSeen& latest, const std::string& 
     }
     if (!found || strArg(*found, "name").empty() || strArg(*found, "status") != "paused" ||
         !describesPausedItem(*found, reported, /*changed=*/false)) return false;
-    if (!found->contains("kind") || (*found)["kind"] == "reminder") return true;
-    // The automation store represents repeating reminders as summaries with a
-    // fixed reply. A paused digest or alert is not evidence of a paused reminder.
-    static const std::regex fixedReply(R"(^\s*reply\s+(?:with\s+)?only\s*:\s*\S)", std::regex::icase);
-    return (*found)["kind"] == "summary" && !strArg(*found, "every").empty() &&
-           std::regex_search(strArg(*found, "prompt"), fixedReply);
+    return isReminderRecord(*found);
 }
 
 // Older results and the CLI only carry a name. A recurring task may
@@ -12091,17 +12146,20 @@ struct PauseEvidence {
 
 // Follow the item that actually changed. A later list can confirm or
 // contradict its current state, but cannot prove who paused it.
-PauseEvidence pauseEvidence(const std::vector<GaiaAgent::CallSeen>& calls, const std::string& requested,
+PauseEvidence pauseEvidence(const std::vector<GaiaAgent::CallSeen>& calls, const PauseReference& request,
                             const PauseReference& reported, const PauseReference& removal) {
     PauseEvidence evidence;
     const GaiaAgent::CallSeen* latest = nullptr;
     bool lookupOnly = true;
+    const auto& requested = request.ref;
+    auto description = request;
+    splitReminderTime(description);
     std::string target = requested.empty() ? reported.ref : requested;
     std::string name = target;
     const auto record = [&](AutomationChange change, const json& item) {
         if (change == AutomationChange::Pause) {
-            if (!matchesReminderRef(item, requested) || !describesPausedItem(item, reported, /*changed=*/true))
-                return;
+            if (!isReminderRecord(item) || !describesConfirmedPause(item, description) ||
+                !describesConfirmedPause(item, reported)) return;
             evidence = {true, false};
             latest = nullptr;
             name = strArg(item, "name");
@@ -12143,7 +12201,7 @@ PauseEvidence pauseEvidence(const std::vector<GaiaAgent::CallSeen>& calls, const
     return evidence;
 }
 
-std::optional<std::string> unverifiedReminderPause(const std::string& requested, const std::string& answer,
+std::optional<std::string> unverifiedReminderPause(const PauseReference& requested, const std::string& answer,
                                                     const std::vector<GaiaAgent::CallSeen>& calls) {
     static const std::regex claimed(
         R"(\bi(?:'ve|\s+have)?\s+(?:now\s+)?paused\s+(?:it|that|this|the|your)\b)"
@@ -12192,7 +12250,8 @@ std::optional<std::string> unverifiedReminderPause(const std::string& requested,
     }
     if (pause && !paused) {
         if (deleted) return "The reminder was removed. I couldn't verify a pause.";
-        if (!requested.empty()) return "I couldn't verify that '" + requested + "' was paused. It may still run.";
+        if (!requested.ref.empty())
+            return "I couldn't verify that '" + requested.ref + "' was paused. It may still run.";
         return "I couldn't verify that the reminder was paused. It may still run.";
     }
     return std::nullopt;
@@ -12248,7 +12307,7 @@ bool reminderOnly(const std::string& request, const std::string& answer,
 
 std::optional<std::string> GaiaAgent::unbackedReminderClaim(const std::string& request, const std::string& answer,
                                                             const std::vector<CallSeen>& calls) {
-    if (auto ref = pauseReminderRef(request)) return unverifiedReminderPause(ref->ref, answer, calls);
+    if (auto ref = pauseReminderRef(request)) return unverifiedReminderPause(*ref, answer, calls);
     const auto intent = reminderIntent(request, answer);
     if (!intent || intent == ReminderIntent::PriorAction) return std::nullopt;
     if (intent == ReminderIntent::Lookup && scheduleReport(calls) == ScheduleReport::Found) return std::nullopt;
