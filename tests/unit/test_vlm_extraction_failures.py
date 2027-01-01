@@ -88,6 +88,32 @@ class TestTheThreeFailureSites:
 
         assert vlm.extract_from_image(PNG) == "# Real page text"
 
+    @pytest.mark.parametrize("content", ["", "\n\n", None])
+    def test_an_empty_answer_cut_off_by_the_token_limit_raises(self, vlm, content):
+        """A model that thinks can use up the limit before it answers."""
+        vlm.client.chat_completions.return_value = {
+            "choices": [{"message": {"content": content}, "finish_reason": "length"}]
+        }
+
+        with pytest.raises(VLMExtractionError, match="token limit") as excinfo:
+            vlm.extract_from_image(PNG, page_num=4, image_num=2)
+
+        assert (excinfo.value.page_num, excinfo.value.image_num) == (4, 2)
+
+    @pytest.mark.parametrize(
+        "content,finish_reason", [("", "stop"), ("# Half a page", "length")]
+    )
+    def test_a_blank_image_and_a_long_page_are_still_read(
+        self, vlm, content, finish_reason
+    ):
+        vlm.client.chat_completions.return_value = {
+            "choices": [
+                {"message": {"content": content}, "finish_reason": finish_reason}
+            ]
+        }
+
+        assert vlm.extract_from_image(PNG) == content
+
 
 class TestModelLoading:
     """The request itself loads the vision model, at GAIA's context size."""
