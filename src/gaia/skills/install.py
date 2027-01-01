@@ -296,6 +296,7 @@ def install_skill(
             signature=signature,
             allow_experimental=allow_experimental,
             confirmer=confirmer,
+            source_dir=source_dir,
         )
 
         result = InstallResult(
@@ -569,11 +570,16 @@ def _gate_tier(
     signature: Optional[VerifiedSignature],
     allow_experimental: bool,
     confirmer: Confirmer,
+    source_dir: Optional[Path] = None,
+    allow_flag: str = "--allow-experimental",
 ) -> None:
     """Run the core version, tier and permission gates before install or import.
 
     ``signature`` is ``None`` for ``gaia skill import``, which has no hub
-    provenance to verify and always lands at the lowest tier.
+    provenance to verify and always lands at the lowest tier. ``source_dir``
+    lets the refusal wording reflect undeclared ``tools.py`` or ``scripts/``
+    the way ``_ships_code`` detects them. ``allow_flag`` names the opt-in
+    flag the caller's own command accepts.
     """
     require_compatible_core(skill)
     permissions = skill.parsed_permissions()
@@ -594,21 +600,41 @@ def _gate_tier(
         # Name the concrete risk when the skill ships code. "Unsandboxed" is
         # abstract; "its tools.py runs in your agent's process" is the decision the
         # user is actually being asked to make.
-        code_warning = (
-            f" This skill ships {SKILL_TOOLS_FILENAME} providing "
-            f"{', '.join(skill.tool_names)} — that Python is imported and run "
-            "in your agent's own process, with your agent's access, the first "
-            "time the skill loads."
-            if skill.gaia.tools
-            else " This skill is instruction-only: it ships no code, but its "
-            "instructions still reach the model."
-        )
+        from gaia.skills.capture import _ships_code
+
+        if skill.gaia.tools:
+            code_warning = (
+                f" This skill ships {SKILL_TOOLS_FILENAME} providing "
+                f"{', '.join(skill.tool_names)} — that Python is imported and run "
+                "in your agent's own process, with your agent's access, the first "
+                "time the skill loads."
+            )
+            if source_dir is not None and (source_dir / "scripts").is_dir():
+                code_warning += (
+                    " It also ships scripts/, which can run with your agent's access."
+                )
+        elif source_dir is not None and _ships_code(skill, source_dir):
+            shipped_parts = []
+            if (source_dir / SKILL_TOOLS_FILENAME).is_file():
+                shipped_parts.append(SKILL_TOOLS_FILENAME)
+            if (source_dir / "scripts").is_dir():
+                shipped_parts.append("scripts/")
+            shipped = " and ".join(shipped_parts)
+            code_warning = (
+                f" This skill ships {shipped} — that code is unsandboxed and can "
+                "run with your agent's access."
+            )
+        else:
+            code_warning = (
+                " This skill is instruction-only: it ships no code, but its "
+                "instructions still reach the model."
+            )
         raise SkillInstallError(
             f"Skill '{skill.name}' installs at '{LOWEST_TIER}' because {why}. "
             f"Experimental skills are neither signed by a publisher GAIA trusts nor "
             f"audited, and v1 has no sandbox to contain one.{code_warning} "
             "Installing is therefore an explicit choice: re-run with "
-            f"--allow-experimental if you trust the source. See {_DOCS}",
+            f"{allow_flag} if you trust the source. See {_DOCS}",
             app_message=(
                 f"GAIA did not install '{skill.name}'. It is experimental because "
                 f"{why}.{code_warning} Chat cannot approve experimental skills. "

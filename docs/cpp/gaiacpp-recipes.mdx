@@ -18,7 +18,7 @@ stdout is one JSON record ([its fields](/spec/gaiacpp-wire-protocol#headless-p))
 |---|---|
 | `--accept-edits` | Only file edits inside the working folder run; every other gated tool and every command GAIA can't check is refused, and the first refusal ends the run with exit 1 |
 | `--disallowed-tools` / `--allowed-tools` | Withhold the named tools, or allow only those |
-| `--no-web` | No web tools, and shell fetches are refused |
+| `--no-web` | Turns off web tools and blocks recognized shell requests. Package installs, connected MCP servers and other programs can still go online. |
 | `--no-skills` | Leave out installed skills |
 | `--no-memory` | Don't remember or recall facts across sessions. `GAIA_MEMORY_DISABLED=1` does the same |
 | `--allow-dir DIR` (repeatable) or `GAIA_ALLOWED_PATHS` | Holds the run to the working folder plus each `DIR`, with the shell guardrails back on (credential files, protected folders and paths outside are refused). `GAIA_ALLOWED_PATHS` adds no folder: it closes every folder it does not cover, even the working folder. A command GAIA can't check (`python`, a script) still runs and is not held to the folders. `--allow-dir .` holds a run to just its working folder |

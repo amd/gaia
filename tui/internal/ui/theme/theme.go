@@ -6,7 +6,7 @@
 // number, which is what stops a palette tuned on one background from becoming
 // unreadable on the other.
 //
-// The brand hues — accent, mascot, neutrals — come from the GAIA design
+// The brand hues — accent and neutrals — come from the GAIA design
 // language (docs/spec/gaia-design-language.mdx): graphite and ivory neutrals
 // with a copper accent, the same literals the website and the Agent UI use, so
 // the three surfaces read as one product. Status hues do NOT follow the brand:
@@ -174,25 +174,30 @@ var (
 	OnSurface = lipgloss.AdaptiveColor{Light: "#242129", Dark: "#F0EDE7"}
 )
 
-// Mascot shading, brightest to darkest as drawn on a dark terminal. On a light
-// terminal the ladder inverts so the same rung keeps the same emphasis. Art is
-// decorative — held only to "visible", not to a text floor. The mascot is a
-// brand mark, so it follows the accent into copper; only the shadow and the eye
-// sit outside that family, and neither ever read as green.
-//
-// The rungs are picked for where they LAND, not just where they start: on a
-// 256-colour terminal the warm cube entries usable here are #FFAF87 and
-// #D7875F (both hue 20), and below those every warm entry is either #875F5F —
-// a near-neutral, which is fine — or a saturated red/amber, which is not. That
-// is why the darker rungs are tuned to fade toward neutral rather than deepen.
+// The logo's own colours, mirrored from LOGO_COLORS in installer/brand_art.py.
+// They are the same in both modes because the logo is a picture, not a role: it
+// paints its own outline and visor, so it brings the contrast it needs with it.
+// contrast_test.go holds that on every terminal background. Use these for the
+// logo and nothing else.
 var (
-	ArtBright = lipgloss.AdaptiveColor{Light: "#6B4632", Dark: "#F8BC99"}
-	ArtBody   = lipgloss.AdaptiveColor{Light: "#9A4930", Dark: "#EBA474"} // mirrors Accent
-	ArtMid    = lipgloss.AdaptiveColor{Light: "#C4815C", Dark: "#C9814F"}
-	ArtDetail = lipgloss.AdaptiveColor{Light: "#B5A79E", Dark: "#96674C"}
-	ArtShadow = lipgloss.AdaptiveColor{Light: "#AFAFAF", Dark: "#555555"} // degradation-safe grey, see Divider
-	ArtEye    = lipgloss.AdaptiveColor{Light: "#007D8A", Dark: "#4DE8E8"}
+	LogoOutline    = logo("#0A0D1C")
+	LogoVisor      = logo("#042436")
+	LogoReflection = logo("#1E5254")
+	LogoGlow       = logo("#067A86")
+	LogoEye        = logo("#22DCE0")
+	LogoEyeCore    = logo("#FFFFFF")
+	LogoShell      = logo("#DEDC58")
+	LogoHighlight  = logo("#FBFBE0")
+	LogoRim        = logo("#F2EE74")
+	LogoShade      = logo("#8FA048")
+	LogoDeepShade  = logo("#55692F")
+	LogoEar        = logo("#3A4658")
+	LogoRed        = logo("#E2493F")
 )
+
+func logo(hex string) lipgloss.AdaptiveColor {
+	return lipgloss.AdaptiveColor{Light: hex, Dark: hex}
+}
 
 // All is the whole palette, by token name. Tests use it two ways: to hold every
 // colour to a measured contrast floor, and to assert that a rendered screen
@@ -205,9 +210,12 @@ func All() map[string]lipgloss.AdaptiveColor {
 		"AccentFillBG": AccentFillBG, "WarnFillBG": WarnFillBG,
 		"DangerFillBG": DangerFillBG, "InfoFillBG": InfoFillBG, "OnFill": OnFill,
 		"SurfaceBG": SurfaceBG, "OnSurface": OnSurface,
-		"Selected":  Selected,
-		"ArtBright": ArtBright, "ArtBody": ArtBody, "ArtMid": ArtMid,
-		"ArtDetail": ArtDetail, "ArtShadow": ArtShadow, "ArtEye": ArtEye,
+		"Selected":    Selected,
+		"LogoOutline": LogoOutline, "LogoVisor": LogoVisor, "LogoReflection": LogoReflection,
+		"LogoGlow": LogoGlow, "LogoEye": LogoEye, "LogoEyeCore": LogoEyeCore,
+		"LogoShell": LogoShell, "LogoHighlight": LogoHighlight, "LogoRim": LogoRim,
+		"LogoShade": LogoShade, "LogoDeepShade": LogoDeepShade,
+		"LogoEar": LogoEar, "LogoRed": LogoRed,
 	}
 }
 

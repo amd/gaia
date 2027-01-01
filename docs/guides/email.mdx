@@ -80,7 +80,7 @@ gaia connectors configure google \
 
 Both flags are required together — Google rejects token requests that omit the secret even for Desktop-app PKCE clients.
 
-Then sign in, and grant the flagship access:
+Then sign in, and grant the flagship access (if you installed GAIA with `uv pip install amd-gaia`, run `gaia init` from step 2 first so `installed:gaia` is registered):
 
 ```bash
 gaia connectors connect google --grant-agent installed:gaia
@@ -90,7 +90,7 @@ That one consent asks for `gmail.readonly` to read and `gmail.compose` to draft 
 
 The first command prints an authorization URL. Open it in a browser **on the machine running GAIA** — the sign-in completes via a `127.0.0.1` callback on that box.
 
-On a remote or headless host, open it there instead, or pin the callback port and forward it over SSH: run `gaia connectors connect google --callback-port 8085` and, from your local machine, `ssh -L 8085:127.0.0.1:8085 <user>@<host>`. See [Remote and headless sign-in](/connectors/google#remote-and-headless-sign-in-ssh). There is no device-code flow for Google.
+On a remote or headless host, open it there instead, or pin the callback port and forward it over SSH: run `gaia connectors connect google --grant-agent installed:gaia --callback-port 8085` and, from your local machine, `ssh -L 8085:127.0.0.1:8085 <user>@<host>`. See [Remote and headless sign-in](/connectors/google#remote-and-headless-sign-in-ssh). There is no device-code flow for Google.
 
 Skip the grant and the first mail tool call fails, naming what to fix — see [Troubleshooting](#troubleshooting).
 
@@ -106,7 +106,7 @@ Skip the grant and the first mail tool call fails, naming what to fix — see [T
 gaia init          # add --yes for scripted, non-interactive runs
 ```
 
-Email-body inference runs on Lemonade — `gaia init` installs GAIA's own instance, downloads the model, and starts it. It is a six-step interactive flow that pauses at `Continue? [Y/n]` before the download, and refuses to run without a terminal unless you pass `--yes`. A Lemonade you already run yourself is separate: GAIA installs and serves its own on its own port.
+Email-body inference runs on Lemonade — `gaia init` normally installs GAIA's own instance, downloads the model, and starts it. It is a six-step interactive flow that pauses at `Continue? [Y/n]` before the download, and refuses to run without a terminal unless you pass `--yes`. If you already run Lemonade, the first `gaia init` may find it and ask `Use your Lemonade Server?`. Yes is the default: GAIA then downloads its models into your server and uses it. Answer `n` to install GAIA's own instead. With `--yes`, GAIA never switches to a server it finds, but it does use one set in `LEMONADE_BASE_URL`. See [Use a Lemonade you already run](/guides/install#use-a-lemonade-you-already-run).
 
 ### 3. Ask for your mail
 

@@ -171,14 +171,16 @@ seconds, 65,536 gets 2,048, and everything is capped at 3,600 so a wedged
 request still ends. `GAIA_CTX_SIZE` moves it too.
 
 The same value is used at both ends — the private Lemonade instance's
-`global_timeout` and GAIA's own client read timeout — so the server cannot be
-allowed more time than the client will wait.
+`global_timeout` and the Python SDK's client read timeout — so the server cannot
+be allowed more time than the client will wait. `gaiacpp`, which `gaia chat` and
+the GAIA apps run, doesn't use this budget and waits up to 900 seconds for new
+output.
 
 Set `GAIA_LEMONADE_REQUEST_BUDGET` to a positive integer number of seconds to
 override it on a machine slower than that assumption:
 
 ```bash
-GAIA_LEMONADE_REQUEST_BUDGET=3000 gaia chat
+GAIA_LEMONADE_REQUEST_BUDGET=3000 python my_agent.py
 ```
 
 Invalid nonempty values fail with an actionable error rather than falling back
@@ -200,6 +202,12 @@ This setting does not change overflow recovery; it controls requested load capac
 Hosted OpenAI-compatible endpoints, the proxies in front of them, and a busy
 local server occasionally drop a request: a reset connection, a 502/503/504, a
 429, a 500 from a failed upstream hop. GAIA retries those, and only those.
+
+The settings below are for the Python SDK and agents built on it. `gaia chat`,
+`gaia -p`, the Agent UI and the terminal UI run `gaiacpp`, which reads only
+`GAIA_LLM_STREAM_IDLE_TIMEOUT` from them. To change how often `gaia chat` and
+`gaia -p` retry, set `llmRetries` in gaiacpp's
+[settings file](/cpp/gaiacpp-reference#settings-file).
 
 **Each request** is retried with exponential backoff and full jitter, honouring
 `Retry-After` up to the longest-wait cap below. Retried: connection errors and
@@ -264,7 +272,7 @@ task up from there.
 
 ```bash
 # Fail fast while debugging an endpoint
-GAIA_LLM_RETRY_ATTEMPTS=1 GAIA_LLM_LOAD_WAIT=0 GAIA_AGENT_MODEL_RETRIES=0 gaia chat
+GAIA_LLM_RETRY_ATTEMPTS=1 GAIA_LLM_LOAD_WAIT=0 GAIA_AGENT_MODEL_RETRIES=0 python my_agent.py
 ```
 
 Invalid nonempty values fail with an actionable error; unset or blank values

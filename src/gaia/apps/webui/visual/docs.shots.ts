@@ -51,6 +51,9 @@ test('document pane', async ({ page }) => {
     await open(page, `#${ANSWER_SESSION}`, withDocument);
     await page.locator('.doc-card').click();
     await expect(page.locator('.document-pane').getByRole('heading', { name: 'Action items from Aug 28' })).toBeVisible();
+    // The card reads the file a moment after it appears.
+    await expect(page.locator('.doc-card .doc-page-title')).toBeVisible();
+    await page.locator('.doc-card').evaluate((card) => card.scrollIntoView({ block: 'end' }));
     await shot(page, 'document-pane');
 });
 
