@@ -7,7 +7,7 @@ Gaia Talk SDK - Unified voice and text chat integration
 """
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Any, AsyncGenerator, Callable, Dict, Optional
 
@@ -327,21 +327,25 @@ class TalkSDK:
         speaking when the next voice session starts.
 
         Args:
-            **kwargs: Configuration parameters to update
+            **kwargs: TalkConfig fields to update
+
+        Raises:
+            TypeError: A name is not a TalkConfig field.
         """
+        replace(self.config, **kwargs)  # refuses a misspelled name before any change
+
         # The chat goes first: if it refuses a change, nothing changes
         chat_updates = {
             key: value
             for key, value in kwargs.items()
-            if hasattr(self.config, key) and hasattr(self.chat_sdk.config, key)
+            if hasattr(self.chat_sdk.config, key)
         }
         if chat_updates:
             self.chat_sdk.update_config(**chat_updates)
 
         # Update our config
         for key, value in kwargs.items():
-            if hasattr(self.config, key):
-                setattr(self.config, key, value)
+            setattr(self.config, key, value)
 
         # Update show_stats
         if "show_stats" in kwargs:

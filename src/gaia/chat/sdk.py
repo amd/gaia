@@ -196,6 +196,7 @@ class AgentSDK:
         # RAG support
         self.rag = None
         self.rag_enabled = False
+        self._rag_own_server = False
 
         self.log.debug("AgentSDK initialized")
 
@@ -1271,15 +1272,23 @@ class AgentSDK:
         elif self._client_args(updated) != self._client_args(self.config):
             client = create_client(**self._client_args(updated))
 
-        # Document search follows the chat, unless it was given its own server.
+        # Document search uses the chat's model, and its server unless given its own.
         # Its chat goes first: a client that can't be built changes nothing.
+        rag_changes = {}
+        if self.rag and updated.model != self.config.model:
+            rag_changes["model"] = updated.model
         if (
             self.rag
             and updated.base_url != old_base_url
+            and not self._rag_own_server
             and self.rag.config.base_url == old_base_url
         ):
-            self.rag.chat.update_config(base_url=updated.base_url)
-            self.rag.config.base_url = updated.base_url
+            rag_changes["base_url"] = updated.base_url
+        if rag_changes:
+            self.rag.chat.update_config(**rag_changes)
+            for key, value in rag_changes.items():
+                setattr(self.rag.config, key, value)
+        if "base_url" in rag_changes:
             # Built and looked up again on the new server when next needed
             self.rag.llm_client = self.rag.embedder = None
             self.rag._reranking_checked = False
@@ -1325,6 +1334,7 @@ class AgentSDK:
             )
 
         # Create RAG config matching chat config
+        own_server = rag_kwargs.get("base_url") is not None
         rag_kwargs.setdefault("base_url", self.config.base_url)
         rag_config = RAGConfig(
             model=self.config.model,
@@ -1334,6 +1344,7 @@ class AgentSDK:
         )
 
         self.rag = RAGSDK(rag_config)
+        self._rag_own_server = own_server
         self.rag_enabled = True
 
         # Index documents if provided

@@ -159,3 +159,41 @@ def test_failed_document_client_leaves_the_chat_as_it_was(create_client):
     assert rag.config.base_url == rag.chat.config.base_url == OLD
     assert rag.embedder is embedder
     assert rag._reranking_checked is True
+
+
+@pytest.fixture
+def enable_rag(create_client):
+    """Run the real ``enable_rag`` with a stand-in for document search."""
+
+    def stand_in(config):
+        chat = AgentSDK(AgentConfig(model=config.model, base_url=config.base_url))
+        return SimpleNamespace(config=config, chat=chat, llm_client=None, embedder=None)
+
+    def enable(chat, **kwargs):
+        with patch("gaia.rag.sdk.RAGSDK", side_effect=stand_in):
+            chat.enable_rag(**kwargs)
+        return chat.rag
+
+    return enable
+
+
+def test_document_search_takes_the_new_model(create_client, enable_rag):
+    chat = AgentSDK(AgentConfig(model="a", base_url=OLD))
+    rag = enable_rag(chat)
+
+    chat.update_config(base_url=NEW, model="b")
+
+    assert rag.config.model == rag.chat.effective_model == "b"
+    built = create_client.call_args.kwargs
+    assert (built["base_url"], built["model"]) == (NEW, "b")
+
+
+def test_document_search_given_a_server_stays_when_the_chat_passes_it(enable_rag):
+    own = "http://rag:8000/api/v1"
+    chat = AgentSDK(AgentConfig(base_url=OLD))
+    rag = enable_rag(chat, base_url=own)
+
+    chat.update_config(base_url=own)
+    chat.update_config(base_url=NEW)
+
+    assert rag.config.base_url == rag.chat.config.base_url == own

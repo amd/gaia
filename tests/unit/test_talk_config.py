@@ -163,3 +163,9 @@ def test_refused_change_leaves_voice_settings_as_they_were(talk):
     assert talk.config.use_claude is talk.chat_sdk.config.use_claude is False
     assert talk.config.silence_threshold == 0.5
     assert talk.audio_client.silence_threshold == 0.5
+
+
+def test_misspelled_setting_is_refused_and_nothing_changes(talk):
+    with pytest.raises(TypeError, match="base_ulr"):
+        talk.update_config(silence_threshold=2.0, base_ulr="http://new:1/api/v1")
+    assert talk.config.silence_threshold == 0.5

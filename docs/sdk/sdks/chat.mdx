@@ -45,10 +45,10 @@ The SDK applies the system prompt once per request. `set_system_prompt()` and
 message calls can override it for one request without changing the stored prompt.
 
 `update_config()` takes any `AgentConfig` field. A new `base_url`, `use_claude` or
-`model` applies from the next message, and document search moves to the new
-`base_url` too, unless `enable_rag()` was given its own. An unknown name raises
-`TypeError`. A chat created with its own `llm_client` refuses a new `base_url` or
-`use_claude` with `ValueError`.
+`model` applies from the next message. Document search takes the new `model` too,
+and moves to the new `base_url` unless `enable_rag()` was given its own. An unknown
+name raises `TypeError`. A chat created with its own `llm_client` refuses a new
+`base_url` or `use_claude` with `ValueError`.
 
 Custom prompts use the native system-message channel for every provider.
 
