@@ -7839,6 +7839,55 @@ std::string systemMessageText(const std::string& requestBody);  // defined with 
 
 // A save or wipe the model announced without calling the tool is done by gaiacpp when the user
 // asked for it in so many words, and declared undone when it can't be.
+TEST(GaiaAgentTest, ARecoveredMemorySaveMustKeepOneWholeStatement) {
+    struct Example {
+        std::string request, extraction, expected;
+    };
+    const std::string doctor = "My doctor is Dr. Liu at Cedar Family Medicine";
+    const std::string fee = "My regular fee is $19.95 per month";
+    const std::string file = "My preferred filename is Report.final.csv";
+    const std::string list = "Remember these as separate entries:\n- " + doctor + "\n- " + fee;
+    const std::vector<Example> cases = {
+        {"Please remember that " + doctor + ".", doctor + ".", doctor},
+        {"Remember this fact:\n- " + doctor, "- " + doctor, doctor},
+        {"Remember " + fee, fee, fee},
+        {"Remember that " + file + ".", "\"My preferred filename is report.final.csv.\"", file},
+        {"Remember that " + doctor, "My doctor is Dr.", ""},
+        {"Remember " + fee, "My regular fee is $19", ""},
+        {"Remember " + fee, "My regular fee is $29.95 per month", ""},
+        {list, doctor, ""},
+        {list, doctor + "\n" + fee, ""},
+        {"Remember that " + doctor, doctor + ". My city is London.", ""},
+        {"Remember " + fee, "NONE.", ""},
+        {"Remember my dog is Pixel. What should I feed him?", "my dog is Pixel. What should I feed him?", ""},
+        {"Remember my dog is Pixel. Don't save my address at 12 Oak Lane.",
+         "my dog is Pixel. Don't save my address at 12 Oak Lane.", ""},
+        {"Remember my dog is Pixel but not my address at 12 Oak Lane",
+         "my dog is Pixel but not my address at 12 Oak Lane", ""},
+        {"Remember that my station is St. Michael", "my station is St. Michael", "my station is St. Michael"},
+    };
+    for (const auto& item : cases) {
+        SCOPED_TRACE(item.request + " / " + item.extraction);
+        Workdir w;
+        bench::MockLlmServer mock;
+        auto options = optionsFor(w);
+        options.memoryPath = (w.path / "memory.db").u8string();
+        const std::string claim = "I've saved that to memory.";
+        const std::string correction = "I did not save anything.";
+        mock.pushResponse(answer(claim));
+        mock.pushResponse(answer(item.extraction));
+        if (item.expected.empty()) mock.pushResponse(answer(correction));
+        GaiaAgent agent(cfgFor(mock), options);
+        const auto result = agent.processQuery(item.request);
+        EXPECT_EQ(result.at("result"), item.expected.empty() ? correction : claim);
+        EXPECT_EQ(result.at("tool_calls"), item.expected.empty() ? 0 : 1);
+        MemoryStore store(options.memoryPath);
+        const auto facts = store.recall("", "", 10, true);
+        ASSERT_EQ(facts.size(), item.expected.empty() ? 0u : 1u);
+        if (!item.expected.empty()) EXPECT_EQ(facts.front().content, item.expected);
+    }
+}
+
 TEST(GaiaAgentTest, AMemoryRequestAnsweredWithoutTheToolIsHonoured) {
     const std::string saveClaim = "I have remembered that your dog is called Pixel.";
     {
@@ -8171,8 +8220,17 @@ TEST(GaiaAgentTest, AReminderPromiseNeedsASavedActionEvenForScheduleTopics) {
     for (const char* ask : {"Remind me about the staff schedule this afternoon.",
                             "Remind me when my automation finishes.", "Remind me about the work schedule Friday.",
                             "Remind me about the holiday schedule before the meeting.",
-                            "Remind me about the schedule after lunch."}) {
+                            "Remind me about the schedule after lunch.", "Remind me if an automation fails.",
+                            "Remind me when my backup automation completes.", "Remind me about the schedule later.",
+                            "Remind me about the shift schedule this weekend."}) {
         SCOPED_TRACE(ask);
+        // The timing can be part of the request and absent from the answer.
+        for (const auto* reply : {"I've set a reminder for this afternoon.", "Your reminder is set.",
+                                  "I scheduled a reminder.", "A reminder was created."}) {
+            EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, reply, {})) << reply;
+            EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, reply, {listed})) << reply;
+            EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, reply, {made})) << reply;
+        }
         for (const char* promise : {"I'll remind you this afternoon.", "I will remind you when it finishes.",
                                     "I\xE2\x80\x99ll remind you before the meeting."}) {
             EXPECT_TRUE(GaiaAgent::claimsReminderSet(promise));
@@ -8188,6 +8246,19 @@ TEST(GaiaAgentTest, AReminderPromiseNeedsASavedActionEvenForScheduleTopics) {
         EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, "I can\xE2\x80\x99t promise I\xE2\x80\x99ll remind you.", {}));
     }
     EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Remind me what reminders I have.", report, {listed}));
+    for (const auto* lookup : {"Did you set a reminder?", "Remind me when my alarm goes off.",
+                               "Remind me what reminders I have this afternoon.",
+                               "Remind me when my reminder to finish the report is scheduled.",
+                               "Remind me about the reminder I set last Friday.",
+                               "Remind me about the reminder I already set for Friday.",
+                               "Remind me of my existing reminders for Friday.",
+                               "Remind me of the reminders scheduled for Friday.",
+                               "Remind me about my alarms that were set for Friday.",
+                               "Remind me if I set a reminder for Friday.", "Remind me about the alarms on my phone."}) {
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(lookup, "I've set a reminder for this afternoon.", {listed}))
+            << lookup;
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(lookup, "Your reminder is set.", {listed})) << lookup;
+    }
     EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Translate the sentence.", "I'll remind you later.", {}));
 
     Workdir w;
@@ -8201,6 +8272,27 @@ TEST(GaiaAgentTest, AReminderPromiseNeedsASavedActionEvenForScheduleTopics) {
     const auto text = result.at("result").get<std::string>();
     EXPECT_EQ(text.find("I didn't set a reminder"), 0u);
     EXPECT_EQ(text.find("I'll remind you"), std::string::npos);
+}
+
+TEST(GaiaAgentTest, FutureEventReminderReportsNeedAnActualSchedule) {
+    for (const auto* request : {"Remind me about the staff schedule this afternoon.",
+                                "Remind me when my automation finishes."}) {
+        SCOPED_TRACE(request);
+        Workdir w;
+        bench::MockLlmServer mock;
+        const std::string reply = "I've set a reminder for this afternoon.";
+        mock.pushResponse(answer(reply));
+        mock.pushResponse(answer(reply));
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        const auto result = agent.processQuery(request);
+        EXPECT_EQ(mock.requestCount(), 2);
+        EXPECT_EQ(result.at("stop_reason"), "reminder_not_set");
+        const auto text = result.at("result").get<std::string>();
+        EXPECT_EQ(text.find("I didn't set a reminder"), 0u);
+        EXPECT_EQ(text.find(reply), std::string::npos);
+        ASSERT_FALSE(agent.history().empty());
+        EXPECT_EQ(agent.history().back().content, text);
+    }
 }
 
 TEST(GaiaAgentTest, LookingUpExistingRemindersDoesNotAskForAnotherOne) {

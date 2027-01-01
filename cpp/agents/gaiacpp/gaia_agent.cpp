@@ -11835,25 +11835,44 @@ bool reminderLookup(const std::ssub_match& tail) {
     static const std::regex schedule(
         R"(\s+(what|which|whether|how|when|if|of|about)\s+)"
         R"((?:(?!(?:to|at|tomorrow|tonight|every)\b)[\w'-]+\s+){0,7})"
-        R"((?:alarms?|reminders?|automations?|schedule)\b)", std::regex::icase);
+        R"((alarms?|reminders?|automations?|schedule)\b)", std::regex::icase);
     std::smatch found;
     if (!std::regex_search(tail.first, tail.second, found, schedule, std::regex_constants::match_continuous))
         return false;
     const auto word = detail::lowerAscii(found.str(1));
     if (word == "if" || word == "when") {
+        // A future outcome can itself be the trigger. The verb belongs
+        // to the automation, not a title like "reminder to finish this".
         static const std::regex action(
+            R"(^\s+(?:finish(?:es)?|completes?|fails?|succeeds?|stops?|changes?)\b|)"
             R"(^[^.?!;\n]{0,64}\b(?:rings?|fires?|go(?:es)?\s+off|starts?|runs?|ends?|changes?)\b)"
             R"([^.!?;\n]{0,48}\b(?:to|that|about)\s+\w+)", std::regex::icase);
         if (std::regex_search(found.suffix().first, tail.second, action)) return false;
     }
     if (word == "of" || word == "about") {
+        // In "the reminders for Friday" and "the reminder I already set
+        // for Friday", the date identifies saved items. Do not ask the
+        // model to schedule duplicates when reporting the list.
+        static const std::regex saved(
+            R"(^\s+(?:(?:that|which)\s+)?(?:(?:(?:i|you|we)(?:'ve|\s+have)?|is|was|are|were)\s+)?)"
+            R"((?:already\s+)?(?:set|created|scheduled|added)\b)", std::regex::icase);
+        static const std::regex forDate(
+            R"(^\s+for\s+(?:(?:this|next|last)\s+)?(?:\d+|today|tomorrow|tonight|morning|afternoon|evening|)"
+            R"(weekend|week|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b)", std::regex::icase);
+        const auto description = found.suffix();
+        if (std::regex_search(description.first, tail.second, saved) ||
+            (detail::lowerAscii(found.str(2)) != "schedule" &&
+             std::regex_search(description.first, tail.second, forDate))) return true;
         // A topic can intervene before the requested time ("about the
         // schedule change tomorrow"). Stop at the end of this clause.
         static const std::regex future(
-            R"(^[^.!?;\n]{0,80}\b(?:(?:tomorrow|tonight|today|every|next)\b)"
+            R"(^[^.!?;\n]{0,80}\b(?:(?:tomorrow|tonight|today|every|next|later)\b)"
+            R"(|this\s+(?:morning|afternoon|evening|weekend|week)\b)"
+            R"(|(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b)"
+            R"(|(?:before|after)\s+(?:(?:the|my|our)\s+)?(?:meeting|call|work|breakfast|lunch|dinner|school|class)\b)"
             R"(|at\s+(?:\d|noon\b|midnight\b|sunset\b|sunrise\b|\w+\s+o'clock\b))"
             R"(|in\s+(?:[\w-]+\s+){0,3}(?:\d+\s*)?(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?)\b)"
-            R"(|on\s+(?:mon|tue|wed|thu|fri|sat|sun|\d)))",
+            R"(|on\s+(?:(?:mon|tue|wed|thu|fri|sat|sun)\b|\d)))",
             std::regex::icase);
         if (std::regex_search(found.suffix().first, tail.second, future)) return false;
     }
@@ -12071,30 +12090,45 @@ std::string GaiaAgent::factToKeep(const std::string& request) {
         ask.content = request;
         const std::string reply =
             askModelPlain({ask}, "The user asked GAIA to remember something. Reply with only the statement to keep, "
-                                 "in the user's own words, as one line: no quotes, no preamble, no tool call. If the "
-                                 "message asks to keep nothing, reply NONE.");
-        std::string fact;
-        for (const std::string& line : claimSentences(stripReasoning(reply))) {
-            const auto a = line.find_first_not_of(" \t\r\"'`*-");
-            if (a == std::string::npos) continue;
-            const auto b = line.find_last_not_of(" \t\r\"'`*");
-            fact = line.substr(a, b - a + 1);
-            break;
-        }
-        if (fact.empty() || fact == "NONE" || fact.size() > 400) return "";
-        // The reply restates the user: most of its longer words come from the request.
-        const std::string said = detail::lowerAscii(request);
-        int longWords = 0, fromUser = 0;
-        std::istringstream words(detail::lowerAscii(fact));
-        for (std::string w; words >> w;) {
-            while (!w.empty() && !std::isalnum(static_cast<unsigned char>(w.back()))) w.pop_back();
-            while (!w.empty() && !std::isalnum(static_cast<unsigned char>(w.front()))) w.erase(w.begin());
-            if (w.size() < 4) continue;
-            ++longWords;
-            if (said.find(w) != std::string::npos) ++fromUser;
-        }
-        if (longWords == 0 || fromUser * 2 < longWords) return "";
-        return fact;
+                                 "copied verbatim from the user, as one line: no quotes, no preamble, no tool call. "
+                                 "If there are multiple facts or no single clear statement to keep, reply NONE.");
+        // This recovery can make just one save. Never take the first sentence
+        // of an extraction: "Dr. Liu", "19.95" and "report.csv" each contain a period.
+        auto fact = detail::trim(stripReasoning(reply));
+        if (fact.find_first_of("\r\n") != std::string::npos) return "";
+        if (fact.compare(0, 2, "- ") == 0 || fact.compare(0, 2, "* ") == 0)
+            fact = detail::trim(fact.substr(2));
+        if (fact.size() >= 2 && fact.front() == fact.back() &&
+            (fact.front() == '"' || fact.front() == '\'' || fact.front() == '`'))
+            fact = detail::trim(fact.substr(1, fact.size() - 2));
+        if (!fact.empty() && fact.back() == '.') fact.pop_back();
+        if (fact.empty() || fact.size() > 400 || detail::lowerAscii(fact) == "none") return "";
+
+        // Only recover a complete statement from a direct request. A partial
+        // list, changed amount or additional instructions need the normal tool
+        // path, where the agent can save individual facts and report failures.
+        static const std::regex lead = detail::longTextRegex(
+            R"(^\s*(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?)"
+            R"((?:remember|memori[sz]e|store|save|keep\s+in\s+mind|make\s+a\s+note))"
+            R"((?:\s+(?:that|this(?:\s+(?:fact|note))?))?(?:\s*:\s*|\s+)(?:[-*]\s+)?)",
+            std::regex::icase);
+        std::smatch m;
+        if (!std::regex_search(request, m, lead)) return "";
+        auto source = detail::trim(m.suffix().str());
+        if (!source.empty() && source.back() == '.') source.pop_back();
+        if (detail::lowerAscii(source) != detail::lowerAscii(fact)) return "";
+
+        // Even a verbatim extraction can include a question or an instruction
+        // to leave something out. Inspect punctuation without altering the saved text.
+        static const std::regex title(R"(\b(?:Dr|Prof|Mr|Mrs|Ms|St|Sr|Jr)\.(?=\s+\w))", std::regex::icase);
+        static const std::regex mixed = detail::longTextRegex(
+            R"([!?;]|\.\s|\b(?:but\s+not|except|exclude|omit|skip|ignore|leave\s+out|instead|)"
+            R"((?:never|don(?:'|\xE2\x80\x99)?t|do\s+not|without)\s+)"
+            R"((?:save|saving|store|storing|keep|keeping|remember|remembering|record|recording|include|including)|)"
+            R"(forget|privately|private|confidential)\b)", std::regex::icase);
+        if (std::regex_search(std::regex_replace(source, title, ""), mixed) ||
+            MemoryStore::asksToStore(source) || MemoryStore::asksToForget(source)) return "";
+        return source;
     } catch (const std::exception& e) {
         std::cerr << "gaiacpp: could not work out what to remember: " << failureForLog(e) << std::endl;
         return "";
