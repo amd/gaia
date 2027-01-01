@@ -956,9 +956,10 @@ def _already_listed(
     *shipped* False skips ``MODELS``, which holds models the lists don't offer too.
     """
     from gaia.llm.lemonade_client import (
+        DEFAULT_MODEL_LADDER,
         MODELS,
+        OPTIONAL_CHAT_MODELS,
         _model_ids_match,
-        find_model_requirement,
     )
 
     for req in MODELS.values() if shipped else ():
@@ -991,15 +992,18 @@ def _already_listed(
             and repo == report["repo"].lower()
             and variant == report["quant"].lower()
         )
-        # Only refuse entries the user can actually pick (downloaded or known
-        # to GAIA); Lemonade's show_all catalog also lists hidden built-ins.
+        # Only refuse entries the user can actually pick (downloaded or offered
+        # in GAIA's model lists); MODELS also holds legacy entries that stay
+        # hidden until downloaded, and show_all includes Lemonade built-ins.
+        offered = any(
+            _model_ids_match(listed, o)
+            for o in (*DEFAULT_MODEL_LADDER, *OPTIONAL_CHAT_MODELS)
+        )
         if (
             theirs
             and same_model
             and not _model_ids_match(listed, report["model_id"])
-            and (
-                bool(m.get("downloaded")) or find_model_requirement(listed) is not None
-            )
+            and (bool(m.get("downloaded")) or offered)
         ):
             return (
                 f"Lemonade already offers this model as {listed}, so it "

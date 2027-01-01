@@ -693,15 +693,17 @@ def test_a_checkpoint_lemonade_lists_under_another_name_is_refused(web, config_f
 
 
 def test_a_hidden_lemonade_entry_is_not_a_dead_end_refusal(web, config_file):
-    # show_all=true includes models neither downloaded nor listed by GAIA.
-    catalog = [
-        {
-            "id": "Hidden-Tiny-GGUF",
-            "checkpoint": "unsloth/Tiny-GGUF:Q4_K_M",
-            "downloaded": False,
-        }
-    ]
-    assert _inspect(catalog=catalog)["ok"] is True
+    # show_all=true includes models neither downloaded nor offered by GAIA's
+    # model lists, including legacy entries kept in MODELS (e.g. Qwen3-VL-4B).
+    for listed_id in ("Hidden-Tiny-GGUF", "Qwen3-VL-4B-Instruct-GGUF"):
+        catalog = [
+            {
+                "id": listed_id,
+                "checkpoint": "unsloth/Tiny-GGUF:Q4_K_M",
+                "downloaded": False,
+            }
+        ]
+        assert _inspect(catalog=catalog)["ok"] is True
 
 
 def test_a_genuinely_new_checkpoint_still_passes_with_catalog(web, config_file):
