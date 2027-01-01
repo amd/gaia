@@ -120,7 +120,6 @@ def test_a_malformed_address_does_not_hide_the_agents(address, monkeypatch, caps
     captured = capsys.readouterr()
     assert "Model server: unknown (the Lemonade address isn't valid." in captured.out
     assert "LEMONADE_BASE_URL" in captured.out
-    assert "gaia lemonade status" in captured.out
     assert "gaia: stopped" in captured.out
     assert "hunter2" not in captured.out + captured.err
 

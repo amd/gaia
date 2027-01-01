@@ -9834,7 +9834,7 @@ def _print_model_server_status() -> None:
             # The parser's own message can quote part of a password.
             print(
                 "Model server: unknown (the Lemonade address isn't valid. Check "
-                "LEMONADE_BASE_URL, or run `gaia lemonade status`)"
+                "LEMONADE_BASE_URL)"
             )
             return
         if _lemonade_answers():
