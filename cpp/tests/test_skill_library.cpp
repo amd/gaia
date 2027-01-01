@@ -1027,9 +1027,23 @@ TEST(SkillLibraryTest, ListSkillsChecksTheCurrentInternetAndAttendanceSettings) 
         EXPECT_NE(note().find(expected), std::string::npos);
         options.internetOff->store(true);
         EXPECT_TRUE(note().empty());
-        EXPECT_EQ(reg.executeTool("search_skill_hub", json::object()).value("status", ""), "error");
+        const auto offline = reg.executeTool("search_skill_hub", json::object());
+        EXPECT_EQ(offline.value("status", ""), "error");
+        EXPECT_FALSE(offline.value("executed", true));
+        EXPECT_NE(offline.value("error", "").find("Turn it on"), std::string::npos);
+        lib.setAppGuidance(true);
+        for (bool compact : {false, true}) {
+            lib.setCompact(compact);
+            EXPECT_NE(note().find("installed skills only"), std::string::npos);
+            EXPECT_NE(note().find("Settings > Abilities > Skills > Add skills"), std::string::npos);
+            EXPECT_EQ(note().find("search_skill_hub"), std::string::npos);
+        }
+        lib.setCompact(false);
         options.internetOff->store(false);
         unattended = true;
+        EXPECT_NE(note().find("Add skills"), std::string::npos);
+        EXPECT_EQ(note().find("search_skill_hub"), std::string::npos);
+        lib.setAppGuidance(false);
         EXPECT_TRUE(note().empty());
         EXPECT_EQ(reg.executeTool("search_skill_hub", json::object()).value("status", ""), "error");
         unattended = false;

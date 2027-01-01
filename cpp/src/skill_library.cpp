@@ -1640,16 +1640,12 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
         json out = {{"status", "success"}, {"skills", items}, {"failed", failures_}, {"shadowed", shadowed_}};
         std::string note;
         // The Internet switch and whether someone can answer may change between turns.
-        if (const auto search = searchInstruction(*registry_); !search.empty()) {
-            if (compact_) {
-                if (appGuidance_) {
-                    note = "This list covers installed skills only. If the user wants another one, point them to "
-                           "Settings > Abilities > Skills > Add skills in the GAIA desktop app.";
-                }
-            } else {
-                note = "These are only the installed skills. If the user wants one that isn't here, or asks what else "
-                       "is available, " + search + " before answering. An empty query lists every published skill.";
-            }
+        if (const auto search = compact_ ? std::string{} : searchInstruction(*registry_); !search.empty()) {
+            note = "These are only the installed skills. If the user wants one that isn't here, or asks what else "
+                   "is available, " + search + " before answering. An empty query lists every published skill.";
+        } else if (appGuidance_) {
+            note = "This list covers installed skills only. If the user wants another one, point them to "
+                   "Settings > Abilities > Skills > Add skills in the GAIA desktop app.";
         }
         // The instructions are a tool result, which a cleared or trimmed history no longer holds.
         if (anyOpened) {

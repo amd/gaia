@@ -1734,8 +1734,10 @@ void GaiaAgent::registerTools() {
         }
         // The Python service also checks this at execution time. Check it here
         // so the installed list and tool search can avoid suggesting a refused call.
-        if (tool.name == "search_skill_hub" && !webAvailable()) {
-            return json{{"status", "error"}, {"error", "Internet access is off for this chat."}};
+        if ((tool.name == "search_skill_hub" || tool.name == "install_skill") && !webAvailable()) {
+            return json{{"status", "error"},
+                        {"error", "Internet access is off for this chat. Turn it on to search for or install skills."},
+                        {"executed", false}};
         }
         if ((modifiesSkillLibrary(tool.name) || tool.name == "search_skill_hub") &&
             unattendedCheck_ && unattendedCheck_()) {
@@ -4260,6 +4262,9 @@ std::string GaiaAgent::toolHints(const std::vector<Message>& priorTurns) const {
     if (fastMode() || heldBackTools_.empty() || !hasToolDiscovery()) return {};
     std::vector<std::string> reachable;
     for (const auto& name : heldBackTools_) {
+        if (name == "search_skill_hub" &&
+            (config().compactFeatures() || SkillLibrary::searchInstruction(tools()).empty())) continue;
+        if (modifiesSkillLibrary(name) && !tools().canSuggestTool(name, json::object())) continue;
         if (!tools().isListed(name) && featureAvailable(name)) reachable.push_back(name);
     }
     const std::string request = history_summary::userWords(turnRequest());
