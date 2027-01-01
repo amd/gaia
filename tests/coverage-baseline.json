@@ -18,13 +18,13 @@
       }
     },
     "jest": {
-      "commit": "5a8ddf125c0f212d9a2cc9a75b0eb6eb0bb888c8",
-      "run_id": 51599219027,
+      "commit": "5b337123cfc3ba7e5e60db6189e572697b93b352",
+      "run_id": 53198147242,
       "areas": {
         "webui/electron": {
-          "percent": 71.41,
-          "lines": 5484,
-          "covered": 3916
+          "percent": 71.72,
+          "lines": 5584,
+          "covered": 4005
         }
       }
     },
