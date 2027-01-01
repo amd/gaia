@@ -1133,6 +1133,18 @@ TEST(MemoryStoreTest, ARepeatedAmountBelongsToItsOwnClauseAndOnlyRestoresNewRepl
     check(salary, "My salary is $95,000. That isn’t my salary.", false);
     check(salary, "My salary is $95,000. That’s not my salary.", false);
     check(salary, "My salary is $95,000. That isn't my salary anymore.", false);
+    check(salary, "My salary is $95,000. That isn't my salary, it's $99,000.", false);
+    check(salary, "My salary is $95,000. That isn't my salary, can you recalculate?", false);
+    check(salary, "My salary is $95,000. That isn't my salary?", true);
+    check(salary, "My salary is $95,000. That is not my salary now.", false);
+    check(salary, "My salary is $95,000. That isn't my salary any more.", false);
+    check(salary, "My salary is $95,000. This isn't my salary any longer, I earn more.", false);
+    check(salary, "My salary is $95,000. That wasn't my salary after all.", false);
+    check(salary, "My salary is $95,000. It isn't my salary per year now.", false);
+    check(salary, "My salary is $95,000. That isn't my salary a month now.", true);
+    check(salary, "My salary is $95,000. That isn't my brother's salary, it's $99,000.", true);
+    check(salary, "My salary is $95,000. That isn't my base salary now.", true);
+    check(salary, "My salary is $95,000. That's not my salary target, it's my current pay.", true);
     check(salary, "My salary is $95,000. That isn't my salary per year.", false);
     check(salary, "My salary is $95,000. That isn't my salary annually.", false);
     check(salary, "My salary is $95,000. That isn't my salary a month.", true);

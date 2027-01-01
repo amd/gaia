@@ -1732,7 +1732,7 @@ private:
         static const std::regex owner(R"(^(?:the\s+)?user's\s+)");
         static const std::regex earnings(R"(^(?:(?:the\s+)?user\s+earns|i\s+(?:now|currently|actually)\s+earn)\s+)");
         static const std::regex deniesEarnings(R"(^i\s+(?:do\s+not|don't|no\s+longer)\s+earn\s+)");
-        static const std::regex negative(R"(\b(is|are)n't\s+)");
+        static const std::regex negative(R"(\b(is|are|was)n't\s+)");
         auto words = std::regex_replace(straightApostrophes(text), moneyPattern(), "#");
         words = std::regex_replace(detail::trimAllSpace(words), lead, "");
         words = detail::lowerAscii(detail::trimAllSpace(std::regex_replace(words, savePrefix(), "")));
@@ -1833,15 +1833,18 @@ private:
             R"(i\s+got\s+(?:that|it)\s+wrong|(?:that|it)\s+was\s+(?:just\s+)?an\s+example)\b)",
             std::regex::icase);
         if (std::regex_search(part, withdrawal)) return true;
+        // The correction can continue with a replacement after a comma.
+        // Keep the complete subject and any pay period before that boundary.
         static const std::regex denial = detail::longTextRegex(
-            R"(^\s*(?:it|that|this)(?:\s+(?:is|was)|'s)\s+not\s+(?:my|our)\s+(.{1,96}?))"
-            R"((?:\s+anymore)?)",
+            R"(^\s*(?:it|that|this)(?:\s+(?:is|was)|'s)\s+not\s+(?:my|our)\s+([^,;]{1,96}?))"
+            R"((?:\s+(?:any\s*more|any\s+longer|now|after\s+all))?\s*(?:[,;]|$))",
             std::regex::icase);
         const auto words = amountStatement(part);
         const auto value = fact.statement.find('#');
         if (value == std::string::npos || value == 0) return false;
         std::smatch denied, saved;
-        if (std::regex_match(words, denied, denial) && !asks(part)) {
+        // A separate question after the comma does not undo a correction.
+        if (std::regex_search(words, denied, denial) && !asks(denied.str())) {
             // "That isn't my salary" can retract an annual salary without
             // repeating the period. "My brother's salary" is a different subject.
             if (!std::regex_search(fact.statement, saved, privateAssignment())) return false;
