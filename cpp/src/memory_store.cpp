@@ -1723,19 +1723,23 @@ private:
         return request;
     }
 
-    // When the amount matches, still compare the whole statement. Word
-    // overlap loses "not" and cannot distinguish my salary from a friend's.
+    // Keep the owner and assertion intact while normalizing how a saved fact refers to the speaker.
     static std::string amountStatement(const std::string& text) {
         static const std::regex lead = detail::longTextRegex(
-            R"(^(?:actually|in fact|for reference)\s*,?\s+)", std::regex::icase);
-        auto words = std::regex_replace(text, moneyPattern(), "#");
+            R"(^(?:(?:hi|hello|hey)(?:,?\s+(?:gaia|there))?|so|actually|in fact|for reference)\s*,?\s+)",
+            std::regex::icase);
+        static const std::regex owner(R"(^(?:the\s+)?user's\s+)");
+        auto words = std::regex_replace(straightApostrophes(text), moneyPattern(), "#");
         words = std::regex_replace(detail::trimAllSpace(words), lead, "");
         words = detail::lowerAscii(detail::trimAllSpace(std::regex_replace(words, savePrefix(), "")));
         if (!words.empty() && (words.back() == '.' || words.back() == '!')) words.pop_back();
-        return words;
+        return std::regex_replace(words, owner, "my ");
     }
 
-    static bool restatesAmount(const Fact& fact, const std::string& part) {
+    static constexpr const char* kAmountValue =
+        R"((?:(?:now|currently)\s+)?#(?:\s+(?:now|annually|yearly|monthly|(?:a|per)\s+(?:year|month)))?)";
+
+    static bool restatesAmountClause(const Fact& fact, const std::string& part) {
         const auto amounts = currencyAmounts(part);
         if (amounts.size() != 1 || !amounts.count(fact.amount)) return false;
         const auto words = amountStatement(part);
@@ -1749,10 +1753,39 @@ private:
         // A question about the value ("my salary is $95000?") is not
         // a statement. A distinct request after the comma can be a question.
         static const std::regex ending = detail::longTextRegex(
-            R"((?:(?:now|currently)\s+)?#(?:\s+(?:now|annually|yearly|monthly|(?:a|per)\s+(?:year|month)))?)"
+            std::string(kAmountValue) +
             R"((?:,\s*(?:(?:can|could|would)\s+you\s+|let's\s+)?(?:please\s+)?(?:help\s+me\s+)?)"
             R"((?:plan|budget|calculate|estimate|prepare|make|create|draft|compare|work\s+out|set\s+up)\b[^\n]*)?)");
         return std::regex_match(words.cbegin() + value, words.cend(), ending);
+    }
+
+    static bool restatesAmount(const Fact& fact, const std::string& part) {
+        if (part.find_first_of("$£€") == std::string::npos) return false;
+        static const std::regex join = detail::longTextRegex(
+            R"((?:,\s*|\s)and\s+(?=(?:my|i)\b))", std::regex::icase);
+        std::smatch split;
+        if (!std::regex_search(part, split, join)) return restatesAmountClause(fact, part);
+        if (questionMark(part) || negatedText(part)) return false;
+
+        // "My rent is $95,000" cannot supply the amount for a different clause about salary.
+        const auto first = split.prefix().str();
+        const auto second = split.suffix().str();
+        const auto otherFact = [&](const std::string& words) {
+            static const std::regex value(kAmountValue);
+            std::smatch subject;
+            return std::regex_search(words, subject, privateAssignment()) &&
+                   std::regex_match(subject.suffix().first, subject.suffix().second, value) &&
+                   shared(fact, comparedStems(subject.str(1))).empty();
+        };
+        // Require an affirmative planning goal. "I want to take that back"
+        // or "I want to immediately retract that" must not restore a value.
+        static const std::regex goal = detail::longTextRegex(
+            R"(i(?:\s+(?:want|need|plan|hope)|'d\s+like)\s+to\s+)"
+            R"((?:buy|purchase|afford|rent|pay|invest|save|budget|plan|(?:make|create|build)\s+a\s+budget))"
+            R"((?:\s+(?!(?:if|whether|hypothetical|example|correct|retract|withdraw|forget|pretend|back)\b)[\w'-]+){0,20})");
+        const auto tail = amountStatement(second);
+        if (otherFact(tail) || std::regex_match(tail, goal)) return restatesAmountClause(fact, first);
+        return otherFact(amountStatement(first)) && restatesAmountClause(fact, second);
     }
 
     static void describe(Fact& fact) {
@@ -2988,6 +3021,35 @@ private:
     void noteStatement(Fact& fact, const ConversationTurn& turn, std::int64_t said) {
         TurnText text, plain;
         const auto parts = sentences(turn.content);
+        if (!fact.amount.empty()) {
+            // A later correction in the same message supersedes the amount.
+            // An independent amount such as rent does not replace a salary.
+            static const std::regex replacement = detail::longTextRegex(
+                R"(^\s*(?:correction|actually|sorry|wait|no)\s*[:,]?\s*(?=\$|£|€))", std::regex::icase);
+            bool stated = false;
+            for (const auto& part : parts) {
+                if (MemoryStore::asksToForget(part) || std::regex_match(part, privateRetraction()) ||
+                    correctsPrevious(part, "")) {
+                    stated = false;
+                } else if (restatesAmount(fact, part)) {
+                    stated = true;
+                } else if (stated) {
+                    const auto values = currencyAmounts(part);
+                    std::smatch corrected;
+                    if (std::regex_search(part, corrected, replacement)) {
+                        // A bare equivalent amount confirms the value. A denial or
+                        // other qualification after the number does not.
+                        auto value = detail::trimAllSpace(corrected.suffix().str());
+                        if (!value.empty() && (value.back() == '.' || value.back() == '!')) value.pop_back();
+                        stated = values.count(fact.amount) && std::regex_match(value, moneyPattern());
+                    } else if (!values.empty() && namesSubject(fact, comparedStems(part))) {
+                        stated = false;
+                    }
+                }
+            }
+            if (stated) fact.told->emplace_back(Position{said, turn.id}, fact.stems);
+            return;
+        }
         // A later withdrawal in the same message can be separated
         // from the answer by a newline or a courtesy. Statements
         // following that withdrawal can still supply a new value.
@@ -3064,12 +3126,6 @@ private:
             if (!fact.quoted && i + 1 < parts.size()) {
                 const auto next = forgetCommands(parts[i + 1]);
                 if (std::any_of(next.begin(), next.end(), refersToPrevious)) continue;
-            }
-            if (!fact.amount.empty()) {
-                if (!MemoryStore::asksToForget(parts[i]) && restatesAmount(fact, parts[i])) {
-                    fact.told->emplace_back(Position{said, turn.id}, fact.stems);
-                }
-                continue;
             }
             if (asks(parts[i])) continue;
             if (fact.quoted && fact.stems.size() >= 2) {

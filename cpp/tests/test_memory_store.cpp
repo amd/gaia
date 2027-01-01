@@ -1082,6 +1082,73 @@ TEST(MemoryStoreTest, GivingTheSameAmountAgainCanIncludeARequestOrTimePeriod) {
     }
 }
 
+TEST(MemoryStoreTest, ARepeatedAmountBelongsToItsOwnClauseAndOnlyRestoresNewReplies) {
+    const auto check = [](const std::string& saved, const std::string& prompt, bool restated) {
+        SCOPED_TRACE(saved);
+        SCOPED_TRACE(prompt);
+        MemoryStore store(":memory:");
+        const auto now = std::chrono::system_clock::now();
+        const auto before = now - std::chrono::minutes(5);
+        const auto after = now + std::chrono::minutes(5);
+        const std::string question = "What is my salary?";
+        const std::string answer = "Your salary is $95,000.";
+        const auto id = store.remember(saved);
+        store.storeTurn("a", "user", question, before, before);
+        store.storeTurn("a", "assistant", answer, before, before);
+        ASSERT_TRUE(store.forget(id, "a"));
+        store.storeTurn("a", "user", prompt, after, after);
+        store.storeTurn("a", "assistant", answer, after, after);
+        std::vector<Message> history{{MessageRole::USER, question}, {MessageRole::ASSISTANT, answer},
+                                     {MessageRole::USER, prompt}, {MessageRole::ASSISTANT, answer}};
+        store.filterForgottenHistory("a", history);
+        ASSERT_EQ(history.size(), 4u);
+        EXPECT_EQ(history[1].content.find("95,000"), std::string::npos);
+        if (restated) {
+            EXPECT_EQ(history[2].content, prompt);
+            EXPECT_EQ(history[3].content, answer);
+        } else {
+            EXPECT_EQ(history[3].content.find("95,000"), std::string::npos);
+        }
+    };
+
+    check("The user's salary is $95,000.", "Hello, my salary is $95000.", true);
+    check("User’s salary is $95,000.", "So, my salary is $95,000.", true);
+    for (const auto* prompt : {"My salary is $95,000.",
+                               "Hi, my salary is $95,000.",
+                               "My salary is $95,000 and my rent is $2,000.",
+                               "My salary is $95,000 and I want to buy a house.",
+                               "My salary is $95,000 and I need to make a budget.",
+                               "My salary is $95,000. My rent is $2,000.",
+                               "My salary is $95,000. Correction: $95000.00.",
+                               "My rent is $2,000 and my salary is $95,000.",
+                               "Hello, my salary is now $95000 per year, and my rent is $2,000 a month."}) {
+        check("User's salary is $95,000", prompt, true);
+        check("My salary is $95,000.", prompt, true);
+    }
+    for (const auto* prompt : {"Hi, my salary is not $95,000.",
+                               "Hello, my coworker's salary is $95,000.",
+                               "My salary is $2,000 and my rent is $95,000.",
+                               "My rent is $95,000 and my salary is $2,000.",
+                               "My salary is $95,000 and my salary is actually $97,000.",
+                               "My salary is $95,000 and my salary is $97,000.",
+                               "My salary is $95,000 and my rent is $2,000?",
+                               "If my salary is $95,000 and my rent is $2,000, can I afford it?",
+                               "My salary is $95,000 and I want to know if that's right.",
+                               "My salary is $95,000 and I want to take that back.",
+                               "My salary is $95,000 and I want to immediately retract that.",
+                               "My salary is $95,000 and I want to buy a house. I take that back.",
+                               "My salary is $95,000 and my rent is $2,000. Actually, my salary is $99,000.",
+                               "My salary is $95,000. I meant $99,000.",
+                               "Hello, my salary is $95,000. Correction: $99,000.",
+                               "My salary is $95,000. Correction: $95,000 is not my salary.",
+                               "My salary is $95,000. Correction: $95,000?",
+                               "My salary is $95,000. Actually, $99,000.",
+                               "My salary is $95,000 and I meant $97,000.",
+                               "My salary is $95,000 and I want to pretend this is real."}) {
+        check("User's salary is $95,000", prompt, false);
+    }
+}
+
 TEST(MemoryStoreTest, MentioningAnAmountInACorrectionDoesNotRestoreIt) {
     const std::string answer = "Your salary is $95,000.";
     for (const std::string prompt : {"My salary is $95,000, not really.",
