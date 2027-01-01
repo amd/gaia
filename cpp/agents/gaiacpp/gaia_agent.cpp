@@ -933,6 +933,9 @@ bool steersShellPrograms(std::string name) {
     return steering.count(name) > 0;
 }
 
+std::string normalizeQuotes(const std::string& text);
+bool opensQuotedPath(const std::string& s, size_t at);
+
 // Writing a reply and sending it are different requests. Keep an explicit
 // writing request out of the send approval flow. A later "send it" still
 // goes through the ordinary preview and confirmation in the mail skill.
@@ -947,27 +950,50 @@ std::optional<json> emailDraftRefusal(const json& args, const std::string& reque
     if (action != "reply_to_message" && action != "send_now" && action != "send_draft" &&
         action != "forward_message") return std::nullopt;
 
-    const auto words = detail::trimAllSpace(history_summary::userWords(request));
+    auto words = normalizeQuotes(detail::trimAllSpace(history_summary::userWords(request)));
+    // Ignore directions inside the proposed body. An apostrophe in "I'm"
+    // or "don't" does not open or close a quotation.
+    char quote = 0;
+    for (size_t i = 0; i < words.size(); ++i) {
+        const char c = words[i];
+        if (!quote) {
+            if (c != '`' && ((c != '"' && c != '\'') || !opensQuotedPath(words, i))) continue;
+            quote = c;
+        } else if (c == quote && (c != '\'' || i + 1 == words.size() ||
+                                  !std::isalnum(static_cast<unsigned char>(words[i + 1])))) {
+            quote = 0;
+        }
+        words[i] = '_';
+    }
+
+    // A restriction on forwarding the original still permits a new reply.
+    // A first-person statement such as "I don't send files" can be the body.
+    static const std::regex stop = detail::longTextRegex(
+        R"(\b(?:(i|we|say|saying|says|reads?)\s+)?(?:do\s+not|don'?t|never|without)\s+)"
+        R"((?:actually\s+)?(?:(send)|forward)(?:ing)?\b)",
+        std::regex::icase);
+    static const std::regex draftOnly = detail::longTextRegex(
+        R"(\b(?:draft\s+only(?=\s*(?:[.,;!?]|$))|(?:keep|leave|save)\s+(?:it|this|that|the\s+(?:reply|message|e-?mail))\s+)"
+        R"(as\s+(?:a\s+)?draft)\b)", std::regex::icase);
+    bool withdrawn = std::regex_search(words, draftOnly);
+    for (std::sregex_iterator it(words.begin(), words.end(), stop), end; it != end; ++it) {
+        if ((*it)[1].matched) continue;
+        if (action == "forward_message" || (*it)[2].matched) withdrawn = true;
+    }
+
     static const std::regex writing = detail::longTextRegex(
         R"(^(?:(?:okay|ok|yes|sure)[,.!]?\s+)?(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?)"
         R"((?:help\s+me\s+)?(?:write|draft|compose|prepare)\s+)"
         R"((?:(?!(?:and|then|send|forward|or)\b)[\w'-]+\s+){0,5}(?:reply|response|e-?mail|message)\b)",
         std::regex::icase);
-    std::smatch draft;
-    if (!std::regex_search(words, draft, writing)) return std::nullopt;
-    // A recipient or short description can precede "and send it". Only
-    // match a separate instruction about this message, before any quoted
-    // body or "say ...", "ask ..." or "tell ..." directions for the text.
     static const std::regex send = detail::longTextRegex(
-        R"(^(?:[ \t]+(?!(?:say|saying|tell|telling|ask|asking|include|including|reads?)\b))"
-        R"([\w'@+-]+(?:\.[\w'@+-]+)*){0,20})"
-        R"((?:[ \t]*[,.;!][ \t]*(?:(?:and|then)[ \t]+)?|[ \t]+(?:and|then)[ \t]+))"
-        R"((?:then[ \t]+)?(?:please[ \t]+)?(?:send|forward)\b)"
-        R"((?:[ \t]+(?:it|this|that|to|a[ \t]+copy|the[ \t]+(?:reply|response|e-?mail|draft|message))\b|[.!]?$))",
+        R"((?:[,.;!?\r\n]\s*|\b(?:and|then|also)\s+)(?:please\s+)?(?:send|forward)\b)"
+        R"((?:\s+(?:it|this|that|to|now|a\s+copy|the\s+(?:reply|response|e-?mail|draft|message))\b|[.!]?$))",
         std::regex::icase);
-    if (std::regex_search(draft.suffix().first, words.cend(), send)) return std::nullopt;
+    if (!withdrawn &&
+        (!std::regex_search(words, writing) || std::regex_search(words, send))) return std::nullopt;
     return json{{"status", "error"}, {"executed", false},
-                {"error", "The user asked to write a draft. Nothing was sent. Show the text in chat or use "
+                {"error", "Keep this as a draft. Nothing was sent. Show the text in chat or use "
                           "send-email/create_draft. For a reply pass reply_to_message_id and body."}};
 }
 
@@ -1785,9 +1811,6 @@ void GaiaAgent::registerTools() {
     toolRegistry().setPreCheck([this, ws, readStaysInside, shellFolder, shellScope](
                                    const ToolInfo& tool, const json& args) -> std::optional<json> {
         outsideFile_.reset();
-        if (tool.name == "run_skill_tool") {
-            if (auto refusal = emailDraftRefusal(args, turnRequest())) return refusal;
-        }
         if (browserPane_ &&
             (tool.name == "browser_click" || tool.name == "browser_type" || tool.name == "browser_upload")) {
             // Checked before the card: a yes could not make it work.
@@ -1809,6 +1832,9 @@ void GaiaAgent::registerTools() {
             if (const std::string why = site.empty() ? "" : browserPane_->frameRefusal(site); !why.empty()) {
                 return json{{"status", "error"}, {"error", why}, {"executed", false}};
             }
+        }
+        if (tool.name == "run_skill_tool") {
+            if (auto refusal = emailDraftRefusal(args, turnRequest())) return refusal;
         }
         if (tool.name == "review_skill_suggestion" && args.is_object() && args.contains("id") &&
             args["id"].is_string()) {
@@ -5422,7 +5448,6 @@ bool endsSentence(const std::string& text, size_t i) {
 }
 
 bool validDelimitedPath(const std::string& inner);
-bool opensQuotedPath(const std::string& s, size_t at);
 std::optional<std::string> extractPrecedingPath(const std::string& prose, size_t beforePos);
 
 // A fence holding one line that is only a path, such as `out/report.md` or `C:\My Docs\a.md`.
