@@ -31,6 +31,8 @@ from gaia.vlm import StructuredVLMExtractor
 extractor = StructuredVLMExtractor()
 ```
 
+Without `vlm_model`, it uses the model GAIA reads images with on this PC: the one picked under **Reading images**, else your `default_model` when it is a local model GAIA has tested for images, else `Gemma-4-E4B-it-GGUF`. A cloud model is used only when you pass it as `vlm_model` or save it with `gaia config set vision_model`, even if you chat on one. When chat runs on an NPU model that reads no images, it raises an error that says so, unless you pass `vlm_model`.
+
 ### Extract Key-Value Pairs
 
 Pull specific fields from an image (invoices, forms, receipts):

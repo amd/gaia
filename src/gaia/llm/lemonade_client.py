@@ -724,6 +724,26 @@ def resolve_default_vision_model(chat_model: Optional[str] = None) -> Optional[s
     return model if model in VISION_CHAT_MODELS else DEFAULT_MODEL_NAME
 
 
+def resolve_local_vision_model(chat_model: Optional[str] = None) -> Optional[str]:
+    """:func:`resolve_default_vision_model` for a caller that passed no model.
+
+    *chat_model* defaults to ``default_model``, not the model the apps reopen
+    on. Images go to a cloud model only when it is the saved ``vision_model``,
+    never because chat runs on one.
+    """
+    from gaia.config import GaiaConfig
+
+    default = resolve_default_chat_model()
+    picked = resolve_default_vision_model(chat_model or default)
+    if (
+        picked is None
+        or picked in VISION_CHAT_MODELS
+        or _model_ids_match(GaiaConfig.load().vision_model, picked)
+    ):
+        return picked
+    return default if default in VISION_CHAT_MODELS else DEFAULT_MODEL_NAME
+
+
 def _added_provider_has_vision(
     model_id: str, entry: Optional[Dict[str, Any]] = None
 ) -> bool:
