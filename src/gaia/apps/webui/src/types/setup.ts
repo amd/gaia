@@ -331,8 +331,8 @@ export interface SetupNpuStatus {
 export interface SetupPlan {
     /** `url` is null while GAIA's own server isn't running: it has no address yet. */
     /** `remote`: the server is on another PC, so nothing about it is "this PC". */
-    /** models_folder: the folder GAIA's own server keeps models in, when one was chosen. */
-    lemonade: { mode: 'gaia' | 'external'; url: string | null; reachable: boolean; remote?: boolean; models_folder?: string | null };
+    /** models_folder: the folder GAIA's own server keeps models in, when one was chosen; `models_folder_missing`: it isn't there now, as with an unplugged drive. */
+    lemonade: { mode: 'gaia' | 'external'; url: string | null; reachable: boolean; remote?: boolean; models_folder?: string | null; models_folder_missing?: boolean };
     chat_model: { id: string; user_set: boolean; size_gb: number | null; downloaded: boolean | null };
     recommended_model: string | null;
     /** Backends GAIA hasn't tested, and their models, are offered. */

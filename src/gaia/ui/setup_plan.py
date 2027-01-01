@@ -69,7 +69,10 @@ def _lemonade() -> Dict[str, Any]:
     if not external:
         from gaia.config import GaiaConfig
 
-        lemonade["models_folder"] = GaiaConfig.load().lemonade_models_dir
+        folder = GaiaConfig.load().lemonade_models_dir
+        lemonade["models_folder"] = folder
+        # Lemonade starts without it and only lists no models.
+        lemonade["models_folder_missing"] = bool(folder) and not os.path.isdir(folder)
     return lemonade
 
 

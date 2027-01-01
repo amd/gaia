@@ -3366,6 +3366,7 @@ const messages: Messages = {
     'setup.modelsFolder.browse': "Elegir carpeta…",
     'setup.modelsFolder.use': "Usar esta carpeta",
     'setup.modelsFolder.using': "GAIA guarda sus modelos en",
+    'setup.modelsFolder.missing': "GAIA no encuentra esta carpeta. Si está en una unidad, vuelve a conectarla, luego vuelve a la carpeta habitual y elige esta de nuevo.",
     'setup.modelsFolder.reset': "Volver a la carpeta habitual",
     'setup.offer.otherServerNote': "Ingresa la dirección de tu Lemonade Server, con su puerto, y su clave de API si la necesita. Si tiene una clave de administrador aparte, ingresa esa.",
     'setup.offer.connect': "Conectar",

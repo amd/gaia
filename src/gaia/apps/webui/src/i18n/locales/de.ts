@@ -5811,6 +5811,7 @@ const messages: Messages = {
     'setup.modelsFolder.browse': 'Ordner wählen…',
     'setup.modelsFolder.use': 'Diesen Ordner verwenden',
     'setup.modelsFolder.using': 'GAIA speichert seine Modelle in',
+    'setup.modelsFolder.missing': 'GAIA findet diesen Ordner nicht. Falls er auf einem Laufwerk liegt, schließe es wieder an, kehre dann zum üblichen Ordner zurück und wähle diesen hier erneut.',
     'setup.modelsFolder.reset': 'Zum üblichen Ordner zurückkehren',
 
     // Declined writes

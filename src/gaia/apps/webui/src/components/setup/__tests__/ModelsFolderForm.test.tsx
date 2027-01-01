@@ -58,6 +58,24 @@ describe('ModelsFolderForm', () => {
         fireEvent.click(screen.getByRole('button', { name: /Go back to the usual folder/ }));
         await waitFor(() => expect(onChanged).toHaveBeenCalled());
         expect(choose).toHaveBeenCalledWith(null);
+        expect(screen.getByRole('textbox', { name: 'Models folder' })).toHaveValue(HUB);
+    });
+
+    it('goes straight from one chosen folder to another', async () => {
+        const choose = vi.spyOn(api, 'chooseSetupModelsFolder').mockResolvedValue({} as never);
+        const onChanged = openForm(HUB);
+        fireEvent.change(screen.getByRole('textbox', { name: 'Models folder' }), { target: { value: 'E:\\models' } });
+        fireEvent.click(screen.getByRole('button', { name: /Use this folder/ }));
+        await waitFor(() => expect(onChanged).toHaveBeenCalled());
+        expect(choose.mock.calls).toEqual([['E:\\models']]);
+    });
+
+    it('says when the chosen folder is gone and what to do', () => {
+        const { rerender } = render(<ModelsFolderForm folder={HUB} onChanged={vi.fn()} />);
+        expect(screen.queryByRole('alert')).toBeNull();
+        rerender(<ModelsFolderForm folder={HUB} missing onChanged={vi.fn()} />);
+        expect(screen.getByRole('alert')).toHaveTextContent(/can't find this folder.*plug it back in, then go back to the usual folder and choose this one again/);
+        expect(screen.getByRole('button', { name: /Go back to the usual folder/ })).toBeEnabled();
     });
 
     it('offers the folder picker only in the desktop app', async () => {

@@ -3412,6 +3412,7 @@ const messages: Messages = {
     'setup.modelsFolder.browse': "اختر مجلدًا…",
     'setup.modelsFolder.use': "استخدم هذا المجلد",
     'setup.modelsFolder.using': "يحفظ GAIA نماذجه في",
+    'setup.modelsFolder.missing': "لا يستطيع GAIA العثور على هذا المجلد. إذا كان على قرص، فأعد توصيله، ثم ارجع إلى المجلد المعتاد واختر هذا المجلد من جديد.",
     'setup.modelsFolder.reset': "ارجع إلى المجلد المعتاد",
     'setup.offer.otherServerNote': "أدخل عنوان Lemonade Server مع المنفذ، ومفتاح API إن كان يحتاج إليه. إن كان له مفتاح مسؤول منفصل، فأدخل ذلك المفتاح.",
     'setup.offer.connect': "اتصال",

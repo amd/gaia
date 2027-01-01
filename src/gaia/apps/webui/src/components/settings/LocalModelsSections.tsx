@@ -304,7 +304,7 @@ export function LocalModelsSections({ downloadsSlot }: { downloadsSlot?: HTMLEle
                     )}
                     {plan?.lemonade.mode === 'external' && <p className="settings-hint">{t('settings.models.folderOwnServer')}</p>}
                     {plan?.lemonade.mode === 'gaia' && plan.lemonade.reachable && (
-                        <ModelsFolderForm folder={plan.lemonade.models_folder ?? null} onChanged={folderChanged} />
+                        <ModelsFolderForm folder={plan.lemonade.models_folder ?? null} missing={plan.lemonade.models_folder_missing} onChanged={folderChanged} />
                     )}
                     {notice?.ok && <p className="settings-ok" role="status">{notice.text}</p>}
                     {notice && !notice.ok && <ErrorNotice message={notice.text} />}

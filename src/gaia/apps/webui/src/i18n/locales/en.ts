@@ -3414,6 +3414,7 @@ export const enMessages = {
     'setup.modelsFolder.browse': "Choose folder…",
     'setup.modelsFolder.use': "Use this folder",
     'setup.modelsFolder.using': "GAIA keeps its models in",
+    'setup.modelsFolder.missing': "GAIA can't find this folder. If it's on a drive, plug it back in, then go back to the usual folder and choose this one again.",
     'setup.modelsFolder.reset': "Go back to the usual folder",
     'setup.offer.otherServerNote': "Enter your Lemonade Server's address, with its port, and its API key if it needs one. If it has a separate admin key, enter that one.",
     'setup.offer.connect': "Connect",

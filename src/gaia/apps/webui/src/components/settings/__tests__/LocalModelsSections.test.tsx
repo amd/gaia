@@ -70,6 +70,13 @@ describe('Settings > Models on this PC', () => {
         expect(row('Qwen3.6-35B-A3B')).not.toHaveAccessibleName(/On this PC/);
     });
 
+    it('says when the chosen models folder is gone', async () => {
+        const gone = AFTER_SETUP();
+        mocked.getSetupPlan.mockResolvedValue({ ...gone, lemonade: { ...gone.lemonade, models_folder: 'E:\\models', models_folder_missing: true } });
+        render(<LocalModelsSections />);
+        expect(await screen.findByText(/can't find this folder/)).toBeInTheDocument();
+    });
+
     it("says GAIA can't change the folder of the user's own server", async () => {
         const own = AFTER_SETUP();
         mocked.getSetupPlan.mockResolvedValue({ ...own, lemonade: { ...own.lemonade, mode: 'external' } });

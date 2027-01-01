@@ -190,6 +190,10 @@ empty. You can't change the folder while setup is running or a model you chose i
 setup or Settings is downloading. The voice model, which downloads the first time
 GAIA reads aloud, doesn't block the change, so let it finish first.
 
+If the chosen folder is gone, for example because its drive is unplugged, the form
+says so. Plug the drive back in, choose **Go back to the usual folder**, then choose
+your folder again. GAIA finds the models in it without downloading them again.
+
 This applies to GAIA's own Lemonade only: a Lemonade you run keeps its own
 `models_dir`. The folder you choose here wins over the `HF_HUB_CACHE` and
 `HF_HOME` environment variables.

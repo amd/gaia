@@ -729,6 +729,7 @@ def test_gaias_own_not_running_never_asks_the_default_port(
         "reachable": False,
         "remote": False,
         "models_folder": None,
+        "models_folder_missing": False,
     }
     assert plan["chat_model"]["downloaded"] is None
     assert plan["decided_after_server"] is True
@@ -902,6 +903,23 @@ def test_a_models_folder_is_used_and_the_new_plan_returned(
     assert r.status_code == 200
     assert chosen == ["D:/hf/hub"]
     assert DEFAULT_MODEL_NAME in _plan_ids(r.json())
+
+
+def test_the_plan_says_when_the_chosen_folder_is_gone(
+    client, running, lemonade_target, tmp_path
+):
+    from gaia.config import GaiaConfig
+
+    running(BIG_GPU)
+    lemonade_target("gaia")
+    folder = tmp_path / "drive" / "models"
+    GaiaConfig.save_keys({"lemonade_models_dir": str(folder)})
+    lemonade = client.get("/api/setup/plan").json()["lemonade"]
+    assert lemonade["models_folder"] == str(folder)
+    assert lemonade["models_folder_missing"] is True
+    folder.mkdir(parents=True)
+    lemonade = client.get("/api/setup/plan").json()["lemonade"]
+    assert lemonade["models_folder_missing"] is False
 
 
 @pytest.mark.parametrize("busy", ["setup", "settings download"])
