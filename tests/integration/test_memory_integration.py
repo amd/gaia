@@ -23,6 +23,7 @@ import numpy as np
 import pytest
 
 from gaia.agents.base.memory_store import (
+    _SCHEMA_VERSION,
     CONFIDENCE_BUMP_PER_RECALL,
     MemoryStore,
 )
@@ -1378,7 +1379,21 @@ class TestSchemaMigration:
                 "SELECT version FROM schema_version ORDER BY version DESC LIMIT 1"
             )
             version = cursor.fetchone()[0]
-        assert version == 9
+        assert version == _SCHEMA_VERSION
+
+    def test_request_time_is_optional_for_existing_writers(self, memory_store):
+        """A turn without a separate request time keeps its completion time."""
+        session = str(uuid.uuid4())
+        memory_store.store_turn(session, "user", "Astrolabe instructions")
+        with memory_store._lock:
+            ended, asked = memory_store._conn.execute(
+                "SELECT timestamp, asked_at FROM conversations WHERE session_id = ?",
+                (session,),
+            ).fetchone()
+        assert asked is None
+        result = memory_store.search_conversations("Astrolabe")[0]
+        assert result["timestamp"] == ended
+        assert "asked_at" not in result
 
     def test_embedding_column_exists(self, memory_store):
         """The embedding BLOB column exists in the knowledge table."""

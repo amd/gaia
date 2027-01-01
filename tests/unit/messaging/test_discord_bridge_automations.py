@@ -481,3 +481,82 @@ def test_a_watched_repository_that_is_gone_is_said_plainly(monkeypatch):
     monkeypatch.setattr(httpx, "get", get)
     with pytest.raises(RuntimeError, match="renamed, deleted or made private"):
         github_watch._fetch("https://api.github.com/repos/a/b/issues", {}, None)
+
+
+def _serve_github(monkeypatch, issues, on_request=lambda: None):
+    """Serve *issues*, newest first, in linked pages the way GitHub does."""
+    import httpx
+
+    requests = []
+
+    def get(url, params=None, headers=None, **_kwargs):
+        request = httpx.Request("GET", url, params=params, headers=headers)
+        requests.append(request)
+        query = request.url.params
+        assert query["since"] == SINCE and query["per_page"] == "100"
+        assert (query["sort"], query["direction"]) == ("created", "desc")
+        assert request.headers["Authorization"] == "Bearer t"
+        if not request.url.path.endswith("/issues"):
+            return httpx.Response(200, json=[], request=request)
+        page = int(query.get("page", 1))
+        body = issues[(page - 1) * 100 : page * 100]
+        links = {}
+        if len(issues) > page * 100:
+            following = request.url.copy_set_param("page", page + 1)
+            links["link"] = f'<{following}>; rel="next"'
+        on_request()
+        return httpx.Response(200, json=body, headers=links, request=request)
+
+    monkeypatch.setattr(httpx, "get", get)
+    return requests
+
+
+def _poll_since(posted):
+    github_watch.add("amd/gaia", ["kovtcharov"])
+    watches = github_watch.load()
+    watches[0].since = SINCE
+    github_watch.save(watches)
+    github_watch.Poller(posted.append, token=lambda: "t", clock=lambda: 2e9).poll()
+
+
+def test_activity_past_the_first_page_is_reported(monkeypatch):
+    issues = [_issue(i, i, "kovtcharov", AFTER) for i in range(1, 251)]
+    issues[-1] = _issue(999, 999, "alice", AFTER, pr=True)
+    requests = _serve_github(monkeypatch, issues)
+    posted = []
+    _poll_since(posted)
+    assert len(posted) == 1 and "alice" in posted[0] and "#999" in posted[0]
+    assert len(requests) == 5, "three pages of issues, one of each comment list"
+
+
+def test_an_item_pushed_onto_the_next_page_is_reported_once(monkeypatch):
+    issues = [_issue(i, i, "kovtcharov", AFTER) for i in range(1, 151)]
+    issues[99] = _issue(999, 999, "alice", AFTER)
+    pushed = []
+
+    def something_new_arrives():
+        if not pushed:
+            pushed.append(1)
+            issues.insert(0, _issue(1000, 1000, "kovtcharov", AFTER))
+
+    _serve_github(monkeypatch, issues, something_new_arrives)
+    posted = []
+    _poll_since(posted)
+    assert len(posted) == 1 and posted[0].count("alice") == 1
+
+
+@pytest.mark.parametrize("oldest_read, told", [(AFTER, True), (BEFORE, False)])
+def test_the_user_is_told_when_a_check_could_not_read_everything(
+    monkeypatch, oldest_read, told
+):
+    cap = github_watch.MAX_FETCHED
+    issues = [_issue(i, i, "kovtcharov", AFTER) for i in range(1, cap + 101)]
+    issues[cap - 1] = _issue(cap, cap, "kovtcharov", oldest_read)
+    requests = _serve_github(monkeypatch, issues)
+    posted = []
+    _poll_since(posted)
+    assert len(requests) == cap // 100 + 2
+    assert len(posted) == int(told)
+    if told:
+        assert "couldn't read all of it" in posted[0]
+        assert "https://github.com/amd/gaia" in posted[0]

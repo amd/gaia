@@ -19,6 +19,7 @@ import queue
 import re
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import threading
@@ -282,6 +283,44 @@ def embedded_lemonade_log_path(base_url: Optional[str] = None) -> Optional[Path]
         return None
     state_path = _selected_embedded_state_path()
     return state_path.with_name("lemond.log") if state_path is not None else None
+
+
+def _server_log_size(base_url: str) -> Optional[int]:
+    """Bytes before this load, or None if we can't identify the new lines."""
+    try:
+        path = embedded_lemonade_log_path(base_url)
+        if path is None:
+            return None
+        # is_file() can hide an access error. Only a missing file is a new log.
+        try:
+            info = path.stat()
+        except FileNotFoundError as exc:
+            log.debug("No Lemonade log yet at load start: %s", exc)
+            return 0
+        return info.st_size if stat.S_ISREG(info.st_mode) else None
+    except OSError as exc:
+        log.warning("Could not check the Lemonade log before loading: %s", exc)
+        return None
+
+
+def _server_log_since(base_url: str, start: Optional[int]) -> str:
+    """What GAIA's own server logged after byte *start* (its last 256 KB)."""
+    if start is None:
+        return ""
+    try:
+        path = embedded_lemonade_log_path(base_url)
+        if path is None or not stat.S_ISREG(path.stat().st_mode):
+            return ""
+        with path.open("rb") as f:
+            size = f.seek(0, os.SEEK_END)
+            if size < start:  # rotated since
+                start = 0
+            length = min(size - start, 256 * 1024)
+            f.seek(size - length)
+            return f.read(length).decode("utf-8", errors="replace")
+    except OSError as exc:
+        log.warning("Could not read the Lemonade log after loading failed: %s", exc)
+        return ""
 
 
 def lemonade_log_hint(base_url: Optional[str] = None) -> str:
@@ -1148,6 +1187,10 @@ GPU_CTX_SIZE = 65536  # GPU/CPU — Gemma-4-E4B-it-GGUF (llama.cpp)
 NPU_CTX_SIZE = 32768  # NPU — FastFlowLM's default, for builds without memory figures
 NPU_BACKEND_INSTALL_TIMEOUT = 600  # seconds; the FastFlowLM release download
 
+# Match gaiacpp's kSmallestSharedWindow (cpp/agents/gaiacpp/gaia_setup.h).
+# Chat never resizes a model already loaded on a saved "Use mine" server.
+SMALLEST_SHARED_WINDOW = 8192
+
 # llama.cpp flags for a chat model. One slot meant every side request with its
 # own prompt (memory extraction, titles) first saved the conversation's cache to
 # host RAM — ~87s for a 30K-token Qwen3-30B context on a Radeon 8060S. A second
@@ -1189,6 +1232,15 @@ GPU_TOKEN_EMBD_ARGS = "--override-tensor token_embd=Vulkan0"
 #: Models whose per-layer token table is a single tensor larger than one Vulkan
 #: buffer may be (Qwen4's is 11.5 GB); llama-server can't start with it on the GPU.
 CPU_TOKEN_EMBD_MODELS = frozenset({"qwen4-35b-a3b-gguf"})
+
+#: How llama-server's log says a load ran out of memory.
+_OUT_OF_MEMORY_WORDS = (
+    "out of memory",
+    "failed to allocate",
+    "unable to allocate",
+    "cannot allocate memory",
+    "bad_alloc",
+)
 
 
 def with_gpu_token_embd(args: str) -> str:
@@ -2554,7 +2606,8 @@ def resolve_ctx_size(
     model on an NPU-profile machine still runs on llama.cpp. Without a model,
     the *device* profile (default: ``GaiaConfig.default_device``) decides.
 
-    ``GAIA_CTX_SIZE`` overrides either, on any device.
+    On a saved "Use mine" server automatic chat loads must fit the first turn.
+    An explicit size in Settings or ``GAIA_CTX_SIZE`` takes precedence.
     *base_url* is the Lemonade asked for this machine's memory.
     *keep_resident* False grows a window already loaded instead of keeping it
     (``fit_ctx_to_free_memory``), for a reload the user asked for in Settings.
@@ -2585,6 +2638,23 @@ def resolve_ctx_size(
                 "scales_with_memory": requirement.scales_with_memory,
                 "max_context_tokens": cap,
             }
+            # Setup and the next chat after an idle unload need the same window.
+            if (
+                not pinned
+                and ctx < SMALLEST_SHARED_WINDOW
+                and requirement.model_type in (ModelType.LLM, ModelType.VLM)
+            ):
+                from gaia.llm.lemonade_choice import (
+                    external_mode_active,
+                    is_users_server,
+                )
+
+                shared = (
+                    is_users_server(base_url) if base_url else external_mode_active()
+                )
+                if shared:
+                    ctx = SMALLEST_SHARED_WINDOW
+                    how += ", raised to the minimum for chat on your server"
             below = cap_below_floor(cap, requirement.min_ctx_size, model)
             if below and (model, cap) not in _CAP_BELOW_FLOOR_WARNED:
                 _CAP_BELOW_FLOOR_WARNED.add((model, cap))
@@ -3654,7 +3724,7 @@ def requested_thinking(
     """The thinking mode a request to a local *model_id* runs in.
 
     The caller's ``enable_thinking`` when it set one; else, for a model with that
-    switch, the caller's ``reasoning_effort`` ("off" is off, any other level on);
+    switch, the caller's ``reasoning_effort`` ("off" or "none" is off, other levels on);
     else GAIA's choice for the model (``ModelRequirement.thinking``); else None:
     the template's default. Sampling and the request both read this, so they
     cannot disagree.
@@ -3668,7 +3738,7 @@ def requested_thinking(
     effort = (chat_template_kwargs or {}).get("reasoning_effort")
     if isinstance(effort, str) and effort.strip():
         # Qwen4's template raises when the switch contradicts the effort.
-        return effort.strip().lower() != "off"
+        return effort.strip().lower() not in ("off", "none")
     return mr.thinking
 
 
@@ -8232,7 +8302,54 @@ class LemonadeClient:
         if backend is None:
             llamacpp = (info.get("recipes") or {}).get("llamacpp") or {}
             backend = llamacpp.get("default_backend")
-        return backend == "vulkan" and gpu_count(info.get("devices") or {}) == 1
+        if backend != "vulkan" or gpu_count(info.get("devices") or {}) != 1:
+            return False
+        blocked = self._gpu_access_problem()
+        if blocked:
+            self.log.warning(f"Chat models will run on the CPU, slowly. {blocked}")
+            return False
+        return True
+
+    def _gpu_access_problem(self) -> Optional[str]:
+        """Why this account can't open the GPU GAIA's own server here would use."""
+        from gaia.llm import gpu_linux
+
+        if self.is_users_server() or not _is_local_url(self.base_url):
+            return None
+        return gpu_linux.access_problem()
+
+    def _unusable_gpu_hint(
+        self, request_data: Dict[str, Any], error: Exception, log_start: Optional[int]
+    ) -> str:
+        """Says llama.cpp had no usable GPU for a failed load, or "" when it did.
+
+        Lemonade reports only "llama-server failed to start"; what llama-server
+        said is in the log GAIA's own server wrote after *log_start*.
+        """
+        if (request_data.get("llamacpp_backend") or "vulkan") != "vulkan":
+            return ""
+        blocked = self._gpu_access_problem()
+        if blocked:
+            said = f"{error}\n{_server_log_since(self.base_url, log_start)}".lower()
+            if any(words in said for words in _OUT_OF_MEMORY_WORDS):
+                return (
+                    " This PC ran out of memory loading it. Close other apps or pick "
+                    f"a smaller model. Models also run on the CPU here: {blocked}"
+                )
+            return (
+                f" {blocked} If it still fails after that, this PC may be short of "
+                f"memory. {lemonade_log_hint(self.base_url)}"
+            )
+        if GPU_TOKEN_EMBD_ARGS not in (request_data.get("llamacpp_args") or ""):
+            return ""
+        said = f"{error}\n{_server_log_since(self.base_url, log_start)}"
+        if "unknown buffer type" not in said.lower():
+            return ""
+        return (
+            " llama.cpp found no GPU it can use, though Lemonade lists one. Install "
+            "or update the GPU's Vulkan driver (on Linux, mesa-vulkan-drivers on "
+            "Ubuntu and Fedora, vulkan-radeon on Arch), then restart the PC."
+        )
 
     def _post_embedder_load(
         self,
@@ -12296,10 +12413,13 @@ class LemonadeClient:
         # type when Vulkan0 isn't exposed), and callers' explicit args stay as-is.
         if not users_args and gaia_chat_args:
             backend = request_data.get("llamacpp_backend") or saved_backend
+            tables_in_ram = (
+                model_name.lower().removeprefix("user.") in CPU_TOKEN_EMBD_MODELS
+            )
             if (
                 (backend is None or backend == "vulkan")
-                and model_name.lower().removeprefix("user.")
-                not in CPU_TOKEN_EMBD_MODELS
+                # With the GPU blocked, the check below is what warns about it.
+                and (not tables_in_ram or self._gpu_access_problem())
                 and self._token_tables_go_on_gpu(backend)
             ):
                 llamacpp_args = with_gpu_token_embd(llamacpp_args)
@@ -12329,6 +12449,7 @@ class LemonadeClient:
         noted = call_ledger.begin(
             "load", url=url, request=dict(request_data), timeout_s=timeout
         )
+        log_start = _server_log_size(self.base_url)
         try:
             if managed_embedder and request_data.get("llamacpp_backend") != "cpu":
                 response = self._post_embedder_load(
@@ -12471,6 +12592,12 @@ class LemonadeClient:
                         f"Failed to load {model_name}: {original_error}. "
                         f"{_embedder_on_cpu_remedy(model_name)}"
                     ) from e
+                gpu_hint = (
+                    self._unusable_gpu_hint(request_data, e, log_start)
+                    if self._is_cli_arg_load_error(e)
+                    or self._is_transient_load_error(e)
+                    else ""
+                )
                 if not isinstance(e, LemonadeAuthError) and self._is_cli_arg_load_error(
                     e
                 ):
@@ -12481,7 +12608,7 @@ class LemonadeClient:
                     message = (
                         f"Failed to load {model_name}: {original_error}."
                         f"{_load_args_hint(llamacpp_args, users_args)}"
-                        f"{_chosen_backend_hint(chosen_backend)}"
+                        f"{gpu_hint or _chosen_backend_hint(chosen_backend)}"
                         f"{engine_hint}"
                     )
                     _remember_crashed_load(
@@ -12494,12 +12621,14 @@ class LemonadeClient:
                     engine_hint = _untested_engine_hint(
                         recipe or self._known_recipe(model_name), model_name
                     )
-                    message = (
-                        f"Failed to load {model_name}: {original_error}. "
-                        f"{backend_crash_remedy(model_name)}"
+                    advice = gpu_hint or (
+                        f" {backend_crash_remedy(model_name)}"
                         f"{_load_args_hint(llamacpp_args, users_args)}"
                         f"{_chosen_backend_hint(chosen_backend)}"
-                        f"{engine_hint}"
+                    )
+                    message = (
+                        f"Failed to load {model_name}: {original_error}."
+                        f"{advice}{engine_hint}"
                     )
                     # Re-keyed: an embedder's CPU fallback changes the backend.
                     _remember_crashed_load(

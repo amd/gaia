@@ -9,7 +9,7 @@ import (
 	"github.com/amd/gaia/tui/internal/ui/theme"
 )
 
-// renderSplash is the first frame: GAIA's mascot and the name of what is
+// renderSplash is the first frame: GAIA's logo and the name of what is
 // starting. It holds for one render while Init's command opens the readiness
 // gate behind it, so the launch never opens on an empty terminal.
 //

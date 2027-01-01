@@ -468,6 +468,51 @@ TEST(DocumentIndexTest, LiteralSearchInAOneLineFileReturnsOnlyThePassageWithTheM
     }
 }
 
+TEST(DocumentIndexTest, ExactSearchFindsAPhraseThatWrapsAndSaysWhenTheWholeTextHasNone) {
+    TempDir d;
+    DocumentIndex idx;
+    ToolRegistry reg;
+    idx.registerTools(reg);
+    idx.indexFile(d.write("report.txt", "Reservoir B usable storage capacity: 18.4 million\n  gallons. Laboratory staff."));
+    const auto search = [&](const std::string& text, const std::string& file = "") {
+        return reg.executeTool("query_documents", {{"query", text}, {"literal", true}, {"file", file}});
+    };
+    for (const char* phrase : {"18.4 million gallons", "18.4 million\ngallons", "Million  Gallons"}) {
+        const auto found = search(phrase);
+        EXPECT_EQ(found["count"], 1) << phrase;
+        EXPECT_FALSE(found.contains("note")) << found;
+    }
+    EXPECT_NE(search("employees").value("note", "").find("All of the indexed text was searched"), std::string::npos);
+    EXPECT_EQ(search("employees", "other.txt")["status"], "error") << "no file was searched";
+    idx.indexFile(d.write("staff.txt", "The authority has 212 employees."));
+    const std::string oneFile = search("employees", "report.txt").value("note", "");
+    EXPECT_NE(oneFile.find("The other indexed files were not searched"), std::string::npos) << oneFile;
+    EXPECT_EQ(oneFile.find("don't state it"), std::string::npos) << oneFile;
+    EXPECT_EQ(search(" \n ")["status"], "error");
+}
+
+TEST(DocumentIndexTest, AFilteredLiteralMissDoesNotRuleOutTextInOtherFiles) {
+    TempDir d;
+    DocumentIndex idx;
+    ToolRegistry reg;
+    idx.registerTools(reg);
+    const auto report = d.write("report.txt", "Staffing is listed in the appendix.");
+    idx.indexFile(report);
+    idx.indexFile(d.write("appendix.txt", "There are 17 employees."));
+    const json query = {{"query", "employees"}, {"literal", true}};
+    for (const char* field : {"file", "exact_file"}) {
+        auto scoped = query;
+        scoped[field] = std::string(field) == "file" ? "report.txt" : report;
+        const auto miss = reg.executeTool("query_documents", scoped);
+        ASSERT_EQ(miss.at("count"), 0) << miss;
+        const auto note = miss.value("note", "");
+        EXPECT_NE(note.find("The other indexed files were not searched"), std::string::npos) << miss;
+        EXPECT_EQ(note.find("All of the indexed text"), std::string::npos) << miss;
+    }
+    const auto all = reg.executeTool("query_documents", query);
+    EXPECT_EQ(all.at("count"), 1) << all;
+}
+
 TEST(DocumentIndexTest, LiteralSearchPreservesOriginalTextAndNeverEmbedsQuery) {
     TempDir d;
     std::vector<std::string> embedded;
@@ -562,10 +607,38 @@ TEST(DocumentIndexTest, FolderDepthAndExactPathConstrainSearch) {
     EXPECT_EQ(one["results"][0]["file"], query["exact_file"]);
     query["exact_file"] = "report.txt";
     const auto missing = reg.executeTool("query_documents", query);
-    EXPECT_EQ(missing["results"], json::array()) << missing;
+    EXPECT_NE(missing.value("error", "").find("several indexed documents fit report.txt"), std::string::npos) << missing;
     query["exact_file"] = "";
     const auto empty = reg.executeTool("query_documents", query);
     EXPECT_EQ(empty["status"], "error");
+}
+
+// "No results" for a name that fits no document reads as "the document doesn't say".
+TEST(DocumentIndexTest, ADocumentIsFoundByNameAndANameThatFitsNoneIsNotAnEmptySearch) {
+    TempDir d;
+    fs::create_directories(d.path / "docs");
+    const std::string file = d.write("docs/Report.txt", "Revenue was 40 dollars.");
+    d.write("docs/notes.txt", "Nothing about money.");
+    DocumentIndex idx;
+    ToolRegistry reg;
+    idx.registerTools(reg);
+    reg.executeTool("index_document", {{"path", d.path.string()}});
+    std::string slashed = file;
+    std::replace(slashed.begin(), slashed.end(), '\\', '/');
+    for (const bool literal : {false, true}) {
+        for (const std::string& name : {std::string("Report.txt"), std::string("report.txt"), std::string("./docs/Report.txt"),
+                                        slashed, file}) {
+            const auto found = reg.executeTool("query_documents", {{"query", "revenue"}, {"literal", literal}, {"exact_file", name}});
+            ASSERT_EQ(found.value("results", json::array()).size(), 1u) << name << found;
+        }
+        EXPECT_EQ(reg.executeTool("query_documents", {{"query", "revenue"}, {"literal", literal}, {"file", "docs/report"}})["results"].size(), 1u);
+        for (const char* key : {"file", "exact_file"}) {
+            const auto none = reg.executeTool("query_documents", {{"query", "revenue"}, {"literal", literal}, {key, "budget.pdf"}});
+            const std::string said = none.value("error", "");
+            EXPECT_NE(said.find("no indexed document fits budget.pdf"), std::string::npos) << none;
+            EXPECT_NE(said.find("notes.txt"), std::string::npos) << "names what is indexed: " << said;
+        }
+    }
 }
 
 TEST(DocumentIndexTest, FolderToolSkipsDependencyAndIgnoredFolders) {
@@ -929,13 +1002,14 @@ TEST(DocumentIndexTest, ADamagedPageIsNamedAndTheRestIsSearched) {
     NoPdftotextOnPath path;
     TempDir d;
     const std::string pdf = (d.path / "report.pdf").string();
-    std::ofstream(pdf, std::ios::binary) << test::pdfWithDamagedPages(25, {23}, {}, {24});
+    std::ofstream(pdf, std::ios::binary) << test::pdfWithDamagedPages(25, {23}, {}, {24}, {5});
     DocumentIndex idx({}, "", {}, true);
     ToolRegistry registry;
     idx.registerTools(registry);
     const json indexed = registry.executeTool("index_document", {{"path", pdf}});
     ASSERT_EQ(indexed.value("status", ""), "success") << indexed.dump();
     EXPECT_EQ(indexed["indexed"][0].value("pages_damaged", ""), "23") << indexed.dump();
+    EXPECT_EQ(indexed["indexed"][0].value("pages_partly_read", ""), "5") << indexed.dump();
     EXPECT_EQ(indexed["indexed"][0].value("pages_without_text", ""), "24") << indexed.dump();
     EXPECT_NE(indexed.value("note", "").find("not blank"), std::string::npos) << indexed.dump();
     // Said whether or not the search found something: the answer may be on that page.
@@ -944,17 +1018,24 @@ TEST(DocumentIndexTest, ADamagedPageIsNamedAndTheRestIsSearched) {
         ASSERT_EQ(found["pages_damaged"].size(), 1u) << found.dump();
         EXPECT_EQ(found["pages_damaged"].begin().value(), "23");
         EXPECT_NE(found.value("note", "").find("pages_damaged"), std::string::npos) << found.dump();
+        ASSERT_EQ(found["pages_partly_read"].size(), 1u) << found.dump();
+        EXPECT_EQ(found["pages_partly_read"].begin().value(), "5");
+        EXPECT_NE(found.value("note", "").find("may be incomplete"), std::string::npos) << found.dump();
     }
+    const json kept = registry.executeTool("query_documents", {{"query", "Marker5."}, {"literal", true}});
+    EXPECT_EQ(kept.value("count", 0), 1) << "what a partly read page kept is searched: " << kept.dump();
     EXPECT_FALSE(registry.executeTool("query_documents", {{"query", "Marker25"}, {"file", "other"}}).contains("pages_damaged"));
     const json listed = registry.executeTool("list_indexed_documents", json::object());
     EXPECT_EQ(listed["documents"][0].value("pages_damaged", ""), "23") << listed.dump();
     const auto coverage = idx.pageCoverage(pdf, idx.exportRevision(pdf), 1u << 20);
     EXPECT_EQ(coverage.damaged, "23");
+    EXPECT_EQ(coverage.partlyRead, "5");
     EXPECT_EQ(coverage.withoutText, "24");
     EXPECT_THROW(DocumentIndex::extractPages(pdf), std::runtime_error) << "a caller that can't report it";
     std::ofstream(pdf, std::ios::binary) << test::pdfWithDamagedPages(25, {});
     EXPECT_FALSE(registry.executeTool("index_document", {{"path", pdf}}).contains("note"));
     EXPECT_TRUE(idx.damagedPages(pdf).empty());
+    EXPECT_TRUE(idx.partlyReadPages(pdf).empty());
     // Damage beside blank pages only is damage, not a scan.
     std::ofstream(pdf, std::ios::binary) << test::pdfWithDamagedPages(2, {1}, {}, {2});
     const json none = registry.executeTool("index_document", {{"path", pdf}});
@@ -1009,6 +1090,26 @@ TEST(DocumentIndexTest, AReaderThatExitsSilentlyCannotIndexPartialText) {
     const auto why = r.value("error", "");
     EXPECT_NE(why.find(code), std::string::npos) << why;
     EXPECT_NE(why.find(advice), std::string::npos) << why;
+}
+
+TEST(DocumentIndexTest, ExactSearchFindsAPhraseThatRunsOverAPageBreak) {
+    TempDir d;
+    const std::string file = (d.path / "report.pdf").string();
+    std::ofstream(file, std::ios::binary) << test::pdfWithPages(
+        {"Usable storage capacity: 18.4 million", "gallons in Reservoir B", "", "Laboratory staff"});
+    DocumentIndex idx;
+    ToolRegistry reg;
+    idx.registerTools(reg);
+    ASSERT_EQ(reg.executeTool("index_document", {{"path", file}}).value("status", ""), "success");
+    const auto search = [&](const char* text) {
+        return reg.executeTool("query_documents", {{"query", text}, {"literal", true}});
+    };
+    const json over = search("18.4 million gallons");
+    ASSERT_EQ(over["count"], 1) << over;
+    EXPECT_EQ(over["results"][0]["page"], 1);
+    EXPECT_EQ(over["results"][0]["to_page"], 2);
+    EXPECT_EQ(search("gallons")["count"], 1) << "a phrase on one page is one hit";
+    EXPECT_EQ(search("Reservoir B Laboratory")["count"], 0) << "a blank page lies between";
 }
 
 TEST(DocumentIndexTest, PagesWithoutTextAreNamed) {
@@ -1125,6 +1226,8 @@ TEST(DocumentIndexTest, ToolsIndexFolderQueryAndRespectPathCheck) {
     const std::string note = none["note"].get<std::string>();
     EXPECT_EQ(note.find("Call index_document"), std::string::npos) << "a removed document must not be re-indexed";
     EXPECT_NE(note.find("isn't attached"), std::string::npos) << note;
+    EXPECT_NE(note.find("index_document only when the user names it"), std::string::npos)
+        << "a small model isn't given index_document up front: " << note;
 
     json refused = reg.executeTool("index_document", json{{"path", "/etc"}});
     EXPECT_EQ(refused["status"], "error");

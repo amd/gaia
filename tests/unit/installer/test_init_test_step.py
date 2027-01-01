@@ -999,6 +999,7 @@ def test_a_server_that_will_not_start_fetches_no_agent_either():
     agent.assert_not_called()
 
 
+@pytest.mark.usefixtures("gaia_owned_lemonade")
 @pytest.mark.parametrize("ostree", [False, True])
 def test_fedora_setup_reports_the_package_without_reinstall(
     monkeypatch, tmp_path, ostree

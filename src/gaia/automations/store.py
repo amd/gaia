@@ -229,7 +229,8 @@ def clear() -> int:
 def take_due(now: float) -> List[Automation]:
     """Return what is due now and move each to its next slot.
 
-    What is returned keeps the time it was due in ``next_at``.
+    What is returned keeps the time it was due in ``next_at``, and the run
+    before this one in ``last_run_at`` (0 on the first).
 
     One-shots are removed as they are taken. A repeating one inside its quiet
     hours is left due, so it runs as soon as they end.
@@ -260,8 +261,9 @@ def take_due(now: float) -> List[Automation]:
                 kept.append(item)
                 continue
             changed = True
-            item.last_run_at, item.runs = now, item.runs + 1
+            item.runs += 1
             due.append(replace(item, next_at=_due_at(item, now)))
+            item.last_run_at = now
             if not item.repeats:
                 continue
             # Skip missed slots: one run on return, not one per interval missed.

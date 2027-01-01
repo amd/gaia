@@ -3,6 +3,7 @@
 
 #include "task_checks.h"
 #include <gaia/security.h>
+#include "text_regex.h"
 #include "text_util.h"
 
 #include <algorithm>
@@ -13,6 +14,7 @@
 #include <regex>
 #include <set>
 #include <sstream>
+#include <utility>
 #include <vector>
 
 namespace gaia::task_checks {
@@ -898,7 +900,9 @@ namespace {
 bool sourceQuestion(const std::string& text) {
     static const std::regex question(
         R"(\b(?:what does|how does|explain|summarize|describe)\b[^\n?]{0,192})"
-        "(?:" + kSourceExtension + R"(\b|\b[a-z_]\w*\([^\n()]{0,80}\)|\b[a-z][a-z0-9]{0,63}_[a-z0-9_]{1,96}\b))");
+        "(?:" + kSourceExtension + R"(\b|\b[a-z_]\w*\([^\n()]{0,80}\))"
+        // A name in code (parse_date), not part of a path or document name (reports/q3_summary.md).
+        R"(|(?:^|[^\w\\/.-])[a-z][a-z0-9]{0,63}_[a-z0-9_]{1,96}\b(?![\\/-]|\.\w)))");
     static const std::regex quote(R"(\b(?:verbatim|literal(?:ly)?|quote|print (?:it|the file)|exact text)\b)");
     return std::regex_search(text, question) && !std::regex_search(text, quote);
 }
@@ -1293,6 +1297,599 @@ std::optional<std::string> weekStartMismatch(const std::string& request, const s
         }
     }
     return {};
+}
+
+namespace {
+
+// A path in prose, quoted or bare. Group 1 is quoted, group 2 is bare.
+const char* const kPathToken = R"((?:[`"']([^`"'\n]{1,200})[`"']|([\w.~/\\:@-]{1,200})))";
+
+// The path a token names, or "" when it is an ordinary word.
+std::string pathNamed(std::string token, bool calledFolder) {
+    while (!token.empty() && std::string(".,:;").find(token.back()) != std::string::npos) token.pop_back();
+    static const std::regex extension(R"((?:^|[^.])\.[a-z][a-z0-9]{0,7}$)", std::regex::icase);
+    static const std::regex notPath(R"(^(?:and/or|either/or|n/a|\w+://.*)$)", std::regex::icase);
+    if (token.find_first_not_of("/\\") == std::string::npos || std::regex_match(token, notPath)) return {};
+    const bool path = calledFolder || token.find_first_of("/\\") != std::string::npos ||
+                      std::regex_search(token, extension);
+    return path ? token : std::string();
+}
+
+std::vector<std::string> pathsNamedIn(const std::string& text) {
+    static const std::regex token = detail::longTextRegex(kPathToken);
+    std::vector<std::string> out;
+    for (std::sregex_iterator i(text.begin(), text.end(), token), end; i != end; ++i) {
+        auto path = pathNamed((*i)[1].matched ? (*i)[1].str() : (*i)[2].str(), false);
+        if (!path.empty()) out.push_back(std::move(path));
+    }
+    return out;
+}
+
+// Anchored without `^`, which MSVC also matches after a line break.
+bool matchesAtStart(const std::string& text, std::smatch& m, const std::regex& pattern) {
+    return std::regex_search(text, m, pattern, std::regex_constants::match_continuous);
+}
+
+bool endsWordAt(const std::string& text, size_t at) {
+    return at >= text.size() || std::isspace(static_cast<unsigned char>(text[at]));
+}
+
+// Blank a quote that tells someone to do something: the user is showing it, not asking for it.
+void blankQuoted(std::string& text, const std::string& open, const std::string& close, bool acrossParagraphs) {
+    static const std::regex instructs = detail::longTextRegex(
+        R"(\b(?:do\s+not|don'?t|never|avoid|without|change|edit|modify|update|touch)\s)", std::regex::icase);
+    for (size_t at = 0; (at = text.find(open, at)) != std::string::npos;) {
+        const size_t from = at + open.size();
+        const size_t to = text.find(close, from);
+        if (to == std::string::npos) return;
+        if (!acrossParagraphs && text.find("\n\n", from) < to) {
+            at = from;
+            continue;
+        }
+        const std::string inside = text.substr(from, to - from);
+        if (std::regex_search(inside, instructs)) text.replace(from, inside.size(), inside.size(), 'x');
+        at = to + close.size();
+    }
+}
+
+// The message without the text it quotes, reports or pastes, whose rules are not the user's.
+std::string ownWords(std::string text) {
+    for (size_t at = 0; (at = text.find("\xE2\x80\x99", at)) != std::string::npos;) text.replace(at, 3, "'");
+    for (const char* dash : {"\xE2\x80\x93", "\xE2\x80\x94"}) {
+        for (size_t at = 0; (at = text.find(dash, at)) != std::string::npos;) text.replace(at, 3, " - ");
+    }
+    text.erase(std::remove(text.begin(), text.end(), '\r'), text.end());
+    blankQuoted(text, "```", "```", true);
+    blankQuoted(text, "\"", "\"", false);
+    blankQuoted(text, "\xE2\x80\x9C", "\xE2\x80\x9D", true);
+    blankQuoted(text, "`", "`", false);
+    std::string kept;
+    std::istringstream lines(text);
+    for (std::string line; std::getline(lines, line);) {
+        const size_t first = line.find_first_not_of(" \t");
+        if (first == std::string::npos || line[first] != '>') kept += line;
+        kept += '\n';
+    }
+    std::smatch m;
+    static const std::regex above = detail::longTextRegex(
+        R"(\b(?:summari[sz]e|translate|proofread|rephrase|paraphrase|explain)\s+(?:the\s+)?(?:\w+\s+)?above\b)",
+        std::regex::icase);
+    if (std::regex_search(kept, m, above)) kept = kept.substr(static_cast<size_t>(m.position()));
+    static const std::regex introduces = detail::longTextRegex(
+        R"(\b(?:(?:summari[sz]e|translate|proofread|rephrase|paraphrase)\s+(?:\w+\s+){0,3}?(?:this|following|below)\b)"
+        R"([^.!?:\n]{0,40}(?::|\n[ \t]*\n)|(?:says?|said|reads|wrote)\b[^.!?:\n]{0,20}:)"
+        R"(|(?:this|following|here(?:'s|\s+is))\s+(?:\w+\s+){0,2}(?:e-?mail|article|transcript|document|readme|letter|)"
+        R"(policy|guide|quote|passage|excerpt|text|message)\b[^.!?:\n]{0,40}:))",
+        std::regex::icase);
+    for (size_t at = 0;;) {
+        const std::string rest = kept.substr(at);
+        if (!std::regex_search(rest, m, introduces)) break;
+        const size_t from = at + static_cast<size_t>(m.position() + m.length());
+        const size_t next = kept.find_first_not_of(" \t", from);
+        // Text on its own lines runs to the end; text after the colon ends with its line.
+        if (kept[from - 1] == '\n' || next == std::string::npos || kept[next] == '\n') {
+            kept.resize(from);
+            break;
+        }
+        kept.erase(from, kept.find('\n', from) - from);
+        at = from;
+    }
+    return kept;
+}
+
+std::string sentenceBefore(const std::string& text, size_t at) {
+    size_t from = at;
+    for (; from > 0; --from) {
+        const char c = text[from - 1];
+        if (c == '\n' || ((c == '.' || c == '!' || c == '?') && (from == at || endsWordAt(text, from)))) break;
+    }
+    return text.substr(from, at - from);
+}
+
+// What stands before `at` up to the last punctuation. A full stop inside a file name is not one.
+std::string clauseBefore(const std::string& text, size_t at) {
+    size_t from = at;
+    for (; from > 0 && at - from < 400; --from) {
+        const char c = text[from - 1];
+        if (std::string("\n;!?()").find(c) != std::string::npos ||
+            (std::string(".,:").find(c) != std::string::npos && endsWordAt(text, from))) break;
+    }
+    return text.substr(from, at - from);
+}
+
+std::vector<std::string> joinedClauses(const std::string& text) {
+    static const std::regex joint = detail::longTextRegex(R"(\b(?:and|but|then|so)\b|[,;:]\s)", std::regex::icase);
+    const std::sregex_token_iterator first(text.begin(), text.end(), joint, -1), last;
+    return std::vector<std::string>(first, last);
+}
+
+std::string lastClauseBefore(const std::string& text, size_t at) {
+    return joinedClauses(clauseBefore(text, at) + " ").back();
+}
+
+// "Don't ever" does; "don't forget to" and "don't just" don't.
+bool forbids(const std::string& clause) {
+    static const std::regex no = detail::longTextRegex(
+        R"(\b(?:not|never|ever|without|avoid|avoiding|cannot|nor|stop|dont|instead\s+of|rather\s+than|\w+n't|)"
+        R"(no\s+(?:need|reason|circumstances))\b)", std::regex::icase);
+    static const std::regex yes = detail::longTextRegex(
+        R"(\b(?:not|never|don'?t)\s+(?:forget|hesitate|worry|be\s+afraid|mind|just|only)\b)", std::regex::icase);
+    return std::regex_search(clause, no) && !std::regex_search(clause, yes);
+}
+
+// "The scripts run nightly" describes; "fix the package" and "I want you to fix it" ask.
+bool describes(const std::string& lead) {
+    static const std::regex subject(
+        R"(\s*(?:the|our|my|its|their|these|those|this|that|they|we|I|it|he|she|some|most|all)\b)", std::regex::icase);
+    static const std::regex asks = detail::longTextRegex(
+        R"(\b(?:want|needs?|like|must|should|please|(?:has|have)\s+to)\b)", std::regex::icase);
+    if (std::regex_search(lead, asks)) return false;
+    bool any = false;
+    std::smatch m;
+    for (const auto& clause : joinedClauses(lead)) {
+        if (clause.find_first_not_of(" \t") == std::string::npos) continue;
+        if (!matchesAtStart(clause, m, subject)) return false;
+        any = true;
+    }
+    return any;
+}
+
+const char* const kArticles =
+    R"((?:(?:the|my|our|your|these|those|any|some|all|of|failing|existing|old|new|a|an|unit|file|folder|directory)\s+){0,4})";
+
+// Reads "a.py, b.py and the tests" at the start of `rest`, and leaves in `rest` what follows it.
+std::vector<std::string> objectsNamed(std::string& rest) {
+    static const std::regex token(std::string(kPathToken) + R"((\s+(?:folder|directory|files?)\b)?)", std::regex::icase);
+    static const std::regex next(R"(\s*(?:,\s*(?:(?:and|or)\s+)?|(?:and|or)\s+)(?:the\s+)?)", std::regex::icase);
+    static const std::regex closes(
+        R"(\s*(?:$|[.,;:!?)\n-]|(?:and|but|or|so|to|with|then|too|also|after|now|as|if|when|though|instead|for|again|)"
+        R"(please|anyway|directly|in|because|since|that|where|wherever|whenever|only|unless|except|myself|once|until|from|using|via|under|inside|into|containing|holding|alone|unchanged|untouched|intact)\b))",
+        std::regex::icase);
+    std::vector<std::string> out;
+    std::string from = rest;
+    std::smatch m;
+    while (matchesAtStart(from, m, token)) {
+        std::string name = m[1].matched ? m[1].str() : m[2].str();
+        std::string after = m.suffix().str();
+        if (!m[1].matched) {
+            const size_t last = name.find_last_not_of(".,:;");
+            if (last == std::string::npos) break;
+            if (!m[3].matched) after = name.substr(last + 1) + after;
+            name.resize(last + 1);
+        }
+        std::smatch am;
+        if (!matchesAtStart(after, am, closes)) break;
+        out.push_back(std::move(name));
+        rest = after;
+        if (!matchesAtStart(after, am, next)) break;
+        from = am.suffix().str();
+    }
+    return out;
+}
+
+// "Change ", "update the ", "add a test to ": what follows is what to change.
+const std::regex& changeRequest() {
+    static const std::regex verb = detail::longTextRegex(
+        std::string(R"(\b(?:(?:add|put|save|create)\s+(?:[\w-]+\s+){0,3}(?:tests?|cases?|files?|fixtures?|lines?|it|them|this|that)\s+(?:to|in|into|under))"
+                    R"(|make\s+(?:any\s+|the\s+|some\s+)?changes\s+(?:to|in))"
+                    R"(|change|edit|modify|update|touch|alter|rewrite|overwrite|extend|replace|delete|remove|rename|move|generate|regenerate|format|reformat|refactor|create|add|write(?:\s+to)?)\s+)"
+                    R"((?:(?:(?:any|the|all|some)\s+)?(?:anything|everything|files?|tests?|code)\s+(?:in|inside|under|within)\s+)?)") +
+            kArticles, std::regex::icase);
+    return verb;
+}
+
+bool insideAny(const std::vector<std::pair<size_t, size_t>>& spans, size_t at) {
+    return std::any_of(spans.begin(), spans.end(), [&](const auto& span) { return at >= span.first && at < span.second; });
+}
+
+// What "leave tests/ alone" says after the name.
+const std::regex& leftAlone() {
+    static const std::regex alone(
+        R"(\s+(?:alone|unchanged|untouched|intact|as-is|as\s+(?:is|it\s+is|they\s+are))\b)", std::regex::icase);
+    return alone;
+}
+
+struct Output {
+    size_t at;
+    std::string path;
+};
+
+// Where the message asks for output: "save the result to data/clean.csv" names data/clean.csv.
+std::vector<Output> outputsNamed(const std::string& text, const std::vector<std::pair<size_t, size_t>>& bans) {
+    static const std::regex produces = detail::longTextRegex(
+        R"(\b(?:(save|store|put|place|goes?|belongs?)|(write|create|generate|output|dump)|)"
+        R"(export|produce|download|convert|copy|move|rename|append|render)\b)",
+        std::regex::icase);
+    static const std::regex into = detail::longTextRegex(
+        std::string(R"(\b(?:to|into|(as)|(in))\s+)") + kArticles, std::regex::icase);
+    // Only the words right before "to" decide: "according to a.py", but "the matching rows to a.csv".
+    static const std::regex refersTo = detail::longTextRegex(
+        R"(\b(?:according|conform\w*|adher\w*|identical|similar|equal|equivalent|relative|related|compared|comparable|)"
+        R"(correspond\w*|refer\w*|respect|next|close|(?:that|which|it)\s+(?:links?|points?)|linking|pointing|compare\s+(?:it|them|this|that|these|those|the\s+\w+))\s*$)",
+        std::regex::icase);
+    static const std::regex sameAs = detail::longTextRegex(
+        R"(\b(?:same|such|(?:in|with|using|has|have)\s+the\s+same\s+(?:\w+\s+){1,2})\s*$)", std::regex::icase);
+    // "Write the rows in a.csv" may name the output; "write code for the checks in a.csv" doesn't.
+    static const std::regex aboutWhatIsIn = detail::longTextRegex(
+        R"(\b(?:for|of|about|from|that|which|what|how|if|using|with|like|against|to|so|as|and|then|)"
+        R"(showing|describing|explaining)\b|\w+ed\s*$)", std::regex::icase);
+    static const std::regex outputIs = detail::longTextRegex(
+        R"(\boutput(?:\s+(?:file|path))?\s*(?::|=|is|should\s+be)\s+)", std::regex::icase);
+    static const std::regex sentenceEnd = detail::longTextRegex(R"([.!?](?:\s|$)|\n)");
+    std::vector<Output> out;
+    const auto take = [&](size_t verb, size_t at) {
+        const size_t before = out.size();
+        std::string rest = text.substr(at, 1024);
+        for (const auto& name : objectsNamed(rest)) {
+            if (auto path = pathNamed(name, false); !path.empty()) out.push_back({verb, std::move(path)});
+        }
+        return out.size() > before;
+    };
+    for (std::sregex_iterator i(text.begin(), text.end(), produces), end; i != end; ++i) {
+        const auto verb = static_cast<size_t>(i->position());
+        if (insideAny(bans, verb) || forbids(lastClauseBefore(text, verb))) continue;
+        const size_t from = verb + static_cast<size_t>(i->length());
+        std::string window = text.substr(from, 160);
+        std::smatch m;
+        if (std::regex_search(window, m, sentenceEnd)) window.resize(static_cast<size_t>(m.position()));
+        bool found = false;
+        std::vector<size_t> inside;
+        for (std::sregex_iterator p(window.begin(), window.end(), into); p != end; ++p) {
+            const std::string before = window.substr(0, static_cast<size_t>(p->position()));
+            const size_t at = from + static_cast<size_t>(p->position());
+            if (forbids(lastClauseBefore(text, at))) continue;
+            const size_t name = at + static_cast<size_t>(p->length());
+            if ((*p)[2].matched) {
+                if ((*i)[1].matched || ((*i)[2].matched && !std::regex_search(before, aboutWhatIsIn))) inside.push_back(name);
+            } else if (!std::regex_search(before, (*p)[1].matched ? sameAs : refersTo)) {
+                found = take(verb, name) || found;
+            }
+        }
+        // "Save the rows in a.csv to b.csv" writes b.csv.
+        if (!found) for (const size_t name : inside) take(verb, name);
+    }
+    for (std::sregex_iterator i(text.begin(), text.end(), outputIs), end; i != end; ++i) {
+        const auto at = static_cast<size_t>(i->position());
+        take(at, at + static_cast<size_t>(i->length()));
+    }
+    return out;
+}
+
+}  // namespace
+
+std::vector<OffLimits> offLimitsPaths(const std::string& request) {
+    if (request.empty() || request.size() > 16384) return {};
+    const std::string text = ownWords(request);
+    // "The tests don't change tests/data" describes code: a ban opens its clause.
+    static const std::string opens =
+        R"((?:(?:^|[.;:,!?()\n]|\s-|\b(?:and|but|please|then|so|also)\b)[\s*-]{0,8}(?:(?:please|just|kindly)\s+)?))";
+    static const std::string change =
+        R"((?:(?:chang|overwrit|rewrit|updat)(?:e|ing)|(?:modify|edit|touch|alter)(?:ing)?|)"
+        R"(mak(?:e|ing)\s+(?:any\s+)?changes\s+(?:to|in)|writ(?:e|ing)\s+(?:(?:anything|files?)\s+)?(?:to|in|into)))";
+    static const std::string other = R"((?:(?:delet|remov|creat|mov|renam|replac|writ)(?:e|ing)|add(?:ing)?))";
+    static const std::string orElse = R"((?:\s*,\s*(?:or\s+)?|\s+or\s+))";
+    // "Don't delete anything in src/" still allows edits, so a verb that means change must be among them.
+    // Group 1: "leave". Group 2: "else".
+    static const std::regex ban = detail::longTextRegex(
+        R"((?:(?:)" + opens +
+            R"((?:do\s+(?:\*\*)?not|don'?t|never|avoid|I\s+(?:do\s+not|don'?t)\s+want\s+you\s+to|)"
+            R"(you\s+(?:(?:must|should|may)\s+not|mustn't|shouldn't)|you(?:'re|\s+are)\s+not\s+(?:allowed\s+)?to|)"
+            R"((?:make|be)\s+sure\s+(?:you\s+(?:don't|do\s+not)|not\s+to))|\bwithout)(?:\*\*)?,?\s+(?:(?:you\s+)?(?:ever|even|dare)\s+)?)"
+            R"((?:(?:(?:)" + change + "|" + other + ")" + orElse + "){0,3}" + change +
+            "(?:" + orElse + "(?:" + change + "|" + other + R"()){0,3})|)" +
+            opens + R"((leave))(?:\*\*)?\s+)"
+            R"((?:(?:anything|(?:any(?:\s+of\s+the)?\s+|the\s+)?(?:files?|tests?|code))\s+(else\s+)?(?:in|inside|under|within|to|from)\s+)?)"
+            R"((?:(?:the|my|our)\s+)?(?:(?:file|folder|directory)\s+)?(?:\*\*)?)",
+        std::regex::icase);
+    static const std::regex token(std::string(kPathToken) + R"((\s+(?:folder|directory)\b|\s+file\b)?)",
+                                  std::regex::icase);
+    static const std::regex next(R"(\s*(?:,\s*(?:(?:and|or)\s+)?|(?:and|or)\s+)(?:the\s+)?)", std::regex::icase);
+    // What may follow the name: "don't change the setup.py version" is about something else.
+    static const std::regex closes(
+        R"(\s*(?:$|[.,;:!?)*\n-]|(?:and|or|but|at\s+all|itself|please|except|other|apart|besides|aside|while|)"
+        R"(even|because|since|as\s+(?:they|it)|in\s+any\s+way|under\s+any|no\s+matter|for\s+any|whatever|ever|again|anymore|)"
+        R"(when|during|alone|unchanged|untouched|intact|as-is|as\s+is)\b))",
+        std::regex::icase);
+    // "Don't change app.py to make the test pass" asks for a better fix in app.py; for tests it is a ban.
+    static const std::regex purpose(
+        R"(\s+(?:just\s+)?(?:so|to\s+(?:make|get|fix|work|force|satisfy))\b)", std::regex::icase);
+    static const std::regex testFile = detail::longTextRegex(
+        R"((?:^|[/\\])(?:tests?|specs?|__tests__)[/\\]|(?:^|[/\\_.-])(?:tests?|spec|conftest)[_.])", std::regex::icase);
+    static const std::regex pattern(R"(\*+\.?[\w/])");  // "tests/*.snap" is not all of tests/
+    static const std::regex sentenceEnd = detail::longTextRegex(R"([.!?](?:\s|$)|\n)");
+    static const std::regex conditional = detail::longTextRegex(
+        R"(\b(?:until|till|unless|yet|before|ideally|preferably|for\s+now|together|at\s+once|in\s+(?:the\s+same|one|a\s+single)\s+(?:commit|pr|change|step|go)|)"
+        R"(without\s+(?:asking|telling|my|checking|permission|approval|a\s+(?:good\s+)?reason)|)"
+        R"((?:if|when|where|wherever|whenever)\s+(?:it's\s+|it\s+is\s+|at\s+all\s+)?(?:possible|needed|necessary|required|avoidable)|)"
+        R"(if\s+you\s+(?:(?:can|could)\s+(?:help|avoid)|(?:have|need)\s+to|must|really))\b)", std::regex::icase);
+    static const std::regex firm = detail::longTextRegex(
+        R"(\beven\s+(?:if|when|though)\b|\b(?:because|since)\b.*)", std::regex::icase);
+    static const std::regex ifNext(R"(\s*,?\s*if\b)", std::regex::icase);
+    static const std::regex leadCondition = detail::longTextRegex(
+        R"((?:(?:^|[,;(]\s)\s*(?:(?:and|but|so)\s+)?(?:unless|if)|\b(?:ideally|preferably))\b)", std::regex::icase);
+    static const std::regex laterCondition(R"([.!?]?\s+(?:unless|except|only\s+if)\b)", std::regex::icase);
+    static const std::regex exception = detail::longTextRegex(
+        R"(\b(?:except|other\s+than|apart\s+from|besides|aside\s+from)\b)", std::regex::icase);
+    static const std::regex addingAllowed = detail::longTextRegex(
+        R"(\b(?:but|though|although|however)\b[^.!?\n]{0,40}\b(?:you\s+(?:can|may)|feel\s+free\s+to)\s+(?:still\s+|also\s+)?)"
+        R"((?:add|create|change|edit|modify|update)\s+(?:(?:some|any|a|the|new|more|missing)\s+){0,3}(?:tests?|ones?|files?|them|it|cases?|fixtures?)\b)",
+        std::regex::icase);
+    static const std::regex namedAllowed = detail::longTextRegex(
+        R"(\b(?:but|though|although|however|only)\b)", std::regex::icase);
+    static const std::regex aboutYou = detail::longTextRegex(
+        R"(\b(?:want\s+you|you\s+(?:must|should|may)|you(?:'re|\s+are))\b)", std::regex::icase);
+    static const std::regex onlyThat(R"(\s+alone\b)", std::regex::icase);  // "don't change a.py alone"
+    static const std::regex asksAbout(
+        R"(\W*(?:(?:so|but|and)\s+)?(?:why|how|what|when|where|which|who|did|does|do|is|are|was|were|has|have|should|would\s+it)\b)",
+        std::regex::icase);
+
+    // "Don't create, modify or delete tests/" asks for none of them.
+    std::vector<std::pair<size_t, size_t>> bans;
+    for (std::sregex_iterator i(text.begin(), text.end(), ban), end; i != end; ++i) {
+        bans.emplace_back(static_cast<size_t>(i->position()), static_cast<size_t>(i->position() + i->length()));
+    }
+    std::vector<std::string> requested;
+    for (auto& output : outputsNamed(text, bans)) requested.push_back(std::move(output.path));
+    for (std::sregex_iterator i(text.begin(), text.end(), changeRequest()), end; i != end; ++i) {
+        if (insideAny(bans, static_cast<size_t>(i->position())) ||
+            forbids(lastClauseBefore(text, static_cast<size_t>(i->position())))) continue;
+        std::string rest = text.substr(static_cast<size_t>(i->position() + i->length()), 1024);
+        for (const auto& name : objectsNamed(rest)) {
+            if (auto path = pathNamed(name, false); !path.empty()) requested.push_back(std::move(path));
+        }
+    }
+
+    std::vector<OffLimits> out;
+    for (std::sregex_iterator i(text.begin(), text.end(), ban), end; i != end; ++i) {
+        const auto at = static_cast<size_t>(i->position());
+        const bool opensWithWord = std::isalpha(static_cast<unsigned char>(text[at])) != 0;
+        const std::string lead = sentenceBefore(text, opensWithWord ? at : at + 1);
+        const std::string opening = detail::lowerAscii(i->str());
+        const bool without = opening.compare(0, 7, "without") == 0;
+        const bool mayDescribe = without || opening.compare(0, 3, "and") == 0 || opening.compare(0, 3, "but") == 0;
+        std::smatch m;
+        if (std::regex_search(lead, leadCondition)) continue;
+        if (mayDescribe && opening.find("please") == std::string::npos && describes(lead)) continue;
+        // "Don't finish without updating docs/" asks for the update.
+        if (without && forbids(clauseBefore(text, at))) continue;
+
+        std::string rest = text.substr(at + static_cast<size_t>(i->length()), 1024);
+        std::vector<std::string> named;
+        bool afterComma = false;
+        while (matchesAtStart(rest, m, token)) {
+            const bool folder = m[3].matched && m[3].str().find("file") == std::string::npos;
+            const std::string bare = m[2].str();
+            auto path = pathNamed(m[1].matched ? m[1].str() : bare, folder);
+            if (path.empty()) break;
+            // The sentence's own full stop came along with a bare name.
+            std::string after = m.suffix().str();
+            if (!m[1].matched && !m[3].matched) after = bare.substr(path.size()) + after;
+            std::smatch am;
+            const bool firmFor = folder || path.back() == '/' || path.back() == '\\' || std::regex_search(path, testFile);
+            if (!(matchesAtStart(after, am, closes) || (firmFor && matchesAtStart(after, am, purpose))) ||
+                matchesAtStart(after, am, pattern)) {
+                if (!afterComma) named.clear();  // "a.py and b.py by hand" rules out neither
+                break;
+            }
+            named.push_back(std::move(path));
+            rest = after;
+            if (!matchesAtStart(after, am, next)) break;
+            afterComma = am.str().find(',') != std::string::npos;
+            rest = am.suffix().str();
+        }
+        if (named.empty() || !((*i)[1].matched ? matchesAtStart(rest, m, leftAlone()) : !matchesAtStart(rest, m, onlyThat))) continue;
+        std::string sentence = rest;
+        if (std::regex_search(rest, m, sentenceEnd)) {
+            const std::string tail = rest.substr(static_cast<size_t>(m.position()));
+            sentence.resize(rest.size() - tail.size());
+            std::smatch tm;
+            if (tail[0] == '?' && (std::regex_search(opening, aboutYou) || matchesAtStart(lead, tm, asksAbout))) continue;
+            // "Don't change tests/. Unless you must."
+            if (matchesAtStart(tail, tm, laterCondition)) {
+                const std::string more = tail.substr(1);
+                sentence += " " + (std::regex_search(more, tm, sentenceEnd) ? tm.prefix().str() : more);
+            }
+        }
+        // "Even if they fail" is no condition, and a reason may say "yet".
+        const std::string terms = std::regex_replace(sentence, firm, " ");
+        if (std::regex_search(terms, conditional) || matchesAtStart(sentence, m, ifNext) ||
+            std::regex_search(sentence, addingAllowed)) continue;
+        std::vector<std::string> allowed = requested;
+        bool vague = false;
+        for (const std::string& part : {lead, sentence}) {
+            if (std::regex_search(part, m, exception)) {
+                const auto excepted = pathsNamedIn(m.suffix().str());
+                vague = vague || excepted.empty();
+                allowed.insert(allowed.end(), excepted.begin(), excepted.end());
+            } else if (std::regex_search(part, m, namedAllowed)) {
+                const auto excepted = pathsNamedIn(m.suffix().str());
+                allowed.insert(allowed.end(), excepted.begin(), excepted.end());
+            }
+        }
+        if (vague) continue;
+        if ((*i)[2].matched) {  // "anything else in tests/": the files named elsewhere are fair game
+            const size_t before = allowed.size();
+            for (auto& path : pathsNamedIn(text)) {
+                if (std::find(named.begin(), named.end(), path) == named.end()) allowed.push_back(std::move(path));
+            }
+            if (allowed.size() == before) continue;
+        }
+        for (auto& path : named) out.push_back({std::move(path), allowed});
+    }
+    return out;
+}
+
+Permission permittedChanges(const std::string& message) {
+    if (message.empty() || message.size() > 16384) return {};
+    const std::string text = ownWords(message);
+    static const std::string object = std::string(kArticles) + kPathToken + R"((?:\s+(?:files?|folder|directory))?)";
+    static const std::regex isFree = detail::longTextRegex(
+        std::string(kPathToken) +
+            R"((?:\s+(?:files?|folder|directory))?\s+(?:(?:can|may)\s+(?:now\s+|also\s+)?be\s+(?:changed|edited|modified|updated|rewritten))"
+            R"(|(?:is|are)\s+(?:now\s+|also\s+)?(?:(?:ok|okay|fine|free)\s+to\s+(?:change|edit|modify|update|touch)|fair\s+game))\b)",
+        std::regex::icase);
+    static const std::regex changingIsFine = detail::longTextRegex(
+        R"(\b(?:changing|editing|modifying|updating|touching)\s+)" + object +
+            R"(\s+(?:is|would\s+be)\s+(?:now\s+|also\s+)?(?:ok|okay|fine|allowed)\b)", std::regex::icase);
+    static const std::regex ruleDropped = detail::longTextRegex(
+        R"(\b(?:ignore|forget|drop|lift|remove|scrap|never\s*mind)\s+(?:[\w']+\s+){0,4}(?:said|rule|restriction|ban|limit)\s+)"
+        R"((?:about|on|for|regarding)\s+(?:(?:not|never)\s+(?:changing|editing|touching)\s+)?)" + object, std::regex::icase);
+    static const std::regex anything = detail::longTextRegex(
+        R"(\b(?:you\s+(?:can|may)|go\s+ahead\s+and|feel\s+free\s+to|(?:ok|okay|fine)\s+to)\s+(?:now\s+|also\s+|just\s+)?)"
+        R"((?:change|edit|modify|update|touch)\s+(?:them|those|these|anything|everything|whatever\s+you\s+(?:need|want|like))(?:\s+files)?)"
+        R"((?=\s*(?:$|[.,;!?)\n-]|(?:now|after|too|as|if|then|instead|though|and|so|to|but|just|except|other|apart|besides)\b)))",
+        std::regex::icase);
+    static const std::regex fixes = detail::longTextRegex(
+        std::string(R"(\bfix(?:\s+up)?\s+(?:(?:(?:any|the|all|some)\s+)?(?:files?|tests?|code)\s+(?:in|inside|under|within)\s+)?)") +
+            kArticles, std::regex::icase);
+    static const std::regex pronoun = detail::longTextRegex(
+        R"(\b(?:change|edit|modify|update|touch|rewrite|replace|(fix))\s+(?:(it)|them|those|these)\b(?!\s+(?:in|inside|under|from)\b))",
+        std::regex::icase);
+    static const std::regex clauseEnd = detail::longTextRegex(
+        R"(\b(?:and|but|then|so)\b|[,;:.!?]\s|\n)", std::regex::icase);
+    static const std::regex fails = detail::longTextRegex(R"(\bfail(?:s|ed|ing)?\b)", std::regex::icase);
+    static const std::regex bans = detail::longTextRegex(
+        R"(\b(?:do\s+not|don'?t|never)\s+(?:\w+\s+)?(?:change|edit|modify|update|touch)\b)", std::regex::icase);
+    static const std::regex except = detail::longTextRegex(
+        std::string(R"(\b(?:not|except(?:\s+for)?|other\s+than|apart\s+from|besides|(?:any|every)thing\s+but)\s+)"
+                    R"((?:(?:change|edit|modify|update|touch)\s+)?(?:(?:(?:anything|files?|tests?|code)\s+)?(?:in|inside|under|within)\s+)?)") +
+            kArticles, std::regex::icase);
+    static const std::regex leave = detail::longTextRegex(
+        std::string(R"(\b(?:leave|keep)\s+)") + kArticles, std::regex::icase);
+    static const std::regex condition = detail::longTextRegex(
+        R"(\b(?:if|before|unless|until|when|whenever|whether|once|after|how\s+to|(?:tried|trying|about|going|wanted|started)\s+to)\b)",
+        std::regex::icase);
+    static const std::regex someoneElse = detail::longTextRegex(
+        R"(\b(?:I|we'll|we're|they|he|she|let\s+me)\b)", std::regex::icase);
+    static const std::regex toGaia = detail::longTextRegex(R"(\b(?:you|ok|okay|fine|allowed)\b)", std::regex::icase);
+    static const std::regex question(
+        R"(\W*(?:did|does|do\s+(?:you|we|I|they)|is|are|was|were|should|why|how|what|who|has|have|would\s+it)\b)",
+        std::regex::icase);
+    static const std::regex later(R"(\s*,?\s*(?:myself|(?:only\s+)?(?:after|once|when|if|until)\s+(?:I|we|they))\b)",
+                                  std::regex::icase);
+    static const std::regex unlessNeeded(
+        R"(\s*,?\s*unless\s+(?:you|it|needed|necessary|absolutely|really)\b)", std::regex::icase);
+
+    // Not a ban, a question, a condition, or something the user or someone else will do.
+    const auto granted = [&](size_t at, const std::string& after) {
+        const std::string clause = lastClauseBefore(text, at);
+        std::smatch m;
+        if (matchesAtStart(after, m, later)) return false;
+        if (forbids(clause)) return matchesAtStart(after, m, unlessNeeded);
+        return !std::regex_search(clause, condition) && !matchesAtStart(clause, m, question) &&
+               (!std::regex_search(clause, someoneElse) || std::regex_search(clause, toGaia));
+    };
+
+    Permission out;
+    for (const std::regex* verb : {&changeRequest(), &fixes}) {
+        for (std::sregex_iterator i(text.begin(), text.end(), *verb), end; i != end; ++i) {
+            std::string rest = text.substr(static_cast<size_t>(i->position() + i->length()), 1024);
+            const auto names = objectsNamed(rest);
+            if (names.empty() || !granted(static_cast<size_t>(i->position()), rest)) continue;
+            // "Fix the failing tests", like "the tests fail, fix them", can mean the code they check.
+            if (verb == &fixes && detail::lowerAscii(i->str()).find("failing") != std::string::npos) continue;
+            out.names.insert(out.names.end(), names.begin(), names.end());
+        }
+    }
+    for (const auto& output : outputsNamed(text, {})) {
+        if (granted(output.at, "")) out.names.push_back(output.path);
+    }
+    // "The tests are wrong, update them": what the clause before it names.
+    for (std::sregex_iterator i(text.begin(), text.end(), pronoun), end; i != end; ++i) {
+        const auto at = static_cast<size_t>(i->position());
+        if (!granted(at, text.substr(at + static_cast<size_t>(i->length()), 64))) continue;
+        const size_t from = at > 400 ? at - 400 : 0;
+        const std::string before = text.substr(from, at - from) + " ";
+        std::vector<std::string> clauses(std::sregex_token_iterator(before.begin(), before.end(), clauseEnd, -1),
+                                         std::sregex_token_iterator{});
+        clauses.pop_back();  // the pronoun's own
+        while (!clauses.empty() && clauses.back().find_first_not_of(" \t") == std::string::npos) clauses.pop_back();
+        if (clauses.empty() || std::regex_search(clauses.back(), bans) ||
+            ((*i)[1].matched && std::regex_search(clauses.back(), fails))) continue;
+        static const std::regex token = detail::longTextRegex(kPathToken);
+        for (std::sregex_iterator t(clauses.back().begin(), clauses.back().end(), token); t != end; ++t) {
+            std::string name = (*t)[1].matched ? (*t)[1].str() : (*t)[2].str();
+            name.resize(name.find_last_not_of(".,:;") + 1);
+            if (!name.empty() && (!(*i)[2].matched || !pathNamed(name, false).empty())) out.names.push_back(std::move(name));
+        }
+    }
+    for (const std::regex* form : {&isFree, &changingIsFine, &ruleDropped, &anything}) {
+        for (std::sregex_iterator i(text.begin(), text.end(), *form), end; i != end; ++i) {
+            const auto at = static_cast<size_t>(i->position());
+            if (!granted(at, text.substr(at + static_cast<size_t>(i->length()), 64))) continue;
+            if (form == &anything) {
+                out.everything = true;
+                continue;
+            }
+            std::string name = (*i)[1].matched ? (*i)[1].str() : (*i)[2].str();
+            name.resize(name.find_last_not_of(".,:;") + 1);
+            if (!name.empty()) out.names.push_back(std::move(name));
+        }
+    }
+    if (out.names.empty() && !out.everything) return out;
+    // "You can change anything, just not tests/."
+    for (std::sregex_iterator i(text.begin(), text.end(), except), end; i != end; ++i) {
+        std::string rest = text.substr(static_cast<size_t>(i->position() + i->length()), 1024);
+        const auto names = objectsNamed(rest);
+        out.kept.insert(out.kept.end(), names.begin(), names.end());
+    }
+    for (std::sregex_iterator i(text.begin(), text.end(), leave), end; i != end; ++i) {
+        std::string rest = text.substr(static_cast<size_t>(i->position() + i->length()), 1024);
+        const auto names = objectsNamed(rest);
+        std::smatch m;
+        if (matchesAtStart(rest, m, leftAlone())) out.kept.insert(out.kept.end(), names.begin(), names.end());
+    }
+    return out;
+}
+
+std::vector<std::string> unlistedChanges(const std::string& answer, const std::vector<std::string>& changed) {
+    if (changed.empty()) return {};
+    static const std::regex header(
+        R"(^[\s#*_>-]{0,12}(?:(?:the|all)\s+)?(?:files?\s+(?:I\s+)?(?:changed|modified|updated|edited)|)"
+        R"((?:changed|modified|updated|edited)\s+files?)[\s*_]*(?:\(\d+\))?[\s*_]*(:|$)[\s*_]*)",
+        std::regex::icase);
+    static const std::regex item(R"(^\s*(?:[-*+|]|\d+[.)]|`))");
+    bool inList = false, listed = false;
+    std::istringstream lines(answer);
+    for (std::string line; !listed && std::getline(lines, line);) {
+        if (line.size() > 2048) line.resize(2048);
+        std::smatch m;
+        if (std::regex_search(line, m, header)) {
+            inList = true;
+            listed = !pathsNamedIn(m.suffix().str()).empty();
+        } else if (inList && line.find_first_not_of(" \t\r") != std::string::npos) {
+            inList = std::regex_search(line, item);
+            listed = inList && !pathsNamedIn(line).empty();
+        }
+    }
+    if (!listed) return {};
+    const std::string said = detail::lowerAscii(answer);
+    std::vector<std::string> out;
+    for (const auto& path : changed) {
+        const auto name = detail::lowerAscii(std::filesystem::u8path(path).filename().u8string());
+        if (!name.empty() && said.find(name) == std::string::npos) out.push_back(path);
+    }
+    return out;
 }
 
 } // namespace gaia::task_checks

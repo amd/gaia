@@ -11,6 +11,7 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #ifdef _WIN32
@@ -25,6 +26,7 @@
 #include <thread>
 
 #include <gaia/browser_pane.h>
+#include <gaia/http_client.h>
 #include "../agents/gaiacpp/gaia_agent.h"
 #include "support/mock_llm_server.h"
 #include "support/env.h"
@@ -65,6 +67,13 @@ struct EnvGuard {
 #endif
     }
 };
+
+// The open page answers, so opening its address again leaves it as it is.
+void keepOpenPage(httplib::Server& bridge) {
+    bridge.Post("/v1/reopen", [](const httplib::Request&, httplib::Response& res) {
+        res.set_content(R"({"reloaded": false})", "application/json");
+    });
+}
 
 } // namespace
 
@@ -410,6 +419,7 @@ TEST(BrowserPanePhase1Test, HrefUnifiedGrantDestructiveGuardScrollAndBatch) {
     std::vector<std::pair<std::string, gaia::json>> calls;
 
     httplib::Server server;
+    keepOpenPage(server);
     refuseNoUrl(server);
     auto registerOp = [&](const std::string& op, std::function<gaia::json(const gaia::json&)> fn) {
         server.Post("/v1/" + op, [&, op, fn](const httplib::Request& req, httplib::Response& res) {
@@ -607,6 +617,7 @@ TEST(BrowserPanePhase3Test, BrowserBrowseMultiPageSlidingWindowAndUsageAccountin
 
     // Mock browser-pane bridge serving page 1 -> page 2 -> scroll.
     httplib::Server bridge;
+    keepOpenPage(bridge);
     refuseNoUrl(bridge);
     bridge.Post("/v1/tabs", [&](const httplib::Request&, httplib::Response& res) {
         res.status = 200;
@@ -831,6 +842,7 @@ TEST(BrowserPanePhase3Test, BrowserBrowseReloadsModelOn404Eviction) {
     int chatCalls = 0;
 
     httplib::Server bridge;
+    keepOpenPage(bridge);
     refuseNoUrl(bridge);
     bridge.Post("/v1/tabs", [&](const httplib::Request&, httplib::Response& res) {
         res.status = 200;
@@ -1172,6 +1184,7 @@ TEST(BrowserPanePhase3Test, BrowserBrowseEarlyExitStepsTakenAndLengthFeedback) {
     std::vector<std::string> llmUserPrompts;
 
     httplib::Server bridge;
+    keepOpenPage(bridge);
     refuseNoUrl(bridge);
     bridge.Post("/v1/tabs", [&](const httplib::Request&, httplib::Response& res) {
         res.status = 200;
@@ -1677,6 +1690,7 @@ TEST(BrowserPanePhase3Test, AStepSaysWhetherThePageGotIt) {
 
 TEST(BrowserPanePhase3Test, OuterClickGuardStopsRepeatedSameSlotToggleAcrossGenerations) {
     httplib::Server bridge;
+    keepOpenPage(bridge);
     const std::string token = "outer-repeat-tok";
     int evalGen = 0;
 
@@ -1742,6 +1756,7 @@ TEST(BrowserPanePhase3Test, OuterClickGuardStopsRepeatedSameSlotToggleAcrossGene
 
 TEST(BrowserPanePhase3Test, BrowserBrowseLoopBreakerAndTraceLog) {
     httplib::Server bridge;
+    keepOpenPage(bridge);
     refuseNoUrl(bridge);
     const std::string token = "browse-loop-tok";
     int evalGen = 0;
@@ -2260,6 +2275,7 @@ TEST(BrowserPaneLoginHandoffTest, BrowserBrowseExitsOnWaitForLoginAction) {
     std::atomic<int> llmCalls{0};
 
     httplib::Server bridge;
+    keepOpenPage(bridge);
     refuseNoUrl(bridge);
     bridge.Post("/v1/tabs", [&](const httplib::Request&, httplib::Response& res) {
         res.status = 200;
@@ -2518,7 +2534,7 @@ TEST(BrowserPaneLoginHandoffTest, WaitForLoginDefaultReturnsImmediatelyAndPasses
 
     const auto startForcedWait = std::chrono::steady_clock::now();
     const gaia::json forcedWaitRes = reg.executeTool(
-        "browser_wait_for_login", {{"reason", "Sign in to Example"}, {"wait", true}});
+        "browser_wait_for_login", {{"reason", "Sign in to Example"}});
     const auto forcedWaitMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                                   std::chrono::steady_clock::now() - startForcedWait).count();
 
@@ -3161,6 +3177,7 @@ TEST(BrowserPanePhase3Test, BrowserBrowseHandlesUnactedClickAndTypeHonestlyAndSu
     int llmStep = 0;
 
     httplib::Server bridge;
+    keepOpenPage(bridge);
     refuseNoUrl(bridge);
     bridge.Post("/v1/tabs", [&](const httplib::Request&, httplib::Response& res) {
         res.status = 200;
@@ -3376,6 +3393,7 @@ TEST(BrowserPaneLoginHandoffTest, BrowserBrowseRejectsBogusWaitForLoginOnSignedI
     int llmStep = 0;
 
     httplib::Server bridge;
+    keepOpenPage(bridge);
     refuseNoUrl(bridge);
     bridge.Post("/v1/tabs", [&](const httplib::Request&, httplib::Response& res) {
         res.status = 200;
@@ -3528,6 +3546,7 @@ TEST(BrowserPaneUploadAndReloadTest, OpenUrlSkipsReloadOnSameUrlSnapshotHonorsSt
     const std::string activeUrl = "https://chrome.google.com/webstore/devconsole/item/edit";
 
     httplib::Server bridge;
+    keepOpenPage(bridge);
     bridge.Post("/v1/tabs", [&](const httplib::Request&, httplib::Response& res) {
         res.status = 200;
         res.set_content(gaia::json({
@@ -3649,6 +3668,7 @@ TEST(BrowserPaneUploadAndReloadTest, OpenUrlSkipsReloadOnSameUrlSnapshotHonorsSt
     auto openRes = reg.executeTool("browser_open", {{"url", activeUrl}});
     EXPECT_EQ(openRes.value("status", ""), "ok");
     EXPECT_EQ(navigateCalls, 0);
+    EXPECT_FALSE(openRes.contains("message")) << openRes.dump();
 
     // 3. browser_upload ALWAYS requires confirmation (allowAlways == false) and emits valid OpenAI array items schema.
     const auto* uploadInfo = reg.findTool("browser_upload");
@@ -3745,6 +3765,7 @@ struct RefusalRig {
     gaia::json embedded = gaia::json::array();        // what the pane reports for the page's frames
     gaia::json embeddedSites = gaia::json::array();
     gaia::json lastRead;                              // the last request to read the page
+    gaia::json lastAct;                               // the last step sent to the page
 
     gaia::json control;                               // also on the page, as g1e9
     bool alwaysAllow = false;                         // the user picks "Always allow" on every card that offers it
@@ -3758,6 +3779,12 @@ struct RefusalRig {
     std::pair<std::string, std::string> readError;    // code and message for reading the page once a step was done
     int loads = 0;
     int cards = 0;
+    bool frozen = false;                              // the page gives no answer until it is loaded again
+    bool staysFrozen = false;                         // loading it again doesn't help
+    bool knowsReopen = true;                          // false: an older desktop app
+    gaia::json lastReopen;
+    std::atomic<bool> slowRead{false};                // reading the page takes a while, so it can be cancelled
+    std::atomic<bool> reading{false};
 
     explicit RefusalRig(bool knowsCheckUrl = true, gaia::AgentConfig cfg = {}) {
         const auto reply = [](httplib::Response& res, const gaia::json& body) {
@@ -3779,16 +3806,28 @@ struct RefusalRig {
         bridge.Post("/v1/navigate", [this, reply](const httplib::Request& req, httplib::Response& res) {
             tabUrl = gaia::json::parse(req.body).value("to", "");
             ++loads;
+            const bool ended = std::exchange(frozen, staysFrozen);
             if (tabUrl == "back" && dropActReply) {
                 res.set_content_provider(64, "application/json", [](size_t, size_t, httplib::DataSink&) { return false; });
                 return;
             }
-            reply(res, {{"tabId", "t"}, {"url", tabUrl}, {"title", ""}});
+            gaia::json body = {{"tabId", "t"}, {"url", tabUrl}, {"title", ""}};
+            if (ended) body["endedFrozen"] = true;
+            reply(res, body);
+        });
+        bridge.Post("/v1/reopen", [this, reply](const httplib::Request& req, httplib::Response& res) {
+            if (!knowsReopen) {
+                res.status = 404;
+                return reply(res, {{"error", {{"code", "unknown_op"}, {"message", "Unknown bridge op"}}}});
+            }
+            lastReopen = gaia::json::parse(req.body);
+            reply(res, {{"reloaded", std::exchange(frozen, staysFrozen)}});
         });
         bridge.Post("/v1/origin", [this, reply](const httplib::Request&, httplib::Response& res) {
             reply(res, {{"tabId", "t"}, {"url", tabUrl}, {"origin", gaia::browserOriginOf(tabUrl)}, {"frameOrigins", embeddedSites}});
         });
-        bridge.Post("/v1/act", [this, reply](const httplib::Request&, httplib::Response& res) {
+        bridge.Post("/v1/act", [this, reply](const httplib::Request& req, httplib::Response& res) {
+            lastAct = gaia::json::parse(req.body);
             if (!actError.empty()) {
                 res.status = 409;
                 reply(res, {{"error", {{"code", actError}, {"message", "Not there"}}}});
@@ -3806,6 +3845,14 @@ struct RefusalRig {
         });
         bridge.Post("/v1/evaluate", [this, reply](const httplib::Request& req, httplib::Response& res) {
             lastRead = gaia::json::parse(req.body);
+            if (slowRead) {
+                reading = true;
+                std::this_thread::sleep_for(std::chrono::seconds(2));
+            }
+            if (frozen) {
+                const gaia::json main = {{"frameId", nullptr}, {"url", tabUrl}, {"ok", false}, {"error", "The page isn't responding."}};
+                return reply(res, {{"tabId", "t"}, {"url", tabUrl}, {"frames", gaia::json::array({main})}});
+            }
             if (acts > 0 && !readError.first.empty()) {
                 res.status = 409;
                 return reply(res, {{"error", {{"code", readError.first}, {"message", readError.second}}}});
@@ -3965,6 +4012,108 @@ TEST(BrowserPaneRefusalTest, OlderDesktopAppStillOpensPages) {
     EXPECT_EQ(rig.cards, 1);
 }
 
+TEST(BrowserPaneFrozenPageTest, OpeningTheSameAddressGetsAFrozenPageBackAndSaysTextWasLost) {
+    RefusalRig rig;
+    const gaia::json page = {{"url", rig.tabUrl}};
+    EXPECT_FALSE(rig.run("browser_open", page).contains("message")) << "a page that answers is only read";
+
+    rig.frozen = true;
+    for (const char* tool : {"browser_snapshot", "browser_find"}) {
+        const auto read =
+            rig.run(tool, tool == std::string("browser_find") ? gaia::json{{"text", "x"}} : gaia::json::object());
+        EXPECT_NE(read.value("error", "").find("The page isn't responding."), std::string::npos) << tool << read.dump();
+    }
+    const auto opened = rig.run("browser_open", page);
+    EXPECT_EQ(opened.value("status", ""), "ok") << opened.dump();
+    EXPECT_NE(opened.value("message", "").find("reloaded it. Text typed in it before is lost"), std::string::npos) << opened.dump();
+    EXPECT_EQ(rig.loads, 0) << "the pane decides whether to load it again";
+    EXPECT_EQ(rig.lastReopen.value("tabId", ""), "t");
+    EXPECT_EQ(rig.lastReopen["allowedOrigins"], gaia::json::array({"https://example.com"}));
+
+    rig.frozen = true;
+    const gaia::json step = {{"tool", "open"}, {"args", page}};
+    const auto batch = rig.run("browser_batch", {{"steps", gaia::json::array({step})}});
+    EXPECT_NE(batch["steps"][0].value("message", "").find("is lost"), std::string::npos) << batch.dump();
+}
+
+TEST(BrowserPaneFrozenPageTest, StoppedBatchCountsOnlyAnActualReloadAsAnAction) {
+    for (const bool knowsReopen : {false, true}) {
+        for (const bool frozen : {false, true}) {
+            if (!knowsReopen && !frozen) continue;  // older apps only read the page
+            RefusalRig rig;
+            rig.knowsReopen = knowsReopen;
+            // A batch can only revisit a site the user already approved.
+            const gaia::json page = {{"url", rig.tabUrl}};
+            const auto opened = rig.run("browser_open", page);
+            ASSERT_EQ(opened.value("status", ""), "ok") << opened.dump();
+
+            rig.frozen = frozen;
+            rig.staysFrozen = true;  // the read after the check always fails
+            const gaia::json step = {{"tool", "open"}, {"args", page}};
+            const auto batch = rig.run("browser_batch", {{"steps", gaia::json::array({step})}});
+            const bool reloaded = knowsReopen && frozen;
+            EXPECT_EQ(batch.value("stopped_at_step", 0), 1) << batch.dump();
+            const std::string reason = batch.value("stopped_reason", "");
+            ASSERT_NE(reason.find("The page isn't responding."), std::string::npos) << batch.dump();
+            EXPECT_EQ(batch.value("acted", true), reloaded) << batch.dump();
+            EXPECT_EQ(reason.find("Text typed") != std::string::npos, reloaded) << batch.dump();
+        }
+    }
+}
+
+TEST(BrowserPaneFrozenPageTest, LeavingAFrozenPageSaysItWasEnded) {
+    RefusalRig rig;
+    rig.frozen = true;
+    const auto opened = rig.run("browser_open", {{"url", "https://example.com/next"}});
+    EXPECT_NE(opened.value("message", "").find("GAIA ended it, and text typed in it is lost"), std::string::npos) << opened.dump();
+}
+
+TEST(BrowserPaneFrozenPageTest, APageThatFreezesAgainStillSaysItWasReloadedAndTextWasLost) {
+    for (const std::string url : {"https://example.com/", "https://example.com/next"}) {
+        RefusalRig rig;
+        rig.frozen = rig.staysFrozen = true;
+        const auto opened = rig.run("browser_open", {{"url", url}});
+        const std::string error = opened.value("error", "");
+        EXPECT_EQ(opened.value("status", ""), "error") << opened.dump();
+        EXPECT_NE(error.find(url == "https://example.com/" ? "GAIA reloaded it" : "GAIA ended it"), std::string::npos) << error;
+        EXPECT_NE(error.find("is lost"), std::string::npos) << error;
+        EXPECT_NE(error.find("The page isn't responding."), std::string::npos) << error;
+    }
+}
+
+TEST(BrowserPaneFrozenPageTest, StoppingWhileTheReloadedPageIsReadIsStillACancel) {
+    RefusalRig rig;
+    rig.frozen = rig.slowRead = true;
+    gaia::BrowserPaneSession session("chat-refuse", nullptr, [&] { return rig.reading.load(); });
+    EXPECT_THROW(session.openUrl(rig.tabUrl), gaia::HttpCancelledError);
+}
+
+TEST(BrowserPaneFrozenPageTest, TheSignInHandoffSaysTextWasLost) {
+    for (const std::string url : {"https://example.com/", "https://example.com/login"}) {
+        RefusalRig rig;
+        rig.frozen = true;
+        const auto handed = rig.run("browser_wait_for_login", {{"url", url}, {"reason", "Sign in"}});
+        EXPECT_TRUE(handed.value("paused_for_login", false)) << handed.dump();
+        EXPECT_NE(handed.value("message", "").find("is lost"), std::string::npos) << handed.dump();
+        EXPECT_NE(handed.value("message", "").find("handed over to the user"), std::string::npos) << handed.dump();
+
+        // Waiting ends at once here: the tab already reads as shared.
+        rig.frozen = true;
+        gaia::BrowserPaneSession session("chat-refuse");
+        const auto resumed = session.waitForLogin("Sign in", rig.tabUrl, true, 2, 10);
+        EXPECT_TRUE(resumed.value("resumed", false)) << resumed.dump();
+        EXPECT_NE(resumed.value("message", "").find("is lost"), std::string::npos) << resumed.dump();
+    }
+}
+
+TEST(BrowserPaneFrozenPageTest, AnOlderDesktopAppStillReadsTheOpenPage) {
+    RefusalRig rig;
+    rig.knowsReopen = false;
+    const auto opened = rig.run("browser_open", {{"url", rig.tabUrl}});
+    EXPECT_EQ(opened.value("status", ""), "ok") << opened.dump();
+    EXPECT_EQ(rig.loads, 0);
+}
+
 // Whatever goes wrong once the page got a step, the model must hear that it was done, or it does it again.
 TEST(BrowserPaneActOnceTest, TroubleAfterAStepIsNeverAPlainFailure) {
     struct Trouble {
@@ -4119,11 +4268,110 @@ TEST(BrowserPaneFrameTest, AnUnapprovedEmbeddedSiteIsNamedAndReadOnlyOnceTheUser
     EXPECT_EQ(rig.run("browser_snapshot", {{"frame_site", "https://pay.example/card"}}).value("status", ""), "ok");
     EXPECT_EQ(rig.cards, before + 1);
     EXPECT_NE(rig.lastRead["allowedOrigins"].dump().find("https://pay.example"), std::string::npos);
+    EXPECT_EQ(rig.run("browser_snapshot", {{"frame_site", "https://pay.example"}}).value("status", ""), "ok");
+    EXPECT_EQ(rig.cards, before + 1) << "asked again about a site the user already agreed to";
     // Nothing to read there, so agreeing opens nothing.
     const auto absent = rig.run("browser_snapshot", {{"frame_site", "https://other.example"}});
     EXPECT_EQ(absent.value("status", ""), "error") << absent.dump();
     EXPECT_EQ(rig.cards, before + 1) << "asked about a site the page doesn't embed";
     EXPECT_EQ(rig.lastRead["allowedOrigins"].dump().find("other.example"), std::string::npos);
+}
+
+TEST(BrowserPaneFrameTest, AnEmbeddedSitesCardCoversReadingAndIsSkippedOnceAlwaysAllowed) {
+    auto session = std::make_shared<gaia::BrowserPaneSession>("chat-refuse");
+    gaia::ToolRegistry reg;
+    bool always = false;
+    gaia::BrowserPaneSession::registerTools(
+        reg, session, [&always](const std::string& origin) { return always && origin == "https://pay.example"; });
+    const gaia::ToolInfo* tool = reg.findTool("browser_snapshot");
+    ASSERT_NE(tool, nullptr);
+    const gaia::json args = {{"frame_site", "https://pay.example/card"}};
+    EXPECT_EQ(gaia::grantKeyOf(*tool, args), "") << "the card offers Allow once only";
+    EXPECT_TRUE(tool->needsConfirm(args));
+    always = true;
+    EXPECT_FALSE(tool->needsConfirm(args));
+    EXPECT_TRUE(tool->needsConfirm({{"frame_site", "https://other.example"}}));
+}
+
+TEST(BrowserPaneFrameTest, LettingGaiaReadAnEmbeddedSiteDoesNotLetItActThere) {
+    RefusalRig rig;
+    rig.embeddedSites = {"https://pay.example"};
+    rig.embedded.push_back({{"frameId", "1:2"}, {"url", "https://pay.example/card"}, {"origin", "https://pay.example"}, {"ok", true},
+                            {"value", {{"text", "Card"}, {"elements", gaia::json::array({{{"ref", "g1e1"}, {"role", "button"}, {"name", "Show more"}}})}}}});
+    ASSERT_EQ(rig.run("browser_snapshot", {{"frame_site", "https://pay.example"}}).value("status", ""), "ok");
+
+    ASSERT_EQ(rig.run("browser_click", {{"ref", "g1e3"}}).value("status", ""), "ok");
+    EXPECT_EQ(rig.lastAct["allowedOrigins"].dump().find("pay.example"), std::string::npos) << rig.lastAct;
+    int cards = rig.cards;
+    ASSERT_EQ(rig.run("browser_click", {{"ref", "f1g1e1"}}).value("status", ""), "ok");
+    EXPECT_EQ(rig.cards, cards + 1);
+    EXPECT_NE(rig.lastAct["allowedOrigins"].dump().find("https://pay.example"), std::string::npos)
+        << "the click the user just approved must be able to land";
+
+    // Now the same site as the open page.
+    rig.tabUrl = "https://pay.example/";
+    const int acts = rig.acts;
+    cards = rig.cards;
+    for (const gaia::json step : {gaia::json{{"tool", "click"}, {"args", {{"ref", "g1e3"}}}},
+                                  gaia::json{{"tool", "type"}, {"args", {{"ref", "g1e3"}, {"text", "x"}}}},
+                                  gaia::json{{"tool", "open"}, {"args", {{"url", "https://pay.example/"}}}}}) {
+        const auto res = rig.run("browser_batch", {{"steps", gaia::json::array({step})}});
+        EXPECT_EQ(res.value("stopped_at_step", 0), 1) << res;
+        EXPECT_NE(res.value("stopped_reason", "").find("is not approved yet"), std::string::npos) << res;
+    }
+    EXPECT_EQ(rig.acts, acts);
+    // It asks, rather than refusing.
+    EXPECT_EQ(rig.run("browser_click", {{"ref", "g1e3"}}).value("status", ""), "ok");
+    EXPECT_EQ(rig.cards, cards + 1);
+    EXPECT_EQ(rig.acts, acts + 1);
+}
+
+TEST(BrowserPaneFrameTest, BrowsingAsksBeforeActingOnASiteItMayOnlyRead) {
+    using gaia::json;
+    for (const bool approved : {false, true}) {
+        SCOPED_TRACE(approved);
+        const auto answer = [](const json& action) {
+            const json message = {{"role", "assistant"}, {"content", action.dump()}};
+            return json{{"choices", json::array({{{"message", message}, {"finish_reason", "stop"}}})}}.dump();
+        };
+        bench::MockLlmServer mock;
+        const json model = {{"model_name", "Gemma-4-E4B-it-GGUF"}, {"recipe_options", {{"ctx_size", 65536}}}};
+        mock.setHealth(json{{"status", "ok"}, {"all_models_loaded", json::array({model})}}.dump());
+        std::string* tab = nullptr;
+        mock.setResponder([&](const std::string&) -> std::string {
+            if (mock.requestCount() > 1) return answer({{"action", "done"}, {"summary", "Finished"}});
+            *tab = "https://pay.example/";  // the page went to the embedded site by itself
+            return answer({{"action", "click"}, {"ref", "g1e3"}});
+        });
+        EnvGuard traceOff("GAIA_BROWSER_TRACE_LOG", "off");
+        gaia::AgentConfig cfg;
+        cfg.baseUrl = mock.baseUrl();
+        cfg.modelId = "Gemma-4-E4B-it-GGUF";
+        cfg.contextSize = 65536;
+        cfg.streaming = false;
+        RefusalRig rig(true, cfg);
+        tab = &rig.tabUrl;
+        rig.embeddedSites = {"https://pay.example"};
+        if (approved) {
+            ASSERT_EQ(rig.run("browser_open", {{"url", "https://pay.example/"}}).value("status", ""), "ok");
+            rig.tabUrl = "https://example.com/";
+        }
+        ASSERT_EQ(rig.run("browser_snapshot", {{"frame_site", "https://pay.example"}}).value("status", ""), "ok");
+        const int cards = rig.cards;
+        const json res = rig.run("browser_browse", {{"goal", "Read about the site"}, {"max_steps", 3}});
+        EXPECT_EQ(res.value("status", ""), "ok") << res;
+        EXPECT_EQ(rig.acts, 1) << res;
+        EXPECT_EQ(rig.cards, cards + (approved ? 1 : 2)) << "one card to browse, and one to act on a site GAIA may only read";
+    }
+}
+
+TEST(BrowserPaneFrameTest, AFrameThatMovedIsNotCalledUnanswered) {
+    RefusalRig rig;
+    rig.embedded.push_back({{"frameId", "1:2"}, {"url", "https://other.example/"}, {"origin", "https://example.com"}, {"ok", false},
+                            {"error", "Not read"}, {"moved", true}});
+    const std::string page = rig.run("browser_snapshot", gaia::json::object()).value("snapshot", "");
+    EXPECT_NE(page.find("moved to another site while GAIA was reading it"), std::string::npos) << page;
+    EXPECT_EQ(page.find("didn't answer"), std::string::npos) << page;
 }
 
 TEST(BrowserPaneFrameTest, AnEmbeddedPageIsNamedByTheSiteItActsAs) {

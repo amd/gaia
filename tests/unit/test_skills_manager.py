@@ -811,6 +811,34 @@ def test_declared_tools_without_a_tools_module_fails_loudly(roots):
         register_skill_tools(skill)
 
 
+@pytest.mark.parametrize(
+    ("statement", "internal"),
+    [
+        ("import gaia.missing_module_for_test", True),
+        ("from gaia.skills.errors import MissingClassForTest", True),
+        ("import gaia_third_party_missing_for_test", False),
+        ("raise ImportError('unnamed import')", False),
+    ],
+)
+def test_tools_import_remedy_matches_the_missing_dependency(roots, statement, internal):
+    write_skill_dir(
+        roots["user"],
+        "bad-import",
+        "---\nname: bad-import\ndescription: d\nmetadata:\n  gaia:\n    tools:\n"
+        "      - name: echo\n        parameters: {}\n---\n\nbody\n",
+        tools=statement,
+    )
+    skill = make_manager(roots).load("bad-import")
+    before = dict(_TOOL_REGISTRY)
+    with pytest.raises(SkillValidationError) as failure:
+        register_skill_tools(skill)
+    assert isinstance(failure.value.__cause__, ImportError)
+    assert ("Update GAIA" in str(failure.value)) is internal
+    assert ("check the import name" in str(failure.value)) is internal
+    assert ("third-party" in str(failure.value)) is not internal
+    assert _TOOL_REGISTRY == before
+
+
 def test_a_raising_tools_module_fails_loudly_without_partial_load(roots):
     write_skill_dir(
         roots["user"],

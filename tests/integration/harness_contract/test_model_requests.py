@@ -19,9 +19,11 @@ import pytest
 from gaia.llm.hybrid import CLASSIFIER_SYSTEM_PROMPT
 from installer.headless.fake_model_server import LoopbackServer
 from tests.integration.harness_contract.surfaces import (
+    OWN_GAIA,
     StdioAgent,
     ask_print,
     ask_ui,
+    source_agent_path,
     ui_session,
 )
 from tests.integration.harness_contract.world import (
@@ -29,6 +31,7 @@ from tests.integration.harness_contract.world import (
     EMBEDDER,
     SAVED_MODEL,
     World,
+    fixture_command,
     packaged_world,
 )
 
@@ -172,6 +175,45 @@ def test_model_requests_match_step_by_step(tmp_path, surface, selected):
             )
             seen[harness] = _run_turn(world, surface, selected)
     assert _wire(seen["gaiacpp"]) == _wire(seen["gaiapy"])
+
+
+@pytest.mark.parametrize("extra, code", [([], 2), (["--attempts", "2"], 1)])
+def test_previous_engine_usage_error_reaches_print_clients(tmp_path, extra, code):
+    """v0.28.2 rejected the wrapper's new flag before emitting any JSON."""
+    with packaged_world(tmp_path, "gaiapy") as world:
+        world.gaiacpp = fixture_command(
+            tmp_path,
+            "gaiacpp",
+            """import sys
+if sys.argv[1:] == ["--help"]:
+    print("Usage: gaiacpp -p --output-format json")
+    sys.exit(0)
+if "--deny-gated" in sys.argv:
+    sys.exit(2)
+sys.exit("unexpected command")
+""",
+        )
+        done = world.run(
+            [
+                *OWN_GAIA,
+                "-p",
+                "hello",
+                "--harness",
+                "gaiapy",
+                "--output-format",
+                "json",
+                *extra,
+            ],
+            PYTHONPATH=source_agent_path(world),
+        )
+        assert done.returncode == code, done.stderr
+        result = json.loads(done.stdout)
+        assert result["is_error"] and result["error_kind"] == "setup"
+        assert "--deny-gated" in result["error"]
+        assert "gaia agent-program download" in result["error"]
+        assert not any(
+            r["path"].endswith("/chat/completions") for r in world.requests()
+        )
 
 
 @pytest.fixture

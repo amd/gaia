@@ -250,7 +250,7 @@ export function ProviderConnect({
     };
 
     const title: MessageKey = gateway ? 'setup.gateway.title' : 'setup.key.title';
-    const ready = !busy && !blocked && !offline && !runGoing && (!adding || customReady(entry.preset ?? null, fields, key));
+    const ready = !busy && !blocked && !offline && !runGoing && (!adding || customReady(entry.preset ?? null, fields));
     const keyLabel = name ? t('setup.key.labelFor', { provider: name }) : t('settings.providers.key');
 
     const form = (
@@ -291,13 +291,14 @@ export function ProviderConnect({
                             value={key}
                             readOnly={busy}
                             onChange={(e) => setKey(e.target.value)}
-                            aria-describedby={keyStatus ? 'setup-key-status' : undefined}
+                            aria-describedby={keyStatus ? 'setup-key-status' : adding ? 'setup-key-hint' : undefined}
                             placeholder={keyStatus ? undefined : t.bare(savedKey ? 'setup.key.placeholder' : 'setup.key.placeholderNew')}
                         />
                         <button type="button" className="btn-secondary setup-key-show" aria-label={t(showKey ? 'setup.key.hide' : 'setup.key.show')} title={t(showKey ? 'setup.key.hide' : 'setup.key.show')} onClick={() => setShowKey((s) => !s)}>
                             {showKey ? <EyeOff size={14} aria-hidden="true" /> : <Eye size={14} aria-hidden="true" />}
                         </button>
                     </div>
+                    {adding && <p className="setup-hint" id="setup-key-hint">{t('settings.providers.keyHint')}</p>}
                     {gateway && keyReadFailed ? <GatewayKeyRetry onRetry={onRecheckGateway} /> : keyStatus && (
                         <p className="setup-hint" id="setup-key-status" role="status">
                             {t.compose((say) => {

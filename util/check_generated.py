@@ -180,6 +180,12 @@ GENERATORS: List[Generator] = [
         _harness_catalog,
     ),
     Generator(
+        "logo",
+        "util/build_logo.py",
+        "python util/build_logo.py",
+        [PY, "util/build_logo.py", "--check"],
+    ),
+    Generator(
         "tui-prices",
         "util/gen_tui_prices.py",
         "python util/gen_tui_prices.py",

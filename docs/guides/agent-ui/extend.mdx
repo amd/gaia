@@ -37,7 +37,7 @@ For mail and calendar, the chat card offers **Connect Google** and **Connect Mic
 
 What you've connected is under **Connected**. Other accounts are under **Accounts**; GitHub, Slack, Notion and the rest are under **Tools and services**. To stop using one, open its card and choose **Disconnect**. GAIA asks first, because any saved sign-in or key is deleted and can't be brought back. To pause a tool or service and keep its key, choose **Disable** in the **⋯** menu on its closed card. To pause an account, open its card and switch GAIA off there.
 
-Mail and calendar tools need a model that offers them. The smaller models GAIA picks for most PCs (Gemma 4 E4B and Qwen3.5) don't, so on those GAIA can't read your mail or calendar until you pick the large model or a cloud model.
+Mail and calendar work best with the large local model or a cloud model. The smaller models GAIA picks for most PCs (Gemma 4 E4B and Qwen3.5) can use them too, but make more mistakes, so check what they tell you.
 
 For [Google](/connectors/google), the sign-in guide covers both personal Gmail (**External**, with a test user) and Google Workspace accounts in your organization only (**Internal**). See [Connectors](/connectors/index) for each service's setup.
 
@@ -61,7 +61,9 @@ Each chat runs its own copy of a server that runs on your PC. Once a chat has go
 
 <Accordion title="Slow responses from MCP servers">
 
-Misconfigured MCP servers can cause slow responses. If you experience timeouts, check `~/.gaia/mcp_servers.json` and remove any servers you don't need. See [Troubleshooting](/guides/agent-ui/settings#troubleshooting) for details.
+When a chat starts, GAIA waits up to three seconds for your connectors as a group. A slow connector can finish starting in the background. Its tools become available on the next message after it connects.
+
+If a connector fails, the chat names it. Open **Settings → Connectors** and use **Check** on that connector. If a single tool has a problem, GAIA skips that tool and keeps the others available. See [Troubleshooting](/guides/agent-ui/settings#troubleshooting).
 
 </Accordion>
 

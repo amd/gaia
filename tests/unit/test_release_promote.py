@@ -159,15 +159,27 @@ def _run_compare(tmp_path, monkeypatch, published, strict):
     return rp.main(argv + (["--strict"] if strict else []))
 
 
-def test_compare_reports_a_rebuild_without_failing(tmp_path, monkeypatch, capsys):
-    rc = _run_compare(tmp_path, monkeypatch, {"setup-rc.exe": "f" * 64}, False)
-    captured = capsys.readouterr()
-    out = captured.out
-    assert rc == 0
-    assert "**1** differ" in out and "**1** verified but not on the release" in out
-    # The summary is stdout; the annotation goes to stderr, not into the summary.
+@pytest.mark.parametrize(
+    "published, matched, different, missing",
+    [
+        ({"setup-rc.exe": "f" * 64}, 0, 1, 1),
+        ({"setup-rc.exe": "1" * 64}, 1, 0, 1),
+        ({"setup-rc.exe": "1" * 64, "wheel-rc.whl": "f" * 64}, 1, 1, 0),
+    ],
+)
+def test_compare_separates_different_bytes_from_missing_uploads(
+    tmp_path, monkeypatch, capsys, published, matched, different, missing
+):
+    assert _run_compare(tmp_path, monkeypatch, published, False) == 0
+    out, err = capsys.readouterr()
+    assert f"**{different}** with different checksums" in out
+    assert f"**{missing}** without a published checksum" in out
+    heading = "<summary>No published checksum under the expected name</summary>"
+    assert (heading in out) == bool(missing)
     assert "::warning::" not in out
-    assert "::warning::0 of 2 verified assets" in captured.err
+    assert f"::warning::{matched} of 2 verified assets" in err
+    assert f"{different} with different checksums" in err
+    assert f"{missing} without a published checksum" in err
 
 
 def test_strict_compare_fails_on_any_byte_that_was_not_verified(
@@ -207,9 +219,17 @@ def _publish_job():
 
 def test_the_report_runs_after_the_release_and_cannot_block_it():
     job = _publish_job()
-    assert "github-release" in job["needs"]
-    assert "!cancelled()" in job["if"]
-    assert "needs.github-release.result == 'success'" in job["if"]
+    # The Intel job can add files after the main installers have landed.
+    # Wait for both attempts, even when one fails or is skipped.
+    assert {
+        "github-release",
+        "github-release-installers",
+        "github-release-intel",
+    } <= set(job["needs"])
+    assert " ".join(job["if"].split()) == (
+        "!cancelled() && needs.github-release.result == 'success'"
+    )
+    assert job["continue-on-error"] is True
     assert job["permissions"] == {"contents": "read", "actions": "read"}
     assert "environment" not in job
     wf = yaml.safe_load(

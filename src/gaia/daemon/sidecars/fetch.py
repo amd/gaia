@@ -206,6 +206,7 @@ def _hub_installed_binary(cache: Path, platform_key: str) -> Optional[FetchResul
             f"  expected {sentinel.artifact_sha256}\n  actual   {actual}\n"
             "The install is corrupt or was tampered with — reinstall the agent."
         )
+    _ensure_executable(binary_path)
     logger.info(
         "sidecar fetch: using hub-installed verified binary %s (v%s)",
         binary_path,
@@ -327,23 +328,39 @@ def checkout_native_flagships() -> "list[Path]":
     return [build / sub / name if sub else build / name for sub in _CHECKOUT_BUILD_DIRS]
 
 
+def _is_runnable(path: Path) -> bool:
+    return path.is_file() and (sys.platform == "win32" or os.access(path, os.X_OK))
+
+
+def own_build_problem() -> Optional[str]:
+    """Why the build ``GAIA_GAIACPP_PATH`` names can't run; ``None`` when it can or is unset."""
+    explicit = os.environ.get(NATIVE_FLAGSHIP_PATH_ENV, "").strip()
+    if not explicit or _is_runnable(Path(explicit)):
+        return None
+    return (
+        f"{NATIVE_FLAGSHIP_PATH_ENV} names {explicit}, which is not an executable "
+        "file. Correct the path or build gaiacpp there, or unset "
+        f"{NATIVE_FLAGSHIP_PATH_ENV} to use the gaiacpp GAIA installed."
+    )
+
+
 def native_flagship_candidates() -> "list[Path]":
     """Where ``gaiacpp`` is looked for, in order.
 
-    ``GAIA_GAIACPP_PATH`` when set, a build from this checkout's ``cpp/`` when
-    GAIA runs from source, GAIA's bin dir, then beside a packaged gaia and its
-    PATH. A pip install's PATH is not trusted for it.
+    Only the file ``GAIA_GAIACPP_PATH`` names when it is set. Otherwise a build
+    from this checkout's ``cpp/`` when GAIA runs from source, GAIA's bin dir,
+    then beside a packaged gaia and its PATH. A pip install's PATH is not
+    trusted for it.
     """
     from gaia.frozen import is_frozen
     from gaia.home import gaia_home
 
-    name = native_flagship_executable_name()
-    candidates = []
     explicit = os.environ.get(NATIVE_FLAGSHIP_PATH_ENV, "").strip()
     if explicit:
-        candidates.append(Path(explicit))
+        return [Path(explicit)]
+    name = native_flagship_executable_name()
     # A source build's own gaiacpp matches its code; a downloaded one may not.
-    candidates.extend(checkout_native_flagships())
+    candidates = checkout_native_flagships()
     candidates.append(gaia_home() / "bin" / name)
     if is_frozen():
         candidates.append(Path(sys.executable).parent / name)
@@ -356,11 +373,8 @@ def native_flagship_candidates() -> "list[Path]":
 def native_flagship() -> Optional[Path]:
     """The installed ``gaiacpp``, else ``None``. Says nothing about whether it is verified."""
     for path in native_flagship_candidates():
-        if not path.is_file():
-            continue
-        if sys.platform != "win32" and not os.access(path, os.X_OK):
-            continue
-        return path
+        if _is_runnable(path):
+            return path
     return None
 
 
@@ -398,10 +412,14 @@ def verified_native_flagship() -> Optional[Path]:
     """The ``gaiacpp`` to run, checked against its download record when it has one.
 
     Raises:
-        IntegrityError: the file no longer matches what was downloaded.
+        IntegrityError: the file no longer matches what was downloaded, or
+            ``GAIA_GAIACPP_PATH`` names something that can't run.
     """
     binary = native_flagship()
     if binary is None:
+        problem = own_build_problem()
+        if problem:
+            raise IntegrityError(problem)
         return None
     record = native_install_record(binary)
     if record is not None:

@@ -13,6 +13,7 @@
 #include <map>
 #include <set>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -49,6 +50,11 @@ using ToolPreApproval = std::function<bool(const ToolInfo& tool, const json& arg
 /// policy allows it, shows the note as `_risk_note` in the args the confirm callback gets,
 /// and keeps the answer from saving an "always" grant.
 using ToolCallGate = std::function<std::string(const ToolInfo& tool, const json& args)>;
+
+/// True when this call must reach the confirm callback even though a grant or a
+/// pre-approval would otherwise run it unasked. The eval scripted user uses it
+/// so its matching shell commands are put to the host (#8851).
+using ToolForceAsk = std::function<bool(const ToolInfo& tool, const json& args)>;
 
 /// Runs just before a tool's callback, once every check and approval has passed. Throwing
 /// stops the call, and the message becomes the tool's error.
@@ -110,6 +116,17 @@ public:
 
     /// Install (or clear, with {}) the per-call gate, consulted after the pre-check.
     void setCallGate(ToolCallGate gate) { callGate_ = std::move(gate); }
+
+    /// Install (or clear, with {}) the force-ask check: a true answer puts the
+    /// call to the confirm callback past grants and pre-approval alike.
+    void setForceAsk(ToolForceAsk ask) { forceAsk_ = std::move(ask); }
+
+    /// Whether a shell call's command matches one of *entries* the way the
+    /// Python scripted eval user matches them: the entry's words are a prefix
+    /// of a command segment's words, with test runners canonicalized
+    /// (`python -m pytest` and `pytest` are one entry). Non-shell args never
+    /// match. Exposed for the sidecar, which holds the current entries.
+    static bool scriptedDeclineMatch(const json& args, const std::vector<std::string>& entries);
 
     /// An isolated executor may handle a gated command instead of allowing the normal callback.
     /// A result is final, including errors. nullopt leaves the approval policy unchanged.
@@ -222,6 +239,19 @@ public:
     /// Get all registered tools (ordered by name).
     const std::map<std::string, ToolInfo>& allTools() const;
 
+    /// Read-only metadata for concurrent catalog requests. The visitor must not call the registry.
+    void visitCatalog(const std::function<void(const ToolInfo&)>& visitor) const;
+
+    /// A filter can name a tool before its server finishes starting. Check names once they arrive.
+    std::vector<std::string> expectMcpTools(std::vector<std::string> prefixes);
+    void noteMcpTool(const std::string& name);
+
+    /// Cap the connector tools sent up front when search is available. Return
+    /// the largest contributor by server name. Without search, keep every tool.
+    std::string limitMcpPrompt(size_t maxBytes);
+    bool hasDeferredMcp() const { return !deferredMcp_.empty(); }
+    bool mcpPromptOverShare() const { return mcpOverLimit_; }
+
     /// Get the number of registered tools.
     size_t size() const;
 
@@ -238,6 +268,10 @@ public:
     /// suitable for the ``tools`` field of a /chat/completions request; the
     /// array is empty when no tool is enabled.
     json buildOpenAiToolSchemas() const;
+
+    /// Use the shorter descriptions supplied by tools for a small context window.
+    /// Arguments, requirements and tools without a short description stay unchanged.
+    json buildOpenAiToolSchemas(bool brief) const;
 
     /// Execute a tool by name.
     /// Resolves the name if not found directly.
@@ -370,9 +404,18 @@ private:
     SkillToolLookup skillTools_;
     ToolPreApproval preApproval_;
     ToolCallGate callGate_;
+    ToolForceAsk forceAsk_;
     std::map<std::string, std::string> toolChildEnv_;
     std::shared_ptr<TurnRecorder> changeRecorder_;
     ToolRunObserver runObserver_;
+    // Catalog requests may arrive as a late connector joins between turns.
+    std::shared_ptr<std::mutex> catalogMu_ = std::make_shared<std::mutex>();
+    std::vector<std::string> pendingMcpPrefixes_;
+    std::set<std::string> pendingMcpPatterns_;
+    bool awaitMcpMatch(const std::string& pattern);
+    bool compactMcp_ = false;
+    bool mcpOverLimit_ = false;
+    std::set<std::string> deferredMcp_;
     std::map<std::string, ToolInfo> tools_;
     std::map<std::string, TurnLimit> turnLimits_;
     std::map<std::string, std::string> offNotices_;  // tools left out on purpose -> what a call is told

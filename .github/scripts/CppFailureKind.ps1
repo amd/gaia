@@ -29,6 +29,25 @@ function Get-BlockedProgram {
     return ($path -split '[\\/]')[-1]
 }
 
+function Get-CppModelLoadReason {
+    param([AllowEmptyString()][AllowNull()][string]$Log, [string]$Model)
+
+    if (-not $Log) { return '' }
+    # Lemonade appends to the same log across jobs on a lab PC.
+    $start = $Log.LastIndexOf('(Server) Starting HTTP server', [StringComparison]::Ordinal)
+    if ($start -gt 0) { $Log = $Log.Substring($start) }
+    $loading = $false
+    $reason = ''
+    foreach ($line in $Log -split '\r?\n') {
+        if ($line -match '\(LlamaCpp\) Loading model: (.+)') {
+            $loading = $Matches[1].Trim() -ceq $Model
+        } elseif ($loading -and $line -match '(?:error loading model|failed to initialize the context|mtmd_init_from_file: error): (.+)') {
+            $reason = $Matches[1].Trim()
+        }
+    }
+    return $reason
+}
+
 function Get-CppFailure {
     <#
     .SYNOPSIS
@@ -38,7 +57,7 @@ function Get-CppFailure {
         Output of the build-tools step, or of the build step once that has started.
 
     .PARAMETER Phase
-        Empty before Lemonade starts, then "lemonade", then "tests".
+        Empty before startup, then "lemonade", "pull MODEL", "load MODEL" and "tests".
     #>
     param(
         [string]$BuildOutcome = '',
@@ -63,6 +82,14 @@ function Get-CppFailure {
     if ($Phase -eq 'lemonade') {
         return @{ Kind = 'runner-setup'; Detail = 'could not start Lemonade or load its first model, before any test ran' }
     }
+    if ($Phase -match '^(pull|load) (.+)$') {
+        $detail = "could not $Phase"
+        if ($Matches[1] -eq 'load') {
+            $reason = Get-CppModelLoadReason -Log $ServerLog -Model $Matches[2]
+            if ($reason) { $detail += " ($reason)" }
+        }
+        return @{ Kind = 'runner-setup'; Detail = "$detail before any test ran" }
+    }
 
     $failed = @([regex]::Matches($TestLog, '(?m)^\[  FAILED  \] (\w+\.\w+)\s*$') |
         ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
@@ -70,8 +97,8 @@ function Get-CppFailure {
     if ($load.Success) {
         # Lemonade's answer says only that llama-server failed; its log holds llama-server's own reason.
         $why = $load.Groups[2].Value.Trim()
-        $reasons = [regex]::Matches($ServerLog, '(?:error loading model|failed to initialize the context): ([^\r\n]+)')
-        if ($reasons.Count -gt 0) { $why += ': ' + $reasons[$reasons.Count - 1].Groups[1].Value.Trim() }
+        $reason = Get-CppModelLoadReason -Log $ServerLog -Model $load.Groups[1].Value
+        if ($reason) { $why += ': ' + $reason }
         return @{ Kind = 'runner-setup'; Detail = "could not load $($load.Groups[1].Value) ($why); failed tests: $($failed -join ', ')" }
     }
     return @{ Kind = 'tests'; Detail = "failed tests: $(if ($failed) { $failed -join ', ' } else { 'see the job log' })" }

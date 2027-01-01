@@ -649,6 +649,37 @@ TEST(MCPAgentLivenessTest, APausedServerStopsKeepsItsToolsAndStartsAgainOnTheNex
     EXPECT_EQ(agent.pauseMcpServers().size(), 1u) << "it can be paused again";
 }
 
+TEST(MCPAgentLivenessTest, AnIdleChatStopsALateServerEvenBeforeItsNextTurn) {
+    ServerLog log("agent-paused-starting");
+    bench::MockLlmServer mock;
+    AgentConfig cfg;
+    cfg.baseUrl = mock.baseUrl();
+    cfg.modelId = "Gemma-4-E4B-it-GGUF";
+    cfg.silentMode = true;
+    cfg.streaming = false;
+    McpTestAgent agent(cfg);
+    agent.initForTest();
+    const auto hold = log.path() + ".hold";
+    std::ofstream(hold) << "wait";
+    auto config = hostileConfig(log);
+    config["args"].push_back(hold);
+    ASSERT_TRUE(agent.startMcpServers({{"h", config}}, std::chrono::milliseconds(0)).empty());
+    ASSERT_TRUE(testsupport::waitUntil([&] { return !log.pids().empty(); }, "the local connector to start"));
+    ASSERT_EQ(agent.pendingMcpServers(), std::vector<std::string>{"h"});
+    fs::remove(hold);
+    ASSERT_TRUE(testsupport::waitUntil([&] { return !agent.pauseMcpServers().empty(); },
+                                        "the idle agent to stop the late server"));
+    ASSERT_EQ(log.pids().size(), 1u);
+    ASSERT_TRUE(testsupport::waitUntil([&] { return processExited(log.pids().front()); }, "late server to exit"));
+    EXPECT_FALSE(agent.tools().hasTool("mcp_h_get_script"));
+    agent.processQuery("hello");
+    ASSERT_TRUE(agent.tools().hasTool("mcp_h_get_script"));
+    EXPECT_EQ(log.pids().size(), 1u);
+    const auto r = agent.toolRegistry().executeTool("mcp_h_get_script", {{"x", 7}});
+    EXPECT_TRUE(contains(r.dump(), "echo")) << r.dump();
+    EXPECT_EQ(log.pids().size(), 2u);
+}
+
 TEST(MCPAgentLivenessTest, StopEndsTheWaitForAPausedServerToStart) {
     ServerLog log("agent-paused-stop");
     const std::string hang = log.path() + ".hang";

@@ -34,11 +34,11 @@
     color: var(--accent);
 }
 .new-chat-unsent > button span { margin-inline-start: auto; color: var(--text-secondary); }
-.new-chat-unsent > button[aria-expanded="true"] svg { rotate: 90deg; }
-.new-chat-unsent > button[aria-expanded="false"]:dir(rtl) svg { rotate: 180deg; }
+/* Turn before the shared RTL mirror so the expanded arrow points down. */
+.new-chat-unsent > button[aria-expanded="true"] svg { transform: rotate(90deg); }
 .new-chat-unsent .link-btn:disabled { color: var(--text-muted); cursor: default; text-decoration: none; }
 @media (prefers-reduced-motion: no-preference) {
-    .new-chat-unsent > button svg { transition: rotate var(--duration) var(--ease); }
+    .new-chat-unsent > button svg { transition: transform var(--duration) var(--ease); }
 }
 .new-chat-unsent blockquote {
     max-height: 8em;

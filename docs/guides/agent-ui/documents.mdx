@@ -45,6 +45,21 @@ the library.
 
 </Accordion>
 
+<Accordion title="Files that hold passwords and keys">
+
+When GAIA recognizes a settings file such as `.env`, `.env.staging`, `secrets.yaml`
+or `terraform.tfstate`, its file reader shows the model the setting names and
+hides the values and comments.
+
+You can still ask it to check which settings a file has, change one, add one or
+remove one. Settings it doesn't touch keep their values. If a task needs a hidden
+value, GAIA tells you which setting it is and you can fill it in yourself.
+
+GAIA doesn't open files that are a secret on their own, such as SSH keys, certificates
+and token files.
+
+</Accordion>
+
 <Accordion title="The library, and which chat a document goes to">
 
 A chat searches only the documents attached to it, never the whole Document
@@ -115,9 +130,12 @@ If a document was moved, renamed or deleted, or another program has it locked,
 GAIA says it can't read it instead of answering from its old text.
 
 If some pages of a PDF are damaged, GAIA reads the others and names the pages it
-couldn't read. On a Mac, or a PC with `pdftotext` installed, such a page may be
-listed as having no text instead. To get those pages too, save a new copy of
-the PDF from a viewer, or get it again from its source.
+couldn't read. When only part of a page can be read, GAIA keeps that part and
+says the page was only partly read, so check that page yourself before you rely
+on a number or a total from it. On a Mac, or a PC with `pdftotext` installed, a
+damaged page may be listed as having no text, or not be named at all. To get
+the missing text, save a new copy of the PDF from a viewer, or get it again from
+its source.
 
 If the PDF reader times out, split the file into smaller PDFs and try again.
 If it stops with an exit code, open the PDF in a viewer, save a new copy
@@ -215,6 +233,16 @@ When you search file contents for "passport", GAIA shows only lines with
 If nothing matches, the search stops at that folder. In **Ask** mode, GAIA
 asks about each additional folder before searching it. Choosing **Deny**
 keeps that folder out of the search. You can ask again in a later message.
+
+### See what is filling your disk
+
+> *"What's using the most space in this project folder?"*
+
+GAIA shows which files and subfolders take up the most space in the folder you choose. It checks names and sizes without reading file contents, downloading cloud files or changing anything.
+
+For a folder outside this chat, give its path. In **Ask** mode, GAIA asks for permission before scanning it. Choose **Deny** to leave it out.
+
+GAIA spends up to about 20 seconds on the scan. If time runs out or GAIA can't read part of a folder, it marks the result as partial. A size marked "at least" can be larger than shown. Ask about a smaller folder to narrow the search.
 
 ## The folder GAIA works in
 
@@ -544,6 +572,10 @@ PC running GAIA, not over mobile access.
 
 </Accordion>
 </AccordionGroup>
+
+## Keep a file or folder unchanged
+
+Name the file or folder in your message, such as *"Don't change anything in tests/"* or *"Don't change anything in tests/ except conftest.py"*. GAIA refuses to write there for that request. *"Leave tests/ alone"* works too. A file you ask it to write by path still gets written: *"Save the result to data/clean.csv. Don't change data/"* saves that one file. If a script it runs changes one of those files anyway, the answer names the file. To lift it while GAIA is working, say so, such as *"You can change tests/ after all"*; only mentioning the folder keeps it. A rule with a condition, such as *"unless you have to"*, leaves the choice to GAIA. Name the path: GAIA doesn't enforce *"don't change the tests"* without one. *"Don't delete anything in src/"* doesn't block anything either, because GAIA may still need to edit those files; say *"don't change"* to keep them as they are. The rule covers one request, so repeat it in your next message if you still want it.
 
 ## Undo a turn
 

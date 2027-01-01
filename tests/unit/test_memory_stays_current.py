@@ -27,7 +27,7 @@ import numpy as np
 import pytest
 
 from gaia.agents.base.memory import MemoryMixin
-from gaia.agents.base.memory_store import MemoryStore, content_stems
+from gaia.agents.base.memory_store import _SCHEMA_VERSION, MemoryStore, content_stems
 
 
 def _iso(days_ago: float = 0) -> str:
@@ -476,7 +476,7 @@ class TestLastConfirmedMeansConfirmed:
             assert "decayed_at" in cols
             assert (
                 db._conn.execute("SELECT version FROM schema_version").fetchone()[0]
-                == 9
+                == _SCHEMA_VERSION
             )
         finally:
             db.close()

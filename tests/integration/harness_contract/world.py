@@ -583,10 +583,14 @@ def _kill_pid(pid: int) -> None:
     try:
         proc = psutil.Process(pid)
         for child in proc.children(recursive=True):
-            child.kill()
+            try:
+                child.kill()
+            except psutil.NoSuchProcess:
+                # This child has stopped. Its siblings and the server still need cleanup.
+                continue
         proc.kill()
     except psutil.NoSuchProcess:
-        pass
+        return  # The server itself has already stopped.
 
 
 def _kill(proc: subprocess.Popen) -> None:

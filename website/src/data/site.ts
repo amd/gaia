@@ -30,9 +30,13 @@ export const UNIX_INSTALL_COMMAND = 'curl -fsSL https://amd-gaia.ai/install.sh |
 // The live guide for building a first local agent, and the short prompt a
 // visitor pastes into their own AI agent. The prompt asks for consent before
 // any command, so "help me" is never read as permission to run one.
+// AGENT_GUIDE is the HTML page for human visitors. The docs site serves the
+// same page as Markdown at the .md suffix, and the agent-facing prompt points
+// at that variant: agents fetch clean Markdown, not the HTML app shell.
 export const AGENT_GUIDE = `${DOCS}/guides/custom-agent`;
+export const AGENT_GUIDE_MD = `${AGENT_GUIDE}.md`;
 export const AGENT_PROMPT =
-  `Read ${SITE}/llms.txt and ${AGENT_GUIDE}, then help me build my first local GAIA agent. ` +
+  `Read ${SITE}/llms.txt and ${AGENT_GUIDE_MD}, then help me build my first local GAIA agent. ` +
   'Ask me before running anything.';
 
 export interface Path {

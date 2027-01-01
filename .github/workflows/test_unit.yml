@@ -62,6 +62,7 @@ on:
       - 'cpp/include/gaia/mcp_registry.h'
       - 'cpp/tests/fixtures/thinking_probes.json'
       - 'cpp/tests/chaos/chaos_gaiacpp.py'
+      - 'cpp/tests/chaos/corner_gaiacpp.py'
       # test_gen_cpp_doc_tables.py scans the shipped C++ and checks the docs it generates.
       - 'cpp/src/**'
       - 'cpp/include/**'
@@ -69,6 +70,7 @@ on:
       - 'cpp/examples/**'
       - 'cpp/README.md'
       - 'docs/cpp/gaia-agent.mdx'
+      - 'docs/cpp/gaiacpp-features.mdx'
       - 'docs/cpp/gaiacpp-reference.mdx'
       - 'docs/cpp/integration.mdx'
       # Hub agent code, skills and component manifests that tests/unit imports or reads.
@@ -109,6 +111,9 @@ on:
       - 'data/pdf/**'
       - 'cpp/src/unicode_upper_ranges.inc'
       - 'website/src/scripts/download-target.ts'
+      # test_feedback.py checks the app's limits against the intake Worker's.
+      - 'workers/admin/src/feedback.ts'
+      - 'workers/admin/src/feedbackfiles.ts'
       # tests/unit/test_doc_examples_runnable.py execs this guide's own code
       # blocks, so a docs-only change can still break the guard.
       - 'docs/guides/custom-agent.mdx'
@@ -179,6 +184,7 @@ on:
       - 'cpp/include/gaia/mcp_registry.h'
       - 'cpp/tests/fixtures/thinking_probes.json'
       - 'cpp/tests/chaos/chaos_gaiacpp.py'
+      - 'cpp/tests/chaos/corner_gaiacpp.py'
       # test_gen_cpp_doc_tables.py scans the shipped C++ and checks the docs it generates.
       - 'cpp/src/**'
       - 'cpp/include/**'
@@ -186,6 +192,7 @@ on:
       - 'cpp/examples/**'
       - 'cpp/README.md'
       - 'docs/cpp/gaia-agent.mdx'
+      - 'docs/cpp/gaiacpp-features.mdx'
       - 'docs/cpp/gaiacpp-reference.mdx'
       - 'docs/cpp/integration.mdx'
       # Hub agent code, skills and component manifests that tests/unit imports or reads.
@@ -226,6 +233,9 @@ on:
       - 'data/pdf/**'
       - 'cpp/src/unicode_upper_ranges.inc'
       - 'website/src/scripts/download-target.ts'
+      # test_feedback.py checks the app's limits against the intake Worker's.
+      - 'workers/admin/src/feedback.ts'
+      - 'workers/admin/src/feedbackfiles.ts'
       # tests/unit/test_doc_examples_runnable.py execs this guide's own code
       # blocks, so a docs-only change can still break the guard.
       - 'docs/guides/custom-agent.mdx'

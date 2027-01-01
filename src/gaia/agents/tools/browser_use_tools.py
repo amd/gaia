@@ -55,6 +55,7 @@ from gaia.browser.errors import (
 )
 from gaia.browser.snapshot import as_ref, is_pick_ref
 from gaia.browser.untrusted import fence, page_words, site_words
+from gaia.canonical_path import is_off_this_pc
 from gaia.logger import get_logger
 
 if TYPE_CHECKING:
@@ -1482,8 +1483,11 @@ class BrowserUseToolsMixin:
                     raise BrowserError(
                         "Each upload path must be a non-empty file path."
                     )
-                p = Path(raw.strip()).expanduser().resolve()
-                if not p.is_file():
+                p = Path(raw.strip()).expanduser()
+                off_this_pc = is_off_this_pc(p)
+                if not off_this_pc:
+                    p = p.resolve()
+                if not off_this_pc and not p.is_file():
                     raise BrowserError(
                         f"Upload file does not exist or is not a regular file: {raw}"
                     )

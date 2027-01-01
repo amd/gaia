@@ -910,9 +910,7 @@ json StdioServer::runModelCommand(const std::string& arg) {
     const std::string provider = !cloudProviderOf(target).empty() ? cloudProviderOf(target)
                                                                   : agent_.resolveCloudProvider(cfg);
     try {
-        if (options_.launchEffort.empty()) {
-            applySavedEffort(cfg, [&] { return !provider.empty() || isHostedModel(target, cfg.baseUrl); });
-        }
+        applyChatChoices(cfg, options_.chat, [&] { return !provider.empty() || isHostedModel(target, cfg.baseUrl); });
         applyStdioModel(cfg, target, options_.nativeTools, !provider.empty());
         resizeUnsetWindow(cfg, !provider.empty());
     } catch (const std::exception& e) {
@@ -997,14 +995,10 @@ void StdioServer::clearConversation() {
     listing([](SessionIndex& index) { index.cleared(); });
 }
 
-bool StdioServer::applyTurnEffort(AgentConfig& cfg) const {
-    if (!options_.launchEffort.empty()) return false;
-    const std::string before = cfg.reasoningEffort;
-    const bool optional = cfg.reasoningEffortOptional;
-    applySavedEffort(cfg, [&] {
+bool StdioServer::applyTurnChoices(AgentConfig& cfg) const {
+    return applyChatChoices(cfg, options_.chat, [&] {
         return isHostedModel(cfg.modelId, cfg.baseUrl) || !agent_.resolveCloudProvider(cfg).empty();
     });
-    return cfg.reasoningEffort != before || cfg.reasoningEffortOptional != optional;
 }
 
 // The Python OpenAI transport owns a fresh child per request. Never interpret
@@ -1054,7 +1048,12 @@ json StdioServer::runApiRequest(const std::string& line) {
     }
     cfg.streaming = controlFlag(request, "streaming");
     cfg.showPrompts = controlFlag(request, "show_prompts");
-    applyTurnEffort(cfg);
+    // API callers own their sampling parameters. Preserve their existing effort defaults.
+    if (options_.chat.effort.empty()) {
+        applySavedEffort(cfg, [&] {
+            return isHostedModel(cfg.modelId, cfg.baseUrl) || !agent_.resolveCloudProvider(cfg).empty();
+        });
+    }
     agent_.setConfig(cfg);
     agent_.setHistory(std::move(history));
     agent_.setCallerSystemPrompt(controlString(request, "system"));
@@ -1067,9 +1066,13 @@ void StdioServer::runQuery(const std::string& query, bool events) {
     try {
         if (events) {
             declinedPaths_.clear();
-            const size_t before = agent_.history().size();
-            turn = agent_.processEvents();
-            if (turn && transcript_) recordTurn(before);
+            // Read settings before draining the inbox so an invalid edit leaves the events queued.
+            if (agent_.eventInbox()->hasPending()) {
+                if (AgentConfig cfg = agent_.config(); applyTurnChoices(cfg)) agent_.setConfig(cfg);
+                const size_t before = agent_.history().size();
+                turn = agent_.processEvents();
+                if (turn && transcript_) recordTurn(before);
+            }
             if (!turn) terminal = inboxStatus("empty", "No events are waiting, so no turn was started.");
         } else if (cancelled_) {
             terminal = {{"type", "final"}, {"answer", ""}, {"status", "cancelled"}};
@@ -1091,7 +1094,7 @@ void StdioServer::runQuery(const std::string& query, bool events) {
                 terminal = runModelCommand(at == std::string::npos ? "" : trimmed.substr(at));
             } else {
                 declinedPaths_.clear();
-                if (AgentConfig cfg = agent_.config(); applyTurnEffort(cfg)) agent_.setConfig(cfg);
+                if (AgentConfig cfg = agent_.config(); applyTurnChoices(cfg)) agent_.setConfig(cfg);
                 // The apps' Summarize long chats switch takes effect on the next message.
                 if (AgentConfig cfg = agent_.config(); cfg.historyCompaction != historyCompactionEnabled()) {
                     cfg.historyCompaction = !cfg.historyCompaction;
@@ -1296,6 +1299,7 @@ int StdioServer::run() {
                 continue;
             }
             if (item.kind == Item::ListTools) {
+                agent_.refreshMcpServers();
                 // Read on the turn thread so skill and MCP changes are visible in queue order.
                 json catalog = json::object();
                 for (const auto& [name, info] : agent_.tools().allTools()) {

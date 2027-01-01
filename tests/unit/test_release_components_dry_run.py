@@ -14,7 +14,12 @@ resolving to the approval-gated one on a real run.
 from __future__ import annotations
 
 import copy
+import json
+import os
 import re
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -148,6 +153,8 @@ def test_a_dispatch_never_waits_hours_for_a_missing_release(workflow):
     find = next(s for s in job["steps"] if s.get("name") == "Find the GitHub release")
     assert "gh release view" in find["run"]
     assert "sleep" not in find["run"]
+    assert "2>&1" not in find["run"]
+    assert 'echo "exists=false"' not in find["run"]
     attach = next(
         s
         for s in job["steps"]
@@ -156,15 +163,103 @@ def test_a_dispatch_never_waits_hours_for_a_missing_release(workflow):
     assert "steps.release.outputs.exists == 'true'" in attach["if"]
 
 
-def test_windows_setup_is_skipped_without_a_github_release(workflow):
+@pytest.mark.skipif(shutil.which("jq") is None, reason="the release filters require jq")
+@pytest.mark.parametrize("job", ["version", "github-release-installers"])
+def test_only_a_published_final_counts_as_a_release(workflow, job):
+    steps = workflow["jobs"][job]["steps"]
+    script = next(s["run"] for s in steps if s.get("id") == "release")
+    query = re.search(r"--jq\s+'([^']+)'", script)
+    assert query, script
+
+    def check(response):
+        return subprocess.run(
+            ["jq", "-r", query.group(1)],
+            input=json.dumps(response),
+            text=True,
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+
+    for draft, prerelease, expected in [
+        (True, False, "false"),
+        (False, True, "false"),
+        (False, False, "true"),
+    ]:
+        release = {"isDraft": draft, "isPrerelease": prerelease}
+        if job == "version":
+            release = {"data": {"repository": {"release": release}}}
+        result = check(release)
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == expected
+
+    if job == "version":
+        missing = check({"data": {"repository": {"release": None}}})
+        assert missing.returncode == 0, missing.stderr
+        assert missing.stdout.strip() == "false"
+        assert check({"data": {"repository": None}}).returncode != 0
+
+
+@pytest.mark.parametrize(
+    "job, answer, status, expected",
+    [
+        ("version", "false", 0, "exists=false"),
+        ("version", "true", 0, "exists=true"),
+        ("version", "", 0, None),
+        ("version", "false", 1, None),
+        ("github-release-installers", "true", 0, "exists=true"),
+        ("github-release-installers", "false", 0, None),
+        ("github-release-installers", "true", 1, None),
+    ],
+)
+def test_lookup_failures_never_become_a_skip_or_an_upload(
+    workflow, tmp_path, job, answer, status, expected
+):
+    """Run the actual step with the filtered response and exit status of gh."""
+    steps = workflow["jobs"][job]["steps"]
+    script = next(s["run"] for s in steps if s.get("id") == "release")
+    # The Windows system bash starts WSL. Use Git for Windows instead.
+    bash = "bash"
+    if sys.platform == "win32":
+        bash = str(Path(os.environ["ProgramFiles"]) / "Git" / "bin" / "bash.exe")
+    script = f"gh() {{ echo '{answer}'; return {status}; }}\n" + script
+    result = subprocess.run(
+        [bash, "--noprofile", "--norc", "-s"],
+        cwd=tmp_path,
+        input=script.encode(),
+        env=dict(
+            os.environ, TAG="v1.2.3", GITHUB_REPOSITORY="amd/gaia", GITHUB_OUTPUT="out"
+        ),
+        capture_output=True,
+        timeout=15,
+        check=False,
+    )
+    output = tmp_path / "out"
+    if expected is None:
+        assert result.returncode != 0, result.stdout
+        assert not output.exists()
+    else:
+        assert result.returncode == 0, result.stderr
+        assert output.read_text(encoding="utf-8").strip() == expected
+
+
+def test_preparing_the_hub_skips_every_installer_before_publication(workflow):
     version = workflow["jobs"]["version"]
     assert version["outputs"]["release_exists"] == "${{ steps.release.outputs.exists }}"
 
     check = next(step for step in version["steps"] if step.get("id") == "release")
-    assert "gh release view" in check["run"]
-    assert "workflow_dispatch" in check["run"]
+    assert "gh api graphql" in check["run"]
+    assert "workflow_dispatch" in check["if"]
+    assert "isDraft" in check["run"]
+    assert "isPrerelease" in check["run"]
+    assert "set -euo pipefail" in check["run"]
+    assert "2>&1" not in check["run"]
 
-    for job_id in ("windows-setup", "windows-setup-missing"):
+    for job_id in (
+        "windows-setup",
+        "windows-setup-missing",
+        "github-release-installers",
+    ):
         condition = str(workflow["jobs"][job_id].get("if", ""))
         assert (
             "needs.version.outputs.release_exists == 'true'" in condition
@@ -173,8 +268,15 @@ def test_windows_setup_is_skipped_without_a_github_release(workflow):
     summary = next(
         step
         for step in version["steps"]
-        if step.get("name") == "Note the skipped Windows setup"
+        if step.get("name") == "Note the skipped installers"
     )
     assert "steps.release.outputs.exists != 'true'" in summary["if"]
     assert "GITHUB_STEP_SUMMARY" in summary["run"]
-    assert "no GitHub release" in summary["run"]
+    assert "Windows" in summary["run"]
+    assert "macOS" in summary["run"]
+    assert "Linux" in summary["run"]
+
+    hub = workflow["jobs"]["terminal-hub"]["if"]
+    assert "needs.tui.outputs.binaries_ok == 'true'" in hub
+    assert "release_exists" not in hub
+    assert "installers_ok" not in hub

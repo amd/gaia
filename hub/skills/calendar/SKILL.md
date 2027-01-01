@@ -2,9 +2,10 @@
 name: calendar
 description: See and change the user's Google or Outlook calendar with their approval. Use when the user asks what is on their calendar, when they are free, or to schedule, book, move or cancel a meeting or event.
 license: MIT
-version: 1.0.0
+version: 1.0.1
 metadata:
   gaia:
+    min_gaia_version: 0.28.2
     security_tier: community
     requirements:
       python: ">=3.10"

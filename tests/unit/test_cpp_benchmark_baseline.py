@@ -99,6 +99,15 @@ def test_a_missing_baseline_is_reported_as_not_measured(steps):
     assert "::error::Not measured:" in missing and "exit 1" in missing
 
 
+def test_only_the_full_windows_job_gets_extra_build_time():
+    job = _load("benchmark_cpp.yml")["jobs"]["benchmark"]
+    assert job["runs-on"] == "${{ matrix.os }}"
+    assert job["timeout-minutes"] == "${{ matrix.os == 'windows-latest' && 45 || 30 }}"
+    assert (
+        "inputs.sizes_only && '[\"ubuntu-latest\"]'" in job["strategy"]["matrix"]["os"]
+    )
+
+
 @pytest.mark.parametrize("job", ["benchmark", "binary-size"])
 def test_callers_grant_the_token_artifact_reads(job):
     # A called workflow that asks for more than its caller grants never starts.

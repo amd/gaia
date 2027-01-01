@@ -12,7 +12,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 
-import { ConfigError } from "./errors.js";
+import { BinaryNotFoundError, ConfigError } from "./errors.js";
 import { expandPath, gaiaHome } from "./home.js";
 import { currentPlatformKey } from "./platform.js";
 
@@ -169,10 +169,29 @@ export async function gaiacppStamp(binaryPath: string): Promise<string | undefin
   }
 }
 
-/** The user's own build named by `GAIA_GAIACPP_PATH`, when that file exists. */
+function isRunnable(file: string): boolean {
+  if (!fs.statSync(file, { throwIfNoEntry: false })?.isFile()) return false;
+  if (process.platform === "win32") return true;
+  try {
+    fs.accessSync(file, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The user's own build named by `GAIA_GAIACPP_PATH`, or undefined when it is unset. */
 export function ownGaiacpp(): string | undefined {
   const file = process.env[GAIACPP_PATH_ENV]?.trim();
-  return file && fs.statSync(file, { throwIfNoEntry: false })?.isFile() ? file : undefined;
+  if (!file) return undefined;
+  if (!isRunnable(file)) {
+    throw new BinaryNotFoundError(
+      `${GAIACPP_PATH_ENV} names ${file}, which is not an executable file. ` +
+        `Correct the path or build gaiacpp there, or unset ${GAIACPP_PATH_ENV} ` +
+        "to use the gaiacpp this package installs.",
+    );
+  }
+  return file;
 }
 
 export function gaiacppExecutableName(platformKey: string = currentPlatformKey()): string {

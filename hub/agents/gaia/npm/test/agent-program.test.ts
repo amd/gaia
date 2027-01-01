@@ -15,7 +15,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { UsageError, main } from "../src/cli.js";
-import { ConfigError, IntegrityError, PlatformError } from "../src/errors.js";
+import { BinaryNotFoundError, ConfigError, IntegrityError, PlatformError } from "../src/errors.js";
 import * as downloads from "../src/fetch.js";
 import { daemonSidecarCacheDir, fetchForRun, fetchGaiacpp } from "../src/fetch.js";
 import {
@@ -280,10 +280,29 @@ describe("an installed gaiacpp", () => {
 
   it("is left alone when GAIA_GAIACPP_PATH names a build", async () => {
     const own = path.join(home, "my-gaiacpp");
-    fs.writeFileSync(own, "mine");
+    fs.writeFileSync(own, "mine", { mode: 0o755 });
     vi.stubEnv(GAIACPP_PATH_ENV, own);
     expect(await get()).toMatchObject({ binaryPath: own, kept: expect.stringContaining("names it") });
     expect(fs.existsSync(gaiacppDir())).toBe(false);
+  });
+
+  it("is not used in place of a GAIA_GAIACPP_PATH that names no file", async () => {
+    placeInstalled(OTHER, "0.24.0");
+    const typo = path.join(home, "no-such-gaiacpp");
+    for (const bad of [typo, home]) {
+      vi.stubEnv(GAIACPP_PATH_ENV, bad);
+      await expect(get()).rejects.toBeInstanceOf(BinaryNotFoundError);
+      await expect(get()).rejects.toThrow(`GAIA_GAIACPP_PATH names ${bad}`);
+    }
+    expect(urls).toEqual([]);
+  });
+
+  it.skipIf(process.platform === "win32")("refuses a GAIA_GAIACPP_PATH that can't be run", async () => {
+    const own = path.join(home, "my-gaiacpp");
+    fs.writeFileSync(own, "mine", { mode: 0o644 });
+    vi.stubEnv(GAIACPP_PATH_ENV, own);
+    await expect(get()).rejects.toThrow("not an executable file");
+    expect(urls).toEqual([]);
   });
 
   it("survives a tampered download with its record intact", async () => {

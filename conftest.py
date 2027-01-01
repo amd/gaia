@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import atexit
 import functools
+import gc
 import importlib.util
 import os
 import shutil
@@ -446,6 +447,17 @@ def _isolate_tool_registry_per_module():
     yield from _restore_tool_registry()
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _collect_only_this_modules_objects():
+    """Keep the suite's own objects out of the garbage collections a test causes.
+
+    A full collection scans millions of objects held for the 65,000 collected
+    tests and stops every thread for seconds, which no timing test survives.
+    """
+    gc.collect()
+    gc.freeze()
+
+
 @pytest.fixture(autouse=True)
 def _isolate_tool_registry_per_test():
     yield from _restore_tool_registry()
@@ -460,6 +472,10 @@ def pytest_configure(config):  # noqa: D103 — pytest hook
     config.addinivalue_line(
         "markers",
         "npu_host_probe: let gaia.llm.npu_linux read this machine's NPU setup",
+    )
+    config.addinivalue_line(
+        "markers",
+        "gpu_host_probe: run gaia.llm.gpu_linux.access_problem itself",
     )
     config.addinivalue_line(
         "markers",
@@ -700,6 +716,15 @@ def _no_npu_host_probe(request, monkeypatch):
     if request.node.get_closest_marker("npu_host_probe"):
         return
     monkeypatch.setattr(npu_linux, "problems", lambda: [])
+
+
+@pytest.fixture(autouse=True)
+def _gpu_opens(request, monkeypatch):
+    """Judge every load as on a PC whose GPU this account can open."""
+    from gaia.llm import gpu_linux
+
+    if not request.node.get_closest_marker("gpu_host_probe"):
+        monkeypatch.setattr(gpu_linux, "access_problem", lambda *_a: None)
 
 
 _REAL_CURRENT_PLATFORM = {}

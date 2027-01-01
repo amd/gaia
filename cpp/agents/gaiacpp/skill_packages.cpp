@@ -229,6 +229,9 @@ std::function<void()> registerSkillPackages(ToolRegistry& registry, SkillLibrary
             if (result.value("status", "") != "success") return result;
             if (name == "remove_skill") {
                 result["unloaded_from_session"] = skills.unloadSkill(result.at("name").get<std::string>());
+                skills.refresh();
+            } else if (name == "install_skill" || name == "capture_skill") {
+                skills.refresh();  // load_skill can be the next call
             } else if (name == "search_skill_hub") {
                 for (auto& item : result.at("results")) {
                     item["installed"] = skills.skills().count(item.at("name").get<std::string>()) != 0;
@@ -243,11 +246,11 @@ std::function<void()> registerSkillPackages(ToolRegistry& registry, SkillLibrary
         registry.registerTool(skillTool(python, skills, context, std::move(cancelled)));
         add("search_skill_hub", "Search published GAIA skills. An empty query lists them all.",
             {{"query", ToolParamType::STRING, false, "Words in the name, description or tools."}});
-        add("install_skill", "Install a verified skill in the user library. Check list_skills next turn.",
+        add("install_skill", "Install a verified skill in the user library. load_skill can open it right away.",
             {name, {"version", ToolParamType::STRING, false, "Version constraint. Default *."}});
     }
     add("capture_skill", "Save a skill from pasted SKILL.md text, a local folder, ZIP or URL after audit. "
-                         "Code is not activated. Check list_skills next turn.",
+                         "Code is not activated. load_skill can open it right away.",
         {{"source", ToolParamType::STRING, true, "Exact text, folder, ZIP or URL supplied by the user."},
          {"name", ToolParamType::STRING, false, "Optional local skill name."}});
     add("remove_skill", "Delete an installed skill from the user's library, including its files.", {name});

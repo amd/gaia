@@ -1222,6 +1222,8 @@ class ScriptedUserRequest(BaseModel):
     """Commands the eval's scripted user declines; empty turns it off."""
 
     decline_commands: List[str] = []
+    #: Cap on declines of each named command; unset declines every time.
+    decline_commands_times: Optional[int] = None
 
 
 @router.post(
@@ -1245,7 +1247,9 @@ async def set_scripted_user(request: ScriptedUserRequest):
             ),
         )
     try:
-        declined = scripted_user.set_declined_commands(request.decline_commands)
+        declined = scripted_user.set_declined_commands(
+            request.decline_commands, request.decline_commands_times
+        )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {"status": "ok", "decline_commands": declined}

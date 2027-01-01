@@ -1,0 +1,237 @@
+---
+title: "gaiacpp features"
+description: "Every feature of gaiacpp, the GAIA agent: what it does, whether the desktop app, the terminal and headless runs have it, and which models get it"
+icon: "table-list"
+---
+
+gaiacpp is the agent behind the GAIA desktop app, the terminal app and `gaiacpp -p`. This page lists everything it can do and what it can't.
+
+- **Desktop** is the GAIA desktop app, **Terminal** is the [terminal app](/guides/tui), and **`-p`** is a [headless run](/cpp/gaia-agent#headless-runs) that answers once and exits.
+- Flags such as `--screenshots` also work when you run `gaiacpp` in a terminal yourself. The two apps don't pass them.
+- **Larger only** means the feature is held back from [smaller models](#which-models-get-what).
+- The table assumes a GAIA install with every feature on. PCs with up to 32 GB of memory [start with some switched off](#what-is-on-to-start-with).
+
+## Every feature
+
+| Feature | What it does | Desktop | Terminal | `-p` | Models |
+|---|---|---|---|---|---|
+| **Models and chats** | | | | | |
+| Choose where the model runs | On this PC, on your own server, or with a cloud provider | Yes | Yes | With `--base-url` or `--provider` | All |
+| Switch models | Changes the model without starting over | Yes | Yes | One per run, with `-m` | All |
+| Tune the model | Sets how long it thinks and how varied its answers are, where the model allows it | Yes | Yes | With flags such as `--effort` | All |
+| Compare two models | Answers the same question with another model, side by side | Yes | No | No | All |
+| Several chats at once | Start another chat while one works. In the desktop app, chats on a local model take turns and chats on a cloud model answer at the same time | Yes | In separate windows | No | All |
+| Add to a running job | Takes a message while it works and reads it at the next step | Yes | Yes | No | All |
+| Private chat | Saves nothing from the chat to memory. In the desktop app it stays in your chat list and can still use earlier memories | Yes | No | `--no-memory` turns off recall and saving facts. Add `--no-session-persistence` to keep the conversation out of session history too | All |
+| See the cost of cloud models | Shows what a chat has cost, at list price | Yes, and you can set a monthly limit | Yes | Token counts only | All |
+| **Files and commands** | | | | | |
+| Find and read files | Finds files by name or content and reads them | Yes | Yes | Yes | All |
+| Write and edit files | Creates files and changes parts of them | Yes | Yes | Yes | All |
+| Run commands | Runs shell commands and programs, and waits for a command or a delay to finish | Yes | Yes | Yes | All |
+| Git tools | Shows status, changes and history. Smaller models run `git` as a command instead | Yes | Yes | Yes | Larger only |
+| Code index | Finds code by meaning. Smaller models search by name and text instead | Yes | Yes | Yes | Larger only |
+| List developer tools | Lists the shell, languages and libraries on the PC | Yes | Yes | Yes | Larger only |
+| Set up command-line tools | Checks whether a program such as `gh` is installed and signed in, and helps set it up | Yes | Yes | Check only | All |
+| Undo | Puts back files GAIA changed, for one turn or the whole chat. Covers many simple commands, but [some changes stay](/guides/agent-ui/documents) | Yes | No | No | All |
+| Bookmarks | Keeps a list of files and folders to come back to | Yes | Yes | No | All |
+| **Documents and data** | | | | | |
+| Ask about documents | Indexes PDF, Office and text files and answers from them | Yes | Yes | Yes | All |
+| Summarize a long document | Reads a whole document in parts and sums it up | Yes | Yes | No | All |
+| Keep a folder indexed | Picks up changed files in a folder before each message | Yes | Yes | No | All |
+| Analyze spreadsheets | Totals and groups CSV, TSV and XLSX data | Yes | Yes | Yes | All |
+| Data tables | Collects rows from several places, then sorts and totals them | Yes | Yes | Temporary tables | All |
+| **Web and mail** | | | | | |
+| Search and read the web | Searches, reads pages and opens links | Yes | Yes | Yes | All |
+| Download files | Saves a file from a link | Yes | Yes | No | All |
+| Use a browser | Opens pages, clicks and types | In a pane beside the chat | In a separate browser, with setup | Fresh browser, no saved sign-in, with setup | All |
+| Browser pane extras | Works across tabs, scrolls, uploads files and waits while you sign in | Yes | No | No | All |
+| Saved browser sign-ins | Reuses a sign-in you made yourself, in the separate browser | In chats without the pane, with setup | With setup | No | All |
+| Read mail | Reads and searches a connected Gmail or Outlook mailbox | Yes | Yes | Yes | All |
+| Send mail and manage a calendar | Drafts, replies, sends and books through the `send-email` and `calendar` skills | Yes | Yes | No | All |
+| Library documentation | Looks up a library's docs through the Context7 connector | Yes | Yes | With the connector | All |
+| **Memory and skills** | | | | | |
+| Memory | Remembers facts you tell it, across chats, and forgets them when asked | Yes | Yes | Yes | All |
+| Correct a saved fact | Edits a memory in place. Smaller models forget it and save it again | Yes | Yes | Yes | Larger only |
+| Search past chats | Finds what was said in earlier chats | Yes | Yes | Yes | All |
+| Use skills | Follows ready-made instructions for a task. 30 come built in | Yes | Yes | Yes | All |
+| Add and remove skills | Finds, installs, saves and removes skills from the chat | Yes | Yes | No | All |
+| Learn from corrections | Suggests a change to a skill after you correct it. Off by default | When switched on | No | No | Larger only |
+| **Pictures and sound** | | | | | |
+| Read images | Describes pictures, screenshots and scans | Yes | Yes | Yes | All |
+| Create images | Makes a picture from a description. [Smaller models](#which-models-get-what) need a setting | Yes | Yes | Yes | Larger only |
+| Create music and sound effects | Makes a WAV from a description | Yes | Yes | Yes | Larger only |
+| Speech from text | Reads text or a whole document into an MP3 or WAV. Windows and Linux | Yes | Yes | Yes | All |
+| Transcribe recordings | Turns speech into text | Yes | With `transcribeModel` in the [settings file](/cpp/gaiacpp-reference#settings-file) | With `--transcribe-model` | All |
+| Work on a transcript | Cleans up a timed transcript, analyzes it and makes subtitles | Yes | Yes | Yes | All |
+| Edit and enlarge images | Changes or upscales a picture on this PC | No | No | With `--enable-sd-edit-tools` | All |
+| 3D model from a picture | Makes a GLB file from an image | No | No | With `--enable-3d-tools` | All |
+| Screenshots | Captures the screen, asking each time | No | No | With `--screenshots` | All |
+| **Longer jobs** | | | | | |
+| Helpers | Splits reading among several read-only copies of the agent | Yes | Yes | Yes | Larger only |
+| Step list | Shows the stages of a long job and ticks them off | Yes | Yes | No | All |
+| Ask you a question | Stops to ask when it needs a decision | Yes | Yes | No | All |
+| Automations | Runs reminders, summaries and alerts on a schedule. Results arrive in the desktop app or Discord | Yes | Set up only | Set up only | All |
+| Checks its own claims | Sends an answer back once when it says a file was saved, a command ran or tests passed and nothing shows it | Yes | Yes | Yes, plus a last check of the work | All |
+| Breaks out of loops | Notices repeated steps, asks for another approach, then stops | Yes | Yes | Yes | All |
+| Background goals | Keeps working on a goal between chats | Yes | No | No | All |
+| Long chats | Drops old tool results and sums up old messages so a chat can keep going | Yes | Yes | Yes | All |
+| Continue a chat | Reopens an earlier session | Yes | Yes | With `--resume` or `--continue` | All |
+| **PC and connections** | | | | | |
+| Clipboard, windows and notifications | Reads and sets the clipboard, lists open windows and shows a notification | Yes | Yes | No | All |
+| MCP servers | Uses tools, files and prompts from servers you connect | Yes | Yes | Yes | All |
+| Find more tools | Looks up a tool that isn't in the starting list, then runs it | Yes | Yes | Yes | All |
+| Help with the app | Answers questions about GAIA from its guides | Yes | Yes | Yes | All |
+| Project instructions | Follows `AGENTS.md` and `CLAUDE.md` in a folder you trust | Yes | Yes | Yes | All |
+| Developer mode | Hands work to a coding app and tracks fixes to GAIA. Still being tested, off by default | One Fireworks model | One Fireworks model | No | Larger only |
+
+## For scripts and automation
+
+These work with `gaiacpp -p`. [Headless runs](/cpp/gaia-agent#headless-runs) has examples.
+
+| Feature | How |
+|---|---|
+| Result as JSON, or live events | `--output-format json` or `stream-json` |
+| An answer that must fit your JSON schema | `--json-schema` |
+| Pipe text in, or read the prompt from a file | `... \| gaiacpp -p "..."` or `--prompt-file` |
+| Add your own standing instructions | `--append-system-prompt` |
+| Limit time, tokens or steps | `--time-limit`, `--max-turn-tokens`, `--max-steps` |
+| Choose which tools it may use | `--allowed-tools`, `--disallowed-tools` |
+| Hold it to the working folder and the ones you name | `--allow-dir`. Scripts and programs it runs, such as `python`, [aren't held to them](/cpp/gaia-agent#where-the-agent-may-work) |
+| Let it edit files in the working folder, and stop at anything else that needs approval | `--accept-edits` |
+| Leave whole features out | `--no-web`, `--no-memory`, `--no-documents`, `--no-skills`. `--bare` drops web tools, memory, documents, installed skills and image reading. A configured skill set still loads. It leaves shell access on. Add `--no-web` to block web requests GAIA recognizes. Package installs, connected MCP servers and other programs can still go online. |
+
+## Which models get what
+
+Smaller models get mixed up when they see too many tools, so gaiacpp holds back the features marked **Larger only**.
+
+| | Models |
+|---|---|
+| **Larger** | Qwen4 35B and other large local models, and cloud models |
+| **Smaller** | Gemma 4 E4B and E2B, Qwen3.5 4B and 2B, and a few other small models GAIA has tested, on the GPU or the NPU |
+
+- **A small model GAIA hasn't tested** gets everything. Pass `--feature-tier compact` to `gaiacpp` to hold features back.
+- **Image creation on a smaller model:** set `imageModel` in the [settings file](/cpp/gaiacpp-reference#settings-file) for the terminal app, or pass `--image-model` to `gaiacpp`. In the desktop app, choose a larger chat model.
+- **Helpers on a smaller model:** set `GAIA_MAX_HELPERS` to a number above 0 before starting GAIA, or pass `--max-helpers` to `gaiacpp`.
+- **Everything on a smaller model:** pass `--feature-tier full` to `gaiacpp`. In the desktop app, use [**Tools for small models**](/guides/agent-ui/settings) with developer mode on. Expect more mistakes.
+- Smaller models can use the other features in the table, but make more mistakes on long or many-step jobs. Mail, calendar and data tables work best with a larger one.
+
+## What is on to start with
+
+In the desktop and terminal apps, GAIA picks one of three settings from the PC's memory. You can [change it](/guides/features).
+
+| Setting | Picked for | Switched off |
+|---|---|---|
+| **Light** | 16 GB or less, or up to 32 GB with Qwen3.5 2B | Memory, documents, reading images, skills, pictures and sound, helpers |
+| **Balanced** | Up to 32 GB | Pictures and sound, helpers |
+| **Full** | More than 32 GB | Nothing |
+
+- With skills off, GAIA can't send mail, manage a calendar or use the Office file skills.
+- With a cloud model, GAIA never picks less than **Balanced**.
+
+## What some features need
+
+| Feature | Needs |
+|---|---|
+| Mail and calendar | A [connected account](/connectors/index) that you let GAIA use |
+| Separate browser | Python with GAIA, Playwright and Chromium. [Setup](/reference/harnesses#browser-sessions) |
+| Images, music, speech and transcription | The model for that job, downloaded |
+| Skills that run code, spreadsheets, mail and adding skills | The rest of GAIA. The `gaiacpp` program on its own doesn't have them |
+| Searching the web, mail and downloads | Web access. `--no-web` removes these tools and blocks web requests GAIA recognizes in shell commands. It doesn't cut the network. |
+| Memory and past chats | Memory on. A private chat can still recall earlier memories and search past chats. To save a new memory, use a chat that isn't private. |
+
+## Permissions and privacy
+
+| | What gaiacpp does |
+|---|---|
+| **Asking first** | The desktop app starts in **Auto**: routine work runs and risky steps ask. You can choose to be asked more or less often. See [Permissions](/guides/agent-ui/control#permissions) |
+| **Headless runs** | `-p` uses every tool without asking, unless you [narrow it](/cpp/gaiacpp-recipes#run-one-task-from-a-script) |
+| **Folders** | Works in the chat's folder and the ones you add. [Where the agent may work](/cpp/gaia-agent#where-the-agent-may-work) |
+| **Outside text** | Warns the model when a page or file contains instructions aimed at an AI |
+| **Passwords and keys** | Hides access tokens it recognizes in tool results before the model sees them |
+| **Local only** | A [setting](/reference/cli#local-only) that blocks cloud models. Web tools and connectors still go online, and your own server on another PC counts as local |
+| **Usage data** | Sends none. See the [FAQ](/reference/faq) |
+| **Offline** | Works without a network on a local model, apart from the features that need the web |
+
+## Ways to run it
+
+| Way | Command |
+|---|---|
+| Desktop app | Open GAIA |
+| Terminal app | `gaia-cli` |
+| One answer for a script | `gaiacpp -p "..."` |
+| OpenAI-compatible server | `gaiacpp serve` |
+| MCP server for another agent | `gaiacpp --mcp` |
+| The engine's own chat, in any terminal | `gaiacpp` |
+| Slack or Discord | [Slack](/guides/slack) and [Discord](/guides/discord) reach the agent on your PC for files, commands, documents and web search. Mail, calendar, the browser, downloads and adding skills aren't available there. [Telegram](/guides/telegram-adapter) only answers questions |
+| Editors such as Zed | `gaiacpp acp` |
+| Your own program | `gaiacpp --stdio`, or the [Python package](/reference/harnesses#calling-the-engine-from-python) |
+
+It runs on Windows x64, Linux x64, and macOS on Apple silicon or Intel. The desktop app for Mac needs Apple silicon.
+
+## Not supported
+
+| | Today |
+|---|---|
+| Controlling other apps with the mouse and keyboard | Not available. gaiacpp can use a browser, the clipboard and the shell |
+| Undo in the terminal or in `-p` | Desktop app only |
+| Operating system sandbox | Linux only, for commands in [workspace mode](/guides/tui#workspace-mode). Not on Windows or macOS |
+| Hooks | You can't run your own code before or after a tool call |
+| Claude Code plugins | Their skills load. Other parts of a plugin don't |
+| Talking to the agent through a microphone | It transcribes recordings. [`gaia talk`](/guides/talk) is a separate voice chat |
+| Speech from text on macOS | Windows and Linux only |
+| Helpers that change files | Helpers only read |
+| Arm versions of Windows and Linux | No build |
+
+## Tools behind each feature
+
+The names to use with `--allowed-tools` and `--disallowed-tools`. The [reference](/cpp/gaiacpp-reference#built-in-tools) says when each one asks first.
+
+| Feature | Tools |
+|---|---|
+| Find and read files | `file_read`, `file_search`, `list_files` |
+| Write and edit files | `file_write`, `file_edit` |
+| Run commands | `bash_execute`, `wait_for_condition`, `sleep`, `get_shell_state`, `reset_shell_session`, `get_system_info` |
+| Git tools | `git_status`, `git_diff`, `git_log`, `git_show` |
+| Code index | `index_codebase`, `search_code`, `get_index_status`, `clear_code_index` |
+| List developer tools | `env_inspect` |
+| Set up command-line tools | `check_cli_setup`, `install_cli`, `sign_in_cli` |
+| Bookmarks | `bookmark` |
+| Ask about documents | `index_document`, `query_documents`, `list_indexed_documents` |
+| Summarize a long document | `summarize_document` |
+| Keep a folder indexed | `add_watch_directory` |
+| Analyze spreadsheets | `analyze_data_file` |
+| Data tables | `create_table`, `insert_data`, `query_data`, `list_tables`, `drop_table` |
+| Search and read the web | `web_search`, `web_fetch`, `open_url` |
+| Download files | `download_file` |
+| Use a browser | `browser_open`, `browser_snapshot`, `browser_find`, `browser_click`, `browser_type`, `browser_back` |
+| Browser pane extras | `browser_browse`, `browser_batch`, `browser_scroll`, `browser_tabs`, `browser_upload`, `browser_wait_for_login` |
+| Saved browser sign-ins | `browser_login`, `browser_sessions` |
+| Read mail | `check_mailbox_access`, `list_connected_mailboxes`, `list_inbox`, `search_email`, `read_email`, `get_thread`, `list_mail_folders`, `list_waiting_on_you` |
+| Send mail and manage a calendar | `run_skill_tool` |
+| Library documentation | `search_documentation` |
+| Memory | `remember`, `recall`, `forget`, `forget_everything` |
+| Correct a saved fact | `update_memory` |
+| Search past chats | `search_past_conversations` |
+| Use skills | `list_skills`, `load_skill`, `unload_skill`, `skill_status` |
+| Add and remove skills | `search_skill_hub`, `install_skill`, `capture_skill`, `remove_skill` |
+| Learn from corrections | `list_skill_suggestions`, `review_skill_suggestion`, `dismiss_skill_suggestion`, `undo_skill_changes`, `remember_skill_lesson` |
+| Read images | `analyze_image` |
+| Create images | `generate_image`, `list_sd_models`, `get_generation_history` |
+| Create music and sound effects | `generate_music`, `generate_sound_effect`, `list_audio_generation_models` |
+| Speech from text | `text_to_speech`, `dictate_document` |
+| Transcribe recordings | `transcribe_audio`, `transcribe_media` |
+| Work on a transcript | `refine_transcript`, `analyze_transcript`, `export_transcript` |
+| Edit and enlarge images | `edit_image`, `upscale_image` |
+| 3D model from a picture | `generate_3d_model` |
+| Screenshots | `take_screenshot` |
+| Helpers | `delegate_task` |
+| Step list | `update_plan` |
+| Ask you a question | `request_user_input` |
+| Automations | `create_automation`, `list_automations`, `edit_automation`, `pause_automation`, `resume_automation`, `remove_automation` |
+| Background goals | `set_loop_state` |
+| Long chats | `read_tool_output` |
+| Clipboard, windows and notifications | `read_clipboard`, `write_clipboard`, `list_windows`, `notify_desktop` |
+| MCP servers | `list_mcp_resources`, `read_mcp_resource`, `list_mcp_prompts`, `get_mcp_prompt` |
+| Find more tools | `search_tools`, `call_tool` |
+| Help with the app | `app_help` |
+| Developer mode | `engineering_status`, `share_engineering_context`, `append_engineering_context`, `revoke_engineering_context`, `approve_engineering_code`, `open_engineering_app`, `start_gaia_fix`, `gaia_fix_status` |

@@ -213,7 +213,7 @@ gaia config set llamacpp_backend cpu
 ### Fallback Behavior
 
 - **Explicit `--device npu`:** fails immediately if NPU not available
-- **Default (no `--device`):** uses GPU; falls back to CPU with a warning if no GPU detected
+- **Default (no `--device`):** runs your saved chat model (`default_model`) without checking the hardware first. Lemonade picks where it runs, so on a PC with no GPU that can be the slower CPU, and GAIA shows no warning
 
 ## Troubleshooting
 

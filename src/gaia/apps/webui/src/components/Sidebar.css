@@ -51,6 +51,11 @@
 .sb-resize:focus-visible::after,
 .sb-resize.is-dragging::after { opacity: 0.6; }
 
+.sb-top-actions {
+    display: inline-flex;
+    margin-inline-start: auto;
+}
+
 .sb.is-collapsed .sb-top {
     flex-direction: column;
     gap: 10px;
@@ -80,8 +85,11 @@
     letter-spacing: 0.02em;
 }
 
-.sb-brand img {
-    border-radius: var(--radius-sm);
+/* Hard edges only where the 24 px drawing lands on whole pixels; in between, the eyes come out uneven. */
+@media (resolution: 1dppx), (resolution: 2dppx), (resolution: 3dppx) {
+    .sb-brand img {
+        image-rendering: pixelated;
+    }
 }
 
 .sb-icon-btn {

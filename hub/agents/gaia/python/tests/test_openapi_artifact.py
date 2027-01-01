@@ -188,6 +188,63 @@ def test_native_query_uses_local_provider_and_turn_controls(spec):
     assert "claude" not in str(props["model"]).lower()
 
 
+def test_native_sampling_is_optional_and_capability_gated(spec):
+    schemas = spec["components"]["schemas"]
+    assert schemas["Capabilities"]["properties"]["sampling"]["default"] is False
+    query = schemas["QueryRequest"]
+    assert (
+        query["properties"]["sampling"]["$ref"] == "#/components/schemas/ChatSampling"
+    )
+    assert query["not"]["properties"]["sampling"]["required"] == ["enable_thinking"]
+    assert schemas["ChatSampling"]["additionalProperties"] is False
+    request = dict(query="hello", run_id="r1", context=[])
+    values = dict(temperature=0, top_k=0, top_p=1, min_p=0.02, repeat_penalty=1.1)
+    parsed = export_openapi.QueryRequest(
+        **request, sampling=values, reasoning_effort="low"
+    )
+    assert parsed.sampling == values
+    for switch in (True, False):
+        overrides = {**values, "enable_thinking": switch}
+        parsed = export_openapi.QueryRequest(**request, sampling=overrides)
+        assert parsed.sampling["enable_thinking"] is switch
+        with pytest.raises(ValueError, match="enable_thinking"):
+            export_openapi.QueryRequest(
+                **request, sampling=overrides, reasoning_effort="low"
+            )
+
+    # The export describes gaiacpp. The Python sidecar still rejects this field.
+    from gaiapy import _api_models
+
+    with pytest.raises(ValueError, match="sampling"):
+        _api_models.QueryRequest(
+            **{**request, "run_id": "b0edb779-f499-42c9-a322-35bb816a4f36"},
+            sampling=values,
+        )
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        None,
+        [],
+        {"unknown": 1},
+        {"temperature": None},
+        {"temperature": 2.1},
+        {"top_p": True},
+        {"top_k": 0.5},
+        {"top_k": 2147483648},
+        {"min_p": -0.1},
+        {"repeat_penalty": float("inf")},
+        {"enable_thinking": "false"},
+    ],
+)
+def test_native_sampling_rejects_invalid_fields(invalid):
+    with pytest.raises(ValueError, match="sampling"):
+        export_openapi.QueryRequest(
+            query="hello", run_id="r1", context=[], sampling=invalid
+        )
+
+
 def test_unlisted_documents_feedback_requires_a_run_and_nonempty_paths(spec):
     op = spec["paths"]["/v1/gaia/sessions/{session_id}/unlisted-documents"]["post"]
     assert op["security"] == [{"bearerAuth": []}]
@@ -227,6 +284,7 @@ def test_native_version_objects_describe_the_advertised_controls(spec, reason):
         one_shot_fields=["no_web"],
         vision_model=True,
         reasoning_effort=True,
+        sampling=True,
         ctx_size=True,
         workspace_folders=True,
         workspace_commands_ask=reason,
@@ -234,6 +292,7 @@ def test_native_version_objects_describe_the_advertised_controls(spec, reason):
         end_session=True,
         unlisted_documents=True,
         browser_pane_file=True,
+        scripted_declines=False,
     )
     settings = dict(
         memory=True,

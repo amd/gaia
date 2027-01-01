@@ -299,6 +299,7 @@ add_library(gaia_core
     src/json_utils.cpp
     src/http_client.cpp
     src/hardware_facts.cpp
+    src/gpu_linux.cpp
     src/lemonade_client.cpp
     src/local_only.cpp
     src/planted_instructions.cpp
@@ -326,6 +327,7 @@ add_library(gaia_core
     src/file_change_scope.cpp
     src/file_changes.cpp
     src/file_tools.cpp
+    src/disk_usage.cpp
     src/ignore.cpp
     src/git_tools.cpp
     src/session.cpp
@@ -390,6 +392,11 @@ endif()
 
 add_library(gaia::gaia_core ALIAS gaia_core)
 target_compile_definitions(gaia_core PRIVATE GAIA_CORE_VERSION="${PROJECT_VERSION}")
+if(GAIA_PRERELEASE_SUFFIX)
+    # A candidate must not accept skills that require the final release.
+    set_property(SOURCE src/skill_library.cpp APPEND PROPERTY
+        COMPILE_DEFINITIONS GAIA_CORE_PRERELEASE)
+endif()
 
 include(GenerateExportHeader)
 generate_export_header(gaia_core
@@ -721,6 +728,7 @@ if(GAIA_BUILD_TESTS)
     add_executable(tests_mock
         tests/support/private_temp.cpp
         tests/test_types.cpp
+        tests/test_benchmark_memory.cpp
         tests/test_image.cpp
         tests/test_tool_registry.cpp
         tests/test_scratchpad_tools.cpp

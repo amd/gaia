@@ -44,8 +44,9 @@ Keep `name` equal to the directory name. `gaia skill import` installs under the 
 
 ## Use one
 
-Every skill here is published to the hub with each GAIA release, signed by the AMD
-key GAIA trusts out of the box (v0.25.4 and later). Browse them at https://amd-gaia.ai/hub.
+Browse the [hub](https://amd-gaia.ai/hub) for AMD-signed skills. GAIA v0.25.4
+and later trust AMD's key out of the box. A skill bundled with GAIA can be newer
+than the version on the hub.
 
 ```bash
 gaia skill search report
@@ -67,9 +68,17 @@ file claims — the tier records what *you* verified, not what the author assert
 
 **By pull request only.** Every final release tag runs
 [`release_skills.yml`](../../.github/workflows/release_skills.yml), which signs and
-publishes each skill whose `version` is not on the hub yet. Hub versions are
-immutable, so **bump `version:` whenever you change a skill** — the release fails
-on a published version whose files changed. Before opening a PR:
+publishes compatible new versions. Hub versions are immutable, so **bump
+`version:` whenever you change a skill**. For a new skill or version, set
+`metadata.gaia.min_gaia_version` in `SKILL.md` to the oldest GAIA version
+you tested. The PR check compares versions against the target branch.
+
+GAIA v0.28.2 ignores the minimum version. A skill that needs a newer GAIA
+requires compatibility review before release. The hub keeps serving the last
+working versions of `log-triage`, `report-from-sources`, `send-email` and
+`slide-decks` while GAIA bundles the newer copies.
+
+Before opening a PR, run the audit.
 
 ```bash
 gaia skill audit ./hub/skills/<name>/    # exit 0 (ALLOW) is what merges cleanly
@@ -81,6 +90,5 @@ Merging is not a tier promotion: the audit verdict plus publisher signing decide
 the tier.
 
 Contributing your own skill? It goes **here**, in `hub/skills/<name>/`, by pull
-request. Once it merges, the next final release publishes it with the rest. The
-walkthrough is [Build and Publish a Skill](https://amd-gaia.ai/docs/guides/building-skills);
-the format is in the [skill format spec](https://amd-gaia.ai/docs/spec/agent-skills).
+request. See [Build and Publish a Skill](https://amd-gaia.ai/docs/guides/building-skills)
+and the [skill format spec](https://amd-gaia.ai/docs/spec/agent-skills).

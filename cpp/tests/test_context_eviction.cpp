@@ -106,6 +106,31 @@ TEST(ContextEviction, TheSamePromptEvictsOnASmallWindowOnly) {
     }
 }
 
+TEST(ContextEviction, InstructionsAloneDoNotFillASmallWindow) {
+    // 8,200 tokens of instructions and tools are already half of a 16K window.
+    for (const auto& [live, fires] : {std::pair{11000L, false}, {12400L, true}}) {
+        ContextEvictor evictor(3, 0, 0);
+        const std::vector<Message> messages = agedResults(evictor, 8, 3600);
+        EXPECT_EQ(!evictor.select(messages, 10, live, 16384, 8200).empty(), fires) << live;
+    }
+    ContextEvictor large(3, 0, 0);
+    EXPECT_FALSE(large.select(agedResults(large, 8, 20000), 10, 33000, 65536, 8200).empty())
+        << "a 64K window still clears at half";
+    ContextEvictor given(3, 9000, 0);
+    EXPECT_FALSE(given.select(agedResults(given, 8, 3600), 10, 9100, 16384, 8200).empty())
+        << "an explicit threshold is used as given";
+}
+
+TEST(ContextEviction, ARequestThatFitsDoesNotBreakTheCacheForAFewTokens) {
+    ContextEvictor evictor(3, 0, 0);
+    // About 280 tokens each: clearing every one frees some 600.
+    const auto shortResults = agedResults(evictor, 8, 1000);
+    EXPECT_TRUE(evictor.selectToFit(shortResults, 10, 14800, 14336, 16384).empty());
+    EXPECT_FALSE(evictor.selectToFit(shortResults, 10, 16500, 14336, 16384).empty()) << "past the window, anything helps";
+    ContextEvictor other(3, 0, 0);
+    EXPECT_FALSE(other.selectToFit(agedResults(other, 8, 3600), 10, 14800, 14336, 16384).empty());
+}
+
 TEST(ContextEviction, TheLatestStepStaysWholePastTheKeepBudget) {
     ContextEvictor evictor(3, 0, 0);
     std::vector<Message> messages = agedResults(evictor, 3, 40000);
@@ -522,7 +547,9 @@ constexpr const char* kCheapCacheModel = "fireworks.deepseek-v4p1-flash";
 struct WarningCapture : SilentConsole {
     std::vector<std::string> keys;
     std::vector<json> params;
-    void printKeyedWarning(const std::string&, const std::string& key, const json& p) override {
+    std::string text;
+    void printKeyedWarning(const std::string& message, const std::string& key, const json& p) override {
+        text = message;
         keys.push_back(key);
         params.push_back(p);
     }
@@ -677,6 +704,10 @@ TEST(ContextEviction, ARequestClearingCannotFitIsSentWithOneWarningNamingTheCap)
         EXPECT_EQ(step.value("window", 0), 16384);
     }
     ASSERT_EQ(chat.warnings->keys, std::vector<std::string>{"chat.contextOverCap"});
+    // This is already the first message. Starting a new chat cannot make it fit.
+    EXPECT_NE(chat.warnings->text.find("shorter message"), std::string::npos) << chat.warnings->text;
+    EXPECT_EQ(chat.warnings->text.find("new chat"), std::string::npos) << chat.warnings->text;
+    EXPECT_EQ(chat.warnings->text.find("older tool results"), std::string::npos) << chat.warnings->text;
     const json& p = chat.warnings->params.front();
     EXPECT_EQ(p.value("window", ""), "16384");
     EXPECT_EQ(p.value("room", ""), std::to_string(chat.overCap.front().value("room", 0L)));
@@ -743,6 +774,18 @@ TEST(ContextEviction, AnEarlyClearingRequestStillOverTheRoomWarnsOnce) {
     }
     ASSERT_EQ(chat.warnings->keys, std::vector<std::string>{"chat.contextOverCap"});
     EXPECT_EQ(chat.warnings->params.front().value("window", ""), "16384");
+}
+
+// GAIA's own reply limit gets shorter to fit, so there is nothing to warn about.
+TEST(ContextEviction, ARequestThatFitsBesideAReplyGaiaSizesDoesNotWarn) {
+    CleanEvictionEnv clean;
+    LocalChat chat;
+    chat.mock.pushResponse(answerWith("done"));
+    chat.open(5, [](AgentConfig& cfg) { cfg.maxTokensFromWindow = true; });
+    (void)chat.agent->processQuery(std::string(40000, 'q'));
+    ASSERT_EQ(chat.mock.receivedBodies().size(), 1u);
+    EXPECT_TRUE(chat.overCap.empty());
+    EXPECT_TRUE(chat.warnings->keys.empty());
 }
 
 TEST(ContextEviction, AnEarlyClearingTurnThatFitsDoesNotWarn) {
@@ -939,4 +982,90 @@ TEST(ContextEviction, EarlierTurnsBecomeRetrievalStubsInsteadOfKeepingKeyLines) 
     EXPECT_TRUE(sawStub);
     EXPECT_NE(third.find("read twelve files"), std::string::npos);
     EXPECT_LT(third.size() / 3, 16384u);
+}
+
+TEST(ContextEviction, IdenticalEarlierToolResultsAreBothRestoredBeforeSavingHistory) {
+    CleanEvictionEnv clean;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answerWith("Both reads are complete."));
+    AgentConfig cfg;
+    cfg.baseUrl = mock.baseUrl();
+    cfg.modelId = "Gemma-4-E4B-it-GGUF";
+    cfg.contextSize = 65536;
+    cfg.contextEviction = "on";
+    cfg.evictThresholdTokens = 512;
+    cfg.evictMinBatchTokens = 1;
+    cfg.silentMode = true;
+    cfg.streaming = false;
+    cfg.llmRetries = 0;
+    FileAgent agent(cfg);
+    agent.initForTest();
+
+    // Prompt-JSON results in saved history do not carry call ids. Repeated
+    // reads can have the very same stub, yet each needs its own original.
+    const std::string original = "[Result from read_file]: " + fileText(1);
+    std::vector<Message> prior;
+    for (const char* request : {"Read file one.", "Read it again."}) {
+        Message user;
+        user.role = MessageRole::USER;
+        user.content = request;
+        prior.push_back(user);
+        user.content = original;
+        prior.push_back(user);
+        Message reply;
+        reply.role = MessageRole::ASSISTANT;
+        reply.content = "Done.";
+        prior.push_back(reply);
+    }
+    agent.setHistory(std::move(prior));
+    const auto turn = agent.processQuery("Did you complete both reads?");
+    ASSERT_EQ(turn.value("status", ""), "success") << turn.dump().substr(0, 1000);
+    const auto bodies = mock.receivedBodies();
+    ASSERT_FALSE(bodies.empty());
+    const auto& request = bodies.back();
+    const auto first = request.find("[evicted: read_file");
+    ASSERT_NE(first, std::string::npos);
+    EXPECT_NE(request.find("[evicted: read_file", first + 1), std::string::npos);
+    const auto saved = agent.history();
+    EXPECT_EQ(std::count_if(saved.begin(), saved.end(), [&](const Message& m) { return m.content == original; }), 2);
+    for (const auto& m : saved) EXPECT_EQ(m.content.find("[evicted:"), std::string::npos);
+}
+
+// Reading one file a turn, the engine may clear old results now and then, but not every turn: each clean-up
+// makes a local model read the rest of the chat again before its first word.
+TEST(ContextEviction, ALongChatClearsOldResultsInBatchesNotOnePerTurn) {
+    CleanEvictionEnv clean;
+    bench::MockLlmServer mock;
+    constexpr int kTurns = 48;
+    for (int n = 1; n <= kTurns; ++n) {
+        mock.pushResponse(callTool("t" + std::to_string(n), "read_file", {{"n", n}}));
+        mock.pushResponse(answerWith("ok"));
+    }
+    AgentConfig cfg;
+    cfg.baseUrl = mock.baseUrl();
+    cfg.modelId = "Gemma-4-E4B-it-GGUF";
+    cfg.contextSize = 65536;
+    cfg.maxHistoryMessages = 0;
+    cfg.silentMode = true;
+    cfg.streaming = false;
+    cfg.llmRetries = 0;
+    cfg.maxToolResultChars = 20000;
+    FileAgent agent(cfg);
+    agent.initForTest();
+    for (int n = 1; n <= kTurns; ++n) agent.processQuery("read file " + std::to_string(n));
+    const auto bodies = mock.receivedBodies();
+    std::vector<int> brokeAt;
+    json last;
+    for (size_t i = 0; i < bodies.size(); ++i) {
+        const json messages = json::parse(bodies[i])["messages"];
+        // The newest message of each request carries that turn's notes, so it may read differently later.
+        for (size_t k = 1; !last.is_null() && k + 1 < last.size() && k < messages.size(); ++k) {
+            if (messages[k] == last[k]) continue;
+            brokeAt.push_back(static_cast<int>(i));
+            break;
+        }
+        last = messages;
+    }
+    EXPECT_FALSE(brokeAt.empty()) << "the chat never grew enough to clear anything";
+    EXPECT_LE(brokeAt.size(), 5u) << ::testing::PrintToString(brokeAt);
 }

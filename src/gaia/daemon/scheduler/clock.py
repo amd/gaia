@@ -81,11 +81,15 @@ class DaemonClock:
         heartbeat_seconds: float = DEFAULT_HEARTBEAT_SECONDS,
         on_pass: Sequence[Callable[[], None]] = (),
     ) -> None:
-        if poll_seconds <= 0:
-            raise ValueError(f"poll_seconds must be > 0, got {poll_seconds}")
-        if stale_firing_seconds <= 0:
+        if not 0 < poll_seconds <= threading.TIMEOUT_MAX:
             raise ValueError(
-                f"stale_firing_seconds must be > 0, got {stale_firing_seconds}"
+                f"poll_seconds must be > 0 and <= {threading.TIMEOUT_MAX:g}, "
+                f"got {poll_seconds}"
+            )
+        if not 0 < stale_firing_seconds <= threading.TIMEOUT_MAX:
+            raise ValueError(
+                f"stale_firing_seconds must be > 0 and <= {threading.TIMEOUT_MAX:g}, "
+                f"got {stale_firing_seconds}"
             )
         if not 0 < heartbeat_seconds < stale_firing_seconds:
             raise ValueError(
@@ -353,13 +357,14 @@ class DaemonClock:
         self._stop_event.set()
         if self._thread is None:
             return
-        self._thread.join(timeout=self._poll_seconds + 5)
+        join_timeout = min(self._poll_seconds + 5, threading.TIMEOUT_MAX)
+        self._thread.join(timeout=join_timeout)
         if self._thread.is_alive():
             log.error(
                 "daemon clock: polling thread did not stop within %.1fs of the "
                 "join timeout — a fire_due pass may be stuck. Leaving it "
                 "tracked as running rather than silently clearing state.",
-                self._poll_seconds + 5,
+                join_timeout,
             )
             return
         self._thread = None

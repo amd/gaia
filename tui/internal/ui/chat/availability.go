@@ -88,6 +88,10 @@ func (m ChatModel) availableCommandSet() map[string]bool {
 			if m.agentID != setupAgentID {
 				continue
 			}
+		case samplingCommand:
+			if !m.supportsSampling() {
+				continue
+			}
 		case "/gpu":
 			// Only a PC with an integrated GPU has a memory share to change.
 			if m.agentID != setupAgentID || !m.gpuApplies {

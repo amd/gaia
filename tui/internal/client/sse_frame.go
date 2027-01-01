@@ -6,10 +6,10 @@ import (
 	"strings"
 )
 
-// maxFrameBytes caps one SSE line. A tool_result payload can be large (search
-// hits, an inbox listing), so the ceiling is generous; beyond it the scanner
+// maxFrameBytes caps one SSE line. A `final` can carry every tool result of its
+// turn in full (model_messages), so the ceiling is generous; beyond it the scanner
 // errors instead of silently truncating the JSON into something unparseable.
-const maxFrameBytes = 4 << 20
+const maxFrameBytes = 64 << 20
 
 // sseFrameReader turns an SSE byte stream into JSON payloads.
 //

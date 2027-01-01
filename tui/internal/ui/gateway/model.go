@@ -23,7 +23,7 @@ const (
 	stageModels
 )
 
-// savingNotice is shown while the token is on its way to the credential store,
+// savingNotice is shown while the token is on its way to the vault,
 // and is the only notice the success path is allowed to overwrite.
 const savingNotice = "Saving it..."
 
@@ -321,7 +321,7 @@ func (m GatewayModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// now the default is the more useful thing to be reading. Only the
 		// "saving" placeholder gets replaced.
 		if strings.Contains(m.notice, savingNotice) {
-			m.notice = "Token saved to your OS credential store — GAIA will reuse it."
+			m.notice = "Token saved in the encrypted vault. GAIA will reuse it."
 		}
 		return m, nil
 
@@ -539,8 +539,8 @@ func (m GatewayModel) View() string {
 	b.WriteString(titleStyle.Render("AMD LLM Gateway"))
 	b.WriteString("\n")
 	b.WriteString(dimStyle.Render(
-		"Run GAIA agents on gateway-hosted models. Your token goes to " +
-			"Lemonade and\nto your OS credential store — encrypted, never a GAIA file."))
+		"Run GAIA agents on gateway-hosted models. Lemonade uses your token.\n" +
+			"GAIA saves an accepted token in an encrypted vault on this computer."))
 	b.WriteString("\n\n")
 
 	if m.initErr != nil {
@@ -589,7 +589,7 @@ func (m GatewayModel) View() string {
 		b.WriteString(labelStyle.Render("Gateway API token"))
 		b.WriteString("\n")
 		b.WriteString(dimStyle.Render(
-			"Saved to your OS credential store, so you are not asked again.\n" +
+			"Your OS credential store protects the key to the vault.\n" +
 				"Set " + APIKeyEnv + " in Lemonade's environment to use that instead."))
 		b.WriteString("\n")
 		in := m.tokenInput

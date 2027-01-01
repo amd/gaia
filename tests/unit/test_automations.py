@@ -387,6 +387,27 @@ def test_a_weekday_summary_skips_the_weekend():
     assert not any(r for d, r in ran if d in ("sat", "sun"))
 
 
+def _window_start(prompt):
+    stamp = re.search(r"since (\S+Z) UTC", prompt).group(1)
+    return datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+
+
+def test_a_summary_starts_where_the_last_one_ran():
+    friday = datetime(2026, 11, 6, 8, 0).timestamp()
+    monday = datetime(2026, 11, 9, 8, 0).timestamp()
+    late_thursday = datetime(2026, 11, 12, 15, 0).timestamp()
+    item = _daily((2026, 11, 6, 8, 0), "mon,tue,wed,thu,fri")
+    store.add(item)
+    sink = Sink()
+    before = time.time()
+    for now in (friday, friday + 86400, friday + 2 * 86400, monday, late_thursday):
+        runner.run_due(sink, now)
+    first, weekend, late = [_window_start(t["prompt"]) for t in sink.turns]
+    assert first == pytest.approx(before - 86400, abs=60), "no last run: one interval"
+    assert weekend == friday, "Monday's covers Saturday and Sunday"
+    assert late == monday, "a late one covers the time the PC was off"
+
+
 def test_an_alert_speaks_again_when_a_fixed_problem_comes_back():
     _add(name="CI", every="1h", alert=True, prompt="is main red?")
     item = store.load()[0]
@@ -1125,26 +1146,75 @@ def test_github_token_never_runs_a_gh_from_the_current_folder(
 
 
 class _Response:
-    status_code = 200
-
-    def __init__(self, runs):
-        self._runs = runs
+    def __init__(
+        self,
+        runs=None,
+        total_count=None,
+        workflows=None,
+        contents=None,
+        *,
+        status_code=200,
+        headers=None,
+        text="",
+    ):
+        self.status_code = status_code
+        self.headers = headers or {}
+        self.text = text
+        self._runs = runs or []
+        self._total_count = total_count
+        self._workflows = workflows
+        self._contents = contents
 
     def raise_for_status(self):
-        pass
+        if self.status_code >= 400:
+            err = Exception(f"HTTP {self.status_code}")
+            err.response = self
+            raise err
 
     def json(self):
-        return {"workflow_runs": self._runs}
+        if self._contents is not None:
+            return self._contents
+        payload = {"workflow_runs": self._runs}
+        if self._total_count is not None:
+            payload["total_count"] = self._total_count
+        if self._workflows is not None:
+            payload["workflows"] = self._workflows
+        return payload
 
 
-def _run(wid, name, conclusion, at, repo="amd/gaia"):
-    return {
+class _FakeClient:
+    """Stand-in for ``httpx.Client`` answering through a canned ``get``."""
+
+    def __init__(self, get):
+        self._get = get
+
+    def get(self, *args, **kwargs):
+        return self._get(*args, **kwargs)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+
+def _patch_http(monkeypatch, fake_get):
+    import httpx
+
+    monkeypatch.setattr(httpx, "Client", lambda *a, **k: _FakeClient(fake_get))
+
+
+def _run(wid, name, conclusion, at, repo="amd/gaia", path=None):
+    run = {
         "workflow_id": wid,
         "name": name,
         "conclusion": conclusion,
         "created_at": at,
         "head_repository": {"full_name": repo},
     }
+    if path is not None:
+        run["path"] = path
+    return run
 
 
 def test_ci_failures_reads_the_latest_verdict_per_workflow(monkeypatch):
@@ -1159,9 +1229,7 @@ def test_ci_failures_reads_the_latest_verdict_per_workflow(monkeypatch):
         _run(4, "Fork CI", "failure", "2026-11-05T12:00Z", repo="someone/gaia"),
         _run(5, "Approval", "action_required", "2026-11-05T12:00Z"),
     ]
-    import httpx
-
-    monkeypatch.setattr(httpx, "get", lambda *a, **k: _Response(runs))
+    _patch_http(monkeypatch, lambda *a, **k: _Response(runs))
     assert github.ci_failures("amd/gaia", "main", None) == ["Lint", "Unit"]
 
 
@@ -1170,10 +1238,368 @@ def test_ci_failures_group_by_workflow_not_run_name(monkeypatch):
         _run(1, "fix: a PR title", "failure", "2026-11-05T08:00Z"),
         _run(1, "fix: another title", "success", "2026-11-05T09:00Z"),
     ]
-    import httpx
-
-    monkeypatch.setattr(httpx, "get", lambda *a, **k: _Response(runs))
+    _patch_http(monkeypatch, lambda *a, **k: _Response(runs))
     assert github.ci_failures("amd/gaia", "main", None) == []
+
+
+def _filler_runs(count, start=1000):
+    return [
+        _run(start + i, f"Filler {i}", "success", "2026-11-06T10:00Z")
+        for i in range(count)
+    ]
+
+
+def test_ci_failures_pages_past_the_first_100_runs(monkeypatch):
+    pages = {1: _filler_runs(100), 2: [_run(99, "Old", "failure", "2026-10-01T10:00Z")]}
+    calls = []
+
+    def fake_get(url, params=None, **_kwargs):
+        page = int((params or {}).get("page", 1))
+        if url.endswith("/actions/runs"):
+            calls.append(page)
+        return _Response(pages[page], total_count=101)
+
+    _patch_http(monkeypatch, fake_get)
+    assert github.ci_failures("amd/gaia", "main", None) == ["Old"]
+    # The short second page ends paging: no third run-list request.
+    assert calls == [1, 2]
+
+
+def test_ci_failures_newer_success_on_page_1_beats_older_failure_on_page_2(monkeypatch):
+    pages = {
+        1: [_run(1, "Unit", "success", "2026-11-07T10:00Z")] + _filler_runs(99, 2000),
+        2: [_run(1, "Unit", "failure", "2026-11-01T10:00Z")],
+    }
+    calls = []
+
+    def fake_get(url, params=None, **_kwargs):
+        page = int((params or {}).get("page", 1))
+        calls.append(page)
+        return _Response(pages[page], total_count=101)
+
+    _patch_http(monkeypatch, fake_get)
+    assert github.ci_failures("amd/gaia", "main", None) == []
+    assert calls == [1, 2]
+
+
+def test_ci_failures_looks_up_workflows_unseen_in_the_run_list(monkeypatch):
+    # GitHub reports 250 matching runs but serves only the first page
+    # here, as it does past its 1000-run serving limit. Workflows with
+    # no verdict in what was served are asked about one by one.
+    queried = []
+
+    def fake_get(url, params=None, **_kwargs):
+        if url.endswith("/actions/workflows"):
+            return _Response(
+                [],
+                total_count=4,
+                workflows=[
+                    {"id": 1001, "state": "active"},
+                    {"id": 99, "state": "active"},
+                    {"id": 100, "state": "active"},
+                    {"id": 101, "state": "active"},
+                ],
+            )
+        if url.endswith("/runs") and "/workflows/" in url:
+            workflow_id = int(url.split("/workflows/")[1].split("/")[0])
+            queried.append(workflow_id)
+            runs = {
+                99: [_run(99, "Old", "failure", "2026-09-01T10:00Z")],
+                100: [
+                    _run(100, "Old Cancelled", "cancelled", "2026-10-02T10:00Z"),
+                    _run(100, "Old Cancelled", "failure", "2026-10-01T10:00Z"),
+                ],
+                101: [],
+            }[workflow_id]
+            return _Response(runs, total_count=len(runs))
+        page = int((params or {}).get("page", 1))
+        return _Response(_filler_runs(100) if page == 1 else [], total_count=250)
+
+    _patch_http(monkeypatch, fake_get)
+    assert github.ci_failures("amd/gaia", "main", None) == ["Old", "Old Cancelled"]
+    # Workflow 1001 already has a verdict, so it is not asked again.
+    assert sorted(queried) == [99, 100, 101]
+
+
+def _meta_fake_get(runs, workflows, content_names):
+    def fake_get(url, params=None, **_kwargs):
+        if url.endswith("/actions/workflows"):
+            return _Response([], workflows=workflows)
+        if "/contents/" in url:
+            return _Response([], contents=[{"name": name} for name in content_names])
+        return _Response(runs)
+
+    return fake_get
+
+
+def test_ci_failures_drops_a_disabled_workflows_failure(monkeypatch):
+    runs = [
+        _run(
+            1,
+            "Unit",
+            "failure",
+            "2026-11-05T10:00Z",
+            path=".github/workflows/unit.yml",
+        ),
+        _run(
+            2,
+            "Lint",
+            "failure",
+            "2026-11-05T11:00Z",
+            path=".github/workflows/lint.yml",
+        ),
+    ]
+    workflows = [
+        {
+            "id": 1,
+            "name": "Unit",
+            "state": "active",
+            "path": ".github/workflows/unit.yml",
+        },
+        {
+            "id": 2,
+            "name": "Lint",
+            "state": "disabled_manually",
+            "path": ".github/workflows/lint.yml",
+        },
+    ]
+    _patch_http(monkeypatch, _meta_fake_get(runs, workflows, ["unit.yml", "lint.yml"]))
+    assert github.ci_failures("amd/gaia", "main", "tok") == ["Unit"]
+
+
+def test_ci_failures_drops_a_removed_workflows_failure(monkeypatch):
+    runs = [
+        _run(
+            1,
+            "Unit",
+            "failure",
+            "2026-11-05T10:00Z",
+            path=".github/workflows/unit.yml",
+        ),
+        _run(
+            9,
+            "Gone",
+            "failure",
+            "2026-11-05T11:00Z",
+            path=".github/workflows/gone.yml",
+        ),
+        _run(3, "Dyn", "failure", "2026-11-05T12:00Z", path="dynamic/reuse.yml"),
+    ]
+    # GitHub still lists a removed workflow as active: only the file
+    # being gone from the branch shows it can never run again. A
+    # dynamic workflow path never lives in the tree and is kept.
+    workflows = [
+        {
+            "id": 1,
+            "name": "Unit",
+            "state": "active",
+            "path": ".github/workflows/unit.yml",
+        },
+        {
+            "id": 9,
+            "name": "Gone",
+            "state": "active",
+            "path": ".github/workflows/gone.yml",
+        },
+        {"id": 3, "name": "Dyn", "state": "active", "path": "dynamic/reuse.yml"},
+    ]
+    _patch_http(monkeypatch, _meta_fake_get(runs, workflows, ["unit.yml"]))
+    assert github.ci_failures("amd/gaia", "main", "tok") == ["Dyn", "Unit"]
+
+
+def test_ci_failures_keeps_verdicts_past_a_long_skipped_streak_and_names_unknown(
+    monkeypatch,
+):
+    monkeypatch.setattr(github, "_CI_MAX_PAGES", 2)
+    queried = []
+
+    def fake_get(url, params=None, **_kwargs):
+        if url.endswith("/actions/workflows"):
+            return _Response(
+                [],
+                total_count=4,
+                workflows=[
+                    {
+                        "id": 1001,
+                        "name": "Seen",
+                        "state": "active",
+                        "path": ".github/workflows/seen.yml",
+                    },
+                    {
+                        "id": 99,
+                        "name": "Old",
+                        "state": "active",
+                        "path": ".github/workflows/old.yml",
+                    },
+                    {
+                        "id": 100,
+                        "name": "Streaky",
+                        "state": "active",
+                        "path": ".github/workflows/streaky.yml",
+                    },
+                    {
+                        "id": 102,
+                        "name": "Unknown",
+                        "state": "active",
+                        "path": ".github/workflows/unknown.yml",
+                    },
+                ],
+            )
+        if "/contents/" in url:
+            return _Response(
+                [],
+                contents=[
+                    {"name": name}
+                    for name in ("seen.yml", "old.yml", "streaky.yml", "unknown.yml")
+                ],
+            )
+        if "/workflows/" in url and url.endswith("/runs"):
+            workflow_id = int(url.split("/workflows/")[1].split("/")[0])
+            page = int((params or {}).get("page", 1))
+            queried.append(workflow_id)
+            if workflow_id == 99:
+                return _Response(
+                    [
+                        _run(
+                            99,
+                            "Old",
+                            "failure",
+                            "2026-09-01T10:00Z",
+                            path=".github/workflows/old.yml",
+                        )
+                    ],
+                    total_count=1,
+                )
+            if workflow_id == 100:
+                if page == 1:
+                    return _Response(
+                        [
+                            _run(
+                                100,
+                                "Streaky",
+                                "cancelled",
+                                "2026-10-01T10:00Z",
+                                path=".github/workflows/streaky.yml",
+                            )
+                            for _ in range(100)
+                        ],
+                        total_count=101,
+                    )
+                return _Response(
+                    [
+                        _run(
+                            100,
+                            "Streaky",
+                            "failure",
+                            "2026-09-01T10:00Z",
+                            path=".github/workflows/streaky.yml",
+                        )
+                    ],
+                    total_count=101,
+                )
+            return _Response(
+                [
+                    _run(
+                        102,
+                        "Unknown",
+                        "skipped",
+                        "2026-10-01T10:00Z",
+                        path=".github/workflows/unknown.yml",
+                    )
+                    for _ in range(100)
+                ],
+                total_count=10000,
+            )
+        page = int((params or {}).get("page", 1))
+        return _Response(_filler_runs(100) if page == 1 else [], total_count=250)
+
+    _patch_http(monkeypatch, fake_get)
+    assert github.ci_failures("amd/gaia", "main", "tok") == [
+        "Old",
+        "Streaky",
+        "Unknown (latest verdict unknown)",
+    ]
+    assert sorted(set(queried)) == [99, 100, 102]
+
+
+def test_ci_failures_stops_queued_lookups_after_a_rate_limit(monkeypatch):
+    queried = []
+
+    def fake_get(url, params=None, **_kwargs):
+        if url.endswith("/actions/workflows"):
+            return _Response(
+                [],
+                total_count=20,
+                workflows=[{"id": wid, "state": "active"} for wid in range(200, 220)],
+            )
+        if "/contents/" in url:
+            return _Response([], contents=[])
+        if "/workflows/" in url and url.endswith("/runs"):
+            workflow_id = int(url.split("/workflows/")[1].split("/")[0])
+            queried.append(workflow_id)
+            if workflow_id == 200:
+                response = _Response([])
+                response.status_code = 429
+                return response
+            return _Response(
+                [_run(workflow_id, f"W{workflow_id}", "failure", "2026-09-01T10:00Z")],
+                total_count=1,
+            )
+        page = int((params or {}).get("page", 1))
+        return _Response(_filler_runs(100) if page == 1 else [], total_count=10000)
+
+    _patch_http(monkeypatch, fake_get)
+    with pytest.raises(RuntimeError, match="rate-limited"):
+        github.ci_failures("amd/gaia", "main", "tok")
+    assert queried and queried[0] == 200
+    assert len(queried) < 20
+
+
+def test_ci_failures_anonymous_check_stops_before_many_workflow_lookups(monkeypatch):
+    queried = []
+
+    def fake_get(url, params=None, **_kwargs):
+        if url.endswith("/actions/workflows"):
+            return _Response(
+                [],
+                total_count=51,
+                workflows=[{"id": wid, "state": "active"} for wid in range(300, 351)],
+            )
+        if "/contents/" in url:
+            return _Response([], contents=[])
+        if "/workflows/" in url and url.endswith("/runs"):
+            queried.append(url)
+            return _Response([], total_count=0)
+        page = int((params or {}).get("page", 1))
+        return _Response(_filler_runs(100) if page == 1 else [], total_count=10000)
+
+    _patch_http(monkeypatch, fake_get)
+    with pytest.raises(RuntimeError, match="Sign in"):
+        github.ci_failures("amd/gaia", "main", None)
+    assert queried == []
+
+
+def test_ci_failures_raises_when_the_run_list_cap_leaves_runs_unseen(monkeypatch):
+    monkeypatch.setattr(github, "_CI_MAX_PAGES", 2)
+    calls = []
+
+    def fake_get(url, params=None, **_kwargs):
+        calls.append(url)
+        return _Response(_filler_runs(100))
+
+    _patch_http(monkeypatch, fake_get)
+    with pytest.raises(RuntimeError, match="unknown"):
+        github.ci_failures("amd/gaia", "main", None)
+    assert len(calls) == 2
+
+
+def test_ci_failures_surfaces_rate_limiting(monkeypatch):
+    response = _Response([])
+    response.status_code = 429
+
+    _patch_http(monkeypatch, lambda *a, **k: response)
+    with pytest.raises(RuntimeError, match="rate-limited"):
+        github.ci_failures("amd/gaia", "main", None)
 
 
 def test_ci_status_prints_one_stable_line(monkeypatch):
@@ -1185,6 +1611,266 @@ def test_ci_status_prints_one_stable_line(monkeypatch):
     monkeypatch.setattr(github, "ci_failures", lambda *a: ["Lint", "Unit"])
     cli.run_ci_status(repo="amd/gaia", branch="main", emit=out.append)
     assert out[-1] == "amd/gaia@main: failing — Lint, Unit"
+
+
+def test_ci_status_reports_read_errors_to_stderr(monkeypatch, capsys):
+    monkeypatch.setattr(github, "github_token", lambda: None)
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(github, "ci_failures", boom)
+    out = []
+    assert cli.run_ci_status(repo="amd/gaia", branch="main", emit=out.append) == 1
+    captured = capsys.readouterr()
+    assert out == []
+    assert "Could not read CI for amd/gaia@main: boom" in captured.err
+    assert captured.out == ""
+
+
+def test_workflow_dir_names_handles_missing_dir_and_unreadable_branch():
+    class _Resp:
+        def __init__(self, status_code, payload=None, headers=None, text=""):
+            self.status_code = status_code
+            self._payload = payload or {}
+            self.headers = headers or {}
+            self.text = text
+
+        def json(self):
+            return self._payload
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                err = Exception(f"HTTP {self.status_code}")
+                err.response = self
+                raise err
+
+    class _Client:
+        def __init__(self, responses):
+            self._responses = responses
+
+        def get(self, url, *_args, **_kwargs):
+            for key, response in self._responses.items():
+                if key in url:
+                    return response
+            raise AssertionError(url)
+
+    denied = _Resp(
+        403,
+        payload={"message": "Resource not accessible by integration"},
+        headers={"x-ratelimit-remaining": "4999"},
+    )
+    assert (
+        github._workflow_dir_names(
+            _Client({"/contents/.github/workflows": denied}), "amd/gaia", "main", {}
+        )
+        is None
+    )
+
+    missing_dir_branch_exists = _Client(
+        {
+            "/contents/.github/workflows": _Resp(404, payload={"message": "Not Found"}),
+            "/branches/main": _Resp(200, payload={"name": "main"}),
+        }
+    )
+    assert (
+        github._workflow_dir_names(missing_dir_branch_exists, "amd/gaia", "main", {})
+        == set()
+    )
+
+    missing_branch = _Client(
+        {
+            "/contents/.github/workflows": _Resp(404, payload={"message": "Not Found"}),
+            "/branches/main": _Resp(404, payload={"message": "Branch not found"}),
+        }
+    )
+    assert github._workflow_dir_names(missing_branch, "amd/gaia", "main", {}) is None
+
+    branch_access_denied = _Client(
+        {
+            "/contents/.github/workflows": _Resp(404, payload={"message": "Not Found"}),
+            "/branches/main": _Resp(
+                403,
+                payload={"message": "Resource not accessible by integration"},
+                headers={"x-ratelimit-remaining": "4999"},
+            ),
+        }
+    )
+    assert (
+        github._workflow_dir_names(branch_access_denied, "amd/gaia", "main", {}) is None
+    )
+
+
+def test_workflow_dir_names_reraises_rate_limited_or_unexpected_branch_lookup_errors():
+    class _Resp:
+        def __init__(self, status_code, payload=None, headers=None, text=""):
+            self.status_code = status_code
+            self._payload = payload or {}
+            self.headers = headers or {}
+            self.text = text
+
+        def json(self):
+            return self._payload
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                err = Exception(f"HTTP {self.status_code}")
+                err.response = self
+                raise err
+
+    class _Client:
+        def __init__(self, responses):
+            self._responses = responses
+
+        def get(self, url, *_args, **_kwargs):
+            for key, response in self._responses.items():
+                if key in url:
+                    if isinstance(response, Exception):
+                        raise response
+                    return response
+            raise AssertionError(url)
+
+    rate_limited = _Client(
+        {
+            "/contents/.github/workflows": _Resp(404, payload={"message": "Not Found"}),
+            "/branches/main": _Resp(
+                403,
+                payload={"message": "API rate limit exceeded"},
+                headers={"x-ratelimit-remaining": "0"},
+            ),
+        }
+    )
+    with pytest.raises(RuntimeError, match="rate-limited"):
+        github._workflow_dir_names(rate_limited, "amd/gaia", "main", {})
+
+    unexpected = _Client(
+        {
+            "/contents/.github/workflows": _Resp(404, payload={"message": "Not Found"}),
+            "/branches/main": RuntimeError("boom"),
+        }
+    )
+    with pytest.raises(RuntimeError, match="boom"):
+        github._workflow_dir_names(unexpected, "amd/gaia", "main", {})
+
+
+def test_ci_failures_preserves_failures_when_workflow_listing_unreadable(monkeypatch):
+    def fake_get(url, params=None, **_kwargs):
+        if url.endswith("/actions/runs") and "/actions/workflows/" not in url:
+            return _Response(_filler_runs(1), total_count=2)
+        if url.endswith("/actions/workflows"):
+            return _Response(
+                [],
+                workflows=[
+                    {
+                        "id": 1,
+                        "name": "Lint",
+                        "path": ".github/workflows/lint.yml",
+                    }
+                ],
+            )
+        if "/contents/.github/workflows" in url:
+            return _Response(
+                contents={"message": "Resource not accessible by integration"},
+                status_code=403,
+                headers={"x-ratelimit-remaining": "4999"},
+            )
+        if "/actions/workflows/1/runs" in url:
+            return _Response(
+                [
+                    _run(
+                        1,
+                        "Lint",
+                        "failure",
+                        "2026-11-05T10:00Z",
+                        path=".github/workflows/lint.yml",
+                    )
+                ],
+                total_count=1,
+            )
+        raise AssertionError(url)
+
+    _patch_http(monkeypatch, fake_get)
+    assert github.ci_failures("amd/gaia", "main", None) == ["Lint"]
+
+
+def test_ci_failures_drops_removed_workflow_when_workflows_dir_missing_on_existing_branch(
+    monkeypatch,
+):
+    def fake_get(url, params=None, **_kwargs):
+        if url.endswith("/actions/runs") and "/actions/workflows/" not in url:
+            return _Response(_filler_runs(1), total_count=2)
+        if url.endswith("/actions/workflows"):
+            return _Response(
+                [],
+                workflows=[
+                    {
+                        "id": 1,
+                        "name": "Lint",
+                        "path": ".github/workflows/lint.yml",
+                        "state": "active",
+                    }
+                ],
+            )
+        if "/contents/.github/workflows" in url:
+            return _Response(contents={"message": "Not Found"}, status_code=404)
+        if url.endswith("/branches/main"):
+            return _Response(contents={"name": "main"})
+        if "/actions/workflows/1/runs" in url:
+            return _Response(
+                [
+                    _run(
+                        1,
+                        "Lint",
+                        "failure",
+                        "2026-11-05T10:00Z",
+                        path=".github/workflows/lint.yml",
+                    )
+                ],
+                total_count=1,
+            )
+        raise AssertionError(url)
+
+    _patch_http(monkeypatch, fake_get)
+    assert github.ci_failures("amd/gaia", "main", None) == []
+
+
+def test_ci_failures_preserves_failures_when_branch_cannot_be_read(monkeypatch):
+    def fake_get(url, params=None, **_kwargs):
+        if url.endswith("/actions/runs") and "/actions/workflows/" not in url:
+            return _Response(_filler_runs(1), total_count=2)
+        if url.endswith("/actions/workflows"):
+            return _Response(
+                [],
+                workflows=[
+                    {
+                        "id": 1,
+                        "name": "Lint",
+                        "path": ".github/workflows/lint.yml",
+                        "state": "active",
+                    }
+                ],
+            )
+        if "/contents/.github/workflows" in url:
+            return _Response(contents={"message": "Not Found"}, status_code=404)
+        if url.endswith("/branches/main"):
+            return _Response(contents={"message": "Branch not found"}, status_code=404)
+        if "/actions/workflows/1/runs" in url:
+            return _Response(
+                [
+                    _run(
+                        1,
+                        "Lint",
+                        "failure",
+                        "2026-11-05T10:00Z",
+                        path=".github/workflows/lint.yml",
+                    )
+                ],
+                total_count=1,
+            )
+        raise AssertionError(url)
+
+    _patch_http(monkeypatch, fake_get)
+    assert github.ci_failures("amd/gaia", "main", None) == ["Lint"]
 
 
 def test_an_automation_change_is_never_offered_always():

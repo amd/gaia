@@ -275,6 +275,12 @@ def test_gaia_stream_timeout_sets_the_window(monkeypatch):
         AgentChannel(on_event=lambda e, t: None, spawn=FakeProc)
 
 
-def test_idle_limit_must_be_positive():
-    with pytest.raises(ValueError, match="idle_limit"):
-        AgentChannel(on_event=lambda e, t: None, spawn=FakeProc, idle_limit=0)
+@pytest.mark.parametrize(
+    "param", ["idle_limit", "cancel_grace", "poll_seconds", "restart_window"]
+)
+@pytest.mark.parametrize(
+    "bad_value", [0, -1, float("nan"), float("inf"), float("-inf")]
+)
+def test_idle_limit_must_be_positive(param, bad_value):
+    with pytest.raises(ValueError, match=param):
+        AgentChannel(on_event=lambda e, t: None, spawn=FakeProc, **{param: bad_value})
