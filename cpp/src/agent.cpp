@@ -862,7 +862,8 @@ struct ReasoningBudgetSpent : std::runtime_error {
 struct IncoherentReply : std::runtime_error {
     explicit IncoherentReply(const UsageStats& usage)
         : std::runtime_error("The model lost coherence and its answer turned into unrelated words, so GAIA "
-                             "stopped it. Send your message again, or try another model."),
+                             "stopped it. Send your message again, or try another model. If you asked for a long "
+                             "list of words, ask for one per line."),
           usage(usage) {}
     UsageStats usage;
 };

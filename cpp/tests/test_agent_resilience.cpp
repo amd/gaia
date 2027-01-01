@@ -1994,7 +1994,8 @@ TEST(AgentStreaming, AReplyOfUnrelatedWordsIsStoppedAndNotRetried) {
         EXPECT_EQ(mock.requestCount(), 1) << "asking again would hide that the model can't do this";
         EXPECT_EQ(r["status"], "error") << r.dump();
         EXPECT_EQ(r["result"], "The model lost coherence and its answer turned into unrelated words, so GAIA stopped "
-                               "it. Send your message again, or try another model.");
+                               "it. Send your message again, or try another model. If you asked for a long list of "
+                               "words, ask for one per line.");
         EXPECT_GT(r["usage"]["completion_tokens"], 300) << "the words sent before the stop are counted";
         EXPECT_FALSE(r.contains("reply_cut")) << "none of the text is kept: " << r.dump();
 

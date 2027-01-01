@@ -28,6 +28,18 @@ describe("the backend's model-server outage sentences in chat", () => {
             .toBe(`${ar('server.serverDown')} ${ar('server.otherServerDownHint')}`);
     });
 
+    it('translate the reply stopped for unrelated words, with the report it saved', () => {
+        const id = 'GF-20261231-233616-a753';
+        const note = `A problem report for this was saved on this PC as ${id}; nothing was sent anywhere.`;
+        expect(serverMessageText(ar, en('server.incoherent'))).toBe(ar('server.incoherent'));
+        expect(serverMessageText(ar, `${en('server.incoherent')}\n\n${note}`))
+            .toBe(`${ar('server.incoherent')}\n\n${ar('chatError.savedReport', { id })}`);
+        expect(serverMessageText(ar, note)).toBe(note);
+        const work = 'Before it stopped, this turn had already:\n- Run 1 command: `make`';
+        expect(serverMessageText(ar, `${en('server.incoherent')}\n\n${work}\n\n${note}`))
+            .toBe(`${ar('server.incoherent')}\n\n${work}\n\n${ar('chatError.savedReport', { id })}`);
+    });
+
     it('stay as written when any part is not one of them', () => {
         const raw = `HTTPConnectionPool(host='localhost'): Connection refused. ${HINT}`;
         expect(serverMessageText(ar, raw)).toBe(raw);
