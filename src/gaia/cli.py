@@ -9812,8 +9812,37 @@ def _handle_daemon_status():
     print(f"  uptime:     {_fmt_uptime(body.get('uptime_seconds', 0))}")
     print(f"  api:        v{body.get('api_version')}")
     print(f"  url:        {inst.base_url}")
+    _print_model_server_status()
     print("Sidecar agents:")
     _print_daemon_agents(inst, indent="  ")
+
+
+def _print_model_server_status() -> None:
+    """Say whether the Lemonade Server GAIA uses answers, and what to do if not."""
+    from gaia.config import GaiaConfigError
+    from gaia.credential_shapes import redact_url_userinfo
+    from gaia.llm.lemonade_choice import LemonadeChoiceError
+    from gaia.llm.lemonade_client import resolve_lemonade_base_url
+    from gaia.llm.lemonade_launcher import describe_start_hint, gaia_runs_lemonade
+
+    try:
+        if _lemonade_answers():
+            url = redact_url_userinfo(resolve_lemonade_base_url())
+            print(f"Model server: running at {url}")
+            return
+        # GAIA's own server picks its port when it starts, so a stopped one has none.
+        where = (
+            ""
+            if gaia_runs_lemonade()
+            else f" at {redact_url_userinfo(resolve_lemonade_base_url())}"
+        )
+        hint = describe_start_hint().instruction
+    except (GaiaConfigError, LemonadeChoiceError) as e:
+        print(f"Model server: unknown ({e})")
+        return
+    print(f"Model server: not answering{where}")
+    print(f"  {hint}")
+    print("  Where to look: `gaia daemon logs --lines 100`.")
 
 
 def _daemon_http_detail(response) -> str:
