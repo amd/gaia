@@ -1549,9 +1549,11 @@ std::string straightApostrophes(const std::string& text);
 // answer. A request to see it never overrides a later deletion.
 class ConversationPrivacy {
 public:
-    ConversationPrivacy(Database& db, int tier, const std::string& userText, const std::string& query) : db_(db) {
+    ConversationPrivacy(Database& db, int tier, const std::string& userText, const std::string& query,
+                        std::int64_t afterForgetId = 0) : db_(db) {
         if (tier != 2) withholdSaved(tier == 1 ? userText : "", query);
-        auto s = db_.prepare("SELECT content, sensitive, forgotten_at, origin_session FROM forgotten");
+        auto s = db_.prepare("SELECT content, sensitive, forgotten_at, origin_session FROM forgotten WHERE id > ?");
+        s.bindInt64(1, afterForgetId);
         while (s.step()) {
             Fact fact;
             const std::string kept = s.columnText(0);
@@ -1667,7 +1669,7 @@ public:
             if (both) own = joined(own, shared(fact, plain->all));
             const bool namesValue = statesName(fact, turn);
             const auto money = privateAmounts(fact, turn.content);
-            const bool repeatsAmount = statesAmount(fact, turn, *plain, money, request);
+            const bool repeatsAmount = statesAmount(fact, turn, *plain, money, request, said);
             if (namesValue || repeatsAmount) own = joined(own, fact.core);
             // A two-letter surname like Wu has no comparison stem at all.
             const auto providers = namedProviders(fact, turn, *text);
@@ -1722,6 +1724,8 @@ private:
         Stems subject;
         Stems digits;  // Unordered fragments of a private value, never an amount to display.
         Stems providers;
+        // For this filter pass only. Store whether the salary changed, never its value.
+        std::map<std::string, std::map<Position, bool>> salaryChanges;
         std::map<PrivateValue, Position> namedAgain;
         std::string providerWords;  // Whole words for ordinary records only, never private markers.
         std::optional<std::string> shortProvider;  // For this history check only.
@@ -1904,31 +1908,40 @@ private:
         return !after.empty() && before != after;
     }
 
-    // A comparison, a goal or a question about a purchase can mention both
-    // the subject and another price without changing the stated amount.
-    static bool revisesAmountClause(const Fact& fact, const std::string& part) {
+    static bool withdrawsAmount(const std::string& part) {
         static const std::regex withdrawal = detail::longTextRegex(
             R"(^\s*(?:(?:please\s+)?(?:disregard|ignore)\s+(?:that|this|it)(?:\s+(?:amount|number|value))?|)"
             R"(i\s+got\s+(?:that|it)\s+wrong|(?:that|it)\s+was\s+(?:just\s+)?an\s+example)\b)",
             std::regex::icase);
-        if (std::regex_search(part, withdrawal)) return true;
+        return std::regex_search(part, withdrawal);
+    }
+
+    static std::string deniedAmountSubject(const std::string& words) {
         // The correction can continue with a replacement after a comma.
         // Keep the complete subject and any pay period before that boundary.
         static const std::regex denial = detail::longTextRegex(
             R"(^\s*(?:it|that|this)(?:\s+(?:is|was)|'s)\s+not\s+(?:my|our)\s+([^,;]{1,96}?))"
             R"((?:\s+(?:any\s*more|any\s+longer|now|after\s+all))?\s*(?:[,;]|$))",
             std::regex::icase);
+        std::smatch denied;
+        return std::regex_search(words, denied, denial) && !asks(denied.str()) ? denied.str(1) : "";
+    }
+
+    // A comparison, a goal or a question about a purchase can mention both
+    // the subject and another price without changing the stated amount.
+    static bool revisesAmountClause(const Fact& fact, const std::string& part) {
+        if (withdrawsAmount(part)) return true;
         const auto words = amountStatement(part);
         const auto value = fact.statement.find('#');
         if (value == std::string::npos || value == 0) return false;
-        std::smatch denied, saved;
+        const auto deniedSubject = deniedAmountSubject(words);
         // A separate question after the comma does not undo a correction.
-        if (std::regex_search(words, denied, denial) && !asks(denied.str())) {
+        if (!deniedSubject.empty()) {
             // "That isn't my salary" can retract an annual salary without
             // repeating the period. "My brother's salary" is a different subject.
+            std::smatch saved;
             if (!std::regex_search(fact.statement, saved, privateAssignment())) return false;
             const auto subject = saved.str(1);
-            const auto deniedSubject = denied.str(1);
             if (deniedSubject == subject) return true;
             if (deniedSubject.compare(0, subject.size(), subject) != 0) return false;
             const auto period = "#" + deniedSubject.substr(subject.size());
@@ -2087,6 +2100,65 @@ private:
         return named;
     }
 
+    // A question may mention money without assigning it to this user's salary.
+    // Keep affirmative statements separate from hypotheticals and other income.
+    static std::optional<std::string> statedSalary(const std::vector<std::string>& parts) {
+        static const std::regex assignment = detail::longTextRegex(
+            R"(^\s*(?:(?:actually|correction)\s*[:,]?\s*)?(?:my\s+(?:new\s+)?)"
+            R"((?:(?:annual|yearly|monthly|gross|net)\s+)?salary\s+is|i\s+(?:now\s+)?(?:make|earn))\s+(?:now\s+)?)",
+            std::regex::icase);
+        // "My salary is $110,000, what is 30% of my salary?" supplies
+        // the basis. "I make $110,000 in sales" does not.
+        static const std::regex end = detail::longTextRegex(
+            R"((?:\s+(?:(?:a|per)\s+(?:month|year)|monthly|yearly|annually))?)"
+            R"((?:\s*[.!]?\s*$|\s*[,;]\s*(?:what|how|calculate|work\s+out)\b))", std::regex::icase);
+        static const std::regex conditional = detail::longTextRegex(
+            R"(\b(?:if|whether|hypothetically|suppose|supposing|assuming|imagine|pretend|for example)\b)",
+            std::regex::icase);
+        static const std::regex salary = detail::longTextRegex(
+            R"((?:(?:new|current|annual|yearly|monthly|gross|net)\s+){0,3}(?:salary|pay|income|earnings))"
+            R"((?:\s+(?:(?:a|per)\s+(?:month|year)|monthly|yearly|annually))?)", std::regex::icase);
+        static const std::regex salaryRequest = detail::longTextRegex(
+            R"(\b(?:forget|erase|delete|remove)\s+(?:about\s+)?(?:(?:my|our|the|that)\s+)?)"
+            R"((?:(?:new|current|annual|yearly|monthly|gross|net)\s+){0,3}(?:salary|pay|income|earnings)\b)",
+            std::regex::icase);
+        static const std::regex forgetThis(
+            R"(\b(?:forget|erase|delete|remove)\s+(?:about\s+)?(?:this|that|it))"
+            R"((?:\s+(?:amount|number|value))?\s*[.!]?\s*$)", std::regex::icase);
+        std::optional<std::string> value;
+        for (const auto& part : parts) {
+            // Conditions before a statement can span "and my salary is ...".
+            // A question *after* an amount can have a condition of its own.
+            const std::sregex_token_iterator first(part.begin(), part.end(), amountJoin(), -1), last;
+            for (auto i = first; i != last; ++i) {
+                const auto clause = i->str();
+                // No statement leaves the previous basis alone. A withdrawn
+                // statement explicitly clears it, even on a later turn.
+                const bool forget = MemoryStore::asksToForgetEverything(clause) ||
+                    (MemoryStore::asksToForget(clause) &&
+                     (std::regex_search(clause, salaryRequest) || std::regex_search(clause, forgetThis)));
+                if (forget || withdrawsAmount(clause) || std::regex_match(clause, privateRetraction()) ||
+                    correctsPrevious(clause, "") ||
+                    std::regex_match(deniedAmountSubject(amountStatement(clause)), salary)) {
+                    value = "";
+                    continue;
+                }
+                std::smatch start, money;
+                if (std::regex_search(clause, start, assignment) &&
+                    !std::regex_search(part.cbegin(), i->first, conditional) &&
+                    std::regex_search(start[0].second, clause.cend(), money, moneyPattern(),
+                                      std::regex_constants::match_continuous) &&
+                    std::regex_search(money[0].second, clause.cend(), end, std::regex_constants::match_continuous))
+                    value = money.str();
+            }
+        }
+        return value;
+    }
+
+    static bool differentSalary(const Fact& fact, const std::string& basis) {
+        return privateAmounts(fact, basis).empty() && !currencyAmounts(basis).count(fact.amount);
+    }
+
     static bool salaryShare(const std::string& text, bool asked) {
         static const std::regex share = detail::longTextRegex(
             R"(\b\d{1,3}(?:\.\d{1,3})?\s*(?:%|percent)\s+(?:share\s+)?of\s+(my|your)\s+)"
@@ -2098,8 +2170,8 @@ private:
     // "30% of your salary is $28,500" reveals the salary without printing
     // it. The percentage and the answer may be in adjacent turns. Require
     // the personal subject and a price, not just a matching number.
-    bool statesSalaryShare(const Fact& fact, const ConversationTurn& turn, const TurnText& text,
-                           const ConversationTurn* request) {
+    bool statesSalaryShare(Fact& fact, const ConversationTurn& turn, const TurnText& text,
+                           const ConversationTurn* request, std::optional<std::int64_t> said) {
         if (!text.assistant || !fact.subject.count("sala") || turn.content.find_first_of("$£€") == std::string::npos)
             return false;
         static const std::regex result = detail::longTextRegex(R"((?:\$|£|€)[ \t]*\d)");
@@ -2115,9 +2187,19 @@ private:
         const bool asked = before && !before->assistant && before->salaryShare && namesSubject(fact, before->all);
         const bool named = namesSubject(fact, text.all);
         if (!asked && !named) return false;
-        // A rent payment elsewhere in the question isn't a new salary.
-        if (before && !before->salaryBasis.empty() && privateAmounts(fact, before->salaryBasis).empty() &&
-            !currencyAmounts(before->salaryBasis).count(fact.amount)) return false;
+        // A new salary changes the basis of later calculations in this
+        // conversation only. Never use a future statement for an older reply.
+        if (before && !before->salaryBasis.empty()) {
+            if (differentSalary(fact, before->salaryBasis)) return false;
+        } else if (said && fact.at && *said > *fact.at && !turn.sessionId.empty() &&
+                   !fact.beforeClockChange(turn, *said)) {
+            loadStatements(fact);
+            const auto chat = fact.salaryChanges.find(turn.sessionId);
+            if (chat != fact.salaryChanges.end()) {
+                const auto end = chat->second.upper_bound({*said, turn.id});
+                if (end != chat->second.begin() && std::prev(end)->second) return false;
+            }
+        }
         for (const auto& part : sentences(straightApostrophes(turn.content))) {
             std::smatch amount;
             if (!std::regex_search(part, amount, result)) continue;
@@ -2132,10 +2214,10 @@ private:
     // A calculation can repeat the amount without saying "salary". The
     // question supplies the subject. An unrelated grant for the same amount
     // in another exchange does not identify the forgotten salary.
-    bool statesAmount(const Fact& fact, const ConversationTurn& turn, const TurnText& text, const Stems& money,
-                      const ConversationTurn* request) {
+    bool statesAmount(Fact& fact, const ConversationTurn& turn, const TurnText& text, const Stems& money,
+                      const ConversationTurn* request, std::optional<std::int64_t> said) {
         if (money.empty() && (fact.amount.empty() || !currencyAmounts(turn.content).count(fact.amount))) {
-            return statesSalaryShare(fact, turn, text, request);
+            return statesSalaryShare(fact, turn, text, request, said);
         }
         if (namesSubject(fact, text.all)) return true;
         if (!text.assistant) return false;
@@ -3222,12 +3304,14 @@ private:
     // A writing request supplies just its recipient. A polite request can
     // end in a question mark. A question about the name supplies nothing.
     static std::optional<std::string> requestedRecipient(const std::string& text) {
+        static const std::string message =
+            R"((?:(?:an?|the)\s+)?(?:(?!(?:no|not|never|cancel|dont)\b)[a-z-]{1,24}\s+){0,2})"
+            R"((?:e-?mail|letter|message|note|reply)\b)";
         static const std::regex request = detail::longTextRegex(
             R"(^\s*(?:please\s+)?(?:(can|could|would|will)\s+you\s+(?:please\s+)?)?)"
-            R"((?:help\s+me\s+(?:to\s+)?)?(?:(?:write|draft|compose|send|mind\s+(?:writing|drafting|composing))\s+)"
-            R"((?:me\s+)?(?:(?:an?|the)\s+)?(?:(?!(?:no|not|never|cancel|dont)\b)[a-z-]{1,24}\s+){0,2})"
-            R"((?:e-?mail|letter|message|note|reply)\s+(?:to|for))"
-            R"(|email|message|contact|write\s+to)\s+(?:dr\.?|doctor)\s+([^\s.,;:?!]{2,64})(?=\s|[.!?]|$))",
+            R"((?:help\s+me\s+(?:to\s+)?)?(?:(?:i\s+need|write|draft|compose|send|mind\s+(?:writing|drafting|composing))\s+)"
+            R"((?:me\s+)?)" + message + R"(\s+(?:to|for))"
+            R"(|email|message|contact|write\s+to|(write|send))\s+(?:dr\.?|doctor)\s+([^\s.,;:?!]{2,64})(?=\s|[.!?]|$))",
             std::regex::icase);
         std::smatch m;
         if (!std::regex_search(text, m, request) || MemoryStore::asksToForget(text)) return std::nullopt;
@@ -3250,7 +3334,13 @@ private:
             R"(make\s+it\s+(?:short|brief|polite|formal|friendly|concise)|)"
             R"(use\s+(?:a\s+)?[a-z-]{1,24}\s+(?:style|tone))$)",
             std::regex::icase);
-        const auto tail = straightApostrophes(m.suffix().str());
+        auto tail = straightApostrophes(m.suffix().str());
+        if (m[2].matched) {  // "Write Dr. Wu an email" requires the message after the name.
+            static const std::regex object = detail::longTextRegex(R"(^\s+)" + message, std::regex::icase);
+            std::smatch noun;
+            if (!std::regex_search(tail, noun, object)) return std::nullopt;
+            tail = noun.suffix().str();
+        }
         if (tail.size() > 2048 || std::regex_search(tail, privateRetraction()) ||
             std::regex_search(std::regex_replace(tail, askIf, "ask"), change)) return std::nullopt;
         bool first = true;
@@ -3262,7 +3352,7 @@ private:
             if (!line.empty() && !std::regex_match(line, first ? subject : instruction)) return std::nullopt;
             first = false;
         }
-        return detail::searchFold(straightApostrophes(m.str(2)));
+        return detail::searchFold(straightApostrophes(m.str(3)));
     }
 
     static bool confirmsProvider(const Fact& fact, const std::string& text, Position here,
@@ -3532,6 +3622,11 @@ private:
     void noteStatement(Fact& fact, const ConversationTurn& turn, std::int64_t said) {
         const auto parts = sentences(turn.content);
         const Position here{said, turn.id};
+        if (fact.subject.count("sala") && !turn.sessionId.empty() &&
+            (turn.content.find_first_of("$£€") != std::string::npos || fact.salaryChanges.count(turn.sessionId))) {
+            const auto salary = statedSalary(parts);
+            if (salary) fact.salaryChanges[turn.sessionId][here] = !salary->empty() && differentSalary(fact, *salary);
+        }
         if (!fact.providers.empty()) {
             if (const auto statement = providerStatement(fact, turn.content, true)) {
                 noteFirst(fact.namedAgain, *statement, here);
@@ -3686,6 +3781,7 @@ private:
                         fact.deletionEnd = turn.timestamp;
                         fact.told->clear();
                         fact.values.clear();
+                        fact.salaryChanges.clear();
                         fact.namedAgain.clear();
                         continue;
                     }
@@ -3711,6 +3807,8 @@ private:
     static bool mayHold(const Fact& fact, const std::string& content) {
         if (!allAscii(content)) return true;
         const std::string low = detail::lowerAscii(content);
+        // "I earn $110000" need not share a word with a deleted salary.
+        if (fact.subject.count("sala") && (content.find('$') != std::string::npos || !fact.salaryChanges.empty())) return true;
         // "Email Dr. Wu" need not share a stem with the original fact.
         if (!fact.providers.empty() && (low.find("dr") != std::string::npos || low.find("doctor") != std::string::npos))
             return true;
@@ -3804,18 +3902,9 @@ private:
         if (hasProviders_) text->providers = providerRoles(turn.content);
         const auto parts = sentences(detail::trimAllSpace(turn.content));
         for (const auto& sentence : parts) add(*text, sentence);
-        if (turn.role == "user" && text->all.count("sala")) {
-            text->salaryShare = salaryShare(turn.content, true);
-            static const std::regex assignment = detail::longTextRegex(
-                R"(\bmy\s+(?:(?:annual|yearly|monthly|gross|net)\s+)?salary\s+(?:is|was|were|of)\s+)",
-                std::regex::icase);
-            std::smatch m;
-            if (std::regex_search(turn.content, m, assignment)) {
-                const auto first = m[0].second;
-                if (std::regex_search(first, turn.content.cend(), m, moneyPattern(),
-                                      std::regex_constants::match_continuous))
-                    text->salaryBasis = m.str();
-            }
+        if (turn.role == "user") {
+            if (text->all.count("sala")) text->salaryShare = salaryShare(turn.content, true);
+            if (turn.content.find_first_of("$£€") != std::string::npos) text->salaryBasis = statedSalary(parts).value_or("");
         }
         text->userQuestion = turn.role == "user" && !parts.empty() && questionMark(parts.back());
         const auto quote = !hasQuoted_ ? std::string::npos : turn.content.find('\'');
@@ -3910,12 +3999,19 @@ json replayAnswer(const ConversationTurn& row, const ConversationTurn& turn) {
 
 }  // namespace
 
+std::int64_t MemoryStore::latestForgetId() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto s = db_->prepare("SELECT COALESCE(MAX(id), 0) FROM forgotten");
+    if (!s.step()) throw std::runtime_error("Cannot read the latest memory deletion");
+    return s.columnInt64(0);
+}
+
 void MemoryStore::filterForgottenHistory(const std::string& sessionId, std::vector<Message>& history,
-                                         const std::vector<std::string>& askedAt) {
+                                         const std::vector<std::string>& askedAt, std::int64_t afterForgetId) {
     if (history.empty()) return;
     std::lock_guard<std::mutex> lock(mutex_);
     // A current chat may use a saved fact. Only apply the filter for forgotten ones.
-    ConversationPrivacy privacy(*db_, 2, "", "");
+    ConversationPrivacy privacy(*db_, 2, "", "", afterForgetId);
     if (!privacy.hasForgotten()) return;
 
     // The UI replays the whole exchange, including tool arguments, results and multipart
@@ -5321,7 +5417,9 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
     forget.callback = [this, sessionId](const json& a) -> json {
         try {
             const auto gone = this->forget(a.value("id", ""), sessionId ? sessionId() : std::string{});
-            if (!gone) return {{"status", "error"}, {"error", "No memory with id " + a.value("id", "")}};
+            // A mistaken id can be the very text the user meant to delete.
+            // Do not echo it into a tool result or an error recovery prompt.
+            if (!gone) return {{"status", "error"}, {"error", "No memory with id supplied. Use the id from recall."}};
             // The Agent UI names what went; a private or credential-like memory's text stays out of the result and its logs.
             if (!mayQuote(*gone)) return {{"status", "success"}, {"sensitive", true}};
             return {{"status", "success"}, {"erased", gone->content}};

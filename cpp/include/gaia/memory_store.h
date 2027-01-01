@@ -132,11 +132,14 @@ public:
                      const std::string& error = "", std::optional<int> durationMs = std::nullopt,
                      std::optional<std::int64_t> eraseCount = std::nullopt);
 
+    /// Highest deletion id at the start of a turn, or zero if none.
+    std::int64_t latestForgetId();
+
     /// Keep forgotten facts out of the model's copy of earlier messages, including tool calls
     /// and their replies. Does not change the stored chat, message positions or call IDs.
     // When present, askedAt[i] dates the request that produced history[i], including in a private chat.
     void filterForgottenHistory(const std::string& sessionId, std::vector<Message>& history,
-                                const std::vector<std::string>& askedAt = {});
+                                const std::vector<std::string>& askedAt = {}, std::int64_t afterForgetId = 0);
 
     /// Turns matching every word of `query` (else any word), newest-first
     /// when there is no query; `days` and the ISO bounds narrow by time. Turns that repeat

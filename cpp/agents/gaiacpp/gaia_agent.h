@@ -458,6 +458,7 @@ protected:
     void onMcpServersReady() override;
     void onMcpServersFailed(const std::map<std::string, std::string>& failed) override;
     void onToolCallRecorded(const ToolCallRecord& call) override;
+    void filterTurnHistory(std::vector<Message>& messages, const ToolCallRecord* completed) override;
     /// The current time, sent with the turn's message so the system prompt holds only the date.
     std::string turnContext() const override;
     void onHistoryTrimmed(std::vector<Message>& messages, size_t turnStart) const override;
@@ -996,6 +997,8 @@ private:
     std::unique_ptr<MemoryStore> memory_;
     std::string memorySessionId_ = "gaiacpp";
     std::optional<std::int64_t> turnEraseCount_;
+    std::int64_t turnForgetId_ = 0;
+    bool turnForgotMemory_ = false;
     std::unique_ptr<AutomationStore> automations_;
     std::unique_ptr<LemonadeClient> visionClient_;
     mutable std::mutex workingFolderMu_;

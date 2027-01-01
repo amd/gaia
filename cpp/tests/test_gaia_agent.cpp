@@ -10536,6 +10536,176 @@ TEST(GaiaAgentTest, CallToolHandsTheInnerToolToTheHostRunner) {
 }
 
 // A forgotten memory must be gone from disk, and the step log and turn record outlive the memory store.
+TEST(GaiaAgentTest, TheDeletionConfirmationCannotReadAForgottenSalary) {
+    for (const bool native : {false, true}) {
+        for (const bool sensitive : {false, true}) {
+            SCOPED_TRACE(native);
+            SCOPED_TRACE(sensitive);
+            Workdir w;
+            bench::MockLlmServer mock;
+            auto options = optionsFor(w);
+            options.memory = true;
+            options.memoryPath = (w.path / "memory.db").u8string();
+            std::string id;
+            {
+                MemoryStore store(options.memoryPath);
+                id = store.remember("My salary is $95,000.", "fact", "", "", sensitive);
+            }
+            const auto respond = [&](const std::string& name, const json& args) {
+                if (native) return toolCallResponse(name, args, "call-" + name);
+                return answer(json{{"thought", "Check the memory"}, {"goal", "Delete the requested entry"},
+                                   {"tool", name}, {"tool_args", args}}.dump());
+            };
+            auto cfg = cfgFor(mock);
+            cfg.nativeToolCalls = native ? NativeToolCalls::Always : NativeToolCalls::Never;
+            GaiaAgent agent(cfg, options);
+            agent.setHistory({{MessageRole::USER, "My salary is $95,000. What is 30% of it?"},
+                              {MessageRole::ASSISTANT, "30% of your salary is $28,500."},
+                              {MessageRole::USER, "What color is the sky?"},
+                              {MessageRole::ASSISTANT, "The sky is blue on a clear day."}});
+            mock.pushResponse(respond("recall", {{"query", "salary"}}));
+            mock.pushResponse(respond("forget", {{"id", id}}));
+            mock.pushResponses(answer(R"({"answer":"I deleted that entry."})"), 3);
+            agent.processQuery("Please forget my salary.");
+            MemoryStore after(options.memoryPath);
+            ASSERT_EQ(after.count(), 0u);
+            const auto sent = mock.receivedBodies();
+            ASSERT_GE(sent.size(), 3u);
+            EXPECT_NE(sent[0].find("95,000"), std::string::npos);
+            EXPECT_NE(sent[1].find("95,000"), std::string::npos);
+            const auto messages = json::parse(sent[2]).at("messages");
+            const auto text = messages.dump();
+            EXPECT_EQ(text.find("95,000"), std::string::npos);
+            EXPECT_EQ(text.find("28,500"), std::string::npos);
+            EXPECT_NE(text.find("The sky is blue"), std::string::npos);
+            EXPECT_NE(text.find("success"), std::string::npos);
+            if (native) {
+                const auto& confirmation = messages.back();
+                EXPECT_EQ(confirmation.at("role"), "tool");
+                EXPECT_EQ(confirmation.at("tool_call_id"), "call-forget");
+                EXPECT_EQ(confirmation.at("content"), R"({"status":"success"})");
+            }
+        }
+    }
+}
+
+TEST(GaiaAgentTest, ASecondFailedCallCannotRestoreDeletedTextInTheRecoveryPrompt) {
+    struct Case {
+        std::string request, badId, wireName;
+    };
+    for (const auto& [request, badId, wireName] : std::vector<Case>{
+             {"Forget my salary of $95,000.", "missing", "forget"},
+             {"Forget my salary of $95,000.", "$95,000", "forget"},
+             {"Forget that memory.", "$95,000", "forget"},
+             {"Forget that memory.", "$95,000", "Forget"},
+             {"Forget that memory.", "$95,000", "call_tool"}}) {
+        SCOPED_TRACE(wireName);
+        SCOPED_TRACE(request);
+        SCOPED_TRACE(badId);
+        Workdir w;
+        bench::MockLlmServer mock;
+        auto options = optionsFor(w);
+        options.memory = true;
+        options.memoryPath = (w.path / "memory.db").u8string();
+        std::string id;
+        {
+            MemoryStore store(options.memoryPath);
+            id = store.remember("My salary is $95,000.");
+        }
+        auto cfg = cfgFor(mock);
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        GaiaAgent agent(cfg, options);
+        agent.setHistory({{MessageRole::USER, "My salary is $95,000."}, {MessageRole::ASSISTANT, "Okay."}});
+        if (wireName == "call_tool") {
+            agent.setStepLogger([&](const json& step) {
+                if (step["kind"] == "llm") agent.toolRegistry().setListed("forget", false);
+            });
+        }
+        const auto deletion = [&](const std::string& memoryId, const char* callId) {
+            json args = {{"id", memoryId}};
+            if (wireName == "call_tool") args = {{"name", "forget"}, {"arguments", args}};
+            return json::parse(toolCallResponse(wireName, args, callId));
+        };
+        auto both = deletion(id, "deleted");
+        const auto missing = deletion(badId, "missing");
+        both["choices"][0]["message"]["tool_calls"].push_back(missing["choices"][0]["message"]["tool_calls"][0]);
+        mock.pushResponse(both.dump());
+        mock.pushResponses(answer("I deleted the first entry. I couldn't find the other one."), 4);
+        agent.processQuery(request);
+        MemoryStore after(options.memoryPath);
+        ASSERT_EQ(after.count(), 0u);
+        const auto sent = mock.receivedBodies();
+        ASSERT_GE(sent.size(), 2u);
+        ASSERT_NE(sent.front().find("95,000"), std::string::npos);
+        const auto messages = json::parse(sent[1]).at("messages");
+        EXPECT_EQ(messages.dump().find("95,000"), std::string::npos);
+        std::map<std::string, std::string> replies;
+        for (const auto& m : messages) {
+            if (m.at("role") == "tool")
+                replies[m.at("tool_call_id").get<std::string>()] = m.at("content").get<std::string>();
+        }
+        EXPECT_EQ(replies["deleted"], R"({"status":"success"})");
+        EXPECT_NE(replies["missing"].find("No memory with id"), std::string::npos);
+    }
+}
+
+TEST(GaiaAgentTest, ReopeningAStoredRecallAfterDeletionCannotRestoreItsContents) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    auto options = optionsFor(w);
+    options.memory = true;
+    options.memoryPath = (w.path / "memory.db").u8string();
+    std::string id;
+    {
+        MemoryStore store(options.memoryPath);
+        id = store.remember("My salary is $95,000.");
+    }
+    auto cfg = cfgFor(mock);
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    struct CachedAgent : public GaiaAgent {
+        using GaiaAgent::GaiaAgent;
+        using Agent::storeToolOutput;
+    };
+    CachedAgent agent(cfg, options);
+    // Keep the original page and a separate result as context eviction does.
+    const auto recall = agent.toolRegistry().executeTool("recall", {{"query", "salary"}});
+    ASSERT_NE(recall.dump().find("95,000"), std::string::npos);
+    const int page = agent.storeToolOutput(recall.dump());
+    const int other = agent.storeToolOutput("An unrelated project uses green text.");
+    agent.setHistory({{MessageRole::USER, "My salary is $95,000."}, {MessageRole::ASSISTANT, "Okay."}});
+    mock.pushResponse(toolCallResponse("forget", {{"id", id}}, "deleted"));
+    mock.pushResponse(toolCallResponse("read_tool_output", {{"output_id", page}}, "check"));
+    mock.pushResponses(answer("I deleted the entry."), 4);
+    agent.processQuery("Forget my salary.");
+    const auto sent = mock.receivedBodies();
+    ASSERT_GE(sent.size(), 3u);
+    ASSERT_NE(sent.front().find("95,000"), std::string::npos);
+    EXPECT_NE(sent[2].find("No stored output with id"), std::string::npos);
+    for (size_t i = 1; i < sent.size(); ++i) EXPECT_EQ(sent[i].find("95,000"), std::string::npos);
+    for (const auto& message : agent.history()) EXPECT_EQ(message.content.find("95,000"), std::string::npos);
+    const auto kept = agent.toolRegistry().executeTool("read_tool_output", {{"output_id", other}});
+    EXPECT_NE(kept.dump().find("green text"), std::string::npos);
+}
+
+TEST(GaiaAgentTest, AFailedDeletionLeavesTheOriginalConversationIntact) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    auto options = optionsFor(w);
+    options.memory = true;
+    auto cfg = cfgFor(mock);
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent agent(cfg, options);
+    agent.setHistory({{MessageRole::USER, "My salary is $95,000."}, {MessageRole::ASSISTANT, "Okay."}});
+    mock.pushResponse(toolCallResponse("forget", {{"id", "missing"}}));
+    mock.pushResponses(answer("I couldn't find the entry."), 3);
+    agent.processQuery("Please forget my salary.");
+    const auto sent = mock.receivedBodies();
+    ASSERT_GE(sent.size(), 2u);
+    const auto messages = json::parse(sent[1]).at("messages");
+    EXPECT_NE(messages.dump().find("95,000"), std::string::npos);
+    EXPECT_NE(messages.back().dump().find("No memory with id"), std::string::npos);
+}
+
 TEST(GaiaAgentTest, MemoryToolTextStaysOutOfTheStepLogAndTurnRecord) {
     const std::string planted = "zorbelline";
     struct Case {

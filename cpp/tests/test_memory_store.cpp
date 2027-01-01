@@ -995,6 +995,43 @@ TEST(MemoryStoreTest, ForgetKeepsTheBudgetCalculationOutOfTheNextRequest) {
     EXPECT_EQ(history[3].content, "Done.");
 }
 
+TEST(MemoryStoreTest, ANewDeletionOnlyFiltersItsOwnFactsFromTheActiveTurn) {
+    for (const bool sensitive : {false, true}) {
+        SCOPED_TRACE(sensitive);
+        MemoryStore store(":memory:");
+        ASSERT_EQ(store.latestForgetId(), 0);
+        ASSERT_TRUE(store.forget(store.remember("My cat's name is Juniper."), "chat"));
+        const auto before = store.latestForgetId();
+        ASSERT_GT(before, 0);
+        ASSERT_TRUE(store.forget(store.remember("My salary is $95,000.", "fact", "", "", sensitive), "chat"));
+        ASSERT_GT(store.latestForgetId(), before);
+        Message calc{MessageRole::ASSISTANT, ""};
+        calc.toolCalls = {{"salary", "calculate", R"({"input":"30% of $95,000"})"},
+                          {"other", "calculate", R"({"input":"5 plus 2"})"}};
+        calc.reasoning = "The user's salary is $95,000.";
+        Message result{MessageRole::TOOL, "30% of $95,000 is $28,500."};
+        result.toolCallId = "salary";
+        Message other{MessageRole::TOOL, "7"};
+        other.toolCallId = "other";
+        std::vector<Message> active = {
+            {MessageRole::USER, "My cat's name is Juniper."},
+            {MessageRole::ASSISTANT, "Thanks."},
+            {MessageRole::USER, "What is 30% of my salary?"}, calc, result, other};
+        store.filterForgottenHistory("chat", active, {}, before);
+        ASSERT_EQ(active.size(), 6u);
+        EXPECT_EQ(active[0].content, "My cat's name is Juniper.");
+        EXPECT_FALSE(active[3].reasoning);
+        ASSERT_EQ(active[3].toolCalls.size(), 2u);
+        EXPECT_EQ(active[3].toolCalls[0].arguments, "{}");
+        EXPECT_EQ(active[3].toolCalls[1].arguments, R"({"input":"5 plus 2"})");
+        EXPECT_EQ(active[4].toolCallId.value_or(""), "salary");
+        EXPECT_EQ(active[4].content.find("95,000"), std::string::npos);
+        EXPECT_EQ(active[4].content.find("28,500"), std::string::npos);
+        EXPECT_EQ(active[5].toolCallId.value_or(""), "other");
+        EXPECT_EQ(active[5].content, "7");
+    }
+}
+
 TEST(MemoryStoreTest, ToolCalculationsUseTheQuestionThatRequestedThem) {
     for (const bool sensitive : {false, true}) {
         SCOPED_TRACE(sensitive);
@@ -3490,6 +3527,97 @@ TEST(ForgottenTurns, TitlesAndProviderNamesKeepTheirSpellingAfterDeletion) {
     }
 }
 
+TEST(ForgottenTurns, SalaryCalculationsUseOnlyEarlierStatementsInTheSameChat) {
+    const std::string question = "What is 30% of my salary?";
+    for (const bool sensitive : {false, true}) {
+        SCOPED_TRACE(sensitive);
+        for (const std::string statement : {"My salary is $110,000.", "My salary is now $110,000.",
+                                            "I make $110,000.", "I now earn $110000 a year."}) {
+            SCOPED_TRACE(statement);
+            ForgetCase c;
+            c.before("budget", "user", question);
+            c.before("budget", "assistant", "$28,500.");
+            c.forget("My salary is $95,000.", sensitive);
+            c.after("budget", "user", question);
+            c.after("budget", "assistant", "It comes to $28,500.");
+            c.after("budget", "user", statement);
+            c.after("budget", "assistant", "Thanks for the update.");
+            c.after("budget", "user", question);
+            c.after("budget", "assistant", "$33,000.");
+            c.after("other", "user", question);
+            c.after("other", "assistant", "30% of your salary is $28,500.");
+            c.after("short", "user", statement + " " + question);
+            c.after("short", "assistant", "30% of your salary is $33,000.");
+            std::vector<Message> history{{MessageRole::USER, statement},
+                                         {MessageRole::ASSISTANT, "Thanks for the update."},
+                                         {MessageRole::USER, question}, {MessageRole::ASSISTANT, "$33,000."}};
+            c.m->filterForgottenHistory("budget", history);
+            ASSERT_EQ(history.size(), 4u);
+            EXPECT_EQ(history.back().content, "$33,000.");
+            const auto found = c.all();
+            EXPECT_FALSE(has(found, "$28,500")) << found;
+            EXPECT_TRUE(has(found, "30% of your salary is $33,000.")) << found;
+        }
+        for (const std::string supplied : {
+                 "My salary is $110,000, what is 30% of my salary?",
+                 "My salary is $110,000, what is 30% of my salary if I use it for rent?",
+                 "My salary is $110,000 and my rent is $2,000. What is 30% of my salary?"}) {
+            SCOPED_TRACE(supplied);
+            ForgetCase c;
+            c.forget("My salary is $95,000.", sensitive);
+            c.after("given", "user", supplied);
+            c.after("given", "assistant", "$33,000.");
+            EXPECT_TRUE(has(c.all(), "$33,000."));
+        }
+        for (const std::string unrelated : {"Forget my dog's name.", "That isn't my rent.",
+                                             "That isn't my brother's salary.", "Forget my brother's salary."}) {
+            SCOPED_TRACE(unrelated);
+            for (const bool split : {false, true}) {
+                SCOPED_TRACE(split);
+                ForgetCase c;
+                c.forget("My salary is $95,000.", sensitive);
+                if (split) {
+                    c.after("kept", "user", "My salary is $110,000.");
+                    c.after("kept", "user", unrelated);
+                } else {
+                    c.after("kept", "user", "My salary is $110,000. " + unrelated);
+                }
+                c.after("kept", "user", question);
+                c.after("kept", "assistant", "$33,000.");
+                EXPECT_TRUE(has(c.all(), "$33,000."));
+            }
+        }
+        for (const std::string retract : {
+                 "I take that back.", "That was just an example.", "I was wrong.", "That isn't my salary.",
+                 "That is not my annual salary.", "Forget my salary.", "Forget everything.", "Forget that.",
+                 "Forget that amount.", "Forget that number.", "Forget this value."}) {
+            SCOPED_TRACE(retract);
+            ForgetCase c;
+            c.forget("My salary is $95,000.", sensitive);
+            c.after("one", "user", "My salary is $110,000. " + retract);
+            c.after("split", "user", "My salary is $110,000.");
+            c.after("split", "user", retract);
+            for (const auto& chat : {"one", "split"}) {
+                c.after(chat, "user", question);
+                c.after(chat, "assistant", "$28,500.");
+            }
+            EXPECT_FALSE(has(c.all(), "$28,500."));
+        }
+        for (const std::string other : {"My rent is $110,000.", "Do I make $110,000?", "I make $110,000 in sales.",
+                                        "If my salary is $110,000, that would be nice.", "My sister earns $110,000.",
+                                        "If I get a raise and my salary is $110,000, what is 30% of my salary?"}) {
+            SCOPED_TRACE(other);
+            ForgetCase c;
+            c.forget("My salary is $95,000.", sensitive);
+            c.after("control", "user", other);
+            c.after("control", "assistant", "Thanks for the details.");
+            c.after("control", "user", question);
+            c.after("control", "assistant", "$28,500.");
+            EXPECT_FALSE(has(c.all(), "$28,500"));
+        }
+    }
+}
+
 TEST(ForgottenTurns, ANewDraftCanUseTheRecipientWithoutRevealingTheForgottenPractice) {
     for (const bool sensitive : {false, true}) {
         for (const std::string name : {"Okafor", "Wu"}) {
@@ -3497,6 +3625,10 @@ TEST(ForgottenTurns, ANewDraftCanUseTheRecipientWithoutRevealingTheForgottenPrac
             const auto fact = "My therapist is " + title + " at Wellpath Counseling";
             for (const auto& prompt : {"Write an email to " + title + " asking for my records.",
                                        "Can you write an email to " + title + " asking for my records?",
+                                       "I need an email to " + title + " asking for my records.",
+                                       "Write " + title + " an email asking for my records.",
+                                       "Could you write " + title + " a polite email asking if my records are ready?",
+                                       "Write " + title + " a short letter about my records.",
                                        "Help me write an email to " + title + ".",
                                        "Write a short email to " + title + ".",
                                        "Write an email to " + title + ". Ask for my records.",
@@ -3556,6 +3688,10 @@ TEST(ForgottenTurns, AQuestionOrAWithdrawalCannotRestoreADraftRecipient) {
                                        "Could you draft an email to " + title + " if that was my therapist?",
                                        "Write a letter to " + title + " asking for my records but cancel that.",
                                        "Write a letter to " + title + "?",
+                                       "I need an email to " + title + ". Cancel that.",
+                                       "Write " + title + " an email. Actually send it to Dr. Chen.",
+                                       "Write " + title + " an email to Dr. Chen.",
+                                       "Do I need an email to " + title + "?",
                                        "Write no letter to " + title + ".",
                                        "Write an email to " + title + ". Make that Lee.",
                                        "Write an email to " + title + ". Use Lee as the recipient.",
