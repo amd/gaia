@@ -532,6 +532,11 @@ def _missing_image_text(results: list, expected: int) -> bool:
     return len(results) != expected or any(not item["text"].strip() for item in results)
 
 
+def _cut_off_error(results: list) -> Optional[Exception]:
+    """Why a picture among *results* was not read, if one was cut off."""
+    return next((item["error"] for item in results if "error" in item), None)
+
+
 def _vision_record(extracted: Dict[str, Any]) -> Dict[str, Any]:
     """What the cache keeps about reading images, so a later load can redo them."""
     return {
@@ -2651,6 +2656,7 @@ class RAGSDK:
                 if has_imgs and vlm_available and not read_images:
                     image_pages_skipped += 1
                 elif has_imgs and vlm_available:
+                    failed = None
                     try:
                         try:
                             images = extract_images_from_page_pdfium(
@@ -2666,7 +2672,9 @@ class RAGSDK:
                             )
                             # A photo can have no words. The model still answered,
                             # but only captions add searchable text to the PDF.
-                            attempts.record_read()
+                            failed = _cut_off_error(image_texts)
+                            if failed is None:
+                                attempts.record_read()
                             image_texts = [
                                 item for item in image_texts if item["text"].strip()
                             ]
@@ -2674,11 +2682,11 @@ class RAGSDK:
                                 vlm_pages_count += 1
                                 total_images_processed += len(image_texts)
                     except VLMExtractionError as img_error:
-                        page_warning = (
-                            f"image extraction failed on page {i}: {img_error}"
-                        )
+                        failed = img_error
+                    if failed:
+                        page_warning = f"image extraction failed on page {i}: {failed}"
                         self.log.warning(page_warning)
-                        attempts.record_failure(img_error)
+                        attempts.record_failure(failed)
                         if previous and num_imgs:
                             saved = previous.get(str(i), "")
                             if len(_picture_numbers(saved)) == num_imgs:
@@ -3126,7 +3134,14 @@ class RAGSDK:
                             image_texts = vlm.extract_from_page_images(
                                 images, page_num=i
                             )
-                            attempts.record_read()
+                            cut_off = _cut_off_error(image_texts)
+                            if cut_off is None:
+                                attempts.record_read()
+                            else:
+                                attempts.record_failure(cut_off)
+                                image_texts = [
+                                    r for r in image_texts if "error" not in r
+                                ]
                             if image_texts:
                                 vlm_slides_count += 1
                                 total_images_processed += len(image_texts)
@@ -3979,10 +3994,15 @@ These positions indicate where to split the text."""
         if self.config.show_stats:
             print(f"  🖼️  Reading image text with {model} ({len(pages)} page(s))...")
         page_texts = []
+        cut_off = {}
         try:
             for page_num, page in enumerate(pages, 1):
                 _beat()
-                results = vlm.extract_from_page_images([page], page_num=page_num)
+                try:
+                    results = vlm.extract_from_page_images([page], page_num=page_num)
+                except VisionAnswerCutOffError as e:
+                    cut_off[page_num] = str(e)
+                    results = []
                 page_texts.append(
                     "\n\n".join(r["text"].strip() for r in results).strip()
                 )
@@ -4000,6 +4020,11 @@ These positions indicate where to split the text."""
                 f"[Page {i}]\n{t}" for i, t in enumerate(page_texts, 1) if t
             )
         if not text.strip():
+            if cut_off:
+                raise ImageExtractionError(
+                    f"Could not read text from image {file_name}: "
+                    f"{next(iter(cut_off.values()))}"
+                )
             raise ImageExtractionError(
                 f"No text found in image: {file_name}\n"
                 f"The vision model ({model}) read the image but returned no text."
@@ -4016,6 +4041,14 @@ These positions indicate where to split the text."""
             "vlm_checked": True,
             "vlm_available": True,
         }
+        if cut_off:
+            # vision_errors keeps a reread from replacing fuller saved text.
+            metadata.update(
+                pdf_status="degraded",
+                degraded_pages=list(cut_off),
+                page_warnings=cut_off,
+                vision_errors=len(cut_off),
+            )
         return text, metadata
 
     def _extract_text_from_epub(self, epub_path: str) -> tuple:
@@ -5793,7 +5826,7 @@ These positions indicate where to split the text."""
             stats["num_chunks"] = len(new_chunks)
             stats["total_indexed_files"] = len(self.indexed_files)
             stats["total_chunks"] = len(self.chunks)
-            if file_type == ".pdf":
+            if file_type == ".pdf" or file_metadata.get("degraded_pages"):
                 # Whatever extraction reported — "readable" or "degraded".
                 # Hardcoding "readable" here erased the one signal saying some
                 # pages may be incomplete (#3551).

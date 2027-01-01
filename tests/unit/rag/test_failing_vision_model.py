@@ -28,6 +28,7 @@ from gaia.rag.sdk import (  # noqa: E402
     RAGSDK,
     VISION_FAILURE_LIMIT,
     EmptyPDFError,
+    ImageExtractionError,
     RAGConfig,
     VisionModelFailedError,
 )
@@ -287,3 +288,97 @@ class TestAPowerPoint:
 
         assert metadata["failed_image_pages"] == 1
         assert "read page 1" in text and "read page 3" in text
+
+
+def _answers(*texts) -> VLMClient:
+    """A real client whose model gives these answers; None is cut off by the limit."""
+    with patch("gaia.llm.lemonade_client.LemonadeClient"):
+        vlm = VLMClient(vlm_model="vision-model")
+    vlm.check_availability = lambda: True
+    vlm.client.chat_completions.side_effect = [
+        {
+            "choices": [
+                {
+                    "message": {"content": text or ""},
+                    "finish_reason": "stop" if text else "length",
+                }
+            ]
+        }
+        for text in texts
+    ]
+    return vlm
+
+
+class TestAnAnswerCutOff:
+    """One picture that hits the token limit doesn't throw away the others."""
+
+    def test_the_other_pictures_on_a_pdf_page_are_kept(self, tmp_path):
+        pdf = tmp_path / "three.pdf"
+        c = canvas.Canvas(str(pdf), pagesize=(600, 800))
+        for n, color in enumerate(("red", "green", "blue")):
+            out = io.BytesIO()
+            Image.new("RGB", (200, 150), color).save(out, format="PNG")
+            out.seek(0)
+            c.drawImage(ImageReader(out), 40, 40 + 200 * n, width=200, height=150)
+        c.save()
+
+        text, _pages, metadata = _extract_pdf(
+            tmp_path, pdf, _answers("first", None, "third")
+        )
+
+        assert "first" in text and "third" in text
+        assert metadata["degraded_pages"] == [1]
+        assert "token limit" in metadata["page_warnings"][1]
+        assert metadata["vision_errors"] == 1
+
+    def test_the_other_pictures_on_a_slide_are_kept(self, tmp_path):
+        prs = pptx.Presentation()
+        slide = prs.slides.add_slide(prs.slide_layouts[6])
+        for n in range(3):
+            slide.shapes.add_picture(io.BytesIO(_png()), Inches(3 * n), Inches(1))
+        prs.save(str(tmp_path / "three.pptx"))
+        a, b = _patched(_answers("first", None, "third"))
+        with (
+            a,
+            b,
+            patch("gaia.rag.pptx_utils.convert_pptx_to_pdf", return_value=None),
+        ):
+            text, _pages, metadata = _sdk(tmp_path)._extract_text_from_pptx(
+                str(tmp_path / "three.pptx")
+            )
+
+        assert "first" in text and "third" in text
+        assert metadata["failed_image_pages"] == 1
+        assert metadata["vision_errors"] == 1
+        assert metadata["total_images"] == 2
+
+    def test_a_page_with_every_picture_cut_off_is_an_error(self):
+        images = [{"image_bytes": _png(), "width": 1, "height": 1, "size_kb": 1}] * 3
+
+        with pytest.raises(VLMExtractionError, match="image 1: .*token limit"):
+            _answers(None, None, None).extract_from_page_images(images, page_num=1)
+
+    def _tiff(self, tmp_path: Path) -> str:
+        pages = [Image.new("RGB", (400, 300), c) for c in ("red", "green", "blue")]
+        path = tmp_path / "fax.tiff"
+        pages[0].save(path, save_all=True, append_images=pages[1:])
+        return str(path)
+
+    def test_the_other_pages_of_an_image_file_are_kept(self, tmp_path):
+        path = self._tiff(tmp_path)
+        a, b = _patched(_answers("first", None, "third"))
+        with a, b:
+            stats = _sdk(tmp_path).index_document(path)
+        a, b = _patched(_answers("first", None, "third"))
+        with a, b:
+            text, metadata = _sdk(tmp_path)._extract_text_from_image(path)
+
+        assert stats["success"] and stats["pdf_status"] == "degraded"
+        assert stats["degraded_pages"] == [2]
+        assert "first" in text and "third" in text
+        assert "token limit" in metadata["page_warnings"][2]
+
+    def test_an_image_file_with_every_page_cut_off_is_an_error(self, tmp_path):
+        a, b = _patched(_answers(None, None, None))
+        with a, b, pytest.raises(ImageExtractionError, match="token limit"):
+            _sdk(tmp_path)._extract_text_from_image(self._tiff(tmp_path))

@@ -464,15 +464,27 @@ Output format: Clean markdown with the ACTUAL text from the image."""
                 },
                 ...
             ]
+            A picture whose answer was cut off has empty text and an "error".
+
+        Raises:
+            VisionAnswerCutOffError: a picture was cut off and no other picture
+                on the page gave any text.
         """
         results = []
+        cut_off = None
 
         for img_idx, img_data in enumerate(images, 1):
-            extracted_text = self.extract_from_image(
-                image_bytes=img_data["image_bytes"],
-                image_num=img_idx,
-                page_num=page_num,
-            )
+            error = None
+            try:
+                extracted_text = self.extract_from_image(
+                    image_bytes=img_data["image_bytes"],
+                    image_num=img_idx,
+                    page_num=page_num,
+                )
+            except VisionAnswerCutOffError as e:
+                logger.warning(str(e))
+                extracted_text, error = "", e
+                cut_off = cut_off or e
 
             results.append(
                 {
@@ -482,7 +494,11 @@ Output format: Clean markdown with the ACTUAL text from the image."""
                     "size_kb": img_data["size_kb"],
                 }
             )
+            if error:
+                results[-1]["error"] = error
 
+        if cut_off and not any((r["text"] or "").strip() for r in results):
+            raise cut_off
         return results
 
     def cleanup(self):
