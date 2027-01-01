@@ -190,9 +190,37 @@ std::function<void()> registerSkillPackages(ToolRegistry& registry, SkillLibrary
         tool.policy = modifiesSkillLibrary(name) ? ToolPolicy::CONFIRM : ToolPolicy::ALLOW;
         tool.allowAlways = false;
         tool.atomic = true;
-        tool.callback = [host, name, context, &skills](const json& args) -> json {
+        // The version the check found, kept for the install that follows its card.
+        auto checked = std::make_shared<std::weak_ptr<std::string>>();
+        if (name == "install_skill") {
+            // Checked before anyone is asked, so a skill that can't be installed is refused with its reason.
+            tool.preview = [host, context, checked](const json& args) {
+                auto params = context();
+                params["args"] = args;
+                json found;
+                try {
+                    found = host->request("check_skill_install", params);
+                } catch (const ServiceUnansweredError&) {
+                    throw std::runtime_error("GAIA couldn't finish checking this skill, so nothing was installed. "
+                                             "Try again.");
+                }
+                ToolPreview preview;
+                if (found.contains("refused")) {
+                    preview.refused = found["refused"];
+                    return preview;
+                }
+                const auto version = std::make_shared<std::string>(found.at("version").get<std::string>());
+                preview.shown["version"] = *version;
+                *checked = version;
+                preview.held = version;
+                return preview;
+            };
+        }
+        tool.callback = [host, name, context, checked, &skills](const json& args) -> json {
             auto params = context();
             params["args"] = args;
+            // A range could resolve to a newer version than the one the card showed.
+            if (const auto version = checked->lock()) params["args"]["version"] = *version;
             const auto skill = detail::trim(args.value("name", ""));
             if (name == "remove_skill" && skills.isLoaded(skill)) {
                 return {{"status", "error"}, {"error", "Cannot remove a skill pinned by the user or the active role."}};
@@ -201,6 +229,9 @@ std::function<void()> registerSkillPackages(ToolRegistry& registry, SkillLibrary
             if (result.value("status", "") != "success") return result;
             if (name == "remove_skill") {
                 result["unloaded_from_session"] = skills.unloadSkill(result.at("name").get<std::string>());
+                skills.refresh();
+            } else if (name == "install_skill" || name == "capture_skill") {
+                skills.refresh();  // load_skill can be the next call
             } else if (name == "search_skill_hub") {
                 for (auto& item : result.at("results")) {
                     item["installed"] = skills.skills().count(item.at("name").get<std::string>()) != 0;
@@ -215,11 +246,11 @@ std::function<void()> registerSkillPackages(ToolRegistry& registry, SkillLibrary
         registry.registerTool(skillTool(python, skills, context, std::move(cancelled)));
         add("search_skill_hub", "Search published GAIA skills. An empty query lists them all.",
             {{"query", ToolParamType::STRING, false, "Words in the name, description or tools."}});
-        add("install_skill", "Install a verified skill in the user library. Check list_skills next turn.",
+        add("install_skill", "Install a verified skill in the user library. load_skill can open it right away.",
             {name, {"version", ToolParamType::STRING, false, "Version constraint. Default *."}});
     }
     add("capture_skill", "Save a skill from pasted SKILL.md text, a local folder, ZIP or URL after audit. "
-                         "Code is not activated. Check list_skills next turn.",
+                         "Code is not activated. load_skill can open it right away.",
         {{"source", ToolParamType::STRING, true, "Exact text, folder, ZIP or URL supplied by the user."},
          {"name", ToolParamType::STRING, false, "Optional local skill name."}});
     add("remove_skill", "Delete an installed skill from the user's library, including its files.", {name});

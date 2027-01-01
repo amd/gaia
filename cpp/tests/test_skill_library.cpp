@@ -7,9 +7,13 @@
 #include "support/mock_llm_server.h"
 #include "../agents/gaiacpp/gaia_agent.h"
 #include "../agents/gaiacpp/skill_suggester.h"
+#include "../agents/gaiacpp/tool_search.h"
 
 #include <gaia/agent_events.h>
+#include <gaia/api_server.h>
+#include <gaia/automation_store.h>
 #include <gaia/browser_pane.h>
+#include <gaia/context_eviction.h>
 #include <gaia/model_registry.h>
 #include <gaia/skill_library.h>
 #include <gaia/tool_registry.h>
@@ -107,6 +111,114 @@ TEST(SkillLibraryTest, EarlierRootShadowsAndIsReported) {
     EXPECT_EQ(lib.skills().at("summarize").root, "agent-bundled");
     ASSERT_EQ(lib.shadowed().size(), 1u);
     EXPECT_NE(lib.shadowed()[0].find("summarize (user) shadowed by agent-bundled"), std::string::npos);
+}
+
+TEST(SkillLibraryTest, ASkillsToolCalledByItsOwnNameSaysHowToCallIt) {
+    TempTree t;
+    t.raw("user", "sheet-check", R"(---
+name: sheet-check
+description: Check a workbook.
+metadata:
+  gaia:
+    tools:
+      - name: verify_sheet
+        description: Recalculate a workbook.
+        parameters:
+          file_path:
+            type: string
+            required: true
+          sheet:
+            type: string
+---
+
+Call sheet-check/verify_sheet.
+)");
+    SkillLibrary lib({t.root("user", "user")});
+    ToolRegistry reg;
+    lib.registerTools(reg);
+    reg.registerTool("run_skill_tool", "Run a skill's tool", [](const json&) -> json { return json::object(); });
+    const auto error = [&](const std::string& name) {
+        return reg.executeTool(name, json{{"file_path", "a.xlsx"}})["error"].get<std::string>();
+    };
+
+    EXPECT_EQ(error("verify_sheet"), "Tool 'verify_sheet' not found") << "the skill isn't in use";
+    ASSERT_EQ(reg.executeTool("load_skill", json{{"name", "sheet-check"}})["status"], "success");
+    const std::string call = "call run_skill_tool with skill=sheet-check, tool=verify_sheet, arguments={file_path, [sheet]}.";
+    EXPECT_NE(error("verify_sheet").find(call), std::string::npos) << error("verify_sheet");
+    EXPECT_NE(error("sheet-check/verify_sheet").find(call), std::string::npos) << error("sheet-check/verify_sheet");
+    EXPECT_EQ(error("verify_slides"), "Tool 'verify_slides' not found");
+
+    ASSERT_TRUE(lib.loadSkill("sheet-check"));
+    lib.beginSkillTurn(true);
+    lib.deferBodies({"sheet-check"});
+    EXPECT_EQ(error("verify_sheet"), "Tool 'verify_sheet' not found") << "run_skill_tool refuses a skill set aside";
+    ASSERT_EQ(reg.executeTool("load_skill", json{{"name", "sheet-check"}})["status"], "success");
+    EXPECT_NE(error("verify_sheet").find(call), std::string::npos) << error("verify_sheet");
+
+    reg.setEnabled("run_skill_tool", false);
+    EXPECT_EQ(error("verify_sheet"), "Tool 'verify_sheet' not found") << "it can't be called here";
+}
+
+TEST(SkillLibraryTest, AToolHintNeedsOneOpenOwnerAndAWorkingRunner) {
+    TempTree t;
+    for (const std::string name : {"cost-check", "sheet-check"}) {
+        t.raw("user", name, "---\nname: " + name + R"(
+description: Check a workbook.
+metadata:
+  gaia:
+    tools:
+      - name: verify_sheet
+        description: Recalculate a workbook.
+---
+
+Check the totals.
+)");
+    }
+    bool online = true;
+    SkillLibrary lib({t.root("user", "user")});
+    ToolRegistry reg;
+    lib.setToolRunnerCheck([&online] { return online; });
+    lib.registerTools(reg);
+    const auto addRunner = [&] {
+        reg.registerTool("run_skill_tool", "Run a skill's tool", [](const json&) -> json { return json::object(); });
+    };
+    addRunner();
+    const auto open = [&](const std::string& name) {
+        return reg.executeTool("load_skill", json{{"name", name}}).at("instructions").get<std::string>();
+    };
+    const auto error = [&](const std::string& name) {
+        return reg.executeTool(name, json::object()).at("error").get<std::string>();
+    };
+
+    const std::string call = "call run_skill_tool with skill=sheet-check";
+    const std::string missing = "Tool 'verify_sheet' not found";
+    ASSERT_NE(open("sheet-check").find(call), std::string::npos);
+    EXPECT_NE(error("verify_sheet").find(call), std::string::npos);
+    online = false;
+    EXPECT_EQ(error("verify_sheet"), missing);
+    const std::string paused = open("sheet-check");
+    EXPECT_EQ(paused.find(call), std::string::npos);
+    EXPECT_NE(paused.find("Internet access is off for this chat"), std::string::npos);
+    online = true;
+    EXPECT_NE(error("verify_sheet").find(call), std::string::npos);
+
+    // Two connectors offer the same short name. A skill is a third possible meaning.
+    for (const auto* connector : {"mcp_left_verify_sheet", "mcp_right_verify_sheet"}) {
+        reg.registerTool(connector, "Check totals.", [](const json&) -> json { return json::object(); });
+    }
+    EXPECT_EQ(error("verify_sheet"), missing);
+    EXPECT_NE(error("sheet-check/verify_sheet").find(call), std::string::npos);
+    reg.removeTool("mcp_right_verify_sheet");
+    EXPECT_EQ(reg.resolveName("verify_sheet"), "mcp_left_verify_sheet");
+    reg.removeTool("mcp_left_verify_sheet");
+    EXPECT_NE(error("verify_sheet").find(call), std::string::npos);
+
+    ASSERT_NE(open("cost-check").find("call run_skill_tool with skill=cost-check"), std::string::npos);
+    EXPECT_EQ(error("verify_sheet"), missing);
+    EXPECT_NE(error("sheet-check/verify_sheet").find(call), std::string::npos);
+    reg.clear();
+    addRunner();
+    EXPECT_EQ(error("sheet-check/verify_sheet"), "Tool 'sheet-check/verify_sheet' not found");
 }
 
 TEST(SkillLibraryTest, BrokenSkillIsReportedNotThrown) {
@@ -212,6 +324,63 @@ TEST(SkillLibraryTest, CatalogListsOnlyListedRootsAndNoBodies) {
     EXPECT_NE(prompt.find("- data-explore: Explore a CSV or spreadsheet."), std::string::npos);
     EXPECT_EQ(prompt.find("imported"), std::string::npos) << "imports are loadable, not listed";
     EXPECT_EQ(prompt.find("SECRET-BODY-TEXT"), std::string::npos) << "bodies load on demand";
+}
+
+TEST(SkillLibraryTest, ABriefCatalogGivesEachSkillOneSentence) {
+    TempTree t;
+    t.skill("user", "coding", "Work on a codebase, e.g. a script. Use when the user asks to fix a bug.", "Body.");
+    t.skill("user", "long", "Pull " + std::string(40, 'x') + " and " + std::string(150, 'y') + " from notes. Use it.", "Body.");
+    SkillLibrary lib({t.root("user", "user")});
+    lib.setBriefCatalog(true);
+    const std::string prompt = lib.renderPrompt();
+    EXPECT_NE(prompt.find("- coding: Work on a codebase, e.g. a script.\n"), std::string::npos) << prompt;
+    EXPECT_NE(prompt.find("- long: Pull " + std::string(40, 'x') + " and\xE2\x80\xA6\n"), std::string::npos) << prompt;
+    EXPECT_NE(prompt.find("call load_skill"), std::string::npos);
+    lib.setBriefCatalog(false);
+    const std::string full = lib.renderPrompt();
+    EXPECT_NE(full.find("Use when the user asks to fix a bug."), std::string::npos) << full;
+    EXPECT_NE(full.find("call load_skill for EVERY skill"), std::string::npos) << full;
+}
+
+TEST(SkillLibraryTest, ASkillCalledAsAToolIsPointedAtLoadSkill) {
+    TempTree t;
+    t.skill("user", "data-explore", "Explore a CSV.", "Body.");
+    SkillLibrary lib({t.root("user", "user")});
+    ToolRegistry tools;
+    lib.registerTools(tools);
+    for (const char* name : {"data-explore", "data_explore"}) {
+        const std::string reply = tools.executeTool(name, json::object()).dump();
+        EXPECT_NE(reply.find("call load_skill with name=data-explore"), std::string::npos) << reply;
+    }
+    EXPECT_EQ(tools.executeTool("no_such_skill", json::object()).dump().find("call load_skill"), std::string::npos);
+    tools.setEnabled("load_skill", false);
+    EXPECT_EQ(tools.executeTool("data-explore", json::object()).dump().find("call load_skill"), std::string::npos);
+}
+
+TEST(SkillLibraryTest, StatusMatchesBriefAndDisabledCatalogs) {
+    TempTree t;
+    t.skill("user", "coding", "Fix code. Add a test for the reported defect.", "Use the project test command.");
+    SkillLibrary lib({t.root("user", "user")});
+    ToolRegistry tools;
+    lib.registerTools(tools);
+    const auto checkStatus = [&] {
+        const auto status = tools.executeTool("skill_status", json::object());
+        EXPECT_EQ(status.at("total_prompt_tokens_estimate"), estimateTokens(lib.renderPrompt()));
+    };
+    checkStatus();
+    lib.setBriefCatalog(true);
+    EXPECT_EQ(lib.renderPrompt().find("Add a test"), std::string::npos);
+    checkStatus();
+    tools.setEnabled("load_skill", false);
+    EXPECT_TRUE(lib.renderPrompt().empty());
+    checkStatus();
+    tools.setEnabled("load_skill", true);
+    ASSERT_TRUE(lib.loadSkill("coding"));
+    lib.setCatalogEnabled(false);
+    const auto prompt = lib.renderPrompt();
+    EXPECT_EQ(prompt.find("call load_skill"), std::string::npos);
+    EXPECT_NE(prompt.find("Use the project test command."), std::string::npos);
+    checkStatus();
 }
 
 TEST(SkillLibraryTest, TheCatalogLeavesOutASkillWhoseToolIsWithheld) {
@@ -326,6 +495,171 @@ TEST(SkillLibraryTest, LoadSkillToolReturnsInstructions) {
     EXPECT_EQ(listed["skills"].size(), 2u);
 }
 
+TEST(SkillLibraryTest, OpenSkillNamesCallableToolsOutsideTheStartingList) {
+    TempTree t;
+    t.raw("user", "reminders",
+          "---\nname: reminders\ndescription: Reminders.\nmetadata:\n  gaia:\n    tools_required:\n"
+          "      - list_automations\n---\n\n"
+          "Use `create_automation`, then pause_automation. Do not repeat `create_automation`.\n");
+    SkillLibrary lib({t.root("user", "user")});
+    ToolRegistry reg;
+    lib.registerTools(reg);
+    int calls = 0;
+    for (const auto* name : {"call_tool", "search_tools", "list_automations", "create_automation", "pause_automation"}) {
+        reg.registerTool(name, "Test tool.", [&](const json&) {
+            ++calls;
+            return json{};
+        });
+    }
+    for (const auto* name : {"list_automations", "create_automation", "pause_automation"}) {
+        ASSERT_TRUE(reg.setListed(name, false));
+    }
+    const auto open = [&] {
+        return reg.executeTool("load_skill", json{{"name", "reminders"}}).at("instructions").get<std::string>();
+    };
+    const auto check = [](const std::string& text) {
+        const auto notice = text.find("create_automation, list_automations, pause_automation.");
+        const auto body = text.find("Use `create_automation`");
+        ASSERT_NE(notice, std::string::npos) << text;
+        ASSERT_NE(body, std::string::npos);
+        EXPECT_LT(notice, body);
+        EXPECT_LT(text.find("search_tools"), body);
+        EXPECT_LT(text.find("call_tool(name, arguments)"), body);
+    };
+    check(open());
+    ASSERT_TRUE(lib.loadSkill("reminders"));
+    check(lib.renderPrompt());
+    EXPECT_FALSE(reg.isListed("create_automation"));
+    EXPECT_EQ(calls, 0);
+
+    // When creation is in the first request, only the remaining tools need directions.
+    ASSERT_TRUE(reg.setListed("create_automation", true));
+    const auto updated = open();
+    EXPECT_EQ(updated.find("create_automation, list_automations"), std::string::npos);
+    EXPECT_NE(updated.find("list_automations, pause_automation."), std::string::npos);
+    ASSERT_TRUE(reg.setListed("call_tool", false));
+    EXPECT_EQ(open().find("call_tool"), std::string::npos);
+    ASSERT_TRUE(reg.setListed("call_tool", true));
+    ASSERT_TRUE(reg.setEnabled("search_tools", false));
+    EXPECT_EQ(lib.renderPrompt().find("call_tool"), std::string::npos);
+}
+
+TEST(SkillLibraryTest, TheAutomationsSkillNamesTheArgumentsOfUnlistedReminderTools) {
+    const fs::path hub = fs::path(GAIA_CPP_SOURCE_DIR) / ".." / "hub" / "skills";
+    ASSERT_TRUE(fs::is_regular_file(hub / "automations" / "SKILL.md"));
+    TempTree t;
+    AutomationStore store((t.path() / "automations.json").u8string());
+    SkillLibrary lib({SkillRoot{"agent-bundled", hub.u8string(), true, false}});
+    ToolRegistry reg;
+    lib.registerTools(reg);
+    store.registerTools(reg);
+    for (const auto* name : {"call_tool", "search_tools"}) {
+        reg.registerTool(name, "Test tool.", [](const json&) { return json{}; });
+    }
+    for (const auto* name : {"create_automation", "edit_automation", "pause_automation", "resume_automation",
+                             "remove_automation"}) {
+        ASSERT_TRUE(reg.setListed(name, false)) << name;
+    }
+    const auto check = [](const std::string& text, bool creationListed) {
+        const auto start = text.find("Additional tools available through call_tool");
+        const auto body = text.find("# Automations");
+        ASSERT_NE(body, std::string::npos);
+        ASSERT_LT(start, body) << text;
+        const auto notice = text.substr(start, body - start);
+        EXPECT_EQ(notice.find("list_automations"), std::string::npos);
+        EXPECT_NE(notice.find("? marks an optional argument"), std::string::npos);
+        if (creationListed) {
+            EXPECT_EQ(notice.find("create_automation"), std::string::npos);
+        } else {
+            EXPECT_NE(notice.find("create_automation(name, at?, every?, say?, prompt?, alert?, check?, quiet?, days?)"),
+                      std::string::npos) << notice;
+        }
+        EXPECT_NE(notice.find("edit_automation(ref, name?, at?, every?, say?, prompt?, check?, quiet?, days?)"),
+                  std::string::npos) << notice;
+        for (const auto* call : {"pause_automation(ref)", "resume_automation(ref)", "remove_automation(ref)"}) {
+            EXPECT_NE(notice.find(call), std::string::npos) << notice;
+        }
+    };
+    const auto opened = reg.executeTool("load_skill", json{{"name", "automations"}});
+    ASSERT_EQ(opened.at("status"), "success") << opened.dump();
+    check(opened.at("instructions").get<std::string>(), false);
+    ASSERT_TRUE(reg.setListed("create_automation", true));
+    ASSERT_TRUE(lib.loadSkill("automations"));
+    check(lib.renderPrompt(), true);
+}
+
+TEST(SkillLibraryTest, DirectionsKeepEveryToolNameButOnlyCompleteShortArgumentLists) {
+    TempTree t;
+    const std::string body = "Use big_tool, odd_tool, unknown_tool, tool_1, tool_2, tool_3, tool_4 and z_tool.";
+    t.skill("user", "notes", "Notes.", body);
+    SkillLibrary lib({t.root("user", "user")});
+    ToolRegistry reg;
+    lib.registerTools(reg);
+    const auto stub = [](const json&) { return json{}; };
+    reg.registerTool("call_tool", "Call.", stub);
+    reg.registerTool("search_tools", "Search.", stub);
+    const auto held = [&](const std::string& name, ToolParameter parameter) {
+        reg.registerTool(name, "Long description.", stub, {{"ref", ToolParamType::STRING, true, "Reference."}, parameter});
+        ASSERT_TRUE(reg.setListed(name, false));
+    };
+    held("big_tool", {std::string(1000, 'a'), ToolParamType::STRING, true, ""});
+    held("odd_tool", {"two\nlines", ToolParamType::STRING, true, ""});
+    held("unknown_tool", {"unknown", ToolParamType::UNKNOWN, true, ""});
+    for (const auto* name : {"tool_1", "tool_2", "tool_3", "tool_4"}) {
+        held(name, {std::string(70, 'b'), ToolParamType::STRING, false, ""});
+    }
+    held("z_tool", {"id", ToolParamType::STRING, false, ""});
+    const auto text = reg.executeTool("load_skill", json{{"name", "notes"}}).at("instructions").get<std::string>();
+    ASSERT_NE(text.find(body), std::string::npos);
+    const auto notice = text.substr(0, text.find(body));
+    EXPECT_NE(notice.find("big_tool, odd_tool, tool_1(ref, "), std::string::npos) << notice;
+    EXPECT_NE(notice.find("tool_4, unknown_tool, z_tool(ref, id?)"), std::string::npos) << notice;
+    EXPECT_EQ(notice.find("Long description."), std::string::npos);
+    EXPECT_EQ(notice.find("Reference."), std::string::npos);
+}
+
+TEST(SkillLibraryTest, DirectionsUseEffectiveTextAndOnlyReachableToolNames) {
+    TempTree t;
+    t.skill("user", "notes", "Notes.", "Use `old_tool`.");
+    SkillLibrary lib({t.root("user", "user")});
+    lib.setBodyResolver([](const Skill&) {
+        return ResolvedSkill{"Please remember other_tool_suffix. Avoid `new_tool`, off_tool, denied_tool and blocked_tool.",
+                             {}, {"test"}};
+    });
+    ToolRegistry reg;
+    lib.registerTools(reg);
+    const auto stub = [](const json&) { return json{}; };
+    reg.registerTool("call_tool", "Call.", stub);
+    reg.registerTool("search_tools", "Search.", stub);
+    for (const auto* name : {"old_tool", "remember", "other_tool", "new_tool", "off_tool", "blocked_tool"}) {
+        reg.registerTool(name, "Test tool.", stub);
+        ASSERT_TRUE(reg.setListed(name, false));
+    }
+    reg.registerTool("denied_tool", "Denied.", stub, {}, false, ToolPolicy::DENY);
+    ASSERT_TRUE(reg.setListed("denied_tool", false));
+    ASSERT_TRUE(reg.setEnabled("off_tool", false));
+    reg.withholdTools({"blocked_tool"});
+
+    const auto check = [](const std::string& text) {
+        const auto start = text.find("available through call_tool");
+        const auto body = text.find("Please remember");
+        ASSERT_NE(start, std::string::npos) << text;
+        ASSERT_NE(body, std::string::npos);
+        ASSERT_LT(start, body);
+        const auto notice = text.substr(start, body - start);
+        EXPECT_NE(notice.find("new_tool"), std::string::npos);
+        EXPECT_NE(notice.find("When a step calls for one"), std::string::npos);
+        EXPECT_EQ(notice.find("? marks an optional argument"), std::string::npos);
+        EXPECT_NE(text.find("Avoid `new_tool`", body), std::string::npos);
+        for (const auto* name : {"old_tool", "remember", "other_tool", "off_tool", "denied_tool", "blocked_tool"}) {
+            EXPECT_EQ(notice.find(name), std::string::npos) << name;
+        }
+    };
+    check(reg.executeTool("load_skill", json{{"name", "notes"}}).at("instructions").get<std::string>());
+    ASSERT_TRUE(lib.loadSkill("notes"));
+    check(lib.renderPrompt());
+}
+
 TEST(SkillLibraryTest, LoadSkillRefusesASkillTheAgentCantRun) {
     TempTree t;
     t.raw("user", "image-gen",
@@ -387,12 +721,15 @@ TEST(SkillUnavailableReasonTest, OptionalFeaturesFollowTheSession) {
     EXPECT_TRUE(unavailableFeaturesPrompt("m", false, false, all).empty());
     const auto missing = unavailableFeaturesPrompt("m", false, false, none);
     EXPECT_NE(missing.find("transcribe"), std::string::npos);
+    // What is missing depends on the chat, and it is no news until someone asks for it.
+    EXPECT_NE(missing.find("## Only if asked for one of these\nIn this session you can't "), std::string::npos) << missing;
+    EXPECT_NE(missing.find("Never bring these up yourself."), std::string::npos) << missing;
     EXPECT_NE(missing.find("install skills"), std::string::npos);
-    EXPECT_NE(missing.find("browser pane"), std::string::npos);
+    EXPECT_NE(missing.find("own browser"), std::string::npos);
     const auto desktop = unavailableFeaturesPrompt("m", false, false, [](const std::string& name) {
         return name == "browser_open";
     });
-    EXPECT_EQ(desktop.find("browser pane"), std::string::npos);
+    EXPECT_EQ(desktop.find("own browser"), std::string::npos);
     EXPECT_NE(desktop.find("install skills"), std::string::npos);
     EXPECT_EQ(missing.find("gaiapy"), std::string::npos);
     const auto compact = unavailableFeaturesPrompt("small", true, false, all);
@@ -561,6 +898,93 @@ TEST(SkillLibraryTest, ListSkillsSaysWhichSkillsTheModelOpened) {
     EXPECT_NE(after.value("note", std::string()).find("load_skill"), std::string::npos);
 }
 
+// Asked for a skill it lacked, the agent read only the installed list and said there was none.
+TEST(SkillLibraryTest, ListSkillsSaysHowToSearchTheHub) {
+    TempTree t;
+    t.skill("user", "notes", "Take notes.", "Keep them short.");
+    SkillLibrary lib({t.root("user", "user")});
+    ToolRegistry reg;
+    lib.registerTools(reg);
+    std::string searched;
+    reg.registerTool("search_skill_hub", "Search published skills.", [&](const json& args) {
+        searched = args.value("query", "");
+        return json{{"status", "success"}};
+    }, {{"query", ToolParamType::STRING, false, "Words."}}, false, ToolPolicy::ALLOW);
+    reg.registerTool(callToolTool(reg));
+    const auto note = [&] { return reg.executeTool("list_skills", json::object()).value("note", std::string()); };
+
+    EXPECT_NE(note().find("call search_skill_hub"), std::string::npos) << note();
+    EXPECT_EQ(note().find("call_tool"), std::string::npos) << "call_tool refuses a listed tool: " << note();
+
+    ASSERT_TRUE(reg.setListed("search_skill_hub", false));
+    EXPECT_NE(note().find("call_tool with name search_skill_hub"), std::string::npos) << note();
+    const json ran = reg.executeTool(
+        "call_tool", json{{"name", "search_skill_hub"}, {"arguments", json{{"query", "miles"}}}});
+    EXPECT_EQ(ran.value("status", ""), "success") << ran.dump();
+    EXPECT_EQ(searched, "miles") << "the route the note gives must run";
+
+    // One note carries both messages.
+    ASSERT_EQ(reg.executeTool("load_skill", json{{"name", "notes"}})["status"], "success");
+    EXPECT_NE(note().find("search_skill_hub"), std::string::npos) << note();
+    EXPECT_NE(note().find("call load_skill again"), std::string::npos) << note();
+}
+
+TEST(SkillLibraryTest, ListSkillsLeavesOutAHubTheModelCannotReach) {
+    TempTree t;
+    t.skill("user", "notes", "Take notes.", "Keep them short.");
+    SkillLibrary lib({t.root("user", "user")});
+    const auto addHub = [](ToolRegistry& reg, ToolPolicy policy) {
+        reg.registerTool("search_skill_hub", "Search published skills.", [](const json&) { return json::object(); },
+                         {}, false, policy);
+    };
+    const auto hasNote = [](ToolRegistry& reg) {
+        const json listed = reg.executeTool("list_skills", json::object());
+        EXPECT_EQ(listed.value("status", ""), "success") << listed.dump();
+        return listed.contains("note");
+    };
+    {
+        ToolRegistry reg;
+        lib.registerTools(reg);
+        reg.registerTool(callToolTool(reg));
+        EXPECT_FALSE(hasNote(reg)) << "no hub tool";
+    }
+    {
+        ToolRegistry reg;
+        lib.registerTools(reg);
+        reg.registerTool(callToolTool(reg));
+        addHub(reg, ToolPolicy::DENY);
+        EXPECT_FALSE(hasNote(reg)) << "denied";
+    }
+    {
+        ToolRegistry reg;
+        lib.registerTools(reg);
+        reg.registerTool(callToolTool(reg));
+        addHub(reg, ToolPolicy::ALLOW);
+        reg.allowOnlyTools({"list_skills", "load_skill", "call_tool"});
+        EXPECT_FALSE(hasNote(reg)) << "outside the allowed tools";
+    }
+    ToolRegistry reg;
+    lib.registerTools(reg);
+    reg.registerTool(callToolTool(reg));
+    addHub(reg, ToolPolicy::ALLOW);
+    EXPECT_TRUE(hasNote(reg));
+    ASSERT_TRUE(reg.setEnabled("search_skill_hub", false));
+    EXPECT_FALSE(hasNote(reg)) << "switched off";
+    ASSERT_TRUE(reg.setEnabled("search_skill_hub", true));
+    lib.setCompact(true);
+    EXPECT_FALSE(hasNote(reg)) << "compact model";
+    lib.setCompact(false);
+
+    // Held back, it can only be run through call_tool.
+    ASSERT_TRUE(reg.setListed("search_skill_hub", false));
+    EXPECT_TRUE(hasNote(reg));
+    ASSERT_TRUE(reg.setListed("call_tool", false));
+    EXPECT_FALSE(hasNote(reg)) << "call_tool is not in the model's list";
+    ASSERT_TRUE(reg.setListed("call_tool", true));
+    ASSERT_TRUE(reg.setEnabled("call_tool", false));
+    EXPECT_FALSE(hasNote(reg)) << "call_tool is off";
+}
+
 TEST(SkillLibraryTest, LoaderSeamPutsBodyInPrompt) {
     TempTree t;
     t.skill("user", "coding", "Write and fix code.", "Always run the tests.");
@@ -673,6 +1097,34 @@ TEST(SkillLibraryTest, InstallValidatesCopiesAndReplaces) {
     EXPECT_TRUE(SkillLibrary::removeInstalled("data-explore", dest));
     EXPECT_FALSE(SkillLibrary::removeInstalled("data-explore", dest));
     EXPECT_THROW(SkillLibrary::removeInstalled("../etc", dest), SkillError);
+}
+
+TEST(SkillLibraryTest, InstallChecksMinimumGaiaVersionBeforeReplacing) {
+    TempTree t;
+    const auto dest = (t.path() / "installed").u8string();
+    const auto source = (t.path() / "src" / "notes").u8string();
+    auto write = [&](const std::string& minimum, const std::string& body) {
+        t.raw("src", "notes", "---\nname: notes\ndescription: Read notes.\nmetadata:\n  gaia:\n"
+                              "    min_gaia_version: " + minimum + "\n---\n" + body + "\n");
+    };
+    write("0.28.3-rc.1", "Original");
+    SkillLibrary::installFromFolder(source, dest, true);
+    write("99.0.0", "Incompatible");
+    try {
+        SkillLibrary::installFromFolder(source, dest, true);
+        FAIL() << "A newer core was required.";
+    } catch (const SkillError& e) {
+        const std::string message = e.what();
+        EXPECT_NE(message.find("requires GAIA 99.0.0"), std::string::npos);
+        EXPECT_NE(message.find(std::string("You're running ") + ApiServer::version()), std::string::npos);
+        EXPECT_NE(message.find("Update GAIA first"), std::string::npos);
+    }
+    for (const auto* invalid : {"null", "false", "0.28", "v0.28.3", "'>=0.28.3'"}) {
+        write(invalid, "Invalid");
+        EXPECT_THROW(SkillLibrary::installFromFolder(source, dest, true), SkillValidationError);
+    }
+    SkillLibrary lib({SkillRoot{"user", dest, true, false}});
+    EXPECT_EQ(lib.loadFull("notes").body, "Original");
 }
 
 #ifdef _WIN32
@@ -1533,6 +1985,29 @@ TEST(SkillMatchingTest, TheBudgetIncludesTheEffectiveBodiesAlreadyLoaded) {
     EXPECT_TRUE(lib.loadMatched("two", 65536, false));
 }
 
+TEST(SkillMatchingTest, CountDirectionsForNewAndAlreadyLoadedSkills) {
+    // Both bodies fit in the 1000-token budget until one needs the directions.
+    for (const bool alreadyLoaded : {false, true}) {
+        TempTree t;
+        const std::string plain(1740, 'a');
+        const auto guided = "Use `pause_automation`. " + plain;
+        t.skill("pack", "one", "Review", alreadyLoaded ? guided : plain);
+        t.skill("pack", "two", "Write", alreadyLoaded ? plain : guided);
+        ToolRegistry reg;
+        SkillLibrary lib({t.root("agent-bundled", "pack")});
+        lib.setBundleVerifier([](const Skill&) { return true; });
+        lib.registerTools(reg);
+        for (const auto* name : {"call_tool", "search_tools", "pause_automation"}) {
+            reg.registerTool(name, "Test tool.", [](const json&) { return json{}; });
+        }
+        ASSERT_TRUE(reg.setListed("pause_automation", false));
+        ASSERT_TRUE(lib.loadSkill("one"));
+        EXPECT_FALSE(lib.loadMatched("two", 8192, false));
+        ASSERT_TRUE(reg.setListed("pause_automation", true));
+        EXPECT_TRUE(lib.loadMatched("two", 8192, false));
+    }
+}
+
 TEST(SkillMatchingTest, ValidatesThresholdsEvenWhenAnEmbedderIsNotRunning) {
     testsupport::EnvGuard tau("GAIA_SKILL_AUTOLOAD_TAU");
     for (const char* bad : {"nan", "inf", "0.9x", "0,41", "-1", "1.5"}) {
@@ -1822,6 +2297,23 @@ TEST_F(MatchingFixture, CancelledQueryLeavesTheEmbeddingCacheUsableImmediately) 
     EXPECT_NE(match(finder, lib, "Prepare slides").find("slides"), std::string::npos);
     ASSERT_EQ(mock.embeddingRequests().size(), 3u);
     EXPECT_EQ(json::parse(mock.embeddingRequests().back())["input"].size(), 1u);
+}
+
+TEST_F(MatchingFixture, AutomaticSkillLoadsRespectTheUsersActualModelWindow) {
+    autoload.set("1");
+    cfg.usersServer = true;
+    cfg.contextSize = 65536;
+    cfg.loadedContextSize = 8192;
+    tree.skill("pack", "slides", "Prepare a slide deck.", std::string(6000, 'x'));
+    SkillSuggester finder;
+    SkillLibrary lib({tree.root("agent-bundled", "pack")});
+    lib.setBundleVerifier([](const Skill&) { return true; });
+    match(finder, lib, "Build slides");
+    EXPECT_FALSE(lib.isLoaded("slides"));
+    cfg.loadedContextSize = 65536;
+    mock.setEmbeddingResponse(R"({"data":[{"embedding":[1,0]}]})");
+    match(finder, lib, "Build updated slides");
+    EXPECT_TRUE(lib.isLoaded("slides"));
 }
 
 TEST_F(MatchingFixture, OptInLoadsTheBestSkillOnceAndHonorsUnloading) {

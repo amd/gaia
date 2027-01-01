@@ -35,7 +35,11 @@ import psutil
 from gaia import gaiacpp_client
 from gaia.env import child_env, without_git_overrides
 from gaia.gaiacpp_client._binary import native_command
-from gaia.gaiacpp_client.oneshot import print_inputs
+from gaia.gaiacpp_client.oneshot import (
+    USAGE_EXIT_CODE,
+    print_inputs,
+    usage_error_message,
+)
 from gaia.logger import get_logger
 from gaia.utils.process_tree import launch
 
@@ -684,11 +688,10 @@ def _run_attempt(
                 record["stderr_tail"] = _warnings_tail(done.stderr)
             return record
     tail = (done.stderr or "").strip().splitlines()[-5:]
-    return {
-        "is_error": True,
-        "status": "error",
-        "error": f"printed no result (exit {done.returncode}): {' | '.join(tail)}",
-    }
+    message = f"printed no result (exit {done.returncode}): {' | '.join(tail)}"
+    if done.returncode == USAGE_EXIT_CODE:
+        message = usage_error_message(argv, message)
+    return {"is_error": True, "status": "error", "error": message}
 
 
 def _warnings_tail(stderr: Optional[str], keep: int = 8) -> List[str]:

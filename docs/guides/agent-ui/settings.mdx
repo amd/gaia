@@ -13,7 +13,7 @@ Open Settings from the gear at the bottom of the sidebar, or with `Ctrl+,` (`⌘
 
 The menu has eight groups. A group's page shows its main settings, and rows below them open the rest, one click away: **Models → Model provider**, for example. **Back to Models** returns to the row you came from.
 
-On a phone or in a narrow window, Settings opens on the menu, with the search on top. Pick a group to see it on its own, and **Back to Settings** returns to the menu. A button that opens one section, such as **Connectors** in the sidebar, goes straight to it.
+On a phone or in a narrow window, Settings opens on the menu, with the search on top. Pick a group to see it on its own, and **Back to Settings** returns to the menu. A button that opens one section, such as **More tools → Connectors** in the sidebar, goes straight to it.
 
 To use GAIA from your phone, see the [Phone App](/guides/mobile) guide.
 
@@ -25,7 +25,7 @@ The groups are listed here in the app's order. Each section links to the page th
 |---|---|---|---|
 | **General** | **General** | Language, appearance, colors, chat icons, resource stats, shortcuts; in the desktop app the tray switches and updates | [The tray](/guides/agent-ui/desktop#the-tray-icon), [updates](/guides/agent-ui/desktop#updates-and-installing-a-specific-version) |
 |  | **About** | The version with **Copy version**; links to what's new, the documentation, the issue tracker and the license | Below |
-| **Models** | **Agent** | The agent program, the model in use, context size and thinking level | [The model in use](/guides/agent-ui/control#the-model-in-use) |
+| **Models** | **Agent** | The agent program, the model in use, context size, thinking level and sampling | [The model in use](/guides/agent-ui/control#the-model-in-use) |
 |  | **Model provider** | Where chat runs (Local, AMD LLM Gateway, Cloud), models on this PC, cloud providers and keys, this month's cloud spend | [Choose where GAIA runs](/guides/agent-ui/control#choose-where-gaia-runs), [Choose a model](/guides/agent-ui/control#choose-a-model) |
 |  | **Image creation** | The model, size and steps GAIA uses to make pictures | Below |
 |  | **Read aloud** | The voice, the speed, and whether every reply is read | [Read aloud](/guides/agent-ui/chat#read-aloud) |
@@ -39,7 +39,7 @@ The groups are listed here in the app's order. Each section links to the page th
 |  | **Phones and tablets** | Turn on the [GAIA phone app](/guides/mobile), then pair, allow and remove phones; shown only on the PC | [Phone App](/guides/mobile) |
 | **Memory** | **Memory** | Turn memory on or off, and **Summarize long chats** | [Memory](/guides/agent-ui/extend#memory) |
 | **Notifications** | **Notifications** | A banner, a badge or nothing for each event, and keeping the PC awake | [Notifications](/guides/agent-ui/control#notifications) |
-| **Safety and privacy** | **Permissions** | Every chat in Auto, Workspace or Full access, the answers kept for every chat, and **New chats start in** | [Permissions](/guides/agent-ui/control#permissions) |
+| **Safety and privacy** | **Permissions** | Every chat in Workspace or Full access (and in Auto, when new chats start in Ask), the answers kept for every chat, and **New chats start in** | [Permissions](/guides/agent-ui/control#permissions) |
 |  | **Privacy** | Local only, where your data is kept, the troubleshooting report, undo history, **Delete all chats** and **Delete chats older than** | [Privacy](/guides/agent-ui/control#privacy) |
 | **Advanced** | **Advanced** | Model server status, logs, the model server and llama.cpp backend, custom model ID | [The model server](#the-model-server), [Logs](#logs) |
 |  | **Developer** | **Developer mode**, who fixes things, tools for small models, dynamic tools, MCP servers | [Improve GAIA while using it](/guides/harness-engineering) |
@@ -92,6 +92,8 @@ the rest of setup's own models that are on this PC. See [Setup in detail](/guide
 
 Where chat runs, the models on this PC, cloud providers and keys, and this month's cloud spend. See [Choose a model](/guides/agent-ui/control#choose-a-model).
 
+Before a model download that would leave less than 10 GB on the drive, GAIA shows how much space to free. Choose **Cancel** to keep the space or **Download anyway** to continue. When you choose **Resume all**, GAIA asks separately about each model that would leave too little space. If you close Settings, choose **Review download** to return to the waiting model.
+
 At the top, one card per mode: **Local** (on this PC), **AMD LLM Gateway** (AMD's network; shown only when this PC reaches it, or while chat runs on it) and **Cloud** (third-party providers). Each mode remembers its own chat model. **Use Local**, **Use AMD LLM Gateway** or **Use Cloud** switches the mode, and **Reset to defaults** puts the mode back on its recommended model. Each card also lists what serves every other capability, with **Change** where you can pick another model. Each card's **Chat** picker sets that mode's chat model; the run-mode chip in the composer switches it too. See [Choose where GAIA runs](/guides/agent-ui/control#choose-where-gaia-runs) and [Switching models](/guides/agent-ui/control#switching-models).
 
 </Accordion>
@@ -99,7 +101,7 @@ At the top, one card per mode: **Local** (on this PC), **AMD LLM Gateway** (AMD'
 <Accordion title="Agent">
 
 The desktop and terminal apps use the same agent program, **Fast and light** (`gaiacpp`).
-**Agent** shows its installation status, the model in use, context size and thinking level.
+**Agent** shows its installation status, the model in use, context size, thinking level and sampling.
 To change models, open **Model provider**. To choose how much of GAIA runs, open **Settings → Abilities → Features**.
 
 If the agent is missing or **Out of date**, use **Download** or **Update** where available.
@@ -141,7 +143,7 @@ chat, and the activity line reads "Created an image". The
 
 <Accordion title="Permissions">
 
-Every chat in Auto, Workspace or Full access or with "always allow" answers, the answers kept for every chat, and **New chats start in**: Ask, Auto or Full access. See [Permissions](/guides/agent-ui/control#permissions).
+Every chat in Workspace or Full access (and in Auto, when new chats start in Ask) or with "always allow" answers, the answers kept for every chat, and **New chats start in**: Ask, Auto or Full access. See [Permissions](/guides/agent-ui/control#permissions).
 
 </Accordion>
 
@@ -366,7 +368,8 @@ how to start it and how to switch to GAIA's own instead. Connecting a cloud prov
 uses the one your server already has; when it has none, GAIA asks before adding it
 there, and changes nothing else on your server. **Use
 GAIA's own** is refused, with nothing changed, when GAIA's own server isn't
-installed; `gaia init --gaia-lemonade` installs it and switches. See
+installed. In a terminal, `gaia init --gaia-lemonade` installs it and switches.
+If `LEMONADE_BASE_URL` selects a server in that terminal, unset it there first. See
 [Use a Lemonade you already run](/guides/install#use-a-lemonade-you-already-run).
 
 </Accordion>
@@ -526,7 +529,7 @@ When there's no room left, GAIA says **The disk is full**, names the drive, and 
 
 <Accordion title="Document indexing fails">
 
-- The reason shows under the document in the library. A damaged, password-protected or scanned (no text) PDF is marked **Can't be read**: retrying won't help until you re-export the file, remove the password or run OCR on it
+- Check the reason under the document in the library. If only some pages are damaged, GAIA can still index the text it can read. [Check which pages are missing or only partly read](/guides/agent-ui/documents) before relying on a summary. If no text can be read, try a fresh copy, remove the password or use text recognition (OCR) on a scan.
 - Ensure the file is a supported format and does not need a password to open (PDFs with only permission restrictions index fine)
 - A document added while GAIA's model server is stopped stays in the library marked **Waiting**, and GAIA indexes it by itself once the server is back. One added while the server was too busy, or stopped partway through reading it, is marked **Failed** with **Retry**
 - Keep file size under 100MB
@@ -617,29 +620,7 @@ Then restart `gaia chat --ui`.
 
 When a reply comes back empty, GAIA checks Lemonade Server before saying why. "The model returned an empty answer" means the server is fine: send the message again or pick another model. A message naming Lemonade means the server isn't responding (it says how to start it), it rejected GAIA's API key (check `LEMONADE_API_KEY`), or the model isn't loaded.
 
-Slow or timed-out replies can also come from your MCP server configuration. Misconfigured or unreachable MCP servers cause the agent to wait up to 10 seconds per server before responding.
-
-Check your config:
-
-```bash
-# macOS / Linux
-cat ~/.gaia/mcp_servers.json
-
-# Windows (PowerShell)
-Get-Content "$env:USERPROFILE\.gaia\mcp_servers.json"
-```
-
-If it contains servers you don't recognize or aren't running, either remove them or reset the file:
-
-```json
-{ "mcpServers": {} }
-```
-
-You can also manage MCP servers through the Agent UI settings panel or with the CLI:
-
-```bash
-gaia mcp status
-```
+GAIA starts your connectors together and waits up to three seconds for the group before continuing with the first message. If a connector is still starting, try it on a later message. If it fails, open **Settings → Connectors** and use **Check** on the named connector. You can turn it off there if you don't need it. [More about connector startup](/guides/agent-ui/extend#mcp-servers).
 
 </Accordion>
 

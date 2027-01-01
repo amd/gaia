@@ -20,14 +20,13 @@
 # come from the pool's shared HF_HOME, except the fresh-install scenario,
 # which uses an empty cache and deletes it.
 #
-# The same job then runs both agent programs, the Python agent and gaiacpp, on
-# the Gemma this lane already has on disk (tests/hardware/
-# test_halo_harness_surfaces.py): setup with gaiacpp chosen, a chat with each
-# through the Agent UI backend, gaiacpp as the terminal UI's child, and gaiacpp
-# behind the app under load (tests/hardware/test_halo_gaiacpp_stress.py). Two
-# more steps on a machine that is already set up, not a lane of its own. A last
-# step installs Lemonade's TheNoise image engine and has GAIA create an image
-# with a TheNoise model, which only Linux can run.
+# The same job then runs gaiacpp on the Gemma this lane already has on disk
+# (tests/hardware/test_halo_harness_surfaces.py). It checks setup, Agent UI
+# chats with the current and legacy agent settings, and the terminal UI's child.
+# It also runs gaiacpp behind the app under load
+# (tests/hardware/test_halo_gaiacpp_stress.py). The image check installs
+# Lemonade's TheNoise image engine and has GAIA create an image with a TheNoise
+# model, which only Linux can run.
 name: Linux Strix Halo (Hardware)
 
 on:
@@ -158,7 +157,7 @@ jobs:
 
       # Fails the job on any failed check; a model-dependent check gets two tries
       # and the evidence says which one passed.
-      - name: Run both agent programs on the real model
+      - name: Run gaiacpp with current and legacy settings on the real model
         if: ${{ !cancelled() }}
         timeout-minutes: 15
         env:

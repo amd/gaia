@@ -5,6 +5,7 @@ license: MIT
 version: 2.5.4
 metadata:
   gaia:
+    min_gaia_version: 0.28.2
     security_tier: community
     permissions:
       - shell:execute:gh

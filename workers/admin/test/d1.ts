@@ -17,10 +17,13 @@ const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as typeof
 
 type Value = string | number | null | bigint | Uint8Array;
 
-export function memoryD1(): D1Database {
+export function memoryD1(seed?: { after: string; sql: string }): D1Database {
   const sqlite = new DatabaseSync(":memory:");
   const dir = join(dirname(fileURLToPath(import.meta.url)), "..", "migrations");
-  for (const f of readdirSync(dir).filter((x) => x.endsWith(".sql")).sort()) sqlite.exec(readFileSync(join(dir, f), "utf8"));
+  for (const f of readdirSync(dir).filter((x) => x.endsWith(".sql")).sort()) {
+    sqlite.exec(readFileSync(join(dir, f), "utf8"));
+    if (seed?.after === f) sqlite.exec(seed.sql);
+  }
 
   const stmt = (sql: string, args: Value[] = []) => ({
     sql,

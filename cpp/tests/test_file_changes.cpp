@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "../agents/gaiacpp/bash_tools.h"
+#include "../agents/gaiacpp/sidecar.h"
 #include "../agents/gaiacpp/skill_packages.h"
 #include "support/env.h"
 #include "support/unique_temp.h"
@@ -170,6 +171,64 @@ TEST_F(FileChangesTest, TheRecordIsTheOnePythonWritesAndReads) {
     for (const auto& blob : fs::directory_iterator(fixture / "blobs")) {
         EXPECT_EQ(bytesOf(record() / "blobs" / blob.path().filename()), bytesOf(blob.path())) << blob.path();
     }
+}
+
+TEST_F(FileChangesTest, OnlyTemporaryFilesTheAnswerDoesNotNameAreMarked) {
+    const fs::path own = base_ / "gaia-scratch-1", beside = base_ / "gaia-scratch-10";
+    const auto marked = [&](const std::string& answer, const std::vector<fs::path>& files) {
+        fs::create_directories(own);
+        TurnRecorder turn("chat", kTurn, (base_ / "marks").u8string());
+        turn.setOwnFolder(own.u8string());
+        for (const auto& file : files) {
+            turn.capture(file.u8string(), "file_write");
+            put(file, answer);
+        }
+        turn.finish(answer);
+        const json m = json::parse(bytesOf(fs::u8path(turn.directory()) / "manifest.json"));
+        EXPECT_EQ(m["files"].size(), files.size()) << "every file stays covered by undo";
+        std::set<std::string> names;
+        for (const auto& e : m["files"])
+            if (e.contains("temporary")) names.insert(fs::u8path(e["path"].get<std::string>()).filename().u8string());
+        std::error_code ec;
+        for (const auto& folder : {base_ / "marks", own, beside}) fs::remove_all(folder, ec);
+        for (const auto& file : files) fs::remove(file, ec);
+        return names;
+    };
+    using Names = std::set<std::string>;
+    EXPECT_EQ(marked("The report is ready.", {own / "chart.png", work_ / "report.txt", beside / "mine.txt"}), Names{"chart.png"});
+    EXPECT_EQ(marked("Here is your chart: `Chart.png`.", {own / "chart.png", own / "make_chart.py"}), Names{"make_chart.py"});
+    EXPECT_EQ(marked("![Rain](C:/x/rain%20per%20day.png)",
+                     {own / "rain per day.png", work_ / "report.docx"}), Names{});
+    EXPECT_EQ(marked("[Chart](umsatz%C3%BCbersicht.png)",
+                     {own / fs::u8path(u8"umsatzübersicht.png"), work_ / "report.docx"}), Names{});
+    EXPECT_EQ(marked("[Totals](A+B%20totals.png)", {own / "A+B totals.png", own / "A B totals.png"}),
+              Names{"A B totals.png"});
+    EXPECT_EQ(marked("[Graph](bad%XZ%20plot.png)",
+                     {own / "bad%XZ plot.png", work_ / "report.docx"}), Names{});
+    EXPECT_EQ(marked("[Chart](day%2520one.png)", {own / "day%20one.png", own / "day one.png"}),
+              Names{"day one.png"}) << "never decode a filename twice";
+    EXPECT_EQ(marked("Saved report.docx in your folder.", {own / "report.docx", work_ / "report.docx"}), Names{"report.docx"});
+    EXPECT_EQ(marked("It is at " + (own / "report.docx").u8string(), {own / "report.docx", work_ / "report.docx"}), Names{});
+    const auto fromFinal = [&](const json& terminal) {
+        return marked(answerForFileChanges(terminal), {own / "chart.png", own / "scratch.py"});
+    };
+    EXPECT_EQ(fromFinal({{"type", "final"}, {"answer", "Done."}}), Names{"scratch.py"});
+    EXPECT_EQ(marked("Here is your chart.", {own / "chart.png"}), Names{});
+    EXPECT_EQ(marked("Here is your chart.", {own / "chart.PNG", own / "make_chart.py"}), Names{"make_chart.py"});
+    EXPECT_EQ(marked("Here is your chart.", {own / "chart.png", work_ / "make_chart.py"}), Names{});
+    EXPECT_EQ(marked("Your reports are ready.", {own / "notes.docx", own / "sales.pdf"}), Names{});
+    EXPECT_EQ(marked("Done.", {own / "extract.py", own / "build.log"}), (Names{"extract.py", "build.log"}));
+    EXPECT_EQ(marked("Done.", {own / "draft.png", work_ / "report.docx"}), Names{"draft.png"});
+    put(work_ / "old.txt", "Here is your chart.");
+    EXPECT_EQ(marked("Here is your chart.", {own / "chart.png", work_ / "old.txt"}), Names{})
+        << "rewriting the same bytes does not deliver another result";
+    EXPECT_EQ(marked("I used make_chart.py.", {own / "make_chart.py", own / "chart.png"}), Names{})
+        << "naming the helper does not deliver the chart";
+    EXPECT_EQ(fromFinal({{"type", "final"}, {"answer", ""}}), Names{}) << "a stopped turn hides nothing";
+    EXPECT_EQ(fromFinal({{"type", "final"}, {"failed", true}, {"answer", "The server stopped."}}), Names{});
+    EXPECT_EQ(fromFinal({{"type", "final"}, {"failed", true}, {"answer", "Approval needed."}}), Names{});
+    EXPECT_EQ(fromFinal({{"type", "final"}, {"time_limit_reached", true}, {"answer", "Time is up."}}), Names{});
+    EXPECT_EQ(fromFinal({{"type", "error"}, {"detail", "Could not finish."}}), Names{});
 }
 
 TEST_F(FileChangesTest, AUserEditBeforeTurnEndIsNotPartOfTheRecordedWrite) {
@@ -979,6 +1038,136 @@ TEST_F(FileChangesTest, AScriptThatSortsAFolderItNamesIsUndoneFileByFile) {
     EXPECT_EQ(m["files"].size(), 2u) << m.dump(1);
     EXPECT_EQ(before(entry(m, work_ / "inbox" / "a.txt")), "a");
     EXPECT_EQ(entry(m, work_ / "inbox" / "texts" / "b.txt")["created_dirs"].size(), 1u);
+}
+
+TEST_F(FileChangesTest, RecentInputsAreNotResultsButOverwritesStillCount) {
+    const auto start = fs::file_time_type::clock::now() - std::chrono::hours(1);
+    const std::vector<std::string> folders{work_.u8string()};
+    put(work_ / "sales.csv", "input");
+    put(work_ / "old.png", "one");
+    put(work_ / "more.csv", "before");
+    const auto before = TurnRecorder::recentOutputs(folders, start);
+    ASSERT_EQ(before.size(), 3u);
+    const auto oldTime = fs::last_write_time(work_ / "more.csv");
+    turn_->noteUntracked("shell", "plot");
+    put(work_ / "chart.png", "new");
+    put(work_ / "debug.log", "working");
+    put(work_ / "old.png", "two");
+    fs::last_write_time(work_ / "old.png", start + std::chrono::minutes(1));
+    put(work_ / "more.csv", "after");
+    fs::last_write_time(work_ / "more.csv", oldTime);
+    const auto after = TurnRecorder::recentOutputs(folders, start);
+    turn_->noteUntrackedOutputs("shell", "plot", before, after);
+    turn_->noteUntrackedOutputs("shell", "plot", before, after);
+    const json m = finished();
+    ASSERT_EQ(m["untracked"].size(), 1u);
+    const auto& paths = m["untracked"][0]["paths"];
+    ASSERT_EQ(paths.size(), 3u) << m.dump(1);
+    std::set<std::string> names;
+    for (const auto& path : paths) names.insert(fs::u8path(path.get<std::string>()).filename().u8string());
+    EXPECT_EQ(names, (std::set<std::string>{"chart.png", "old.png", "more.csv"}));
+    EXPECT_TRUE(m["files"].empty()) << "untracked results never become Undo targets";
+}
+
+TEST_F(FileChangesTest, OnlyAnIdenticalDeliveredCopyHidesAnUnnamedScratchResult) {
+    const auto own = base_ / "scratch";
+    fs::create_directories(own);
+    turn_->setOwnFolder(own.u8string());
+    turn_->noteUntracked("shell", "plot");
+    for (const char* name : {"chart.svg", "different.svg", "missing.svg", "only.png"}) {
+        turn_->capture((own / name).u8string(), "file_write");
+        put(own / name, "one");
+    }
+    put(work_ / "chart.svg", "one");
+    put(work_ / "different.svg", "two");
+    put(work_ / "missing.svg", "one");
+    const auto outputs = TurnRecorder::recentOutputs({work_.u8string()}, fs::file_time_type::min());
+    ASSERT_EQ(outputs.size(), 3u);
+    turn_->noteUntrackedOutputs("shell", "plot", {}, outputs);
+    fs::remove(work_ / "missing.svg");
+    turn_->finish("Here are your charts.");
+    const json m = json::parse(bytesOf(record() / "manifest.json"));
+    ASSERT_EQ(m["files"].size(), 4u) << "every scratch copy stays covered by Undo";
+    EXPECT_TRUE(entry(m, own / "chart.svg").value("temporary", false)) << m.dump(1);
+    for (const char* name : {"different.svg", "missing.svg", "only.png"})
+        EXPECT_FALSE(entry(m, own / name).value("temporary", false)) << name;
+}
+
+TEST_F(FileChangesTest, NamingAScratchPathKeepsEvenAnIdenticalCopyVisible) {
+    const auto own = base_ / "scratch";
+    fs::create_directories(own);
+    turn_->setOwnFolder(own.u8string());
+    turn_->capture((own / "chart.svg").u8string(), "file_write");
+    put(own / "chart.svg", "one");
+    turn_->noteUntracked("shell", "plot");
+    put(work_ / "chart.svg", "one");
+    turn_->noteUntrackedOutputs("shell", "plot", {},
+                                TurnRecorder::recentOutputs({work_.u8string()}, fs::file_time_type::min()));
+    turn_->finish("Open " + (own / "chart.svg").u8string());
+    const json m = json::parse(bytesOf(record() / "manifest.json"));
+    EXPECT_FALSE(entry(m, own / "chart.svg").value("temporary", false)) << m.dump(1);
+}
+
+TEST_F(FileChangesTest, LeadingCdDoesNotMakeARecentInputAnOutput) {
+    const std::string python = BashTools::findPython().command;
+    if (python.empty()) GTEST_SKIP() << "needs Python";
+    const auto nested = work_ / "sales & data";
+    put(nested / "sales.csv", "input");
+    // Keep the unchanged input inside the candidate window on slow workers too.
+    fs::last_write_time(nested / "sales.csv", fs::file_time_type::clock::now() + std::chrono::minutes(1));
+    const auto ran = shell("cd \"sales & data\" && " + python +
+                           " -c \"open('sales.csv').read(); open('chart.png','w').write('x')\"");
+    ASSERT_EQ(ran["exit_code"], 0) << ran.dump();
+    const json m = finished();
+    ASSERT_EQ(m["untracked"].size(), 1u) << m.dump(1);
+    const auto& paths = m["untracked"][0]["paths"];
+    ASSERT_EQ(paths.size(), 1u) << m.dump(1);
+    EXPECT_EQ(fs::u8path(paths[0].get<std::string>()).filename(), "chart.png");
+    EXPECT_TRUE(m["files"].empty());
+}
+
+TEST_F(FileChangesTest, AFileSavedByItsNameAloneIsListedButNotUndone) {
+    NEEDS_SHELL();
+    const std::string python = BashTools::findPython().command;
+    if (python.empty()) GTEST_SKIP() << "needs Python";
+    const auto old = fs::file_time_type::clock::now() - std::chrono::hours(48);
+    fs::create_directories(work_ / "bakery");
+    for (const char* name : {"sales.csv", "bakery/photo.png"}) {
+        put(work_ / fs::u8path(name), "mine");
+        fs::last_write_time(work_ / fs::u8path(name), old);
+    }
+    const auto listed = [&](const json& m) {
+        std::set<std::string> names;
+        for (const auto& u : m["untracked"])
+            for (const auto& p : u["paths"]) names.insert(fs::u8path(p.get<std::string>()).filename().u8string());
+        return names;
+    };
+    const json ran = shell(python + " -c \"open('chart.png', 'w').write('x'); open('run.log', 'w').write('x'); "
+                                    "import os; os.rename('bakery/photo.png', 'photo.png')\"");
+    ASSERT_EQ(ran["exit_code"], 0) << ran.dump();
+    ASSERT_EQ(shell("cd bakery && " + python + " -c \"open('menu.html', 'w').write('x')\"")["exit_code"], 0);
+    const json m = finished();
+    EXPECT_EQ(listed(m), (std::set<std::string>{"chart.png", "menu.html"})) << m.dump(1);
+    EXPECT_TRUE(m["files"].empty()) << "undo would delete a file the command only moved: " << m["files"].dump(1);
+}
+
+TEST_F(FileChangesTest, AChartAScriptSavedInGaiasOwnFolderIsKept) {
+    // Both cmd.exe and POSIX shells support these commands.
+    const std::string python = BashTools::findPython().command;
+    if (python.empty()) GTEST_SKIP() << "needs Python";
+    const fs::path own = work_ / "scratch";
+    put(own / "plot.py", "open('chart.png', 'w').write('x')\nopen('notes.log', 'w').write('x')\n");
+    turn_->setOwnFolder(own.u8string());
+    ASSERT_EQ(shell("cd scratch && " + python + " plot.py")["exit_code"], 0);
+    // Inline code, in a folder only the unquoted cd names.
+    ASSERT_EQ(shell("cd scratch && " + python + " -c \"open('plan.pdf', 'w').write('x')\"")["exit_code"], 0);
+    turn_->finish("Here is your chart.");
+    const json m = json::parse(bytesOf(record() / "manifest.json"));
+    ASSERT_FALSE(entry(m, own / "chart.png").is_null()) << m.dump(1);
+    ASSERT_FALSE(entry(m, own / "plan.pdf").is_null()) << m.dump(1);
+    EXPECT_FALSE(entry(m, own / "chart.png").value("temporary", false)) << m.dump(1);
+    EXPECT_FALSE(entry(m, own / "plan.pdf").value("temporary", false)) << m.dump(1);
+    EXPECT_TRUE(entry(m, own / "notes.log").value("temporary", false)) << m.dump(1);
 }
 
 TEST_F(FileChangesTest, WorkingInAFolderDoesNotCopyIt) {

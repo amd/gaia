@@ -18,7 +18,7 @@ func TestARetiredModelMovesOnceAndSaysSo(t *testing.T) {
 	const old, next = "fireworks.deepseek-v4p1-flash", "fireworks.deepseek-v4p1-flash-1214"
 	saved := `{"default_model":"` + old + `","last_model":"` + old + `","last_provider":"fireworks",` +
 		`"run_profiles":{"cloud":{"chat":"` + old + `"},"local":{"chat":"Gemma"}},` +
-		`"context_sizes":{"` + old + `":65536},"keep":1}`
+		`"chat_sampling":{"` + old + `":{"temperature":0}},"context_sizes":{"` + old + `":65536},"keep":1}`
 	if err := os.WriteFile(path, []byte(saved), 0o600); err != nil {
 		t.Fatal(err)
 	}

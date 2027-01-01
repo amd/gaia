@@ -86,7 +86,7 @@ class FolderCheckResponse(WireModel):
 
 
 class OutputItem(WireModel):
-    """Something the chat produced, tied to the answer that made it."""
+    """A chat output or a file seen changing during a command."""
 
     id: str
     kind: Literal["file", "export", "image", "audio", "document", "memory", "schedule"]
@@ -99,10 +99,11 @@ class OutputItem(WireModel):
     state: Literal["present", "undone", "gone"]
     openable: bool
     revealable: bool
+    observed_only: bool = False
 
 
 class SessionOutputs(WireModel):
-    """Everything the chat produced, newest first."""
+    """Chat outputs and files seen during commands, newest first."""
 
     session_id: str
     items: List[OutputItem]
@@ -241,7 +242,7 @@ async def set_internet(
     response_model_exclude_unset=True,
 )
 async def get_outputs(session_id: str, db: ChatDatabase = Depends(get_db)):
-    """Everything the chat produced, newest first, each tied to its turn."""
+    """Chat outputs and files seen during commands, each tied to its turn."""
     _session(db, session_id)
     try:
         return await asyncio.to_thread(session_outputs.list_outputs, db, session_id)

@@ -8,7 +8,9 @@ import type { LogReadResponse, LogSourcesResponse, ModelServerInfo, SessionSearc
 import type { FileDiff, TurnChanges, UndoResult, UndoSettings } from '../types/changes';
 import type { PageElementWire } from '../../services/browser-pane/contract';
 import { getApiBase } from '../utils/apiBase';
+import { uploadName } from '../utils/markdown';
 import { log } from '../utils/logger';
+import { reportUnexpected } from '../utils/unexpectedErrors';
 import { noteBackendAnswer } from '../stores/uiAuthStore';
 import { chatDraftKey, clearSavedDraft } from '../utils/savedDraft';
 import { StreamDroppedError, StreamStalledError, StreamTimeoutError } from './apiErrors';
@@ -110,11 +112,13 @@ export async function downloadModel(
     modelName: string,
     force = false,
     loadAfter = false,
+    acknowledgeLowDisk = false,
 ): Promise<{ status: string; model: string }> {
     return apiFetch('POST', '/system/download-model', {
         model_name: modelName,
         force,
         load_after: loadAfter,
+        acknowledge_low_disk: acknowledgeLowDisk,
     });
 }
 
@@ -457,7 +461,7 @@ export function sendMessageStream(
         .then((res) => {
             headers.received();
             headers.connected();
-            return consumeSSEResponse(res, callbacks, t, { silentCloseIsError: true });
+            return consumeSSEResponse(res, callbacks, t, sessionId, { silentCloseIsError: true });
         })
         .catch((err) => {
             headers.received();
@@ -548,6 +552,7 @@ async function consumeSSEResponse(
     res: Response,
     callbacks: StreamCallbacks,
     t: ReturnType<typeof log.stream.time>,
+    sessionId: string,
     { silentCloseIsError = false }: { silentCloseIsError?: boolean } = {},
 ): Promise<void> {
     log.stream.info(`SSE connection opened -> HTTP ${res.status}`);
@@ -637,6 +642,7 @@ async function consumeSSEResponse(
                         } else if (event.type === 'error') {
                             log.stream.error(`Stream error event:`, event.content);
                             errorReceived = true;
+                            if (event.unexpected && event.content) reportUnexpected(event.content, sessionId);
                             callbacks.onError(new Error(event.content || 'Unknown error'));
                         } else if (event.type === 'mcp_status') {
                             // Settings reads the same report from GET /mcp/status; here it is only logged.
@@ -717,7 +723,7 @@ export function attachToRun(
                 callbacks.onDone({ type: 'done', content: '' } as StreamEvent);
                 return;
             }
-            return consumeSSEResponse(res, callbacks, t);
+            return consumeSSEResponse(res, callbacks, t, sessionId);
         })
         .catch((err) => {
             headers.received();
@@ -931,15 +937,26 @@ export async function getFileStatus(paths: string[]): Promise<{
     return apiFetch('POST', '/files/status', { paths });
 }
 
-/** Upload a file (image/document) to the server. */
-export async function uploadFile(file: File): Promise<{
+interface UploadedFile {
     filename: string;
     original_name: string;
     url: string;
     size: number;
     content_type: string;
     is_image: boolean;
-}> {
+}
+
+/** Without a link the file would be listed as ready but missing from the message. */
+function parseUpload(body: string): UploadedFile {
+    const data = JSON.parse(body);
+    if (typeof data?.url !== 'string' || !uploadName(data.url)) {
+        throw new SyntaxError('The upload response has no usable file link.');
+    }
+    return data;
+}
+
+/** Upload a file (image/document) to the server. */
+export async function uploadFile(file: File, signal?: AbortSignal): Promise<UploadedFile> {
     const url = `${getApiBase()}/files/upload`;
     const t = log.api.time();
     log.api.info(`POST ${url}`, { fileName: file.name, size: file.size });
@@ -951,6 +968,7 @@ export async function uploadFile(file: File): Promise<{
         method: 'POST',
         headers: UI_HEADER,
         body: formData,
+        signal,
     });
 
     if (!res.ok) {
@@ -959,17 +977,17 @@ export async function uploadFile(file: File): Promise<{
         throw uploadError(res.status, errorText);
     }
 
-    const data = await res.json();
+    const data = parseUpload(await res.text());
     log.api.timed(`POST ${url} -> ${res.status}`, t, data);
     return data;
 }
 
 /** Upload a recording, reporting progress: it can take minutes, and fetch cannot say. */
-export function uploadMedia(file: File, onProgress: (percent: number) => void, signal?: AbortSignal): ReturnType<typeof uploadFile> {
+export async function uploadMedia(file: File, onProgress: (percent: number) => void, signal?: AbortSignal): Promise<UploadedFile> {
     const url = `${getApiBase()}/files/upload-media?name=${encodeURIComponent(file.name)}`;
     log.api.info(`POST ${url}`, { fileName: file.name, size: file.size });
 
-    return new Promise((resolve, reject) => {
+    const body = await new Promise<string>((resolve, reject) => {
         const request = new XMLHttpRequest();
         request.open('POST', url);
         for (const [name, value] of Object.entries(UI_HEADER)) request.setRequestHeader(name, value);
@@ -981,7 +999,7 @@ export function uploadMedia(file: File, onProgress: (percent: number) => void, s
         signal?.addEventListener('abort', () => request.abort());
         request.onload = () => {
             if (request.status >= 200 && request.status < 300) {
-                resolve(JSON.parse(request.responseText));
+                resolve(request.responseText);
                 return;
             }
             log.api.error(`POST ${url} - HTTP ${request.status}`, { errorText: request.responseText });
@@ -990,6 +1008,8 @@ export function uploadMedia(file: File, onProgress: (percent: number) => void, s
         };
         request.send(file);
     });
+    // Parsing inside onload would leave the upload pending if the response is incomplete.
+    return parseUpload(body);
 }
 
 // -- File Search & Preview ----------------------------------------------------------

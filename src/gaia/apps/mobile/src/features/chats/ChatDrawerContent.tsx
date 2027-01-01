@@ -124,7 +124,7 @@ function Header({ onClose, onNewChat, onPcs }: { onClose: () => void; onNewChat?
     return (
         <Stack paddingX="lg" paddingY="sm">
             <Row gap="sm" accessibilityRole="header">
-                <Image source={gaiaRobot} accessible={false} style={{ width: 22, height: 22 }} />
+                <Image source={gaiaRobot} accessible={false} style={{ width: 24, height: 24 }} />
                 <Stack flex={1}>
                     <Text role="title" weight="semibold">{APP_NAME}</Text>
                 </Stack>

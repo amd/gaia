@@ -214,6 +214,132 @@ def test_no_index_is_still_not_an_error(repo, cache):
     assert "error" not in status
 
 
+@pytest.mark.parametrize(
+    "damage, reason",
+    [
+        ("missing-index", "vector index"),
+        ("missing-metadata", "metadata.json"),
+        ("truncated", "metadata.json"),
+        ("empty", "metadata.json"),
+        ("invalid-utf8", "metadata.json"),
+        ("non-object", "metadata.json"),
+        ("old-version", "version"),
+        ("null-chunks", "chunks"),
+        ("broken-row", "chunks"),
+        ("null-hashes", "file_hashes"),
+    ],
+)
+def test_an_incomplete_cache_reports_the_problem_and_rebuilds(
+    repo, cache, damage, reason
+):
+    built = _built(repo, cache)
+    expected = _sdk(repo, cache).search("uart")
+    assert expected
+    path = built._meta_path
+    if damage == "missing-index":
+        built._index_path.unlink()
+    elif damage == "missing-metadata":
+        path.unlink()
+    elif damage in {"old-version", "null-chunks", "broken-row", "null-hashes"}:
+        meta = json.loads(path.read_text(encoding="utf-8"))
+        if damage == "old-version":
+            meta["version"] -= 1
+        elif damage == "broken-row":
+            meta["chunks"][0] = None
+        elif damage == "null-hashes":
+            meta["file_hashes"] = None
+        else:
+            meta["chunks"] = None
+        path.write_text(json.dumps(meta), encoding="utf-8")
+    else:
+        path.write_bytes(
+            {
+                "truncated": b'{"version":',
+                "empty": b"",
+                "invalid-utf8": b"\xff",
+                "non-object": b"[]",
+            }[damage]
+        )
+
+    fresh = _sdk(repo, cache)
+    with pytest.raises(CodeIndexCacheError, match=reason) as failure:
+        fresh.search("uart")
+    status = fresh.get_status()
+    assert status["indexed"] is False
+    assert status["error"] == str(failure.value)
+    assert "Re-index" in status["error"]
+    assert "rebuild_index" in status["error"]
+
+    fresh.index_repository()
+    assert _sdk(repo, cache).search("uart") == expected
+
+
+@pytest.mark.parametrize(
+    "change", [{"file_path": None}, {"chunk_type": "other"}, {"missing": "content"}]
+)
+def test_invalid_chunk_records_report_a_cache_error(repo, cache, change):
+    sdk = _built(repo, cache)
+    meta = json.loads(sdk._meta_path.read_text(encoding="utf-8"))
+    chunk = meta["chunks"][0]
+    if "missing" in change:
+        del chunk[change["missing"]]
+    else:
+        chunk.update(change)
+    sdk._meta_path.write_text(json.dumps(meta), encoding="utf-8")
+
+    with pytest.raises(CodeIndexCacheError, match="invalid record"):
+        _sdk(repo, cache).search("uart")
+    fresh = _sdk(repo, cache)
+    fresh.index_repository()
+    assert fresh.search("uart")
+
+
+def test_older_caches_can_omit_optional_fields(repo, cache):
+    sdk = _built(repo, cache)
+    meta = json.loads(sdk._meta_path.read_text(encoding="utf-8"))
+    del meta["file_hashes"]
+    for chunk in meta["chunks"]:
+        del chunk["chunk_type"]
+    sdk._meta_path.write_text(json.dumps(meta), encoding="utf-8")
+
+    fresh = _sdk(repo, cache)
+    status = fresh.get_status()
+    assert status["indexed"] is True
+    assert status["code_chunks"] == status["total_chunks"] > 0
+    assert fresh.search("uart")
+
+
+@pytest.mark.parametrize("operation", ["read_text", "stat", "open"])
+def test_a_read_error_must_not_trigger_a_rebuild(repo, cache, monkeypatch, operation):
+    sdk = _built(repo, cache)
+    path = sdk._meta_path if operation == "read_text" else sdk._index_path
+    original = open if operation == "open" else getattr(pathlib.Path, operation)
+    before = (sdk._meta_path.read_bytes(), sdk._index_path.read_bytes())
+
+    def denied(target, *args, **kwargs):
+        if target == path:
+            raise PermissionError("cache file is busy")
+        return original(target, *args, **kwargs)
+
+    embedded = []
+    fresh = _sdk(repo, cache, embedded)
+    with monkeypatch.context() as patch:
+        if operation == "open":
+            # The stat and checksum succeeded. Opening the vectors now fails.
+            patch.setattr("gaia.utils.vector_index.open", denied, raising=False)
+        else:
+            patch.setattr(pathlib.Path, operation, denied)
+        message = fresh.get_status()["error"]
+        assert "cache file is busy" in message
+        assert "clear_index" not in message
+        with pytest.raises(RuntimeError, match="cache file is busy"):
+            fresh.search("uart")
+        with pytest.raises(RuntimeError, match="cache file is busy"):
+            fresh.index_repository()
+    assert not embedded
+    assert (sdk._meta_path.read_bytes(), sdk._index_path.read_bytes()) == before
+
+
 def test_status_and_search_agree(repo, cache):
     """Whatever get_status says, search must not contradict it."""
     sdk = _built(repo, cache)

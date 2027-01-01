@@ -54,6 +54,56 @@ def test_a_scripted_decline_beats_auto_approve():
     assert any(e["type"] == "tool_confirm_denied" for e in _events(handler))
 
 
+def test_a_limited_script_declines_once_then_auto_approve_answers():
+    """Deny, then change your mind (#8851): the re-ask is not declined again.
+
+    ``insists_on_asking`` is only a predicate (a skill grant must not bypass
+    the first prompt); it must not spend the one decline.
+    """
+    scripted_user.set_declined_commands(["pytest"], decline_times=1)
+    handler = _auto_approving_handler()
+    call = {"command": "python -m pytest -q"}
+
+    assert handler.insists_on_asking("run_shell_command", call)
+    assert handler.insists_on_asking("run_shell_command", call)
+    assert handler.confirm_tool_execution("run_shell_command", call) is False
+    # Spent commands leave the relayed list, so a native sidecar stops
+    # forcing the prompt and pre-approval answers the re-ask (#8851 review).
+    assert scripted_user.active()
+    assert scripted_user.declined_commands() == []
+    assert not handler.insists_on_asking("run_shell_command", call)
+    assert handler.confirm_tool_execution("run_shell_command", call) is True
+    assert handler.confirm_tool_execution("run_shell_command", call) is True
+
+
+def test_an_unlimited_script_declines_every_time():
+    scripted_user.set_declined_commands(["pytest"])
+    handler = _auto_approving_handler()
+    call = {"command": "pytest -q"}
+
+    assert handler.confirm_tool_execution("run_shell_command", call) is False
+    assert handler.confirm_tool_execution("run_shell_command", call) is False
+
+
+def test_a_limit_counts_each_named_command():
+    scripted_user.set_declined_commands(["pytest", "git push"], decline_times=1)
+    handler = _auto_approving_handler()
+    pytest_call = {"command": "pytest -q"}
+    push_call = {"command": "git push origin main"}
+
+    assert handler.confirm_tool_execution("run_shell_command", pytest_call) is False
+    assert handler.confirm_tool_execution("run_shell_command", push_call) is False
+    assert handler.confirm_tool_execution("run_shell_command", pytest_call) is True
+    assert handler.confirm_tool_execution("run_shell_command", push_call) is True
+
+
+@pytest.mark.parametrize("times", [0, -1, True, "1", 1.5])
+def test_a_limit_must_be_a_positive_count(times):
+    with pytest.raises(ValueError, match="decline_commands_times"):
+        scripted_user.set_declined_commands(["pytest"], decline_times=times)
+    assert not scripted_user.active()
+
+
 def test_other_calls_are_untouched():
     scripted_user.set_declined_commands(["pytest"])
     handler = _auto_approving_handler()
@@ -142,6 +192,30 @@ class TestTheEndpoint:
         assert resp.status_code == 200
         assert not scripted_user.active()
 
+    def test_a_limit_set_by_the_endpoint_declines_once(self, ui_client, monkeypatch):
+        monkeypatch.setenv(scripted_user.ENV_VAR, "1")
+        resp = ui_client.post(
+            "/api/eval/scripted-user",
+            json={"decline_commands": ["pytest"], "decline_commands_times": 1},
+            headers=_UI,
+        )
+        assert resp.status_code == 200
+
+        handler = _auto_approving_handler()
+        call = {"command": "pytest -q"}
+        assert handler.confirm_tool_execution("run_shell_command", call) is False
+        assert handler.confirm_tool_execution("run_shell_command", call) is True
+
+    def test_an_invalid_limit_is_refused(self, ui_client, monkeypatch):
+        monkeypatch.setenv(scripted_user.ENV_VAR, "1")
+        resp = ui_client.post(
+            "/api/eval/scripted-user",
+            json={"decline_commands": ["pytest"], "decline_commands_times": 0},
+            headers=_UI,
+        )
+        assert resp.status_code == 422
+        assert not scripted_user.active()
+
 
 class TestTheRunner:
     _SCENARIO = {
@@ -153,7 +227,9 @@ class TestTheRunner:
         calls = []
         with (
             patch.object(
-                runner, "_set_scripted_user", side_effect=lambda url, c: calls.append(c)
+                runner,
+                "_set_scripted_user",
+                side_effect=lambda url, c, *a: calls.append((c, a[0] if a else None)),
             ),
             patch.object(
                 runner, "run_scenario_subprocess", return_value={"status": "PASS"}
@@ -163,7 +239,30 @@ class TestTheRunner:
                 "p", self._SCENARIO, "d", "http://x", "m", "1", 10
             )
         assert result == {"status": "PASS"}
-        assert calls == [["pytest"], []]
+        assert calls == [(["pytest"], None), ([], None)]
+
+    def test_a_limit_is_passed_to_the_backend(self):
+        scenario = {
+            "id": "s",
+            "setup": {
+                "index_documents": [],
+                "decline_commands": ["pytest"],
+                "decline_commands_times": 1,
+            },
+        }
+        calls = []
+        with (
+            patch.object(
+                runner,
+                "_set_scripted_user",
+                side_effect=lambda url, c, *a: calls.append((c, a[0] if a else None)),
+            ),
+            patch.object(
+                runner, "run_scenario_subprocess", return_value={"status": "PASS"}
+            ),
+        ):
+            runner.run_scripted_scenario("p", scenario, "d", "http://x", "m", "1", 10)
+        assert calls == [(["pytest"], 1), ([], None)]
 
     def test_a_backend_that_refuses_errors_the_scenario_loudly(self):
         with (
@@ -203,3 +302,238 @@ class TestTheRunner:
         }
         with pytest.raises(ValueError, match="decline_commands"):
             runner.validate_scenario(tmp_path / "s.yaml", data)
+
+    @pytest.mark.parametrize("times", [0, -1, True, "once"])
+    def test_validation_rejects_a_malformed_limit(self, tmp_path, times):
+        data = {
+            "id": "s",
+            "category": "c",
+            "persona": "power_user",
+            "setup": {
+                "index_documents": [],
+                "decline_commands": ["pytest"],
+                "decline_commands_times": times,
+            },
+            "turns": [{"turn": 1, "objective": "o", "success_criteria": "x"}],
+        }
+        with pytest.raises(ValueError, match="decline_commands_times"):
+            runner.validate_scenario(tmp_path / "s.yaml", data)
+
+    def test_validation_rejects_a_limit_without_commands(self, tmp_path):
+        data = {
+            "id": "s",
+            "category": "c",
+            "persona": "power_user",
+            "setup": {"index_documents": [], "decline_commands_times": 1},
+            "turns": [{"turn": 1, "objective": "o", "success_criteria": "x"}],
+        }
+        with pytest.raises(ValueError, match="decline_commands_times"):
+            runner.validate_scenario(tmp_path / "s.yaml", data)
+
+
+# ── The relayed (native gaiacpp) path (#8851) ────────────────────────────────
+#
+# The native agent never calls the in-process handler above; it emits
+# needs_confirmation and the relay answers it. The scripted no must be
+# spent there: once when limited, then the re-ask is approved.
+
+
+class _Verdict:
+    def __init__(self, allow):
+        self.allow = allow
+
+    def prompt_fields(self):
+        return {}
+
+
+class _RelayHandler:
+    """Just enough handler for relay._dispatch_one's confirmation branch."""
+
+    def __init__(self, auto_allow=False):
+        self.events = []
+        self.decisions = []
+        self.pending = None
+        self.auto_verdict = lambda tool, args, risk, truncated=False: (
+            _Verdict(auto_allow) if auto_allow else None
+        )
+
+    def _emit(self, event):
+        self.events.append(event)
+
+    def set_relay_confirmation(self, confirm_id, *args, **kwargs):
+        self.pending = confirm_id
+
+    def set_relay_question(self, request_id):
+        pass
+
+    def resolve_relay_confirmation(self, approved, confirm_id, **kwargs):
+        if not confirm_id or confirm_id != self.pending:
+            return False
+        self.pending = None
+        self.decisions.append(approved)
+        return True
+
+    def allow_relay_without_asking(self, confirm_id):
+        return False
+
+    def note_auto_ran(self, tool, args):
+        pass
+
+
+def _confirmation(confirm_id, command):
+    return {
+        "type": "needs_confirmation",
+        "confirm_id": confirm_id,
+        "action": "bash_execute",
+        "summary": f"Run: {command}",
+        "args": {"command": command},
+    }
+
+
+class TestTheRelay:
+    def test_one_scripted_denial_then_the_reask_is_approved(self):
+        from gaia.ui.sidecar.profiles import GAIA_PROFILE
+        from gaia.ui.sidecar.relay import _dispatch_one
+
+        scripted_user.set_declined_commands(["gh issue comment"], decline_times=1)
+        handler = _RelayHandler(auto_allow=True)
+        command = "gh issue comment 142 --repo acme-labs/widgetworks --body x"
+
+        _dispatch_one(
+            handler,
+            _confirmation("c1", command),
+            GAIA_PROFILE,
+            answers_confirmations=True,
+        )
+        _dispatch_one(
+            handler,
+            _confirmation("c2", command),
+            GAIA_PROFILE,
+            answers_confirmations=True,
+        )
+
+        assert handler.decisions == [False, True]
+        denied = [e for e in handler.events if e["type"] == "tool_confirm_denied"]
+        assert len(denied) == 1
+        assert denied[0]["reason"] == "scripted_user"
+        # The first prompt was answered without ever showing a card.
+        requests = [e for e in handler.events if e["type"] == "permission_request"]
+        assert requests == []
+
+    def test_an_unlimited_script_declines_every_relayed_prompt(self):
+        from gaia.ui.sidecar.profiles import GAIA_PROFILE
+        from gaia.ui.sidecar.relay import _dispatch_one
+
+        scripted_user.set_declined_commands(["gh issue comment"])
+        handler = _RelayHandler(auto_allow=True)
+        command = "gh issue comment 142 --repo acme-labs/widgetworks --body x"
+
+        for confirm_id in ("c1", "c2"):
+            _dispatch_one(
+                handler,
+                _confirmation(confirm_id, command),
+                GAIA_PROFILE,
+                answers_confirmations=True,
+            )
+
+        assert handler.decisions == [False, False]
+
+    def test_relay_query_sends_the_script_to_the_sidecar(self):
+        import threading
+
+        from gaia.ui.sidecar.profiles import GAIA_PROFILE
+        from gaia.ui.sidecar.relay import relay_query
+
+        sent = {}
+
+        class _Proxy:
+            agent_id = GAIA_PROFILE.agent_id
+
+            def query_stream(self, body, **kwargs):
+                sent.update(body)
+                return iter([{"type": "final", "answer": "ok"}])
+
+        class _Handler:
+            def __init__(self):
+                self.cancelled = threading.Event()
+                self.events = []
+
+            def _emit(self, event):
+                self.events.append(event)
+
+            def set_relay_confirmation(self, confirm_id, *args, **kwargs):
+                pass
+
+            def set_relay_question(self, request_id):
+                pass
+
+            def record_tool_started(self, tool_name):
+                pass
+
+            def record_tool_args(self, args):
+                pass
+
+            def record_tool_result(self, data, success):
+                pass
+
+        relay_query(
+            _Handler(),
+            _Proxy(),
+            query="q",
+            context=[],
+            profile=GAIA_PROFILE,
+            scripted_declines=["gh issue comment"],
+        )
+
+        assert sent["scripted_declines"] == ["gh issue comment"]
+
+    def test_shared_decline_matching_fixture(self):
+        import json
+        from pathlib import Path
+
+        from gaia.ui import scripted_user
+
+        fixture = (
+            Path(__file__).resolve().parents[4]
+            / "tests"
+            / "fixtures"
+            / "scripted_decline_cases.json"
+        )
+        cases = json.loads(fixture.read_text(encoding="utf-8"))
+        for case in cases:
+            scripted_user.set_declined_commands([case["entry"]], decline_times=1)
+            got = scripted_user.declines(
+                "run_shell_command", {"command": case["command"]}
+            )
+            assert got is case["matches"], case
+
+    def test_the_relayed_list_follows_the_capability(self):
+        from gaia.daemon.sidecars.errors import SidecarError
+        from gaia.ui._chat_helpers import _relayed_scripted_declines
+
+        class _Proxy:
+            def __init__(self, capabilities):
+                self._capabilities = capabilities
+                self.asked = 0
+
+            def capabilities(self):
+                self.asked += 1
+                return self._capabilities
+
+        scripted_user.set_declined_commands(["pytest"], decline_times=1)
+        native = _Proxy({"scripted_declines": True})
+        assert _relayed_scripted_declines(native) == ["pytest"]
+
+        # A separately running agent that does not advertise support gets a
+        # clear error when a non-empty script is requested.
+        with pytest.raises(SidecarError, match="scripted_declines is set"):
+            _relayed_scripted_declines(_Proxy({}))
+
+        # Clearing the script means the field is omitted; the sidecar clears on
+        # a missing field, so no capability lookup is needed.
+        scripted_user.set_declined_commands([])
+        assert _relayed_scripted_declines(native) is None
+        assert native.asked == 1
+
+        # Ordinary turns with no active script also omit the field.
+        assert _relayed_scripted_declines(_Proxy({})) is None

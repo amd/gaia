@@ -388,6 +388,10 @@ def _sweep_legacy_slot_no_read(username: str, *, keyring_mod=None) -> None:
             pass
         return
 
+    # The null backend never reports an absent entry, so the loop below would not end.
+    if store.no_credential_store():
+        return
+
     from gaia.connectors import keyring_access
 
     try:

@@ -309,7 +309,10 @@ export function activeHardware(usage: ResourceUsage): TileKind[] {
     for (const net of usage.networks ?? []) {
         if (busy(net.recv_history, 1e6) || busy(net.send_history, 1e6)) kinds.add('network');
     }
-    if (usage.temperature?.throttled) kinds.add('temp');
+    // A board sensor may be the only reading, with no throttle signal to reveal it.
+    const heat = usage.temperature;
+    const showOnLoad = heat?.celsius != null && (heat.source === 'cpu' || heat.throttled == null);
+    if (heat?.throttled || (showOnLoad && usage.cpu && busy(usage.cpu.history, 20))) kinds.add('temp');
     return [...kinds];
 }
 

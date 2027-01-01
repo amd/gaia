@@ -51,6 +51,9 @@ test('document pane', async ({ page }) => {
     await open(page, `#${ANSWER_SESSION}`, withDocument);
     await page.locator('.doc-card').click();
     await expect(page.locator('.document-pane').getByRole('heading', { name: 'Action items from Aug 28' })).toBeVisible();
+    // The card reads the file a moment after it appears.
+    await expect(page.locator('.doc-card .doc-page-title')).toBeVisible();
+    await page.locator('.doc-card').evaluate((card) => card.scrollIntoView({ block: 'end' }));
     await shot(page, 'document-pane');
 });
 
@@ -96,6 +99,7 @@ test('documents', async ({ page }) => {
 
 test('scheduled tasks', async ({ page }) => {
     await open(page);
+    await page.getByRole('button', { name: 'More tools' }).click();
     await page.getByRole('button', { name: 'Scheduled' }).click();
     await expect(page.getByText('Morning brief')).toBeVisible();
     await shot(page, 'scheduled-tasks');
@@ -163,6 +167,7 @@ test('tour video', async ({ browser }, info) => {
     await pause(2500);
     await page.keyboard.press('Escape');
 
+    await page.getByRole('button', { name: 'More tools' }).click();
     await nav.getByRole('button', { name: 'Scheduled', exact: true }).click();
     await expect(page.getByText('Morning brief')).toBeVisible();
     await pause(2500);

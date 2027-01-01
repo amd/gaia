@@ -95,6 +95,26 @@ def test_it_no_ops_rather_than_failing_when_no_skill_changed(gate):
     assert conditioned, "expensive steps must be gated on a skill having changed"
 
 
+def test_changed_starter_skills_are_checked_before_release(gate):
+    step = next(
+        s for s in gate["steps"] if "check_starter_versions" in s.get("run", "")
+    )
+    assert "github.event_name == 'pull_request'" in step["if"]
+    assert "steps.detect.outputs.starter_versions" in step["if"]
+    assert "github.event.pull_request.base.sha" in step["env"]["BASE_SHA"]
+    assert not step.get("continue-on-error")
+
+
+def test_deleted_starter_manifests_trigger_version_checks_without_an_audit(gate):
+    steps = {s.get("name"): s for s in gate["steps"]}
+    detection = steps["Detect changed skill directories"]["run"]
+    assert "--no-renames" in detection and "hub/skills/*/SKILL.md" in detection
+    assert "starter_versions=true" in detection
+    for name in ("Install uv", "Install GAIA"):
+        assert "steps.detect.outputs.starter_versions" in steps[name]["if"]
+    assert "starter_versions" not in steps["Audit each changed skill"]["if"]
+
+
 # ----------------------------------------------------------------------
 # It must actually gate
 # ----------------------------------------------------------------------

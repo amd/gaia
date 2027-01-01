@@ -4,16 +4,18 @@
       "version": "0.28.3",
       "url": "https://amd-gaia.ai/docs/releases/v0.28.3",
       "new": [
-        "One agent across clients",
-        "Native sessions from Python",
-        "The line under an answer says what GAIA did for you"
+        "Send feedback from the app",
+        "Set thinking and sampling for each local model",
+        "Unfinished messages stay with their chat",
+        "Every answer says what GAIA did for you",
+        "Undo a deleted memory, goal or message"
       ],
       "fixed": [
-        "Compatible installs",
-        "Equations in Word files are read",
-        "Cleared results no longer keep a digest on long reading jobs"
+        "GAIA won't write to files you rule out",
+        "Forgotten facts stay out of past-chat search",
+        "An unsent message survives a crash"
       ],
-      "more": 7
+      "more": 110
     },
     {
       "version": "0.28.2",

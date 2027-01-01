@@ -7,9 +7,8 @@
 #
 # The installers (.pkg/.deb/.rpm and the one Windows setup) are not built here
 # on a tag: publish.yml builds and attaches them to the GitHub release for every
-# tag, with no approval, so they never wait on this workflow's. A by-hand
-# dispatch still builds and attaches them, as a fallback for a release whose
-# publish.yml run cannot be re-run.
+# tag. A manual run can rebuild installers for a published final. Before
+# publication, it builds only the terminal binaries that the agent needs.
 #
 # Installers are not uploaded to R2: install.sh / install.ps1 and the website
 # take everything from the GitHub release, so an R2 copy would have no reader.
@@ -139,35 +138,35 @@ jobs:
           echo "core release : ${CORE}  (min_gaia_version gate only)"
           echo "terminal-hub : ${TUI_V} -> agents/terminal-hub/${TUI_V}/ (raw binaries)"
 
-      # A dispatch can run before the final tag exists (the release skill does
-      # this to publish terminal-hub first), so the Windows setup has no
-      # desktop app release to embed yet. Look once, never wait.
+      # A missing release is expected before the final tag. An API failure is not.
       - name: Check for the GitHub release
         id: release
+        if: github.event_name == 'workflow_dispatch'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: v${{ steps.v.outputs.tui_version }}
         run: |
           set -euo pipefail
-          if [ "${{ github.event_name }}" != "workflow_dispatch" ]; then
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json tagName >/dev/null 2>&1; then
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-            echo "✓ release ${TAG} exists"
-          else
-            echo "exists=false" >> "$GITHUB_OUTPUT"
-            echo "No release ${TAG} yet; the Windows setup will be skipped."
-          fi
+          exists=$(gh api graphql \
+            -f owner="${GITHUB_REPOSITORY%/*}" -f repo="${GITHUB_REPOSITORY#*/}" -f tag="${TAG}" \
+            -f query='query($owner:String!, $repo:String!, $tag:String!) {
+              repository(owner:$owner, name:$repo) {
+                release(tagName:$tag) { isDraft isPrerelease }
+              }
+            }' --jq '(.data.repository // error("Repository lookup failed")) |
+              .release | . != null and (.isDraft or .isPrerelease | not)')
+          case "${exists}" in
+            true|false) echo "exists=${exists}" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::Unexpected release status for ${TAG}"; exit 1 ;;
+          esac
 
-      - name: Note the skipped Windows setup
+      - name: Note the skipped installers
         if: >-
           github.event_name == 'workflow_dispatch' &&
           steps.release.outputs.exists != 'true'
         run: |
-          echo "Skipped the Windows setup: there is no GitHub release v${{ steps.v.outputs.tui_version }} yet." >> "$GITHUB_STEP_SUMMARY"
+          echo "No published final release for v${{ steps.v.outputs.tui_version }} yet. Building the six terminal binaries and skipping the Windows, macOS and Linux installers." >> "$GITHUB_STEP_SUMMARY"
 
       # A manifest can agree with the tag and STILL be a lie: the terminal hub
       # needs daemon host API v1.1, which released 0.22.0 does not serve.
@@ -345,10 +344,7 @@ jobs:
   # lock pins them. The two outputs are what let the jobs below tell those cases
   # apart.
   #
-  # The macOS and Linux installers are built only on a dispatch: on a tag,
-  # publish.yml builds and attaches them. A dispatch builds no gaiacpp, so its
-  # packages take the one published on the v<version> release, verified against
-  # that release's checksums; a version with no such release fails there.
+  # Rebuilding installers needs the published engine. The six hub binaries do not.
   tui:
     name: TUI
     needs: version
@@ -357,7 +353,7 @@ jobs:
     with:
       version: ${{ needs.version.outputs.tui_version }}
       sidecar: pinned
-      installers: ${{ github.event_name == 'workflow_dispatch' }}
+      installers: ${{ github.event_name == 'workflow_dispatch' && needs.version.outputs.release_exists == 'true' }}
       gaiacpp: release
       gaiacpp_tag: v${{ needs.version.outputs.tui_version }}
 
@@ -522,6 +518,7 @@ jobs:
       !cancelled()
       && github.event_name == 'workflow_dispatch'
       && needs.version.result == 'success'
+      && needs.version.outputs.release_exists == 'true'
       && (needs.tui.outputs.installers_ok == 'true' || needs.windows-setup.outputs.ok == 'true')
     runs-on: ubuntu-latest
     # The installers are about 1.6 GB together.
@@ -587,8 +584,7 @@ jobs:
           cat dist/gaia-installers-SHA256SUMS.txt
           ls -l "${files[@]}"
 
-      # Looks once, never waits: run before the release exists (a dry run, or
-      # ahead of the tag), there is nothing to attach to yet.
+      # Stop if the previously published release disappeared during the build.
       - name: Find the GitHub release
         id: release
         env:
@@ -596,13 +592,13 @@ jobs:
           TAG: v${{ needs.version.outputs.tui_version }}
         run: |
           set -euo pipefail
-          if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json tagName >/dev/null 2>&1; then
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-            echo "✓ release ${TAG} exists"
-          else
-            echo "exists=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::there is no GitHub release ${TAG} yet, so no installer is attached. publish.yml creates it on the tag and attaches the installers itself."
+          published=$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" \
+            --json isDraft,isPrerelease --jq '(.isDraft or .isPrerelease) | not')
+          if [ "${published}" != "true" ]; then
+            echo "::error::Release ${TAG} is no longer a published final. No installers attached."
+            exit 1
           fi
+          echo "exists=true" >> "$GITHUB_OUTPUT"
 
       - name: Attach the installers and their checksums
         if: needs.version.outputs.dry_run == 'false' && steps.release.outputs.exists == 'true'

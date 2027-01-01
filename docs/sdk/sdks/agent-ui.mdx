@@ -769,14 +769,15 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
   </Accordion>
 
   <Accordion title="POST /api/system/download-model">
-    Trigger downloading a model via the Lemonade server. Returns `202` immediately; the download proceeds in the background. Poll `GET /api/system/status` to detect when the model becomes available. Downloads leave the active model unchanged by default. Set `force` to `true` to re-download even if the file already exists (repairs corrupted or incomplete downloads).
+    Request a model from the Lemonade server. After checking the model drive, the server returns `202` and downloads the model in the background. Poll `GET /api/system/status` to detect when the model becomes available. Downloads leave the active model unchanged by default. Set `force` to `true` to re-download even if the file already exists (repairs corrupted or incomplete downloads).
 
     **Request:**
     ```json
     {
       "model_name": "Qwen4-35B-A3B-GGUF",
       "force": false,
-      "load_after": false
+      "load_after": false,
+      "acknowledge_low_disk": false
     }
     ```
 
@@ -784,6 +785,7 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
     |-------|------|----------|-------------|
     | `model_name` | string | Yes | Name of the model to download. |
     | `force` | boolean | No | Re-download even if the model already exists. Defaults to `false`. |
+    | `acknowledge_low_disk` | boolean | No | Set to `true` only after the user confirms this model's warning. Defaults to `false`. |
     | `load_after` | boolean | No | Load the model after the download completes, at the same window `load-model` defaults to. Skipped while a chat is answering. Defaults to `false`. |
 
     **Response (202):**
@@ -793,6 +795,15 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
       "model": "Qwen4-35B-A3B-GGUF"
     }
     ```
+
+    **Response (409)** with `detail.code` set to `low_disk` means the download
+    would leave less than 10 GB on the model drive. No download has started.
+    Show the requested model name and `need_gb`, `free_gb`, `free_up_gb`, `reserve_gb` and
+    `path` from the response. Resend the same request with
+    `acknowledge_low_disk` set to `true` if the user agrees. Ask separately
+    for the next model. A resumed download counts the missing bytes. A forced
+    download counts the whole model. No estimate is available when the size
+    or free space is unknown.
 
     **Response (400):** the model cannot be pulled — it is hosted on a gateway (no weights to download), it is a `user.` model GAIA has no checkpoint and recipe for and Lemonade doesn't list either, or Lemonade's model list couldn't be read to check such a model (`detail` asks the user to try again). A `user.` model Lemonade already lists is pulled by name instead. `detail` says which case applies, and for an unknown model tells the user to add it from its Hugging Face link: **Settings > Models > Model provider > Add a model from Hugging Face** in the Agent UI, or `/provider` → **Local** → `ctrl+a` in the terminal app. The Agent UI shows `detail` next to the Download button that was pressed.
   </Accordion>
@@ -1768,7 +1779,7 @@ Deleting a chat deletes its copies.
     (index it with `index-folder`); 400 for a file type GAIA doesn't index; 404
     for a missing file inside an allowed root; 403 for any path outside the
     allowed roots, whether or not it exists, and for files that hold
-    credentials or keys (the same files the agent's read tools refuse).
+    credentials or keys (the same files whose values the agent's read tools never show).
   </Accordion>
 
   <Accordion title="DELETE /api/documents/{doc_id}">
@@ -1908,7 +1919,7 @@ Deleting a chat deletes its copies.
     Return a preview (first N bytes / first N lines) of a text file. **403**
     for files that hold credentials or keys (`.env`, `id_rsa`, `*.pem` and
     `*.key` files, the Agent UI token, files in `~/.ssh` or `~/.aws`, and so
-    on), the same files the agent's read tools refuse.
+    on), the same files whose values the agent's read tools never show.
   </Accordion>
 
   <Accordion title="GET /api/media/{kind}/{name}">
@@ -2595,7 +2606,11 @@ one else's:
     Scripts a user who declines the shell commands in `decline_commands` and
     answers no questions, so `gaia eval agent` can score what the agent does
     after a "no". An empty list turns it off. The runner sets it from a
-    scenario's `setup.decline_commands` and clears it afterwards.
+    scenario's `setup.decline_commands` and clears it afterwards. The optional
+    `decline_commands_times` (a positive integer, 422 otherwise) caps how many
+    times each named command is declined; leaving it out declines every time,
+    so `1` denies a call once and lets a later re-ask reach the normal
+    approval path.
   </Accordion>
 </AccordionGroup>
 
@@ -3055,6 +3070,12 @@ The Memory endpoints expose the agent's persistent knowledge system. See the [Me
   </Accordion>
 
   <Accordion title="DELETE /api/memory/all">
+    To require the exact count the user confirmed, pass the
+    unfiltered `knowledge.total` from `GET /api/memory/stats` as the optional
+    `expected_count` query parameter. If the count changes, the server deletes
+    nothing and returns 409 with `detail.status` set to `memory_count_changed`.
+    Ask the user to confirm `detail.current_count` before trying again.
+
     Permanently delete all knowledge, tool history, and conversation data,
     then scrub the deleted text from the database file. Irreversible. Learned
     procedures and approved skill changes stay. The vectors of the requests
@@ -3654,7 +3675,7 @@ plan and make one set of choices.
     apps on PCs that share RAM. A model with `fits=true` and `tight=true`
     fits in the pool but exceeds this budget. An NPU model uses its own
     pool. The plan also reports
-    `disk` (`path`, `free_gb`, `source`), `disk_warning`, and `skipped_models`.
+    `disk` (`path`, `free_gb`, `reserve_gb`, `source`), `disk_warning`, and `skipped_models`.
     `npu` says whether this PC has an NPU (`present`), whether a model can run
     on it now (`ready`), and what stops it (`problems`, each `code`, `title`,
     `fix` and `params`); while it isn't ready, the NPU model's `fit_code` is
@@ -3715,7 +3736,8 @@ plan and make one set of choices.
   <Accordion title="GET /api/setup/needs/{job}">
     Whether a job needs a model that isn't on this PC. `job` is `chat`, `vision`,
     `embedding`, `speech`, `voice` or `image_creation`. Returns `{"job",
-    "needed", "model": {"id", "name", "size_gb", "source"}, "disk_free_gb"}`.
+    "needed", "model": {"id", "name", "size_gb", "source"}, "disk_free_gb",
+    "disk_reserve_gb"}`.
     `needed` is false when the model is here, chat runs in the cloud, or the
     model server isn't answering. **422** for any other `job`.
   </Accordion>
@@ -3746,7 +3768,7 @@ plan and make one set of choices.
     `{"model_id": "...", "acknowledge_low_disk": false, "keep_trying":
     false}`. Takes it off `skipped_models`; Lemonade resumes a partial file.
     Follow it with `/api/setup/status`. **202** when started. **409** with a
-    `low_disk` `detail` (below) when the drive is too small, or when setup or
+    `low_disk` `detail` (below) when it would leave too little free disk space, or when setup or
     that model is already downloading. **422** for a model neither GAIA nor
     the server knows; **503** when the model server isn't running yet.
   </Accordion>
@@ -3776,10 +3798,11 @@ plan and make one set of choices.
     before anything downloads; it takes no `extra_models` and skips the disk
     check, and its status carries `server_only: true`. **409** when setup
     is already running. **409** with `detail` `{"code": "low_disk", "message",
-    "need_gb", "free_gb", "free_up_gb", "path", "drop", "acknowledge":
-    "acknowledge_low_disk"}` when the selected models need more disk than is
-    free; `drop` names the one model whose skip makes it fit, when there is
-    one. Send it again with `acknowledge_low_disk` to download anyway.
+    "need_gb", "free_gb", "free_up_gb", "reserve_gb", "path", "drop", "acknowledge":
+    "acknowledge_low_disk"}` when downloading the selected models would
+    leave less than the plan's `disk.reserve_gb` (10) free. `free_up_gb` is what
+    to free to keep that much, and `drop` names the one model whose skip is
+    enough, when there is one. Send it again with `acknowledge_low_disk` to download anyway.
   </Accordion>
 
   <Accordion title="GET /api/setup/status">
@@ -4048,10 +4071,15 @@ credential store (the slot the TUI uses). A key is never echoed back or logged.
     `auth_header_prefix` (default `Authorization` / `Bearer `; an empty prefix
     sends the bare key). GAIA saves the provider in `config.json`'s
     `cloud_providers`, registers it in Lemonade, and connects with the key; it is
-    kept only if the key lists chat models, otherwise everything is taken back.
+    kept only if the key lists chat models, otherwise everything the add created
+    is taken back. A blank `api_key` uses the key Lemonade already has for the
+    provider; GAIA then sends and stores no key, and drops an old saved one.
     Returns the provider's view with `custom: true`. **409** under Local only, for
-    a name already in the list, or on the user's own Lemonade; **422** for a bad
-    address or header; **403** over the mobile tunnel.
+    a name already in the list, on the user's own Lemonade, when Lemonade has the
+    provider at another address or with another key header, or when a key is
+    pasted for one it already has a key for; **422** for a bad address or header,
+    or a blank key when Lemonade has none; **401** when the key lists no models;
+    **403** over the mobile tunnel; **503** when an old saved key can't be removed.
   </Accordion>
 
   <Accordion title="DELETE /api/providers/{provider}">
@@ -4094,11 +4122,12 @@ credential store (the slot the TUI uses). A key is never echoed back or logged.
     Ask a connected cloud provider for its model list again, so a newly
     released model shows without restarting GAIA. GAIA hands Lemonade the
     saved key again and returns the same body as
-    `GET /api/providers/{provider}/models`. On a Lemonade the user runs, it
-    re-reads the list without sending a key; while Fireworks is on its known
+    `GET /api/providers/{provider}/models`. On a Lemonade the user runs, or when
+    only Lemonade has the key, it sends no key and returns the models Lemonade
+    already found; while Fireworks is on its known
     models list it returns that list as is. **422** for `local`; **409** in
-    local-only mode, with no saved key, or while the OS asks to open the key
-    store; **423** when the key store is locked; **502** when the provider
+    local-only mode, with no key in GAIA or Lemonade, or while the OS asks to open
+    the key store; **423** when the key store is locked; **502** when the provider
     returns no models, so a list that is down never replaces a working one.
   </Accordion>
 
@@ -4114,7 +4143,11 @@ credential store (the slot the TUI uses). A key is never echoed back or logged.
     and for a model that passes its `model_id`, `display_name`, `checkpoint`,
     `size_gb`, `architecture` and `llamacpp_version`. The architecture is
     checked against the llama.cpp release Lemonade reports for the backend
-    GAIA uses.
+    GAIA uses. When Hugging Face's repo metadata omits the chat template,
+    architecture or context length, the missing values are read from the chosen
+    file's GGUF header. If that header can't be read, `chat` fails with the reason
+    when the template or architecture is missing. A context length that can't be
+    found only adds a warning, and `context_length` is null.
   </Accordion>
 
   <Accordion title="POST /api/providers/local/custom">
@@ -4182,21 +4215,25 @@ credential store (the slot the TUI uses). A key is never echoed back or logged.
   </Accordion>
 
   <Accordion title="GET /api/providers/local/thinking">
-    The thinking levels a local model (the `model` query parameter) may be set
-    to: `options`, only the levels GAIA tested it at (empty when it offers no
-    choice), and the `chosen` one (or `null` for the model's own default).
-    `stale` is a saved level the model no longer lists: chat with it is
-    refused until a PUT resets it. **422** for a cloud model.
+    Pass the local model ID in `model`. The response includes `options`,
+    `chosen` (null for Automatic), `stale` (a saved level no longer offered),
+    `sampling` (explicit overrides) and `defaults` (known model card values).
+    Loaded models can report their own levels through Lemonade. Otherwise
+    GAIA offers registered levels or the template switch. Cloud models return **422**.
   </Accordion>
 
   <Accordion title="PUT /api/providers/local/thinking">
-    Remember a thinking level for a model in `~/.gaia/config.json`
-    (`thinking_levels`). Body: `{"model", "level"}`, with `level: null` for
-    Automatic. Nothing reloads: from the next message on, every chat request
-    to that model carries it as `reasoning_effort`, from either harness and
-    from the terminal UI too. **422**
-    for a level the model doesn't list, or for a cloud model (nothing is saved
-    then).
+    Send `model` and one of the following fields. The response matches GET.
+    Changes persist in `~/.gaia/config.json` and apply on the next chat turn.
+
+    - `level` selects a listed option. Use null for Automatic.
+    - `sampling` replaces the numeric overrides for that model. Accepted keys
+      are `temperature` (0–2), `top_p` and `min_p` (0–1), `top_k` (integer
+      0–2147483647) and `repeat_penalty` (nonnegative). Omitted fields inherit
+      defaults. An empty object clears the sampling overrides.
+    - `reset: true` clears both thinking and sampling for this model.
+
+    Invalid inputs and cloud models return **422** without changing settings.
   </Accordion>
 
   <Accordion title="GET /api/providers/local/status">
@@ -4511,6 +4548,50 @@ input or output count is counted in `uncounted` rather than as zero.
     Remove a skill from `~/.gaia/skills`. Returns `{"removed"}`. **404** when
     no such skill is installed, **400** for a skill that ships with GAIA,
     **403** unless the request comes from the PC running GAIA.
+  </Accordion>
+</AccordionGroup>
+
+### Feedback
+
+Send a message to the GAIA team. Nothing personal is attached unless the
+request asks for it, and text attachments are redacted on this PC first. Files are
+sent as they are. These routes answer only the PC running GAIA (**403** from any other device).
+
+<AccordionGroup>
+  <Accordion title="POST /api/feedback/preview">
+    Build the exact submission without sending it. Body: `{"message", "kind",
+    "email", "session_id", "include_transcript", "include_logs",
+    "include_system", "leave_out", "error", "surface"}`; `kind` is `bug`,
+    `idea` or `comment`, the three `include_*` flags default to false, and
+    `leave_out` lists app details to drop. `error` goes on its own, or above the
+    logs when `include_logs` is on. Returns `{"destination", "payload",
+    "details", "blocked", "token", "key_unread"}`: where it would go, the whole redacted
+    payload, every app detail available, the setting that blocks sending
+    (`offline`, `local_only`, `internet_off` or `null`), and a one-time `token`
+    naming that snapshot for 15 minutes (`null` while the message is empty). `key_unread` is true when the saved model
+    server key couldn't be read, so it couldn't be looked for in the payload.
+    **400** for an oversized message, **404** when the chat to include no
+    longer exists.
+  </Accordion>
+
+  <Accordion title="POST /api/feedback">
+    Send a previewed snapshot unchanged, with any files beside it. Body:
+    `{"token", "session_id", "files"}`; `files` is up to 4 of `{"name", "data"}`
+    with base64 content, 1.5 MB each and 3 MB together. Returns
+    `{"id", "duplicate"}`. **400** for a file of another type or size (the token
+    stays usable), **403** when a network filter refused the connection, **413**
+    when the inbox can't take files right now, **409** when a privacy setting blocks
+    sending, **410** when the snapshot was already sent or has expired, **429** when too
+    much was sent recently, **501** when the team's inbox is not open, **502**
+    when it could not be reached, **503** when it is not taking feedback.
+  </Accordion>
+
+  <Accordion title="GET /api/feedback/offer">
+    Whether to offer feedback after an unexpected error. Query: `session_id`
+    (optional). Returns `{"enabled", "blocked"}`: the `feedback_after_errors`
+    setting, also in `GET` and `PUT /api/settings`, and the setting that blocks
+    sending now, as in the preview. A failed `done` event, or an `error` event,
+    carries `"unexpected": true` when the failure is one to offer it for.
   </Accordion>
 </AccordionGroup>
 

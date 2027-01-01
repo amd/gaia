@@ -27,6 +27,10 @@ log = get_logger(__name__)
 TELEGRAM_API_BASE = "https://api.telegram.org"
 DOCS_URL = "https://amd-gaia.ai/docs/guides/telegram-adapter"
 
+#: Telegram rejects a longer message. It counts UTF-16 units, so most emoji
+#: count as two.
+TELEGRAM_MESSAGE_LIMIT = 4096
+
 REDACTED = "REDACTED"
 _PLACEHOLDER_SEGMENT = f"/bot{REDACTED}/"
 # A Bot API token is "<bot id>:<secret>"; used to scrub any token-shaped text.
@@ -36,6 +40,11 @@ _DEFAULT_TIMEOUT = httpx.Timeout(connect=5.0, read=5.0, write=5.0, pool=1.0)
 
 # No previews: Telegram fetching a URL in a reply would send it out.
 _NO_LINK_PREVIEW = {"is_disabled": True}
+
+
+def telegram_length(text: str) -> int:
+    """*text*'s length as Telegram counts it: UTF-16 code units."""
+    return len(text) + sum(ord(char) > 0xFFFF for char in text)
 
 
 def redact_token(text: str, token: Optional[str] = None) -> str:

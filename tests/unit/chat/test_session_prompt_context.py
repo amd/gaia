@@ -132,7 +132,7 @@ def test_the_agent_ui_names_its_scheduled_tasks_page(gaia_docs):
     finally:
         agent.__del__()
 
-    assert "**Scheduled** in the sidebar" in context
+    assert "**More tools** → **Scheduled** in the sidebar" in context
     assert "never say scheduling is unavailable" in context
 
 

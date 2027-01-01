@@ -34,7 +34,7 @@ func TestTheTranscriptCarriesWhatTheCardShowed(t *testing.T) {
 	})
 
 	s := &SSEClient{}
-	s.appendTurn("triage my inbox", "Here's what is in your inbox.", []string{line}, nil)
+	s.appendTurn(&runHandle{}, "triage my inbox", "Here's what is in your inbox.", []string{line})
 
 	turns := s.transcriptSnapshot()
 	if len(turns) != 2 {
@@ -57,7 +57,7 @@ func TestTheTranscriptCarriesWhatTheCardShowed(t *testing.T) {
 // has nothing to put in.
 func TestAnOrdinaryTurnIsRecordedUnchanged(t *testing.T) {
 	s := &SSEClient{}
-	s.appendTurn("thanks", "You're welcome!", nil, nil)
+	s.appendTurn(&runHandle{}, "thanks", "You're welcome!", nil)
 	if got := s.transcriptSnapshot()[1].Content; got != "You're welcome!" {
 		t.Errorf("a card-less turn was rewritten: %q", got)
 	}
@@ -69,8 +69,8 @@ func TestAnOrdinaryTurnIsRecordedUnchanged(t *testing.T) {
 // it still needs to carry the row content a follow-up resolves against.
 func TestCardMarkerCannotBeMistakenForContent(t *testing.T) {
 	s := &SSEClient{}
-	s.appendTurn("triage my inbox", "Here's what is in your inbox.",
-		[]string{"- [suggested_archives] DMW Martial Arts — SUMMER HOLIDAY SALE (id abc123)"}, nil)
+	s.appendTurn(&runHandle{}, "triage my inbox", "Here's what is in your inbox.",
+		[]string{"- [suggested_archives] DMW Martial Arts — SUMMER HOLIDAY SALE (id abc123)"})
 
 	got := s.transcriptSnapshot()[1].Content
 	if strings.Contains(got, "[shown to the user]") {
@@ -91,8 +91,8 @@ func TestCardMarkerCannotBeMistakenForContent(t *testing.T) {
 // non-sequitur to the model on every turn after.
 func TestAFollowUpIsRecordedBetweenTheQuestionAndTheAnswer(t *testing.T) {
 	s := &SSEClient{}
-	s.appendTurn("triage my inbox", "Done — 3 archived.", nil,
-		[]string{"only the unread ones", "and skip newsletters"})
+	s.appendTurn(&runHandle{followUps: []string{"only the unread ones", "and skip newsletters"}},
+		"triage my inbox", "Done — 3 archived.", nil)
 
 	turns := s.transcriptSnapshot()
 	var got []string

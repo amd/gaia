@@ -81,6 +81,14 @@ struct GAIA_API ModelCapacity {
 
 // ---- Composite status ----
 
+/// A local model that ended up on the CPU: `message` in English, and the `key` and `params` of its
+/// translation (OutputHandler::printKeyedWarning).
+struct GAIA_API CpuOnlyNotice {
+    std::string message;
+    std::string key;
+    nlohmann::json params;
+};
+
 /// The server's status, read from /health.
 /// Mirrors Python LemonadeStatus dataclass.
 struct GAIA_API LemonadeStatus {
@@ -141,6 +149,14 @@ GAIA_API bool modelIdsMatch(const std::string& a, const std::string& b);
 struct GAIA_API ToolCallFlood : std::runtime_error {
     ToolCallFlood(const std::string& what, size_t limit) : std::runtime_error(what), limit(limit) {}
     size_t limit;  // the cap that was passed
+};
+
+/// A broken chat stream may include a billable usage event before it breaks.
+/// Keep the counts with the failure. Partial calls must never be returned.
+struct GAIA_API IncompleteChatStream : HttpError {
+    IncompleteChatStream(const std::string& what, const std::string& url, const UsageStats& reported)
+        : HttpError(what, url, 0, "", false, "", TransportFailure::EndedEarly), usage(reported) {}
+    UsageStats usage;
 };
 
 /// HTTP client for the Lemonade inference server.
@@ -320,6 +336,10 @@ public:
     /// Keep the model's running window. If absent, load it at its last working size without saving options.
     void keepModelWindow(const std::string& modelName, int lastWorkingSize);
 
+    /// Why the loaded `modelId` runs on the CPU though this PC has a GPU: this account can't open
+    /// it. Empty when it can, when the CPU was chosen, and on a server GAIA doesn't run here.
+    std::optional<CpuOnlyNotice> cpuOnlyNotice(const std::string& modelId);
+
     /// Whether ensureModelLoaded() would reload a local model loaded at `loadedCtx` to serve `ctxSize`.
     bool wouldReload(int loadedCtx, int ctxSize) const;
 
@@ -456,14 +476,6 @@ private:
     /// POST request; returns response body or throws HttpError.
     std::string httpPost(const std::string& path, const std::string& body,
                          int timeoutSec = 30);
-
-    /// Streaming POST request. Calls receiver for each response body chunk;
-    /// receiver returning false ends the stream normally (i.e. SseParser got
-    /// [DONE]) rather than raising.
-    /// @throws HttpError on connection error or non-2xx status
-    void httpPostStreaming(const std::string& path, const std::string& body,
-                           std::function<bool(const char*, size_t)> receiver,
-                           int timeoutSec);
 
     /// Poll /health until modelName is no longer listed in all_models_loaded.
     void waitUntilModelUnloaded(const std::string& modelName);

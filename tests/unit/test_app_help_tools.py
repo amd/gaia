@@ -248,6 +248,24 @@ def test_the_card_survives_the_wire_a_sidecar_sends_it_on():
     assert result["data"]["items"] == [{"open": "settings.permissions.full_access"}]
 
 
+def test_uninstall_help_stands_on_its_own_when_desktop_hides_commands():
+    results = _ask("How do I uninstall GAIA?")["sections"]
+    assert results and all(s["text"].strip() for s in results)
+    desktop = "\n".join(s["text"] for s in results)
+    assert "Manage downloads and disk space" in desktop
+    assert "uninstall --purge" not in desktop
+    assert "npm uninstall" not in desktop
+    assert not any(line.rstrip().endswith(", run") for line in desktop.splitlines())
+
+    terminal = _ask("How do I remove the npm app?", "cli")["sections"]
+    commands = "\n".join(s["text"] for s in terminal)
+    assert (
+        r'& "$HOME\.gaia\venv\Scripts\gaia.exe" uninstall --purge --dry-run' in commands
+    )
+    assert "~/.gaia/venv/bin/gaia uninstall --purge --dry-run" in commands
+    assert "npm uninstall -g @amd-gaia/agent-ui" in commands
+
+
 def test_an_app_user_is_never_handed_a_command_to_type():
     """The guides carry commands for readers with a terminal; the desktop app has none."""
     for topic in ("model server idle timeout", "port 4200 already in use", "no model"):
@@ -382,6 +400,21 @@ def test_asking_about_any_settings_tab_answers(label):
     result = _ask(label)
     assert result["status"] == "success"
     assert result["sections"], label
+
+
+@pytest.mark.parametrize(
+    "question, expected",
+    [
+        ("Why is my CPU temperature missing?", ("20%", "Choose stats")),
+        ("How do I show my CPU temperature?", ("Temp", "Choose stats")),
+        ("How do I change from Celsius to Fahrenheit?", ("Choose stats", "°F")),
+    ],
+)
+def test_temperature_help_explains_how_to_show_or_change_the_reading(
+    question, expected
+):
+    sections = _ask(question)["sections"]
+    assert any(all(term in s["text"] for term in expected) for s in sections)
 
 
 def test_run_mode_opens_the_model_provider_tab():

@@ -49,6 +49,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
 from gaia.agents.base.tools import tool
+from gaia.canonical_path import is_off_this_pc
 from gaia.logger import get_logger
 from gaia.skills.errors import SkillPermissionError
 from gaia.skills.saves import SavesFiles
@@ -70,16 +71,19 @@ log = get_logger(__name__)
 
 def _output_refusal(out: Path, inputs: Sequence[Path]) -> Optional[str]:
     """Why the output file may not be written, before the scope check."""
-    resolved = out.resolve()
-    if any(resolved == p.resolve() for p in inputs):
-        return (
-            f"output_path '{out}' is one of the input logs; inputs are never written."
-        )
-    if resolved.exists():
-        return (
-            f"'{out}' already exists: triage_logs never overwrites a file and never "
-            "writes to its input logs. Pick a new name."
-        )
+    # A share is not looked up: the write's scope check decides about it.
+    if not is_off_this_pc(out):
+        resolved = out.resolve()
+        if any(resolved == p.resolve() for p in inputs):
+            return (
+                f"output_path '{out}' is one of the input logs; inputs are never "
+                "written."
+            )
+        if resolved.exists():
+            return (
+                f"'{out}' already exists: triage_logs never overwrites a file and "
+                "never writes to its input logs. Pick a new name."
+            )
     if out.suffix.lower() not in (".json", ".csv", ".txt"):
         return (
             "output_path must end in .json (full detail), or .csv or .txt (the "

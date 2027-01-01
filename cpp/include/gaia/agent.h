@@ -45,6 +45,8 @@ namespace gaia {
 
 namespace detail {
 class VisibleFileReads;
+struct McpConnection;
+class McpStartup;
 }
 
 /// Base Agent class providing the core conversation loop and tool execution.
@@ -175,6 +177,19 @@ public:
     std::map<std::string, std::string> connectMcpServers(
         const MCPRegistry& registry, const std::function<bool(const std::string&)>& active);
 
+    /// Start the configured servers together. Bad entries throw before any start.
+    /// Required servers and headless runs wait for each server's own timeout.
+    /// Others still starting after the shared wait can join on the next turn.
+    std::map<std::string, std::string> startMcpServers(
+        const std::map<std::string, json>& servers,
+        std::chrono::milliseconds wait = std::chrono::seconds(3),
+        const std::set<std::string>& required = {});
+    std::vector<std::string> pendingMcpServers() const;
+
+    /// Adopt completed starts on the agent thread before a tools-only request.
+    /// processQuery() already does this at the start of every turn.
+    void refreshMcpServers();
+
     /// Connect to an MCP server named by its configured id, resolving the
     /// launch config through MCPRegistry (`$GAIA_HOME`, else
     /// `$GAIA_CONFIG_DIR`, else `~/.gaia`).
@@ -256,6 +271,7 @@ public:
         {
             std::lock_guard<std::mutex> lock(toolOutputsMutex_);
             toolOutputs_.clear();
+            toolOutputUses_.clear();
             toolOutputSources_.clear();
             documentSources_.clear();
             callStamps_.clear();
@@ -401,6 +417,12 @@ public:
     /// Called after every model call and tool call of a turn, as it happens,
     /// so a turn that is killed or hangs still leaves a record.
     void setStepLogger(std::function<void(const json&)> logger) { stepLogger_ = std::move(logger); }
+
+    /// Keep every reply of a turn, with the model's reasoning, for replyTrace(). Never sent to a model
+    /// or a logger: it can hold anything the model read.
+    void setTraceReplies(bool on) { traceReplies_ = on; }
+    /// One entry per model call of the last turn: its timings and tokens, `reasoning`, `reply`, `tool_calls`.
+    const json& replyTrace() const { return replyTrace_; }
 
     /// Give the step logger the line for a tool a host ran itself, outside any turn (step 0).
     /// `result` is what the tool returned, already masked. Does nothing without a logger.
@@ -614,6 +636,9 @@ protected:
     /// after the tool list, so a model server can reuse everything before it.
     virtual std::string getSystemPromptTail() const { return ""; }
 
+    /// Whether the prompt also lists the tools' names when their definitions are sent beside it.
+    virtual bool listsToolNames(const AgentConfig& cfg) const { return !cfg.compactFeatures(); }
+
     /// Selector hook: which skill set fits this launch's runtime state?
     ///
     /// Called only when no explicit set was requested — an explicit choice must
@@ -704,10 +729,20 @@ protected:
     /// capture what the system prompt should hold fixed for the whole query.
     virtual void onTurnStart() {}
 
+    /// Reapply launch-time decisions after a late server joins, before the next prompt.
+    virtual void onMcpServersReady() {}
+    /// Show the same advice for a late failure as for a server that failed at launch.
+    virtual void onMcpServersFailed(const std::map<std::string, std::string>& failed);
+    void updateMcpPrompt();
+
     /// Facts that change every turn (such as the clock), called once after
-    /// onTurnStart(). They go ahead of the user's message, fenced off from it,
+    /// onTurnStart(). They go after the user's message, fenced off from it,
     /// so the system prompt stays the same from turn to turn. Empty adds nothing.
     virtual std::string turnContext() const { return ""; }
+
+    /// Restore any context omitted because it was in an earlier turn that
+    /// no longer fits. Only the current turn's note should change.
+    virtual void onHistoryTrimmed(std::vector<Message>& /*messages*/, size_t /*turnStart*/) const {}
 
     /// Called before userMessages are appended to conversation history and before
     /// onTurnStart(). Override to rewrite slash commands (such as /research) into
@@ -742,6 +777,10 @@ protected:
     /// ends the turn too. Safe from any thread; false with no token budget or outside a turn.
     bool turnTokenBudgetSpent() const;
 
+    /// Tokens still available for tool results after reserving the next reply.
+    /// Empty before the model has answered or outside a turn.
+    std::optional<long> roomForToolResults() const { return toolRoom_; }
+
     /// One tool call made during the current query.
     struct ToolCallRecord {
         std::string name;
@@ -774,6 +813,9 @@ protected:
     static bool needsFileCheck(const ToolCallRecord& call);
     static bool needsFileCheckForPath(const std::string& path);
 
+    /// Called when the turn takes in a message the user sent while it ran.
+    virtual void onFollowupTaken(const std::string& /*text*/) {}
+
     /// Called once after each tool execution finishes and is added to turnToolCalls().
     virtual void onToolCallRecorded(const ToolCallRecord& /*call*/) {}
 
@@ -790,8 +832,9 @@ protected:
     /// Whether the query in progress came with setTurnMaterial() text.
     bool hasTurnMaterial() const { return hasTurnMaterial_; }
 
-    /// Keep text for read_tool_output and return its output_id.
-    int storeToolOutput(const std::string& text, const std::set<std::string>& files = {});
+    /// Keep text for read_tool_output and return its output_id. The same result of the same call keeps its id.
+    int storeToolOutput(const std::string& text, const std::set<std::string>& files = {}, const std::string& callId = "");
+    void dropToolOutput(int id);  // toolOutputsMutex_ held
 
     /// Between turns, invalidate every cached page derived from one of the named sources.
     std::set<int> discardDocumentOutputs(const std::function<bool(const std::string&)>& stale);
@@ -846,6 +889,7 @@ private:
         /// cfg.resendReasoning is off), kept on the assistant message for the rest of the turn.
         std::string reasoningText;
         std::string reasoningField;  // the field the server used for it
+        std::string tracedReasoning;  // the reply's reasoning, for replyTrace() only
         /// Set when the server reported a reply cut off at the limit as an error instead of a
         /// "length" finish: what it said, so the user sees the server's own words.
         std::string cutOffReport;
@@ -858,16 +902,18 @@ private:
     /// @param thinkingOverride  when set, overrides knownThinking(cfg.modelId) for this call.
     /// @param deadline  Optional cutoff for a tool's own model request.
     /// @param newFiles  When set, offer only creation of these files.
+    /// @param sampling  Per-turn choices for chat requests only. Internal calls omit them.
     LlmResult callLlm(const std::vector<Message>& messages, const std::string& systemPrompt,
                       const AgentConfig& cfg, bool allowTools = true,
                       std::optional<bool> thinkingOverride = std::nullopt,
                       std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt,
-                      const std::vector<std::string>& newFiles = {});
+                      const std::vector<std::string>& newFiles = {},
+                      const ChatSampling* sampling = nullptr);
 
     /// callLlm with cfg.llmRetries extra attempts on transient failures, and
     /// a single attempt to restore a shrunken window before trimming the request in stages.
     /// Each elided result's whole text goes into `originals`, keyed by its stub.
-    LlmResult callLlmResilient(std::vector<Message>& messages, std::map<std::string, std::string>& originals,
+    LlmResult callLlmResilient(std::vector<Message>& messages, std::multimap<std::string, std::string>& originals,
                                detail::VisibleFileReads& fileReads, const std::string& systemPrompt,
                                const AgentConfig& cfg, bool allowTools = true,
                                std::optional<bool> thinkingOverride = std::nullopt);
@@ -928,7 +974,7 @@ private:
     /// Replace older tool outputs in `messages` with a pointer to the store,
     /// keeping the newest `keepRecent`, recording each whole one in `originals`. Returns the characters freed.
     size_t elideOldToolOutputs(std::vector<Message>& messages, size_t keepRecent,
-                               std::map<std::string, std::string>& originals, detail::VisibleFileReads& fileReads);
+                               std::multimap<std::string, std::string>& originals, detail::VisibleFileReads& fileReads);
 
     /// Drop the oldest outputs of earlier turns past the cap. Caller holds toolOutputsMutex_.
     void trimToolOutputs();
@@ -937,7 +983,7 @@ private:
     /// that returns them whole, recording each stub's whole result in `originals`.
     /// Returns the tokens freed (estimated).
     long evictToolOutputs(std::vector<Message>& messages, const std::vector<size_t>& indices,
-                          std::map<std::string, std::string>& originals);
+                          std::multimap<std::string, std::string>& originals);
 
     /// Whether `cfg.modelId` runs on a hosted provider rather than a local server.
     bool runsOnHostedProvider(const AgentConfig& cfg) const;
@@ -973,6 +1019,14 @@ private:
     /// Attempt to reconnect to a previously registered MCP server using its stored config.
     bool reconnectMcpServer(const std::string& name);
     void dropMcpServerTools(const std::string& name);
+    std::unique_ptr<detail::McpConnection> prepareMcpServer(const std::string& name, const json& config);
+    std::map<std::string, std::string> runMcpStartup(
+        std::unique_ptr<detail::McpStartup> batch, std::chrono::milliseconds wait,
+        const std::set<std::string>& required = {});
+    std::map<std::string, std::string> collectMcpServers(
+        detail::McpStartup& batch, std::vector<std::string>& pendingPrefixes);
+    bool registerMcpServer(detail::McpConnection& server, std::string& why);
+    std::string mcpContextAdvice() const;
 
     /// The explicit skill-set choice: `requested`, else `AgentConfig::skillSet`.
     /// One place, so a caller cannot read the config field twice and disagree.
@@ -1093,9 +1147,12 @@ private:
     std::map<std::string, bool> toldNoProbeAnswer_;  // base URL + model id -> fallback already said; same mutex
     std::map<std::string, int> hostedWindows_;  // base URL + model id -> catalogue window (0 = none); same mutex
     int turnStep_ = 0;
+    std::optional<long> toolRoom_;
     /// The reasoning of the reply callLlm() last read (streamed or not), for resendReasoning.
     std::string lastReasoning_;
     std::string lastReasoningField_;  // the field it came in
+    bool traceReplies_ = false;
+    json replyTrace_ = json::array();
     size_t lastToolSchemaBytes_ = 0;  // the latest request's `tools` field as sent; 0 when it had none
     /// A server turned a request away for a reasoning field: nothing is sent back for the rest of the run.
     bool reasoningRefused_ = false;
@@ -1119,6 +1176,7 @@ private:
             return phase == UseServerWindow && modelId == model;
         }
     } turnWindowRetry_;
+    std::string cpuNoticeModel_;  // the model last checked for running on the CPU, so a chat is told once
     double toolApprovalWait_ = 0.0;
     // The latest streamed request: when it went out and when its first piece arrived.
     std::optional<std::chrono::steady_clock::time_point> requestSentAt_, firstPieceAt_;
@@ -1132,6 +1190,12 @@ private:
     // Full text of recent tool outputs, by id, for read_tool_output.
     mutable std::mutex toolOutputsMutex_;
     std::map<int, std::string> toolOutputs_;
+    struct ToolOutputUse {
+        std::string callId;
+        int turn = 0;  // the last turn that named it
+        bool shortened = false;  // the model sees a stub in its place
+    };
+    std::map<int, ToolOutputUse> toolOutputUses_;  // one per entry of toolOutputs_
     std::map<int, std::set<std::string>> documentSources_;
     /// A file as it was when a tool last ran on it: a stored output of it is stale once it differs.
     struct FileStamp {
@@ -1146,7 +1210,10 @@ private:
     /// "changed", "gone" or "" for a stored output's source file. Caller holds toolOutputsMutex_.
     std::string staleOutputReason(int id) const;
     int nextToolOutputId_ = 1;
-    int turnFirstOutputId_ = 1;  // outputs from here on belong to the running turn
+    int toolOutputTurn_ = 0;
+    int shortenedAtWindow_ = 0;
+    /// Which of the first `end` messages hold a result an earlier turn shortened in the same window.
+    std::vector<size_t> resultsShortenedBefore(const std::vector<Message>& messages, size_t end, int window);
     std::atomic<int> readPageChars_{1 << 30};  // a read_tool_output page's most JSON characters
     // Said once per conversation: the oldest turns no longer reach the model.
     bool toldHistoryDropped_ = false;
@@ -1190,6 +1257,13 @@ private:
 
     // Security: persistent allowed-tools store (shared with tools_)
     std::shared_ptr<AllowedToolsStore> allowedToolsStore_;
+
+    std::vector<std::unique_ptr<detail::McpStartup>> mcpStarts_;
+    std::vector<MCPWarning> mcpStartupWarnings_;
+    std::string mcpPendingNotice_;
+    std::map<std::string, std::string> mcpLateFailures_;
+    std::string mcpLargestServer_;
+    std::string mcpSizeWarned_;
 
     // MCP clients and their configs (configs stored for reconnect)
     std::map<std::string, std::unique_ptr<MCPClient>> mcpClients_;

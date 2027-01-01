@@ -92,7 +92,7 @@ var toolPhrases = map[string]toolPhrase{
 	"sign_in_cli":              {Without: "Signing in to GitHub CLI"},
 	"install_cli":              {With: "Installing %s", Without: "Installing a tool", Arg: "binary"},
 	"search_tools":             {With: "Looking for a tool to %s", Without: "Looking for a tool", Arg: "query"},
-	"call_tool":                {With: "Running the %s tool GAIA looked up", Without: "Running a looked-up tool", Arg: "name"},
+	"call_tool":                {With: "Running %s", Without: "Running a tool", Arg: "name"},
 	"unload_skill":             {With: "Unloading the %s skill", Without: "Unloading a skill", Arg: "name"},
 
 	// Documents / RAG
@@ -283,6 +283,10 @@ func narrationFor(tool string, args json.RawMessage, narration string) string {
 		return truncateRunes(line, narrationMax)
 	}
 
+	if tool == "file_search" && addsUpSizes(args) {
+		return "Adding up folder sizes"
+	}
+
 	// The command is the narration — anything wrapped round it is noise.
 	if shellTools[tool] {
 		if cmd := argValue(args, "command", "cmd"); cmd != "" {
@@ -321,6 +325,14 @@ func narrationFor(tool string, args json.RawMessage, narration string) string {
 		line = "Running " + tool
 	}
 	return truncateRunes(line, narrationMax)
+}
+
+// addsUpSizes reports a file_search call that measures folders instead of finding files.
+func addsUpSizes(args json.RawMessage) bool {
+	var call struct {
+		Largest bool `json:"largest"`
+	}
+	return json.Unmarshal(args, &call) == nil && call.Largest
 }
 
 // unclipArg restores the argument a sidecar clipped off the end of its own

@@ -50,6 +50,7 @@ def _run(
     stdin: Optional[str] = None,
     ok_codes: Tuple[int, ...] = (0,),
     literal: bool = True,
+    output_used: bool = True,
 ) -> str:
     env = dict(os.environ)
     if literal:
@@ -62,12 +63,15 @@ def _run(
             argv,
             cwd=cwd,
             env=env,
-            input=stdin,
+            input=stdin.encode("utf-8") if stdin is not None else None,
             capture_output=True,
-            text=True,
             timeout=_TIMEOUT_S,
             check=False,
         )
+    except UnicodeError as e:
+        raise GitActionError(
+            f"Could not read the names from {argv[0]} as UTF-8."
+        ) from e
     except subprocess.TimeoutExpired as e:
         raise GitActionError(
             f"`{' '.join(argv[:3])}` took longer than {_TIMEOUT_S} s and was stopped."
@@ -75,10 +79,18 @@ def _run(
     except OSError as e:
         raise GitActionError(f"Could not run {argv[0]}: {e}") from e
     if proc.returncode not in ok_codes:
-        detail = (proc.stderr or proc.stdout).strip()
+        detail = (proc.stderr or proc.stdout).decode("utf-8", errors="replace").strip()
         raise GitActionError(f"`{' '.join(argv[:3])}` failed: {detail[:800]}")
-    # Leading space is meaningful: `git status --porcelain` starts lines with it.
-    return proc.stdout.rstrip()
+    # Hook diagnostics in a local encoding cannot invalidate a successful write.
+    if not output_used:
+        return ""
+    try:
+        # Keep leading spaces and NUL-delimited names intact for porcelain output.
+        return proc.stdout.decode("utf-8").rstrip()
+    except UnicodeDecodeError as e:
+        raise GitActionError(
+            f"Could not read the names from {argv[0]} as UTF-8."
+        ) from e
 
 
 def _read_git_argv(git: str, *args: str) -> List[str]:
@@ -260,6 +272,8 @@ def describe(db: ChatDatabase, session_id: str) -> Dict[str, Any]:
                     _git_exe(),
                     "status",
                     "--porcelain",
+                    "-z",
+                    "--no-renames",
                     "--untracked-files=all",
                     "--",
                     *rel,
@@ -269,7 +283,9 @@ def describe(db: ChatDatabase, session_id: str) -> Dict[str, Any]:
             if rel and status_unchecked is None
             else ""
         )
-        pending = [line[3:].strip().strip('"') for line in dirty.splitlines() if line]
+        # NUL records give us the paths verbatim. For the panel, a rename
+        # marks both its old and new paths instead of one synthetic label.
+        pending = [record[3:] for record in dirty.split(_NUL) if record]
         pr_blocked = None
         if not state["gh"]:
             pr_blocked = "Install the GitHub CLI (gh) to open a pull request from here."
@@ -334,9 +350,24 @@ def commit(
             "Nothing was committed: every file this chat changed in "
             f"{root} is ignored by git (.gitignore)."
         )
-    # --all stages the deletions of files the chat removed too.
-    _run([git, "add", "--all", "--", *rel], root)
-    staged = _run([git, "diff", "--cached", "--name-only", "--", *rel], root)
+    # Git refuses to add a path that's already gone from both the index
+    # and disk (e.g. the old name of a staged rename). Keep it in the diff
+    # and commit, but only stage deletions that are still in the index.
+    missing = {r for r in rel if not os.path.lexists(os.path.join(root, r))}
+    to_add = rel
+    if missing:
+        tracked = _run([git, "ls-files", "-z", "--", *sorted(missing)], root)
+        in_index = set(tracked.split(_NUL))
+        to_add = [
+            r for r in rel if r not in missing or r.replace(os.sep, "/") in in_index
+        ]
+    if to_add:
+        _run([git, "add", "--all", "--", *to_add], root, output_used=False)
+    staged_paths = _run(
+        [git, "diff", "--cached", "--name-only", "--no-renames", "-z", "--", *rel],
+        root,
+    )
+    staged = [path for path in staged_paths.split(_NUL) if path]
     if not staged:
         raise GitActionError(
             "Nothing was committed: the chat's changes are already committed."
@@ -347,16 +378,17 @@ def commit(
         fh.write(message.strip() + "\n")
         msg_file = fh.name
     try:
-        # Only the chat's paths: anything else the user staged stays staged.
-        _run([git, "commit", "-F", msg_file, "--", *rel], root)
+        # The chat also remembers paths deleted in earlier commits. Only
+        # commit its staged paths, leaving unrelated staged changes alone.
+        _run([git, "commit", "-F", msg_file, "--", *staged], root, output_used=False)
     finally:
         os.unlink(msg_file)
     sha = _run([git, "rev-parse", "--short", "HEAD"], root)
-    logger.info("Committed %d file(s) in %s as %s", len(rel), root, sha)
+    logger.info("Committed %d file(s) in %s as %s", len(staged), root, sha)
     return {
         "root": root,
         "commit": sha,
-        "files": staged.splitlines(),
+        "files": staged,
         "ignored": [f.replace(os.sep, "/") for f in ignored],
     }
 
@@ -401,7 +433,11 @@ def create_pr(
             "The GitHub CLI (gh) is not on PATH. Install it from "
             "https://cli.github.com and run `gh auth login`."
         )
-    _run([_git_exe(), "push", "--set-upstream", state["remote"], "HEAD"], root)
+    _run(
+        [_git_exe(), "push", "--set-upstream", state["remote"], "HEAD"],
+        root,
+        output_used=False,
+    )
     with tempfile.NamedTemporaryFile(
         "w", encoding="utf-8", suffix=".md", delete=False
     ) as fh:

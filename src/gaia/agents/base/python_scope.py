@@ -27,6 +27,7 @@ from gaia.agents.base.denied_effects import (
     python_listed_folders,
 )
 from gaia.agents.base.verification import NOT_EXECUTED
+from gaia.canonical_path import is_off_this_pc, join_under
 from gaia.logger import get_logger
 
 log = get_logger(__name__)
@@ -58,6 +59,9 @@ def _code_and_folders(
     """The code a Python call runs and the folders its relative paths start in."""
     if PYTHON_TOOLS[tool_name] == "code":
         return value, cwds
+    if is_off_this_pc(value):
+        # The tool itself refuses it, unopened.
+        return None
     for cwd in cwds:
         script = Path(cwd).joinpath(os.path.expanduser(value))
         if not script.is_file():
@@ -95,7 +99,7 @@ def _touched(code: str, cwd: str) -> List[Tuple[str, Optional[str]]]:
     ]
     found += [(LINK, target) for target in python_link_targets(code, cwd)]
     return [
-        (how, os.path.join(cwd, os.path.expanduser(path)) if path else None)
+        (how, join_under(cwd, os.path.expanduser(path)) if path else None)
         for how, path in found
     ]
 
@@ -175,7 +179,7 @@ def python_scope_refusal(
                     + _ROUTES[LINK]
                 )
             try:
-                real = os.path.realpath(path)
+                real = path if is_off_this_pc(path) else os.path.realpath(path)
                 allowed, final = _allowed(agent, validator, how, real)
             except (OSError, ValueError) as exc:
                 log.info(

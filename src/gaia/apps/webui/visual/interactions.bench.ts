@@ -46,6 +46,11 @@ const openChat = async (page: Page) => { await page.locator('.sb-row-main').firs
 
 const nav = (label: string, shows: string): Interaction => ({
     name: `Sidebar: ${label}`, shows,
+    before: async (page) => {
+        // Bench the destination itself on builds both with and without the disclosure.
+        const tools = page.locator('.sb-tools-toggle[aria-expanded="false"]');
+        if (['Usage', 'Scheduled', 'Connectors', 'Skills'].includes(label) && await tools.isVisible()) await tools.click();
+    },
     act: (page) => page.locator('.sb-nav-item', { hasText: label }).first().click(),
     after: async (page) => { await escape(page); await openChat(page); },
 });
@@ -66,7 +71,11 @@ const INTERACTIONS: Interaction[] = [
     nav('Documents', '[role="dialog"]'),
     nav('Skills', '[role="dialog"]'),
     { name: 'Open settings', shows: '[role="dialog"]', act: (page) => page.locator('.sb-icon-btn[aria-label^="Settings"]').click(), after: escape },
-    { name: 'Customize', shows: '.run-mode-card', act: (page) => page.locator('.run-mode-customize').click(), after: escape },
+    { name: 'Customize', shows: '.run-mode-card', act: async (page) => {
+        await page.locator('.run-mode-customize').click();
+        const customize = page.locator('.composer-options button').first();
+        if (await customize.isVisible()) await customize.click();
+    }, after: escape },
     ...['agent', 'features', 'connectors', 'memory', 'notifications', 'permissions', 'advanced'].map(settings),
     { name: 'Model menu', shows: '.run-mode-menu [role="option"]', act: (page) => page.locator('.run-mode-chip-wrap > button').first().click(), after: escape },
     { name: 'Permission menu', shows: '.composer-chip-permission[aria-expanded="true"]', act: (page) => page.locator('.composer-chip-permission').click(), after: escape },

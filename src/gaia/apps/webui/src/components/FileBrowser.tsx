@@ -279,12 +279,13 @@ const isHiddenName = (name: string) => name.startsWith('.');
 
 interface FileBrowserProps {
     /** Starts a new chat with this first message; used when no chat is open. */
-    onStartChat: (text: string) => Promise<boolean>;
+    onStartChat: (text: string, ids: string[]) => Promise<boolean>;
 }
 
 export function FileBrowser({ onStartChat }: FileBrowserProps) {
     const t = useT();
     const { setShowFileBrowser, leaveFileBrowser, currentSessionId, setPendingPrompt } = useChatStore();
+    const waiting = useChatStore((s) => !!s.pendingPrompt);
     const askingRef = useRef<AbortController | null>(null);
     const closeBrowser = useCallback(() => {
         askingRef.current?.abort();
@@ -500,7 +501,7 @@ export function FileBrowser({ onStartChat }: FileBrowserProps) {
 
     const crumbsRef = useRef<HTMLDivElement>(null);
     const handleAskAgent = useCallback(async () => {
-        if (selectedFiles.size === 0 || askingRef.current) return;
+        if (selectedFiles.size === 0 || askingRef.current || useChatStore.getState().pendingPrompt) return;
         const ask = new AbortController();
         askingRef.current = ask;
         const files = Array.from(selectedFiles);
@@ -549,11 +550,11 @@ export function FileBrowser({ onStartChat }: FileBrowserProps) {
                 ? `Please analyze this document for me: ${fileNames[0]}`
                 : `Please analyze these documents for me:\n${fileNames.map(n => `- ${n}`).join('\n')}`;
 
+            if (useChatStore.getState().pendingPrompt) return;
             if (currentSessionId) {
                 setPendingPrompt({ sessionId: currentSessionId, text: prompt });
             } else {
-                useChatStore.getState().addDraftDocuments(result.docIds);
-                await onStartChat(prompt);
+                await onStartChat(prompt, result.docIds);
             }
             // Stay open while an error needs reading, with what didn't attach still selected.
             if (result.attachError || result.lastErrorFile) {
@@ -866,7 +867,7 @@ export function FileBrowser({ onStartChat }: FileBrowserProps) {
                                 ? t.plural('fileBrowser.selected', selectedFiles.size)
                                 : t('fileBrowser.selectHint')}
                         </div>
-                        {indexStatus && <span className="fb-index-status">{indexStatus}</span>}
+                        {(indexStatus || waiting) && <span role="status" className="fb-index-status">{indexStatus || t('composer.waitForFiles')}</span>}
                         <div className="fb-action-btns">
                             <button
                                 className="fb-action-btn secondary"
@@ -880,7 +881,7 @@ export function FileBrowser({ onStartChat }: FileBrowserProps) {
                             <button
                                 className="fb-action-btn primary"
                                 onClick={handleAskAgent}
-                                disabled={selectedFiles.size === 0 || indexingFiles.size > 0}
+                                disabled={waiting || selectedFiles.size === 0 || indexingFiles.size > 0}
                                 title={t('fileBrowser.askGaiaTitle')}
                             >
                                 <Brain size={14} />

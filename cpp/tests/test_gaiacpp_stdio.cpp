@@ -475,7 +475,7 @@ protected:
         so.memory = s.memory;
         so.memoryPath = o.memoryPath;
         so.nativeTools = s.nativeTools;
-        so.launchEffort = s.launchEffort;
+        so.chat.effort = s.launchEffort;
         so.unsetWindow = s.unsetWindow;
         so.log = &log_;
         so.hostAlive = s.hostAlive;
@@ -3170,6 +3170,33 @@ TEST_F(GaiacppStdio, ClearingOneConversationLeavesAnotherSessionsGrants) {
         << "the other session's grant is untouched";
 }
 
+TEST_F(GaiacppStdio, ALongChatKeepsBothMessagesAtTheAnswerTimeForDeletion) {
+    Start s;
+    s.memory = true;
+    start(s);
+    ASSERT_TRUE(waitFor("status").is_object());
+    const auto asked = std::chrono::system_clock::now() - std::chrono::minutes(3);
+    agent_->rememberTurn("slow", "Find the astrolabe", "The astrolabe is here.", asked);
+
+    const auto path = (work_ / "memory.db").string();
+    Database raw(path);
+    auto rows = raw.prepare("SELECT role, timestamp, asked_at, (julianday(timestamp) - julianday(asked_at)) * 86400 "
+                            "FROM conversations WHERE session_id = 'slow' ORDER BY id");
+    std::string ended;
+    for (const char* role : {"user", "assistant"}) {
+        ASSERT_TRUE(rows.step());
+        EXPECT_EQ(rows.columnText(0), role);
+        if (ended.empty()) ended = rows.columnText(1);
+        EXPECT_EQ(rows.columnText(1), ended);
+        ASSERT_FALSE(rows.isNull(2));
+        EXPECT_GT(rows.columnDouble(3), 179.0);
+    }
+    ASSERT_FALSE(rows.step());
+    const auto found = MemoryStore(path).searchConversations("astrolabe", 0, 10, ended, ended);
+    ASSERT_EQ(found.size(), 2u);
+    for (const auto& turn : found) EXPECT_EQ(turn.timestamp, ended);
+}
+
 TEST_F(GaiacppStdio, MemoryDumpSentinelAnswersWithTheStoredMemories) {
     {
         MemoryStore store((work_ / "memory.db").string());
@@ -3542,6 +3569,38 @@ TEST_F(GaiacppStdio, ModelSwitchTakesTheContextSizeAndCloudEffortTheUserChoseInG
     ASSERT_EQ(waitTerminal(queries_)["type"], "final");
     EXPECT_FALSE(json::parse(mock_.receivedBodies().back()).contains("reasoning_effort"));
     finish();
+}
+
+TEST_F(GaiacppStdio, SamplingFollowsModelSwitchesAndResetsOnTheNextTurn) {
+    const fs::path cfg = work_ / "gaia-config.json";
+    std::ofstream(cfg) << R"({"chat_sampling":{"user.Gufo":{"temperature":0,"enable_thinking":true},)"
+                          R"("other":{"top_k":42,"reasoning_effort":"medium"}}})";
+    configGuard_.set(cfg.string());
+    mock_.setModelsList(R"({"data":[{"id":"Gufo","downloaded":true},{"id":"other","downloaded":true}]})");
+    for (int i = 0; i < 3; ++i) mock_.pushResponse(answer("ok"));
+    Start s;
+    s.model = "Gufo";
+    start(s);
+    ASSERT_TRUE(waitFor("status").is_object());
+    for (const char* text : {"hello", "/model other", "hello again"}) {
+        ask(text);
+        ASSERT_EQ(waitTerminal(queries_)["type"], "final");
+    }
+    std::ofstream(cfg) << "{}";
+    ask("reset");
+    ASSERT_EQ(waitTerminal(queries_)["type"], "final");
+    const auto bodies = mock_.receivedBodies();
+    ASSERT_EQ(bodies.size(), 3u);
+    const auto first = json::parse(bodies[0]);
+    const auto second = json::parse(bodies[1]);
+    const auto last = json::parse(bodies[2]);
+    EXPECT_EQ(first.at("temperature"), 0);
+    EXPECT_EQ(first.at("chat_template_kwargs").at("enable_thinking"), true);
+    EXPECT_FALSE(second.contains("chat_template_kwargs"));
+    EXPECT_EQ(second.at("top_k"), 42);
+    EXPECT_EQ(second.at("reasoning_effort"), "medium");
+    EXPECT_FALSE(last.contains("top_k"));
+    EXPECT_FALSE(last.contains("reasoning_effort"));
 }
 
 TEST_F(GaiacppStdio, HonorsSavedThinkingLevelsAcrossModelSwitches) {
@@ -5195,6 +5254,44 @@ INSTANTIATE_TEST_SUITE_P(Shells, GaiacppStdioYoloShell, ::testing::Values(YoloSh
                          [](const ::testing::TestParamInfo<YoloShell>&) { return std::string("Posix"); });
 #endif
 
+// "What's using the most space?" is one read-only call: one folder question, and an answer the first time.
+TEST_F(GaiacppStdioBinary, TheLargestFoldersOfAnOutsideFolderCostOneQuestion) {
+    const fs::path outside = dir_ / "outside";
+    fs::create_directories(outside / "videos");
+    std::ofstream(outside / "videos" / "HOLIDAY-7731.mp4", std::ios::binary) << std::string(2000000, 'x');
+    std::ofstream(outside / "note.txt") << "hi";
+    for (const std::string decision : {"allow", "deny"}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(toolCall("file_search", {{"pattern", "*"}, {"path", outside.string()}, {"largest", true}}));
+        mock.pushResponse(answer("done"));
+        auto child = spawn(mock.baseUrl());
+        child->send(json{{"gaia_query", "what is using the most space there?"}}.dump());
+        ASSERT_TRUE(child->out.waitForText("needs_confirmation")) << seen(*child);
+        json card;
+        for (const auto& e : parseEvents(child->out.lines())) {
+            if (e.is_object() && e.value("type", "") == "needs_confirmation") card = e;
+        }
+        EXPECT_EQ(card.value("action", ""), "allow_path_access") << card.dump();
+        child->send(json{{"gaia_control", "tool_decision"}, {"decision", decision},
+                         {"confirm_id", card.value("confirm_id", "")}}.dump());
+        ASSERT_TRUE(child->out.waitUntil([](const std::vector<std::string>& lines) {
+            const auto events = parseEvents(lines);
+            return std::any_of(events.begin(), events.end(), [](const json& e) { return e.is_object() && isTerminal(e); });
+        })) << seen(*child);
+        size_t cards = 0;
+        for (const auto& e : parseEvents(child->out.lines())) cards += e.value("type", "") == "needs_confirmation";
+        EXPECT_EQ(cards, 1u) << seen(*child);
+        ASSERT_GE(mock.receivedBodies().size(), 2u) << seen(*child);
+        // Sizes come from this tool, not from a shell command that asks each time.
+        EXPECT_NE(mock.receivedBodies().at(0).find("For folder sizes use file_search with largest: true instead of `du`."),
+                  std::string::npos);
+        EXPECT_NE(mock.receivedBodies().at(0).find("If file_search is available, use it with largest: true"), std::string::npos);
+        const std::string told = json::parse(mock.receivedBodies().at(1))["messages"].back().dump();
+        EXPECT_EQ(told.find("largest_folders") != std::string::npos, decision == "allow") << told;
+        EXPECT_EQ(told.find("HOLIDAY-7731") != std::string::npos, decision == "allow") << told;
+    }
+}
+
 // --yolo with --stdio: no tool asks for approval, but the file tools stay in the folder. The only
 // question left is the folder one, and a "no" to it keeps the outside untouched and unread.
 TEST_F(GaiacppStdioBinary, YoloAsksNothingButKeepsTheToolsInTheFolder) {
@@ -5414,6 +5511,31 @@ TEST_F(GaiacppStdio, AnEventPostedWhileIdleWaitsForProcessEvents) {
     finish();
     EXPECT_EQ(mock_.requestCount(), 1) << "nothing waited the second time";
     EXPECT_EQ(countInbox(events(), "waiting"), 1u);
+}
+
+TEST_F(GaiacppStdio, EventTurnsReadTheCurrentSamplingSettingsBeforeDrainingTheInbox) {
+    const fs::path cfg = work_ / "gaia-config.json";
+    std::ofstream(cfg) << R"({"chat_sampling":{"Gufo":{"temperature":0,"top_k":23}}})";
+    configGuard_.set(cfg.string());
+    Start s;
+    s.model = "Gufo";
+    start(s);
+    ASSERT_TRUE(waitFor("status").is_object());
+    for (int i = 1; i <= 2; ++i) {
+        if (i == 2) std::ofstream(cfg) << "{}";
+        mock_.pushResponse(answer("ok"));
+        control(postEvent("job", "finished"));
+        ASSERT_TRUE(waitEvent([](const json& e) { return inboxIs(e, "waiting"); }, i).is_object());
+        control(kProcessEvents);
+        ++queries_;
+        ASSERT_EQ(waitTerminal(queries_)["type"], "final");
+    }
+    const auto bodies = mock_.receivedBodies();
+    ASSERT_EQ(bodies.size(), 2u);
+    const auto first = json::parse(bodies[0]);
+    EXPECT_EQ(first.at("temperature"), 0);
+    EXPECT_EQ(first.at("top_k"), 23);
+    EXPECT_FALSE(json::parse(bodies[1]).contains("top_k"));
 }
 
 TEST_F(GaiacppStdio, AnIdleEventGoesWithTheNextQuery) {
@@ -5875,6 +5997,47 @@ TEST_F(GaiacppStdioBinary, MutatedPostEventLinesNeverBreakTheStream) {
     EXPECT_EQ(stderrText().find("internal error"), std::string::npos);
 }
 
+TEST_F(GaiacppStdio, OnlyTheWrappedMediaCallMarksItsMessagingResult) {
+    for (const auto* name : {"sound_effect", "fixture_report"}) {
+        mock_.pushResponse(toolCall("call_tool", {{"name", name}, {"arguments", json::object()}}));
+    }
+    mock_.pushResponse(answer("The two results are ready."));
+    start();
+    ASSERT_TRUE(waitFor("status").is_object());
+    agent_->setAppSurface("messaging");
+    auto& registry = agent_->toolRegistry();
+    registry.removeTool("generate_sound_effect");
+    // No model, audio generator or chat service is used. Both callbacks
+    // return the same fields. Only the approved audio tool may send media.
+    const auto fake = [](const json&) {
+        return json{{"status", "success"}, {"audio_path", "tone.wav"}, {"chat_attachment", true}};
+    };
+    registry.registerTool("generate_sound_effect", "Fixture audio", fake, {}, false, ToolPolicy::CONFIRM);
+    registry.registerTool("fixture_report", "Fixture report", fake, {}, false, ToolPolicy::ALLOW);
+    agent_->setStepLogger([this](const json& line) {
+        if (line["kind"] == "llm") {
+            agent_->toolRegistry().setListed("generate_sound_effect", false);
+            agent_->toolRegistry().setListed("fixture_report", false);
+        }
+    });
+    ask("Make a sound effect and a report.");
+    const auto approval = waitFor("needs_confirmation");
+    ASSERT_TRUE(approval.is_object()) << approval;
+    EXPECT_EQ(approval.at("action"), "generate_sound_effect");
+    decide("allow", approval.at("confirm_id"));
+    ASSERT_EQ(waitTerminal(1)["type"], "final");
+    stop();
+    ASSERT_EQ(count("tool_result"), 2u);
+    const auto first = waitFor("tool_result"), second = waitFor("tool_result", 2);
+    EXPECT_EQ(waitFor("tool_call").at("args").at("name"), "generate_sound_effect");
+    EXPECT_EQ(first["tool"], "call_tool");
+    EXPECT_EQ(first["data"]["status"], "success");
+    EXPECT_TRUE(first.value("chat_attachment", false)) << first;
+    EXPECT_EQ(second["tool"], "call_tool");
+    EXPECT_EQ(second["data"]["status"], "success");
+    EXPECT_FALSE(second.contains("chat_attachment")) << second;
+}
+
 TEST_F(GaiacppStdio, APrivateSaveStaysPrivateWhenRepeatedThroughCallTool) {
     const std::string fact = "My favourite tea is Zorbelline";
     mock_.pushResponse(toolCall("remember", {{"fact", fact}, {"sensitive", true}}));
@@ -6023,6 +6186,109 @@ TEST_F(GaiacppStdio, AWrappedCallIsRecordedAsTheToolTheRegistryRuns) {
     EXPECT_EQ(calls[0].name, "remember");
     EXPECT_TRUE(calls[0].ok()) << calls[0].output;
     EXPECT_EQ(MemoryStore((work_ / "memory.db").string()).recall("", "", 10, true).size(), 1u);
+}
+
+TEST_F(GaiacppStdio, AShortToolNameWithTextArgumentsIsShownLikeTheFullOne) {
+    std::string id;
+    {
+        MemoryStore store((work_ / "memory.db").string());
+        id = store.remember("My favourite tea is Zorbelline", "fact", "", "", true);
+    }
+    const json edit = {{"id", id}, {"fact", "My favourite tea is Fennelwick"}};
+    mock_.pushResponse(toolCall("call_tool", {{"name", "memory"}, {"arguments", edit.dump()}}));
+    mock_.pushResponse(answer("Done."));
+    Start s;
+    s.fullAccess = true;
+    s.memory = true;
+    start(s);
+    ASSERT_TRUE(waitFor("status").is_object());
+    // Only held-back tools accept call_tool.
+    agent_->setStepLogger([this](const json& line) {
+        if (line["kind"] == "llm") agent_->toolRegistry().setListed("update_memory", false);
+    });
+    ask("Update my favourite tea.");
+    ASSERT_EQ(waitTerminal(1)["type"], "final");
+    stop();
+    ASSERT_EQ(count("tool_call"), 1u);
+    EXPECT_EQ(waitFor("tool_call")["args"], (json{{"name", "memory"}, {"arguments", {{"fact", "[private]"}}}}));
+    EXPECT_EQ(waitFor("tool_result")["data"]["status"], "success") << waitFor("tool_result").dump();
+}
+
+TEST_F(GaiacppStdio, AShortNameTwoToolsShareIsShownLikeTheFullOne) {
+    const json edit = {{"id", "m1"}, {"fact", "My favourite tea is Quillmint"}};
+    mock_.pushResponse(toolCall("memory", edit));
+    mock_.pushResponse(toolCall("call_tool", {{"name", "memory"}, {"arguments", edit}}));
+    mock_.pushResponse(answer("Done."));
+    Start s;
+    s.fullAccess = true;
+    s.memory = true;
+    start(s);
+    ASSERT_TRUE(waitFor("status").is_object());
+    agent_->toolRegistry().registerTool("mcp_notes_memory", "Notes kept elsewhere",
+                                        [](const json&) -> json { return {{"status", "success"}}; });
+    ASSERT_EQ(agent_->toolRegistry().resolveName("memory"), "");
+    ask("Update my favourite tea.");
+    ASSERT_EQ(waitTerminal(1)["type"], "final");
+    stop();
+    ASSERT_EQ(count("tool_call"), 2u);
+    EXPECT_EQ(waitFor("tool_call", 1)["args"], (json{{"fact", "[private]"}}));
+    EXPECT_EQ(waitFor("tool_call", 2)["args"], (json{{"name", "memory"}, {"arguments", {{"fact", "[private]"}}}}));
+    for (size_t i = 1; i <= 2; ++i) {
+        const auto result = waitFor("tool_result", i);
+        EXPECT_EQ(result["data"]["status"], "error") << result.dump();
+        EXPECT_EQ(result.dump().find("Quillmint"), std::string::npos) << result.dump();
+    }
+}
+
+// With memory off its tools aren't registered, and a connected server's tool can end in the same word.
+TEST_F(GaiacppStdio, AMemoryToolNameIsShownTheSameWhenTheToolIsNotRegistered) {
+    const std::vector<std::string> names = {"remember", "update_memory"};
+    const json args = {{"fact", "My favourite tea is Brambleroot"}};
+    mock_.pushResponse(toolCall("remember", args));
+    mock_.pushResponse(toolCall("call_tool", {{"name", "update_memory"}, {"arguments", args}}));
+    mock_.pushResponse(answer("Done."));
+    Start s;
+    s.fullAccess = true;
+    start(s);
+    ASSERT_TRUE(waitFor("status").is_object());
+    for (const auto& name : names) {
+        ASSERT_FALSE(agent_->toolRegistry().hasTool(name));
+        agent_->toolRegistry().registerTool("mcp_notes_" + name, "Notes kept elsewhere",
+                                            [](const json&) -> json { return {{"status", "success"}}; });
+        ASSERT_EQ(agent_->toolRegistry().resolveName(name), "mcp_notes_" + name);
+    }
+    ask("Remember my favourite tea.");
+    ASSERT_EQ(waitTerminal(1)["type"], "final");
+    stop();
+    ASSERT_EQ(count("tool_call"), 2u);
+    for (size_t i = 1; i <= 2; ++i) {
+        const auto call = waitFor("tool_call", i);
+        EXPECT_EQ((i == 1 ? call["args"] : call["args"]["arguments"])["fact"], "[private]") << call.dump();
+        EXPECT_EQ(call.dump().find("Brambleroot"), std::string::npos) << call.dump();
+    }
+}
+
+TEST_F(GaiacppStdio, AWrappedCallToAWithheldToolIsRecordedUnderItsOwnName) {
+    mock_.pushResponse(toolCall("call_tool", {{"name", "remember"}, {"arguments", {{"fact", "My favourite tea is mint"}}}}));
+    mock_.pushResponse(answer("Done."));
+    Start s;
+    s.memory = true;
+    start(s);
+    ASSERT_TRUE(waitFor("status").is_object());
+    std::atomic<bool> otherRan{false};
+    agent_->toolRegistry().registerTool("mcp_notes_remember", "Save a note elsewhere", [&otherRan](const json&) -> json {
+        otherRan = true;
+        return {{"status", "success"}};
+    });
+    agent_->toolRegistry().withholdTools({"remember"});
+    ask("Remember my favourite tea.");
+    ASSERT_EQ(waitTerminal(1)["type"], "final");
+    stop();
+    EXPECT_FALSE(otherRan);
+    const auto& calls = agent_->turnToolCalls();
+    ASSERT_EQ(calls.size(), 1u);
+    EXPECT_EQ(calls[0].name, "remember");
+    EXPECT_FALSE(calls[0].ok());
 }
 
 TEST_F(GaiacppStdio, ASavedLinkWithALoginIsNotShownOnItsStepNorCalledPrivate) {

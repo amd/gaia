@@ -57,6 +57,7 @@ from gaia.agents.base.completion import WRITE_TOOLS, mentioned_paths
 from gaia.agents.base.egress import arg_strings
 from gaia.agents.base.text_task import instruction_part
 from gaia.agents.base.verification import is_check_execution, observed_text
+from gaia.canonical_path import is_off_this_pc
 
 LOOK = "look"
 CONTENT = "content"
@@ -1455,7 +1456,7 @@ def path_locator(
             else [os.path.join(root, expanded) for root in roots if root]
         )
         for candidate in candidates:
-            if os.path.isfile(candidate):
+            if not is_off_this_pc(candidate) and os.path.isfile(candidate):
                 return os.path.normpath(candidate)
         return None
 

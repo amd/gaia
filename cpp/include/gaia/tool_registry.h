@@ -13,6 +13,7 @@
 #include <map>
 #include <set>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -30,6 +31,17 @@ using ToolPreCheck = std::function<std::optional<json>(const ToolInfo& tool, con
 /// Runs before the pre-check and may correct the arguments the tool will get.
 using ToolArgRewrite = std::function<void(const ToolInfo& tool, json& args)>;
 
+/// A tool that an open skill declares.
+struct SkillToolRef {
+    std::string skill;
+    std::string tool;
+    std::vector<ToolParameter> parameters;
+};
+
+/// The open skills' tools that `name` can mean, in any case: "office-docs/verify_workbook", or just
+/// "verify_workbook" for a skill that ships with GAIA.
+using SkillToolLookup = std::function<std::vector<SkillToolRef>(const std::string& name)>;
+
 /// Answers a gated call before the confirm callback: true runs it as approved,
 /// false puts it to the callback as usual.
 using ToolPreApproval = std::function<bool(const ToolInfo& tool, const json& args)>;
@@ -38,6 +50,11 @@ using ToolPreApproval = std::function<bool(const ToolInfo& tool, const json& arg
 /// policy allows it, shows the note as `_risk_note` in the args the confirm callback gets,
 /// and keeps the answer from saving an "always" grant.
 using ToolCallGate = std::function<std::string(const ToolInfo& tool, const json& args)>;
+
+/// True when this call must reach the confirm callback even though a grant or a
+/// pre-approval would otherwise run it unasked. The eval scripted user uses it
+/// so its matching shell commands are put to the host (#8851).
+using ToolForceAsk = std::function<bool(const ToolInfo& tool, const json& args)>;
 
 /// Runs just before a tool's callback, once every check and approval has passed. Throwing
 /// stops the call, and the message becomes the tool's error.
@@ -67,12 +84,18 @@ inline bool offersAlways(const ToolInfo& tool, const json& args) { return !stand
 /// The grant a card's "always" records, or "" when it offers none.
 GAIA_API std::string alwaysOffer(const ToolInfo* tool, const json& args, const std::string& riskNote);
 
+/// "name(param: type, optional?: type)", as the text tool list shows a tool.
+GAIA_API std::string toolSignature(const ToolInfo& tool);
+
 class TurnRecorder;
 
 class GAIA_API ToolRegistry {
 public:
     /// Install (or clear, with {}) the argument correction.
     void setArgRewrite(ToolArgRewrite rewrite) { argRewrite_ = std::move(rewrite); }
+
+    /// Lets canonicalizeCall() find the tools of the skills open in this chat.
+    void setSkillTools(SkillToolLookup lookup) { skillTools_ = std::move(lookup); }
 
     /// Install (or clear, with {}) the pre-confirmation check.
     void setPreCheck(ToolPreCheck check) { preCheck_ = std::move(check); }
@@ -93,6 +116,17 @@ public:
 
     /// Install (or clear, with {}) the per-call gate, consulted after the pre-check.
     void setCallGate(ToolCallGate gate) { callGate_ = std::move(gate); }
+
+    /// Install (or clear, with {}) the force-ask check: a true answer puts the
+    /// call to the confirm callback past grants and pre-approval alike.
+    void setForceAsk(ToolForceAsk ask) { forceAsk_ = std::move(ask); }
+
+    /// Whether a shell call's command matches one of *entries* the way the
+    /// Python scripted eval user matches them: the entry's words are a prefix
+    /// of a command segment's words, with test runners canonicalized
+    /// (`python -m pytest` and `pytest` are one entry). Non-shell args never
+    /// match. Exposed for the sidecar, which holds the current entries.
+    static bool scriptedDeclineMatch(const json& args, const std::vector<std::string>& entries);
 
     /// An isolated executor may handle a gated command instead of allowing the normal callback.
     /// A result is final, including errors. nullopt leaves the approval policy unchanged.
@@ -121,11 +155,22 @@ public:
     /// @return Pointer to ToolInfo if found, nullptr otherwise.
     const ToolInfo* findTool(const std::string& name) const;
 
-    /// The registered tool a call by this name runs: the exact name first, else its one near match.
-    /// Handles common LLM mistakes (unprefixed MCP names, case-insensitive match).
-    /// Mirrors Python Agent._resolve_tool_name().
-    /// @return Resolved name, or empty string if no unique match.
+    /// The registered tool a call by this name runs: the exact name first, then the
+    /// same name in another case, then a unique ending (an MCP name without its prefix).
+    /// @return Resolved name, or empty string if none, several, or the name isKeptOut().
     std::string resolveName(const std::string& name) const;
+
+    /// Turn a model's call that names an open skill's tool, directly or through call_tool, into the
+    /// run_skill_tool call it stands for. Run it before anything checks, shows or records the call.
+    /// A registered tool's own name, or one that could mean several connectors' tools, is never rewritten.
+    /// @return Whether the call changed.
+    bool canonicalizeCall(std::string& name, json& args) const;
+
+    /// Whether `name` is an open skill's tool that run_skill_tool can run here.
+    bool isSkillTool(const std::string& name) const { return !skillToolsNamed(name).empty(); }
+
+    /// Why no tool of this name, in any case, may run in this chat; empty when none is off.
+    std::string offReason(const std::string& name) const;
 
     /// *args* without the tool's display-only arguments: what makes two calls the same call.
     json callIdentity(const std::string& name, const json& args) const;
@@ -172,6 +217,10 @@ public:
     /// Whether withholdTools() or allowOnlyTools() keeps a tool of this name out.
     bool isWithheld(const std::string& name) const;
 
+    /// Whether a call by this name is for a tool that is switched off or withheld, in any case.
+    /// It is refused, never run as a tool with a similar name.
+    bool isKeptOut(const std::string& name) const;
+
     /// Run this CONFIRM tool without asking, as a standing "always allow" grant
     /// would. A DENY policy and a disabled tool still refuse. Forgotten when the
     /// tool is removed, so a tool registered later under the same name doesn't
@@ -184,11 +233,24 @@ public:
     /// Name a tool the user switched off: a call to it gets `why` instead of "not found".
     void setOffNotice(const std::string& name, std::string why) { offNotices_[name] = std::move(why); }
 
-    /// Why `name` is switched off, "" when it isn't.
+    /// Why `name` is switched off, in any case; "" when it isn't.
     std::string offNotice(const std::string& name) const;
 
     /// Get all registered tools (ordered by name).
     const std::map<std::string, ToolInfo>& allTools() const;
+
+    /// Read-only metadata for concurrent catalog requests. The visitor must not call the registry.
+    void visitCatalog(const std::function<void(const ToolInfo&)>& visitor) const;
+
+    /// A filter can name a tool before its server finishes starting. Check names once they arrive.
+    std::vector<std::string> expectMcpTools(std::vector<std::string> prefixes);
+    void noteMcpTool(const std::string& name);
+
+    /// Cap the connector tools sent up front when search is available. Return
+    /// the largest contributor by server name. Without search, keep every tool.
+    std::string limitMcpPrompt(size_t maxBytes);
+    bool hasDeferredMcp() const { return !deferredMcp_.empty(); }
+    bool mcpPromptOverShare() const { return mcpOverLimit_; }
 
     /// Get the number of registered tools.
     size_t size() const;
@@ -206,6 +268,10 @@ public:
     /// suitable for the ``tools`` field of a /chat/completions request; the
     /// array is empty when no tool is enabled.
     json buildOpenAiToolSchemas() const;
+
+    /// Use the shorter descriptions supplied by tools for a small context window.
+    /// Arguments, requirements and tools without a short description stay unchanged.
+    json buildOpenAiToolSchemas(bool brief) const;
 
     /// Execute a tool by name.
     /// Resolves the name if not found directly.
@@ -235,6 +301,12 @@ public:
     /// flush the cached system prompt so the change is reflected in the next LLM call.
     /// @return false if the tool is not registered.
     bool setEnabled(const std::string& name, bool enabled);
+
+    /// A turn can hide a built-in for a small model or because the chat
+    /// switched it off. Only the latter switches off a skill's tool of that name.
+    /// Neither change can turn on a tool disabled separately by setEnabled().
+    enum class TurnLimit { Unrestricted, Model, Chat };
+    void setTurnLimit(const std::string& name, TurnLimit limit);
 
     /// Return whether a tool is enabled (returns false if not registered).
     bool isEnabled(const std::string& name) const;
@@ -297,11 +369,24 @@ public:
     /// Added to the refusal of a call nobody could approve, e.g. the flag that allows it.
     void setUnattendedRemedy(std::string remedy) { unattendedRemedy_ = std::move(remedy); }
 
+    /// Given the name of a tool that isn't registered, says how to reach it, or "".
+    /// Added to the "not found" answer unless the name already matches more than one registered tool.
+    void setMissingToolHint(std::function<std::string(const std::string&)> hint) { missingToolHint_ = std::move(hint); }
+
 private:
+    std::vector<SkillToolRef> skillToolsNamed(const std::string& name) const;
+
+    /// Why a call that reached `guessed` only by a unique ending must not run: it carries
+    /// arguments that tool does not take. Empty for connector tools, whose prefix models drop.
+    std::string guessRefusal(const std::string& name, const ToolInfo& guessed, const json& args) const;
+
     /// The refusal for a call that repeats or reroutes a declined one, else nullopt.
     std::optional<json> declinedRefusal(const std::string& tool, const json& args) const;
     void noteDeclined(const std::string& tool, const json& args);
     void noteApproved(const std::string& tool, const json& args);
+
+    /// As resolveName, distinguishing several registered matches from no match at all.
+    std::string resolveNameForCall(const std::string& name, bool& ambiguous) const;
 
     std::map<std::string, std::string> declinedCalls_;  // call key -> as shown; kept for the chat
     std::vector<std::string> declinedTargets_;          // files this turn's declined calls named
@@ -310,17 +395,29 @@ private:
     std::string lastDeclinedKey_;                       // its key in declinedCalls_
     std::set<std::string> approvedCalls_;               // calls the user approved in this chat
     std::string unattendedRemedy_;
+    std::function<std::string(const std::string&)> missingToolHint_;
 
     ToolPreCheck preCheck_;
     ToolPreCheck settingsCheck_;
     ToolPreCheck sandboxExecutor_;
     ToolArgRewrite argRewrite_;
+    SkillToolLookup skillTools_;
     ToolPreApproval preApproval_;
     ToolCallGate callGate_;
+    ToolForceAsk forceAsk_;
     std::map<std::string, std::string> toolChildEnv_;
     std::shared_ptr<TurnRecorder> changeRecorder_;
     ToolRunObserver runObserver_;
+    // Catalog requests may arrive as a late connector joins between turns.
+    std::shared_ptr<std::mutex> catalogMu_ = std::make_shared<std::mutex>();
+    std::vector<std::string> pendingMcpPrefixes_;
+    std::set<std::string> pendingMcpPatterns_;
+    bool awaitMcpMatch(const std::string& pattern);
+    bool compactMcp_ = false;
+    bool mcpOverLimit_ = false;
+    std::set<std::string> deferredMcp_;
     std::map<std::string, ToolInfo> tools_;
+    std::map<std::string, TurnLimit> turnLimits_;
     std::map<std::string, std::string> offNotices_;  // tools left out on purpose -> what a call is told
     ToolConfirmCallback confirmCallback_;
     ToolConfirmRoute confirmRoute_;

@@ -811,3 +811,49 @@ def test_a_findings_file_truncated_mid_write_does_not_sink_the_audit(
         "the truncated lens must be reported as unfinished, and a complete one "
         f"must not be: {done.stdout!r}"
     )
+
+
+def test_audit_job_name_uses_per_reviewer_mode(nightly: dict):
+    name = nightly["jobs"]["audit"]["name"]
+    assert "mode_by_dimension" in name
+    assert "matrix.dimension" in name
+
+
+def test_scope_passes_dimensions_from_dims_output(nightly: dict):
+    scope = [
+        s
+        for s in _steps(nightly)
+        if s.get("name") == "Resolve mode, window and skip-if-empty"
+    ][0]
+    run = str(scope.get("run", ""))
+    assert "--dimensions" in run
+    assert "DIMENSIONS_JSON" in str(scope.get("env", {}))
+    # Derived from the dims step output, not a second literal list.
+    assert '["correctness"' not in run
+
+
+def test_a_cutoff_lens_fails_after_uploading_its_findings(nightly: dict):
+    steps = list(_steps(nightly))
+    upload = next(i for i, s in enumerate(steps) if s.get("name") == "Upload findings")
+    verify = next(
+        (
+            s
+            for s in steps[upload + 1 :]
+            if s.get("name") == "Require this lens to have finished its sweep"
+        ),
+        None,
+    )
+    assert verify is not None, "missing the post-upload sweep-completeness gate"
+    assert not verify.get("continue-on-error")
+    run = str(verify.get("run", ""))
+    assert '"complete"' in run
+    assert "findings-${{ matrix.dimension }}.json" in run
+
+
+def test_audit_scope_copies_dimension_recent_changes_for_shared_checklist(
+    nightly: dict,
+):
+    scope = [s for s in _steps(nightly) if s.get("name") == "Build audit scope"][0]
+    run = str(scope.get("run", ""))
+    assert 'cp "$CHANGES_FILE" recent-changes.md' in run
+    assert 'cp "$PATHS_FILE" changed-paths.txt' in run

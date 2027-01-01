@@ -284,3 +284,17 @@ async def test_cancel_reaches_an_index_waiting_in_line_for_the_model(slow_rag):
         with pytest.raises(asyncio.CancelledError):
             await task
     assert await asyncio.to_thread(left_the_queue.wait, 1), "still waiting after Cancel"
+
+
+@pytest.mark.parametrize("raw", ["nan", "inf", "-inf", "1e999", "0", "-5"])
+async def test_index_timeout_rejects_unusable_values(monkeypatch, raw):
+    monkeypatch.setenv("GAIA_INDEX_TIMEOUT", raw)
+    with pytest.raises(ValueError, match="GAIA_INDEX_TIMEOUT.*finite positive number"):
+        helpers._index_timeout_from_env()
+
+
+async def test_index_timeout_reads_a_number_or_uses_the_default(monkeypatch):
+    monkeypatch.setenv("GAIA_INDEX_TIMEOUT", " 1200 ")
+    assert helpers._index_timeout_from_env() == 1200.0
+    monkeypatch.delenv("GAIA_INDEX_TIMEOUT")
+    assert helpers._index_timeout_from_env() == 600.0

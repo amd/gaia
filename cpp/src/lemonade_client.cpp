@@ -21,6 +21,7 @@
 #include "gaia/claude_compat.h"
 #include "gaia/sse_parser.h"
 #include "gaia/types.h" // getEnvVar
+#include "gpu_linux.h"
 #include "hardware_facts.h"
 #include "lemonade_error.h"
 #include "path_utils.h"
@@ -34,6 +35,26 @@ namespace {
 
 // A load goes ahead without the hardware facts after this long, when none are kept.
 constexpr double kLoadHardwareWaitSec = 4.0;
+
+// Proxies can send a sign-in page with HTTP 200 and even the original content type.
+bool startsWithHtml(const std::string& body, bool labeledHtml = false) {
+    const size_t start = body.find_first_not_of(" \t\r\n", body.rfind("\xEF\xBB\xBF", 0) == 0 ? 3 : 0);
+    if (start == std::string::npos || body[start] != '<') return false;
+    // Some relays use text/html even for valid JSON or streamed events.
+    if (labeledHtml) return true;
+    const auto prefix = detail::lowerAscii(body.substr(start, 16));
+    return prefix.rfind("<!doctype html", 0) == 0 || prefix.rfind("<html", 0) == 0 ||
+           prefix.rfind("<head", 0) == 0 || prefix.rfind("<body", 0) == 0;
+}
+
+void rejectWebPage(const HttpResponse& response, const std::string& body, const std::string& url) {
+    const auto type = response.header("Content-Type");
+    if (startsWithHtml(body, detail::lowerAscii(detail::trim(type.substr(0, type.find(';')))) == "text/html")) {
+        throw HttpError("The model server at " + url + " returned a web page instead of a model reply. "
+                        "Check the model server's base URL and whether a proxy requires sign-in.",
+                        url, response.status);
+    }
+}
 
 const json* findObject(const json& parent, const char* key) {
     if (!parent.is_object()) return nullptr;
@@ -203,6 +224,16 @@ std::string savedLlamacppBackend(const json* catalogEntry) {
     const auto raw = opts->find("llamacpp_backend");
     if (raw == opts->end() || !raw->is_string()) return {};
     return detail::lowerAscii(detail::trim(raw->get<std::string>()));
+}
+
+// The llama.cpp backend a /system-info reply says Lemonade uses when a load names none, or "".
+std::string defaultLlamacppBackend(const json& info) {
+    const json* recipes = findObject(info, "recipes");
+    const json* llamacpp = recipes ? findObject(*recipes, "llamacpp") : nullptr;
+    if (!llamacpp) return {};
+    const auto name = llamacpp->find("default_backend");
+    if (name == llamacpp->end() || !name->is_string()) return {};
+    return detail::lowerAscii(detail::trim(name->get<std::string>()));
 }
 
 // Mirrors _GAIA_SAVED_CHAT_ARGS + users_llamacpp_args() in src/gaia/llm/lemonade_client.py:
@@ -576,6 +607,7 @@ LemonadeHealth LemonadeClient::healthCheck() {
         // the chat model, in any order: report this client's model when it is
         // loaded, else the server's current chat model.
         const json* entry = loadedModel(h.raw, model_);
+        const bool requested = entry != nullptr;
         // Null until the server's first load.
         if (!entry && h.raw.contains("model_loaded") && h.raw["model_loaded"].is_string()) {
             entry = loadedModel(h.raw, h.raw["model_loaded"].get<std::string>());
@@ -586,6 +618,11 @@ LemonadeHealth LemonadeClient::healthCheck() {
         }
         if (entry && entry->is_object()) {
             h.modelId = entry->value("model_name", "");
+            // loadedModel also accepts an id. Keep the identifier that matched the
+            // request so the caller can associate this window with the right model.
+            if (requested && !modelIdsMatch(h.modelId, model_)) {
+                h.modelId = entry->at("id").get<std::string>();
+            }
             h.contextSize = loadedContextSize(*entry);
         }
     } catch (const json::exception&) {
@@ -921,7 +958,7 @@ json LemonadeClient::pullModel(const std::string& modelName, const std::string& 
     const std::string url = displayUrl() + "/pull";
     const std::string again = " Run the same command again to continue it.";
     try {
-        httpPostStreaming("/pull", body.dump(), receive, timeoutSec);
+        http_.postStreaming("/pull", body.dump(), receive, {}, timeoutSec);
     } catch (const HttpError&) {
         if (abortCheck_ && abortCheck_()) stopped = true;
         else throw;
@@ -1071,26 +1108,26 @@ json LemonadeClient::loadWithPolicy(const std::string& modelName, int ctxSize, i
     // Vulkan0 must name the one GPU there is, on a server GAIA runs here, or llama-server won't start.
     const std::string configuredBackend = !chosenBackend.empty() ? chosenBackend : savedBackend;
     if (gaiaChatArgs && savedUserArgs.empty() &&
-        (configuredBackend.empty() || configuredBackend == "vulkan") && !isCpuTokenEmbdModel(modelName) &&
+        (configuredBackend.empty() || configuredBackend == "vulkan") &&
+        // With the GPU blocked, a model whose tables stay in RAM is checked too, for the warning below.
+        (!isCpuTokenEmbdModel(modelName) || gpu_linux::blockedGpu()) &&
         !usersServer_ && !isUsersServerUrl(baseUrl_, gaiaCfg) && isLocalServerUrl(baseUrl_)) {
         try {
             // Offline, Lemonade takes a minute to answer; the model loads fine without the facts.
             const json info = getHardwareInfo(kLoadHardwareWaitSec);
             std::string effectiveBackend = configuredBackend;
-            if (effectiveBackend.empty()) {
-                if (const json* recipes = findObject(info, "recipes")) {
-                    if (const json* lc = findObject(*recipes, "llamacpp")) {
-                        if (const auto db = lc->find("default_backend");
-                            db != lc->end() && db->is_string()) {
-                            effectiveBackend = detail::lowerAscii(detail::trim(db->get<std::string>()));
-                        }
-                    }
-                }
-            }
+            if (effectiveBackend.empty()) effectiveBackend = defaultLlamacppBackend(info);
             if (effectiveBackend == "vulkan") {
                 const json* devices = findObject(info, "devices");
                 if (devices && gpuCountInDevices(*devices) == 1) {
-                    llamacppArgs = withGpuTokenEmbd(llamacppArgs);
+                    // Lemonade lists a GPU this account can't open; llama.cpp then has no Vulkan0.
+                    const std::string blocked = gpu_linux::accessProblem();
+                    if (blocked.empty()) {
+                        llamacppArgs = withGpuTokenEmbd(llamacppArgs);
+                    } else {
+                        std::cerr << "[Lemonade] " << modelName << " will run on the CPU, slowly. " << blocked
+                                  << std::endl;
+                    }
                 }
             }
         } catch (const HttpError& e) {
@@ -1126,6 +1163,47 @@ json LemonadeClient::loadWithPolicy(const std::string& modelName, int ctxSize, i
     json result = parseBoundedJson(body);
     model_ = modelName; // store on success
     return result;
+}
+
+std::optional<CpuOnlyNotice> LemonadeClient::cpuOnlyNotice(const std::string& modelId) {
+    if (baseUrl_.size() < 7 || baseUrl_.substr(baseUrl_.size() - 7) != "/api/v1") return std::nullopt;
+    const auto gpu = gpu_linux::blockedGpu();
+    // Another server's account, or another PC's, may open what this one can't.
+    if (!gpu || usersServer_ || !isLocalServerUrl(baseUrl_) || isUsersServerUrl(baseUrl_, readGaiaConfig())) {
+        return std::nullopt;
+    }
+    const LemonadeHealth h = healthCheck();
+    const json* entry = loadedModel(h.raw, modelId);
+    if (!entry || entry->value("recipe", "") != "llamacpp") return std::nullopt;
+    if (const auto pid = entry->find("pid"); pid != entry->end() && pid->is_number_integer() &&
+                                             gpu_linux::ownedByAnotherAccount(pid->get<long long>())) {
+        return std::nullopt;
+    }
+    std::string backend = savedLlamacppBackend(entry);
+    if (backend.empty()) {
+        try {
+            backend = defaultLlamacppBackend(getHardwareInfo(kLoadHardwareWaitSec));
+        } catch (const std::exception& e) {
+            std::cerr << "[Lemonade] Could not tell whether " << modelId
+                      << " runs on the CPU: could not read /system-info: " << e.what() << std::endl;
+            return std::nullopt;
+        }
+    }
+    // On the CPU by choice, there is nothing to fix.
+    if (backend != "vulkan") return std::nullopt;
+
+    CpuOnlyNotice notice;
+    notice.message = modelId + " is running on the CPU, so replies are slow. " + gpu_linux::describe(*gpu);
+    notice.params = {{"model", modelId}, {"device", gpu->device}};
+    if (gpu->missing) {
+        notice.key = "chat.gpuBlocked.missing";
+    } else if (gpu->group.empty()) {
+        notice.key = "chat.gpuBlocked.access";
+    } else {
+        notice.key = "chat.gpuBlocked.group";
+        notice.params["group"] = gpu->group;
+    }
+    return notice;
 }
 
 bool LemonadeClient::wouldReload(int loadedCtx, int ctxSize) const {
@@ -1245,29 +1323,20 @@ std::string LemonadeClient::chatCompletions(const json& requestBody, int timeout
         return body.dump(-1, ' ', false, json::error_handler_t::replace);
     };
     const auto payload = baseUrl_ == kClaudeEndpoint ? encode(claudeRequest(requestBody)) : encode(requestBody);
-    std::string responseBody =
-        http_.postWithLimits("/chat/completions", payload, limits, {}, timeoutSec).body;
+    auto response = http_.postWithLimits("/chat/completions", payload, limits, {}, timeoutSec);
+    rejectWebPage(response, response.body, displayUrl() + "/chat/completions");
 
     // Lemonade returns HTTP 200 even for server-side errors -- check the body
     // before returning so all callers get a proper exception instead of a
     // malformed response.
-    throwIfErrorBody(responseBody, /*chat=*/true);
+    throwIfErrorBody(response.body, /*chat=*/true);
 
-    return responseBody;
+    return std::move(response.body);
 }
 
 // ---------------------------------------------------------------------------
 // Streaming inference
 // ---------------------------------------------------------------------------
-
-void LemonadeClient::httpPostStreaming(const std::string& path, const std::string& body,
-                                       std::function<bool(const char*, size_t)> receiver,
-                                       int timeoutSec) {
-    http_.postStreaming(
-        path, body,
-        [&receiver](const char* data, size_t len) { return receiver(data, len); },
-        {}, timeoutSec);
-}
 
 std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
                                                       StreamCallback onToken,
@@ -1288,7 +1357,8 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
     // Without this a streamed reply carries no token counts at all.
     if (!body.contains("stream_options")) body["stream_options"] = {{"include_usage", true}};
 
-    SseParser parser(onToken);
+    SseParser parser(std::move(onToken));
+    parser.setStopOnMalformed(true);
     if (reasoningCallback_) parser.setReasoningCallback(reasoningCallback_);
     if (toolCallCallback_) parser.setToolCallCallback(toolCallCallback_);
     std::string rawBytes;
@@ -1302,7 +1372,7 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
     bool tooLarge = false;
     bool flooded = false;
 
-    httpPostStreaming(
+    const auto response = http_.postStreaming(
         "/chat/completions",
         body.dump(-1, ' ', false, json::error_handler_t::replace),
         [&](const char* data, size_t len) -> bool {
@@ -1312,6 +1382,7 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
                 return false;
             }
             rawBytes.append(data, len);
+            if (rawBytes.size() - len < 64 && startsWithHtml(rawBytes)) return false;
             const bool more = parser.feed(data, len);
             if (maxToolCalls_ > 0 && parser.toolCallCount() > maxToolCalls_) {
                 flooded = true;
@@ -1327,13 +1398,14 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
             }
             return more;
         },
-        silenceSec > 0 ? (std::min)(silenceSec, effectiveTimeout(timeoutSec)) : timeoutSec
+        {}, silenceSec > 0 ? (std::min)(silenceSec, effectiveTimeout(timeoutSec)) : timeoutSec
     );
 
     if (abortCheck_ && abortCheck_() && !parser.done()) {
         throw std::runtime_error("Stream stopped: the request was cancelled.");
     }
     const std::string url = displayUrl() + "/chat/completions";
+    rejectWebPage(response, rawBytes, url);
     if (stalled) {
         throw HttpError("POST " + url + " streaming failed: the model server sent no new output for " +
                             std::to_string(patience.count()) +
@@ -1371,14 +1443,13 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
         }
         throwServerError(event, /*chat=*/true);
     }
+    const auto incomplete = [&](const std::string& problem) {
+        return IncompleteChatStream("POST " + url + " streaming failed: " + problem, url, parser.reportedUsage());
+    };
     if (parser.malformedEventCount() > 0) {
-        throw std::runtime_error(
-            std::to_string(parser.malformedEventCount()) +
-            " streamed event(s) from " + displayUrl() +
-            "/chat/completions were not valid chat-completion JSON, so part of the "
-            "response was lost. First bad event: " + parser.firstMalformedEvent() +
-            "\n  Check that the server speaks the OpenAI streaming format, or "
-            "disable streaming (AgentConfig::streaming = false).");
+        throw incomplete(std::to_string(parser.malformedEventCount()) +
+                         " streamed event(s) were not valid chat-completion JSON, so some content was lost. "
+                         "Check that the server speaks the OpenAI streaming format.");
     }
 
     // A server that ignored "stream": true may answer with a plain JSON body.
@@ -1392,17 +1463,14 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
     // is worse than failing. Deliberately fires for the tool-less overload
     // too: a truncated stream is a failed request whoever asked for it.
     if (parser.hasToolCalls() && !parser.done()) {
-        throw std::runtime_error(
-            "Stream ended before [DONE] while assembling tool_calls — the "
-            "arguments are incomplete and must not be executed. Check the "
-            "server connection and retry.");
+        throw incomplete("the stream ended before [DONE] while assembling "
+                         "tool_calls. No calls were run. Check the server connection and retry.");
     }
     // A proxy whose upstream died can still end the response cleanly.
     if ((parser.hasTokens() || parser.hasReasoning()) && !parser.finished()) {
-        throw HttpError("POST " + url + " streaming failed: the reply ended with no finish_reason and no [DONE], "
-                            "so the rest of it never arrived. Check the log of the model server, or of any "
-                            "proxy in front of it, then send the message again.",
-                        url, 0, "", false, "", TransportFailure::EndedEarly);
+        throw incomplete("the reply ended with no finish_reason and no [DONE], "
+                         "so the rest of it never arrived. Check the log of the model server, or of any "
+                         "proxy in front of it, then send the message again.");
     }
     outToolCalls = parser.toolCalls();
     return rawBytes;

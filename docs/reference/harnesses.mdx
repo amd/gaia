@@ -511,9 +511,9 @@ URL, or remove a user-installed skill. Review each action carefully. Removal
 deletes the installed files. Unpin a session skill before removing it.
 
 The shared package service verifies downloads and audits captured skills.
-Check the result for warnings. The native agent can use instructions on the
-next turn. A skill shipped with the agent takes precedence over an installed
-skill with the same name.
+Check the result for warnings. The native agent can load the skill right
+away, in the same message. A skill shipped with the agent takes precedence
+over an installed skill with the same name.
 
 The desktop core and Python launchers supply the service. For direct launches
 set `GAIA_SKILL_PYTHON` to an absolute path to an interpreter with GAIA installed.
@@ -579,13 +579,18 @@ See [skill matching and thresholds](/spec/agent-skills#auto-load) and
 
 ### Python tools supplied by skills
 
-After `load_skill`, the native agent can call a declared tool with
-`run_skill_tool`. For example, with the calculators skill open, a call can
-use these arguments.
+After `load_skill`, the native agent can call the skill's declared tools by
+name, through `call_tool`. For example, with the calculators skill open, a call
+can use these arguments.
 
 ```json
-{"skill":"calculators","tool":"show_tip_calculator","arguments":{"bill":42,"people":2}}
+{"name":"calculators/show_tip_calculator","arguments":{"bill":42,"people":2}}
 ```
+
+GAIA runs every such call as `run_skill_tool`, which is the name approval cards
+and saved permissions use. Turning off a built-in tool also turns off a skill's
+tool of the same name. If a small model omits a built-in to save space, the
+skill's full name still works. A headless `-p` run can't use these tools.
 
 Each call runs the skill's own check first. For a skill that ships with GAIA,
 the approval card then shows what that check prepared, such as the whole email
@@ -608,7 +613,7 @@ For built-in skills the executable supplies the original bytes. For installed
 skills, GAIA checks the skill lock and imports a private copy whose contents
 match the recorded digest. Captured code needs `gaia skill promote` after
 review. GAIA refuses changed packages and imported project skills. Closing
-the skill removes access to its tools. An unattended run can call the tools
+the skill removes access to its tools. A scheduled desktop run can call tools
 that need no approval. The rest are refused by name. The browser-pane skill
 loads only in a GAIA desktop chat, which has the pane its tools drive.
 
@@ -685,7 +690,9 @@ agent. These scores do not measure native document search.
 ### Editing and upscaling local images
 
 Use `--enable-sd-edit-tools` or pass `enable_sd_edit_tools=True` to
-`gaiapy.GaiaAgent`. Keep media and image tools enabled. The agent checks
+`gaiapy.GaiaAgent`. If media is off in GAIA's settings, either form turns it
+on for the run; on the command line, passing `--no-media` or
+`--no-image-generation` still withholds the tools. The agent checks
 the source against its read permissions and asks for approval. It sends
 the image only to a local Lemonade server with the selected model already
 downloaded.
@@ -706,7 +713,9 @@ files it created for that request.
 
 Install a TRELLIS model in local Lemonade. Start the native agent with
 `--enable-3d-tools` or pass `enable_3d_tools=True` to `gaiapy.GaiaAgent`.
-Leave image generation and media enabled. Fast mode omits the tool.
+If media is off in GAIA's settings, either form turns it on for the run;
+on the command line, `--no-media` or `--no-image-generation` still
+withholds the tools. Fast mode omits the tool.
 
 Ask the agent to make a 3D model from an image in an allowed folder.
 `generate_3d_model` requests approval to read the image and save a new
@@ -873,6 +882,10 @@ Ask for totals by region in a named sheet, or monthly spending for a quarter.
 For example, ask “In records.xlsx, total the Sales sheet by Region for 2025-Q1.”
 GAIA reports which sheet it read and lists the others. It uses saved cell
 values and does not recalculate formulas.
+
+Totals include only numeric values. If a group or spending period has no
+numbers, its total is unavailable (`null`). A recorded zero still counts.
+Groups with a missing total appear below groups with a known total.
 
 The native agent checks the working folder and passes a snapshot to a local
 Python service. A small table comes back whole. A larger one comes back as its

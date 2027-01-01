@@ -167,9 +167,14 @@ describe("tabs", () => {
     const id = host.openTab("https://a.test/");
     const wc = viewOf(host, id).webContents;
     host.history(id, "back");
+    expect(wc.navigationHistory.goBack).not.toHaveBeenCalled(); // there is no page before this one
+    wc.navigationHistory.canGoBack.mockReturnValue(true);
+    wc.navigationHistory.canGoForward.mockReturnValue(true);
+    host.history(id, "back");
     host.history(id, "forward");
     host.history(id, "reload");
     host.history(id, "stop");
+    wc.emit("did-stop-loading");
     expect(wc.navigationHistory.goBack).toHaveBeenCalledTimes(1);
     expect(wc.navigationHistory.goForward).toHaveBeenCalledTimes(1);
     expect(wc.reload).toHaveBeenCalledTimes(1);
@@ -226,6 +231,94 @@ describe("tabs", () => {
     host.openExternal(id);
     expect(deps.openExternal).toHaveBeenCalledWith("https://a.test/");
     expect(() => host.openExternal(host.openTab(null))).toThrow(/no web page/);
+  });
+});
+
+describe("leaving a page that doesn't let go", () => {
+  /** Opens a second address the old page holds up; `reply` is what the old page says when asked. */
+  async function leave(reply, before = () => {}) {
+    const { host } = makeHost();
+    const id = host.openTab("https://a.test/");
+    const wc = viewOf(host, id).webContents;
+    await jest.advanceTimersByTimeAsync(0);
+    wc.mainFrame.executeJavaScript.mockImplementation(() => reply);
+    wc.forcefullyCrashRenderer = jest.fn(() => wc.emit("render-process-gone", {}, { reason: "killed" }));
+    wc.loadURL.mockClear();
+    wc.loadURL.mockImplementationOnce(() => new Promise(() => {}));
+    host.navigate(id, "https://b.test/");
+    before(host, wc);
+    await jest.advanceTimersByTimeAsync(20_000);
+    return { ended: wc.forcefullyCrashRenderer.mock.calls.length, loads: wc.loadURL.mock.calls.length };
+  }
+  const silent = new Promise(() => {});
+
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  test("a frozen page is ended and the new address loads", async () => {
+    expect(await leave(silent)).toEqual({ ended: 1, loads: 2 });
+  });
+
+  test("a page that still answers is left alone while a slow site loads", async () => {
+    expect(await leave(Promise.resolve(0))).toEqual({ ended: 0, loads: 1 });
+  });
+
+  test("pressing Stop keeps the page", async () => {
+    expect(await leave(silent, (host) => host.history(host.activeTabId, "stop"))).toEqual({ ended: 0, loads: 1 });
+  });
+
+  test("a page held up by its own box or by the debugger is left alone", async () => {
+    expect(await leave(silent, (_host, wc) => wc.emit("will-prevent-unload", { preventDefault: jest.fn() }))).toEqual({ ended: 0, loads: 1 });
+    expect(await leave(silent, (_host, wc) => { wc._devTools = true; })).toEqual({ ended: 0, loads: 1 });
+  });
+
+  /** A tab whose page answers scripts with `reply`; nothing it is told to load arrives by itself. */
+  async function stuck(reply) {
+    const { host } = makeHost();
+    const id = host.openTab("https://a.test/");
+    const wc = viewOf(host, id).webContents;
+    await jest.advanceTimersByTimeAsync(0);
+    wc.mainFrame.executeJavaScript.mockImplementation(() => reply);
+    wc.forcefullyCrashRenderer = jest.fn(() => wc.emit("render-process-gone", {}, { reason: "killed" }));
+    return { host, id, wc };
+  }
+
+  test.each([
+    ["back", -1],
+    ["forward", 1],
+  ])("%s ends a frozen page and lands exactly one page away", async (action, step) => {
+    const { host, id, wc } = await stuck(silent);
+    // Chromium may already count the page it was still going to.
+    wc.navigationHistory.getActiveIndex.mockReturnValueOnce(3).mockReturnValue(3 + step);
+    wc.navigationHistory.canGoBack.mockReturnValue(true);
+    wc.navigationHistory.canGoForward.mockReturnValue(true);
+    host.history(id, action);
+    await jest.advanceTimersByTimeAsync(9_000);
+    expect(wc.forcefullyCrashRenderer).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(2_000);
+    expect(wc.forcefullyCrashRenderer).toHaveBeenCalledTimes(1);
+    expect(wc.navigationHistory.goToIndex.mock.calls).toEqual([[3 + step]]);
+    wc.emit("did-stop-loading");
+  });
+
+  test("Reload ends a frozen page and loads it again; one that answers just reloads", async () => {
+    for (const [reply, ended] of [[silent, 1], [Promise.resolve(0), 0]]) {
+      const { host, id, wc } = await stuck(reply);
+      host.history(id, "reload");
+      await jest.advanceTimersByTimeAsync(11_000);
+      expect(wc.forcefullyCrashRenderer).toHaveBeenCalledTimes(ended);
+      expect(wc.reload).toHaveBeenCalledTimes(1 + ended);
+      wc.emit("did-stop-loading");
+    }
+  });
+
+  test("Stop after Reload keeps the page", async () => {
+    const { host, id, wc } = await stuck(silent);
+    host.history(id, "reload");
+    host.history(id, "stop");
+    await jest.advanceTimersByTimeAsync(20_000);
+    expect(wc.forcefullyCrashRenderer).not.toHaveBeenCalled();
+    wc.emit("did-stop-loading");
   });
 });
 

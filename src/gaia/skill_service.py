@@ -32,7 +32,11 @@ from gaia.agents.base.tool_outcome import (
 )
 from gaia.agents.tools.browser_use_tools import BrowserUseToolsMixin
 from gaia.agents.tools.email_tools import EmailToolsMixin
-from gaia.agents.tools.skill_library_tools import SkillLibraryToolsMixin
+from gaia.agents.tools.skill_library_tools import (
+    SkillLibraryToolsMixin,
+    hub_install,
+)
+from gaia.browser._pane_bridge import DISCOVERY_ENV
 from gaia.connectors.activations import FLAGSHIP_AGENT_ID
 from gaia.connectors.context import _agent_context
 from gaia.native_service import json_value, run_service, serve_requests
@@ -42,6 +46,7 @@ from gaia.skills.saves import saves_unasked
 
 _OPERATIONS = {
     "search_skill_hub": {"query"},
+    "check_skill_install": {"name", "version"},
     "install_skill": {"name", "version"},
     "capture_skill": {"source", "name"},
     "remove_skill": {"name"},
@@ -169,6 +174,8 @@ class _SkillHost(EmailToolsMixin, BrowserUseToolsMixin):
         self.console = _NativeConsole(
             params.get("attended", True), params.get("sites", ())
         )
+        # Sites the chat may read inside a page, but not act on.
+        self._read_sites = frozenset(params.get("read_sites", ()))
         self.path_validator = PathValidator(
             allowed_paths=params["roots"], interactive_check=lambda: False
         )
@@ -176,6 +183,14 @@ class _SkillHost(EmailToolsMixin, BrowserUseToolsMixin):
         self._skill_files_made = dict(params.get("made", {}))
         self._tool_overrides = {}
         self.tools = {}
+
+    def _granted_frames(self, tool_name):
+        granted = super()._granted_frames(tool_name)
+        if tool_name != "browser_screenshot" or not self._read_sites:
+            return granted
+        return lambda origin: origin in self._read_sites or bool(
+            granted and granted(origin)
+        )
 
     def confirmation_hooks(self):
         return self.CONFIRMATION_HOOKS
@@ -308,6 +323,9 @@ class _SkillCall:
         permissions = self._skill.parsed_permissions()
         _check_connectors(permissions, self._name)
         resolve_binary_policies(permissions, skill_name=self._name)
+        if self._params.get("pane_file"):
+            # The chat's own window: another GAIA may share this agent program.
+            os.environ[DISCOVERY_ENV] = self._params["pane_file"]
         self._host = _SkillHost(self._params)
         os.chdir(self._params["cwd"])
         refusal = path_argument_refusal(self._host, self._kwargs)
@@ -490,13 +508,20 @@ class SkillService(SkillLibraryToolsMixin):
         if "name" in args and args["name"] != args["name"].strip():
             raise ValueError("Skill names must not contain surrounding whitespace")
         if not params["online"] and (
-            method in {"search_skill_hub", "install_skill"}
+            method in {"search_skill_hub", "check_skill_install", "install_skill"}
             or args.get("source", "").strip().startswith(("http://", "https://"))
         ):
             raise PermissionError("Internet access is off")
         # The native client supplies the surface per request. An older caller
         # that omits it must not inherit the previous chat's app wording.
         self.config.surface = params.get("surface", "cli")
+        if method == "check_skill_install":
+            # Asked before the approval card. Nothing is written, and the
+            # install after a yes runs every check again.
+            result, refusal = hub_install(self, **args, check_only=True)
+            if refusal is not None:
+                return {"refused": refusal}
+            return {"version": result.version}
         if method == "remove_skill":
             from gaia.skills.errors import SkillError
             from gaia.skills.install import remove_skill
@@ -531,7 +556,7 @@ class SkillService(SkillLibraryToolsMixin):
             "capture_skill",
         }:
             result["next_step"] = (
-                "Installed. Check list_skills next turn before loading instructions. "
+                "Installed. Call load_skill to use its instructions now. "
                 "Declared Python tools require trusted code and approval on each call."
             )
         return result

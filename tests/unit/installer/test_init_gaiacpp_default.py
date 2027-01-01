@@ -135,6 +135,23 @@ def test_a_failed_download_is_loud_and_never_switches_to_gaiapy(
     assert cmd._agent_problem_kind == KIND_NO_RELEASE
 
 
+def test_a_bad_override_is_reported_and_nothing_is_downloaded(
+    pc, gaiacpp, tmp_path, monkeypatch
+):
+    _, download = gaiacpp
+    typo = tmp_path / "gaiacpp-typo"
+    monkeypatch.setenv("GAIA_GAIACPP_PATH", str(typo))
+    errors = []
+    cmd = _cmd()
+    monkeypatch.setattr(cmd, "_print_error", errors.append)
+    cmd._ensure_native_flagship()
+
+    download.assert_not_called()
+    assert len(errors) == 1 and f"GAIA_GAIACPP_PATH names {typo}" in errors[0]
+    assert cmd._agent_install_note() == errors[0]
+    assert cmd._agent_component_state() == "failed"
+
+
 def test_a_custom_build_says_so_once_with_one_way_on(pc, gaiacpp, monkeypatch):
     _, download = gaiacpp
     GaiaConfig.save_key("flagship_agent", "gaiacpp")

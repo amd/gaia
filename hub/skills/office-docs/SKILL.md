@@ -2,9 +2,10 @@
 name: office-docs
 description: Create or edit Excel and Word files with Python and check them - .xlsx workbooks, invoices, trackers, budgets and pivot-style summaries with live formulas and native charts; .docx memos, letters, reports and filled-in templates with real headings and tables. Use when the user asks for a spreadsheet, workbook, Excel file, Word document, memo or .docx/.xlsx file. For slides or a deck, use slide-decks when it is installed, otherwise this skill.
 license: MIT
-version: 1.0.0
+version: 1.0.1
 metadata:
   gaia:
+    min_gaia_version: 0.28.2
     security_tier: community
     requirements:
       python: ">=3.10"
@@ -60,11 +61,11 @@ is right.
 - **Verify before handing over.** Workbook: call
   `office-docs/verify_workbook(file_path=...)`, fix every error it names,
   rebuild and call it again until `ok` is true. Report numbers from its
-  `computed_values`. When it returns `next` instead (LibreOffice is not
-  installed, or the workbook reads data from outside itself, so nothing was
-  recalculated), compute the same figures with
-  pandas in `run_python`, report those, and say the workbook's formulas were
-  not recalculated. Word or PowerPoint file: call
+  `computed_values`. When it returns `next`, use pandas in `run_python` to
+  compute the figures from the source data or the original input cells.
+  Pandas can read placeholder zeros from formula cells. Report only figures
+  you can verify and say the workbook's formulas were not recalculated.
+  For Word or PowerPoint, call
   `office-docs/verify_document(file_path=...)`; an error means the file is
   not a real .docx or .pptx, so build it again with the library. Check its
   counts against what you meant to build.

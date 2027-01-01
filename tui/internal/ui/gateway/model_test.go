@@ -17,6 +17,21 @@ func sized(t *testing.T, m GatewayModel, w, h int) (GatewayModel, []string) {
 	return g, strings.Split(ansi.Strip(g.View()), "\n")
 }
 
+func TestTokenPromptExplainsWhereTheCopyIsKept(t *testing.T) {
+	t.Setenv("GAIA_GATEWAY_FILE", filepath.Join(t.TempDir(), "gateway.json"))
+	m := New(&Client{}, nil)
+	m.haveInit = true
+	m.stage = stageToken
+	_, lines := sized(t, m, 80, 24)
+	text := strings.Join(strings.Fields(strings.Join(lines, " ")), " ")
+	if !strings.Contains(text, "encrypted vault") || !strings.Contains(text, "credential store") {
+		t.Fatalf("token storage is unclear: %s", text)
+	}
+	if strings.Contains(text, "never a GAIA file") {
+		t.Fatalf("the vault is a file: %s", text)
+	}
+}
+
 // The screen ignored the window size: a 76-model list ran off the bottom, the
 // terminal kept only its tail, and the cursor row at the top was not on screen.
 func TestGatewayModelListFitsTheWindowAndKeepsTheCursorVisible(t *testing.T) {

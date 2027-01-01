@@ -203,6 +203,23 @@ TEST(WorkspaceTest, NetworkSharesAreOutside) {
     Dirs d;
     Workspace ws({d.work.string()});
     EXPECT_NE(ws.checkCommand("cat //server/share/x"), "");
+    EXPECT_EQ(ws.checkCommand("tasklist //FI \"PID eq 48121\" 2>/dev/null || ps -p 48121", true), "")
+        << "a Windows switch, as Git Bash spells it";
+    EXPECT_NE(ws.checkCommand("tasklist //FI \"PID eq 1\" && cat //server/share/x", true), "");
+    EXPECT_NE(ws.checkCommand("tasklist //server/share", true), "");
+    const auto expanded = [&](const std::string& command) {
+        return judgeShellCommand(command, d.work.string(), {}, &ws).outsideWord;
+    };
+    EXPECT_EQ(expanded("tasklist //FI \"PID eq 48121\" 2>/dev/null; tasklist | grep -i sync"), "");
+#ifdef _WIN32
+    const std::string outsideOperand = "//server/share";
+#else
+    // On POSIX // starts a local path. A missing top-level folder such as /server
+    // can be treated as a pattern, so use a real folder outside the workspace.
+    const std::string outsideOperand = "\"/" + d.other.generic_u8string() + "\"";
+#endif
+    EXPECT_NE(expanded("tasklist //FI \"PID eq 1\" && ls " + outsideOperand), "");
+    EXPECT_NE(expanded("tasklist " + outsideOperand), "");
     EXPECT_NE(ws.checkCommand("type \\\\server\\share\\x"), "");
     EXPECT_NE(ws.checkCommand("cp notes.txt \"\\\\server\\share\""), "");
     EXPECT_EQ(ws.checkCommand("curl -s http://localhost:8000//double"), "") << "a URL path, not a share";
@@ -1465,6 +1482,35 @@ TEST(AllowedPathsTest, AnApprovedFolderIsCutToTheSetting) {
     EXPECT_FALSE(ws.contains(u8(d.work / "a.txt")));
     EXPECT_FALSE(ws.contains(u8(d.other / "a.txt")));
     EXPECT_TRUE(ws.contains(u8(d.work / "sub" / "a.txt")));
+}
+
+TEST(AllowedPathsTest, AWholeDriveOrRootOpensEverythingOnIt) {
+    Dirs d;
+    const fs::path drive = fs::canonical(d.other).root_path();
+    const std::string file = u8(d.other / "a.txt");
+    Workspace ws({u8(d.work)});
+    ASSERT_FALSE(ws.contains(file));
+    ws.addRoot(u8(drive));
+    EXPECT_TRUE(ws.contains(file));
+    EXPECT_TRUE(ws.judgePath(u8(drive)).refusal.empty());
+    // Even when the current directory happens to be the drive root, "c:" is not absolute.
+    const auto roots = ws.roots();
+    ASSERT_EQ(roots.size(), 2u);
+    EXPECT_TRUE(fs::u8path(roots.back()).is_absolute());
+    // A copy, as each call takes, resolves its folders again.
+    Workspace again(roots);
+    EXPECT_TRUE(again.contains(file));
+    EXPECT_TRUE(again.judgePath(u8(drive)).refusal.empty());
+    EXPECT_EQ(again.roots(), roots);
+#ifdef _WIN32
+    // A mapped letter can be another name for a folder on the allowed drive.
+    const DWORD assigned = GetLogicalDrives();
+    ASSERT_NE(assigned, 0u);
+    char other = 'Z';
+    while (other >= 'A' && (assigned & (1u << (other - 'A')))) --other;
+    ASSERT_GE(other, 'A') << "the other-drive check needs an unused drive letter";
+    EXPECT_FALSE(again.contains(std::string(1, other) + ":/a.txt")) << "another drive stays closed";
+#endif
 }
 
 TEST(AllowedPathsTest, ASiblingThatSharesAPrefixIsOutside) {

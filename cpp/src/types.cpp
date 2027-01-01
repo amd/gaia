@@ -157,9 +157,10 @@ ToolCall ToolCall::fromJson(const json& j) {
     }
     if (fn.contains("arguments") && fn["arguments"].is_string()) {
         tc.arguments = fn["arguments"].get<std::string>();
-    } else if (fn.contains("arguments") && fn["arguments"].is_object()) {
-        // Some OpenAI-compatible servers send arguments pre-decoded.
-        tc.arguments = fn["arguments"].dump();
+    } else if (fn.contains("arguments") && !fn["arguments"].is_null()) {
+        // Some servers encode an empty argument map as []. Keep other types for parsedArgs() to refuse.
+        const auto& args = fn["arguments"];
+        tc.arguments = args.is_array() && args.empty() ? "{}" : args.dump();
     }
     return tc;
 }
@@ -263,11 +264,16 @@ int localMaxOutputTokens(int contextSize) {
 }
 
 int AgentConfig::budgetWindow() const {
-    return usersServer && loadedContextSize > 0 ? loadedContextSize : contextSize;
+    // A window below reloadBelowWindow is reloaded at contextSize before the first request.
+    return usersServer && loadedContextSize > 0 && loadedContextSize >= reloadBelowWindow ? loadedContextSize : contextSize;
 }
 
 int AgentConfig::servedWindow() const {
-    return usersServer && loadedContextSize > 0 ? loadedContextSize : std::max(contextSize, loadedContextSize);
+    return usersServer ? budgetWindow() : std::max(contextSize, loadedContextSize);
+}
+
+bool AgentConfig::shortPrompt() const {
+    return promptSize == "short" || (promptSize == "auto" && (compactFeatures() || budgetWindow() < kFullPromptWindow));
 }
 
 int AgentConfig::replyTokenLimit() const {
@@ -297,6 +303,8 @@ void AgentConfig::validate() const {
     if (featureTier != "auto" && featureTier != "full" && featureTier != "compact")
         throw std::invalid_argument("featureTier must be \"auto\", \"full\" or \"compact\", got \"" +
                                     featureTier + "\"");
+    if (promptSize != "auto" && promptSize != "full" && promptSize != "short")
+        throw std::invalid_argument("promptSize must be \"auto\", \"full\" or \"short\", got \"" + promptSize + "\"");
     if (baseUrl.empty())
         throw std::invalid_argument("baseUrl must not be empty");
     if (modelId.empty())
@@ -496,6 +504,9 @@ AgentConfig AgentConfig::fromJson(const json& j) {
     if (j.contains("temperature") && !j.at("temperature").is_number()) {
         throw std::invalid_argument(wrongType(j, "temperature", "a number"));
     }
+    if (j.contains("promptSize") && !j.at("promptSize").is_string()) {
+        throw std::invalid_argument(wrongType(j, "promptSize", "\"auto\", \"full\" or \"short\""));
+    }
     if (j.contains("toolChoice") && !j.at("toolChoice").is_string()) {
         throw std::invalid_argument(wrongType(j, "toolChoice", "\"auto\" or \"required\""));
     }
@@ -554,6 +565,7 @@ AgentConfig AgentConfig::fromJson(const json& j) {
     c.maxToolResultChars    = j.value("maxToolResultChars",    c.maxToolResultChars);
     c.stepBudgetNotices     = j.value("stepBudgetNotices",     c.stepBudgetNotices);
     c.featureTier           = j.value("featureTier",           c.featureTier);
+    c.promptSize            = j.value("promptSize",            c.promptSize);
     if (j.contains("maxTurnTokens")) {
         const json& v = j.at("maxTurnTokens");
         // A whole number only: 0.9 would read as 0, which means no limit.
@@ -639,6 +651,7 @@ json AgentConfig::toJson() const {
         {"maxToolResultChars",    maxToolResultChars},
         {"stepBudgetNotices",     stepBudgetNotices},
         {"featureTier",           featureTier},
+        {"promptSize",            promptSize},
         {"maxTurnTokens",         maxTurnTokens},
         {"maxTurnSeconds",        maxTurnSeconds}
     };

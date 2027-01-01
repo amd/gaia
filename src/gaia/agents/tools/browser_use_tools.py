@@ -55,6 +55,7 @@ from gaia.browser.errors import (
 )
 from gaia.browser.snapshot import as_ref, is_pick_ref
 from gaia.browser.untrusted import fence, page_words, site_words
+from gaia.canonical_path import is_off_this_pc
 from gaia.logger import get_logger
 
 if TYPE_CHECKING:
@@ -94,6 +95,16 @@ _IRREVERSIBLE_PHRASES = (
     "place order",
     "order now",
     "confirm order",
+    "place your order",
+    "place my order",
+    "submit order",
+    "submit your order",
+    "complete order",
+    "complete your order",
+    "complete booking",
+    "complete your booking",
+    "place bid",
+    "buy it now",
     "checkout",
     "check out",
     "transfer",
@@ -108,7 +119,11 @@ _IRREVERSIBLE_PHRASES = (
     "terminate",
     "erase",
     "wipe",
+    "empty trash",
     "cancel subscription",
+    "cancel my subscription",
+    "cancel your subscription",
+    "cancel membership",
     "unsubscribe",
     # publishing / outbound
     "send email",
@@ -116,6 +131,14 @@ _IRREVERSIBLE_PHRASES = (
     "publish",
     "send invite",
     "create account",
+    "create an account",
+    "create your account",
+    "create my account",
+    "create new account",
+    "create a new account",
+    "create free account",
+    "create a free account",
+    "create your free account",
     # access and data
     "remove account",
     "revoke",
@@ -1460,8 +1483,11 @@ class BrowserUseToolsMixin:
                     raise BrowserError(
                         "Each upload path must be a non-empty file path."
                     )
-                p = Path(raw.strip()).expanduser().resolve()
-                if not p.is_file():
+                p = Path(raw.strip()).expanduser()
+                off_this_pc = is_off_this_pc(p)
+                if not off_this_pc:
+                    p = p.resolve()
+                if not off_this_pc and not p.is_file():
                     raise BrowserError(
                         f"Upload file does not exist or is not a regular file: {raw}"
                     )

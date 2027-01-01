@@ -230,6 +230,21 @@ describe("PaneHost and the picker", () => {
     expect(host.state().picking).toBe(true);
   });
 
+  test("sending a draft ends the picker and ignores a late selection until the next chat opens", async () => {
+    const { host, sessions, onPicked } = makeHost();
+    await host.togglePicking();
+    host.setView(null, true, true);
+    expect(sessions[0].stop).toHaveBeenCalledTimes(1);
+    sessions[0].deps.onSelection([{ ref: "p1" }]);
+    expect(onPicked).not.toHaveBeenCalled();
+    await host.togglePicking();
+    expect(host.state().picking).toBe(false);
+    host.claimDraft("next");
+    host.setView("next", true);
+    await host.togglePicking();
+    expect(host.state().picking).toBe(true);
+  });
+
   test("refs count up across runs, so a later pick never reuses p1", async () => {
     const { host, sessions } = makeHost();
     await host.togglePicking();
@@ -243,7 +258,7 @@ describe("PaneHost and the picker", () => {
     const { host, sessions, onPicked } = makeHost();
     await host.togglePicking();
     sessions[0].deps.onSelection([{ ref: "p1" }]);
-    expect(onPicked).toHaveBeenCalledWith({ run: 1, elements: [{ ref: "p1" }] });
+    expect(onPicked).toHaveBeenCalledWith({ chat: null, run: 1, elements: [{ ref: "p1" }] });
   });
 
   test.each([

@@ -175,7 +175,7 @@ static bench::BenchmarkResult benchLoopLatency(int iterations = 50) {
 // Measures baseline RSS, peak RSS, and per-step growth.
 // ---------------------------------------------------------------------------
 
-static std::vector<bench::BenchmarkResult> benchMemoryFootprint(int steps = 20) {
+static std::vector<bench::BenchmarkResult> benchMemoryFootprint(int steps, bool compareRss) {
     std::cout << "  Running memory benchmark (" << steps << " steps)...\n";
 
     bench::MockLlmServer server;
@@ -186,7 +186,19 @@ static std::vector<bench::BenchmarkResult> benchMemoryFootprint(int steps = 20) 
     // Force system prompt computation before measuring baseline
     (void)agent.systemPrompt();
 
+    // Pair the readings in the same process, outside the timing benchmarks.
+    const auto rollup = [&compareRss] {
+        if (!compareRss) return 0L;
+        try {
+            return bench::MemoryTracker::procRssKb("/proc/self/smaps_rollup", "Rss:");
+        } catch (const std::runtime_error& e) {
+            std::cerr << "  WARNING: Paired RSS reading unavailable: " << e.what() << "\n";
+            compareRss = false;  // keep the primary VmRSS measurement
+            return 0L;
+        }
+    };
     long baselineKb = bench::MemoryTracker::getCurrentRssKb();
+    const long rollupStart = rollup();
     std::cout << "  Baseline RSS: " << baselineKb << " KB\n";
 
     long peakKb = baselineKb;
@@ -201,6 +213,11 @@ static std::vector<bench::BenchmarkResult> benchMemoryFootprint(int steps = 20) 
     }
 
     long finalKb = bench::MemoryTracker::getCurrentRssKb();
+    const long rollupEnd = rollup();
+    if (compareRss) {
+        std::cout << "  VmRSS (KB): " << baselineKb << " -> " << finalKb
+                  << ", rollup (KB): " << rollupStart << " -> " << rollupEnd << "\n";
+    }
     double perStepGrowth = (steps > 0) ? static_cast<double>(finalKb - baselineKb) / steps : 0.0;
 
     std::cout << "  Peak RSS:         " << peakKb << " KB\n";
@@ -315,7 +332,7 @@ int main(int argc, char* argv[]) {
     // Benchmark 4: Memory footprint
     std::cout << "Benchmark 4: Memory Footprint\n";
     try {
-        auto memResults = benchMemoryFootprint(20);
+        auto memResults = benchMemoryFootprint(20, hasFlag(args, "--compare-rss"));
         results.insert(results.end(), memResults.begin(), memResults.end());
     } catch (const std::exception& e) {
         std::cerr << "  WARNING: Memory benchmark failed: " << e.what() << "\n";

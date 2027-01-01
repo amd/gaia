@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 #include <gaia/tool_registry.h>
 #include <gaia/security.h>
+#include <gaia/web_tools.h>
 
 #include <filesystem>
 #include <string>
@@ -39,6 +40,50 @@ protected:
         );
     }
 };
+
+TEST_F(ToolRegistryTest, AnArgumentTheToolDoesNotHaveIsNamedNotDropped) {
+    int ran = 0;
+    registry.registerTool("read", "Read", [&](const json&) { ++ran; return json{{"content", "page one"}}; },
+                          {makeParam("path", ToolParamType::STRING, true, "File"),
+                           makeParam("start_line", ToolParamType::INTEGER, false, "First line")});
+    const json refused = registry.executeTool("read", {{"path", "a.txt"}, {"offset", 900}});
+    EXPECT_EQ(ran, 0);
+    const std::string said = refused.value("error", "");
+    EXPECT_NE(said.find("unexpected argument(s): offset"), std::string::npos) << said;
+    EXPECT_NE(said.find("Accepted: path, start_line"), std::string::npos) << said;
+
+    // A null is a model leaving the argument out, and a missing one is still said first.
+    EXPECT_EQ(registry.executeTool("read", {{"path", "a.txt"}, {"offset", nullptr}}).value("content", ""), "page one");
+    EXPECT_NE(registry.executeTool("read", {{"file", "a.txt"}}).value("error", "").find("'path'"), std::string::npos);
+
+    // A check that knows why the argument is not offered right now is heard first.
+    registry.setPreCheck([](const ToolInfo&, const json& args) -> std::optional<json> {
+        if (!args.contains("scope")) return std::nullopt;
+        return json{{"status", "error"}, {"error", "Saved tables need memory enabled"}};
+    });
+    EXPECT_EQ(registry.executeTool("read", {{"path", "a.txt"}, {"scope", "saved"}}).value("error", ""),
+              "Saved tables need memory enabled");
+}
+
+TEST_F(ToolRegistryTest, WebSearchStillTakesMaxResults) {
+    ToolInfo tool = WebTools::webSearch();
+    tool.policy = ToolPolicy::ALLOW;
+    tool.callback = [](const json& args) { return args; };
+    registry.registerTool(tool);
+    const json ran = registry.executeTool("web_search", {{"query", "tea"}, {"max_results", 3}});
+    EXPECT_EQ(ran.value("max_results", 0), 3) << ran.dump();
+}
+
+TEST_F(ToolRegistryTest, AConnectorsServerDecidesWhatItAccepts) {
+    ToolInfo tool;
+    tool.name = "mcp_files_read";
+    tool.mcpServer = "files";
+    tool.mcpToolName = "read";
+    tool.parameters = {makeParam("path", ToolParamType::STRING, true, "File")};
+    tool.callback = [](const json& args) { return args; };
+    registry.registerTool(tool);
+    EXPECT_EQ(registry.executeTool("mcp_files_read", {{"path", "a"}, {"depth", 2}}).value("depth", 0), 2);
+}
 
 TEST_F(ToolRegistryTest, SandboxErrorsCannotApproveTheNormalCallbackOrBypassARiskNote) {
     int guarded = 0, unfenced = 0, prompts = 0;
@@ -145,7 +190,21 @@ TEST_F(ToolRegistryTest, AnExactNameComesBeforeAUniqueEnding) {
     registry.registerTool("remember", "Save", [](const json&) -> json { return "own"; });
     registry.registerTool("mcp_notes_remember", "Save elsewhere", [](const json&) -> json { return "other"; });
     EXPECT_EQ(registry.resolveName("remember"), "remember");
+    EXPECT_EQ(registry.resolveName("Remember"), "remember");
     EXPECT_EQ(registry.resolveName("notes_remember"), "mcp_notes_remember");
+    registry.withholdTools({"remember"});
+    EXPECT_EQ(registry.resolveName("remember"), "") << "a withheld name is not another tool's short name";
+}
+
+TEST_F(ToolRegistryTest, ASwitchedOffToolIsRecognizedInAnyCase) {
+    registry.registerTool("mcp_x_web_fetch", "Fetch elsewhere", [](const json&) -> json { return "other"; });
+    registry.setOffNotice("web_fetch", "Web access is off.");
+    EXPECT_TRUE(registry.isKeptOut("Web_Fetch"));
+    EXPECT_EQ(registry.resolveName("Web_Fetch"), "");
+    EXPECT_EQ(registry.executeTool("Web_Fetch", json::object())["error"], "Web access is off.");
+
+    registry.registerTool("web_fetch", "Fetch", [](const json&) -> json { return "own"; });
+    EXPECT_EQ(registry.resolveName("Web_Fetch"), "web_fetch") << "a registered tool is not switched off";
 }
 
 TEST_F(ToolRegistryTest, ResolveNameSuffix) {
@@ -155,6 +214,48 @@ TEST_F(ToolRegistryTest, ResolveNameSuffix) {
 
     // Resolve unprefixed name (common LLM mistake)
     EXPECT_EQ(registry.resolveName("Shell"), "mcp_windows_Shell");
+}
+
+TEST_F(ToolRegistryTest, AGuessedNameNeverDropsWhatTheModelSent) {
+    int listed = 0;
+    registry.registerTool("list_automations", "List", [&](const json&) -> json { ++listed; return json{{"count", 0}}; });
+    registry.registerTool("create_automation", "Create", [](const json&) -> json { return json{}; },
+                          {{"name", ToolParamType::STRING, true, ""}, {"at", ToolParamType::STRING, false, ""}});
+
+    const json refused = registry.executeTool("automations", {{"message", "Remind me at 9 to water the garden"}});
+    EXPECT_EQ(refused["status"], "error");
+    EXPECT_EQ(refused["executed"], false);
+    const auto error = refused["error"].get<std::string>();
+    EXPECT_NE(error.find("nothing was done"), std::string::npos) << error;
+    EXPECT_NE(error.find("create_automation(name, [at])"), std::string::npos) << error;
+    EXPECT_NE(error.find("list_automations()"), std::string::npos) << error;
+    EXPECT_EQ(listed, 0);
+
+    EXPECT_EQ(registry.executeTool("automations", json::object())["count"], 0) << "nothing sent, nothing lost";
+    EXPECT_EQ(registry.executeTool("List_Automations", {{"message", "x"}})["count"], 0) << "its own name is no guess";
+}
+
+TEST_F(ToolRegistryTest, ADisabledGuessKeepsTheDisabledNotice) {
+    registry.registerTool("delegate_task", "Delegate", [](const json&) -> json {
+        ADD_FAILURE() << "A disabled tool must not run";
+        return json{};
+    });
+    ASSERT_TRUE(registry.setEnabled("delegate_task", false));
+
+    const json result = registry.executeTool("task", {{"brief", "Read the report"}});
+    EXPECT_EQ(result.at("status"), "error");
+    EXPECT_EQ(result.at("error"), "Tool 'delegate_task' is disabled");
+}
+
+TEST_F(ToolRegistryTest, AConnectorToolStillRunsWithoutItsPrefix) {
+    ToolInfo tool;
+    tool.name = "mcp_notes_search";
+    tool.mcpServer = "notes";
+    tool.mcpToolName = "search";
+    tool.policy = ToolPolicy::ALLOW;
+    tool.callback = [](const json& args) -> json { return json{{"got", args}}; };
+    registry.registerTool(std::move(tool));
+    EXPECT_EQ(registry.executeTool("search", {{"undeclared", 1}})["got"]["undeclared"], 1);
 }
 
 TEST_F(ToolRegistryTest, ResolveNameCaseInsensitive) {
@@ -189,6 +290,26 @@ TEST_F(ToolRegistryTest, FormatForPrompt) {
     std::string prompt = registry.formatForPrompt();
     EXPECT_TRUE(prompt.find("echo(message: string)") != std::string::npos);
     EXPECT_TRUE(prompt.find("add(a: number, b?: number)") != std::string::npos);
+}
+
+TEST_F(ToolRegistryTest, BriefSchemasOnlyChangeDescriptionsThatOptIn) {
+    registerEchoTool();
+    ToolInfo tool;
+    tool.name = "custom";
+    tool.description = "Return the requested text, exactly as supplied.";
+    tool.shortDescription = "Return text.";
+    tool.parameters = {makeParam("value", ToolParamType::STRING, true, "Text to return")};
+    tool.callback = [](const json& args) { return args; };
+    registry.registerTool(std::move(tool));
+
+    const json full = registry.buildOpenAiToolSchemas();
+    json expected = full;
+    for (auto& schema : expected) {
+        if (schema["function"]["name"] == "custom") schema["function"]["description"] = "Return text.";
+    }
+    ASSERT_NE(expected, full);
+    EXPECT_EQ(registry.buildOpenAiToolSchemas(true), expected);
+    EXPECT_EQ(registry.buildOpenAiToolSchemas(), full);
 }
 
 TEST_F(ToolRegistryTest, AHeldBackToolIsHiddenButStillRuns) {

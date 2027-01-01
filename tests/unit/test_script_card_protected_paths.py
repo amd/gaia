@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -32,6 +33,9 @@ home = _fake_home
 
 TOOL = "execute_python_file"
 
+# Why the tool withholds a credential file, as opposed to one out of scope.
+PROTECTED_BECAUSE = "holds credentials|certificates or private keys"
+
 
 class _Host:
     def __init__(self, home_dir: Path):
@@ -43,29 +47,24 @@ class _Host:
         self.path_validator.set_access_prompt(lambda path: True)
 
 
-def _never_read(monkeypatch):
+def _assert_nothing_shown(host, spelled, monkeypatch, says=PROTECTED_BECAUSE):
     opened = []
-    monkeypatch.setattr(
-        script_preview,
-        "_digest_and_head",
-        lambda path: opened.append(path) or ("", b"", False),
-    )
-    return opened
-
-
-def _assert_nothing_shown(host, spelled, monkeypatch, says="No approval can grant it"):
-    opened = _never_read(monkeypatch)
-
-    refusal = python_file_preflight(host)({"file_path": spelled})
-    shown = script_prompt_args(host, TOOL, {"file_path": spelled})
+    # Scoped: undoing the whole monkeypatch would drop the fake home with it.
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            script_preview,
+            "_digest_and_head",
+            lambda path: opened.append(path) or ("", b"", False),
+        )
+        refusal = python_file_preflight(host)({"file_path": spelled})
+        shown = script_prompt_args(host, TOOL, {"file_path": spelled})
 
     assert refusal is not None, "no refusal before the prompt"
     assert refusal["status"] == "error" and refusal["executed"] is False
     assert refusal["tier"] == "refuse"
-    assert says in refusal["error"]
+    assert re.search(says, refusal["error"]), refusal["error"]
     assert opened == [], "the protected file was opened for its prompt"
     assert shown[SCRIPT_ARG] == {"unreadable": "unreadable"}
-    monkeypatch.undo()
 
 
 def _everything_a_prompt_carries(host, spelled) -> str:

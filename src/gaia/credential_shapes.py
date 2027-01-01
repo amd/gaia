@@ -453,9 +453,20 @@ def _secret_group(name: str) -> bool:
     )
 
 
-def _secret_value(name: str, value: str) -> bool:
+# A bare workflow reference contains a name. Do not exempt an expression
+# with a literal value, a fallback, or extra text outside the braces.
+_WORKFLOW_REFERENCE = re.compile(
+    r"\$\{\{[ \t]*(?:secrets|inputs|env|vars|github)(?:\.[a-zA-Z_][a-zA-Z0-9_-]*)+[ \t]*\}\}"
+)
+
+
+def _secret_value(name: str, value: str, *, grouped: bool = False) -> bool:
     """False for a switch, a template, an empty value or a token count."""
     value = value.strip(" \t\"';,")
+    if (
+        not grouped and name.lower() == "secrets" and value == "inherit"
+    ) or _WORKFLOW_REFERENCE.fullmatch(value):
+        return False
     if name.lower().endswith("tokens") and re.fullmatch(r"[0-9]+", value):
         return False
     return bool(value) and not (
@@ -1008,7 +1019,9 @@ def _mask_inline_settings(
                 at = separator  # the value can be a setting too: "dsn=password=x"
             continue
         last, stop = _inline_value_end(lines, row, at, strings, spaced)
-        if last != row or _secret_value(group or name, line[at:stop]):
+        if last != row or _secret_value(
+            group or name, line[at:stop], grouped=bool(group)
+        ):
             out += [line[copied:at], REDACTED]
             if last != row:
                 row = last
@@ -1111,7 +1124,11 @@ def redact_config_secrets(text: str) -> str:
             if label_line or body[0] == "-" or indent < label_column:
                 names_next_value = False
         present = value.strip(" \t\"';,") != ""
-        plain = present and not _secret_value(label, value) and not _opens_quote(value)
+        plain = (
+            present
+            and not _secret_value(label, value, grouped=in_group or listed)
+            and not _opens_quote(value)
+        )
         table = secret and _opens_map(value, 0)
         if table or not secret or plain:
             masked, at = _mask_inline_settings(

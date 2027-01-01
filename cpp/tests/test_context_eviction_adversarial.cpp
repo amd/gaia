@@ -1043,6 +1043,41 @@ TEST(VisibleFileReads, EvictingTwoOverlappingResultsTogetherPagesBothWhole) {
     EXPECT_EQ(json::parse(agent.readPage(2).at("text").get<std::string>())["content"], second + "\n" + third);
 }
 
+// Code, logs and encoded data cost two or three times the guess, so a turn that reads them learns their
+// price from the server's counts and clears old results before a request is refused.
+TEST(ContextEvictionAdversarial, DenseResultsAreClearedBeforeTheServerRefusesTheRequest) {
+    CleanEvictionEnv clean;
+    SourceFixture source;
+    {
+        std::ofstream out(source.path);
+        for (const char line : {'a', 'b', 'c', 'd'}) out << std::string(9000, line) << '\n';
+    }
+    for (const bool hosted : {true, false}) {
+        SCOPED_TRACE(hosted ? "cloud model" : "local model");
+        bench::MockLlmServer mock;
+        auto cfg = mockConfig(mock, 32768);
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        cfg.maxTokens = 1024;
+        cfg.contextSizeChosen = true;
+        if (hosted) cfg.modelId = "fireworks.deepseek-v4p1-flash";
+        for (int i = 1; i <= 4; ++i) {
+            auto reply = json::parse(nativeCalls({source.read(i, i)}));
+            reply["usage"] = {{"prompt_tokens", 4000 + 7300 * (i - 1)}, {"completion_tokens", 20}};
+            mock.pushResponse(reply.dump());
+        }
+        mock.pushResponse(answer("done"));
+        SourceAgent agent(cfg);
+        agent.init();
+        ASSERT_EQ(agent.processQuery("read the file").value("status", ""), "success");
+        const auto requests = mock.receivedBodies();
+        ASSERT_EQ(requests.size(), 5u);
+        const auto shown = sentResults(json::parse(requests.back())["messages"]);
+        ASSERT_EQ(shown.size(), 4u);
+        EXPECT_TRUE(isEvictedStub(shown[0].body)) << "33,200 tokens would have gone to a 32,768 window";
+        EXPECT_FALSE(isEvictedStub(shown[3].body)) << "the newest result stays";
+    }
+}
+
 TEST(ContextEvictionAdversarial, AnOverflowRetryLeavesSavedHistoryWhole) {
     CleanEvictionEnv clean;
     bench::MockLlmServer mock;
@@ -1182,12 +1217,12 @@ TEST(ContextEvictionAdversarial, TheStoreStaysBoundedAcrossTurnsAndPrivateToItsA
     bench::MockLlmServer mock;
     std::map<int, std::string> payloads;
     for (int n = 0; n < 24; ++n) payloads[n] = padTo("T-" + std::to_string(n) + " ", 9000, 't');
-    int stepInTurn = 0;
+    int stepInTurn = 0, calls = 0;
     mock.setResponder([&](const std::string&) {
         if (stepInTurn < 5) {
             ++stepInTurn;
             std::vector<Call> batch;
-            for (int k = 0; k < 24; ++k) batch.push_back({"t" + std::to_string(k), "emit", {{"n", k}}});
+            for (int k = 0; k < 24; ++k) batch.push_back({"t" + std::to_string(calls++), "emit", {{"n", k}}});
             return nativeCalls(batch);
         }
         stepInTurn = 0;
