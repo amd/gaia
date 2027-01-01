@@ -3128,6 +3128,216 @@ bool has(const std::string& text, const std::string& part) { return text.find(pa
 }  // namespace
 
 // The chats of issue 12127.
+TEST(ForgottenTurns, AClockCorrectionDuringDeletionCannotTeachAnEarlierFactAgain) {
+    for (const bool sensitive : {false, true}) {
+        SCOPED_TRACE(sensitive);
+        ForgetCase c;
+        const std::string fact = "My dog’s name is ‘Luna’";
+        const auto old = Clock::now() + std::chrono::minutes(3);
+        c.m->storeTurn("erase", "user", "Hello.", old, c.clock);
+        c.m->storeTurn("remember", "user", "Remember that " + fact + ".", old);
+        c.m->storeTurn("detail", "assistant", "Earlier, your dog’s name is ‘Luna’.", old);
+        c.before("other", "assistant", "The festival sold 73184 tickets.");
+        ASSERT_TRUE(c.m->forget(c.m->remember(fact, "fact", "", "", sensitive), "erase"));
+        const auto done = Clock::now() + std::chrono::seconds(1);
+        const auto asked = old + std::chrono::seconds(1);
+        c.m->storeTurn("erase", "user", "Forget the fact about my dog.", done, asked);
+        c.m->storeTurn("interleaved", "assistant", "The train left.", done, asked);
+        c.m->storeTurn("erase", "assistant", "I forgot that your dog is Luna.", done, asked);
+        c.after("answer", "user", "My dog is Luna but I meant Max.");
+        c.after("answer", "assistant", "Your dog’s name is ‘Luna’.");
+        for (const auto& found : {c.all(), c.find("Luna")}) {
+            EXPECT_FALSE(has(found, "Remember that")) << found;
+            EXPECT_FALSE(has(found, "Earlier, your dog")) << found;
+            EXPECT_FALSE(has(found, "Your dog’s name")) << found;
+        }
+        EXPECT_TRUE(has(c.all(), "73184"));
+        c.after("new", "user", fact + ".");
+        c.after("new", "assistant", "Your dog’s name is ‘Luna’ again.");
+        const auto restored = c.all();
+        EXPECT_TRUE(has(restored, "again.")) << restored;
+        EXPECT_FALSE(has(restored, "Remember that")) << restored;
+        EXPECT_FALSE(has(restored, "Earlier, your dog")) << restored;
+        EXPECT_FALSE(has(restored, "I forgot that your dog is Luna.")) << restored;
+        EXPECT_TRUE(has(restored, "The train left.")) << restored;
+    }
+}
+
+TEST(ForgottenTurns, AnInvertedLaterRequestDoesNotEraseANewStatement) {
+    for (const std::string chat : {"erase", "elsewhere"}) {
+        ForgetCase c;
+        const std::string fact = "My dog is Luna";
+        ASSERT_TRUE(c.m->forget(c.m->remember(fact), "erase"));
+        const auto now = Clock::now();
+        c.m->storeTurn("erase", "user", "Forget my dog.", now, c.clock);
+        c.m->storeTurn("new", "user", fact + ".", now + std::chrono::seconds(1));
+        c.m->storeTurn(chat, "user", "Forget my dog's old food.", now + std::chrono::seconds(2),
+                       now + std::chrono::seconds(3));
+        c.after("new", "assistant", "Your dog is Luna.");
+        EXPECT_TRUE(has(c.all(), "Your dog is Luna."));
+    }
+}
+
+TEST(ForgottenTurns, AReplyAfterDeletionCannotSupplyTheProviderNameToAnotherChat) {
+    const std::string fact = "My therapist is Dr. Okafor at Wellpath Counseling";
+    for (const bool sensitive : {false, true}) {
+        SCOPED_TRACE(sensitive);
+        ForgetCase c;
+        c.forget(fact, sensitive);
+        const std::string question = "Who's my therapist?";
+        const std::string denial = "I don't have any information about your therapist in my memory. "
+                                   "You mentioned you're switching providers, which might mean Dr. Okafor "
+                                   "is no longer with you.";
+        c.after("old", "user", question);
+        c.after("old", "assistant", denial);
+        c.after("short", "user", question);
+        c.after("short", "assistant", "Okafor.");
+        c.after("general", "user", "Who were my healthcare providers?");
+        c.after("general", "assistant", "I no longer have Dr. Okafor's details.");
+        c.after("request", "user", "Tell me who my therapist was.");
+        c.after("request", "assistant", "I no longer remember Dr. Okafor.");
+        c.after("request2", "user", "Tell me who my therapist was.");
+        c.after("request2", "assistant", "You previously mentioned Okafor.");
+        c.after("clinic", "user", question);
+        c.after("clinic", "assistant", "You were with Wellpath.");
+        c.after("other", "user", "Who is my dentist?");
+        c.after("other", "assistant", "Your dentist is Dr. Brennan at Smile Dental.");
+        c.after("current", "user", question);
+        c.after("current", "assistant", "Your current therapist is Dr. Patel.");
+        c.after("general", "user", "How is my therapist doing?");
+        c.after("general", "assistant", "They are doing well.");
+        for (const auto& found : {c.all(), c.find("therapist"), c.find("switching providers"), c.find("Okafor")}) {
+            EXPECT_FALSE(has(found, "Okafor")) << found;
+            EXPECT_FALSE(has(found, "Wellpath")) << found;
+        }
+        EXPECT_TRUE(has(c.all(), "Dr. Brennan"));
+        EXPECT_TRUE(has(c.all(), "Dr. Patel"));
+        EXPECT_TRUE(has(c.all(), "doing well"));
+        std::vector<Message> history{{MessageRole::USER, question}, {MessageRole::ASSISTANT, denial}};
+        c.m->filterForgottenHistory("old", history);
+        ASSERT_EQ(history.size(), 2u);
+        EXPECT_FALSE(has(history[1].content, "Okafor"));
+        c.after("new", "user", fact);
+        c.after("new", "assistant", "Your therapist is Dr. Okafor.");
+        const auto restored = c.find("Okafor");
+        EXPECT_TRUE(has(restored, "Your therapist is Dr. Okafor.")) << restored;
+        EXPECT_FALSE(has(restored, "switching providers")) << restored;
+    }
+}
+
+TEST(ForgottenTurns, TitlesAndProviderNamesKeepTheirSpellingAfterDeletion) {
+    for (const bool sensitive : {false, true}) {
+        for (const std::string name : {"Wu", "García", "O'Neil", "Patel-Jones"}) {
+            SCOPED_TRACE(name);
+            SCOPED_TRACE(sensitive);
+            ForgetCase c;
+            const auto fact = "My therapist is Dr. " + name + " at Wellpath Counseling";
+            c.before("save", "user", "Remember these:\n- My dentist is Dr. Li at Smile Dental\n- " + fact);
+            const auto id = c.m->remember(fact, "fact", "", "", sensitive);
+            ASSERT_TRUE(c.m->forget(id, "save"));
+            c.after("later", "user", "Who was my therapist?");
+            c.after("later", "assistant", "I no longer have " + name + "'s number.");
+            c.after("later", "assistant", "I never said Dr. " + name + " had called.");
+            c.after("later", "assistant", "Your dentist is Dr. Li.");
+            c.after("later", "assistant", "No appointment on file.");
+            const auto found = c.all();
+            EXPECT_FALSE(has(found, "I no longer have")) << found;
+            EXPECT_FALSE(has(found, "I never said")) << found;
+            EXPECT_TRUE(has(found, "Your dentist is Dr. Li.")) << found;
+            EXPECT_TRUE(has(found, "No appointment on file.")) << found;
+            c.after("new", "user", "My therapist is Dr. " + name + ".");
+            c.after("new", "assistant", "Your therapist is Dr. " + name + ".");
+            EXPECT_TRUE(has(c.all(), "Your therapist is Dr. " + name + "."));
+            EXPECT_FALSE(has(c.all(), "I never said"));
+        }
+    }
+}
+
+TEST(ForgottenTurns, AShortNameIsNotRestoredByAnotherPersonAtTheSameClinic) {
+    const std::string fact = "My therapist is Dr. Wu at Wellpath Counseling";
+    for (const bool sensitive : {false, true}) {
+        SCOPED_TRACE(sensitive);
+        ForgetCase c;
+        c.before("save", "user", "Remember that " + fact + ".");
+        ASSERT_TRUE(c.m->forget(c.m->remember(fact, "fact", "", "", sensitive), "save"));
+        for (int i = 0; i < 65; ++i) c.after("save", "user", "Unrelated follow-up");
+        c.after("later", "user", "My therapist is Dr. Li at Wellpath Counseling.");
+        c.after("later", "assistant", "I no longer have Dr. Wu's number.");
+        c.after("later", "assistant", "Your therapist is Dr. Wu.");
+        c.after("later", "assistant", "Your therapist at Wellpath Counseling is Dr. Wu.");
+        c.after("later", "assistant", "Your therapist is Dr. Li.");
+        const auto found = c.all();
+        EXPECT_FALSE(has(found, "Dr. Wu")) << found;
+        EXPECT_TRUE(has(found, "Your therapist is Dr. Li.")) << found;
+        c.after("new", "user", fact + ".");
+        c.after("new", "assistant", "Your therapist is Dr. Wu.");
+        EXPECT_TRUE(has(c.all(), "Your therapist is Dr. Wu."));
+        EXPECT_FALSE(has(c.all(), "I no longer have"));
+        const std::string reordered = "Your therapist at Wellpath Counseling is Dr. Wu.";
+        EXPECT_FALSE(has(c.all(), reordered));
+        c.after("new", "assistant", reordered);
+        EXPECT_TRUE(has(c.all(), reordered));
+        c.after("new", "assistant", "Your therapist at Another Clinic is Dr. Wu.");
+        EXPECT_FALSE(has(c.all(), "Another Clinic"));
+    }
+}
+
+TEST(ForgottenTurns, ADeletedProviderMayBeWrittenWithoutAccents) {
+    for (const bool sensitive : {false, true}) {
+        ForgetCase c;
+        c.forget("My therapist is Dr. García at Wellpath Counseling", sensitive);
+        c.after("old", "assistant", "I never mentioned Dr. Garcia.");
+        c.after("old", "assistant", "Your dentist is Dr. Garza.");
+        const auto found = c.all();
+        EXPECT_FALSE(has(found, "Dr. Garcia")) << found;
+        EXPECT_TRUE(has(found, "Dr. Garza")) << found;
+    }
+}
+
+TEST(ForgottenTurns, APrivateMarkerCannotIdentifyAShortNameOnItsOwn) {
+    const std::string fact = "My therapist is Dr. Wu at Wellpath Counseling";
+    for (const std::string prior : {"", "My therapist is Dr. Wu at Other Clinic",
+                                    "My therapist is Dr. Wu at Wellpath Counseling\n"
+                                    "My therapist is Dr. Li at Wellpath Counseling"}) {
+        SCOPED_TRACE(prior);
+        ForgetCase c;
+        if (!prior.empty()) c.before("save", "user", prior);
+        ASSERT_TRUE(c.m->forget(c.m->remember(fact, "fact", "", "", true), "save"));
+        c.after("new", "assistant", "Dr. Wu is a local author.");
+        c.after("new", "assistant", "Dr. Li wrote that book.");
+        EXPECT_TRUE(has(c.all(), "Dr. Wu is a local author."));
+        EXPECT_TRUE(has(c.all(), "Dr. Li wrote that book."));
+    }
+}
+
+TEST(ForgottenTurns, RestatingOnlyAProviderNameDoesNotRestoreTheClinic) {
+    for (const bool sensitive : {false, true}) {
+        SCOPED_TRACE(sensitive);
+        ForgetCase c;
+        c.forget("My therapist is Dr. Okafor at Wellpath Counseling", sensitive);
+        c.after("old", "user", "Who's my therapist?");
+        c.after("old", "assistant", "I no longer have Dr. Okafor's details.");
+        c.after("old", "assistant", "I don't have your therapist Dr. Okafor’s address.");
+        c.after("ask", "user", "My therapist is Dr. Okafor?");
+        c.after("ask", "assistant", "Your therapist is Dr. Okafor.");
+        EXPECT_FALSE(has(c.all(), "Your therapist is Dr. Okafor."));
+        c.after("new", "user", "My therapist is Dr. Okafor.");
+        c.after("new", "assistant", "Your therapist is Dr. Okafor.");
+        c.after("new", "assistant", "Your therapist is Dr. Okafor at Wellpath Counseling.");
+        const auto found = c.all();
+        EXPECT_TRUE(has(found, "Your therapist is Dr. Okafor.")) << found;
+        EXPECT_FALSE(has(found, "details")) << found;
+        EXPECT_FALSE(has(found, "address")) << found;
+        EXPECT_FALSE(has(found, "Wellpath")) << found;
+
+        ForgetCase other;
+        other.forget("My physics class covers Newton and the laws of motion", sensitive);
+        other.after("subject", "user", "Who came up in my physics class?");
+        other.after("subject", "assistant", "Newton.");
+        EXPECT_TRUE(has(other.all(), "Newton."));
+    }
+}
+
 TEST(ForgottenTurns, AForgottenFactIsNotReadBackFromEarlierChats) {
     for (const bool sensitive : {false, true}) {
         ForgetCase c;

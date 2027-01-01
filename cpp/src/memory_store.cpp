@@ -1580,6 +1580,11 @@ public:
             }
             if (fact.stems.empty()) continue;
             describe(fact);
+            fact.providers = providerRoles(kept, fact.sensitive);
+            if (!fact.providers.empty()) {
+                hasProviders_ = true;
+                if (!fact.sensitive) fact.providerWords = withoutAccents(wholeWords(kept));
+            }
             fact.at = instantOf(s.columnText(2));
             if (!s.isNull(3)) fact.origin = s.columnText(3);
             facts_.push_back(std::move(fact));
@@ -1651,19 +1656,28 @@ public:
             const bool namesValue = statesName(fact, turn);
             const bool repeatsAmount = statesAmount(fact, turn, *plain);
             if (namesValue || repeatsAmount) own = joined(own, fact.core);
+            // A two-letter surname like Wu has no comparison stem at all.
+            bool shortName = false;
+            const bool provider = namesProvider(fact, turn, *text, shortName);
+            if (provider && own.empty()) own = fact.stems;
             if (own.empty() && !fact.quoted) continue;
             const bool ran = ranForget(fact, turn, said);
             if (ran && fact.quoted) own = joined(own, deletionTerms(fact, plain->all));
             if (own.empty() || (!ran && !namesValue && !repeatsAmount && !states(fact, turn, *text) &&
-                                !(both && states(fact, turn, *plain)))) {
+                                !(both && states(fact, turn, *plain)) && !provider)) {
                 const auto repeated = oldForgetExchange(fact, turn, *plain);
                 if (repeated.empty()) continue;
                 own = joined(own, repeated);
             }
             if (!said || !fact.at || *said <= *fact.at) return true;
             const Stems again = toldAgain(fact, {*said, turn.id});
+            if (fact.beforeClockChange(turn, *said)) return true;
             // Three matching stems do not distinguish Luna from Lunar.
             if (turn.role == "assistant") {
+                if (confirmsProvider(fact, turn.content, {*said, turn.id})) continue;
+                // "Dr. Li at the same clinic" can have every stem of
+                // "Dr. Wu at the same clinic". Require the exact name.
+                if (shortName) return true;
                 if (const auto exact = repeatedName(fact, turn.content, {*said, turn.id})) {
                     if (!*exact) return true;
                     continue;
@@ -1683,6 +1697,10 @@ private:
         Stems stems;
         std::string amount;
         Stems subject;
+        Stems providers;
+        std::map<PrivateValue, Position> namedAgain;
+        std::string providerWords;  // Whole words for ordinary records only, never private markers.
+        std::optional<std::string> shortProvider;  // For this history check only.
         std::string statement;
         Stems core;                      // without "called" and "named": "my dog Biscuit" says it too
         std::map<PrivateValue, Position> values;  // first explicit re-teaching of each private value
@@ -1692,6 +1710,18 @@ private:
         bool eitherSpelling = false;  // "mom'" and "ray'" look alike: a possessive, or the end of a quoted value
         std::optional<std::int64_t> at;  // when it was forgotten
         std::string origin;             // empty for older entries and deletions outside a chat
+        std::int64_t deletedThrough = 0;  // request id if the clock moved backwards during deletion
+        std::int64_t deletionStart = 0;
+        std::string deletionEnd;
+
+        bool beforeClockChange(const ConversationTurn& turn, std::int64_t asked) const {
+            if (!deletedThrough) return false;
+            if (turn.id > 0 && turn.id <= deletedThrough) return true;
+            // The paired answer has its own row. Another chat may have
+            // inserted a message between the two, so match both timestamps.
+            return turn.role == "assistant" && turn.sessionId == origin &&
+                   asked == deletionStart && turn.timestamp == deletionEnd;
+        }
         // The turns since in which the user told GAIA again, and the stems each one gave; unset until needed.
         std::optional<std::vector<std::pair<Position, Stems>>> told;
     };
@@ -1982,6 +2012,7 @@ private:
         Stems question;  // only the final question in an assistant turn
         std::string askedAbout;  // subject of a direct question in this chat
         bool userQuestion = false;
+        Stems providers;
         Stems explicitTargets;  // only subjects of a request to forget
 
         // Keep the quoted spelling for both a reply and its neighbours.
@@ -3021,6 +3052,7 @@ private:
             if (!afterForget) return true;
             const Position here{*said, turn.id};
             if (!matched) again = toldAgain(fact, here);
+            if (fact.beforeClockChange(turn, *said)) return true;
             matched = true;
             stated = joined(stated, words);
             const auto taught = [&](const PrivateValue& key) {
@@ -3043,6 +3075,145 @@ private:
         if (!matched) return std::nullopt;
         const auto allowed = joined(again, stated);
         return !std::includes(allowed.begin(), allowed.end(), other.begin(), other.end());
+    }
+
+    // A private deletion retains stems only. In actual messages and
+    // ordinary records require the full role: "physics" isn't "physician".
+    static Stems providerRoles(const std::string& text, bool privateStems = false) {
+        static const Stems roles = {"doctor", "dentist", "therapist", "physician", "psychiatrist",
+                                    "psychologist", "surgeon"};
+        const auto words = wholeWords(text);
+        Stems found;
+        for (const auto& role : roles) {
+            const auto key = privateStems ? role.substr(0, 4) : role;
+            if (words.find('"' + key + '"') != std::string::npos) found.insert(role);
+        }
+        return found;
+    }
+
+    // An explicit "my therapist is Dr. Smith" can authorize the matching
+    // confirmation, not a clinic or another name with the same prefix.
+    static std::optional<PrivateValue> providerStatement(const Fact& fact, const std::string& text, bool user) {
+        if (fact.providers.empty()) return std::nullopt;
+        // A user may name the practice before or after the doctor.
+        // Keep the entire practice name when confirming either phrasing.
+        static const std::regex statement = detail::longTextRegex(
+            R"(^\s*(my|your)\s+([a-z]+)(?:\s+at\s+([\w'-]+(?:\s+[\w'-]+){0,5}))?\s+is\s+)"
+            R"((?:dr\.?|doctor)\s+([^\s.!?,]{2,64})(?:\s+at\s+([\w'-]+(?:\s+[\w'-]+){0,5}))?[.!]?\s*$)",
+            std::regex::icase);
+        std::smatch m;
+        if (!std::regex_match(text, m, statement) || detail::lowerAscii(m.str(1)) != (user ? "my" : "your"))
+            return std::nullopt;
+        const auto role = detail::lowerAscii(m.str(2));
+        if (!fact.providers.count(role) || (m[3].matched && m[5].matched)) return std::nullopt;
+        auto name = detail::searchFold(straightApostrophes(m.str(4)));
+        if (m[3].matched || m[5].matched) {
+            if (user && comparedStems(text) != fact.stems) return std::nullopt;
+            name += " at " + detail::searchFold(m[3].matched ? m.str(3) : m.str(5));
+        }
+        return PrivateValue{name, role};
+    }
+
+    static bool confirmsProvider(const Fact& fact, const std::string& text, Position here) {
+        if (fact.namedAgain.empty()) return false;
+        const auto reply = providerStatement(fact, text, false);
+        if (!reply) return false;
+        const auto it = fact.namedAgain.find(*reply);
+        return it != fact.namedAgain.end() && it->second <= here;
+    }
+
+    // A private marker can retain "ther well coun" without the "Wu" in
+    // "My therapist is Dr. Wu at Wellpath Counseling". Only use an earlier
+    // statement in the deletion chat with the same role and clinic. Never
+    // guess between two names, or write a name back into the marker.
+    bool shortProviderMatches(Fact& fact, const std::string& word) {
+        if (!fact.sensitive) {
+            const auto token = wholeWords(word);
+            return fact.providerWords.find("\"dr\" " + token) != std::string::npos ||
+                   fact.providerWords.find("\"doctor\" " + token) != std::string::npos;
+        }
+        if (fact.origin.empty() || !fact.at) return false;
+        if (!fact.shortProvider) {
+            static const std::regex source = detail::longTextRegex(
+                R"(^\s*(?:[-*]\s+)?my\s+([a-z]+)\s+is\s+(?:dr\.?|doctor)\s+([a-z]{2})\s+at\s+[^?!\n]+$)",
+                std::regex::icase);
+            auto s = db_.prepare(
+                "SELECT content, COALESCE(asked_at, timestamp) FROM conversations "
+                "WHERE session_id = ? AND role = 'user' AND julianday(COALESCE(asked_at, timestamp)) "
+                "<= julianday(? / 1000000.0, 'unixepoch') ORDER BY id DESC LIMIT 64");
+            s.bindText(1, fact.origin).bindInt64(2, *fact.at);
+            Stems found;
+            while (s.step()) {
+                const auto said = instantOf(s.columnText(1));
+                if (!said || *said >= *fact.at) continue;
+                for (const auto& raw : detail::splitNonEmpty(s.columnText(0), '\n')) {
+                    const auto line = std::regex_replace(raw, savePrefix(), "");
+                    std::smatch m;
+                    if (std::regex_match(line, m, source) && fact.providers.count(detail::lowerAscii(m.str(1))) &&
+                        comparedStems(line) == fact.stems) found.insert(detail::lowerAscii(m.str(2)));
+                }
+            }
+            fact.shortProvider = found.size() == 1 ? *found.begin() : "";
+        }
+        return word == *fact.shortProvider;
+    }
+
+    // An answer denying that GAIA remembers can still give away the name.
+    // A title is enough context. A bare name needs the matching role in
+    // this reply or in the preceding request. Compare whole names when
+    // available, including accented letters, apostrophes and hyphens.
+    bool namesProvider(Fact& fact, const ConversationTurn& turn, const TurnText& text, bool& shortName) {
+        if (!text.assistant || fact.providers.empty()) return false;
+        const auto line = straightApostrophes(turn.content);
+        bool title = false, matched = false;
+        for (size_t i = 0; i < line.size();) {
+            const auto start = i;
+            while (i < line.size()) {
+                const auto [cp, len] = decodeUtf8At(line, i);
+                if (!len || !(wordCodePoint(cp) || (i > start && (cp == '\'' || cp == '-')))) break;
+                i += len;
+            }
+            if (i == start) {
+                if (line[i] != '.' && !std::isspace(static_cast<unsigned char>(line[i]))) title = false;
+                ++i;
+                continue;
+            }
+            const bool titled = title;
+            title = false;
+            if (i - start < 2 || i - start > 64) continue;
+            auto word = detail::searchFold(line.substr(start, i - start));
+            if (word == "dr" || word == "doctor") {
+                title = true;
+                continue;
+            }
+            if (!titled && word == line.substr(start, i - start)) continue;
+            if (word.size() > 2 && word.compare(word.size() - 2, 2, "'s") == 0) word.resize(word.size() - 2);
+            static const Stems labels = {"well", "counseling", "clinic", "family", "medical", "medicine"};
+            if (fact.providers.count(word) || (!titled && labels.count(word))) continue;
+            if (word.size() == 2 && allAscii(word)) {
+                if (!shortProviderMatches(fact, word)) continue;
+            } else if (shared(fact, comparedStems(word)).empty() ||
+                       (!fact.sensitive &&
+                        fact.providerWords.find(withoutAccents(wholeWords(word))) == std::string::npos)) {
+                continue;
+            }
+            if (!titled) {
+                const auto previous = neighbour(turn, false);
+                const auto relevant = [&](const std::string& role) {
+                    return text.providers.count(role) ||
+                           (previous && !previous->assistant && previous->providers.count(role));
+                };
+                if (std::none_of(fact.providers.begin(), fact.providers.end(), relevant)) continue;
+            }
+            // A clinic can precede the short name that still needs an
+            // exact match, as in "Your therapist at Wellpath is Dr. Wu".
+            matched = true;
+            if (word.size() == 2 && allAscii(word)) {
+                shortName = true;
+                break;
+            }
+        }
+        return matched;
     }
 
     // Whether the turn says the fact once read with the one beside it, as "Calgary." answers "Where do I live?".
@@ -3115,6 +3286,16 @@ private:
     void noteStatement(Fact& fact, const ConversationTurn& turn, std::int64_t said) {
         TurnText text, plain;
         const auto parts = sentences(turn.content);
+        if (const auto statement = providerStatement(fact, turn.content, true)) {
+            const Position here{said, turn.id};
+            auto note = [&](const PrivateValue& value) {
+                const auto [it, inserted] = fact.namedAgain.emplace(value, here);
+                if (!inserted && here < it->second) it->second = here;
+            };
+            note(*statement);
+            const auto end = statement->first.find(' ');
+            if (end != std::string::npos) note({statement->first.substr(0, end), statement->second});
+        }
         if (!fact.amount.empty()) {
             // A later correction in the same message supersedes the amount.
             // An independent amount such as rent does not replace a salary.
@@ -3252,9 +3433,32 @@ private:
             "SELECT id, session_id, role, content, timestamp, COALESCE(asked_at, timestamp) FROM conversations "
             "WHERE role = 'user' AND timestamp >= ? ORDER BY id");
         s.bindText(1, localIso(from - std::chrono::hours(48)));
+        bool foundDeletion = false;
         while (s.step()) {
             const ConversationTurn turn = rowToTurn(s);
             const auto said = instantOf(s.columnText(5));
+            // A clock correction can make the request end before it began.
+            // An older "remember" then appears newer than the deletion.
+            // In that case use insertion order up to the deletion request.
+            // Never let a later request, or a different chat, reset teaching.
+            if (!foundDeletion && !fact.origin.empty() && fact.origin == turn.sessionId && said &&
+                MemoryStore::asksToForget(turn.content) && !shared(fact, comparedStems(turn.content)).empty()) {
+                if (ranForget(fact, turn, said)) {
+                    foundDeletion = true;
+                } else if (*said > *fact.at) {
+                    const auto ended = instantOf(turn.timestamp);
+                    if (ended && *ended >= *fact.at && *ended < *said) {
+                        foundDeletion = true;
+                        fact.deletedThrough = turn.id;
+                        fact.deletionStart = *said;
+                        fact.deletionEnd = turn.timestamp;
+                        fact.told->clear();
+                        fact.values.clear();
+                        fact.namedAgain.clear();
+                        continue;
+                    }
+                }
+            }
             if (!said || *said <= *fact.at || !mayHold(fact, turn.content)) continue;
             noteStatement(fact, turn, *said);
         }
@@ -3362,6 +3566,7 @@ private:
     Text parseText(const ConversationTurn& turn) {
         auto text = std::make_shared<TurnText>();
         text->assistant = turn.role == "assistant";
+        if (hasProviders_) text->providers = providerRoles(turn.content);
         const auto parts = sentences(detail::trimAllSpace(turn.content));
         for (const auto& sentence : parts) add(*text, sentence);
         text->userQuestion = turn.role == "user" && !parts.empty() && questionMark(parts.back());
@@ -3435,6 +3640,7 @@ private:
     std::vector<Fact> saved_;
     std::vector<std::string> literal_;
     bool hasQuoted_ = false;
+    bool hasProviders_ = false;
     std::unordered_map<std::int64_t, Text> texts_;
     std::pair<std::int64_t, Text> beside_[2];
 };
