@@ -1637,7 +1637,7 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
                    !registry_->isWithheld(name);
         };
         std::string note;
-        // The compact tier leaves the hub out, as in the Python agent, so never point a small model at it.
+        // The Python agent gives compact models no hub, so never point one at it here either.
         if (!compact_) {
             std::string search;
             if (available("search_skill_hub", true)) {
