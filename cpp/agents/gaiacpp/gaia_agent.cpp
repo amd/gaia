@@ -3067,11 +3067,9 @@ std::string GaiaAgent::getSystemPrompt() const {
 )"
         : R"(5. Verify. After a change, re-read the file, run the test or the program, and look at the output.
 )";
-    // Every reply is a round trip, and a check run from a scratch file is lost when the turn ends.
-    const std::string togetherStep = shell && writes
-        ? "Send independent calls in one reply. Let one script answer every question you have now, and write and run "
-          "it in one command.\n"
-          "When you change code in a project with tests, add tests to its suite for the case and its edges, "
+    // A check run from a scratch file is lost when the turn ends.
+    const std::string testsStep = shell && writes
+        ? "When you change code in a project with tests, add tests to its suite for the case and its edges, "
           "unless told what to change.\n"
         : "";
     const auto checkFiles = [&]() -> std::string {
@@ -3153,7 +3151,7 @@ Answer questions about your provider, your model or where you run from this sect
                 : "") +
            R"(
 )" + writeStep() + documentStep() + dataStep + (shell ? std::string(R"(4. For data work, compute with a program (python, awk, sqlite) instead of doing arithmetic in your head, and check totals against the source. A sum or puzzle the user states outright, with no file or data behind it (17 times 23, how many ways four people can sit in a row), is not data work: answer it yourself, with no tool, not even to check your answer. Nor is the length of your own writing: write to the length asked, and never run a program or save a draft to count its words.
-)") : std::string()) + verifyStep + togetherStep + "6. Keep going until the task is finished or you are truly blocked, then answer." +
+)") : std::string()) + verifyStep + testsStep + "6. Keep going until the task is finished or you are truly blocked, then answer." +
            checkFiles() + lastSteps +
            R"(
 ## Safety and honesty

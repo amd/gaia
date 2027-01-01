@@ -16423,8 +16423,6 @@ TEST(GaiaAgentTest, AnUnattendedRunIsToldToActEarlyAndFromWhatIsHere) {
         agent.processQuery("hi");
         const std::string system = json::parse(mock.receivedBodies().at(0))["messages"][0]["content"];
         EXPECT_EQ(system.find("Act early") != std::string::npos, headless) << headless;
-        // Each step is a round trip: one long office job took 53 of them where 32 were enough.
-        EXPECT_NE(system.find("Let one script answer every question you have now"), std::string::npos) << headless;
         EXPECT_NE(system.find("add tests to its suite"), std::string::npos) << headless;
         EXPECT_NE(system.find("check it against itself and today's date"), std::string::npos) << headless;
         EXPECT_NE(system.find("name the places you left"), std::string::npos) << headless;
