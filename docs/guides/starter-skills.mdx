@@ -88,7 +88,7 @@ gaia skill import hub/skills/research-report
 the tier records what *you* have verified, not what the author asserted. It
 follows that a skill asking for more than `experimental` allows (`coding` and
 `github-triage` want `shell:execute:<binary>`) is refused at import, and a skill
-that ships `tools.py` needs `--allow-experimental`.
+that ships `tools.py` or `scripts/` needs `--allow-experimental`.
 
 ## Add skills from a link
 
@@ -801,7 +801,8 @@ we support, then build the query from them.
   Agent UI. Writes there are still refused, and so is any path that climbs out of
   the folder with `..`.
 - **`gaia skill import` copies the whole folder**, so reference files and scripts
-  travel with the skill.
+  travel with the skill. Because `scripts/` ships runnable code, importing this
+  example needs `--allow-experimental`.
 
 To read a skill's reference files from your own Python code, see
 [Skills SDK → Reference files and scripts](/sdk/sdks/skills#reference-files-and-scripts).
