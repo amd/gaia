@@ -8278,6 +8278,7 @@ TEST(GaiaAgentTest, OtherFilesDoesNotRequireReviewOfTheRequestedEdit) {
                               "Read src/a.py, fix a copy and save it as src/b.py.",
                               "Read src/a.py, fix the typo and save it as src/b.py.",
                               "Read src/a.py, fix the bug and write src/b.py.",
+                              "Read src/a.py, fix the bug and write a file named src/b.py.",
                               "Read src/a.py, fix the bug and save the corrected script to src/b.py.",
                               "Read src/a.py, fix the typo and save the corrected module to src/b.py.",
                               "Read src/a.py, fix the typo, and save it as src/b.py.",
@@ -8373,6 +8374,13 @@ TEST(GaiaAgentTest, EditingTheSourceAndWritingTestsAreSeparateChanges) {
                              "Review src/a.py, fix any bugs and write updated tests in tests/test_a.py.",
                              "Read src/a.py, fix the bug and write the updated unit tests to tests/test_a.py.",
                              "Read src/a.py, fix the bug and write src/a.test.py.",
+                             "Review src/a.py, fix any bugs and write a file named tests/test_a.py.",
+                             "Review src/a.py, fix any bugs and write tests in src/check.py.",
+                             "Review src/a.py, fix any bugs and write a script in scripts/check.py.",
+                             "Review src/a.py, fix any bugs and write scripts/repro.py.",
+                             "Review src/a.py, fix any bugs and write a script in src/check.py.",
+                             "Review src/a.py, fix any bugs and write the changes to CHANGES.md.",
+                             "Review src/a.py, fix any bugs and write the changes to src/CHANGES.md.",
                              "Review src/a.py, fix any bugs, then save a list of changes to CHANGES.md.",
                              "Read src/a.py, fix the bug and write a new example to src/example.py."}) {
         SCOPED_TRACE(edit);
@@ -8382,6 +8390,100 @@ TEST(GaiaAgentTest, EditingTheSourceAndWritingTestsAreSeparateChanges) {
         EXPECT_EQ(rules[0].path, "src/");
         const auto& allowed = rules[0].allowed;
         EXPECT_NE(std::find(allowed.begin(), allowed.end(), "src/a.py"), allowed.end());
+    }
+}
+
+TEST(GaiaAgentTest, ASeparateDestinationProtectsTheInputAcrossFoldersAndFormats) {
+    for (const auto& [save, path] : std::vector<std::pair<std::string, std::string>>{
+             {"save the unique rows to", "data/unique.csv"}, {"write all rows to", "data/clean.csv"},
+             {"save the CSV to", "data/clean.csv"}, {"save the remaining rows to", "data/clean.csv"},
+             {"save the table to", "data/clean.csv"}, {"save everything to", "data/clean.csv"},
+             {"save the rows with valid dates to", "./data/clean.txt"},
+             {"save the CSV to", "data\\clean.txt"},
+             {"write", "data/clean.json"}, {"export", "data/clean.xlsx"},
+             {"write", "clean.csv"}, {"export", "out/clean.xlsx"},
+             {"write the unique rows to", "out/clean.json"}, {"save the result as", "out/clean.txt"}}) {
+        const auto request = "Read data/input.csv, remove duplicates and " + save + " " + path +
+                             ". Don't change any other file in data/.";
+        SCOPED_TRACE(request);
+        const auto rules = task_checks::offLimitsPaths(request);
+        ASSERT_EQ(rules.size(), 2u);
+        EXPECT_TRUE(rules.front().ask);
+        EXPECT_FALSE(rules.back().ask);
+        for (const auto& rule : rules) {
+            EXPECT_EQ(rule.path, "data/");
+            EXPECT_NE(std::find(rule.allowed.begin(), rule.allowed.end(), path), rule.allowed.end());
+            EXPECT_EQ(std::find(rule.allowed.begin(), rule.allowed.end(), "data/input.csv") == rule.allowed.end(),
+                      rule.ask);
+        }
+    }
+    for (const auto& [save, path] : std::vector<std::pair<std::string, std::string>>{
+             {"write", "out/a.py"}, {"save as", "scripts/check.py"}, {"write it to", "scripts/check.py"},
+             {"save the script as", "scripts/check.py"}, {"write the corrected module to", "scripts/check.py"}}) {
+        const auto rules = task_checks::offLimitsPaths(std::string("Review src/a.py, fix any bugs and ") + save +
+                                                       " \"" + path + "\". Don't change anything else in src/.");
+        ASSERT_EQ(rules.size(), 2u) << save;
+        EXPECT_TRUE(rules.front().ask) << save;
+        EXPECT_EQ(rules.front().allowed, std::vector<std::string>{path}) << save;
+    }
+}
+
+TEST(GaiaAgentTest, SavingChangesElsewhereProtectsFilesOutsideTheKnownSourceExtensions) {
+    struct Example {
+        std::string input;
+        std::string save;
+        std::string output;
+    };
+    for (const auto& [input, save, output] : std::vector<Example>{
+             {"src/a.ps1", "save the changes as", "out/b.ps1"},
+             {"src/settings.yaml", "save the changes to", "out/fixed.yaml"},
+             {"src/data.yaml", "save the changes to", "out/fixed.toml"},
+             {"src/story.md", "save the changes in", "out/revised.md"}}) {
+        const auto request = "Read " + input + ", fix the typo and " + save + " " + output +
+                             ". Don't change anything else in src/.";
+        SCOPED_TRACE(request);
+        const auto rules = task_checks::offLimitsPaths(request);
+        ASSERT_EQ(rules.size(), 2u);
+        EXPECT_TRUE(rules.front().ask);
+        EXPECT_FALSE(rules.back().ask);
+        for (const auto& rule : rules) {
+            EXPECT_EQ(rule.path, "src/");
+            EXPECT_NE(std::find(rule.allowed.begin(), rule.allowed.end(), output), rule.allowed.end());
+            EXPECT_EQ(std::find(rule.allowed.begin(), rule.allowed.end(), input) == rule.allowed.end(), rule.ask);
+        }
+    }
+}
+
+TEST(GaiaAgentTest, SavingTheChangesInAnotherScriptDiffersFromWritingAboutThem) {
+    struct Example {
+        const char* save;
+        const char* path;
+        bool protectsInput;
+    };
+    for (const auto& example : std::vector<Example>{
+             {"save the final script as", "out/fixed.py", true},
+             {"save the changes to", "out/fixed.py", true},
+             {"save the changes as", "out/b.py", true},
+             {"save it as a file named", "out/b.py", true},
+             {"save it to the file", "out/b.py", true},
+             {"save it as a new file", "out/b.py", true},
+             {"save it in the file called", "out/b.py", true},
+             {"save the revised file as", "out/b.py", true},
+             {"save the changes to", "CHANGES.md", false},
+             {"save a report as a file named", "out/summary.md", false},
+             {"write a script in", "scripts/check.py", false}}) {
+        const auto request = std::string("Read src/a.py, fix the bug and ") + example.save + " " + example.path +
+                             ". Don't change anything else in src/.";
+        SCOPED_TRACE(request);
+        const auto rules = task_checks::offLimitsPaths(request);
+        ASSERT_EQ(rules.size(), example.protectsInput ? 2u : 1u);
+        EXPECT_EQ(rules.front().ask, example.protectsInput);
+        EXPECT_FALSE(rules.back().ask);
+        for (const auto& rule : rules) {
+            EXPECT_EQ(rule.path, "src/");
+            EXPECT_NE(std::find(rule.allowed.begin(), rule.allowed.end(), example.path), rule.allowed.end());
+            EXPECT_EQ(std::find(rule.allowed.begin(), rule.allowed.end(), "src/a.py") == rule.allowed.end(), rule.ask);
+        }
     }
 }
 

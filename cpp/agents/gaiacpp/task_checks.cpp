@@ -1620,41 +1620,56 @@ std::vector<Output> outputsNamed(const std::string& text, const std::vector<std:
 // "Write it to b.py" redirects the edit. "Write tests in test_a.py"
 // asks for another deliverable while the original edit still stands.
 bool savesEditedCopy(const std::string& what, const std::string& target, const std::vector<std::string>& inputs) {
+    static const std::regex destination = detail::longTextRegex(
+        R"((?:^|\s)(?:(to|into|as)|in|at|under|named|called)\s+)"
+        R"((?:(?:(?:a|the)\s+)?(?:new\s+)?file\s+(?:(?:named|called)\s+)?)?[`'"]?$)", std::regex::icase);
     static const std::regex product = detail::longTextRegex(
-        R"((it|them|this|that|(?:(?:a|an|the|these|those|my|your|its)\s+)?(?:(?:new|final)\s+)?(?:)"
+        R"(it|them|this|that|(?:the|this|that|my|your|its)\s+(?:final\s+)?(?:files?|scripts?)|)"
+        R"((?:(?:a|an|the|these|those|my|your|its)\s+)?(?:(?:new|final)\s+)?(?:)"
         R"((?:clean|cleaned|converted|corrected|edited|fixed|filtered|modified|processed|revised|sorted|updated)\s+)"
         R"((?:[\w-]+\s+){0,2}[\w-]+|)"
-        R"((?:results?|outputs?|cop(?:y|ies)|versions?|data|rows?|scripts?|code|files?|contents?|changes?))))"
-        R"(\s+(?:to|into|as|in|at|under|named|called)\s+)", std::regex::icase);
+        R"((?:results?|outputs?|cop(?:y|ies)|versions?|data|rows?|code|contents?)))", std::regex::icase);
     static const std::regex tests(
-        R"(\b(?:tests?|specs?)(?:\s+(?:cases?|modules?|suites?|files?))?$)", std::regex::icase);
-    static const std::regex bare(std::string(R"((?:(to|as|into)\s+)?)") + kPathToken, std::regex::icase);
+        R"(\b(?:tests?|specs?)(?:\s+(?:cases?|modules?|suites?|files?))?(?:\s+for\b|$))", std::regex::icase);
+    static const std::regex changes(R"((?:(?:the|these|those|my|our|your|all)\s+)?changes?)", std::regex::icase);
+    static const std::regex another(R"((?:an?|another|separate)\b(?!\s+(?:new\s+)?files?\b)\s+)", std::regex::icase);
+    static const std::regex data(R"(\.(?:csv|tsv|xlsx?|ods|jsonl?|ndjson|parquet)$)", std::regex::icase);
+    static const std::regex source(kSourceExtension + "$", std::regex::icase);
+    static const std::regex documentation(R"(\.(?:mdx?|rst)$)", std::regex::icase);
     const auto editsTests = [&] {
         return std::any_of(inputs.begin(), inputs.end(), [](const auto& input) {
             return matchesFileGroup(FileGroup::Tests, input);
         });
     };
     std::smatch m;
-    if (matchesAtStart(what, m, product)) {
-        // "Updated tests" accompany a source fix but may be the result
-        // if the original being revised is itself a test.
-        return !std::regex_search(m[1].str(), tests) || editsTests();
+    bool savesChanges = false;
+    const auto before = what.substr(0, what.find(target));
+    if (std::regex_search(before, m, destination)) {
+        const auto object = detail::trim(m.prefix().str());
+        // An explicitly revised test can itself be the copy.
+        if (std::regex_search(object, tests) && !editsTests()) return false;
+        if ((object.empty() && m[1].matched) || std::regex_match(object, product)) return true;
+        savesChanges = std::regex_match(object, changes);
     }
-    if (!matchesAtStart(what, m, bare)) return false;
-    if (pathNamed(m[2].matched ? m[2].str() : m[3].str(), false) != target) return false;
-    // "Save as clean.tsv" redirects the result even if the input was a CSV.
-    if (m[1].matched) return true;
     if (matchesFileGroup(FileGroup::Tests, target) && !editsTests()) return false;
 
-    // A bare destination such as "write clean.csv" can be the edited
-    // version. A separate file such as README.md normally is not.
-    const auto extension = [](const std::string& path) -> std::string {
-        const auto dot = path.find_last_of("./\\");
-        return dot != std::string::npos && path[dot] == '.' ? detail::lowerAscii(path.substr(dot)) : std::string{};
+    // A sibling or the same name in a new folder suggests a copy. Data can change both folder and format.
+    const auto normalized = [](std::string path) {
+        std::replace(path.begin(), path.end(), '\\', '/');
+        return std::filesystem::u8path(detail::lowerAscii(path)).lexically_normal();
     };
-    const auto suffix = extension(target);
-    return !suffix.empty() && std::any_of(inputs.begin(), inputs.end(), [&](const auto& input) {
-        return extension(input) == suffix;
+    const auto output = normalized(target);
+    const bool exported = std::regex_search(target, data);
+    const bool notes = std::regex_search(target, documentation);
+    const bool newItem = matchesAtStart(what, m, another);
+    return std::any_of(inputs.begin(), inputs.end(), [&](const auto& input) {
+        if (pathNamed(input, false).empty()) return false;
+        if (exported && std::regex_search(input, data)) return true;
+        if (newItem || (notes && std::regex_search(input, source))) return false;
+        const auto original = normalized(input);
+        // "Save the changes" redirects the edit even for an unfamiliar file type.
+        if (savesChanges && (!notes || original.extension() == output.extension())) return true;
+        return original.parent_path() == output.parent_path() || original.filename() == output.filename();
     });
 }
 
