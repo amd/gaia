@@ -28,7 +28,7 @@ import (
 type view int
 
 const (
-	// viewSplash is the first frame: GAIA's mascot while the readiness gate
+	// viewSplash is the first frame: GAIA's logo while the readiness gate
 	// spins up behind it. It exists so the launch never opens on a blank
 	// terminal, and it is what makes the boot feel like starting a product
 	// rather than waiting on a probe.
@@ -427,7 +427,7 @@ func beginCmd() tea.Cmd { return func() tea.Msg { return beginMsg{} } }
 // would render once at an unknown size — where the banner is deliberately
 // compact, since an over-tall frame there scrolls the terminal and misaligns
 // every frame after it — and the gate would replace it before the real size
-// ever arrived. Whether the mascot appeared at all came down to which message
+// ever arrived. Whether the logo appeared at all came down to which message
 // won. Now it always does, at the size it was measured for.
 type beginMsg struct{}
 
@@ -488,7 +488,7 @@ func (m FlagshipModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Re-emit rather than starting here: Bubble Tea renders between
 			// messages, so bouncing through the queue is what gives the splash
 			// its one frame at the real size. Starting inline would set the
-			// size and switch the view in the same update, and the mascot would
+			// size and switch the view in the same update, and the logo would
 			// never be drawn at all.
 			m.beginPending = false
 			return m, beginCmd()

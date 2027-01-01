@@ -860,7 +860,7 @@ export function Sidebar({ chatListState = 'ready', onNewChat, onMobileAccess, tu
             <div className="sb-top">
                 {/* The icon stays when collapsed: with no title bar it is the app's mark. */}
                 <div className="sb-brand">
-                    <img src={gaiaRobot} alt="" width={22} height={22} />
+                    <img src={gaiaRobot} alt="" width={24} height={24} />
                     {!isCollapsed && <span>{APP_NAME}</span>}
                 </div>
                 {/* Up here, not in the footer, so the model pill there keeps its width. */}

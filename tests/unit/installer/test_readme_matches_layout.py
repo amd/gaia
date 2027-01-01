@@ -41,7 +41,9 @@ def test_documents_every_populated_top_level_directory():
     subdirs = sorted(
         d.name
         for d in INSTALLER_DIR.iterdir()
-        if d.is_dir() and any(p for p in d.iterdir() if not p.name.startswith("."))
+        if d.is_dir()
+        and d.name != "__pycache__"  # left by tests that import installer/*.py
+        and any(p for p in d.iterdir() if not p.name.startswith("."))
     )
     # Trailing slash: a bare substring match would let "gaia-cli" (the binary
     # name) count as documenting the "tui" directory without ever naming it.

@@ -78,8 +78,8 @@ function decodeRgbaPng(buf, label) {
 }
 
 /**
- * Throw unless `buf` is a `size`×`size` RGBA PNG of the round GAIA logo:
- * transparent corners and many distinct colours. A flat square fails both.
+ * Throw unless `buf` is a `size`×`size` RGBA PNG of the GAIA logo:
+ * transparent corners and several distinct colours. A flat square fails both.
  */
 function assertTrayLogoPng(buf, size, label) {
   const { width, height, pixels } = decodeRgbaPng(buf, label);
@@ -96,7 +96,7 @@ function assertTrayLogoPng(buf, size, label) {
   for (const [x, y] of corners) {
     if (alphaAt(x, y) !== 0) {
       throw new Error(
-        `${label}: corner (${x},${y}) is opaque — expected the round logo on a ` +
+        `${label}: corner (${x},${y}) is opaque — expected the logo on a ` +
           "transparent background, not a filled square"
       );
     }
@@ -105,7 +105,7 @@ function assertTrayLogoPng(buf, size, label) {
   for (let i = 0; i < pixels.length; i += 4) {
     if (pixels[i + 3] > 0) colours.add(pixels.readUInt32BE(i));
   }
-  const minColours = 64;
+  const minColours = 7;
   if (colours.size < minColours) {
     throw new Error(
       `${label}: only ${colours.size} distinct visible colours (need >= ` +

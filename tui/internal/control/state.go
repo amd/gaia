@@ -105,7 +105,7 @@ const (
 	// ViewUnknown is reported when the running model cannot describe its own
 	// state.
 	ViewUnknown = "unknown"
-	// ViewSplash is the mascot frame the launch opens on.
+	// ViewSplash is the logo frame the launch opens on.
 	ViewSplash = "splash"
 	// ViewPreflight is the readiness gate.
 	ViewPreflight = "preflight"
