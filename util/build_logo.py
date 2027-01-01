@@ -38,6 +38,7 @@ MAC_TILE = 824 / 1024
 MAC_CORNER = 185 / 1024
 
 WEBUI = "src/gaia/apps/webui"
+MOBILE = "src/gaia/apps/mobile"
 TUI_ART = "tui/internal/ui/brand/logo.txt"
 
 
@@ -106,6 +107,11 @@ PNGS: Dict[str, Callable[[], Image.Image]] = {
     f"{WEBUI}/public/icons/icon-maskable-512.png": lambda: on_tile(512, 320),
     # Shown at 24 px in both apps; six times that is sharp at 1x, 2x and 3x.
     f"{WEBUI}/src/assets/gaia-robot.png": lambda: logo(144, grid=24),
+    f"{MOBILE}/assets/icon.png": lambda: on_tile(1024, 768),
+    # Android may crop an adaptive icon to its middle 66 of 108 dp.
+    f"{MOBILE}/assets/adaptive-icon-foreground.png": lambda: centred(1024, logo(448)),
+    # Shown 200 dp wide; Android's splash screen crops it to a 192 dp circle.
+    f"{MOBILE}/assets/splash-logo.png": lambda: centred(1024, logo(768)),
 }
 ICOS = (
     "docs/assets/favicon.ico",

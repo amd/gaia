@@ -99,6 +99,20 @@ def test_maskable_icons_stay_inside_the_safe_circle(size):
     assert far**0.5 <= size * 0.4
 
 
+def test_the_android_icon_stays_inside_the_safe_circle():
+    """Android may crop an adaptive icon to a circle 66 of its 108 dp wide."""
+    path = f"{build_logo.MOBILE}/assets/adaptive-icon-foreground.png"
+    with Image.open(REPO_ROOT / path) as img:
+        size = img.width
+        far = max(
+            (x + 0.5 - size / 2) ** 2 + (y + 0.5 - size / 2) ** 2
+            for x in range(size)
+            for y in range(size)
+            if img.getpixel((x, y))[3]
+        )
+    assert far**0.5 <= size * 33 / 108
+
+
 def test_the_terminal_app_uses_the_same_colours():
     theme = (REPO_ROOT / "tui/internal/ui/theme/theme.go").read_text(encoding="utf-8")
     used = set(re.findall(r'^\tLogo\w+\s*= logo\("(#\w{6})"\)', theme, re.MULTILINE))
