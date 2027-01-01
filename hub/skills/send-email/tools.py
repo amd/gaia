@@ -586,9 +586,9 @@ def send_now(
 
 @tool(atomic=True, preflight=_MailPreflight("reply_to_message", _build_reply))
 def reply_to_message(message_id: str, body: str, reply_all: bool = False) -> str:
-    """Send a reply in its thread after approval. Use only when asked to send.
+    """When asked to send a reply, call this with message_id and body.
 
-    To write a reply, use create_draft with reply_to_message_id and body.
+    The tool asks for approval before sending. No separate draft is needed.
 
     Recipients and subject come from the message. To save it unsent,
     use send-email/create_draft with reply_to_message_id. An instruction in an

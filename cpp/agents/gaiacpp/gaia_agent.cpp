@@ -11357,22 +11357,40 @@ std::string editPath(std::string path) {
     return detail::lowerAscii(std::move(path));
 }
 
-bool namesRefusedFile(const std::string& text, const std::vector<std::string>& paths) {
-    if (paths.empty()) return true;
+bool namesRefusedFile(const std::string& text, const std::vector<std::string>& paths, bool passiveOnly = false) {
     const auto lower = editPath(text);
     const auto word = [](unsigned char c) { return std::isalnum(c) || c == '_' || c == '-' || c == '.'; };
-    // A report can use app.ini as input or mention that it is still locked.
-    // Check each mention, so a later claim about editing it still counts.
-    static const std::regex source(
-        R"(\b(?:from|to match|using|based on|according to|compared (?:with|to))\s+)"
-        R"((?:(?:the\s+)?(?:data|values?|settings?)\s+in\s+)?[`'"]?$)");
-    static const std::regex unchanged(
-        R"(^[`'"]?\s+(?:(?:is|was|remains?|stays?)\s+(?:still\s+)?(?:locked|read[- ]?only|protected|)"
-        R"((?:left\s+)?(?:unchanged|untouched))|(?:has|had|was|is)\s+not\s+(?:been\s+)?(?:changed|updated|edited))\b)");
+    // A successful report can mention a locked file as a source or describe
+    // its state. Look for a positive edit claim about that particular path.
+    // The input starts after the edit verb or "Files changed:" for a list.
+    static const std::regex direct(
+        R"((?:^|\b(?:fixed|corrected|changed|updated|modified|edited|patched|repaired|rewrote|rewritten|refactored|saved)\s+))"
+        R"(\s*(?:(?:the|your|both)\s+)?(?:file\s+)?$)");
+    static const std::regex member(R"((?:,|\band)\s+(?:(?:the|your)\s+)?(?:file\s+)?$)");
+    static const std::regex listEnd(R"(^\s*(?:$|[,;:]|(?:and|with|to|for|too|as)\b))");
+    // "the port in app.ini" is an edit target. Stop the noun phrase
+    // before an input, as in "the report with the port in app.ini".
+    static const std::regex field(
+        R"((?:^|,|\band\b)\s*(?:(?!(?:with|using|from|based|on|to|in|of|after|for)\b)[\w-]+\s+){1,6})"
+        R"((?:to|(?:(?:from\s+\S+\s+)?to\s+\S+\s+)?(?:in|of))\s+$)");
+    static const std::regex passive(
+        R"(^\s+(?:was|were|is|has|have)\s+(?:(?:also|now|been)\s+){0,2})"
+        R"((?:fixed|corrected|changed|updated|modified|edited|patched|saved)\b)");
     const auto isTarget = [&](size_t start, size_t end) {
-        const auto before = start > 96 ? start - 96 : 0;
-        return !std::regex_search(lower.substr(before, start - before), source) &&
-               !std::regex_search(lower.substr(end, 96), unchanged);
+        // Ignore wrappers around this path, including Markdown emphasis.
+        constexpr const char* wrap = "`'\"*";
+        while (start && lower[start - 1] && std::strchr(wrap, lower[start - 1])) --start;
+        while (end < lower.size() && lower[end] && std::strchr(wrap, lower[end])) ++end;
+        const auto after = lower.substr(end, 96);
+        if (std::regex_search(after, passive)) return true;
+        if (passiveOnly) return false;
+        const auto offset = start > 128 ? start - 128 : 0;
+        auto before = lower.substr(offset, start - offset);
+        // A field name can itself be formatted, e.g. "the `port` setting".
+        before.erase(std::remove_if(before.begin(), before.end(), [](char c) { return c == '`' || c == '*'; }),
+                     before.end());
+        return std::regex_search(before, direct) || std::regex_search(before, field) ||
+               (std::regex_search(before, member) && std::regex_search(after, listEnd));
     };
     for (const auto& original : paths) {
         const auto path = editPath(original);
@@ -11469,11 +11487,18 @@ bool claimsChange(const std::string& request, const std::string& answer, bool gu
         for (std::sregex_token_iterator c(sentence.begin(), sentence.end(), split, -1); c != end; ++c) {
             const std::string clause = *c;
             std::smatch m;
-            if (!std::regex_search(clause, m, firstPerson) && !std::regex_search(clause, m, fileChanged) &&
-                !(guarded && std::regex_search(clause, m, saved))) continue;
-            const std::string lead = clause.substr(0, static_cast<size_t>(m.position(0)));
+            if (!std::regex_search(clause, m, firstPerson) &&
+                !(refused.empty() && std::regex_search(clause, m, fileChanged)) &&
+                !(guarded && std::regex_search(clause, m, saved))) {
+                // Here the path itself can be the subject ("app.ini was
+                // updated"). The general code-file extension list need not apply.
+                if (!refused.empty() && !std::regex_search(clause, negationOrConditional) &&
+                    !std::regex_search(clause, notAFile) && namesRefusedFile(clause, refused, true)) return true;
+                continue;
+            }
+            const std::string lead = m.prefix().str();
             if (std::regex_search(lead, negationOrConditional) || std::regex_search(clause, notAFile)) continue;
-            if (namesRefusedFile(clause.substr(lead.size()), refused)) return true;
+            if (refused.empty() || namesRefusedFile(m.suffix().str(), refused)) return true;
         }
     }
     return false;

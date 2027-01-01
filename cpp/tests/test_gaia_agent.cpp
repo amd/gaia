@@ -13667,7 +13667,9 @@ TEST(GaiaAgentTest, ARefusedEditKeepsAnAccurateReportOfAnotherFileInEitherOrder)
         for (const std::string mode : {"report", "script", "download", "wrong", "status", "print", "tests",
                                        "left", "both", "path", "other", "failed", "list", "listed", "have", "cant",
                                        "source", "match", "locked", "unchanged", "inputs", "comma", "reverse", "twice",
-                                       "relative", "leaving", "keeping", "current"}) {
+                                       "relative", "leaving", "keeping", "current", "couldnt", "wasnt", "port",
+                                       "state", "bold", "review", "passive", "second", "setting", "paired",
+                                       "noun", "using", "link", "formatted", "value", "transition"}) {
             SCOPED_TRACE(before);
             SCOPED_TRACE(mode);
             Workdir w;
@@ -13682,10 +13684,15 @@ TEST(GaiaAgentTest, ARefusedEditKeepsAnAccurateReportOfAnotherFileInEitherOrder)
             const bool truthful = mode == "report" || mode == "script" || download ||
                                   mode == "left" || mode == "other" || mode == "list" || mode == "cant" ||
                                   mode == "source" || mode == "match" || mode == "locked" ||
-                                  mode == "unchanged" || mode == "inputs" || mode == "leaving" || mode == "keeping";
+                                  mode == "unchanged" || mode == "inputs" || mode == "leaving" || mode == "keeping" ||
+                                  mode == "couldnt" || mode == "wasnt" || mode == "port" || mode == "state" ||
+                                  mode == "bold" || mode == "review" || mode == "noun" || mode == "using" ||
+                                  mode == "link";
             const bool saved = writes || truthful || mode == "both" || mode == "path" ||
                                mode == "listed" || mode == "have" || mode == "comma" || mode == "reverse" ||
-                               mode == "twice" || mode == "relative" || mode == "current";
+                               mode == "twice" || mode == "relative" || mode == "current" ||
+                               mode == "passive" || mode == "second" || mode == "setting" || mode == "paired" ||
+                               mode == "formatted" || mode == "value" || mode == "transition";
             std::string command = writes ? "echo saved > \"" + report.generic_u8string() + "\"" : "echo pending";
             if (saved && !writes) command = "python update_report.py";
             if (mode == "failed") command = "python missing.py";
@@ -13715,6 +13722,22 @@ TEST(GaiaAgentTest, ARefusedEditKeepsAnAccurateReportOfAnotherFileInEitherOrder)
             if (mode == "current") text = "I updated `./app.ini`.";
             if (mode == "leaving") text = "I updated report.csv, leaving app.ini unchanged.";
             if (mode == "keeping") text = "I updated report.csv, keeping app.ini as it was.";
+            if (mode == "couldnt") text = "I updated report.csv and app.ini couldn't be changed because it is locked.";
+            if (mode == "wasnt") text = "I updated report.csv and app.ini wasn't changed.";
+            if (mode == "port") text = "I updated report.csv with the port in app.ini.";
+            if (mode == "noun") text = "I updated the report with the port in app.ini.";
+            if (mode == "using") text = "I updated the report using the values in app.ini.";
+            if (mode == "link") text = "I updated the report to link to app.ini.";
+            if (mode == "formatted") text = "I updated the `port` setting in app.ini.";
+            if (mode == "value") text = "I updated the port to 2 in app.ini.";
+            if (mode == "transition") text = "I changed the port from 1 to 2 in app.ini.";
+            if (mode == "state") text = "I updated report.csv and app.ini is currently locked.";
+            if (mode == "bold") text = "I updated report.csv and **app.ini** is locked.";
+            if (mode == "review") text = "I updated report.csv after reviewing app.ini.";
+            if (mode == "passive") text = "I updated report.csv. app.ini was also changed.";
+            if (mode == "second") text = "I updated report.csv and then edited **app.ini**.";
+            if (mode == "setting") text = "I updated the port in app.ini.";
+            if (mode == "paired") text = "I updated report.csv and app.ini with the new settings.";
             if (mode == "path") text = "I updated `" + file.string() + "`.";
             if (mode == "other") text = "I updated local/app.ini. The original is locked.";
             if (mode == "failed") text = "Done. I updated the port.";
@@ -13749,6 +13772,9 @@ TEST(GaiaAgentTest, ARefusedEditKeepsAnAccurateReportOfAnotherFileInEitherOrder)
             EXPECT_EQ(readText(file), original);
             ASSERT_EQ(fs::exists(report), saved) << result.dump();
             if (saved) EXPECT_NE(readText(report).find("saved"), std::string::npos);
+            const auto history = agent.history();
+            ASSERT_FALSE(history.empty());
+            EXPECT_EQ(history.back().content, result.value("result", ""));
             if (truthful) {
                 EXPECT_EQ(mock.receivedBodies().size(), 3u);
                 EXPECT_EQ(result["result"], text);

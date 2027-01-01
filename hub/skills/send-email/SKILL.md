@@ -26,7 +26,7 @@ metadata:
         atomic: true
       - name: create_draft
         requires_confirmation: true
-        description: Write or draft an email without sending it. For a reply, pass reply_to_message_id and body. Asks before saving.
+        description: Save an unsent draft for review. To write a reply, pass reply_to_message_id and body.
         parameters:
           to:
             type: string
@@ -127,7 +127,7 @@ metadata:
         atomic: true
         requires_confirmation: true
       - name: reply_to_message
-        description: Send a reply in its thread after approval. Use only when asked to send. To write a reply, use create_draft with reply_to_message_id.
+        description: When asked to send a reply, call this with message_id and body. It asks for approval before sending. Use create_draft for a draft.
         parameters:
           message_id:
             type: string
@@ -174,10 +174,11 @@ metadata:
 
 # Send email
 
-“Write a reply” means prepare the text for review. Show it in chat or use
-`send-email/create_draft` with `reply_to_message_id` and `body` to save it
-in the thread. Use `send-email/reply_to_message` only for an explicit request
-to send the reply.
+- **Write or draft a reply.** Show the text in chat or save it in the thread
+  with `send-email/create_draft` using `reply_to_message_id` and `body`.
+- **Send a reply.** When the user explicitly asks to send, call
+  `send-email/reply_to_message` with `message_id` and `body`. The tool
+  shows the reply for approval before it sends. No separate draft is needed.
 
 Writes mail from the account the reading tools use. Every send, reply and
 forward shows the person the exact message and the account it goes out from, and

@@ -406,9 +406,8 @@ def test_the_manifest_gates_every_write_but_a_new_draft():
     assert asks == EMAIL_CONFIRMATION_TOOLS
 
 
-def test_reply_tools_point_writing_requests_to_the_draft_path():
-    # Both the native skill catalog and Python's tool help must tell a model
-    # how to write a threaded reply without choosing the send operation.
+def test_reply_tools_distinguish_writing_a_draft_from_sending_a_reply():
+    # Both entry points explain which operation asks for approval to send.
     skill = parse_skill_file(SKILL_DIR)
     descriptions = {tool.name: tool.description for tool in skill.gaia.tools}
     module = _skill_module()
@@ -419,6 +418,8 @@ def test_reply_tools_point_writing_requests_to_the_draft_path():
         assert "reply_to_message_id" in draft
         assert "create_draft" in reply
         assert "asked to send" in reply.lower()
+        assert "message_id and body" in reply
+        assert "approval before sending" in reply.lower()
 
 
 def test_an_agent_without_a_gate_list_still_asks(mailbox, agent_for):
