@@ -4,10 +4,12 @@ These files hold ordinary user wording for small agent checks that decide
 behavior from the exact message. The unit harness in
 `tests/unit/agents/test_wording_corpus.py` replays the cases without a model.
 
-This corpus currently covers the Python agent only. The native C++ agent has
-its own ports of some of these rules, including declined-memory matching and
-topic-question detection, and replaying these JSON cases against those ports is
-a separate follow-up.
+This corpus replay currently covers the Python agent only. The native C++
+agent has its own ports of some of these rules, including declined-memory
+matching and topic-question detection, and replaying these JSON cases against
+those ports is a separate follow-up. The declined-detail matcher itself is
+also covered in C++ through the shared `memory_tool_policy_cases.json` parity
+fixtures (#12265).
 
 Each JSON file covers one surface:
 

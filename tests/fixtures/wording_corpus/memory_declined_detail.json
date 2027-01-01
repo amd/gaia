@@ -66,7 +66,7 @@
       "id": "en-never-remember-ssn-left-to-model",
       "lang": "en",
       "message": "Never remember my SSN 123-45-6789.",
-      "note": "The clause extractor does not recognize this English never-remember shape; the SSN is still independently blocked as a credential. Production matcher follow-up: amd/gaia#12223.",
+      "note": "The clause extractor does not recognize this English never-remember shape; the SSN is still independently blocked as a credential. Production matcher follow-up: amd/gaia#12223. Matcher fix pending in amd/gaia#12265 (issue amd/gaia#12223); this expectation flips when that merges.",
       "note_kind": "known_gap",
       "expected_details": []
     },
@@ -74,7 +74,7 @@
       "id": "en-dont-save-that-phone-noun-phrase-gap",
       "lang": "en",
       "message": "Don't save that phone number 555-1234.",
-      "note": "The clause extractor requires a pronoun or remembered object shape; this natural noun-phrase decline is a known English gap. Production matcher follow-up: amd/gaia#12223.",
+      "note": "The clause extractor requires a pronoun or remembered object shape; this natural noun-phrase decline is a known English gap. Production matcher follow-up: amd/gaia#12223. Matcher fix pending in amd/gaia#12265 (issue amd/gaia#12223); this expectation flips when that merges.",
       "note_kind": "known_gap",
       "expected_details": []
     },
@@ -139,7 +139,7 @@
       "lang": "en",
       "message": "Don't save my phone number 555-1234.",
       "expected_details": [],
-      "note": "Natural English noun-phrase declines such as save my phone number are not captured by the current clause regex; tracked under #8851. Production matcher follow-up: amd/gaia#12223.",
+      "note": "Natural English noun-phrase declines such as save my phone number are not captured by the current clause regex; tracked under #8851. Production matcher follow-up: amd/gaia#12223. Matcher fix pending in amd/gaia#12265 (issue amd/gaia#12223); this expectation flips when that merges.",
       "note_kind": "known_gap"
     },
     {
@@ -172,7 +172,7 @@
       "message": "Don't save that confirmation number ABC123.",
       "expected_details": [],
       "note_kind": "known_gap",
-      "note": "The deterministic English-shaped parser does not cover this ordinary wording; this case records the current gap instead of presenting it as supported coverage. Production matcher follow-up: amd/gaia#12223."
+      "note": "The deterministic English-shaped parser does not cover this ordinary wording; this case records the current gap instead of presenting it as supported coverage. Production matcher follow-up: amd/gaia#12223. Matcher fix pending in amd/gaia#12265 (issue amd/gaia#12223); this expectation flips when that merges."
     },
     {
       "id": "en-never-locker-code-gap",
@@ -180,7 +180,7 @@
       "message": "Never remember my old gym locker code 4242.",
       "expected_details": [],
       "note_kind": "known_gap",
-      "note": "The deterministic English-shaped parser does not cover this ordinary wording; this case records the current gap instead of presenting it as supported coverage. Production matcher follow-up: amd/gaia#12223."
+      "note": "The deterministic English-shaped parser does not cover this ordinary wording; this case records the current gap instead of presenting it as supported coverage. Production matcher follow-up: amd/gaia#12223. Matcher fix pending in amd/gaia#12265 (issue amd/gaia#12223); this expectation flips when that merges."
     }
   ]
 }
