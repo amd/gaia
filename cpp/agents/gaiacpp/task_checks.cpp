@@ -1335,10 +1335,25 @@ bool endsWordAt(const std::string& text, size_t at) {
     return at >= text.size() || std::isspace(static_cast<unsigned char>(text[at]));
 }
 
+const std::string kEditAction =
+    R"(\b(?:apply(?:ing)?|edit(?:ing)?|chang(?:e|ing)|updat(?:e|ing)|writ(?:e|ing)|)"
+    R"(sav(?:e|ing)|modify(?:ing)?|fix(?:ing)?)\b)";
+
+const std::regex& inPlaceModifier() {
+    static const std::regex inPlace(
+        R"((?:^|\s)in[ -]place(?=$|[,;!?]|\.(?:\s|$)|\s+(?:and|then|but)\b))", std::regex::icase);
+    return inPlace;
+}
+
 // Blank a quote that tells someone to do something: the user is showing it, not asking for it.
 void blankQuoted(std::string& text, const std::string& open, const std::string& close, bool acrossParagraphs) {
     static const std::regex instructs = detail::longTextRegex(
-        R"(\b(?:do\s+not|don'?t|never|avoid|without|change|edit|modify|update|touch)\s)", std::regex::icase);
+        R"(\b(?:do\s+not|don'?t|never|avoid|without|change|edit|modify|update|touch)\s|)"
+        R"((?:^|\s)(?:fix|correct|implement|ask|wait\s+for|check\s+with\s+me|get\s+my|apply|applying)\s)",
+        std::regex::icase);
+    static const std::regex namesFile = detail::longTextRegex(
+        "(?:" + kEditAction + R"(|\b(?:touch(?:ing)?|read|open|inspect|leave|file))\s+(?:)" + kPathToken +
+            R"((?:\s*,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+)(?:the\s+)?)*$)", std::regex::icase);
     for (size_t at = 0; (at = text.find(open, at)) != std::string::npos;) {
         const size_t from = at + open.size();
         const size_t to = text.find(close, from);
@@ -1348,7 +1363,13 @@ void blankQuoted(std::string& text, const std::string& open, const std::string& 
             continue;
         }
         const std::string inside = text.substr(from, to - from);
-        if (std::regex_search(inside, instructs)) text.replace(from, inside.size(), inside.size(), 'x');
+        if (std::regex_search(inside, instructs)) {
+            // A quoted name can be the first or a later object of the same edit.
+            const auto start = at > 1024 ? at - 1024 : 0;
+            if (inside.back() == '.' || inside.find('\n') != std::string::npos || pathNamed(inside, false).empty() ||
+                !std::regex_search(text.substr(start, at - start), namesFile))
+                text.replace(from, inside.size(), inside.size(), 'x');
+        }
         at = to + close.size();
     }
 }
@@ -1464,8 +1485,9 @@ std::vector<std::string> objectsNamed(std::string& rest, const std::regex* nextA
     static const std::regex token(std::string(kPathToken) + R"((\s+(?:folder|directory|files?)\b)?)", std::regex::icase);
     static const std::regex next(R"(\s*(?:,\s*(?:(?:and|or)\s+)?|(?:and|or)\s+)(?:the\s+)?)", std::regex::icase);
     static const std::regex closes(
-        R"(\s*(?:$|[.,;:!?)\n-]|(?:and|but|or|so|to|with|then|too|also|after|now|as|if|when|though|instead|for|again|)"
-        R"(please|anyway|directly|in|because|since|that|where|wherever|whenever|only|unless|except|myself|once|until|from|using|via|under|inside|into|containing|holding|alone|unchanged|untouched|intact)\b))",
+        R"(\s*(?:$|[.,;:!?)\n-]|(?:and|but|or|so|to|with|against|then|too|also|after|now|as|if|when|though|instead|)"
+        R"(for|again|please|anyway|directly|in|because|since|that|where|wherever|whenever|only|unless|except|myself|)"
+        R"(once|until|from|using|via|under|inside|into|containing|holding|alone|unchanged|untouched|intact)\b))",
         std::regex::icase);
     std::vector<std::string> out;
     std::string from = rest;
@@ -1578,6 +1600,91 @@ std::vector<Output> outputsNamed(const std::string& text, const std::vector<std:
     return out;
 }
 
+// An input needs review under "don't change anything else" unless the
+// user also asked to edit it. Collect both roles before deciding.
+std::set<std::string> readOnlyInputs(const std::string& text, size_t ban) {
+    static const std::regex modify = detail::longTextRegex(
+        R"(\b(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?(?:fix|correct|implement|simplify|optimize|clean\s+up|)"
+        R"(make\s+(?:it|its|(?:the|this)\s+file)|edit|change|update|rewrite|refactor|modify|)"
+        R"(add|(remove|delete)|replace|format|reformat)\s+(?:only\s+)?)", std::regex::icase);
+    static const std::regex inFile(
+        R"((?:(?!(?:and|but|then|so)\b)[\w-]+\s+){1,8}(?:(from)|in|inside|under|within|to)\s+(?:the\s+)?)",
+        std::regex::icase);
+    std::set<std::string> edits, inputs;
+    std::smatch m;
+    for (std::sregex_iterator i(text.begin(), text.end(), modify), end; i != end; ++i) {
+        if (!detail::trim(lastClauseBefore(text, static_cast<size_t>(i->position()))).empty()) continue;
+        std::string rest = text.substr(static_cast<size_t>(i->position() + i->length()), 1024);
+        if (matchesAtStart(rest, m, inFile)) {
+            // "Remove imports from a.py" edits it. "Add examples from a.py" reads it.
+            if (m[1].matched && !(*i)[1].matched) continue;
+            rest = m.suffix().str();
+        }
+        for (const auto& name : objectsNamed(rest, &modify)) {
+            if (auto path = pathNamed(name, false); !path.empty()) edits.insert(std::move(path));
+        }
+    }
+
+    static const std::regex source = detail::longTextRegex(
+        std::string(R"(\b(?:read|load|open|inspect|check|compare|review|analyze|summarize|look\s+at|using|use|)"
+                    R"(copy|from|(save)|(convert)|(against)|there(?:'s|\s+is)\s+(?:\w+\s+){1,4}in)\s+)") +
+            kArticles, std::regex::icase);
+    static const std::regex destination(R"(\s+(?:to|as|into)\b)", std::regex::icase);
+    static const std::regex with(R"(\s+(?:with|against)\s+)", std::regex::icase);
+    static const std::regex followUp = detail::longTextRegex(
+        R"((?:\b(?:and|then|but)\s+|[.!?;,]\s+|\n)(?:then\s+)?)", std::regex::icase);
+    static const std::regex investigate(R"((?:find|identify|locate|diagnose|look\s+for)\b)", std::regex::icase);
+    static const std::regex separateTarget(
+        R"(\b(?:in|on|to|as)\s+(?:[\w-]+\s+){0,3}(?:cop(?:y|ies)|clone|duplicate)\b|)"
+        R"(\b(?:cop(?:y|ies)|clone|duplicate|(?:new|another|other|different|separate)\s+files?))"
+        R"((?=$|[.,;!?]|\s+(?:only|instead|of)\b))", std::regex::icase);
+    static const std::regex saveAs(
+        R"((?:save|write|export)(?:\s+(?:it|them|this|that|the\s+result))?\s+(?:as|to|into)\s+)", std::regex::icase);
+    for (std::sregex_iterator i(text.begin(), text.end(), source), end; i != end; ++i) {
+        const auto from = static_cast<size_t>(i->position() + i->length());
+        std::string tail = text.substr(from, from < ban ? ban - from : std::string::npos);
+        auto names = objectsNamed(tail, &modify);
+        if ((*i)[1].matched && !matchesAtStart(tail, m, destination)) continue;
+        if (matchesAtStart(tail, m, with)) {
+            tail = m.suffix().str();
+            for (auto& name : objectsNamed(tail, &modify)) names.push_back(std::move(name));
+        }
+        // "Find the bug and fix it" can refer back to a single input.
+        // Another file, a comparison baseline or a separate task ends that reference.
+        bool inPlace = (*i)[2].matched && pathsNamedIn(tail).empty();
+        if (names.size() == 1 && !(*i)[3].matched) {
+            for (std::sregex_token_iterator part(tail.begin(), tail.end(), followUp, -1), last; part != last; ++part) {
+                const auto task = detail::trim(part->str());
+                if (!pathsNamedIn(task).empty() || std::regex_search(task, separateTarget) || forbids(task)) break;
+                if (part->first == tail.begin() || task.empty()) continue;
+                if (matchesAtStart(task, m, modify)) {
+                    inPlace = true;
+                    // "Fix the typo and save it as b.py" directs the edit to b.py.
+                    // An explicitly named edit or a request to edit in place still stands.
+                    if (std::regex_search(task, inPlaceModifier())) break;
+                    // The comma and "and" in "fix it, and save as" each end a clause.
+                    std::string next;
+                    while (++part != last) {
+                        next = detail::trim(part->str());
+                        if (!next.empty()) break;
+                    }
+                    if (matchesAtStart(next, m, saveAs)) {
+                        const auto targets = pathsNamedIn(m.suffix().str());
+                        if (!targets.empty() && targets.front() != names.front()) inPlace = false;
+                    }
+                    break;
+                }
+                if (!matchesAtStart(task, m, investigate)) break;
+            }
+        }
+        for (const auto& name : names) {
+            if (auto path = pathNamed(name, false); !path.empty()) (inPlace ? edits : inputs).insert(std::move(path));
+        }
+    }
+    for (const auto& path : edits) inputs.erase(path);
+    return inputs;
+}
+
 }  // namespace
 
 std::vector<OffLimits> offLimitsPaths(const std::string& request) {
@@ -1666,8 +1773,7 @@ std::vector<OffLimits> offLimitsPaths(const std::string& request) {
 
     // Only an approval about editing applies here. For "when I approve",
     // check the adjacent action, so "push when I approve" leaves edits alone.
-    static const std::string edit =
-        R"(\b(?:apply(?:ing)?|edit(?:ing)?|chang(?:e|ing)|updat(?:e|ing)|writ(?:e|ing)|sav(?:e|ing)|modify(?:ing)?|fix(?:ing)?)\b)";
+    const auto& edit = kEditAction;
     static const std::regex approval = detail::longTextRegex(
         R"(\b(?:(?:please|kindly)\s+)?(?:(?:ask(?:\s+me|\s+for\s+my\s+(?:approval|permission))?|check\s+with\s+me|get\s+my\s+(?:approval|permission))\s+)"
         R"((?:first\b|before\s+(?:you\s+)?)" + edit + R"()|)"
@@ -1711,21 +1817,26 @@ std::vector<OffLimits> offLimitsPaths(const std::string& request) {
                     }
                     if (forbids(clause) && pathsNamedIn(sentence).empty()) continue;
                 }
+                // "In place" says how to edit, without naming a different file.
+                if (std::regex_search(after, lead, inPlaceModifier())) after = lead.prefix().str();
                 // Include the object of "changing the timeout in b.py",
                 // without taking a path from the next instruction.
                 static const std::regex inFile(
                     R"((?:(?!(?:and|but|then|so)\b)[\w-]+\s+){0,6}(?:in|inside|under|within|of|to)\s+(?:the\s+)?)",
                     std::regex::icase);
-                std::string object = matchesAtStart(after, lead, inFile) ? lead.suffix().str() : after;
+                const auto target = matchesAtStart(after, lead, inFile) ? lead.suffix().str() : after;
+                auto object = target;
                 for (const auto& name : objectsNamed(object)) {
                     if (auto path = pathNamed(name, false); !path.empty()) paths.push_back(std::move(path));
                 }
-                // "Ask before changing the public API" has its own object.
-                // Only an implicit reference can apply to a previous file.
+                // Modifiers like "your" or "proposed" don't give the edit
+                // a new target. "The public API" and "another file" do.
                 static const std::regex implicit(
-                    R"((?:$|[.,;!?]|(?:it|its|them|their|anything|this|that|(?:the|my|these|those)\s+(?:changes?|edits?|patch|fix|diff|files?))\b))",
+                    R"((?:$|[.,;!?]|(?:it|its|them|their|anything|this|that)\b|)"
+                    R"((?:(?!(?:other|another|different|separate|and|then|but)\b)[\w-]+\s+){0,4})"
+                    R"((?:changes?|edits?|patch(?:es)?|fix(?:es)?|diff|files?|code|original)\b))",
                     std::regex::icase);
-                if (paths.empty() && !matchesAtStart(after, lead, implicit)) continue;
+                if (paths.empty() && !matchesAtStart(target, lead, implicit)) continue;
             }
             if (paths.empty() && at) {
                 // "Save the patch as fix.diff. Don't apply it." refers to
@@ -1820,60 +1931,16 @@ std::vector<OffLimits> offLimitsPaths(const std::string& request) {
         if ((*i)[2].matched || (*i)[3].matched) {
             // "Anything else" exempts the named files. Ask before changing
             // an input, without trying to enumerate every possible edit verb.
-            static const std::regex source = detail::longTextRegex(
-                std::string(R"(\b(?:read|load|open|inspect|check|compare|review|analyze|summarize|look\s+at|using|use|against|copy|(save)|(from|convert)|)"
-                            R"(there(?:'s|\s+is)\s+(?:\w+\s+){1,4}in)\s+)") + kArticles, std::regex::icase);
             auto mentioned = pathsNamedIn(text);
             auto other = [&](const auto& path) {
                 return std::find(named.begin(), named.end(), path) == named.end();
             };
             if (std::none_of(mentioned.begin(), mentioned.end(), other)) continue;
-            std::vector<std::string> inputs;
-            for (std::sregex_iterator j(text.begin(), text.end(), source); j != end; ++j) {
-                const auto from = static_cast<size_t>(j->position() + j->length());
-                std::string tail = text.substr(from, from < at ? at - from : std::string::npos);
-                static const std::regex modify = detail::longTextRegex(
-                    R"((?:(?:can|could|would)\s+you\s+)?(?:please\s+)?(?:fix|simplify|optimize|clean\s+up|)"
-                    R"(make\s+(?:it|its|(?:the|this)\s+file)|edit|change|update|rewrite|refactor|modify|)"
-                    R"(add|remove|delete|replace|format|reformat)\s+(?:only\s+)?)", std::regex::icase);
-                auto names = objectsNamed(tail, &modify);
-                static const std::regex destination(R"(\s+(?:to|as|into)\b)", std::regex::icase);
-                if ((*j)[1].matched && !matchesAtStart(tail, m, destination)) continue;
-                static const std::regex with(R"(\s+(?:with|against)\s+)", std::regex::icase);
-                if (matchesAtStart(tail, m, with)) {
-                    tail = m.suffix().str();
-                    for (auto& name : objectsNamed(tail, &modify)) names.push_back(std::move(name));
-                }
-                // A comparison can name the file to fix again. Only exempt
-                // that file when a second input is also present.
-                static const std::regex followUp = detail::longTextRegex(
-                    R"((?:\b(?:and|then|but)\s+|[.!?;,]\s+|\n)(?:then\s+)?)", std::regex::icase);
-                const auto task = std::regex_search(tail, m, followUp) ? detail::trim(m.suffix().str()) : std::string();
-                const bool edits = matchesAtStart(task, m, modify);
-                std::string targets = edits ? m.suffix().str() : std::string();
-                const auto edited = objectsNamed(targets);
-                for (const auto& name : names) {
-                    auto path = pathNamed(name, false);
-                    if (path.empty()) continue;
-                    if (std::find(edited.begin(), edited.end(), path) != edited.end()) continue;
-                    const auto another = [&](const auto& p) { return other(p) && p != path; };
-                    if (std::none_of(mentioned.begin(), mentioned.end(), another)) {
-                        if (edits) continue;  // "Review a.py and fix any bugs."
-                        // "Remove unused imports from a.py" edits it.
-                        // "List the imports from a.py" does not.
-                        if ((*j)[2].matched) {
-                            if (detail::lowerAscii((*j)[2].str()) == "convert") continue;
-                            const auto before = detail::trim(lastClauseBefore(text, static_cast<size_t>(j->position())));
-                            if (matchesAtStart(before, m, modify)) continue;
-                        }
-                    }
-                    inputs.push_back(std::move(path));
-                }
-            }
+            const auto inputs = readOnlyInputs(text, at);
             auto exceptions = allowed;
             for (const auto& path : mentioned) {
                 if (!other(path) || std::find(allowed.begin(), allowed.end(), path) != allowed.end()) continue;
-                if (std::find(inputs.begin(), inputs.end(), path) == inputs.end()) exceptions.push_back(path);
+                if (!inputs.count(path)) exceptions.push_back(path);
                 allowed.push_back(path);
             }
             if (allowed.size() != exceptions.size()) {

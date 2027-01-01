@@ -8166,6 +8166,10 @@ TEST(GaiaAgentTest, ReadsWhichPathsTheUserRuledOut) {
     EXPECT_EQ(offLimitsNamed("Fix it without touching `tests/`."), Names{"tests/"});
     EXPECT_EQ(offLimitsNamed("Don\xE2\x80\x99t edit the tests folder."), Names{"tests"});
     EXPECT_EQ(offLimitsNamed("Do not modify a.py or b.py, but fix c.py."), (Names{"a.py", "b.py"}));
+    EXPECT_EQ(offLimitsNamed("Don't change \"fix imports.py\"."), Names{"fix imports.py"});
+    EXPECT_EQ(offLimitsNamed("Do not modify a.py or \"fix imports.py\"."), (Names{"a.py", "fix imports.py"}));
+    EXPECT_EQ(offLimitsNamed("Don't edit \"change me.py\", b.py and \"fix imports.py\"."),
+              (Names{"change me.py", "b.py", "fix imports.py"}));
     for (const char* none : {"Don't change tests/ unless you have to.", "Don't change the setup.py version.",
                              "The tests don't change tests/data.", "The function must not modify data.json.",
                              "Don't change and/or remove things.", "Update tests/a.py.", ""}) {
@@ -8237,6 +8241,12 @@ TEST(GaiaAgentTest, OtherFilesDoesNotRequireReviewOfTheRequestedEdit) {
                              "Implement the parser in src/a.py.", "Fix the failing import in src/a.py.",
                              "Look at src/a.py and make it faster.", "Read src/a.py and simplify it.",
                              "Remove the unused imports from src/a.py.", "Check src/a.py for bugs and fix them.",
+                             "Look at src/a.py, find the bug and fix it.",
+                             "Check src/a.py for bugs and correct them.",
+                             "Read src/a.py and implement the missing functions.",
+                             "Read src/a.py and fix the copy constructor.",
+                             "Fix the bug in src/a.py. Check src/a.py with mypy.",
+                             "Check src/a.py with mypy. Fix the bug in src/a.py.",
                              "Read src/a.py and add type hints.", "Convert src/a.py to async.",
                              "Delete the debug prints from src/a.py.", "Review src/a.py and fix any bugs you find.",
                              "Open src/a.py and add a docstring to main.", "There's a bug in src/a.py. Please fix it."}) {
@@ -8246,9 +8256,39 @@ TEST(GaiaAgentTest, OtherFilesDoesNotRequireReviewOfTheRequestedEdit) {
         EXPECT_FALSE(rules[0].ask) << edit;
         EXPECT_EQ(rules[0].allowed, std::vector<std::string>{"src/a.py"}) << edit;
     }
+    for (const char* edit : {"Remove the unused imports from src/a.py and update README.md.",
+                             "Read src/a.py. Fix the typo in src/a.py and save it as README.md.",
+                             "Read src/a.py, fix the typo in place and save it as README.md.",
+                             "Read src/a.py, fix the typo and save the report as README.md.",
+                             "Check src/a.py, find the bug and fix it. Update README.md.",
+                             "Fix the bug in src/a.py. Check src/a.py with mypy and update README.md."}) {
+        const auto rules = task_checks::offLimitsPaths(std::string(edit) + " Don't change anything else in src/.");
+        ASSERT_EQ(rules.size(), 1u) << edit;
+        EXPECT_FALSE(rules[0].ask) << edit;
+        const auto& allowed = rules[0].allowed;
+        for (const auto* path : {"src/a.py", "README.md"})
+            EXPECT_NE(std::find(allowed.begin(), allowed.end(), path), allowed.end()) << edit;
+    }
+    const auto both = task_checks::offLimitsPaths("Remove the unused imports from src/a.py and src/b.py. "
+                                                  "Don't change anything else in src/.");
+    ASSERT_EQ(both.size(), 1u);
+    EXPECT_FALSE(both[0].ask);
+    EXPECT_EQ(both[0].allowed, (std::vector<std::string>{"src/a.py", "src/b.py"}));
     for (const char* input : {"Read src/a.py. Add type hints to src/b.py.", "Read src/a.py to fix src/b.py.",
+                              "Read src/a.py, fix a copy and save it as src/b.py.",
+                              "Read src/a.py, fix the typo and save it as src/b.py.",
+                              "Read src/a.py, fix the typo, and save it as src/b.py.",
+                              "Read src/a.py, fix the typo, then export it to src/b.py.",
+                              "Read src/a.py and fix the bug in a copy for review. Save it as src/b.py.",
+                              "Read src/a.py and fix the bug in a copy. Save the copy to src/b.py.",
+                              "Read src/a.py. Fix the bug in src/b.py.",
+                              "Look at src/a.py, find the bug and fix it in src/b.py.",
+                              "Read src/a.py and implement the missing functions in src/b.py.",
+                              "List the imports from src/a.py and remove the unused ones from src/b.py.",
+                              "Fix the bug in src/b.py. Compare src/a.py with src/b.py.",
                               "Read src/a.py. Save the result to src/b.py.",
                               "Compare src/a.py with src/b.py and fix only src/b.py.",
+                              "Compare src/a.py against src/b.py and fix only src/b.py.",
                               "Compare src/b.py with src/a.py and fix only src/b.py.",
                               "Compare src/b.py with src/a.py and fix src/b.py."}) {
         const auto rules = task_checks::offLimitsPaths(std::string(input) + " Don't change anything else in src/.");
@@ -8258,6 +8298,20 @@ TEST(GaiaAgentTest, OtherFilesDoesNotRequireReviewOfTheRequestedEdit) {
             EXPECT_EQ(std::find(rule.allowed.begin(), rule.allowed.end(), "src/a.py") == rule.allowed.end(), rule.ask)
                 << input;
         }
+    }
+    for (const char* input : {"Look at src/a.py, find the bug and explain how to fix it.",
+                              "Read src/a.py and suggest how to implement the missing functions.",
+                              "Read src/a.py and fix the bug in a copy for review.",
+                              "Check src/a.py for bugs but don't correct them.",
+                              "Compare src/a.py against src/b.py and fix it.",
+                              "Read src/a.py and src/b.py, find the bug and fix it.",
+                              "Check src/a.py. The guide says \"Fix the bug in src/a.py.\"",
+                              "Check src/a.py. The guide says \"Fix src/a.py\".",
+                              "Explain how to remove the unused imports from src/a.py."}) {
+        const auto rules = task_checks::offLimitsPaths(std::string(input) + " Don't change anything else in src/.");
+        ASSERT_EQ(rules.size(), 2u) << input;
+        EXPECT_TRUE(rules.front().ask) << input;
+        EXPECT_TRUE(rules.front().allowed.empty()) << input;
     }
 }
 
@@ -8275,7 +8329,16 @@ TEST(GaiaAgentTest, ApprovalFollowsTheNamedFileAndApplyingDoesNotStopSavingAPatc
         EXPECT_EQ(rules[0].path, "src/a.py") << object;
         EXPECT_TRUE(rules[0].ask) << object;
     }
-    for (const char* object : {"the public API", "the database schema", "any other file"}) {
+    for (const char* prefix : {"", "Fix src/a.py. "}) {
+        for (const char* path : {"fix imports.py", "change me.py", "src/fix imports.py"}) {
+            const auto request = std::string(prefix) + "Ask me before editing \"" + path + "\".";
+            const auto quoted = task_checks::offLimitsPaths(request);
+            ASSERT_EQ(quoted.size(), 1u) << request;
+            EXPECT_EQ(quoted[0].path, path) << request;
+            EXPECT_TRUE(quoted[0].ask) << request;
+        }
+    }
+    for (const char* object : {"the public API", "the database schema", "any other file", "a different file"}) {
         const auto rules = task_checks::offLimitsPaths(std::string("Fix src/a.py. Ask me before changing ") + object + ".");
         EXPECT_TRUE(rules.empty()) << object;
     }
@@ -8295,6 +8358,11 @@ TEST(GaiaAgentTest, ApprovalFollowsTheNamedFileAndApplyingDoesNotStopSavingAPatc
 
 TEST(GaiaAgentTest, ReviewAppliesToTheEditAndNotLaterWork) {
     for (const char* next : {"Ask me before applying it.", "Wait for my approval before editing.",
+                             "Ask me before applying it in place.", "Wait for my approval before editing in place.",
+                             "Ask me before applying any changes.", "Ask me before applying your fix.",
+                             "Wait for my approval before changing the code.", "Ask me before applying changes.",
+                             "Ask me before applying the proposed change.", "Ask me before applying the suggested fix.",
+                             "Wait for my approval before editing the code.",
                              "Edit src/a.py once I confirm.", "Check with me before you edit it.",
                              "Ask for my approval before applying it.", "Edit src/a.py after I approve the patch.",
                              "Please ask me before applying it.", "Edit src/a.py, but only after I approve.",
@@ -8313,6 +8381,12 @@ TEST(GaiaAgentTest, ReviewAppliesToTheEditAndNotLaterWork) {
     EXPECT_TRUE(both[0].ask && both[1].ask);
 
     for (const char* next : {"Apply it, wait for CI, then push.", "Apply it, but ask before committing.",
+                             "Ask before applying any changes to the public API.",
+                             "Ask before changing the public API in place.",
+                             "The note says \"Ask me before editing src/a.py\".",
+                             "Read \"Ask me before editing src/a.py.\"",
+                             "The guide says \"Ask me before applying any changes.\"",
+                             "The note reads \"Wait for my approval before changing the code.\"",
                              "Apply it, but don't commit, and update the docs.",
                              "Apply it then check with me before you push to origin/main.",
                              "Ask before installing dependencies. Apply it.", "Apply it and stop."})
@@ -8522,6 +8596,8 @@ TEST(GaiaAgentTest, AFileToolCannotWriteWhereTheUserSaidNotTo) {
 
 TEST(GaiaAgentTest, AnEditReviewIsAnActualChoiceEvenWithAutomaticApproval) {
     for (const char* request : {"Propose a fix for tests/test_shop.py. Ask me before applying it.",
+                                "Propose a fix for tests/test_shop.py. Ask me before applying any changes.",
+                                "Propose a fix for tests/test_shop.py. Wait for my approval before changing the code.",
                                 "Draft a patch for tests/test_shop.py. Ask for my approval before applying it.",
                                 "Edit tests/test_shop.py after I approve the patch.",
                                 "Propose a fix for tests/test_shop.py. Please ask me before applying it.",
