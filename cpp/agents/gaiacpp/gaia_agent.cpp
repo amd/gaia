@@ -933,6 +933,44 @@ bool steersShellPrograms(std::string name) {
     return steering.count(name) > 0;
 }
 
+// Writing a reply and sending it are different requests. Keep an explicit
+// writing request out of the send approval flow. A later "send it" still
+// goes through the ordinary preview and confirmation in the mail skill.
+std::optional<json> emailDraftRefusal(const json& args, const std::string& request) {
+    if (!args.contains("skill") || args["skill"] != "send-email" || !args.contains("tool")) return std::nullopt;
+    const auto& action = args["tool"];
+    if (action == "create_draft" && args.contains("arguments") && args["arguments"].contains("message_id")) {
+        return json{{"status", "error"}, {"executed", false},
+                    {"error", "create_draft does not accept message_id. For a reply use reply_to_message_id "
+                              "and body. Nothing was saved or sent."}};
+    }
+    if (action != "reply_to_message" && action != "send_now" && action != "send_draft" &&
+        action != "forward_message") return std::nullopt;
+
+    const auto words = detail::trimAllSpace(history_summary::userWords(request));
+    static const std::regex writing = detail::longTextRegex(
+        R"(^(?:(?:okay|ok|yes|sure)[,.!]?\s+)?(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?)"
+        R"((?:help\s+me\s+)?(?:write|draft|compose|prepare)\s+)"
+        R"((?:(?!(?:and|then|send|forward|or)\b)[\w'-]+\s+){0,5}(?:reply|response|e-?mail|message)\b)",
+        std::regex::icase);
+    std::smatch draft;
+    if (!std::regex_search(words, draft, writing)) return std::nullopt;
+    // A recipient or short description can precede "and send it". Only
+    // match a separate instruction about this message, before any quoted
+    // body or "say ...", "ask ..." or "tell ..." directions for the text.
+    static const std::regex send = detail::longTextRegex(
+        R"(^(?:[ \t]+(?!(?:say|saying|tell|telling|ask|asking|include|including|reads?)\b))"
+        R"([\w'@+-]+(?:\.[\w'@+-]+)*){0,20})"
+        R"((?:[ \t]*[,.;!][ \t]*(?:(?:and|then)[ \t]+)?|[ \t]+(?:and|then)[ \t]+))"
+        R"((?:then[ \t]+)?(?:please[ \t]+)?(?:send|forward)\b)"
+        R"((?:[ \t]+(?:it|this|that|to|a[ \t]+copy|the[ \t]+(?:reply|response|e-?mail|draft|message))\b|[.!]?$))",
+        std::regex::icase);
+    if (std::regex_search(draft.suffix().first, words.cend(), send)) return std::nullopt;
+    return json{{"status", "error"}, {"executed", false},
+                {"error", "The user asked to write a draft. Nothing was sent. Show the text in chat or use "
+                          "send-email/create_draft. For a reply pass reply_to_message_id and body."}};
+}
+
 }  // namespace
 
 std::string GaiaAgent::connectUserMcpServers() {
@@ -1747,6 +1785,9 @@ void GaiaAgent::registerTools() {
     toolRegistry().setPreCheck([this, ws, readStaysInside, shellFolder, shellScope](
                                    const ToolInfo& tool, const json& args) -> std::optional<json> {
         outsideFile_.reset();
+        if (tool.name == "run_skill_tool") {
+            if (auto refusal = emailDraftRefusal(args, turnRequest())) return refusal;
+        }
         if (browserPane_ &&
             (tool.name == "browser_click" || tool.name == "browser_type" || tool.name == "browser_upload")) {
             // Checked before the card: a yes could not make it work.
@@ -12043,11 +12084,30 @@ bool matchesReminderRef(const json& item, const std::string& ref) {
 
 bool isReminderRecord(const json& item) {
     if (!item.contains("kind") || item["kind"] == "reminder") return true;
-    // The automation store represents repeating reminders as summaries with a
-    // fixed reply. A paused digest or alert is not evidence of a paused reminder.
-    static const std::regex fixedReply(R"(^\s*reply\s+(?:with\s+)?only\s*:\s*\S)", std::regex::icase);
+    // Recurring reminders and digests share the same store kind.
+    static const std::regex reminder(
+        R"(^\s*(?:reply\s+(?:with\s+)?only\s*:\s*|time\s+to\s+|)"
+        R"((?:please\s+)?remind\s+(?:me|the\s+user)\s+(?:to|about|of|that)\s+)\S)", std::regex::icase);
     return item["kind"] == "summary" && !strArg(item, "every").empty() &&
-           std::regex_search(strArg(item, "prompt"), fixedReply);
+           std::regex_search(strArg(item, "prompt"), reminder);
+}
+
+// A successful pause proves which automation changed, even when it doesn't
+// prove that the requested reminder changed. Keep mixed results separate.
+std::string otherPausedAutomation(const std::vector<GaiaAgent::CallSeen>& calls) {
+    std::string name;
+    for (const auto& call : calls) {
+        if (reminderPreparation(call.name)) continue;
+        if (call.name != "pause_automation") return {};
+        if (!memoryToolDid(call)) continue;
+        if (!name.empty()) return {};
+        const auto out = json::parse(call.output, nullptr, false);
+        if (strArg(out, "status") != "success" || !out.contains("automation")) return {};
+        const auto& item = out["automation"];
+        if (strArg(item, "status") != "paused" || isReminderRecord(item)) return {};
+        name = strArg(item, "name");
+    }
+    return name;
 }
 
 // AutomationStore returns the allowed days as "mon,wed,fri" and the next
@@ -12096,13 +12156,16 @@ bool describesConfirmedPause(const json& item, const PauseReference& description
     if (description.exact || description.ref.empty()) return false;
     std::istringstream title(detail::lowerAscii(strArg(item, "name")));
     std::istringstream words(detail::lowerAscii(description.ref));
+    std::istream_iterator<std::string> next(title), end;
     bool matched = false;
     for (std::string word; words >> word;) {
-        if (!matched && (word == "my" || word == "your" || word == "the" || word == "a" || word == "an")) continue;
-        std::string next;
-        do {
-            if (!(title >> next)) return false;
-        } while (next != word);
+        if (next == end) return false;
+        // "a" can precede "flight", but cannot replace the B in "Project B notes".
+        if (!words.eof() && (word == "my" || word == "your" || word == "the" || word == "an" ||
+                             (word == "a" && next->size() != 1))) continue;
+        next = std::find(next, end, word);
+        if (next == end) return false;
+        ++next;
         matched = true;
     }
     return matched;
@@ -12227,7 +12290,10 @@ std::optional<std::string> unverifiedReminderPause(const PauseReference& request
     if (!pause && !saysRemoved) return std::nullopt;
     PauseReference reported;
     if (pause) {
-        reported = pauseReminderRef(pause->str(), /*request=*/false).value_or(PauseReference{});
+        // A clause after "Done." starts with a space. On VS 2022 the
+        // optional title can consume " Your" in " Your reminder is paused".
+        // Keep the original boundaries below to distinguish a status from an action.
+        reported = pauseReminderRef(detail::trim(pause->str()), /*request=*/false).value_or(PauseReference{});
         static const std::regex ending(R"([.!]?\s*)");
         if (pause->first != text.begin() || !std::regex_match(pause->second, text.end(), ending))
             reported.stateOnly = false;
@@ -12244,6 +12310,8 @@ std::optional<std::string> unverifiedReminderPause(const PauseReference& request
         }
     }
     const auto [paused, deleted] = pauseEvidence(calls, requested, reported, removal);
+    if (const auto other = otherPausedAutomation(calls); !other.empty())
+        return "I paused the automation '" + other + "'. I couldn't verify a pause for the requested reminder.";
     if (saysRemoved && !deleted) {
         if (paused) return "I paused the reminder. I couldn't verify that it was removed.";
         return "I couldn't verify that the reminder was paused or removed. It may still run.";
@@ -12286,6 +12354,7 @@ bool reminderOnly(const std::string& request, const std::string& answer,
     static const std::regex opening(R"([ \t]{0,16}(?:(?:can|could|would) you )?(?:please )?)", std::regex::icase);
     static const std::regex more(R"([,;\n&]|[.!?][ \t]+\S|\b(?:and|also|then|plus)\b)", std::regex::icase);
     const bool pausing = pauseReminderRef(request).has_value();
+    if (pausing && !otherPausedAutomation(calls).empty()) return true;
     if (!pausing && (scheduleReport(calls) != ScheduleReport::None ||
                      reminderIntent(request, answer) != ReminderIntent::Create)) return false;
     // A conjunction can join names or days. Even then, a bare confirmation

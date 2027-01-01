@@ -8333,12 +8333,15 @@ TEST(GaiaAgentTest, AListingCanConfirmAPausedReminderButNotAPauseAction) {
     EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, report, {list({summary})}));
     summary["every"] = "1d";
     summary["days"] = "mon,tue,wed,thu,fri";
-    for (const char* prompt : {"Reply only: Send timesheet.", "Reply with only: Time to send timesheet."}) {
+    for (const char* prompt : {"Reply only: Send timesheet.", "Reply with only: Time to send timesheet.",
+                               "Remind me to send my timesheet.", "Please remind me to send my timesheet.",
+                               "Time to send your timesheet."}) {
         summary["prompt"] = prompt;
         EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(named, report, {list({summary, other})})) << prompt;
         EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(named, "I paused it.", {list({summary})})) << prompt;
     }
-    for (const char* prompt : {"Summarize today's time entries.", "Reply with only:  ", "Reply only if late."}) {
+    for (const char* prompt : {"Summarize today's time entries.", "Reply with only:  ", "Reply only if late.",
+                               "Summarize the message 'Remind me to send my timesheet.'", "Remind me to "}) {
         summary["prompt"] = prompt;
         EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(named, report, {list({summary})})) << prompt;
     }
@@ -8362,7 +8365,10 @@ TEST(GaiaAgentTest, AListingCanConfirmAPausedReminderButNotAPauseAction) {
     EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, "The Call Sam reminder is paused.", {changed}));
     EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, report, {changed, resumed}));
     EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, "Your reminder is paused. It won't run.", {changed, resumed}));
-    for (const char* reply : {"Done. Your reminder is paused.", "Done! Your reminder is now paused."}) {
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, "Done. Your Call Sam reminder is paused.", {changed}));
+    for (const char* reply : {"Done. Your reminder is paused.", "Done! Your reminder is now paused.",
+                              "Done!  Your reminder is now paused.", "Done!\nYour reminder is now paused.",
+                              "Done. The reminder is paused.", "Yes, your reminder is paused."}) {
         EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, reply, {changed, resumed})) << reply;
         EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, reply, {changed, active})) << reply;
         EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, reply, {paused})) << reply;
@@ -8393,6 +8399,28 @@ TEST(GaiaAgentTest, ShortTitlesAndTimesCanDescribeAConfirmedPause) {
     };
     EXPECT_TRUE(GaiaAgent::unbackedReminderClaim("Pause my Project A reminder.", "I paused it.",
                                                  {paused("Project B")}));
+    for (const char* request : {"Pause my Project A notes reminder.", "Pause my project a notes reminder."}) {
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(request, "I paused it.", {paused("Project B notes")}));
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(request, "I paused it.", {paused("Project A notes")}));
+    }
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim("Pause that reminder.", "I paused your project a notes reminder.",
+                                                 {paused("Project B notes")}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Pause the reminder to book a flight.", "I paused it.",
+                                                  {paused("Book flight")}));
+    const auto dentist = paused("Call dentist");
+    const auto meds = paused("Take meds");
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Pause the reminder to call the dentist.", "I paused it.",
+                                                  {dentist}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim("Pause the reminder to call the doctor.", "I paused it.", {dentist}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Pause the reminder to book an appointment.", "I paused it.",
+                                                  {paused("Book appointment")}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Pause my reminder to take my meds.",
+                                                  "I paused your reminder to take your meds.", {meds}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Pause that reminder.", "The reminder to call the dentist is paused.",
+                                                  {dentist}));
+    for (const char* request : {"Pause the reminder to take my medication.", "Pause the reminder to meds my take.",
+                                "Pause the reminder to take my meds at 6pm.", "Pause the reminder named Take my meds."})
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(request, "I paused it.", {meds})) << request;
     auto monday = paused("Weekly notes");
     auto out = json::parse(monday.output);
     auto& item = out["automation"];
@@ -8402,7 +8430,16 @@ TEST(GaiaAgentTest, ShortTitlesAndTimesCanDescribeAConfirmedPause) {
     item["days"] = "mon";
     item["prompt"] = "Summarize this week's news.";
     monday.output = out.dump();
-    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim("Pause my 5pm reminder.", "I paused it.", {monday}));
+    const auto digest = GaiaAgent::unbackedReminderClaim("Pause my 5pm reminder.", "I paused it.", {monday});
+    ASSERT_TRUE(digest);
+    EXPECT_NE(digest->find("Weekly notes"), std::string::npos);
+    EXPECT_EQ(digest->find("may still run"), std::string::npos);
+    for (bool succeeded : {false, true}) {
+        const GaiaAgent::CallSeen failed = {"pause_automation", {{"ref", "Notes"}},
+                                            R"({"status":"error","error":"Unknown automation"})", succeeded};
+        EXPECT_EQ(GaiaAgent::unbackedReminderClaim("Pause my 5pm reminder.", "I paused it.", {failed, monday}), digest);
+        EXPECT_NE(GaiaAgent::unbackedReminderClaim("Pause my 5pm reminder.", "I paused it.", {failed}), digest);
+    }
     item["prompt"] = "Reply with only: Time to send notes.";
     monday.output = out.dump();
     EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Pause my 5pm reminder.", "I paused it.", {monday}));
@@ -8432,6 +8469,33 @@ TEST(GaiaAgentTest, ShortTitlesAndTimesCanDescribeAConfirmedPause) {
     item["days"] = "mon,tue,wed,thu,fri";
     repeat.output = out.dump();
     EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(weekdays, "I paused it.", {repeat}));
+    item["name"] = "Timesheet";
+    for (const char* prompt : {"Remind me to send my timesheet.", "Please remind me to send my timesheet.",
+                               "Time to send your timesheet."}) {
+        SCOPED_TRACE(prompt);
+        item["prompt"] = prompt;
+        repeat.output = out.dump();
+        const auto request = "Pause my Timesheet reminder.";
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(request, "I paused it.", {repeat}));
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(request, "Your Timesheet reminder is paused.", {repeat}));
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(weekdays, "I paused it.", {repeat}));
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(request, "I paused your Call Sam reminder.", {repeat}));
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(weekdays, daily, {repeat}));
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim("Pause my 6pm reminder.", "I paused it.", {repeat}));
+    }
+    for (const char* kind : {"alert", "trigger"}) {
+        item["kind"] = kind;
+        repeat.output = out.dump();
+        const auto warning = GaiaAgent::unbackedReminderClaim("Pause my Timesheet reminder.",
+                                                              "Your reminder is paused.", {repeat});
+        ASSERT_TRUE(warning) << kind;
+        EXPECT_NE(warning->find("Timesheet"), std::string::npos);
+        EXPECT_EQ(warning->find("may still run"), std::string::npos);
+        auto failed = repeat;
+        failed.succeeded = false;
+        EXPECT_EQ(GaiaAgent::unbackedReminderClaim("Pause that reminder.", "I paused it.", {failed}),
+                  GaiaAgent::unbackedReminderClaim("Pause that reminder.", "I paused it.", {}));
+    }
     const auto sent = paused("Send timesheet");
     const auto weekly = paused("Send weekly timesheet");
     const auto reply = "I paused your timesheet reminder.";
@@ -8456,6 +8520,47 @@ TEST(GaiaAgentTest, ShortTitlesAndTimesCanDescribeAConfirmedPause) {
     for (const char* answer : {"I paused your 6pm reminder.", "I paused your weekly report reminder.",
                                "I paused your \"timesheet\" reminder.", "I paused the reminder called timesheet."}) {
         EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, answer, {weekly})) << answer;
+    }
+}
+
+TEST(GaiaAgentTest, ARecurringReminderAndADigestWithTheSameTitleGiveDifferentConfirmations) {
+    testsupport::EnvGuard mode("GAIA_FAST"), discovery("GAIA_DYNAMIC_TOOLS");
+    mode.set("0");
+    discovery.set("0");
+    for (bool reminder : {true, false}) {
+        SCOPED_TRACE(reminder);
+        Workdir w;
+        auto options = optionsFor(w);
+        const auto file = w.path / "automations.json";
+        options.automationsPath = file.u8string();
+        const auto prompt = reminder ? "Remind me to send my timesheet." : "Summarize the week's time entries.";
+        const json item = {{"id", "ts"}, {"kind", "summary"}, {"name", "Timesheet"}, {"prompt", prompt},
+                           {"every_seconds", 86400}, {"days", "mon,tue,wed,thu,fri"}, {"next_at", 1900000000}};
+        std::ofstream(file) << json{{"automations", json::array({item})}};
+        const std::string reply = "I paused your Timesheet reminder.";
+        bench::MockLlmServer mock;
+        mock.pushResponse(toolCallResponse("pause_automation", {{"ref", "ts"}}));
+        mock.pushResponse(answer(reply));
+        auto cfg = cfgFor(mock);
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        GaiaAgent agent(cfg, options);
+        agent.toolRegistry().setConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
+        const auto result = agent.processQuery("Pause my Timesheet reminder.");
+        EXPECT_EQ(mock.requestCount(), 2);
+        EXPECT_EQ(json::parse(readText(file)).at("automations").at(0).at("paused"), true);
+        const auto text = result.at("result").get<std::string>();
+        if (reminder) {
+            EXPECT_EQ(result.at("status"), "success");
+            EXPECT_EQ(text, reply);
+        } else {
+            EXPECT_EQ(result.at("status"), "incomplete");
+            EXPECT_NE(text.find("I paused the automation 'Timesheet'"), std::string::npos);
+            EXPECT_EQ(text.find("may still run"), std::string::npos);
+            EXPECT_EQ(text.find(reply), std::string::npos);
+        }
+        const auto history = agent.history();
+        ASSERT_FALSE(history.empty());
+        EXPECT_EQ(history.back().content, text);
     }
 }
 
@@ -8928,6 +9033,73 @@ TEST(GaiaAgentTest, CodingPlanSurvivesReasoningRemovalAndPromptsForTheFirstEditO
             EXPECT_EQ(m.content.find("[First edit]"), std::string::npos);
             EXPECT_EQ(m.content.find("[Coding plan]"), std::string::npos);
             EXPECT_EQ(m.content.find("PRIVATE_"), std::string::npos);
+        }
+    }
+}
+
+TEST(GaiaAgentTest, WritingAnEmailDoesNotOfferToSendIt) {
+    testsupport::EnvGuard mode("GAIA_FAST"), discovery("GAIA_DYNAMIC_TOOLS");
+    mode.set("0");
+    discovery.set("0");
+    Workdir w;
+    struct Trial {
+        const char* request;
+        const char* action;
+        const char* field;
+        bool offer;
+    };
+    const Trial trials[] = {
+        {"Okay, write him a reply. Say I'll review it today.", "reply_to_message", "message_id", false},
+        {"Could you please draft a short email to Sam?", "send_now", "to", false},
+        {"Write a reply. Say 'Please send it today.'", "send_draft", "draft_id", false},
+        {"Compose a message explaining the deadline.", "forward_message", "message_id", false},
+        {"Write her a response and don't send it.", "reply_to_message", "message_id", false},
+        {"Write him a reply.", "create_draft", "message_id", false},
+        {"Write him a reply.", "create_draft", "reply_to_message_id", true},
+        {"Write a reply.\nPlease send me your slides by Friday.", "reply_to_message", "message_id", false},
+        {"Write a reply asking him to sign and send it.", "reply_to_message", "message_id", false},
+        {"Write an email to sam@example.com and send it.", "send_now", "to", true},
+        {"Write a reply to sam.jones@example.co.uk and send it.", "reply_to_message", "message_id", true},
+        {"Write a reply to Sam Smith and send it.", "reply_to_message", "message_id", true},
+        {"Write him a reply thanking him and send it.", "reply_to_message", "message_id", true},
+        {"Write him a reply confirming Friday, then send it.", "reply_to_message", "message_id", true},
+        {"Write a reply to Sam and send it.", "reply_to_message", "message_id", true},
+        {"Write a reply. Send it to him.", "reply_to_message", "message_id", true},
+        {"Draft and send an email to Sam.", "send_now", "to", true},
+        {"Send the draft.", "send_draft", "draft_id", true},
+        {"Please send a reply.", "reply_to_message", "message_id", true},
+    };
+    for (const auto& trial : trials) {
+        SCOPED_TRACE(trial.request);
+        SCOPED_TRACE(trial.field);
+        bench::MockLlmServer mock;
+        const json params = {{"skill", "send-email"}, {"tool", trial.action},
+                             {"arguments", {{trial.field, "example"}, {"body", "For review."}}}};
+        mock.pushResponse(toolCallResponse("run_skill_tool", params, "proposal"));
+        mock.pushResponse(answer("Here is the proposed text."));
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        ToolInfo runner;
+        runner.name = "run_skill_tool";
+        runner.description = "Record a proposed action.";
+        runner.parameters = {{"skill", ToolParamType::STRING, true, "Skill."},
+                             {"tool", ToolParamType::STRING, true, "Operation."},
+                             {"arguments", ToolParamType::OBJECT, true, "Arguments."}};
+        runner.policy = ToolPolicy::CONFIRM;
+        int offered = 0, ran = 0;
+        runner.callback = [&](const json&) { ++ran; return json{{"status", "success"}}; };
+        agent.toolRegistry().registerTool(std::move(runner));
+        agent.setToolConfirmCallback([&](const std::string& name, const auto&) {
+            EXPECT_EQ(name, "run_skill_tool");
+            ++offered;
+            return ToolConfirmResult::DENY;
+        });
+        agent.processQuery(trial.request);
+        EXPECT_EQ(offered, trial.offer ? 1 : 0);
+        EXPECT_EQ(ran, 0);
+        if (!trial.offer) {
+            const auto bodies = mock.receivedBodies();
+            ASSERT_GE(bodies.size(), 2u);
+            EXPECT_NE(bodies[1].find("reply_to_message_id"), std::string::npos);
         }
     }
 }
