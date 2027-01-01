@@ -1,6 +1,6 @@
 ---
 title: "gaiacpp: the native GAIA agent"
-description: "gaiacpp is the GAIA agent as a single native C++ binary of under 35 MB with no Python runtime: under 50 ms to start, typically under 30 MB of memory, headless runs for scripts, an OpenAI-compatible server, and MCP as both server and client"
+description: "gaiacpp is the GAIA agent as a single native C++ binary of under 35 MB with no Python runtime: typically under 30 MB of memory, headless runs for scripts, an OpenAI-compatible server, and MCP as both server and client"
 icon: "sparkles"
 ---
 
@@ -12,9 +12,9 @@ icon: "sparkles"
 
 | | `gaiacpp` | Previous Python implementation |
 |---|---|---|
-| Download | Under 35 MB on every platform; about 8 to 12 MB compressed | 156 to 169 MB |
+| Download | Under 35 MB on every platform; about 8 to 12 MB compressed | About 152 to 182 MB |
 | Peak memory | 17 MB at the median, 47 MB at most, over 388 coding tasks | About 190 MB after one turn |
-| Start-up | Under 50 ms to start and list its tools | About 5 seconds |
+| Start-up | 75 ms to list tools on one Windows PC with a warm cache (median) | About 5 seconds to reject an unknown flag |
 | One task, end to end, model time left out | 0.08 s and 11 MB | 5.9 s and 218 MB |
 
 See [How these were measured](/guides/embed#why-gaiacpp). The model is not in these figures: it runs on the model server.

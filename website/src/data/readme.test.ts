@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
-import { AGENT_PROMPT, DEMOS, IMPORT_SKILLS, HEADLINE, RECOMMENDED_PC, SUMMARY, WHY, YOUR_PC } from './site';
+import { AGENT_PROMPT, DEMOS, IMPORT_SKILLS, HEADLINE, NATIVE_AGENT, RECOMMENDED_PC, SUMMARY, WHY, YOUR_PC } from './site';
 
 const plain = (text: string) => text.replace(/\*\*|\u2122/g, '').replace(/\s+/g, ' ');
 const readme = plain(readFileSync(fileURLToPath(new URL('../../../README.md', import.meta.url)), 'utf8'));
@@ -31,6 +31,14 @@ describe('README.md', () => {
     for (const t of YOUR_PC.tiers) {
       expect(readme, t.pc).toContain(plain(`| ${t.pc} | ${t.model} | ${t.mode} | ${t.download} | ${t.good} |`));
     }
+  });
+
+  it('reports the same measured start-up time and test conditions', () => {
+    const start = NATIVE_AGENT.stats.find((stat) => stat.label.includes('start-up'));
+    expect(start).toBeDefined();
+    expect(start?.label).toMatch(/median.*windows/i);
+    expect(NATIVE_AGENT.note).toContain('listing tools with a warm cache');
+    expect(readme).toContain(`| Start-up | ${start?.value} to list tools on one Windows PC with a warm cache (median) |`);
   });
 
   it('recommends the same hardware', () => {

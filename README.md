@@ -171,7 +171,7 @@ print(result)
 |---|---|
 | Size | Under 35 MB on every platform; about 8 to 12 MB compressed |
 | Peak memory over 388 coding tasks | 17 MB at the median, 47 MB at most |
-| Start-up | Under 50 ms to start and list its tools |
+| Start-up | 75 ms to list tools on one Windows PC with a warm cache (median) |
 
 The model and the desktop window run separately and need their own memory. See [How these were measured](docs/guides/embed.mdx#why-gaiacpp).
 

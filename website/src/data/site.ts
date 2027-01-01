@@ -326,7 +326,7 @@ export interface Stat {
 }
 
 // gaiacpp's own figures. The size covers every platform's release file (the
-// largest, Linux, is 32 MB in v0.28.3); memory is the agent's peak_rss_mb over
+// largest, Linux, is 32 MB in v0.28.3-rc17); memory is the agent's peak_rss_mb over
 // 388 benchmark trials on Linux, the figures docs/cpp/gaia-agent.mdx states;
 // start-up is launch to answering an MCP tools/list on Windows, warm; the
 // one-task time is gaiacpp -p against a model server that replies at once
@@ -339,12 +339,13 @@ export const NATIVE_AGENT = {
     'desktop window run separately and need their own.',
   stats: [
     { value: '< 35 MB', label: 'The engine, on every platform' },
-    { value: '< 50 ms', label: 'To start and list its tools' },
+    { value: '75 ms', label: 'Median start-up on one Windows PC' },
     { value: '17 MB', label: 'Median peak memory' },
     { value: '47 MB', label: 'Most it used in 388 tasks' },
   ] as Stat[],
   note:
-    'A task that reads a file and answers takes it 0.08 s of its own time; the rest is the model. ' +
+    'We timed start-up from launch to listing tools with a warm cache. ' +
+    'Reading a file and answering took 0.08 s of agent time in a separate test. ' +
     'Run it by itself in a terminal or a script, or put it inside your own app.',
   links: [
     { label: 'Embed it in your app', href: `${DOCS}/guides/embed` },
