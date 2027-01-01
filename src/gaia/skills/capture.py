@@ -270,8 +270,28 @@ def published_skill_names() -> FrozenSet[str]:
                 "check during installation. Check your connection and try again."
             ),
         ) from exc
+    return _published_names(found.entries)
+
+
+def _cached_published_skill_names() -> FrozenSet[str]:
+    """Check the saved list without attempting to refresh it first."""
+    from gaia.hub.catalog import cached_index_agents, skill_entries
+
+    entries = skill_entries(cached_index_agents())
+    if not entries or any(
+        not isinstance(entry.get("id"), str) or not entry["id"].strip()
+        for entry in entries
+    ):
+        raise SkillCaptureError(
+            "GAIA didn't save this skill because it has no usable offline list "
+            "of published skills. Turn on Internet access and try saving again."
+        )
+    return _published_names(entries)
+
+
+def _published_names(entries: Iterable[dict]) -> FrozenSet[str]:
     names = set()
-    for entry in found.entries:
+    for entry in entries:
         for key in ("id", "name"):
             value = entry.get(key)
             if isinstance(value, str) and value.strip():
@@ -280,7 +300,10 @@ def published_skill_names() -> FrozenSet[str]:
 
 
 def refuse_published_skill(
-    names: Iterable[Optional[str]], *, failed_verification: Iterable[str] = ()
+    names: Iterable[Optional[str]],
+    *,
+    failed_verification: Iterable[str] = (),
+    offline: bool = False,
 ) -> None:
     """Refuse a capture of a skill the hub publishes.
 
@@ -288,6 +311,7 @@ def refuse_published_skill(
         names: The skill's own name and the name it would land under.
         failed_verification: Names whose hub install failed signature
             verification earlier in this session.
+        offline: Check only the saved list of published skills.
 
     Raises:
         SkillCaptureError: a name is published on the hub, failed
@@ -300,7 +324,7 @@ def refuse_published_skill(
     for name in wanted:
         if name in refused:
             raise SkillCaptureError(failed_verification_message(name))
-    published = published_skill_names()
+    published = _cached_published_skill_names() if offline else published_skill_names()
     for name in wanted:
         if name in published:
             raise _published_on_hub_error(name)
@@ -524,6 +548,7 @@ def capture_skill(
     web_client: Optional[Any] = None,
     force: bool = False,
     failed_verification: Iterable[str] = (),
+    offline: bool = False,
 ) -> CaptureResult:
     """Capture a skill into the user skills root, code inert until promoted.
 
@@ -539,6 +564,8 @@ def capture_skill(
         failed_verification: Skill names whose hub install failed signature
             verification this session; capturing one is refused, as is a URL
             or path that names one (checked before anything is fetched).
+        offline: Refuse URLs and check published names only against the
+            saved list. Refuse the capture if that list is unavailable.
 
     Returns:
         A :class:`CaptureResult`; ``review_findings`` is non-empty when the
@@ -569,6 +596,10 @@ def capture_skill(
     if kind in ("url", "path"):
         refuse_failed_verification_source(source, failed_verification)
     if kind == "url":
+        if offline:
+            raise SkillCaptureError(
+                "Internet access is off. Use local skill text or a folder."
+            )
         refuse_hub_url(source)
 
     with tempfile.TemporaryDirectory(prefix="gaia-skill-capture-") as tmp:
@@ -603,7 +634,9 @@ def capture_skill(
 
         final_name = _validate_name(name or skill.name)
         refuse_published_skill(
-            [skill.name, final_name], failed_verification=failed_verification
+            [skill.name, final_name],
+            failed_verification=failed_verification,
+            offline=offline,
         )
 
         require_compatible_core(skill)
