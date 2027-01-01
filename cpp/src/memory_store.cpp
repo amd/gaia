@@ -1569,6 +1569,12 @@ public:
                     opened = opened || stem.front() == '\'';
                 }
                 fact.eitherSpelling = fact.quoted && !opened;
+                if (!fact.quoted) {
+                    for (const auto& w : fact.stems) {
+                        if (w.find_first_not_of("0123456789") == std::string::npos) fact.digits.insert(w);
+                        else fact.subject.insert(w);
+                    }
+                }
             } else {
                 fact.stems = comparedStems(kept);
                 const auto amounts = currencyAmounts(kept);
@@ -1613,7 +1619,11 @@ public:
             beside_[0] = {turn.id, before ? read(*before) : nullptr};
             beside_[1] = {turn.id, after ? read(*after) : nullptr};
         }
-        return hides(turn, askedAt);
+        // Later questions and corrections are the user's own words in
+        // this chat. Keeping them here does not restore an old answer or
+        // make them a new source of facts for another chat.
+        const bool ownRequest = turn.role == "user" && !MemoryStore::asksToForget(turn.content);
+        return hides(turn, askedAt, /*useStoredText=*/true, ownRequest);
     }
 
     bool withholds(const ConversationTurn& turn) {
@@ -1637,14 +1647,16 @@ public:
     }
 
     // Said before the forget, or since then with a part of the fact the user has not told GAIA again.
-    bool hides(const ConversationTurn& turn, const std::string& askedAt, bool useStoredText = true) {
+    bool hides(const ConversationTurn& turn, const std::string& askedAt, bool useStoredText = true,
+               bool ownRequest = false, const ConversationTurn* request = nullptr) {
         if (facts_.empty()) return false;
         const auto plain = useStoredText ? read(turn) : parseText(turn);
         const auto said = instantOf(askedAt);
         for (auto& fact : facts_) {
             if (fact.quoted && fact.stems.size() >= 2) {
                 if (const auto hide = hidePrivate(fact, turn, said)) {
-                    if (*hide) return true;
+                    if (*hide && !(ownRequest && said && fact.at && *said > *fact.at &&
+                                   !fact.beforeClockChange(turn, *said))) return true;
                     continue;
                 }
             }
@@ -1654,17 +1666,18 @@ public:
             Stems own = shared(fact, text->all);
             if (both) own = joined(own, shared(fact, plain->all));
             const bool namesValue = statesName(fact, turn);
-            const bool repeatsAmount = statesAmount(fact, turn, *plain);
+            const auto money = privateAmounts(fact, turn.content);
+            const bool repeatsAmount = statesAmount(fact, turn, *plain, money, request);
             if (namesValue || repeatsAmount) own = joined(own, fact.core);
             // A two-letter surname like Wu has no comparison stem at all.
-            bool shortName = false;
-            const bool provider = namesProvider(fact, turn, *text, shortName);
-            if (provider && own.empty()) own = fact.stems;
-            if (own.empty() && !fact.quoted) continue;
+            const auto providers = namedProviders(fact, turn, *text);
+            if (own.empty() && !fact.quoted && providers.empty()) continue;
             const bool ran = ranForget(fact, turn, said);
             if (ran && fact.quoted) own = joined(own, deletionTerms(fact, plain->all));
-            if (own.empty() || (!ran && !namesValue && !repeatsAmount && !states(fact, turn, *text) &&
-                                !(both && states(fact, turn, *plain)) && !provider)) {
+            const bool repeatsFact = !providers.empty() ||
+                (!own.empty() && (ran || namesValue || repeatsAmount || states(fact, turn, *text) ||
+                                  (both && states(fact, turn, *plain))));
+            if (!repeatsFact) {
                 const auto repeated = oldForgetExchange(fact, turn, *plain);
                 if (repeated.empty()) continue;
                 own = joined(own, repeated);
@@ -1672,12 +1685,22 @@ public:
             if (!said || !fact.at || *said <= *fact.at) return true;
             const Stems again = toldAgain(fact, {*said, turn.id});
             if (fact.beforeClockChange(turn, *said)) return true;
+            if (ownRequest) continue;
+            // Two different amounts can have the same set of fragments.
+            // Require the exact value the user has since given, currency included.
+            for (const auto& amount : money) {
+                const auto it = fact.values.find({amount, ""});
+                if (it == fact.values.end() || it->second > Position{*said, turn.id}) return true;
+            }
             // Three matching stems do not distinguish Luna from Lunar.
             if (turn.role == "assistant") {
-                if (confirmsProvider(fact, turn.content, {*said, turn.id})) continue;
+                if (confirmsProvider(fact, turn.content, {*said, turn.id}, providers, own)) continue;
                 // "Dr. Li at the same clinic" can have every stem of
                 // "Dr. Wu at the same clinic". Require the exact name.
-                if (shortName) return true;
+                if (own.empty()) return true;
+                for (const auto& name : providers) {
+                    if (name.size() == 2 && allAscii(name)) return true;
+                }
                 if (const auto exact = repeatedName(fact, turn.content, {*said, turn.id})) {
                     if (!*exact) return true;
                     continue;
@@ -1697,6 +1720,7 @@ private:
         Stems stems;
         std::string amount;
         Stems subject;
+        Stems digits;  // Unordered fragments of a private value, never an amount to display.
         Stems providers;
         std::map<PrivateValue, Position> namedAgain;
         std::string providerWords;  // Whole words for ordinary records only, never private markers.
@@ -1745,6 +1769,31 @@ private:
             values.insert((*it)[1].str() + units + "." + cents);
         }
         return values;
+    }
+
+    // A private record retains neither currency nor the order of the
+    // digit groups. Compare a value already in this message in both
+    // spellings. Never build a number from the deleted record.
+    static Stems privateAmounts(const Fact& fact, const std::string& text) {
+        if (fact.digits.empty() || fact.subject.empty()) return {};
+        Stems matches;
+        for (const auto& value : currencyAmounts(text)) {
+            const auto first = value.find_first_of("0123456789");
+            const auto point = value.rfind('.');
+            auto units = value.substr(first, point - first);
+            const auto cents = value.substr(point);
+            const auto sameDigits = [&] {
+                return (cents == ".00" && contentStems(units) == fact.digits) ||
+                       contentStems(units + cents) == fact.digits;
+            };
+            if (sameDigits()) {
+                matches.insert(value);
+                continue;
+            }
+            for (size_t i = units.size(); i > 3; i -= 3) units.insert(i - 3, ",");
+            if (sameDigits()) matches.insert(value);
+        }
+        return matches;
     }
 
     static const std::regex& savePrefix() {
@@ -2022,18 +2071,29 @@ private:
     using Text = std::shared_ptr<const TurnText>;
 
     static bool namesSubject(const Fact& fact, const Stems& words) {
-        return !fact.subject.empty() &&
-               std::includes(words.begin(), words.end(), fact.subject.begin(), fact.subject.end());
+        if (fact.subject.empty()) return false;
+        if (std::includes(words.begin(), words.end(), fact.subject.begin(), fact.subject.end())) return true;
+        // A request about the salary need not repeat "per year". Never
+        // take a time period alone as identifying the subject.
+        static const Stems timing = contentStems("per year month yearly monthly annually");
+        bool named = false;
+        for (const auto& word : fact.subject) {
+            if (timing.count(word)) continue;
+            if (!words.count(word)) return false;
+            named = true;
+        }
+        return named;
     }
 
     // A calculation can repeat the amount without saying "salary". The
     // question supplies the subject. An unrelated grant for the same amount
     // in another exchange does not identify the forgotten salary.
-    bool statesAmount(const Fact& fact, const ConversationTurn& turn, const TurnText& text) {
-        if (fact.amount.empty() || !currencyAmounts(turn.content).count(fact.amount)) return false;
+    bool statesAmount(const Fact& fact, const ConversationTurn& turn, const TurnText& text, const Stems& money,
+                      const ConversationTurn* request) {
+        if (money.empty() && (fact.amount.empty() || !currencyAmounts(turn.content).count(fact.amount))) return false;
         if (namesSubject(fact, text.all)) return true;
         if (!text.assistant) return false;
-        const auto before = neighbour(turn, false);
+        const auto before = request ? read(*request) : neighbour(turn, false);
         return before && !before->assistant && namesSubject(fact, before->all);
     }
 
@@ -3018,8 +3078,7 @@ private:
             teaching.given.insert("name");
         }
         fact.told->emplace_back(when, std::move(teaching.given));
-        const auto [it, added] = fact.values.emplace(std::move(teaching.key), when);
-        if (!added && when < it->second) it->second = when;
+        noteFirst(fact.values, std::move(teaching.key), when);
         return true;
     }
 
@@ -3114,12 +3173,52 @@ private:
         return PrivateValue{name, role};
     }
 
-    static bool confirmsProvider(const Fact& fact, const std::string& text, Position here) {
+    // An instruction to write to a doctor supplies only the recipient.
+    // Exclude questions and corrections such as "Actually, don't."
+    static std::optional<std::string> requestedRecipient(const std::string& text) {
+        static const std::regex request = detail::longTextRegex(
+            R"(^\s*(?:please\s+)?(?:(?:write|draft|compose|send)\s+(?:(?:an?|the)\s+)?)"
+            R"((?:email|letter|message|note|reply)\s+(?:to|for)|email|message|contact|write\s+to))"
+            R"(\s+(?:dr\.?|doctor)\s+([^\s.,;:?!]{2,64}))"
+            R"((?:[ \t]+(?:asking|requesting|about|for|to)[ \t]+[^.!?;:,\r\n]{1,512})?[.!]?\s*$)",
+            std::regex::icase);
+        std::smatch m;
+        if (!std::regex_match(text, m, request) || MemoryStore::asksToForget(text)) return std::nullopt;
+        return detail::searchFold(straightApostrophes(m.str(1)));
+    }
+
+    static bool confirmsProvider(const Fact& fact, const std::string& text, Position here,
+                                 const Stems& providers, const Stems& own) {
         if (fact.namedAgain.empty()) return false;
-        const auto reply = providerStatement(fact, text, false);
-        if (!reply) return false;
-        const auto it = fact.namedAgain.find(*reply);
-        return it != fact.namedAgain.end() && it->second <= here;
+        if (const auto reply = providerStatement(fact, text, false)) {
+            const auto it = fact.namedAgain.find(*reply);
+            return it != fact.namedAgain.end() && it->second <= here;
+        }
+        // Keep a draft available for editing only when the user supplied
+        // this exact name and every other matching detail in the reply.
+        if (providers.empty()) return false;
+        for (const auto& [given, when] : fact.namedAgain) {
+            if (when > here || !providers.count(given.first.substr(0, given.first.find(' ')))) continue;
+            // In a reply to "My therapist is Dr. Wu at Wellpath", both
+            // capitalized words can match. Require each in the same statement.
+            if (providers.size() > 1) {
+                const auto words = wholeWords(given.first);
+                const auto supplied = [&](const std::string& name) {
+                    return words.find(wholeWords(name)) != std::string::npos;
+                };
+                if (!std::all_of(providers.begin(), providers.end(), supplied)) continue;
+            }
+            auto allowed = comparedStems(given.first + " " + given.second);
+            // "I hope you are well" and "Wellpath" share a stem. Check
+            // the rest of the draft too, including a second occurrence.
+            if (own.count("well") && !allowed.count("well")) {
+                static const std::regex greeting = detail::longTextRegex(
+                    R"(\b(?:you are|you're|doing|finds you)\s+well\b)", std::regex::icase);
+                if (!comparedStems(std::regex_replace(text, greeting, " ")).count("well")) allowed.insert("well");
+            }
+            if (std::includes(allowed.begin(), allowed.end(), own.begin(), own.end())) return true;
+        }
+        return false;
     }
 
     // A private marker can retain "ther well coun" without the "Wu" in
@@ -3162,10 +3261,11 @@ private:
     // A title is enough context. A bare name needs the matching role in
     // this reply or in the preceding request. Compare whole names when
     // available, including accented letters, apostrophes and hyphens.
-    bool namesProvider(Fact& fact, const ConversationTurn& turn, const TurnText& text, bool& shortName) {
-        if (!text.assistant || fact.providers.empty()) return false;
+    Stems namedProviders(Fact& fact, const ConversationTurn& turn, const TurnText& text) {
+        if (!text.assistant || fact.providers.empty()) return {};
         const auto line = straightApostrophes(turn.content);
-        bool title = false, matched = false;
+        Stems names;
+        bool title = false;
         for (size_t i = 0; i < line.size();) {
             const auto start = i;
             while (i < line.size()) {
@@ -3205,15 +3305,9 @@ private:
                 };
                 if (std::none_of(fact.providers.begin(), fact.providers.end(), relevant)) continue;
             }
-            // A clinic can precede the short name that still needs an
-            // exact match, as in "Your therapist at Wellpath is Dr. Wu".
-            matched = true;
-            if (word.size() == 2 && allAscii(word)) {
-                shortName = true;
-                break;
-            }
+            names.insert(std::move(word));
         }
-        return matched;
+        return names;
     }
 
     // Whether the turn says the fact once read with the one beside it, as "Calgary." answers "Where do I live?".
@@ -3283,47 +3377,109 @@ private:
 
     // Use the same rules for saved and replay-only statements, including
     // corrections and withdrawals in the same message.
-    void noteStatement(Fact& fact, const ConversationTurn& turn, std::int64_t said) {
-        TurnText text, plain;
-        const auto parts = sentences(turn.content);
-        if (const auto statement = providerStatement(fact, turn.content, true)) {
-            const Position here{said, turn.id};
-            auto note = [&](const PrivateValue& value) {
-                const auto [it, inserted] = fact.namedAgain.emplace(value, here);
-                if (!inserted && here < it->second) it->second = here;
-            };
-            note(*statement);
-            const auto end = statement->first.find(' ');
-            if (end != std::string::npos) note({statement->first.substr(0, end), statement->second});
+    static void noteFirst(std::map<PrivateValue, Position>& values, PrivateValue key, Position here) {
+        const auto [it, inserted] = values.emplace(std::move(key), here);
+        if (!inserted && here < it->second) it->second = here;
+    }
+
+    // A private marker contains no original sentence. Take the wording
+    // only from the user's new assertion. Retain its owner, subject and
+    // pay period, then apply the same correction checks as for plain text.
+    static std::optional<Fact> privateAmountStatement(const Fact& fact, const std::vector<std::string>& parts,
+                                                      const std::string& money) {
+        for (const auto& part : parts) {
+            const std::sregex_token_iterator first(part.begin(), part.end(), amountJoin(), -1), last;
+            for (auto clause = first; clause != last; ++clause) {
+                if (!currencyAmounts(clause->str()).count(money)) continue;
+                const auto words = amountStatement(clause->str());
+                std::smatch subject;
+                std::string prefix;
+                if (std::regex_search(words, subject, privateAssignment())) prefix = subject.str();
+                else if (words.compare(0, 7, "i earn ") == 0) prefix = "i earn ";
+                else continue;
+
+                // "per year", "a year" and "annually" describe the same
+                // period. Keep a known period for checking later corrections
+                // even when this sentence omits it. Do not drop qualifiers.
+                const auto named = contentStems(prefix);
+                if (!std::includes(fact.subject.begin(), fact.subject.end(), named.begin(), named.end())) continue;
+                auto extra = fact.subject;
+                for (const auto& word : named) extra.erase(word);
+                std::string period;
+                if (extra == Stems{"per", "year"} || extra == Stems{"year"} || extra == Stems{"annu"}) {
+                    period = " per year";
+                } else if (extra == Stems{"per", "mont"} || extra == Stems{"mont"}) {
+                    period = " per month";
+                } else if (!extra.empty()) {
+                    continue;
+                }
+                Fact entry;
+                entry.amount = money;
+                entry.statement = prefix + "#" + period;
+                entry.stems = fact.stems;
+                return entry;
+            }
         }
-        if (!fact.amount.empty()) {
-            // A later correction in the same message supersedes the amount.
-            // An independent amount such as rent does not replace a salary.
-            static const std::regex replacement = detail::longTextRegex(
-                R"(^\s*(?:correction|actually|sorry|wait|no)\s*[:,]?\s*(?=\$|£|€))", std::regex::icase);
-            bool stated = false;
-            for (const auto& part : parts) {
-                if (MemoryStore::asksToForget(part) || std::regex_match(part, privateRetraction()) ||
-                    correctsPrevious(part, "")) {
+        return std::nullopt;
+    }
+
+    static bool confirmsAmount(const Fact& entry, const std::vector<std::string>& parts) {
+        // A later correction in the same message supersedes the amount.
+        // An independent amount such as rent does not replace a salary.
+        static const std::regex replacement = detail::longTextRegex(
+            R"(^\s*(?:correction|actually|sorry|wait|no)\s*[:,]?\s*(?=\$|£|€))", std::regex::icase);
+        bool stated = false;
+        for (const auto& part : parts) {
+            if (MemoryStore::asksToForget(part) || std::regex_match(part, privateRetraction()) ||
+                correctsPrevious(part, "")) {
+                stated = false;
+            } else if (restatesAmount(entry, part)) {
+                stated = true;
+            } else if (stated) {
+                std::smatch corrected;
+                if (std::regex_search(part, corrected, replacement)) {
+                    // A bare equivalent amount confirms the value. A denial or
+                    // other qualification after the number does not.
+                    auto value = detail::trimAllSpace(corrected.suffix().str());
+                    if (!value.empty() && (value.back() == '.' || value.back() == '!')) value.pop_back();
+                    stated = std::regex_match(value, moneyPattern()) && currencyAmounts(value).count(entry.amount);
+                } else if (revisesAmount(entry, part)) {
                     stated = false;
-                } else if (restatesAmount(fact, part)) {
-                    stated = true;
-                } else if (stated) {
-                    std::smatch corrected;
-                    if (std::regex_search(part, corrected, replacement)) {
-                        // A bare equivalent amount confirms the value. A denial or
-                        // other qualification after the number does not.
-                        auto value = detail::trimAllSpace(corrected.suffix().str());
-                        if (!value.empty() && (value.back() == '.' || value.back() == '!')) value.pop_back();
-                        stated = std::regex_match(value, moneyPattern()) && currencyAmounts(value).count(fact.amount);
-                    } else if (revisesAmount(fact, part)) {
-                        stated = false;
-                    }
                 }
             }
-            if (stated) fact.told->emplace_back(Position{said, turn.id}, fact.stems);
+        }
+        return stated;
+    }
+
+    void noteStatement(Fact& fact, const ConversationTurn& turn, std::int64_t said) {
+        const auto parts = sentences(turn.content);
+        const Position here{said, turn.id};
+        if (!fact.providers.empty()) {
+            if (const auto statement = providerStatement(fact, turn.content, true)) {
+                noteFirst(fact.namedAgain, *statement, here);
+                const auto end = statement->first.find(' ');
+                if (end != std::string::npos) {
+                    noteFirst(fact.namedAgain, {statement->first.substr(0, end), statement->second}, here);
+                }
+            } else if (const auto recipient = requestedRecipient(turn.content)) {
+                noteFirst(fact.namedAgain, {*recipient, ""}, here);
+            }
+        }
+        if (!fact.amount.empty()) {
+            if (confirmsAmount(fact, parts)) fact.told->emplace_back(here, fact.stems);
             return;
         }
+        const auto money = privateAmounts(fact, turn.content);
+        if (!money.empty()) {
+            if (money.size() != 1) return;
+            const auto entry = privateAmountStatement(fact, parts, *money.begin());
+            if (entry && confirmsAmount(*entry, parts)) {
+                fact.told->emplace_back(here, fact.stems);
+                noteFirst(fact.values, {entry->amount, ""}, here);
+            }
+            return;
+        }
+        TurnText text, plain;
         // A later withdrawal in the same message can be separated
         // from the answer by a newline or a courtesy. Statements
         // following that withdrawal can still supply a new value.
@@ -3408,9 +3564,7 @@ private:
                     !fact.eitherSpelling) continue;
             }
             if (const auto name = simplePrivateName(fact, parts[i])) {
-                const Position when{said, turn.id};
-                const auto [it, added] = fact.values.emplace(*name, when);
-                if (!added && when < it->second) it->second = when;
+                noteFirst(fact.values, *name, {said, turn.id});
             }
             add(text, parts[i], fact.quoted);
             if (fact.eitherSpelling) add(plain, parts[i], false);
@@ -3479,6 +3633,9 @@ private:
     static bool mayHold(const Fact& fact, const std::string& content) {
         if (!allAscii(content)) return true;
         const std::string low = detail::lowerAscii(content);
+        // "Email Dr. Wu" need not share a stem with the original fact.
+        if (!fact.providers.empty() && (low.find("dr") != std::string::npos || low.find("doctor") != std::string::npos))
+            return true;
         return std::any_of(fact.stems.begin(), fact.stems.end(),
                            [&](const std::string& w) {
                                if (low.find(w) != std::string::npos) return true;
@@ -3676,16 +3833,24 @@ void MemoryStore::filterForgottenHistory(const std::string& sessionId, std::vect
     // at the same instant. Give incidental content a separate range below these.
     const auto base = -static_cast<std::int64_t>(history.size());
     std::int64_t nextId = base - 1;
-    const auto hidden = [&](const std::string& text) {
+    struct Line {
+        size_t index;
+        ConversationTurn turn;
+        std::string askedAt;
+        std::string thought;
+    };
+    const auto hidden = [&](const std::string& text, const Line* request = nullptr) {
         if (text.empty()) return false;
+        // An operation belongs to the request that invoked it. Use that
+        // position for re-statements, without caching tool text as user text.
+        ConversationTurn piece{request ? request->turn.id : nextId--, sessionId, "assistant", text, ""};
         // A tool may spell the same text with JSON Unicode escapes.
         if (text.find("\\u") != std::string::npos) {
             const json parsed = parseBoundedJsonOrDiscarded(text);
-            if (!parsed.is_discarded()) {
-                return privacy.hides({nextId--, sessionId, "assistant", parsed.dump(), ""}, "");
-            }
+            if (!parsed.is_discarded()) piece.content = parsed.dump();
         }
-        return privacy.hides({nextId--, sessionId, "assistant", text, ""}, "");
+        return privacy.hides(piece, request ? request->askedAt : "", /*useStoredText=*/false,
+                             /*ownRequest=*/false, request ? &request->turn : nullptr);
     };
     const auto hide = [](Message& m) {
         m.content = "[Message omitted because it contains a forgotten memory.]";
@@ -3693,19 +3858,19 @@ void MemoryStore::filterForgottenHistory(const std::string& sessionId, std::vect
         m.reasoning.reset();
     };
 
-    struct Line {
-        size_t index;
-        ConversationTurn turn;
-        std::string askedAt;
-        std::string thought;
-    };
     std::vector<Line> lines;
     for (size_t i = 0; i < history.size(); ++i) {
         auto& m = history[i];
         if (m.role != MessageRole::USER && m.role != MessageRole::ASSISTANT) continue;
         // A tool can speak with role=user in the text tool protocol.
         // Its output cannot teach a forgotten fact again.
-        if (!m.toolCalls.empty() || isToolResultMessage(m)) continue;
+        // For a parts-only user message the one text part is the
+        // request. Keep additional notes and file excerpts separate.
+        if (m.role == MessageRole::USER && m.content.empty() && m.parts && m.parts->size() == 1 &&
+            m.parts->front().kind == ContentPart::Kind::TEXT && !m.toolCallId) {
+            m.content = m.parts->front().text;
+        }
+        if (!m.toolCalls.empty() || m.toolCallId || isToolResultMessage(m)) continue;
         // A replay can include GAIA's own notes. Match the actual request with its saved
         // date, and check the notes separately so an old memory hint cannot return with it.
         auto words = m.role == MessageRole::USER ? history_summary::userWords(m.content) : m.content;
@@ -3761,11 +3926,14 @@ void MemoryStore::filterForgottenHistory(const std::string& sessionId, std::vect
     }
 
     size_t next = 0;
+    const Line* request = nullptr;
     for (size_t i = 0; i < history.size(); ++i) {
         auto& m = history[i];
+        if (m.role == MessageRole::SYSTEM) request = nullptr;
         const auto* before = next ? &lines[next - 1].turn : nullptr;
         if (next < lines.size() && lines[next].index == i) {
             const auto& line = lines[next++];
+            request = m.role == MessageRole::USER ? &line : nullptr;
             const auto* after = next < lines.size() ? &lines[next].turn : nullptr;
             if (privacy.hidesPrior(line.turn, line.askedAt, before, after)) {
                 hide(m);
@@ -3783,20 +3951,21 @@ void MemoryStore::filterForgottenHistory(const std::string& sessionId, std::vect
             const auto* after = next < lines.size() ? &lines[next].turn : nullptr;
             if (privacy.hidesPrior({nextId--, sessionId, "assistant", m.content, ""}, "", before, after)) hide(m);
         }
-        if ((m.role == MessageRole::TOOL || m.role == MessageRole::SYSTEM || isToolResultMessage(m)) &&
-            hidden(m.content)) {
-            hide(m);
-        }
+        const bool tool = m.role == MessageRole::TOOL || m.toolCallId || isToolResultMessage(m);
+        if ((tool || m.role == MessageRole::SYSTEM) && hidden(m.content, request)) hide(m);
         if (m.parts) {
             std::string text;
             for (const auto& part : *m.parts) {
                 if (part.kind == ContentPart::Kind::TEXT) text += part.text + "\n";
             }
-            if (hidden(text)) hide(m);
+            // A matching user part has already passed the dated user
+            // check. Extra notes cannot use that exception or its date.
+            const bool checked = request && request->index == i && text == request->turn.content + "\n";
+            if (!checked && hidden(text, tool ? request : nullptr)) hide(m);
         }
         if (m.reasoning && hidden(*m.reasoning)) m.reasoning.reset();
         for (auto& call : m.toolCalls) {
-            if (hidden(call.arguments)) call.arguments = "{}";
+            if (hidden(call.arguments, request)) call.arguments = "{}";
         }
     }
 }

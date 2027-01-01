@@ -995,6 +995,174 @@ TEST(MemoryStoreTest, ForgetKeepsTheBudgetCalculationOutOfTheNextRequest) {
     EXPECT_EQ(history[3].content, "Done.");
 }
 
+TEST(MemoryStoreTest, ToolCalculationsUseTheQuestionThatRequestedThem) {
+    for (const bool sensitive : {false, true}) {
+        SCOPED_TRACE(sensitive);
+        MemoryStore store(":memory:");
+        const auto old = std::chrono::system_clock::now() - std::chrono::minutes(3);
+        const std::string question = "What's roughly 30% of my salary?";
+        const std::string expression = "0.3 times $95,000";
+        store.storeTurn("chat", "user", question, old, old);
+        store.storeTurn("chat", "assistant", "Done.", old, old);
+        ASSERT_TRUE(store.forget(store.remember("My salary is $95,000.", "fact", "", "", sensitive), "chat"));
+        Message call{MessageRole::ASSISTANT, ""};
+        call.toolCalls = {{"calc", "calculate", json{{"input", expression}}.dump()}};
+        Message result{MessageRole::TOOL, expression + " is $28,500."};
+        result.parts = std::vector<ContentPart>{ContentPart::makeText(result.content)};
+        result.toolCallId = "calc";
+        for (const std::string chat : {"chat", "undated"}) {
+            std::vector<Message> history{{MessageRole::USER, question}, call, result, {MessageRole::ASSISTANT, "Done."}};
+            store.filterForgottenHistory(chat, history);
+            ASSERT_EQ(history[1].toolCalls.size(), 1u);
+            EXPECT_EQ(history[1].toolCalls[0].arguments, "{}");
+            EXPECT_EQ(history[1].toolCalls[0].id, "calc");
+            EXPECT_EQ(history[2].toolCallId, result.toolCallId);
+            EXPECT_FALSE(history[2].parts);
+            EXPECT_EQ(history[2].content.find("95,000"), std::string::npos);
+            EXPECT_EQ(history[3].content, "Done.");
+        }
+    }
+}
+
+TEST(MemoryStoreTest, MatchingUserTextPartsKeepTheDateOfACorrection) {
+    MemoryStore store(":memory:");
+    const std::string fact = "My salary is $95,000.";
+    ASSERT_TRUE(store.forget(store.remember(fact), "erase"));
+    const auto later = std::chrono::system_clock::now() + std::chrono::minutes(3);
+    const std::string correction = "My salary is not $95,000, it's $99,000.";
+    store.storeTurn("chat", "user", correction, later, later);
+    for (const bool hasText : {true, false}) {
+        Message m{MessageRole::USER, hasText ? correction : ""};
+        m.parts = std::vector<ContentPart>{ContentPart::makeText(correction)};
+        std::vector<Message> replay{m};
+        store.filterForgottenHistory("chat", replay);
+        ASSERT_TRUE(replay[0].parts);
+        EXPECT_EQ(replay[0].parts->front().text, correction);
+        replay = {m};
+        store.filterForgottenHistory("undated", replay);
+        EXPECT_FALSE(replay[0].parts);
+        m.parts->push_back(ContentPart::makeText(fact));
+        replay = {m};
+        store.filterForgottenHistory("chat", replay);
+        EXPECT_FALSE(replay[0].parts);
+    }
+}
+
+TEST(MemoryStoreTest, OnlyThePrivateAmountTheUserRestatedMayReturn) {
+    for (const std::string fact : {"My salary is $95,000.", "My salary is $95,000 per year.", "I earn $95,000."}) {
+        SCOPED_TRACE(fact);
+        MemoryStore store(":memory:");
+        ASSERT_TRUE(store.forget(store.remember(fact, "fact", "", "", true), "erase"));
+        const auto later = std::chrono::system_clock::now() + std::chrono::minutes(3);
+        const auto subject = fact.find("earn") != std::string::npos ? "You earn " : "Your salary is ";
+        for (const std::string value : {"$95,000.", "$95,000 and €95,000.", "$95,000 and $95,000,000."}) {
+            SCOPED_TRACE(value);
+            const auto reply = subject + value;
+            store.storeTurn("chat", "user", fact, later, later);
+            store.storeTurn("chat", "assistant", reply, later, later);
+            std::vector<Message> replay{{MessageRole::USER, fact}, {MessageRole::ASSISTANT, reply}};
+            store.filterForgottenHistory("chat", replay);
+            EXPECT_EQ(replay[0].content, fact);
+            EXPECT_EQ(replay[1].content == reply, value == "$95,000.");
+        }
+    }
+}
+
+TEST(MemoryStoreTest, APrivateSalaryStaysOutOfEarlierCalculations) {
+    for (const std::string salary : {"My salary is $95,000.", "The user's salary is $95000."}) {
+        SCOPED_TRACE(salary);
+        MemoryStore store(":memory:");
+        const auto old = std::chrono::system_clock::now() - std::chrono::minutes(3);
+        const auto later = std::chrono::system_clock::now() + std::chrono::minutes(3);
+        const std::string request = "What's roughly 30% of my salary, for rent budgeting?";
+        const std::string reply = "30% of $95,000 is $28,500 per year, about $2,375 per month.";
+        const std::string corrected = "My salary is not $95,000, it's $99,000.";
+        const std::string again = "My salary is $95,000.";
+        const std::string wrong = "Your salary is $95,000.";
+        store.storeTurn("a", "user", request, old, old);
+        store.storeTurn("a", "assistant", reply, old, old);
+        ASSERT_TRUE(store.forget(store.remember(salary, "fact", "", "", true), "a"));
+        store.storeTurn("a", "user", corrected, later, later);
+        store.storeTurn("a", "assistant", wrong, later, later);
+        store.storeTurn("a", "user", again, later, later);
+        store.storeTurn("a", "assistant", wrong, later, later);
+        std::vector<Message> replay{{MessageRole::USER, request}, {MessageRole::ASSISTANT, reply},
+                                    {MessageRole::USER, corrected}, {MessageRole::ASSISTANT, wrong},
+                                    {MessageRole::USER, again}, {MessageRole::ASSISTANT, wrong}};
+        store.filterForgottenHistory("a", replay);
+        EXPECT_EQ(replay[1].content.find("28,500"), std::string::npos);
+        EXPECT_EQ(replay[2].content, corrected);
+        EXPECT_EQ(replay[3].content.find("95,000"), std::string::npos);
+        EXPECT_EQ(replay[4].content, again);
+        EXPECT_EQ(replay[5].content, wrong);
+        EXPECT_TRUE(store.searchConversations("28,500", 0, 10).empty());
+        const std::string other = "A $95,000 grant for a science exhibit.";
+        std::vector<Message> grant{{MessageRole::USER, "Which grant?"}, {MessageRole::ASSISTANT, other}};
+        store.filterForgottenHistory("museum", grant);
+        EXPECT_EQ(grant[1].content, other);
+    }
+}
+
+TEST(MemoryStoreTest, KeepLaterUserWordsWithoutRestoringTheOldAnswer) {
+    for (bool sensitive : {false, true}) {
+        SCOPED_TRACE(sensitive);
+        MemoryStore store(":memory:");
+        const std::string fact = "My salary is $95,000.";
+        const std::string incorrect = "Your salary is $95,000.";
+        ASSERT_TRUE(store.forget(store.remember(fact, "fact", "", "", sensitive), "erase"));
+        const auto later = std::chrono::system_clock::now() + std::chrono::seconds(10);
+        for (const std::string prompt : {"My salary is not $95,000, it's $99,000.",
+                                         "I got an offer with a $95,000 salary, should I take it?",
+                                         "Was my salary $95,000?", "The new contract pays $95,000."}) {
+            SCOPED_TRACE(prompt);
+            store.storeTurn("chat", "user", prompt, later, later);
+            store.storeTurn("chat", "assistant", incorrect, later, later);
+            std::vector<Message> replay{{MessageRole::USER, prompt}, {MessageRole::ASSISTANT, incorrect}};
+            store.filterForgottenHistory("chat", replay);
+            EXPECT_EQ(replay[0].content, prompt);
+            EXPECT_EQ(replay[1].content.find("95,000"), std::string::npos);
+        }
+        EXPECT_EQ(store.count(), 0u);
+    }
+}
+
+TEST(MemoryStoreTest, AFileInheritsTheTimeOfTheRequestThatReadIt) {
+    testsupport::ScopedHome home;
+    const auto db = (fs::path(home.str()) / "file.db").string();
+    MemoryStore store(db);
+    const std::string fact = "My salary is $95,000.";
+    ASSERT_TRUE(store.forget(store.remember(fact), "erase"));
+    Database(db).execute("UPDATE forgotten SET forgotten_at = '2025-02-10T12:00:00.000100+00:00'");
+    const std::string old = "2025-02-10T12:00:00.000099+00:00";
+    const std::string later = "2025-02-10T12:00:00.000101+00:00";
+    Message call{MessageRole::ASSISTANT, ""};
+    call.toolCalls = {{"write", "file_write", json{{"content", fact}}.dump()}};
+    Message result{MessageRole::TOOL, json{{"content", fact}}.dump()};
+    result.toolCallId = "write";
+    result.parts = std::vector<ContentPart>{ContentPart::makeText(fact)};
+    const Message saved{MessageRole::ASSISTANT, "Saved."};
+    for (const std::string prompt : {"My salary is $95,000. Write the budget file.",
+                                     "Was my salary $95,000?", "My salary is $99,000.", "Read the file."}) {
+        SCOPED_TRACE(prompt);
+        std::vector<Message> replay{{MessageRole::USER, fact}, call, result, saved,
+                                    {MessageRole::USER, prompt}, call, result, saved};
+        store.filterForgottenHistory("chat", replay, {old, old, old, old, later, later, later, later});
+        EXPECT_EQ(replay[1].toolCalls.front().arguments, "{}");
+        EXPECT_EQ(replay[2].content.find("95,000"), std::string::npos);
+        EXPECT_FALSE(replay[2].parts);
+        EXPECT_EQ(replay[4].content, prompt);
+        const bool repeated = prompt.find(fact) == 0;
+        EXPECT_EQ(replay[5].toolCalls.front().arguments == call.toolCalls.front().arguments, repeated);
+        EXPECT_EQ(replay[6].content == result.content, repeated);
+        EXPECT_EQ(replay[6].parts.has_value(), repeated);
+        EXPECT_EQ(replay[6].toolCallId, result.toolCallId);
+        // An orphan output, even in this chat, cannot borrow a later date.
+        replay = {result};
+        store.filterForgottenHistory("chat", replay);
+        EXPECT_EQ(replay[0].content.find("95,000"), std::string::npos);
+    }
+}
+
 TEST(MemoryStoreTest, ARepeatedAmountMustMatchTheWholeValue) {
     MemoryStore store(":memory:");
     ASSERT_TRUE(store.forget(store.remember("My salary is $95,000."), "budget"));
@@ -1083,16 +1251,16 @@ TEST(MemoryStoreTest, GivingTheSameAmountAgainCanIncludeARequestOrTimePeriod) {
 }
 
 TEST(MemoryStoreTest, ARepeatedAmountBelongsToItsOwnClauseAndOnlyRestoresNewReplies) {
-    const auto check = [](const std::string& saved, const std::string& prompt, bool restated,
-                          const std::string& question = "What is my salary?",
-                          const std::string& answer = "Your salary is $95,000.") {
+    const auto replay = [](bool sensitive, const std::string& saved, const std::string& prompt, bool restated,
+                           const std::string& question, const std::string& answer) {
+        SCOPED_TRACE(sensitive);
         SCOPED_TRACE(saved);
         SCOPED_TRACE(prompt);
         MemoryStore store(":memory:");
         const auto now = std::chrono::system_clock::now();
         const auto before = now - std::chrono::minutes(5);
         const auto after = now + std::chrono::minutes(5);
-        const auto id = store.remember(saved);
+        const auto id = store.remember(saved, "fact", "", "", sensitive);
         store.storeTurn("a", "user", question, before, before);
         store.storeTurn("a", "assistant", answer, before, before);
         ASSERT_TRUE(store.forget(id, "a"));
@@ -1111,6 +1279,12 @@ TEST(MemoryStoreTest, ARepeatedAmountBelongsToItsOwnClauseAndOnlyRestoresNewRepl
             EXPECT_EQ(history[3].content.find("95,000"), std::string::npos);
             EXPECT_EQ(history[3].content.find("2,000"), std::string::npos);
         }
+    };
+    const auto check = [&](const std::string& saved, const std::string& prompt, bool restated,
+                          const std::string& question = "What is my salary?",
+                          const std::string& answer = "Your salary is $95,000.") {
+        replay(false, saved, prompt, restated, question, answer);
+        replay(true, saved, prompt, restated, question, answer);
     };
 
     const std::string rent = "My rent is $2,000 a month.";
@@ -3249,6 +3423,65 @@ TEST(ForgottenTurns, TitlesAndProviderNamesKeepTheirSpellingAfterDeletion) {
             c.after("new", "assistant", "Your therapist is Dr. " + name + ".");
             EXPECT_TRUE(has(c.all(), "Your therapist is Dr. " + name + "."));
             EXPECT_FALSE(has(c.all(), "I never said"));
+        }
+    }
+}
+
+TEST(ForgottenTurns, ANewDraftCanUseTheRecipientWithoutRevealingTheForgottenPractice) {
+    for (const bool sensitive : {false, true}) {
+        for (const std::string name : {"Okafor", "Wu"}) {
+            const auto title = "Dr. " + name;
+            const auto fact = "My therapist is " + title + " at Wellpath Counseling";
+            for (const auto& prompt : {"Write an email to " + title + " asking for my records.",
+                                       "My therapist is " + title + ".", fact + "."}) {
+                SCOPED_TRACE(prompt);
+                SCOPED_TRACE(sensitive);
+                ForgetCase c;
+                c.before("save", "user", fact);
+                ASSERT_TRUE(c.m->forget(c.m->remember(fact, "fact", "", "", sensitive), "save"));
+                c.after("old", "assistant", "I no longer have " + title + "'s details.");
+                const auto draft = "Dear " + title + ", please send my records.";
+                c.after("edit", "user", prompt);
+                c.after("edit", "assistant", draft);
+                std::vector<Message> history{{MessageRole::USER, prompt}, {MessageRole::ASSISTANT, draft}};
+                c.m->filterForgottenHistory("edit", history);
+                ASSERT_EQ(history.size(), 2u);
+                EXPECT_EQ(history[1].content, draft);
+                c.after("edit", "user", "Can you shorten it?");
+                c.after("edit", "assistant", "Dear " + title + ", I hope you are well.");
+                c.after("edit", "assistant", "Dear " + title + ", I hope you are well. I called Wellpath.");
+                c.after("edit", "assistant", "Your therapist is " + title + ".");
+                c.after("clinic", "user", prompt);
+                c.after("clinic", "assistant", "Dear " + title + " at Wellpath Counseling, please call.");
+                for (const auto& found : {c.all(), c.find(name)}) {
+                    EXPECT_FALSE(has(found, "I no longer have")) << found;
+                    EXPECT_TRUE(has(found, draft)) << found;
+                    EXPECT_TRUE(has(found, "Dear " + title + ", I hope you are well.\n")) << found;
+                    EXPECT_EQ(has(found, "I called Wellpath"), prompt == fact + ".") << found;
+                    EXPECT_EQ(has(found, "Counseling, please call"), prompt == fact + ".") << found;
+                    EXPECT_EQ(has(found, "Your therapist is"), prompt.find("My therapist") == 0) << found;
+                }
+            }
+        }
+    }
+}
+
+TEST(ForgottenTurns, AQuestionOrAWithdrawalCannotRestoreADraftRecipient) {
+    for (const bool sensitive : {false, true}) {
+        for (const std::string name : {"Okafor", "Wu"}) {
+            const auto title = "Dr. " + name;
+            const auto fact = "My therapist is " + title + " at Wellpath Counseling";
+            ForgetCase c;
+            c.before("save", "user", fact);
+            ASSERT_TRUE(c.m->forget(c.m->remember(fact, "fact", "", "", sensitive), "save"));
+            for (const auto& prompt : {"Was my therapist " + title + "?", "Forget " + title + ".",
+                                       "Write an email to " + title + ". Actually, don't.",
+                                       "Please write a letter to " + title + "son."}) {
+                SCOPED_TRACE(prompt);
+                c.after("edit", "user", prompt);
+                c.after("edit", "assistant", "Dear " + title + ", please call.");
+            }
+            EXPECT_FALSE(has(c.all(), "Dear ")) << c.all();
         }
     }
 }
