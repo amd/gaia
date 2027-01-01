@@ -1617,13 +1617,54 @@ std::vector<Output> outputsNamed(const std::string& text, const std::vector<std:
     return out;
 }
 
+// "Write it to b.py" redirects the edit. "Write tests in test_a.py"
+// asks for another deliverable while the original edit still stands.
+bool savesEditedCopy(const std::string& what, const std::string& target, const std::vector<std::string>& inputs) {
+    static const std::regex product = detail::longTextRegex(
+        R"((it|them|this|that|(?:(?:a|an|the|these|those|my|your|its)\s+)?(?:(?:new|final)\s+)?(?:)"
+        R"((?:clean|cleaned|converted|corrected|edited|fixed|filtered|modified|processed|revised|sorted|updated)\s+)"
+        R"((?:[\w-]+\s+){0,2}[\w-]+|)"
+        R"((?:results?|outputs?|cop(?:y|ies)|versions?|data|rows?|scripts?|code|files?|contents?|changes?))))"
+        R"(\s+(?:to|into|as|in|at|under|named|called)\s+)", std::regex::icase);
+    static const std::regex tests(
+        R"(\b(?:tests?|specs?)(?:\s+(?:cases?|modules?|suites?|files?))?$)", std::regex::icase);
+    static const std::regex bare(std::string(R"((?:(to|as|into)\s+)?)") + kPathToken, std::regex::icase);
+    const auto editsTests = [&] {
+        return std::any_of(inputs.begin(), inputs.end(), [](const auto& input) {
+            return matchesFileGroup(FileGroup::Tests, input);
+        });
+    };
+    std::smatch m;
+    if (matchesAtStart(what, m, product)) {
+        // "Updated tests" accompany a source fix but may be the result
+        // if the original being revised is itself a test.
+        return !std::regex_search(m[1].str(), tests) || editsTests();
+    }
+    if (!matchesAtStart(what, m, bare)) return false;
+    if (pathNamed(m[2].matched ? m[2].str() : m[3].str(), false) != target) return false;
+    // "Save as clean.tsv" redirects the result even if the input was a CSV.
+    if (m[1].matched) return true;
+    if (matchesFileGroup(FileGroup::Tests, target) && !editsTests()) return false;
+
+    // A bare destination such as "write clean.csv" can be the edited
+    // version. A separate file such as README.md normally is not.
+    const auto extension = [](const std::string& path) -> std::string {
+        const auto dot = path.find_last_of("./\\");
+        return dot != std::string::npos && path[dot] == '.' ? detail::lowerAscii(path.substr(dot)) : std::string{};
+    };
+    const auto suffix = extension(target);
+    return !suffix.empty() && std::any_of(inputs.begin(), inputs.end(), [&](const auto& input) {
+        return extension(input) == suffix;
+    });
+}
+
 // An input needs review under "don't change anything else" unless the
 // user also asked to edit it. Collect both roles before deciding.
 std::set<std::string> readOnlyInputs(const std::string& text, size_t ban) {
     static const std::regex modify = detail::longTextRegex(
         R"(\b(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?(?:fix|correct|implement|simplify|optimize|clean\s+up|)"
         R"(make\s+(?:it|its|(?:the|this)\s+file)|edit|change|update|rewrite|refactor|modify|)"
-        R"(add|(remove|delete)|replace|rename|format|reformat)\s+(?:only\s+)?)", std::regex::icase);
+        R"(add|(remove|delete|move)|replace|rename|format|reformat)\s+(?:only\s+)?)", std::regex::icase);
     static const std::regex inFile(
         R"((?:(?!(?:and|but|then|so)\b)[\w-]+\s+){1,8}(?:(from)|in|inside|under|within|to)\s+(?:the\s+)?)",
         std::regex::icase);
@@ -1633,7 +1674,7 @@ std::set<std::string> readOnlyInputs(const std::string& text, size_t ban) {
         if (!detail::trim(lastClauseBefore(text, static_cast<size_t>(i->position()))).empty()) continue;
         std::string rest = text.substr(static_cast<size_t>(i->position() + i->length()), 1024);
         if (matchesAtStart(rest, m, inFile)) {
-            // "Remove imports from a.py" edits it. "Add examples from a.py" reads it.
+            // Removing or moving code from a.py edits it. Adding examples from it only reads it.
             if (m[1].matched && !(*i)[1].matched) continue;
             rest = m.suffix().str();
         }
@@ -1659,10 +1700,9 @@ std::set<std::string> readOnlyInputs(const std::string& text, size_t ban) {
     static const std::regex saveAs(R"((?:save|write|export|output|store)\s+)", std::regex::icase);
     // With several inputs, "it" or "only the first" does not authorize changing them all.
     static const std::regex oneInput(
-        R"(\b(?:it|its|this|that|one|first|second|third|last|former|latter|either|only|just|single)\b)",
-        std::regex::icase);
-    static const std::regex separateReport(
-        R"((?:(?:the|a|an|my|your|short|brief|new|separate)\s+){0,3}(?:report|summary|log|notes?|changelog)\b(?![./\\]))",
+        R"(\b(?:it|its|this|one|first|second|third|last|former|latter|either|single)\b)"
+        R"(|\bthat\b(?=\s*(?:$|[.,;!?])|\s+(?:file|module|script|document|input|source)\b))"
+        R"(|\b(?:only|just)\b(?!\s+(?:(?:the|any|all)\s+)?(?:bugs?|errors?|issues?|problems?|typos?)\b))",
         std::regex::icase);
     for (std::sregex_iterator i(text.begin(), text.end(), source), end; i != end; ++i) {
         const auto from = static_cast<size_t>(i->position() + i->length());
@@ -1694,8 +1734,7 @@ std::set<std::string> readOnlyInputs(const std::string& text, size_t ban) {
                         const auto targets = pathsNamedIn(next);
                         if (targets.empty()) continue;
                         if (matchesAtStart(next, m, saveAs)) {
-                            const auto what = m.suffix().str();
-                            if (!matchesAtStart(what, m, separateReport)) output = targets.front();
+                            if (savesEditedCopy(m.suffix().str(), targets.front(), names)) output = targets.front();
                         }
                         break;
                     }
