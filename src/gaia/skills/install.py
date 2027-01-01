@@ -609,6 +609,10 @@ def _gate_tier(
                 "in your agent's own process, with your agent's access, the first "
                 "time the skill loads."
             )
+            if source_dir is not None and (source_dir / "scripts").is_dir():
+                code_warning += (
+                    " It also ships scripts/, which can run with your agent's access."
+                )
         elif source_dir is not None and _ships_code(skill, source_dir):
             shipped_parts = []
             if (source_dir / SKILL_TOOLS_FILENAME).is_file():

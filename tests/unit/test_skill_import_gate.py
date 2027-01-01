@@ -246,6 +246,19 @@ def test_undeclared_tools_file_refusal_reports_tools_py(tmp_path, manager):
         assert "instruction-only" not in message
 
 
+def test_declared_tools_and_scripts_refusal_reports_both(tmp_path, manager):
+    source = _skill_dir(tmp_path / "src", name="both", with_tools=True)
+    (source / "scripts").mkdir()
+    (source / "scripts" / "run.py").write_text("print('hi')\n", encoding="utf-8")
+
+    with pytest.raises(SkillInstallError) as exc_info:
+        import_bundle(source, origin=str(source), manager=manager)
+    for message in (str(exc_info.value), exc_info.value.app_message):
+        assert "tools.py" in message
+        assert "scripts/" in message
+        assert "ships no code" not in message
+
+
 def test_instruction_only_import_needs_no_opt_in(run, tmp_path, manager):
     source = _skill_dir(tmp_path / "src", permissions=("network:read",))
     rc, _, err = run(str(source))
