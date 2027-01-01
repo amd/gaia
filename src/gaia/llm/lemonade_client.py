@@ -2008,7 +2008,12 @@ _SYSTEM_INFO_CACHE: Dict[str, Any] = {}
 _CAPACITY_LOCK = threading.Lock()
 
 
-def _system_info(url: str) -> Dict[str, Any]:
+def _key_arg(api_key: Optional[str]) -> Dict[str, str]:
+    """``api_key=`` for a helper below, only when the caller was given one."""
+    return {"api_key": api_key} if api_key else {}
+
+
+def _system_info(url: str, api_key: Optional[str] = None) -> Dict[str, Any]:
     """Lemonade's ``/system-info`` at *url*, read once per process.
 
     While Lemonade does not answer, the hardware it last reported, which is not
@@ -2017,15 +2022,15 @@ def _system_info(url: str) -> Dict[str, Any]:
     with _CAPACITY_LOCK:
         if url in _SYSTEM_INFO_CACHE:
             return _SYSTEM_INFO_CACHE[url]
-    client = LemonadeClient(base_url=url, verbose=False)
-    info, live = read_system_info(url, client.get_system_info)
+    client = LemonadeClient(base_url=url, verbose=False, **_key_arg(api_key))
+    info, live = read_system_info(url, client.get_system_info, **_key_arg(api_key))
     if live:
         with _CAPACITY_LOCK:
             _SYSTEM_INFO_CACHE[url] = info
     return info
 
 
-def machine_capacity(base_url: Optional[str] = None):
+def machine_capacity(base_url: Optional[str] = None, api_key: Optional[str] = None):
     """This machine's :class:`~gaia.llm.model_fit.MachineCapacity`, from Lemonade.
 
     Read once per server per process. Raises :class:`LemonadeClientError` when
@@ -2039,7 +2044,7 @@ def machine_capacity(base_url: Optional[str] = None):
     with _CAPACITY_LOCK:
         if url in _CAPACITY_CACHE:
             return _CAPACITY_CACHE[url]
-    capacity = capacity_from_system_info(_system_info(url))
+    capacity = capacity_from_system_info(_system_info(url, **_key_arg(api_key)))
     with _CAPACITY_LOCK:
         if url in _SYSTEM_INFO_CACHE:
             _CAPACITY_CACHE[url] = capacity
@@ -2066,15 +2071,18 @@ def _is_local_url(url: str) -> bool:
     return host in ("localhost", "::1", "0.0.0.0") or host.startswith("127.")
 
 
-def _free_memory_for(url: str, model_id: str):
+def _free_memory_for(url: str, model_id: str, api_key: Optional[str] = None):
     """:func:`_free_memory_snapshot` on the pool *model_id* loads into: the
     system RAM the OS reports free for an NPU model, else the GPU's."""
     if not runs_on_npu(model_id):
-        return _free_memory_snapshot(url)
+        return _free_memory_snapshot(url, **_key_arg(api_key))
     from gaia.llm.model_fit import npu_free_memory, read_os_memory
 
-    _, resident = _free_memory_snapshot(url)
-    return npu_free_memory(_system_info(url), read_os_memory()), resident
+    _, resident = _free_memory_snapshot(url, **_key_arg(api_key))
+    return (
+        npu_free_memory(_system_info(url, **_key_arg(api_key)), read_os_memory()),
+        resident,
+    )
 
 
 class _Resident(dict):
@@ -2087,7 +2095,7 @@ class _Resident(dict):
     free_without_npu_chat: Any = None
 
 
-def _free_memory_snapshot(url: str):
+def _free_memory_snapshot(url: str, api_key: Optional[str] = None):
     """``(FreeMemory or None, {loaded model: ctx})`` for the Lemonade at *url*.
 
     Raises :class:`LemonadeClientError` when Lemonade does not answer and
@@ -2099,8 +2107,9 @@ def _free_memory_snapshot(url: str):
     from gaia.llm.model_fit import free_memory, read_os_memory
 
     os_memory = read_os_memory()
-    free = free_memory(_system_info(url), os_memory)
-    health = LemonadeClient(base_url=url, verbose=False).health_check(timeout=10)
+    free = free_memory(_system_info(url, **_key_arg(api_key)), os_memory)
+    client = LemonadeClient(base_url=url, verbose=False, **_key_arg(api_key))
+    health = client.health_check(timeout=10)
     resident = _Resident()
     chat = []
     for entry in health.get("all_models_loaded") or []:
@@ -2119,7 +2128,7 @@ def _free_memory_snapshot(url: str):
         if npu_gb and free is not None:
             room = os_memory.commit_room_gb
             resident.free_without_npu_chat = free_memory(
-                _system_info(url),
+                _system_info(url, **_key_arg(api_key)),
                 dataclasses.replace(
                     os_memory,
                     ram_available_gb=os_memory.ram_available_gb + npu_gb,
@@ -2176,7 +2185,12 @@ def _with_own_memory(free, resident, requirement: "ModelRequirement"):
     )
 
 
-def free_memory_verdict(url: str, requirement: "ModelRequirement", window: int):
+def free_memory_verdict(
+    url: str,
+    requirement: "ModelRequirement",
+    window: int,
+    api_key: Optional[str] = None,
+):
     """Whether *requirement*'s model, at a *window*-token context, fits the
     memory free now on the Lemonade at *url*.
 
@@ -2185,7 +2199,9 @@ def free_memory_verdict(url: str, requirement: "ModelRequirement", window: int):
     that pool. Raises like :func:`_free_memory_snapshot`.
     """
     return _verdict_for(
-        *_free_memory_for(url, requirement.model_id), requirement, window
+        *_free_memory_for(url, requirement.model_id, **_key_arg(api_key)),
+        requirement,
+        window,
     )
 
 
@@ -2300,6 +2316,7 @@ def fit_ctx_to_free_memory(
     base_url: Optional[str] = None,
     *,
     keep_resident: bool = True,
+    api_key: Optional[str] = None,
 ) -> int:
     """*ctx*, shrunk to the largest window the memory free right now holds.
 
@@ -2338,7 +2355,9 @@ def fit_ctx_to_free_memory(
             return _FITTED_CTX_CACHE[key]
     log = get_logger(__name__)
     try:
-        free, resident = _free_memory_for(url, requirement.model_id)
+        free, resident = _free_memory_for(
+            url, requirement.model_id, **_key_arg(api_key)
+        )
     except (LemonadeClientError, ModelFitError) as e:
         # Not a guess: the load re-reads free memory and refuses if it cannot.
         log.warning(
@@ -2533,7 +2552,11 @@ def context_for_capacity(requirement: "ModelRequirement", capacity) -> int:
     )
 
 
-def _model_ctx_size(requirement: "ModelRequirement", base_url: Optional[str]) -> int:
+def _model_ctx_size(
+    requirement: "ModelRequirement",
+    base_url: Optional[str],
+    api_key: Optional[str] = None,
+) -> int:
     """``context_for_capacity`` on this machine, reading its capacity from Lemonade.
 
     A server that cannot report its memory gets the model's registered floor,
@@ -2544,7 +2567,7 @@ def _model_ctx_size(requirement: "ModelRequirement", base_url: Optional[str]) ->
     from gaia.llm.model_fit import ModelFitError
 
     try:
-        capacity = machine_capacity(base_url)
+        capacity = machine_capacity(base_url, **_key_arg(api_key))
     except (LemonadeClientError, ModelFitError) as e:
         get_logger(__name__).warning(
             "Cannot read this machine's memory from Lemonade (%s); loading %s at "
@@ -2557,7 +2580,9 @@ def _model_ctx_size(requirement: "ModelRequirement", base_url: Optional[str]) ->
     return context_for_capacity(requirement, capacity)
 
 
-def _chosen_ctx_size(model: str, base_url: Optional[str]) -> Optional[int]:
+def _chosen_ctx_size(
+    model: str, base_url: Optional[str], api_key: Optional[str] = None
+) -> Optional[int]:
     """The window the user chose for *model* in Settings, checked against this PC.
 
     Raises :class:`LemonadeClientError` when the saved size no longer fits.
@@ -2580,7 +2605,7 @@ def _chosen_ctx_size(model: str, base_url: Optional[str]) -> Optional[int]:
             raise LemonadeClientError(str(e)) from e
         return tokens
     try:
-        capacity = machine_capacity(base_url)
+        capacity = machine_capacity(base_url, **_key_arg(api_key))
     except (LemonadeClientError, ModelFitError) as e:
         raise LemonadeClientError(
             f"GAIA can't read this PC's memory ({e}), so it can't check that the "
@@ -2618,6 +2643,7 @@ def resolve_ctx_size(
     base_url: Optional[str] = None,
     *,
     keep_resident: bool = True,
+    api_key: Optional[str] = None,
 ) -> int:
     """Resolve the requested local window for startup and subsequent reloads.
 
@@ -2641,7 +2667,9 @@ def resolve_ctx_size(
         requirement = find_model_requirement(model)
         # GAIA_CTX_SIZE (applied below) wins, so it can rescue a size that no longer fits.
         pinned = bool(os.environ.get("GAIA_CTX_SIZE", "").strip())
-        chosen = None if pinned else _chosen_ctx_size(model, base_url)
+        chosen = (
+            None if pinned else _chosen_ctx_size(model, base_url, **_key_arg(api_key))
+        )
         inputs: Dict[str, Any] = {}
         if chosen is not None:
             # The user's pick is not shrunk to free memory; the load refuses instead.
@@ -2649,9 +2677,9 @@ def resolve_ctx_size(
         elif requirement is not None:
             from gaia.llm.context_choice import cap_below_floor, context_cap
 
-            sized = _model_ctx_size(requirement, base_url)
+            sized = _model_ctx_size(requirement, base_url, **_key_arg(api_key))
             ctx = fit_ctx_to_free_memory(
-                model, sized, base_url, keep_resident=keep_resident
+                model, sized, base_url, keep_resident=keep_resident, **_key_arg(api_key)
             )
             how = "sized to this PC's memory, then to memory free now"
             cap = context_cap()
@@ -6714,6 +6742,9 @@ class LemonadeClient:
     _gaia_lemonade_home: Optional[Path] = None
     _gaia_daemon_dir: Optional[Path] = None
 
+    #: The key the caller passed in, for helpers that build their own client.
+    given_api_key: Optional[str] = None
+
     def __init__(
         self,
         model: Optional[str] = None,
@@ -6781,6 +6812,7 @@ class LemonadeClient:
         self._announced_non_streaming: set = set()
         self.keep_alive = keep_alive
         self._log_file = None
+        self.given_api_key = api_key
         self.api_key = resolve_lemonade_api_key(api_key, base_url=self.base_url)
         # GAIA's own server gets a new key, and a new port if its last one was
         # taken, each time the daemon (re)starts it. A client aimed at it --
@@ -11905,7 +11937,10 @@ class LemonadeClient:
             return
 
         expected_ctx = resolve_ctx_size(
-            model=model, base_url=self.base_url, keep_resident=not resize
+            model=model,
+            base_url=self.base_url,
+            keep_resident=not resize,
+            **_key_arg(self.given_api_key),
         )
 
         # Pre-flight probe (#2053): skip a redundant /load when the model is
@@ -11993,7 +12028,9 @@ class LemonadeClient:
                     ):
                         # Another process grew the load; history sizes from this window.
                         expected_ctx = resolve_ctx_size(
-                            model=model, base_url=self.base_url
+                            model=model,
+                            base_url=self.base_url,
+                            **_key_arg(self.given_api_key),
                         )
                     if loaded_ctx >= expected_ctx and not force:
                         self.log.debug(
@@ -12184,7 +12221,12 @@ class LemonadeClient:
 
         window = ctx_size or requirement.min_ctx_size
         try:
-            verdict = free_memory_verdict(self.base_url, requirement, window)
+            verdict = free_memory_verdict(
+                self.base_url,
+                requirement,
+                window,
+                self.given_api_key,
+            )
         except ModelFitError as e:
             raise LemonadeClientError(
                 f"Cannot tell whether {model_name} fits in memory, so it was not "

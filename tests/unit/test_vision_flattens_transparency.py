@@ -267,6 +267,17 @@ def test_the_lemonade_provider_sends_a_transparent_png_on_white(vlm):
     _assert_flattened(_sent_image(vlm.client.chat_completions)[1])
 
 
+def test_the_lemonade_provider_reads_images_with_its_api_key(vlm):
+    from gaia.llm.providers.lemonade import LemonadeProvider
+
+    provider = LemonadeProvider.__new__(LemonadeProvider)
+    provider._backend = MagicMock(base_url=BASE_URL, given_api_key="secret")
+    with patch("gaia.llm.vlm_client.VLMClient", return_value=vlm) as client:
+        provider.vision([_transparent_text_png()], "What text?")
+
+    client.assert_called_once_with(base_url=BASE_URL, api_key="secret")
+
+
 def test_the_claude_provider_sends_a_transparent_png_on_white():
     from gaia.llm.providers.claude import ClaudeProvider
 

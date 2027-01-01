@@ -1627,7 +1627,9 @@ class LemonadeProvider(LLMClient):
         # Delegate to VLMClient
         from ..vlm_client import VLMClient
 
-        vlm = VLMClient(base_url=self._backend.base_url)
+        vlm = VLMClient(
+            base_url=self._backend.base_url, api_key=self._backend.given_api_key
+        )
         return vlm.extract_from_image(images[0], prompt=prompt)
 
     def generate_image(self, prompt: str, **kwargs) -> dict:
