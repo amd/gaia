@@ -224,7 +224,7 @@ completes.
 <Note>
   **Prefer the CLI?** The whole flow works headless without opening the
   Agent UI — `gaia connectors configure google --client-id … --client-secret …`
-  then `gaia connectors connect google`. See the [Email guide's
+  then `gaia connectors connect google --grant-agent installed:gaia`. See the [Email guide's
   setup](/guides/email#setup) for the exact commands.
 </Note>
 
@@ -236,7 +236,7 @@ To authorize from your local desktop browser:
 
 1. Run connect with an explicit callback port:
    ```bash
-   gaia connectors connect google --callback-port 8085
+   gaia connectors connect google --grant-agent installed:gaia --callback-port 8085
    ```
 2. Forward the chosen callback port from your local machine:
    ```bash

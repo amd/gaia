@@ -1986,13 +1986,13 @@ gaia connectors <subcommand> [OPTIONS]
 
 <CodeGroup>
 ```bash Authorize Google
-gaia connectors connect google
+gaia connectors connect google --grant-agent installed:gaia
 ```
 
 ```bash Authorize Google over SSH (remote or headless)
 # Forward port 8085 from your local browser to the remote host:
 # ssh -L 8085:127.0.0.1:8085 user@remote
-gaia connectors connect google --callback-port 8085
+gaia connectors connect google --grant-agent installed:gaia --callback-port 8085
 ```
 
 ```bash Authorize Microsoft Personal (device code, no app registration)
