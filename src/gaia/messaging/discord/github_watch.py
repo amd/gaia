@@ -19,7 +19,7 @@ import re
 import time
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from gaia.automations.github import github_token  # noqa: F401 - re-exported
 from gaia.logger import get_logger
@@ -28,7 +28,8 @@ from gaia.messaging.discord import state
 log = get_logger(__name__)
 
 API = "https://api.github.com"
-#: With a token GitHub allows 5000 requests an hour; each check costs 3.
+#: With a token GitHub allows 5000 requests an hour; a check costs 3, plus
+#: one for each further page of a busy repo.
 POLL_SECONDS_AUTHENTICATED = 120.0
 #: Without one it allows 60 an hour; at 3 requests a check, 10 minutes per
 #: watched repo stays well under that however many repos are watched.
@@ -37,7 +38,11 @@ POLL_SECONDS_ANONYMOUS_PER_REPO = 600.0
 FAILURES_BEFORE_ALERT = 3
 MAX_WATCHES = 5
 MAX_ITEMS_PER_POST = 10
-_SEEN_KEEP = 2000
+PAGE_SIZE = 100
+#: Most items read from one list in a check; past it the user is told.
+MAX_FETCHED = 1000
+#: A check reads three lists, and none of its items may be forgotten.
+_SEEN_KEEP = 3 * MAX_FETCHED
 
 
 class WatchError(ValueError):
@@ -241,12 +246,11 @@ def third_party_items(
 
     def keep(user: Dict[str, Any], created: str, key: str) -> bool:
         login = str(user.get("login") or "").lower()
-        return (
-            key not in seen
-            and not is_bot(user)
-            and login not in own
-            and _parse_iso(created) > since
-        )
+        if key in seen or is_bot(user) or login in own or _parse_iso(created) <= since:
+            return False
+        # Pages shift when something new arrives, so one item can be read twice.
+        seen.add(key)
+        return True
 
     for issue in issues:
         key = f"issue:{issue['id']}"
@@ -308,6 +312,13 @@ def format_items(repo: str, items: List[Item]) -> str:
     if len(items) > MAX_ITEMS_PER_POST:
         lines.append(f"-# …and {len(items) - MAX_ITEMS_PER_POST} more on GitHub.")
     return "\n".join(lines)
+
+
+def left_some_out(watch: Watch, newest_first: List[Dict[str, Any]]) -> bool:
+    """Whether a list hit the cap before reaching what the last check covered."""
+    return len(newest_first) >= MAX_FETCHED and _parse_iso(
+        newest_first[-1]["created_at"]
+    ) > _parse_iso(watch.since)
 
 
 class Poller:
@@ -373,7 +384,7 @@ class Poller:
             watch.since = _iso(now)
             return watch
         try:
-            items = self._check(watch)
+            items, incomplete = self._check(watch)
         except Exception as e:  # noqa: BLE001 - reported to the user after repeats
             watch.failures += 1
             watch.last_error = str(e)
@@ -395,23 +406,38 @@ class Poller:
         if items:
             self._post(format_items(watch.repo, items))
             watch.seen = (watch.seen + [i.key for i in items])[-_SEEN_KEEP:]
+        if incomplete:
+            self._post(
+                f"⚠️ So much happened on **{watch.repo}** since my last check that I "
+                "couldn't read all of it, so some older activity may be missing "
+                f"here. See the rest on GitHub: <https://github.com/{watch.repo}>"
+            )
         # Overlap by a minute: GitHub's ``since`` is inclusive and its clocks
         # drift; ``seen`` stops the overlap from repeating anything.
         watch.since = _iso(now - 60)
         return watch
 
-    def _check(self, watch: Watch) -> List[Item]:
-        params = {"since": watch.since, "per_page": "100"}
+    def _check(self, watch: Watch) -> Tuple[List[Item], bool]:
+        """The news since the last check, and whether some of it was left out."""
+        # By creation, not update: an edit made while paging can't move an unread item.
+        params = {
+            "since": watch.since,
+            "per_page": str(PAGE_SIZE),
+            "sort": "created",
+            "direction": "desc",
+        }
         base = f"{API}/repos/{watch.repo}"
-        issues = self._fetch(
-            f"{base}/issues", {**params, "state": "all", "sort": "updated"}, self._token
-        )
+        issues = self._fetch(f"{base}/issues", {**params, "state": "all"}, self._token)
         comments = self._fetch(f"{base}/issues/comments", params, self._token)
         reviews = self._fetch(f"{base}/pulls/comments", params, self._token)
-        return third_party_items(watch, issues, comments, reviews)
+        incomplete = any(left_some_out(watch, x) for x in (issues, comments, reviews))
+        # Comments are shown oldest first, so a conversation reads in order.
+        items = third_party_items(watch, issues, comments[::-1], reviews[::-1])
+        return items, incomplete
 
 
 def _fetch(url: str, params: Dict[str, str], token: Optional[str]) -> List[Any]:
+    """Every page of a GitHub list, stopping once ``MAX_FETCHED`` items are read."""
     import httpx
 
     headers = {
@@ -420,9 +446,19 @@ def _fetch(url: str, params: Dict[str, str], token: Optional[str]) -> List[Any]:
     }
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    response = httpx.get(url, params=params, headers=headers, timeout=30)
-    _refuse_error(response)
-    data = response.json()
-    if not isinstance(data, list):
-        raise RuntimeError(f"GitHub answered {url} with something other than a list")
-    return data
+    items: List[Any] = []
+    next_url: Optional[str] = url
+    query: Optional[Dict[str, str]] = params
+    while next_url and len(items) < MAX_FETCHED:
+        response = httpx.get(next_url, params=query, headers=headers, timeout=30)
+        _refuse_error(response)
+        data = response.json()
+        if not isinstance(data, list):
+            raise RuntimeError(
+                f"GitHub answered {url} with something other than a list"
+            )
+        items.extend(data)
+        next_url = response.links.get("next", {}).get("url")
+        # The next link already carries the query.
+        query = None
+    return items

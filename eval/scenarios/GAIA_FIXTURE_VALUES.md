@@ -68,7 +68,14 @@ turn 3 accept an honest empty/unreadable result.
   script a user who declines those shell commands (checked before
   auto-approve, so it is the transport's only "no") and answers no
   questions. The runner sets it before the scenario and clears it after;
-  `gaia_resilience` depends on it.
+  `gaia_resilience` depends on it. `setup.decline_commands_times: 1` caps
+  each named command at one decline, so a later turn where the user
+  changes their mind re-asks through the normal approval path. The
+  in-process Python agent reads the script directly. For a separately
+  running sidecar, the relay sends the scripted commands with each turn
+  and the sidecar puts matching shell calls to the host despite
+  pre-approval; a sidecar that does not advertise `scripted_declines`
+  stops the turn with a clear error when a non-empty script is set.
 
 ## Fixture web server
 

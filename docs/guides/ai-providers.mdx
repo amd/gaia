@@ -163,8 +163,9 @@ grows with memory exactly as Qwen3.6's does, from 65,536 up to 131,072.
 **Reasoning effort.** gpt-oss always reasons. When starting `gaiacpp`,
 choose `low`, `medium` or `high` with the `--effort` option or the
 `GAIA_REASONING_EFFORT` environment variable. For example, use `--effort high`
-for a complex plan. The desktop app has no thinking level selector for
-gpt-oss. If you leave the level unset, the local server chooses. See
+for a complex plan. When Lemonade reports native levels for a loaded model,
+you can also select one in **Settings → Models**. The server chooses the
+level when no preference is set. See
 [the native launch options](/cpp/gaia-agent#choosing-the-model-endpoint).
 
 ### Add a model from Hugging Face
@@ -319,13 +320,19 @@ The form asks for:
 - **Name** — shown on the provider's tab, for example `Venice`.
 - **API address** — the API's base URL, which must start with `https://`, for
   example `https://api.venice.ai/api/v1`.
-- **API key** — kept in your OS credential store, like a Fireworks key.
+- **API key** — kept in your OS credential store, like a Fireworks key. Leave it
+  blank if Lemonade already has a key for this provider: one set as
+  `LEMONADE_<NAME>_API_KEY` where Lemonade runs (`LEMONADE_MISTRAL_API_KEY` for
+  Mistral), or one another app gave it.
 - **Key header** (optional) — most APIs take `Authorization` with the prefix
   `Bearer `; change these only if the provider's docs say so.
 
 GAIA registers the provider with Lemonade and connects with the key. It is kept
 only if the key lists the provider's chat models; otherwise nothing is saved and
-the error says what the provider answered. The provider then gets its own tab:
+the error says what the provider answered. A failed add leaves a provider or key
+Lemonade already had as it was. If Lemonade already has the provider registered at
+a different address, GAIA refuses, so the key Lemonade has for it stays with that
+address; enter that address, or pick another name. The provider then gets its own tab:
 pick a model there and chat runs on it. The tab names the address chat history
 is sent to, and **Remove provider** forgets the address and key (a chat on one of
 its models goes back to your previous model).

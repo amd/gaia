@@ -508,22 +508,17 @@ std::int64_t AutomationStore::parseInterval(const std::string& text) {
     return *secs;
 }
 
-double AutomationStore::parseWhen(const std::string& raw, double nowEpoch) {
-    static const char* kExamples = "like 10m, in 2 hours, 17:30, 5pm, tomorrow 9am or 2026-12-01T09:00";
-    static const std::regex kDayLast(R"(^(.*\S)\s+(today|tomorrow)$)", std::regex::icase);
-    // "6am tomorrow" is "tomorrow 6am".
-    const std::string text = std::regex_replace(gaia::detail::trim(raw), kDayLast, "$2 $1");
-    if (text.empty()) {
-        throw std::invalid_argument(std::string("'' is not a time GAIA can read; say it ") + kExamples + ".");
-    }
+namespace {
 
-    if (const auto secs = parseDurationSeconds(text); secs.has_value()) {
-        if (*secs <= 0 || *secs > kMaxDelaySeconds) {
-            throw std::invalid_argument("'" + text + "' is not within the next year; say it " + kExamples + ".");
-        }
-        return nowEpoch + static_cast<double>(*secs);
-    }
+constexpr const char* kWhenExamples = "like 10m, in 2 hours, 17:30, 5pm, tomorrow 9am or 2026-12-01T09:00";
 
+struct LocalClock {
+    std::string day;
+    int hour;
+    int minute;
+};
+
+std::optional<LocalClock> parseLocalClock(const std::string& text) {
     static const std::regex kClockRe(
         R"(^(?:at\s+)?(today|tomorrow)?\s*(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$)", std::regex::icase);
     std::smatch clock;
@@ -534,14 +529,37 @@ double AutomationStore::parseWhen(const std::string& raw, double nowEpoch) {
         const std::string ampm = gaia::detail::lowerAscii(clock[4].str());
         if (!ampm.empty()) {
             if (hour < 1 || hour > 12) {
-                throw std::invalid_argument("'" + text + "' is not a time; say it " + kExamples + ".");
+                throw std::invalid_argument("'" + text + "' is not a time; say it " + kWhenExamples + ".");
             }
             hour = (hour % 12) + (ampm == "pm" ? 12 : 0);
         }
         if (hour > 23 || minute > 59) {
-            throw std::invalid_argument("'" + text + "' is not a time; say it " + kExamples + ".");
+            throw std::invalid_argument("'" + text + "' is not a time; say it " + kWhenExamples + ".");
         }
+        return LocalClock{day, hour, minute};
+    }
+    return std::nullopt;
+}
 
+}  // namespace
+
+double AutomationStore::parseWhen(const std::string& raw, double nowEpoch) {
+    static const std::regex kDayLast(R"(^(.*\S)\s+(today|tomorrow)$)", std::regex::icase);
+    // "6am tomorrow" is "tomorrow 6am".
+    const std::string text = std::regex_replace(gaia::detail::trim(raw), kDayLast, "$2 $1");
+    if (text.empty()) {
+        throw std::invalid_argument(std::string("'' is not a time GAIA can read; say it ") + kWhenExamples + ".");
+    }
+
+    if (const auto secs = parseDurationSeconds(text); secs.has_value()) {
+        if (*secs <= 0 || *secs > kMaxDelaySeconds) {
+            throw std::invalid_argument("'" + text + "' is not within the next year; say it " + kWhenExamples + ".");
+        }
+        return nowEpoch + static_cast<double>(*secs);
+    }
+
+    if (const auto clock = parseLocalClock(text)) {
+        const auto& [day, hour, minute] = *clock;
         std::tm wall = toLocalTm(static_cast<std::time_t>(std::floor(nowEpoch)));
         wall.tm_hour = hour;
         wall.tm_min = minute;
@@ -580,7 +598,7 @@ double AutomationStore::parseWhen(const std::string& raw, double nowEpoch) {
         const int minute = std::stoi(iso[5].str());
         const int second = iso[6].matched ? std::stoi(iso[6].str()) : 0;
         if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) {
-            throw std::invalid_argument("'" + text + "' is not a time GAIA can read; say it " + kExamples + ".");
+            throw std::invalid_argument("'" + text + "' is not a time GAIA can read; say it " + kWhenExamples + ".");
         }
 
         std::tm tm{};
@@ -598,7 +616,7 @@ double AutomationStore::parseWhen(const std::string& raw, double nowEpoch) {
             const std::time_t t = std::mktime(&check);
             if (t == static_cast<std::time_t>(-1) || check.tm_year != tm.tm_year || check.tm_mon != tm.tm_mon ||
                 check.tm_mday != tm.tm_mday) {
-                throw std::invalid_argument("'" + text + "' is not a time GAIA can read; say it " + kExamples + ".");
+                throw std::invalid_argument("'" + text + "' is not a time GAIA can read; say it " + kWhenExamples + ".");
             }
             moment = static_cast<double>(t);
         } else {
@@ -606,7 +624,7 @@ double AutomationStore::parseWhen(const std::string& raw, double nowEpoch) {
             const std::time_t utc = utcTmToTimeT(&check);
             if (utc == static_cast<std::time_t>(-1) || check.tm_year != tm.tm_year || check.tm_mon != tm.tm_mon ||
                 check.tm_mday != tm.tm_mday) {
-                throw std::invalid_argument("'" + text + "' is not a time GAIA can read; say it " + kExamples + ".");
+                throw std::invalid_argument("'" + text + "' is not a time GAIA can read; say it " + kWhenExamples + ".");
             }
             const std::string tz = iso[7].str();
             int offsetSeconds = 0;
@@ -615,7 +633,7 @@ double AutomationStore::parseWhen(const std::string& raw, double nowEpoch) {
                 const int tzH = std::stoi(tz.substr(1, 2));
                 const int tzM = std::stoi(tz.substr(tz.size() - 2));
                 if (tzH > 23 || tzM > 59) {
-                    throw std::invalid_argument("'" + text + "' is not a time GAIA can read; say it " + kExamples +
+                    throw std::invalid_argument("'" + text + "' is not a time GAIA can read; say it " + kWhenExamples +
                                                 ".");
                 }
                 offsetSeconds = sign * (tzH * 3600 + tzM * 60);
@@ -632,7 +650,7 @@ double AutomationStore::parseWhen(const std::string& raw, double nowEpoch) {
         return moment;
     }
 
-    throw std::invalid_argument("'" + text + "' is not a time GAIA can read; say it " + kExamples + ".");
+    throw std::invalid_argument("'" + text + "' is not a time GAIA can read; say it " + kWhenExamples + ".");
 }
 
 std::string AutomationStore::parseQuiet(const std::string& raw) {
@@ -1507,6 +1525,54 @@ std::vector<Automation> AutomationStore::list() const {
 
 namespace {
 
+// Only suggest a date for one weekday with a clock time. A range of
+// days, a duration or an explicit date already has different semantics.
+// This is advice for a rejected request, never a schedule or an approval.
+std::string nextDateHint(const std::string& days, const std::string& at, double now) {
+    static const std::regex single(
+        R"(^(?:mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)$)",
+        std::regex::icase);
+    if (!std::regex_match(days, single)) return {};
+    const auto clock = parseLocalClock(at);
+    if (!clock || !clock->day.empty()) return {};
+
+    const double next = AutomationStore::onAllowedDay(now, 86400, AutomationStore::parseDays(days));
+    auto wall = toLocalTm(static_cast<std::time_t>(std::floor(next)));
+    const int weekday = wall.tm_wday;
+    // A spring-forward gap has no valid local instant. At a fall-back
+    // fold both daylight and standard time can produce this same clock
+    // reading. Ask before advancing a week or choosing either instant.
+    const auto resolve = [&]() -> std::optional<std::time_t> {
+        wall.tm_hour = clock->hour;
+        wall.tm_min = clock->minute;
+        wall.tm_sec = 0;
+        wall.tm_isdst = -1;
+        const auto when = std::mktime(&wall);
+        if (when == static_cast<std::time_t>(-1) || wall.tm_wday != weekday ||
+            wall.tm_hour != clock->hour || wall.tm_min != clock->minute) return {};
+        auto other = wall;
+        other.tm_isdst = wall.tm_isdst > 0 ? 0 : 1;
+        const auto alternative = std::mktime(&other);
+        if (alternative != static_cast<std::time_t>(-1) && alternative != when) {
+            const auto roundTrip = toLocalTm(alternative);
+            if (roundTrip.tm_year == wall.tm_year && roundTrip.tm_yday == wall.tm_yday &&
+                roundTrip.tm_hour == wall.tm_hour && roundTrip.tm_min == wall.tm_min) return {};
+        }
+        return when;
+    };
+    auto when = resolve();
+    if (when && static_cast<double>(*when) <= now) {
+        wall.tm_mday += 7;
+        when = resolve();
+    }
+    if (!when || static_cast<double>(*when) <= now) return "Check the local time with the user before choosing a date. ";
+    char stamp[32];
+    if (!std::strftime(stamp, sizeof(stamp), "%Y-%m-%dT%H:%M", &wall)) {
+        throw std::invalid_argument("Cannot format the local date for this reminder.");
+    }
+    return std::string("If the user means the next occurrence only, use at='") + stamp + "'. ";
+}
+
 // A preview may validate the proposed schedule, but only the approved call
 // can run a trigger check or write a reminder. Recompute relative times then.
 Automation proposedAutomation(const AutomationStore::CreateRequest& req, double now) {
@@ -1521,6 +1587,29 @@ Automation proposedAutomation(const AutomationStore::CreateRequest& req, double 
 
     if (name.empty()) {
         throw std::invalid_argument("name is empty; give it a short name.");
+    }
+    // A day name can mean a specific date or a recurring schedule.
+    // Dropping the day but keeping a bare clock time can fire too early.
+    constexpr const char* oneTimeText =
+        "For a one-time reminder, keep 'name', omit 'days' and 'every'. Put the requested local date and time "
+        "in 'at' (YYYY-MM-DDTHH:MM) and the message in 'say'. ";
+    constexpr const char* repeatText =
+        "Leave out 'say' and pass 'prompt'. For a reminder, use 'Reply only: ' followed by the message.";
+    if (every.empty() && !days.empty()) {
+        const auto date = nextDateHint(days, at, now);
+        if (!date.empty()) {
+            // A single named day is not a request for a weekly reminder.
+            // End with the one-time repair so the retry keeps the date.
+            throw std::invalid_argument(
+                std::string("'days' requires 'every'. For a repeat, the user must ask for repetition "
+                            "(for example, 'every Friday'). Only then keep the days and time, use the "
+                            "requested interval ('1d' for once per selected day). ") +
+                repeatText + " A day and time alone mean one date. Do not add a repeat. " + oneTimeText + date);
+        }
+        throw std::invalid_argument(
+            std::string("'days' requires 'every'. ") + oneTimeText +
+            "For a repeat, keep the days and time. To run once on each selected day, add every='1d'. "
+            "For other intervals use the requested interval. " + repeatText);
     }
     if (every.empty() && at.empty()) {
         throw std::invalid_argument(
@@ -1541,10 +1630,6 @@ Automation proposedAutomation(const AutomationStore::CreateRequest& req, double 
         if (prompt.empty() && say.empty()) {
             throw std::invalid_argument("A reminder needs its message: put what the user will read in 'say'.");
         }
-        if (!days.empty()) {
-            throw std::invalid_argument("'days' needs a repeat: add every='1d' to run on those days, or leave out "
-                                        "'days' for a one-time reminder.");
-        }
         item.kind = kKindReminder;
         item.prompt = prompt;
         item.say = say;
@@ -1553,10 +1638,10 @@ Automation proposedAutomation(const AutomationStore::CreateRequest& req, double 
     } else {
         const std::int64_t seconds = AutomationStore::parseInterval(every);
         if (!say.empty()) {
-            throw std::invalid_argument("'say' is for a one-time reminder (pass 'at' without 'every').");
+            throw std::invalid_argument(std::string("For a repeat, keep 'every'. ") + repeatText);
         }
         if (prompt.empty()) {
-            throw std::invalid_argument("prompt is empty; say what GAIA should do.");
+            throw std::invalid_argument(std::string("A repeat needs a prompt. ") + repeatText);
         }
         if (!check.empty() && req.alert) {
             throw std::invalid_argument("Use 'check' or 'alert', not both.");
@@ -1879,20 +1964,23 @@ void AutomationStore::registerTools(ToolRegistry& registry) {
     ToolInfo createTool;
     createTool.name = "create_automation";
     createTool.description =
-        "Set a reminder, or a repeating summary, alert or trigger, that GAIA runs on its own. A one-time reminder "
-        "takes name, at and say. A repeating one takes name, every and prompt.";
+        "Set a reminder, summary, alert or trigger. One time needs name, at, say. Repeats need name, every, prompt.";
     createTool.parameters = {
         {"name", ToolParamType::STRING, true, "Short name in the user's words, e.g. 'Call Sam'."},
         {"at", ToolParamType::STRING, false,
          "When, e.g. '10m', '5pm', 'tomorrow 9am' or '2026-12-01T09:00'. With every: the time of day."},
-        {"every", ToolParamType::STRING, false, "Repeat interval, at least '5m', e.g. '6h' or '1d'."},
-        {"say", ToolParamType::STRING, false, "The message the user will read, in their words. One-time reminders only."},
-        {"prompt", ToolParamType::STRING, false, "Self-contained instructions GAIA carries out when it runs."},
+        {"every", ToolParamType::STRING, false,
+         "Interval of '5m' or more, e.g. '2h'. Use '1d' for once a day."},
+        {"say", ToolParamType::STRING, false,
+         "One-time message in the user's words. For repeats omit say and use prompt."},
+        {"prompt", ToolParamType::STRING, false,
+         "Required with every. Self-contained instructions for GAIA."},
         {"alert", ToolParamType::BOOLEAN, false, "With every: true to stay silent unless something needs attention."},
         {"check", ToolParamType::STRING, false,
          "With every: a read-only GitHub/CI command; GAIA acts only when its output changes."},
         {"quiet", ToolParamType::STRING, false, "With every: stay silent '22:00-07:00'."},
-        {"days", ToolParamType::STRING, false, "Days a repeat runs, e.g. 'mon-fri' or 'mon,wed'."},
+        {"days", ToolParamType::STRING, false,
+         "Once each weekday uses \"every\":\"1d\", \"days\":\"mon-fri\" and prompt. Also accepts 'mon,wed'."},
     };
     createTool.validateArgs = [params = createTool.parameters](const std::string&, const json& args) -> json {
         json checked = checkedAutomationArgs(params, args);

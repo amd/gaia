@@ -158,7 +158,9 @@ TEST(GaiaVoiceTest, TheFlagshipPromptCarriesTheVoiceInEveryRequest) {
     Workdir w;
     bench::MockLlmServer mock;
     mock.pushResponse(answer("The sky is blue because air scatters blue light the most."));
-    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.promptSize = "full";
+    GaiaAgent agent(cfg, optionsFor(w));
 
     EXPECT_NE(agent.systemPrompt().find(gaiaVoicePrompt(false)), std::string::npos);
     agent.processQuery("why is the sky blue?");
@@ -207,7 +209,9 @@ TEST(GaiaVoiceTest, TheSkillRuleAppearsOnceTheSkillToolsDo) {
     mock.pushResponse(answer("Hello."));
     GaiaAgent::Options o = optionsFor(w);
     o.skills = true;
-    GaiaAgent agent(cfgFor(mock), o);
+    AgentConfig cfg = cfgFor(mock);
+    cfg.promptSize = "full";
+    GaiaAgent agent(cfg, o);
     agent.processQuery("hello");
 
     const auto bodies = mock.receivedBodies();

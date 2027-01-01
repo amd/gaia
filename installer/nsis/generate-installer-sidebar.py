@@ -27,7 +27,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 # Run as a script, so the shared art module one folder up is put on the path.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from brand_art import vertical_gradient  # noqa: E402  pylint: disable=wrong-import-position
+from brand_art import logo, vertical_gradient  # noqa: E402  pylint: disable=wrong-import-position
 
 # ---- Dimensions ---------------------------------------------------------
 
@@ -42,46 +42,14 @@ GLOW_COLOR = (70, 80, 130)                # cool purple-blue glow
 TITLE_COLOR = (232, 232, 240)             # --text-primary
 SUBTITLE_COLOR = (152, 152, 176)          # --text-secondary
 TAGLINE_COLOR = (133, 133, 160)           # --text-muted
-ACCENT_COLOR = (237, 28, 36)              # --amd-red
+ACCENT_COLOR = (217, 183, 124)            # brass
 WORDMARK_COLOR = (120, 120, 145)          # muted brand mark
 
 
 # ---- Paths --------------------------------------------------------------
 
-# Robot app icon — extracted from the generated .icns file. We re-extract
-# on demand so this generator works from a clean checkout.
 SCRIPT_DIR = Path(__file__).parent
-ICNS_SOURCE = (SCRIPT_DIR / ".." / "macos" / "icon.icns").resolve()
 OUTPUT = SCRIPT_DIR / "installer-sidebar.bmp"
-
-
-def _extract_app_icon() -> Image.Image:
-    """Return the 256×256 variant of the app icon with alpha intact.
-
-    Uses ``iconutil`` to unpack the ``.icns`` into a temp iconset. The
-    256 size is the sweet spot: large enough to downscale cleanly to
-    128×128 on the sidebar without blurriness, small enough to keep
-    this script fast.
-    """
-    import subprocess
-    import tempfile
-
-    with tempfile.TemporaryDirectory() as td:
-        iconset = Path(td) / "icon.iconset"
-        subprocess.run(
-            ["iconutil", "-c", "iconset", str(ICNS_SOURCE), "-o", str(iconset)],
-            check=True,
-            capture_output=True,
-        )
-        candidates = [
-            iconset / "icon_256x256.png",
-            iconset / "icon_128x128@2x.png",
-            iconset / "icon_512x512.png",
-        ]
-        for candidate in candidates:
-            if candidate.exists():
-                return Image.open(candidate).convert("RGBA")
-    raise FileNotFoundError(f"no suitable PNG found in {ICNS_SOURCE}")
 
 
 # ---- Background ---------------------------------------------------------
@@ -145,25 +113,28 @@ def _radial_glow(
 
 
 def _load_font(size: int, *, bold: bool = False, mono: bool = False):
-    mac_bold = [
+    bold_faces = [
         "/System/Library/Fonts/Helvetica.ttc",
         "/Library/Fonts/Helvetica.ttc",
+        "C:/Windows/Fonts/arialbd.ttf",
     ]
-    mac_regular = [
+    regular_faces = [
         "/System/Library/Fonts/Helvetica.ttc",
         "/Library/Fonts/Helvetica.ttc",
         "/System/Library/Fonts/SFNS.ttf",
+        "C:/Windows/Fonts/arial.ttf",
     ]
-    mac_mono = [
+    mono_faces = [
         "/System/Library/Fonts/Menlo.ttc",
         "/System/Library/Fonts/Monaco.ttf",
+        "C:/Windows/Fonts/consola.ttf",
     ]
-    paths = mac_mono if mono else (mac_bold if bold else mac_regular)
+    paths = mono_faces if mono else (bold_faces if bold else regular_faces)
     for path in paths:
         if Path(path).exists():
             try:
                 font = ImageFont.truetype(path, size=size)
-                if bold:
+                if bold and path.endswith(".ttc"):
                     # Helvetica.ttc contains multiple faces; index 1 is bold.
                     try:
                         return ImageFont.truetype(path, size=size, index=1)
@@ -172,7 +143,10 @@ def _load_font(size: int, *, bold: bool = False, mono: bool = False):
                 return font
             except OSError:
                 continue
-    return ImageFont.load_default()
+    raise FileNotFoundError(
+        f"none of these fonts is installed: {', '.join(paths)}. Run this on macOS "
+        "or Windows, or add this machine's font to the list."
+    )
 
 
 # ---- Main ---------------------------------------------------------------
@@ -185,13 +159,10 @@ def main() -> None:
     base = Image.alpha_composite(base, _grain_overlay(base.size))
 
     # ── Icon composition ──────────────────────────────────────────────
-    icon = _extract_app_icon()
-    # Scale to a tasteful sidebar size. 110px reads as the focal point
-    # without overwhelming the narrow 164px width.
-    icon_size = 110
-    icon = icon.resize((icon_size, icon_size), Image.LANCZOS)
+    icon_size = 128
+    icon = logo(icon_size)
     icon_cx = WIDTH // 2
-    icon_cy = 90
+    icon_cy = 88
     icon_pos = (icon_cx - icon_size // 2, icon_cy - icon_size // 2)
 
     # Soft glow behind the icon.
@@ -237,7 +208,7 @@ def main() -> None:
         fill=SUBTITLE_COLOR,
     )
 
-    # AMD red accent line — a thin horizontal rule below the subtitle.
+    # Accent line: a thin horizontal rule below the subtitle.
     accent_y = sub_y + 24
     accent_w = 24
     accent_x0 = (WIDTH - accent_w) // 2

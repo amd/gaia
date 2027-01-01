@@ -209,7 +209,7 @@ whose sidecar mode runs under the GAIA daemon.
 | `GAIA_CONFIG_DIR` | library, gaiacpp | - | GAIA's settings folder (`config.json`, `project_trust.json`). Setting it alone leaves agent memory, the daemon and GAIA's own Lemonade Server in their usual locations. Set `GAIA_HOME` to move them too |
 | `GAIA_CONFIG_FILE` | library | `$GAIA_CONFIG_DIR/config.json`, else `$GAIA_HOME/config.json` | GAIA's `config.json`, read for the model picked in GAIA |
 | `GAIA_CONFIRM_TIMEOUT_MS` | gaiacpp | `600000` (10 minutes) | Daemon sidecar: how long an approval card waits before its call is refused. `--stdio` waits 15 minutes |
-| `GAIA_CONTEXT_EVICTION` | library | `auto` | Evict old tool results from a request past half the loaded window: `off`, `on`, or `auto` (on for a local model; an online model with very cheap cached input waits until the window is full). Read at each turn's start |
+| `GAIA_CONTEXT_EVICTION` | library | `auto` | Evict old tool results from a request past half the loaded window (more on a small one): `off`, `on`, or `auto` (on for a local model; an online model with very cheap cached input waits until the window is full). Read at each turn's start |
 | `GAIA_CONTEXT_SIZE` | library, gaiacpp | gaiacpp `32768`, library `16384` | Context window in tokens, as `--ctx-size` |
 | `GAIA_COPY_TEXT` | gaiacpp | - | Internal to the clipboard writer on Linux and macOS. The agent sets it only for the approved copy command. Setting it in your shell has no effect |
 | `GAIA_CPP_BASE_URL` | library, gaiacpp | - | **Deprecated:** the old name of `GAIA_BASE_URL`, read when that is unset. Prints a warning |
@@ -227,7 +227,7 @@ whose sidecar mode runs under the GAIA daemon.
 | `GAIA_EVAL_MAILBOX` | gaiacpp | - | Evaluation only. Path to an offline mailbox fixture for read access checks and email tools |
 | `GAIA_EVICT_KEEP` | library | `3` | Steps back whose tool results stay whole while they fit a quarter of the window |
 | `GAIA_EVICT_MIN_BATCH` | library | 15% of the window | Tokens the evictable results must add up to before they go, in one batch |
-| `GAIA_EVICT_THRESHOLD` | library | Half the window | Prompt tokens past which old tool results are evicted |
+| `GAIA_EVICT_THRESHOLD` | library | Half the window, or the instructions and tools plus a quarter of the window if that is more | Prompt tokens past which old tool results are evicted |
 | `GAIA_FAST` | gaiacpp | off | `1` starts a short conversational session with shell, CLI setup and optional search tools |
 | `GAIA_FEATURE_TIER` | gaiacpp | `auto` | Tool tier (`auto`, `full`, `compact`), as `--feature-tier` |
 | `GAIA_FINAL_CHECK` | gaiacpp | `1` | `0` takes a `-p` run's first answer as given, as `--no-final-check` |

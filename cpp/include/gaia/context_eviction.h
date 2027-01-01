@@ -19,6 +19,8 @@ namespace gaia {
 
 /// Start evicting once the measured prompt passes this share of the window.
 inline constexpr double kEvictThresholdFraction = 0.5;
+/// ...and holds at least this share of it beyond the instructions and tools, which clearing can't shrink.
+inline constexpr double kEvictWorkFraction = 0.25;
 /// Evict only when the batch frees this share: a cache break must pay for itself. The same
 /// share at every window, as in Python: at 16K a bigger batch plus the keep budget leaves
 /// almost no room for message overhead next to the small-model load and the reply reserve.
@@ -69,15 +71,18 @@ public:
     ContextEvictor(int keepSteps, long thresholdTokens, long minBatchTokens);
 
     /// The indices of the results to evict at the head of `step`, oldest first, or none.
-    /// `liveTokens` is the last measured prompt; `window` the loaded window in tokens.
-    std::vector<size_t> select(const std::vector<Message>& messages, int step, long liveTokens, int window);
+    /// `liveTokens` is the last measured prompt; `window` the loaded window in tokens; `fixedTokens` the
+    /// part of the prompt no clearing can shrink. An explicit threshold is used as given.
+    std::vector<size_t> select(const std::vector<Message>& messages, int step, long liveTokens, int window,
+                               long fixedTokens = 0);
 
     /// For a model whose cached input is too cheap to clear early: the results to evict so a request of
     /// `requestTokens` fits `roomTokens`, oldest first, or none while it fits. Clears down to half the
     /// room, so the prompt cache breaks seldom. The newest step's results go only when nothing else is
-    /// enough, and its last one never does.
+    /// enough, and its last one never does. With a `windowTokens`, a request that still fits that window
+    /// is left alone unless the batch is worth a cache break.
     std::vector<size_t> selectToFit(const std::vector<Message>& messages, int step, long requestTokens,
-                                    long roomTokens);
+                                    long roomTokens, int windowTokens = 0);
 
 private:
     struct Live {

@@ -49,7 +49,7 @@ func gateError(m ChatModel) string {
 var worksOnGaiacpp = map[string]bool{
 	"/help": true, "/clear": true, "/memory": true, "/full-access": true, "/setup": true,
 	"/connectors": true, "/models": true, "/gpu": true, "/slack": true, "/discord": true,
-	"/automations": true, "/model": true, "/mode": true, "/provider": true, "/gateway": true, "/cost": true,
+	"/automations": true, "/model": true, "/sampling": true, "/mode": true, "/provider": true, "/gateway": true, "/cost": true,
 	"/copy": true, "/copy all": true, "/read-aloud": true, "/voice": true, "/agent": true,
 	"/agents": true, "/developer": true, "/update": true, "/quit": true, "/research": true, "/features": true, "/retention": true, "/image": true,
 	"/skills": true, "/context": true,
@@ -68,8 +68,8 @@ func TestEveryCommandIsDecidedForBothAgents(t *testing.T) {
 		}
 
 		py := pythonChat(t)
-		if !py.availableCommandSet()[c.Name] {
-			t.Errorf("%s is missing from the Python agent's palette and /help", c.Name)
+		if py.availableCommandSet()[c.Name] != (c.Name != samplingCommand) {
+			t.Errorf("%s has the wrong visibility in the Python agent's palette and /help", c.Name)
 		}
 
 		cpp := gaiacppChat(t)

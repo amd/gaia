@@ -21,6 +21,7 @@
 #include "long_option.h"
 #include "path_utils.h"
 #include "share_lookups.h"
+#include "shell_words.h"
 #include "text_util.h"
 
 namespace fs = std::filesystem;
@@ -1687,9 +1688,11 @@ private:
 
     // Words of a program GAIA has no rule for: checked where they look like paths, and code is searched for them.
     void looseOperands(const std::vector<Field>& fields, size_t from, const State& st) {
+        const std::string program = from > 0 && !fields[from - 1].unknown ? fields[from - 1].text() : "";
         for (size_t i = from; i < fields.size(); ++i) {
             if (fields[i].unknown) continue;
             const std::string t = fields[i].text();
+            if (gaia::detail::gitBashSwitch(program, t)) continue;
             if (isOption(fields[i])) {
                 const size_t eq = t.find('=');
                 if (eq != std::string::npos && eq + 1 < t.size()) pathIfLikely(t.substr(eq + 1), st, PathUse::PossibleMention);

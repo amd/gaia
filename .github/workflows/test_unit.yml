@@ -62,6 +62,7 @@ on:
       - 'cpp/include/gaia/mcp_registry.h'
       - 'cpp/tests/fixtures/thinking_probes.json'
       - 'cpp/tests/chaos/chaos_gaiacpp.py'
+      - 'cpp/tests/chaos/corner_gaiacpp.py'
       # test_gen_cpp_doc_tables.py scans the shipped C++ and checks the docs it generates.
       - 'cpp/src/**'
       - 'cpp/include/**'
@@ -69,6 +70,7 @@ on:
       - 'cpp/examples/**'
       - 'cpp/README.md'
       - 'docs/cpp/gaia-agent.mdx'
+      - 'docs/cpp/gaiacpp-features.mdx'
       - 'docs/cpp/gaiacpp-reference.mdx'
       - 'docs/cpp/integration.mdx'
       # Hub agent code, skills and component manifests that tests/unit imports or reads.
@@ -182,6 +184,7 @@ on:
       - 'cpp/include/gaia/mcp_registry.h'
       - 'cpp/tests/fixtures/thinking_probes.json'
       - 'cpp/tests/chaos/chaos_gaiacpp.py'
+      - 'cpp/tests/chaos/corner_gaiacpp.py'
       # test_gen_cpp_doc_tables.py scans the shipped C++ and checks the docs it generates.
       - 'cpp/src/**'
       - 'cpp/include/**'
@@ -189,6 +192,7 @@ on:
       - 'cpp/examples/**'
       - 'cpp/README.md'
       - 'docs/cpp/gaia-agent.mdx'
+      - 'docs/cpp/gaiacpp-features.mdx'
       - 'docs/cpp/gaiacpp-reference.mdx'
       - 'docs/cpp/integration.mdx'
       # Hub agent code, skills and component manifests that tests/unit imports or reads.

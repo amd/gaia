@@ -19,7 +19,7 @@ var (
 		"hybrid_cheap_model", "hybrid_strong_model", "hybrid_classifier_model",
 	}
 	retiredProfileKeys  = []string{"run_profiles", "remote_profiles"}
-	retiredPerModelKeys = []string{"context_sizes", "thinking_levels"}
+	retiredPerModelKeys = []string{"context_sizes", "thinking_levels", "chat_sampling"}
 )
 
 // MoveRetiredModels points saved choices of a model its provider is removing at

@@ -34,6 +34,18 @@ description: Walk through a production incident postmortem. Use when the user me
 1. Establish the timeline.
 """
 
+
+@pytest.mark.parametrize(
+    "value", ["null", "false", "1.3", "'1.2'", "v1.2.3", "'>=1.2.3'", "''"]
+)
+def test_minimum_core_must_be_an_explicit_semver(value):
+    raw = BARE.replace(
+        "\n---\n", f"\nmetadata:\n  gaia:\n    min_gaia_version: {value}\n---\n"
+    )
+    with pytest.raises(SkillValidationError, match="min_gaia_version"):
+        parse_skill(raw)
+
+
 FULL = """---
 name: web-search
 description: Search the web via the Brave Search API.
@@ -41,6 +53,7 @@ license: MIT
 version: 1.0.0
 metadata:
   gaia:
+    min_gaia_version: 0.28.2
     security_tier: verified
     permissions:
       - network:read:*.brave.com
@@ -160,6 +173,7 @@ def test_bare_skill_does_not_gain_a_gaia_block_on_write():
 def test_gaia_fields_parse_into_typed_metadata():
     skill = parse_skill(FULL)
     assert skill.security_tier == "verified"
+    assert skill.gaia.min_gaia_version == "0.28.2"
     assert skill.gaia.permissions == ["network:read:*.brave.com"]
     assert skill.gaia.requirements.python == ">=3.10"
     assert skill.gaia.requirements.env_vars == ["BRAVE_API_KEY"]

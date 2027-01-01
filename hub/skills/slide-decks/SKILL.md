@@ -5,6 +5,7 @@ license: MIT
 version: 1.0.5
 metadata:
   gaia:
+    min_gaia_version: 0.28.3
     security_tier: community
     permissions:
       - program:run:soffice

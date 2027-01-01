@@ -59,8 +59,7 @@ def _real_pip_run_pip(python_exe):
 
     def run_pip(args):
         subprocess.run(
-            # No cache: with the home redirected, pip's lands in the checkout.
-            [python_exe, "-m", "pip", "install", "--no-cache-dir", *args],
+            [python_exe, "-m", "pip", "install", *args],
             check=True,
             capture_output=True,
             text=True,

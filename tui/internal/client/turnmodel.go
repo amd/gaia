@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/amd/gaia/tui/internal/catalog"
+	"github.com/amd/gaia/tui/internal/lemonade"
 )
 
 // modelSwitchContract is the flagship contract from which a turn's `model`
@@ -94,4 +95,30 @@ func (s *SSEClient) SetTurnModel(model string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.model = model
+}
+
+// The daemon request goes directly to the sidecar, bypassing Agent UI's
+// Python relay. Read each turn so a reset or model switch takes effect now.
+func (s *SSEClient) turnSampling(peer peerContract, model string) (map[string]any, string, error) {
+	if s.agentID != modelSwitchAgentID {
+		return nil, "", nil
+	}
+	// An empty model leaves the choice to the sidecar, which may retain
+	// a different model than either default_model or last_model.
+	if model == "" || lemonade.IsCloudID(model) {
+		return nil, "", nil
+	}
+	values, err := lemonade.ReadSampling(model)
+	if err != nil || len(values) == 0 {
+		return nil, "", err
+	}
+	if remote, err := lemonade.IsAddedCloudID(model); err != nil || remote {
+		return nil, "", err
+	}
+	effort, _ := values["reasoning_effort"].(string)
+	delete(values, "reasoning_effort")
+	if (effort != "" && !peer.supportsEffort) || (len(values) > 0 && !peer.supportsSampling) {
+		return nil, "", fmt.Errorf("the agent cannot apply settings for %s. Update GAIA or use /sampling reset", model)
+	}
+	return values, effort, nil
 }

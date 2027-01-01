@@ -51,10 +51,10 @@ func TestTheFirstFrameIsTheSplash(t *testing.T) {
 	if !strings.Contains(frame, "G A I A") {
 		t.Errorf("the first frame does not carry the wordmark:\n%s", frame)
 	}
-	// One signature row of the mascot, so a banner that silently stopped
+	// One signature row of the logo, so a banner that silently stopped
 	// rendering the art fails here rather than passing on the wordmark alone.
-	if !strings.Contains(frame, "+#############*=") {
-		t.Errorf("the first frame does not carry the mascot:\n%s", frame)
+	if !strings.Contains(frame, "▀██████▄             ▄") {
+		t.Errorf("the first frame does not carry the logo:\n%s", frame)
 	}
 	if !strings.Contains(frame, brand.TaglineText) {
 		t.Errorf("the first frame does not carry the tagline:\n%s", frame)

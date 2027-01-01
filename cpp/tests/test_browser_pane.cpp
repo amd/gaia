@@ -2534,7 +2534,7 @@ TEST(BrowserPaneLoginHandoffTest, WaitForLoginDefaultReturnsImmediatelyAndPasses
 
     const auto startForcedWait = std::chrono::steady_clock::now();
     const gaia::json forcedWaitRes = reg.executeTool(
-        "browser_wait_for_login", {{"reason", "Sign in to Example"}, {"wait", true}});
+        "browser_wait_for_login", {{"reason", "Sign in to Example"}});
     const auto forcedWaitMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                                   std::chrono::steady_clock::now() - startForcedWait).count();
 
@@ -4019,7 +4019,8 @@ TEST(BrowserPaneFrozenPageTest, OpeningTheSameAddressGetsAFrozenPageBackAndSaysT
 
     rig.frozen = true;
     for (const char* tool : {"browser_snapshot", "browser_find"}) {
-        const auto read = rig.run(tool, {{"text", "x"}});
+        const auto read =
+            rig.run(tool, tool == std::string("browser_find") ? gaia::json{{"text", "x"}} : gaia::json::object());
         EXPECT_NE(read.value("error", "").find("The page isn't responding."), std::string::npos) << tool << read.dump();
     }
     const auto opened = rig.run("browser_open", page);

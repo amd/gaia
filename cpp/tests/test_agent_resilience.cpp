@@ -1117,6 +1117,7 @@ TEST(AgentResilience, ARestoreWithNoRoomToTrimReportsTheFailureWithoutServerJson
     const json r = agent.processQuery("go");
     EXPECT_EQ(r["status"], "error");
     EXPECT_NE(r["result"].get<std::string>().find("could not restore the context window"), std::string::npos);
+    EXPECT_FALSE(r.value("context_full", false)) << "a failed restore does not prove the message is too large";
     EXPECT_EQ(r.dump().find("private backend detail"), std::string::npos);
     EXPECT_EQ(mock.requestCount(), 1);
     EXPECT_EQ(mock.loadRequestCount(), 1);
@@ -1155,6 +1156,7 @@ TEST(AgentResilience, ASharedWindowFilledByAnotherChatNeverReloadsTheModel) {
             agent.initForTest();
             const json r = agent.processQuery("go");
             EXPECT_EQ(r["status"], recovers ? "success" : "error") << r.dump();
+            EXPECT_FALSE(r.contains("context_full")) << r.dump();
             EXPECT_EQ(mock.loadRequestCount(), 0);
             EXPECT_EQ(mock.unloadRequestCount(), 0);
             EXPECT_EQ(agent.executed, (std::vector<std::string>{"big"}));
@@ -1984,6 +1986,41 @@ std::string thoughtToTheLimit() {
                 delta({{"reasoning_content", " and then some"}}, "length")});
 }
 }  // namespace
+
+// A saved trace shows why the model did what it did, and nothing kept for it goes back to the model.
+TEST(AgentStreaming, TheReplyTraceHoldsEachCallsReasoningOnlyWhenAskedFor) {
+    for (const bool trace : {true, false}) {
+        for (const bool inlineThought : {true, false}) {
+            SCOPED_TRACE(std::to_string(trace) + std::to_string(inlineThought));
+            bench::MockLlmServer mock;
+            mock.enableSseStreaming(true);
+            mock.pushSseStream(inlineThought
+                                   ? sse({delta({{"content", "<think>Weigh the plums</think>Four."}}, "stop")})
+                                   : sse({delta({{"reasoning_content", "Weigh the "}}),
+                                          delta({{"reasoning_content", "plums"}}), delta({{"content", "Four."}}, "stop")}));
+            AgentConfig cfg = cfgFor(mock);
+            cfg.streaming = true;
+            ResilienceAgent agent(cfg);
+            agent.initForTest();
+            agent.setTraceReplies(trace);
+            const json r = agent.processQuery("How many plums?");
+            EXPECT_EQ(r["result"], "Four.") << r.dump();
+            EXPECT_EQ(r.dump().find("Weigh the plums"), std::string::npos) << "not in the result or telemetry";
+            if (!trace) {
+                EXPECT_TRUE(agent.replyTrace().empty());
+                continue;
+            }
+            ASSERT_EQ(agent.replyTrace().size(), 1u);
+            const json& call = agent.replyTrace()[0];
+            EXPECT_NE(call["reasoning"].get<std::string>().find("Weigh the plums"), std::string::npos);
+            EXPECT_EQ(call["reply"], "Four.");
+            EXPECT_EQ(call["finish_reason"], "stop");
+            agent.processQuery("And pears?");
+            EXPECT_EQ(mock.receivedBodies().back().find("Weigh the plums"), std::string::npos);
+            EXPECT_EQ(agent.replyTrace().size(), 1u) << "each turn starts its own trace";
+        }
+    }
+}
 
 // Issue #10937: the same request, thought through the same way, ends the same way; once more with
 // extended reasoning off answers in seconds. One retry, and the user sees it happen.
@@ -2844,17 +2881,72 @@ TEST(AgentResilience, ContextOverflowKeepsTrimmingUntilTheRequestFits) {
 
 TEST(AgentResilience, AnOverflowNothingCanTrimSaysWhatToDo) {
     bench::MockLlmServer mock;
-    mock.pushResponse(R"({"error":{"message":"request exceeds the available context size"}})", 400);
+    mock.pushResponse(R"({"error":{"message":"request exceeds the available context size","detail":"private backend detail"}})", 400);
     ResilienceAgent agent(cfgFor(mock));
     agent.initForTest();
     json r = agent.processQuery("go");
     EXPECT_EQ(r["status"], "error");
     const std::string result = r["result"].get<std::string>();
+    EXPECT_EQ(result.find("private backend detail"), std::string::npos);
     EXPECT_NE(result.find("no longer fits the model's context window"), std::string::npos) << result;
     EXPECT_NE(result.find("Start a new chat"), std::string::npos) << result;
     EXPECT_EQ(result.find("HTTP 400"), std::string::npos) << result;
     EXPECT_EQ(result.find(R"("error")"), std::string::npos) << result;
     EXPECT_EQ(mock.requestCount(), 1);
+}
+
+namespace {
+/// Answers every request as llama-server does when it needs `needed` tokens of an 8192-token window.
+json overflowTurn(const std::string& request, const std::string& instructions, int needed) {
+    class LongInstructions : public ResilienceAgent {
+    public:
+        LongInstructions(const AgentConfig& cfg, std::string text) : ResilienceAgent(cfg), text_(std::move(text)) {}
+
+    protected:
+        std::string getSystemPrompt() const override { return text_; }
+
+    private:
+        std::string text_;
+    };
+    bench::MockLlmServer mock;
+    const std::string n = std::to_string(needed);
+    mock.pushResponse(json{{"error", {{"code", 400},
+                                      {"type", "exceed_context_size_error"},
+                                      {"message", "request (" + n + " tokens) exceeds the available context size (8192 tokens), try increasing it"},
+                                      {"n_prompt_tokens", needed},
+                                      {"n_ctx", 8192}}}}
+                          .dump(),
+                      400);
+    LongInstructions agent(cfgFor(mock), instructions);
+    agent.initForTest();
+    return agent.processQuery(request);
+}
+}  // namespace
+
+// The server answered, and a new chat would send the same instructions: neither is the way out.
+TEST(AgentResilience, ASetUpLargerThanTheWindowSaysSoWithTheNumbers) {
+    const json r = overflowTurn("Hello", std::string(48000, 'p'), 12175);
+    EXPECT_EQ(r["status"], "error");
+    EXPECT_EQ(r["context_full"], true);
+    EXPECT_EQ(r["failure_log"],
+              "Unable to complete task due to LLM error: the conversation did not fit the context window");
+    const std::string said = r["result"];
+    for (const char* part : {"too small for this set-up", "12,175", "8,192", "fewer tools", "Settings > Models > Agent"}) {
+        EXPECT_NE(said.find(part), std::string::npos) << part << " missing from: " << said;
+    }
+    for (const char* wrong : {"new chat", "LLM error", "did not answer", "fewer or", "--ctx-size", "--allowed-tools"}) {
+        EXPECT_EQ(said.find(wrong), std::string::npos) << said;
+    }
+}
+
+TEST(AgentResilience, AFirstMessageLargerThanTheWindowIsNotToldToStartANewChat) {
+    const json r = overflowTurn(std::string(40000, 'x'), "short", 10400);
+    const std::string said = r["result"];
+    EXPECT_NE(said.find("This message doesn't fit"), std::string::npos) << said;
+    EXPECT_NE(said.find("10,400"), std::string::npos) << said;
+    EXPECT_NE(said.find("Settings > Models > Agent"), std::string::npos) << said;
+    EXPECT_EQ(said.find("--ctx-size"), std::string::npos) << said;
+    EXPECT_EQ(said.find("new chat"), std::string::npos) << said;
 }
 
 TEST(AgentResilience, StepLoggerSeesEachModelAndToolCallAsItHappens) {
@@ -5493,7 +5585,9 @@ protected:
                     argsOf[name] = args;
                     return json{{"status", "ok"}};
                 },
-                {{"timeout_ms", ToolParamType::INTEGER, false, "Deadline in ms"},
+                {{"command", ToolParamType::STRING, false, "Command"},
+                 {"path", ToolParamType::STRING, false, "Folder"},
+                 {"timeout_ms", ToolParamType::INTEGER, false, "Deadline in ms"},
                  {"timeout", ToolParamType::INTEGER, false, "Deadline in seconds"}});
         }
     }
@@ -5565,11 +5659,272 @@ TEST(AgentHeadlessChecks, TheFirstAnswerAfterWorkIsSentBackOnceToBeChecked) {
             EXPECT_NE(ask.find("result itself in the user's requested format"), std::string::npos)
                 << "a reply of only \"it checks out\" would replace the answer: " << ask;
             EXPECT_NE(ask.find("Include all requested detail"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("reply with only ANSWER STANDS"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("write the whole answer again, not only what changed"), std::string::npos) << ask;
         } else {
             EXPECT_EQ(r["result"], "Done.") << "someone watching checks it themselves";
             EXPECT_EQ(bodies.size(), 2u);
         }
     }
+}
+
+// Asked to show two files, the model showed them; "Checked and confirmed" then replaced both.
+TEST(AgentHeadlessChecks, ACheckThatChangesNothingDeliversTheAnswerItChecked) {
+    const std::string answer = "Here are both files:\n\nport = 8080\n\nport = 9090";
+    for (const std::string reply : {"ANSWER STANDS", "**Answer stands.**\n", "ANSWER STANDS \xE2\x9C\x85", R"({"answer": "ANSWER STANDS"})"}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(call("c1", "add", R"({"a":1})"));
+        mock.pushResponse(answerReply(answer));
+        mock.pushResponse(call("c2", "add", R"({"a":2})"));
+        mock.pushResponse(answerReply(reply));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.headless = true;
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        const json r = agent.processQuery("copy the file and show me both");
+        EXPECT_EQ(r["result"], answer) << reply;
+        EXPECT_EQ(r["status"], "success") << r.dump();
+        // A resumed chat must see the answer the user got.
+        EXPECT_EQ(agent.history().back().content, answer) << reply;
+    }
+}
+
+TEST(AgentHeadlessChecks, AFileCheckAloneDoesNotReplaceTheRequestedDetails) {
+    const std::string answer = "first.txt uses port 8080. second.txt uses port 9090.";
+    const std::string correction = "Verified: first.txt uses port 8080. second.txt uses port 8081.";
+    for (const std::string receipt : {"Verified: both files exist.", "Verified: the file exists", "Checked and confirmed",
+                                      "Looks good.", "All good!", "Everything checks out.", "No changes needed.",
+                                      "No corrections are needed.", "Confirmed.", "Verified.", "Both files exist.",
+                                      "Correct.", "Yes.", "I checked both files.", "I have verified all files."}) {
+        for (const std::string& reply : {std::string("ANSWER STANDS"), correction, receipt}) {
+            bench::MockLlmServer mock;
+            mock.pushResponse(call("c1", "add", R"({"a":1})"));
+            mock.pushResponse(answerReply(answer));
+            mock.pushResponse(answerReply(receipt));
+            mock.pushResponse(answerReply(reply));
+            AgentConfig cfg = cfgFor(mock);
+            cfg.headless = true;
+            ResilienceAgent agent(cfg);
+            agent.initForTest();
+            const auto r = agent.processQuery("Show me the port from each file.");
+            const bool repeated = reply == receipt;
+            const std::string expected = repeated ? answer + "\n\nA last check of this answer added: " + receipt
+                                                  : (reply == correction ? correction : answer);
+            EXPECT_EQ(r["result"], expected) << r.dump();
+            EXPECT_EQ(r["status"], repeated ? "incomplete" : "success") << r.dump();
+            EXPECT_EQ(agent.history().back().content, expected);
+            EXPECT_EQ(mock.requestCount(), 4);
+        }
+    }
+}
+
+TEST(AgentHeadlessChecks, ACheckedCompletionDoesNotNeedAnotherCheck) {
+    for (const std::string previous : {"Done.", "Finished!", "Completed.", "Done. Saved both reports."}) {
+        const bool hasDetails = previous == "Done. Saved both reports.";
+        bench::MockLlmServer mock;
+        mock.pushResponse(call("c1", "add", R"({"a":1})"));
+        mock.pushResponse(answerReply(previous));
+        mock.pushResponse(answerReply("Checked."));
+        if (hasDetails) mock.pushResponse(answerReply("ANSWER STANDS"));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.headless = true;
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        const auto r = agent.processQuery("Finish the job.");
+        const std::string expected = hasDetails ? previous : "Checked.";
+        EXPECT_EQ(r["result"], expected) << r.dump();
+        EXPECT_EQ(agent.history().back().content, expected);
+        EXPECT_EQ(r["status"], "success") << r.dump();
+        EXPECT_EQ(mock.requestCount(), hasDetails ? 4 : 3);
+    }
+}
+
+TEST(AgentHeadlessChecks, AShortAnswerCanStillBeTheRequestedCorrection) {
+    for (const std::string request : {"Show whether both files are valid.", "Show whether both files exist.",
+                                      "Show whether both files are valid. Answer in one word.",
+                                      "Show the state of each file. Reply yes or no."}) {
+        const std::string reply = "Yes.";
+        bench::MockLlmServer mock;
+        mock.pushResponse(call("c1", "add", R"({"a":1})"));
+        mock.pushResponse(answerReply("No."));
+        mock.pushResponse(answerReply(reply));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.headless = true;
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        const auto r = agent.processQuery(request);
+        EXPECT_EQ(r["result"], reply) << r;
+        EXPECT_EQ(r["status"], "success");
+        EXPECT_EQ(mock.requestCount(), 3);
+    }
+}
+
+TEST(AgentHeadlessChecks, ADescriptionIsNotARequestForAOneWordAnswer) {
+    for (const std::string request : {"Show the correct port from each file. No extra text.",
+                                      "Show the correct port from each file. No changes."}) {
+        const std::string answer = "first.txt uses port 8080. second.txt uses port 9090.";
+        bench::MockLlmServer mock;
+        mock.pushResponse(call("c1", "add", R"({"a":1})"));
+        mock.pushResponse(answerReply(answer));
+        mock.pushResponse(answerReply("Yes."));
+        mock.pushResponse(answerReply("ANSWER STANDS"));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.headless = true;
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        const auto r = agent.processQuery(request);
+        EXPECT_EQ(r["result"], answer) << r;
+        EXPECT_EQ(r["status"], "success");
+        EXPECT_EQ(mock.requestCount(), 4);
+    }
+}
+
+TEST(AgentHeadlessChecks, AnUnfinishedCheckKeepsTheDetailsAndReportsTheLimitation) {
+    const std::string details = "first.txt uses port 8080. second.txt uses port 9090.";
+    for (bool askedAgain : {false, true}) {
+        for (const std::string note : {"Unable to check anything else.", "I can't verify any further."}) {
+            bench::MockLlmServer mock;
+            mock.pushResponse(call("c1", "add", R"({"a":1})"));
+            mock.pushResponse(answerReply(details));
+            if (askedAgain) mock.pushResponse(answerReply("Looks good."));
+            mock.pushResponse(answerReply(note));
+            AgentConfig cfg = cfgFor(mock);
+            cfg.headless = true;
+            ResilienceAgent agent(cfg);
+            agent.initForTest();
+            const auto r = agent.processQuery("Show me the port from each file.");
+            const auto both = details + "\n\nA last check of this answer added: " + note;
+            EXPECT_EQ(r["result"], both) << r;
+            EXPECT_EQ(r["status"], "incomplete");
+            EXPECT_EQ(agent.history().back().content, both);
+            EXPECT_EQ(mock.requestCount(), askedAgain ? 4 : 3);
+        }
+    }
+}
+
+TEST(AgentHeadlessChecks, ACorrectionAfterTheCheckIsDelivered) {
+    for (const std::string reply : {"The total is 43, not 42.", "My answer stands corrected: 43.",
+                                    "Looks good, except the second port is 8181.", "Confirmed: total is 43.",
+                                    "No.", "Correct.", "Both files are empty.", "Both files exist, but one is blank.",
+                                    "I checked both files. The total is 43.", "Yes, but the total is 43.",
+                                    "Unable to check anything else. The total is wrong.",
+                                    "Verified: only one file exists.", "Verified: the file exists, but it is empty."}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(call("c1", "add", R"({"a":1})"));
+        mock.pushResponse(answerReply("The total is 42."));
+        mock.pushResponse(answerReply(reply));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.headless = true;
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        EXPECT_EQ(agent.processQuery("add them up")["result"], reply);
+    }
+}
+
+// The words with anything beside them may hide a correction, so the model is asked once which it is.
+TEST(AgentHeadlessChecks, AMixedReplyToTheCheckIsAskedAboutOnce) {
+    for (const auto& [mixed, remark] : std::vector<std::pair<std::string, std::string>>{
+             {"The total is 43, not 42.\n\nANSWER STANDS", "The total is 43, not 42."},
+             {"ANSWER STANDS\n\nAll 14 tests pass.", "All 14 tests pass."},
+             {"All checks pass. ANSWER STANDS.", "All checks pass."},
+             {"ANSWER STANDS except the total, which is 43.", "except the total, which is 43."}}) {
+        const std::string both = "The total is 42.\n\nA last check of this answer added: " + remark;
+        for (const auto& [second, expected] : std::vector<std::pair<std::string, std::string>>{
+                 {"The total is 43.", "The total is 43."}, {"ANSWER STANDS", "The total is 42."}, {mixed, both}}) {
+            bench::MockLlmServer mock;
+            mock.pushResponse(call("c1", "add", R"({"a":1})"));
+            mock.pushResponse(answerReply("The total is 42."));
+            mock.pushResponse(answerReply(mixed));
+            mock.pushResponse(answerReply(second));
+            AgentConfig cfg = cfgFor(mock);
+            cfg.headless = true;
+            ResilienceAgent agent(cfg);
+            agent.initForTest();
+            const json r = agent.processQuery("add them up");
+            EXPECT_EQ(r["result"], expected) << mixed << " | " << second;
+            // Still both a verdict and a correction: not a plain success.
+            EXPECT_EQ(r["status"], second == mixed ? "incomplete" : "success") << r.dump();
+            EXPECT_EQ(mock.requestCount(), 4);
+        }
+    }
+}
+
+namespace {
+/// Every "add" changes a file; the workspace note is asked for on request.
+class ChangingAgent : public ResilienceAgent {
+public:
+    using ResilienceAgent::ResilienceAgent;
+    bool suiteNote = false;
+    std::vector<size_t> askedSince;
+    int claimChecks = 0;
+
+protected:
+    bool changedFilesSince(size_t firstCall) const override {
+        const_cast<ChangingAgent*>(this)->askedSince.push_back(firstCall);
+        return turnToolCalls().size() > firstCall;
+    }
+    std::optional<std::string> partialSuiteNote() override {
+        return suiteNote ? std::optional<std::string>("run `cargo test --workspace`") : std::nullopt;
+    }
+    std::optional<std::string> unresolvedClaims(const std::string&) override {
+        ++claimChecks;
+        return std::nullopt;
+    }
+};
+}  // namespace
+
+TEST(AgentHeadlessChecks, AWriteDuringAnUnfinishedCheckDoesNotHideTheLimitation) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "add", R"({"a":1})"));
+    mock.pushResponse(answerReply("Added 5 tests."));
+    mock.pushResponse(call("c2", "add", R"({"a":2})"));
+    mock.pushResponse(answerReply("I can't verify any further."));
+    mock.pushResponse(answerReply("ANSWER STANDS"));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    ChangingAgent agent(cfg);
+    agent.initForTest();
+    const auto r = agent.processQuery("add tests");
+    EXPECT_EQ(r["result"], "Added 5 tests.\n\nA last check of this answer added: I can't verify any further.");
+    EXPECT_EQ(r["status"], "incomplete");
+    EXPECT_EQ(mock.requestCount(), 4);
+    EXPECT_GE(agent.claimChecks, 1);
+    for (const size_t since : agent.askedSince) EXPECT_EQ(since, 1u);
+}
+
+TEST(AgentHeadlessChecks, AnAnswerThatStandsAfterFilesChangedIsAskedAboutOnce) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "add", R"({"a":1})"));
+    mock.pushResponse(answerReply("Added 5 tests."));
+    mock.pushResponse(call("c2", "add", R"({"a":2})"));
+    mock.pushResponse(answerReply("ANSWER STANDS"));
+    mock.pushResponse(answerReply("Added 6 tests."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    ChangingAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("add tests")["result"], "Added 6 tests.");
+    EXPECT_NE(lastUserText(mock.receivedBodies()[4]).find("Files changed after the answer was written"), std::string::npos);
+}
+
+// Two checks in a row, both agreed with: the answer is still as old as when it was written.
+TEST(AgentHeadlessChecks, AnAnswerThatStandsTwiceIsStillCheckedAgainstTheWorkSinceItWasWritten) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "add", R"({"a":1})"));
+    mock.pushResponse(answerReply("Done."));
+    mock.pushResponse(call("c2", "add", R"({"a":2})"));
+    mock.pushResponse(answerReply("ANSWER STANDS"));  // to the workspace note; asked about, since files changed
+    mock.pushResponse(answerReply("ANSWER STANDS"));
+    mock.pushResponse(answerReply("ANSWER STANDS"));  // to the general check, with no new work
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    ChangingAgent agent(cfg);
+    agent.suiteNote = true;
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("fix it")["result"], "Done.");
+    EXPECT_EQ(mock.requestCount(), 6);
+    for (const size_t since : agent.askedSince) EXPECT_EQ(since, 1u);
+    EXPECT_GE(agent.claimChecks, 1);
 }
 
 TEST(AgentHeadlessChecks, AnAnswerWithNoWorkBeforeItIsNotSentBack) {
@@ -5898,22 +6253,29 @@ TEST(AgentHeadlessChecks, ATruncatedFirstAnswerCannotBecomeACompleteAnswer) {
     EXPECT_EQ(mock.requestCount(), 2);
 }
 
-// The check before finishing ran out of steps: the answer it checked stands, and the turn is a
-// finished one, not an incomplete run.
+// At the step limit, keep the checked answer and flag a closing remark that could change it.
 TEST(AgentHeadlessChecks, ACheckThatRunsOutOfRoomLeavesTheCheckedAnswerFinished) {
-    bench::MockLlmServer mock;
-    mock.pushResponse(call("c1", "add", R"({"a":1})"));
-    mock.pushResponse(answerReply("Done: the value is 3."));
-    for (int i = 0; i < 6; ++i) mock.pushResponse(call("k" + std::to_string(i), "add", "{\"a\":" + std::to_string(i + 2) + "}"));
-    mock.pushResponse(answerReply(""));  // the closing ask gets nothing usable
-    AgentConfig cfg = cfgFor(mock);
-    cfg.headless = true;
-    cfg.maxSteps = 8;
-    ResilienceAgent agent(cfg);
-    agent.initForTest();
-    const json r = agent.processQuery("fix it");
-    EXPECT_EQ(r["result"], "Done: the value is 3.") << r.dump();
-    EXPECT_EQ(r["status"], "success") << r.dump();
+    const std::string answer = "first.txt uses port 8080. second.txt uses port 9090.";
+    for (const std::string closing : {"", "ANSWER STANDS", "Verified: both files exist.",
+                                      "ANSWER STANDS\n\nThe second port is 8181."}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(call("c1", "add", R"({"a":1})"));
+        mock.pushResponse(answerReply(answer));
+        for (int i = 0; i < 6; ++i) mock.pushResponse(call("k" + std::to_string(i), "add", "{\"a\":" + std::to_string(i + 2) + "}"));
+        mock.pushResponse(answerReply(closing));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.headless = true;
+        cfg.maxSteps = 8;
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        const json r = agent.processQuery("fix it");
+        const bool simple = closing.empty() || closing == "ANSWER STANDS";
+        const std::string remark = closing.find("8181") != std::string::npos ? "The second port is 8181." : closing;
+        const auto expected = simple ? answer : answer + "\n\nA last check of this answer added: " + remark;
+        EXPECT_EQ(r["result"], expected) << r.dump();
+        EXPECT_EQ(agent.history().back().content, expected);
+        EXPECT_EQ(r["status"], simple ? "success" : "incomplete") << r.dump();
+    }
 }
 
 TEST(AgentHeadlessChecks, ATimeLimitNearlyUpStopsForAClosingAnswer) {

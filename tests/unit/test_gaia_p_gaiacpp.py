@@ -503,6 +503,12 @@ def test_p_passes_gaiacpp_its_own_switches(monkeypatch, gaiacpp, started):
 
 
 _GAIACPP_RUN_SWITCHES = [
+    ["--temperature", "0"],
+    ["--top-p", "0.9"],
+    ["--top-k", "0"],
+    ["--min-p", "0.05"],
+    ["--repeat-penalty", "1.1"],
+    ["--thinking", "off"],
     ["--library-document", "docs/price list.txt"],
     ["--enable-3d-tools"],
     ["--enable-sd-edit-tools"],

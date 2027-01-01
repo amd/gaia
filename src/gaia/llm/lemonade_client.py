@@ -3724,7 +3724,7 @@ def requested_thinking(
     """The thinking mode a request to a local *model_id* runs in.
 
     The caller's ``enable_thinking`` when it set one; else, for a model with that
-    switch, the caller's ``reasoning_effort`` ("off" is off, any other level on);
+    switch, the caller's ``reasoning_effort`` ("off" or "none" is off, other levels on);
     else GAIA's choice for the model (``ModelRequirement.thinking``); else None:
     the template's default. Sampling and the request both read this, so they
     cannot disagree.
@@ -3738,7 +3738,7 @@ def requested_thinking(
     effort = (chat_template_kwargs or {}).get("reasoning_effort")
     if isinstance(effort, str) and effort.strip():
         # Qwen4's template raises when the switch contradicts the effort.
-        return effort.strip().lower() != "off"
+        return effort.strip().lower() not in ("off", "none")
     return mr.thinking
 
 

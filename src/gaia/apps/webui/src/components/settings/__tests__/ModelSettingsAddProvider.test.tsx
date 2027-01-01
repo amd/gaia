@@ -116,7 +116,6 @@ describe('ModelSettings add provider', () => {
         expect(within(card).queryByLabelText('Name')).toBeNull();
         expect(within(card).getByText('https://api.venice.ai/api/v1')).toBeVisible();
         const add = within(card).getByRole('button', { name: /Add and connect/ });
-        expect(add).toBeDisabled();
 
         fireEvent.change(within(card).getByLabelText('API key'), { target: { value: 'vk_test_000' } });
         withProviders(VENICE);
@@ -128,6 +127,33 @@ describe('ModelSettings add provider', () => {
         const venice = await screen.findByRole('region', { name: 'Venice' });
         expect(await within(venice).findByText('Added Venice. Pick one of its models below.')).toBeVisible();
         expect(screen.getByRole('radio', { name: /Venice/ })).toHaveAttribute('aria-checked', 'true');
+    });
+
+    it('sends a blank key, so Lemonade can use the one it has', async () => {
+        const noKey = 'Lemonade has no key for Mistral yet.';
+        mockedProviders.addProvider.mockRejectedValueOnce(new Error(noKey))
+            .mockResolvedValue({ ...VENICE, id: 'mistral', name: 'Mistral', remembered: false, remember_error: null });
+        render(<ModelSettings />);
+        fireEvent.click(await screen.findByRole('radio', { name: /Add provider/ }));
+        const card = await screen.findByRole('region', { name: 'Add a cloud provider' });
+        fireEvent.change(within(card).getByLabelText('Provider'), { target: { value: 'other' } });
+        const add = within(card).getByRole('button', { name: /Add and connect/ });
+        fireEvent.change(within(card).getByLabelText('Name'), { target: { value: 'Mistral' } });
+        expect(add).toBeDisabled();
+        fireEvent.change(within(card).getByLabelText('API address'), { target: { value: 'https://api.mistral.ai/v1' } });
+        expect(within(card).getByLabelText('API key')).toHaveValue('');
+        expect(within(card).getByLabelText('API key')).toHaveAccessibleDescription('Leave it blank if Lemonade already has a key for this provider.');
+        expect(add).toBeEnabled();
+
+        fireEvent.click(add);
+        expect(await within(card).findByText(noKey)).toBeVisible();
+        withProviders({ ...VENICE, id: 'mistral', name: 'Mistral' });
+        fireEvent.click(add);
+        expect(await screen.findByRole('region', { name: 'Mistral' })).toBeInTheDocument();
+        expect(mockedProviders.addProvider).toHaveBeenCalledTimes(2);
+        expect(mockedProviders.addProvider).toHaveBeenLastCalledWith({
+            name: 'Mistral', base_url: 'https://api.mistral.ai/v1', api_key: '',
+        });
     });
 
     it('shows an error from the server and keeps the form filled', async () => {

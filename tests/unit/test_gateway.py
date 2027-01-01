@@ -209,13 +209,14 @@ class TestAuth:
         }
 
     def test_token_is_never_written_to_the_state_file(self, manager, isolated_state):
+        GatewayState(base_url="https://llm.amd.com/v1").save()
         with patch("gaia.llm.gateway.requests.request") as request:
             request.return_value = _response(body={})
             manager.set_token("sk-secret-token")
 
         # The whole design rests on this: GAIA holds no copy of the token.
-        if isolated_state.exists():
-            assert "sk-secret-token" not in isolated_state.read_text()
+        assert isolated_state.exists()
+        assert "sk-secret-token" not in isolated_state.read_text()
 
     def test_state_schema_has_no_field_that_could_hold_a_secret(self, isolated_state):
         GatewayState(base_url="https://x", enabled_models=["amd.a"]).save()

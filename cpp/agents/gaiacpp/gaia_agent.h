@@ -200,6 +200,13 @@ public:
     /// access, --dangerously-skip-permissions). Unset = off.
     void setPreApproval(std::function<bool()> active);
 
+    /// Calls the host must see even while pre-approval is on: while `ask`
+    /// returns true for a call, the registry puts it to the confirm callback
+    /// instead of running it unasked. The sidecar sets it from the eval
+    /// scripted user's commands (#8851); unset asks nothing extra.
+    void setForceAsk(
+        std::function<bool(const ToolInfo& tool, const json& args)> ask);
+
     /// Hosts can switch Full Access between turns independently of tool pre-approval.
     void setSkillFullAccess(std::function<bool()> active) { skillFullAccess_ = std::move(active); }
 
@@ -416,6 +423,11 @@ protected:
     void registerTools() override;
     std::string getSystemPrompt() const override;
     std::string toolCallRule() const override;
+    std::string engineeringRule() const;
+    /// The prompt for a small window or a host with its own style (AgentConfig::shortPrompt).
+    std::string shortSystemPrompt() const;
+    /// The request already carries every listed tool, so a second list in words only adds to the wait.
+    bool listsToolNames(const AgentConfig&) const override { return false; }
     std::string getSystemPromptTail() const override { return systemContext(); }
 
     /// Sends an answer back once when it says a file was saved that doesn't exist.
@@ -836,6 +848,24 @@ private:
     static std::string returnShellInside(const Workspace& ws, ShellSession& session);
     bool memoryOff() const { return options_.memoryOff && options_.memoryOff->load(); }
     bool featureAvailable(const std::string& name) const;
+    struct PromptAccess {
+        bool shell;
+        bool reads;
+        bool lists;
+        bool writes;
+        bool connected;
+        bool queryDocuments;
+        bool analyzeData;
+        bool otherFiles;
+        bool mayChangeFiles() const { return writes || otherFiles; }
+        bool handlesFiles() const { return reads || lists || mayChangeFiles() || queryDocuments || analyzeData; }
+    };
+    PromptAccess promptAccess() const;
+    bool webAvailable() const;
+    std::string memoryBlock() const;
+    /// Whether the browser pane's tools are on, as in a desktop chat.
+    bool hasBrowserPane() const;
+    bool hasFullBrowserPane() const;
     /// `name` as the prompt may give it: a tool the model isn't sent has to be found first.
     std::string toolToUse(const std::string& name) const;
     std::string capabilityNote() const;
@@ -920,6 +950,13 @@ private:
     std::vector<std::string> heldBackTools_;
     std::string turnToolHints_;  // the held-back tools that fit this turn's request, for turnContext()
     std::string toolHints(const std::vector<Message>& priorTurns) const;
+    /// Of those, the ones held back only because the prompt is short.
+    std::set<std::string> smallWindowHeldBack_;
+    /// Holds back all but a small core of tools while the prompt is short, and lists them again when it
+    /// isn't. Changes nothing while the prompt's size stays the same, so the sent list does too.
+    void fitToolListToPromptSize();
+    bool dynamicTools_ = false;
+    bool promptIsShort_ = false;
     static std::string guardTargetKey(const std::filesystem::path& path);
     void noteGuardedRefusal(const std::string& target, const std::filesystem::path& lock);
     std::optional<GuardedRefusal> guardedRefusalFor(const std::string& target) const;

@@ -167,18 +167,18 @@ gaia-cli run gaia        # the same agent, by id
 
 ### 1. Splash
 
-The first frame is GAIA's mascot over the wordmark and tagline, while the readiness
+The first frame is GAIA's logo over the wordmark and tagline, while the readiness
 gate spins up behind it — the launch never opens on a blank terminal:
 
 ```
-  [ GAIA mascot ]
+  [ GAIA logo ]
 
   G A I A    Your local AI agent — by AMD
 
   starting GAIA…
 ```
 
-On a terminal shorter than 32 rows or narrower than about 44 columns, the mascot
+On a terminal shorter than 28 rows or narrower than about 36 columns, the logo
 is dropped and the frame is just the wordmark and tagline on one line.
 
 ### 2. The readiness gate
@@ -804,6 +804,7 @@ the clipboard directly.
 | `/gpu` | Give the GPU more memory so bigger models fit. Offered only on a PC with an integrated GPU |
 | `/memory` | See what the agent has stored about you — read-only, `Esc` to dismiss |
 | `/mode` | Switch where chat runs: `/mode local` or `/mode cloud`. Each mode remembers its own chat model, and switching runs that model through `/model`. Bare `/mode` lists both modes and the model each uses. Cloud moves chat—and reading images when the selected cloud model can read them: it carries the `vision` label in the model catalog or, for a provider you added, the provider's own model list says it accepts images (unless a local `vision_model` is pinned); other cloud models still read images locally, and speech, image creation and documents stay on this PC. The Agent UI's Local/Cloud switch saves the same choice, so the two stay in step. See [Choose where GAIA runs](/guides/agent-ui/control#choose-where-gaia-runs) |
+| `/sampling` | Show the current local model's settings. Use `/sampling levels` to check the loaded model's thinking options. Try `/sampling temperature 0.7`, `/sampling top_p 0.9`, `/sampling top_k 20`, `/sampling min_p 0.05`, `/sampling repeat_penalty 1.1` or `/sampling thinking off`. Thinking accepts on, off or a level the model supports. Use `auto` for a single default or `/sampling reset` for all six. Choices persist across restarts and are shared with Settings → Models and gaiacpp. |
 | `/model` | Switch the flagship agent's live model with `/model <id>`. Bare `/model` lists what you can switch to; it opens the provider picker, which shows only tested models |
 | `/skills` | List installed skills. `/skills add <link>` shows what a GitHub repo, skills.sh page or `.zip` holds and what each skill may do, with a security warning; `/skills add <link> confirm` adds that version (a `confirm` with no preview previews first) (`--allow-code` to include skills that ship scripts). In the default session, where the agent runs behind GAIA's background service, `/skills` lists the skills the chat can run and cannot add one yet: add it in the Agent UI under Settings › Abilities › Skills, then type `/skills` again to see it |
 | `/research <topic>` | Research a topic: GAIA searches the web, reads the sources and writes a report that cites each page it read. `/research-report <topic>` does the same. Bare `/research` switches research mode on, so every message is researched until you type `/research` again or `/clear` (a `/<skill>` command for an installed skill still runs that skill); the header shows `research` while it is on. A message you type while GAIA is still answering steers that answer and is not researched on its own. See [Deep research](/guides/gaia#deep-research) |
@@ -878,7 +879,7 @@ under the answer. It repeats only when the list grows.
 ```
 
 Commands the current agent can't run drop out of `/help` and the `/` palette on
-their own — `/mode`, `/model`, `/skills`, `/research`, `/setup`, `/models`, `/gpu`, `/provider` and `/agent` are flagship-only (`/gpu` only on an integrated-GPU PC), and `/memory`
+their own — `/mode`, `/model`, `/sampling`, `/skills`, `/research`, `/setup`, `/models`, `/gpu`, `/provider` and `/agent` are flagship-only (`/gpu` only on an integrated-GPU PC), and `/memory`
 needs a peer new enough to serve it (see the [memory guide](/guides/memory#terminal-ui-memory)).
 `/agents` is always available.
 
@@ -1006,8 +1007,10 @@ once or `n` to deny it. If you choose `a` for a plain `rm` command, later
 in this session. A line combining a delete with another command has no `a`
 option.
 
-GAIA [refuses to read credential files](/cpp/gaia-agent#where-the-agent-may-work)
-such as `.env`. It gives you no approval card for these reads.
+GAIA [handles sensitive files differently](/cpp/gaia-agent#where-the-agent-may-work).
+It keeps key and token files closed. In a recognized settings file such as `.env`,
+GAIA can list the setting names without showing the values. Listing names does
+not require an approval card. You can still ask GAIA to change or add a setting.
 
 | Key | What it does |
 |---|---|

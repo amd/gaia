@@ -282,11 +282,14 @@ public:
     /// Listing, metadata and content read failures also mark the result incomplete.
     /// When the folder contains the user's home, its branch is searched first.
     /// The walk runs on absolute paths after a WorkingFolderHandoff::release().
+    /// With "largest": true it adds up sizes instead, for at most kDiskUsageTimeLimit: {"folder", "size",
+    /// "files", "largest_folders"/"largest_files": [{"path", "size", "at_least"?}], "note", "incomplete"?}.
     /// On error: {"error": string}
     static ToolInfo fileSearch(std::chrono::milliseconds timeLimit = kFileSearchTimeLimit);
 
     /// How long one file_search may walk before it returns what it found.
     static constexpr std::chrono::milliseconds kFileSearchTimeLimit{60000};
+    static constexpr std::chrono::milliseconds kDiskUsageTimeLimit{20000};
 
     /// The grant family file_write and file_edit share: "always" on one covers the other.
     static constexpr const char* kFileChangeFamily = "file_change";

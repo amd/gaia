@@ -2,9 +2,10 @@
 name: automations
 description: Reminders, alerts, triggers, summaries and the heartbeat — work GAIA does on its own and reports later. "Remind me at 5pm", "alert me if main breaks", "tell me when a good weather window opens", "summarize my inbox every morning", "check in every 30 minutes", "what are you watching?", "pause that", "stop those updates". Use whenever the user wants something done later, repeatedly, or only when something changes, or wants to see or change what is set up.
 license: MIT
-version: 2.2.1
+version: 2.2.2
 metadata:
   gaia:
+    min_gaia_version: 0.28.2
     security_tier: community
     permissions:
       - shell:execute:gaia
@@ -91,6 +92,10 @@ accounts are yours?"). Never guess.
   reviewDecision --jq .reviewDecision`. Write flags and values apart (`-L 5`).
   Anything that could change something, pipes and `--paginate` are refused.
   Adding one runs the check once and prints what it shows: tell the user that.
+  For `ci-status` on a busy repository, sign-in matters: looking past the
+  newest runs can take many GitHub requests, and signed-out use is limited
+  to about 60 requests an hour. Suggest `gh auth login` (or `GITHUB_TOKEN`)
+  for a repo checked every 10 minutes, and say so when the check asks.
 - **Intervals:** what the user said; else `10m` for CI and reviews, `6h` for
   weather and slow news, `30m` for a heartbeat. The shortest is `5m`. Quiet
   hours (`--quiet 22:00-07:00`) hold a run until they end; use them for

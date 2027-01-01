@@ -110,7 +110,9 @@ func (l *liveTUI) run(command string) {
 }
 
 // A legacy name launches gaiacpp, and the palette offers only that engine.
-func TestAgentProgramSwitchEndToEnd(t *testing.T) {
+func startFlagshipProgram(t *testing.T) *liveTUI {
+	t.Helper()
+	t.Setenv("GAIA_MEMORY_DB", filepath.Join(t.TempDir(), "memory.db"))
 	suffix := ""
 	if runtime.GOOS == "windows" {
 		suffix = ".exe"
@@ -174,6 +176,27 @@ func TestAgentProgramSwitchEndToEnd(t *testing.T) {
 	tui.waitFor(map[string]any{"state": map[string]any{"view": control.ViewChat}})
 	tui.waitFor(map[string]any{"contains": "Ask anything"})
 
+	return tui
+}
+
+func TestSamplingCommandEndToEnd(t *testing.T) {
+	tui := startFlagshipProgram(t)
+	tui.say("/sampling temperature 0.7")
+	tui.waitFor(map[string]any{"contains": "Saved temperature = 0.7"})
+	tui.say("/sampling thinking off")
+	tui.waitFor(map[string]any{"contains": "Saved thinking = off"})
+	tui.say("/sampling show")
+	tui.waitFor(map[string]any{"contains": "thinking = off · temperature = 0.7"})
+	tui.shot("sampling")
+	tui.say("/sampling reset")
+	tui.waitFor(map[string]any{"contains": "Restored the default thinking"})
+	tui.say("/sampling show")
+	tui.waitFor(map[string]any{"contains": "thinking = auto · temperature = auto"})
+	tui.shot("sampling-reset")
+}
+
+func TestAgentProgramSwitchEndToEnd(t *testing.T) {
+	tui := startFlagshipProgram(t)
 	tui.run("/agent")
 	tui.waitFor(map[string]any{"contains": "Agent programs"})
 	listing := tui.screen()

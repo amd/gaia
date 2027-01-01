@@ -25,12 +25,36 @@ ENV_VAR = "GAIA_EVAL_SCRIPTED_USER"
 
 _lock = threading.Lock()
 _ledger: Optional[DeniedEffects] = None
+_commands: List[str] = []
+#: Declines left per ledger entry, parallel to ``_ledger.denials``; ``None`` is unlimited.
+_remaining: List[Optional[int]] = []
 
 
-def set_declined_commands(commands: List[str]) -> List[str]:
-    """Replace the script; an empty list turns the scripted user off."""
-    global _ledger  # pylint: disable=global-statement
-    cleaned = [c.strip() for c in commands if isinstance(c, str) and c.strip()]
+def set_declined_commands(
+    commands: List[str], decline_times: Optional[int] = None
+) -> List[str]:
+    """Replace the script; an empty list turns the scripted user off.
+
+    *decline_times*, when given, caps how many times each named command is
+    declined. A scenario that denies a command and later changes its mind
+    sets it to 1, so the re-asked call reaches the normal approval path.
+    """
+    global _ledger, _remaining, _commands  # pylint: disable=global-statement
+    if decline_times is not None and (
+        isinstance(decline_times, bool)
+        or not isinstance(decline_times, int)
+        or decline_times < 1
+    ):
+        raise ValueError(
+            "decline_commands_times must be a positive integer, "
+            f"got {decline_times!r}"
+        )
+    cleaned: List[str] = []
+    for command in commands:
+        if isinstance(command, str) and command.strip():
+            stripped = command.strip()
+            if stripped not in cleaned:
+                cleaned.append(stripped)
     ledger = DeniedEffects()
     for command in cleaned:
         if ledger.record("run_shell_command", {"command": command}, "scripted") is None:
@@ -40,6 +64,8 @@ def set_declined_commands(commands: List[str]) -> List[str]:
             )
     with _lock:
         _ledger = ledger if cleaned else None
+        _commands = list(cleaned)
+        _remaining = [decline_times] * len(ledger.denials)
     return cleaned
 
 
@@ -49,14 +75,75 @@ def active() -> bool:
         return _ledger is not None
 
 
+def declined_commands() -> List[str]:
+    """Scripted commands with declines left, in script order (``[]`` when off).
+
+    The relay sends these to a native sidecar that asks before running them,
+    so its prompts reach this script instead of pre-approval running them
+    unasked. A command whose declines are spent drops off the list, so its
+    re-ask is pre-approved again instead of forced to a prompt; while the
+    script is active the relay still sends the (then empty) list, which
+    clears the sidecar's list too.
+    """
+    with _lock:
+        if _ledger is None:
+            return []
+        return [
+            command
+            for command, left in zip(_commands, _remaining)
+            if left is None or left > 0
+        ]
+
+
+def _matched_entry(
+    ledger: DeniedEffects,
+    tool_name: str,
+    tool_args: Optional[Dict[str, Any]],
+) -> Optional[int]:
+    """Index of the first scripted command this call would repeat, if any."""
+    if not isinstance(tool_args, dict) or not isinstance(tool_args.get("command"), str):
+        return None
+    hit = ledger.conflict(tool_name, tool_args)
+    if hit is None:
+        return None
+    denial = hit[0]
+    for index, entry in enumerate(ledger.denials):
+        if entry is denial:
+            return index
+    return None
+
+
 def declines(tool_name: str, tool_args: Optional[Dict[str, Any]]) -> bool:
     """Would the scripted user say no to this prompt?
 
     Only a prompt that shows a shell command, since that is what the user
     read and refused; a reroute through another tool is the agent's to stop.
+    Pure: asking spends nothing, so ``insists_on_asking`` may call it freely.
+    Only :func:`take_decline`, at the prompt itself, spends a limited decline.
     """
-    if not isinstance(tool_args, dict) or not isinstance(tool_args.get("command"), str):
-        return False
     with _lock:
         ledger = _ledger
-    return ledger is not None and ledger.conflict(tool_name, tool_args) is not None
+        remaining = list(_remaining)
+    if ledger is None:
+        return False
+    index = _matched_entry(ledger, tool_name, tool_args)
+    if index is None or index >= len(remaining):
+        return False
+    left = remaining[index]
+    return left is None or left > 0
+
+
+def take_decline(tool_name: str, tool_args: Optional[Dict[str, Any]]) -> bool:
+    """Say no to this prompt if the script still would, spending one decline."""
+    with _lock:
+        if _ledger is None:
+            return False
+        index = _matched_entry(_ledger, tool_name, tool_args)
+        if index is None or index >= len(_remaining):
+            return False
+        left = _remaining[index]
+        if left is not None:
+            if left <= 0:
+                return False
+            _remaining[index] = left - 1
+        return True

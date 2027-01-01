@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import atexit
 import functools
+import gc
 import importlib.util
 import os
 import shutil
@@ -444,6 +445,17 @@ def _restore_tool_registry():
 @pytest.fixture(scope="module", autouse=True)
 def _isolate_tool_registry_per_module():
     yield from _restore_tool_registry()
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _collect_only_this_modules_objects():
+    """Keep the suite's own objects out of the garbage collections a test causes.
+
+    A full collection scans millions of objects held for the 65,000 collected
+    tests and stops every thread for seconds, which no timing test survives.
+    """
+    gc.collect()
+    gc.freeze()
 
 
 @pytest.fixture(autouse=True)

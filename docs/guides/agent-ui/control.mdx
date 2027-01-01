@@ -75,7 +75,7 @@ GAIA offers fewer tools to smaller models such as Gemma 4 E4B and Qwen3.5 4B or 
 
 | Task | What to check |
 |---|---|
-| Create pictures | On a smaller model, select an image model to enable image creation. |
+| Create pictures | Choose a larger chat model. |
 | Generate music or sound effects | Choose a larger chat model and set up audio generation. |
 | Read mail | Connect a mailbox and give GAIA read access. |
 | Install a skill | Use an interactive chat with web access and the skill service available. |
@@ -123,11 +123,26 @@ a local model supports, the card tells you and the model
 keeps that smallest window. A **Context size** you pick for one model wins over
 the cap. `gaia config set max_context_tokens <tokens>` sets it too, and `0` removes it.
 
-Some models can think more or less before they answer. For those the card also
-has **Thinking level**: a lower level answers sooner, a higher one takes longer
-and can help on hard problems, and **Automatic** is the model's own level. The
-choice is kept for that model and applies from your next message, in the
-terminal UI too. Only levels GAIA has tested on that model are listed.
+For a local model, **Thinking level** lists the levels Lemonade reports while
+the model is loaded. Without a list, GAIA shows the levels it knows for that
+model or an **On** and **Off** switch. Some model templates ignore the switch.
+On Qwen3.5 2B and 4B, GAIA offers only **Automatic** and **Off** because
+those models repeated their reasoning in tests with thinking enabled.
+**Automatic** uses the model default.
+
+Under **Sampling**, a lower **Temperature** makes answers more predictable.
+**Top-p**, **Top-k** and **Min-p** narrow the choice of the next token.
+A **Repeat penalty** above 1 discourages repetition. Leave a field blank for
+its default, then press **Save sampling**. A zero is an explicit choice.
+
+GAIA remembers these choices per model across restarts. They apply from the
+next message in the Agent UI, the terminal UI and local `gaiacpp -p` runs.
+**Reset to defaults** clears both thinking and sampling for this model.
+It leaves the context size, context cap and other models alone.
+
+If you see **Thinking level** without **Sampling**, update and restart GAIA,
+then reload the app. If the server did not return the settings, **Try again**
+checks for them without changing your saved choices.
 
 </Accordion>
 

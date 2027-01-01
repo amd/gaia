@@ -3788,6 +3788,42 @@ def _relayed_thinking_level(proxy, agent_type: str, model_id: str | None) -> str
     return level
 
 
+def _relayed_sampling(
+    proxy, agent_type: str, model_id: str | None, level: str | None
+) -> tuple[str | None, dict]:
+    """Keep chat sampling out of other agents, cloud routes and auxiliary calls."""
+    from gaia.daemon.sidecars import fetch
+    from gaia.llm.chat_sampling import overrides
+    from gaia.llm.thinking_choice import ThinkingChoiceError
+
+    if not model_id or _turn_program(agent_type) != fetch.NATIVE_FLAGSHIP:
+        return level, {}
+    settings = overrides(model_id)
+    if (not settings and not level) or _ui_cloud_provider(model_id):
+        return level, {}
+    effort = settings.pop("reasoning_effort", None)
+    if level and (effort or "enable_thinking" in settings):
+        raise ThinkingChoiceError(
+            f"Conflicting thinking settings for {model_id}. Choose Automatic in Settings › Models."
+        )
+    if effort or level:
+        from gaia.ui.routers.providers import _reported_levels
+
+        offered = _reported_levels(model_id)
+        if offered and (effort or level) not in offered:
+            raise ThinkingChoiceError(
+                f"{model_id} no longer offers {effort or level}. Reset its thinking level in Settings › Models."
+            )
+    caps = proxy.capabilities()
+    if (settings and caps.get("sampling") is not True) or (
+        effort and caps.get("reasoning_effort") is not True
+    ):
+        raise ThinkingChoiceError(
+            f"The installed agent cannot apply the chat settings for {model_id}. Update GAIA or reset them in Settings › Models."
+        )
+    return effort or level, settings
+
+
 def _relayed_ctx_size(proxy, agent_type: str, model_id: str | None) -> int | None:
     """The window gaiacpp should load *model_id* with this turn, as this PC sizes it.
 
@@ -3805,6 +3841,34 @@ def _relayed_ctx_size(proxy, agent_type: str, model_id: str | None) -> int | Non
     if proxy.capabilities().get("ctx_size") is not True:
         return None
     return resolve_ctx_size(model_id)
+
+
+def _relayed_scripted_declines(proxy) -> list | None:
+    """The eval scripted user's commands for a sidecar that puts matching
+    commands to the relay despite pre-approval (#8851), or ``None`` when no
+    script is active (the field is omitted and the sidecar clears its list).
+    A separately running agent that does not advertise the capability gets a
+    clear error when a non-empty script is requested.
+    """
+    from gaia.daemon.sidecars.errors import SidecarError
+    from gaia.ui import scripted_user
+
+    commands = scripted_user.declined_commands()
+    if not scripted_user.active():
+        return None
+    capabilities = getattr(proxy, "capabilities", None)
+    supported = (
+        callable(capabilities) and capabilities().get("scripted_declines") is True
+    )
+    if not supported:
+        if commands:
+            raise SidecarError(
+                "scripted_declines is set, but this agent does not support it. "
+                "Use the native gaiacpp agent for scripted-decline eval runs, or "
+                "clear the script."
+            )
+        return None
+    return commands
 
 
 def _dispatch_sidecar_query(
@@ -4242,6 +4306,9 @@ def _dispatch_sidecar_query(
 
     try:
         thinking_level = _relayed_thinking_level(proxy, agent_type, model_id)
+        thinking_level, sampling = _relayed_sampling(
+            proxy, agent_type, model_id, thinking_level
+        )
     except ThinkingChoiceError as exc:
         sse_handler._emit({"type": "agent_error", "content": plain_error(exc)})
         return
@@ -4277,6 +4344,22 @@ def _dispatch_sidecar_query(
                 ),
             }
         )
+        return
+
+    try:
+        scripted_declines = _relayed_scripted_declines(proxy)
+    except (SidecarError, requests.exceptions.RequestException) as exc:
+        message = plain_error(exc)
+        if isinstance(exc, SidecarError) and "scripted_declines is set" in message:
+            content = message
+        else:
+            content = (
+                f"Couldn't ask the {profile.display_name} agent whether it "
+                f"takes scripted declines, so this turn was stopped: "
+                f"{message}. Send the message again; if it keeps "
+                "failing, restart the agent from its card."
+            )
+        sse_handler._emit({"type": "agent_error", "content": content})
         return
 
     # /query is a strict contract. Older peers get no extra field and no
@@ -4443,7 +4526,9 @@ def _dispatch_sidecar_query(
             vision_model=vision_model,
             vision_unavailable=vision_unavailable,
             reasoning_effort=thinking_level,
+            sampling=sampling or None,
             ctx_size=ctx_size,
+            scripted_declines=scripted_declines,
             browser_pane_file=browser_pane_file,
             max_steps=max_steps,
             turns=relayed_turns,

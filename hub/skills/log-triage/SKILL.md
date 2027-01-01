@@ -5,6 +5,7 @@ license: MIT
 version: 1.2.5
 metadata:
   gaia:
+    min_gaia_version: 0.28.3
     security_tier: community
     tools:
       - name: triage_logs

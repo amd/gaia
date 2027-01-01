@@ -233,15 +233,15 @@ func TestFlagshipBootReachesChat(t *testing.T) {
 	// and until then it draws only its welcome. Wait for the sized layout.
 	tui.waitFor(map[string]any{"contains": "Ask anything", "timeout_ms": 20000})
 
-	// The mascot ROW, not the wordmark: the very first frame is drawn before
+	// The logo ROW, not the wordmark: the very first frame is drawn before
 	// the terminal size is known and is deliberately compact, so it carries the
 	// wordmark alone. What matters is that the full splash was reached once the
 	// size arrived — that the gate does not race past it.
 	if tui.frameContaining("G A I A") == "" {
 		t.Error("no recorded frame carried the wordmark; the launch never showed a splash")
 	}
-	if tui.frameContaining("+#############*=") == "" {
-		t.Error("no recorded frame carried the mascot; the gate raced past the splash")
+	if tui.frameContaining("▀██████▄             ▄") == "" {
+		t.Error("no recorded frame carried the logo; the gate raced past the splash")
 	}
 	if tui.frameContaining("Getting GAIA ready") == "" {
 		t.Error("no recorded frame showed the readiness gate; the launch skipped it")
