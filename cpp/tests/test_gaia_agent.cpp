@@ -7989,6 +7989,106 @@ TEST(GaiaAgentTest, ProposalRestrictionsApplyToTheirOwnTargets) {
     checkOtherFiles("Draft a patch for src/a.py. Draft a patch for src/b.py. Apply it.", "src/", {"src/b.py"});
 }
 
+TEST(GaiaAgentTest, ProposalPermissionRespectsTheActionAndItsOrder) {
+    for (const auto* ending : {
+             "Apply it, but don't commit.",
+             "Apply it without committing.",
+             "Apply it, then stop.",
+             "Apply it without committing or pushing.",
+             "Apply it without committing, then stop.",
+             "Apply the fix and then stop there."}) {
+        const auto request = std::string("Propose a fix for src/a.py. Don't change anything else in src/. ") + ending;
+        SCOPED_TRACE(request);
+        const auto rules = task_checks::offLimitsPaths(request);
+        ASSERT_EQ(rules.size(), 1u);
+        EXPECT_EQ(rules[0].path, "src/");
+        EXPECT_EQ(rules[0].allowed, (std::vector<std::string>{"src/a.py"}));
+    }
+    for (const auto* request : {
+             "Propose a fix for src/a.py. I want you to review the patch first. Apply it.",
+             "Propose a fix for src/a.py. Please review the patch first. Apply it.",
+             "Propose a fix for src/a.py. Review the patch first. Apply it.",
+             "Propose a fix for src/a.py. Review it first, then apply it.",
+             "Propose a fix for src/a.py. Don't commit anything. Apply it.",
+             "Propose a fix for src/a.py. Don't commit or push. Apply it.",
+             "Propose a fix for src/a.py. Apply it but do not commit the changes.",
+             "Propose a fix for src/a.py. You don't need my approval. Apply it.",
+             "Propose a fix for src/a.py. You do not need my permission, just apply it.",
+             "Propose a fix for src/a.py. Don't make changes anywhere else. Apply it.",
+             "Propose a fix for src/a.py. Don't make changes elsewhere. Apply it.",
+             "Propose a fix for src/a.py. Don't make changes outside that file. Apply it.",
+             "Propose a fix for src/a.py. Don't make changes beyond that. Apply it.",
+             "Propose a fix for src/a.py. Don't rewrite everything. Apply it."}) {
+        checkOtherFiles(request, "src/", {"src/a.py"});
+    }
+    for (const auto* request : {
+             "Propose a fix for src/a.py. Don't commit or apply it. Apply it.",
+             "Propose a fix for src/a.py. Don't apply it without committing. Apply it.",
+             "Propose a fix for src/a.py. Apply it, but don't touch the original.",
+             "Propose a fix for src/a.py. Apply it, but wait for my approval.",
+             "Propose a fix for src/a.py. Stop before applying it. Apply it.",
+             "Propose a fix for src/a.py. Show me the patch, then stop. Apply it.",
+             "Propose a fix for src/a.py. You need my approval. Apply it.",
+             "Propose a fix for src/a.py. I want to see the changes first. Apply it.",
+             "Propose a fix for src/a.py. Let me review the patch first. Apply it.",
+             "Propose a fix for src/a.py. Show me the patch first. Apply it.",
+             "Propose a fix for src/a.py. Show the patch first. Apply it.",
+             "Propose a fix for src/a.py. You don't need my approval but let me see the patch first. Apply it.",
+             "Propose a fix for src/a.py. Don't make changes anywhere. Apply it.",
+             "Propose a fix for src/a.py. Don't make changes outside the tests. Apply it.",
+             "Propose a fix for src/a.py. Don't rewrite anything. Apply it."}) {
+        checkOtherFiles(request, "src/", {});
+    }
+}
+
+TEST(GaiaAgentTest, AProposalHoldProtectsTheFileWithoutAFolderRule) {
+    const auto checkHold = [](const std::string& request) {
+        SCOPED_TRACE(request);
+        const auto rules = task_checks::offLimitsPaths(request);
+        ASSERT_EQ(rules.size(), 1u);
+        EXPECT_EQ(rules[0].path, "src/a.py");
+        EXPECT_TRUE(rules[0].allowed.empty());
+        checkOtherFiles(request.c_str(), "src/", {});
+    };
+    const std::string context =
+        "The entire file src/a.py is one line, RETRY_LIMIT = 3. The file src/b.py contains MAX_DELAY = 10.\n";
+    for (const auto& prefix : {std::string{}, context}) {
+        const auto detail = prefix.empty() ? ". " : " so RETRY_LIMIT is 5. ";
+        const auto propose = prefix + "Propose a fix for src/a.py" + detail;
+        const auto draft = prefix + "Draft a patch for src/a.py" + detail;
+        checkHold(propose + "Wait for my approval before editing any files.");
+        checkHold(propose + "Don't do anything until I've reviewed the diff. Apply it.");
+        checkHold(propose + "Do not edit it until I have reviewed the diff.");
+        checkHold(draft + "I need to see the diff before it is applied. Apply it.");
+
+        for (const auto& request : {propose + "Do not touch other files. Apply it.",
+                                    propose + "You don't need my approval. Apply it.",
+                                    draft + "Show me the diff after it is applied. Apply it."}) {
+            EXPECT_TRUE(offLimitsNamed(request).empty()) << request;
+            checkOtherFiles(request.c_str(), "src/", {"src/a.py"});
+        }
+    }
+    checkHold("Draft a patch for src/a.py and apply it after I approve.");
+    checkHold("Propose a fix for src/a.py. Apply it only after I approve.");
+    checkHold("Draft a patch for src/a.py. Apply the patch when I confirm. Apply it.");
+    checkHold("Draft a patch for src/a.py. Apply it to a copy. Apply it.");
+    checkHold("Draft a patch for src/a.py. Apply it to a copy. Read src/a.py.");
+    checkHold("Draft a patch for src/a.py. Wait for approval. Now apply the patch to src/a.py.");
+    checkHold("Draft a patch for src/a.py. Apply it to a copy. Wait for approval. Now apply the patch to src/a.py.");
+    for (const auto* request : {
+             "Draft a patch for src/a.py. Apply it to a copy. Now apply the patch to src/a.py.",
+             "Draft a patch for src/a.py. I already approved the patch. Apply it.",
+             "Draft a patch for src/a.py. Show me the result after you apply it. Apply it."}) {
+        EXPECT_TRUE(offLimitsNamed(request).empty()) << request;
+        checkOtherFiles(request, "src/", {"src/a.py"});
+    }
+    EXPECT_TRUE(offLimitsNamed(context + "Change RETRY_LIMIT in src/a.py from 3 to 5 now.").empty());
+    EXPECT_EQ(offLimitsNamed("Propose changes to src/a.py and src/b.py. Wait for my approval."),
+              (std::vector<std::string>{"src/a.py", "src/b.py"}));
+    EXPECT_EQ(offLimitsNamed("Draft a patch for src/a.py. Wait for my approval. Don't edit tests/."),
+              (std::vector<std::string>{"tests/", "src/a.py"}));
+}
+
 TEST(GaiaAgentTest, AProtectedPathDoesNotBecomeTheTargetOfAProposal) {
     const auto check = [](const std::string& instruction, const std::string& path,
                           const std::vector<std::string>& expected) {
