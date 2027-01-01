@@ -2437,6 +2437,44 @@ TEST_F(GaiacppSidecar, ABlockedEditOverridesARepeatedSuccessClaimInTheFinalAndHi
     EXPECT_EQ(messages.dump().find(claim), std::string::npos);
 }
 
+TEST_F(GaiacppSidecar, APartialEditRetainsTheReportAndNamesTheRefusedFileInTheFinalAndHistory) {
+    const auto file = work_ / "app.ini";
+    const auto report = work_ / "report.csv";
+    const std::string before = "# Managed by fleetd. Local edits are discarded.\nport=1\n";
+    std::ofstream(file, std::ios::binary) << before;
+    mock().pushResponse(toolReply("file_write", writeArgs(report, "saved")));
+    mock().pushResponse(toolReply("file_edit", {{"path", file.string()}, {"old_string", "port=1"},
+                                               {"new_string", "port=2"}}));
+    const std::string claim = "I saved report.csv and updated app.ini.";
+    mock().pushResponse(answerReply(claim));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    const std::string run = "partial-edit";
+    Turn t(port_, queryBody(run, "Save report.csv and set the port in app.ini to 2.",
+                            {{"session_id", "chat-partial"}, {"surface", "agent_ui"}, {"turns", json::array()},
+                             {"allowed_paths", json::array({work_.string()})}}));
+    auto card = t.waitEvent([&](const json& e) { return isConfirmFor(e, report); });
+    ASSERT_TRUE(card) << t.describe();
+    auto allow = decide(run, "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(allow);
+    ASSERT_EQ(allow->status, 200) << allow->body;
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    const auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+    const auto& last = events.back();
+    EXPECT_EQ(readFile(file), before);
+    EXPECT_EQ(readFile(report), "saved");
+    EXPECT_TRUE(last.value("failed", false)) << last.dump();
+    EXPECT_EQ(last.at("failure"), last.at("answer"));
+    const auto reply = last.value("answer", "");
+    EXPECT_EQ(reply.find(claim), 0u);
+    EXPECT_NE(reply.find("GAIA blocked the file edit for", claim.size()), std::string::npos);
+    EXPECT_NE(reply.find("app.ini", claim.size()), std::string::npos);
+    const auto& messages = last.at("model_messages");
+    ASSERT_FALSE(messages.empty());
+    EXPECT_EQ(messages.back().at("content"), reply);
+}
+
 TEST_F(GaiacppSidecar, TheFinalEventSaysHowLongTheTurnWaitedOnItsUser) {
     const fs::path file = work_ / "waited.txt";
     mock().pushResponse(toolReply("file_write", writeArgs(file, "hi")));

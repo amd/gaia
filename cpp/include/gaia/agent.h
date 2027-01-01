@@ -105,6 +105,7 @@ struct ClaimGap {
         Unconfirmed,   // a run whose result can't be read, ran elsewhere, or ran before the last change
         Contradicted,  // a test run after the last change failed, and no later run passed
         BlockedEdit,   // a refused edit was claimed as done. This notice replaces the answer.
+        PartialEdit,   // another action succeeded. Keep its report alongside the refusal.
     };
     std::string text;  // for the user: "I couldn't confirm all of this: ..."
     Kind kind = Kind::Unconfirmed;

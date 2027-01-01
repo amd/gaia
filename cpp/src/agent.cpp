@@ -6826,7 +6826,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         const std::optional<ClaimGap> unconfirmed =
             checked("unconfirmedClaims", [&] { return unconfirmedClaims(answer); });
         if (unconfirmed && !unconfirmed->text.empty()) {
-            const bool blocked = unconfirmed->kind == ClaimGap::Kind::BlockedEdit;
+            const bool blocked = unconfirmed->kind == ClaimGap::Kind::BlockedEdit ||
+                                 unconfirmed->kind == ClaimGap::Kind::PartialEdit;
             if (blocked) {
                 stopReason = "blocked_edit";
                 notes = unconfirmed->text + (notes.empty() ? "" : "\n\n" + notes);
@@ -6849,7 +6850,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (stepLogger_) stepLogger_({{"kind", "review"}, {"step", stepsTaken}, {"unresolved", notes}});
         // The app replaces streamed text with the final answer. A terminal may
         // have already printed the claim, so withdraw it explicitly there too.
-        if (stopReason == "blocked_edit") {
+        // A separate successful output still belongs in the answer. Both kinds
+        // of refusal keep blocked_edit so history and the app record the failure.
+        if (unconfirmed && unconfirmed->kind == ClaimGap::Kind::BlockedEdit) {
             if (cfg.streaming && !cfg.structuredEvents) console_->printAnswerRetracted(notes);
             return notes;
         }

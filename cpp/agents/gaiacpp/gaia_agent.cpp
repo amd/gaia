@@ -11349,81 +11349,8 @@ bool claimsCommandRan(const std::string& request, const std::string& answer) {
     return false;
 }
 
-// Compare the filename the answer actually gives. A bare "app.ini"
-// can mean the refused file, but "local/app.ini" cannot mean
-// "managed/app.ini". Keep Windows separators usable in either spelling.
-std::string editPath(std::string path) {
-    std::replace(path.begin(), path.end(), '\\', '/');
-    return detail::lowerAscii(std::move(path));
-}
-
-bool namesRefusedFile(const std::string& text, const std::vector<std::string>& paths, bool passiveOnly = false) {
-    const auto lower = editPath(text);
-    const auto word = [](unsigned char c) { return std::isalnum(c) || c == '_' || c == '-' || c == '.'; };
-    // A successful report can mention a locked file as a source or describe
-    // its state. Look for a positive edit claim about that particular path.
-    // The input starts after the edit verb or "Files changed:" for a list.
-    static const std::regex direct(
-        R"((?:^|\b(?:fixed|corrected|changed|updated|modified|edited|patched|repaired|rewrote|rewritten|refactored|saved)\s+))"
-        R"(\s*(?:(?:the|your|both)\s+)?(?:file\s+)?$)");
-    static const std::regex member(R"((?:,|\band)\s+(?:(?:the|your)\s+)?(?:file\s+)?$)");
-    static const std::regex listEnd(R"(^\s*(?:$|[,;:]|(?:and|with|to|for|too|as)\b))");
-    // "the port in app.ini" is an edit target. Stop the noun phrase
-    // before an input, as in "the report with the port in app.ini".
-    static const std::regex field(
-        R"((?:^|,|\band\b)\s*(?:(?!(?:with|using|from|based|on|to|in|of|after|for)\b)[\w-]+\s+){1,6})"
-        R"((?:to|(?:(?:from\s+\S+\s+)?to\s+\S+\s+)?(?:in|of))\s+$)");
-    static const std::regex passive(
-        R"(^\s+(?:was|were|is|has|have)\s+(?:(?:also|now|been)\s+){0,2})"
-        R"((?:fixed|corrected|changed|updated|modified|edited|patched|saved)\b)");
-    const auto isTarget = [&](size_t start, size_t end) {
-        // Ignore wrappers around this path, including Markdown emphasis.
-        constexpr const char* wrap = "`'\"*";
-        while (start && lower[start - 1] && std::strchr(wrap, lower[start - 1])) --start;
-        while (end < lower.size() && lower[end] && std::strchr(wrap, lower[end])) ++end;
-        const auto after = lower.substr(end, 96);
-        if (std::regex_search(after, passive)) return true;
-        if (passiveOnly) return false;
-        const auto offset = start > 128 ? start - 128 : 0;
-        auto before = lower.substr(offset, start - offset);
-        // A field name can itself be formatted, e.g. "the `port` setting".
-        before.erase(std::remove_if(before.begin(), before.end(), [](char c) { return c == '`' || c == '*'; }),
-                     before.end());
-        return std::regex_search(before, direct) || std::regex_search(before, field) ||
-               (std::regex_search(before, member) && std::regex_search(after, listEnd));
-    };
-    for (const auto& original : paths) {
-        const auto path = editPath(original);
-        const auto name = path.substr(path.find_last_of('/') + 1);
-        if (name.empty()) continue;
-        for (size_t p = lower.find(name); p != std::string::npos; p = lower.find(name, p + 1)) {
-            const auto end = p + name.size();
-            if ((p && word(lower[p - 1])) ||
-                (end < lower.size() && (word(lower[end]) || lower[end] == '/'))) continue;
-            const auto bare = p >= 2 && lower.compare(p - 2, 2, "./") == 0 ? p - 2 : p;
-            if (!bare || (lower[bare - 1] != '/' && !word(lower[bare - 1]))) {
-                if (isTarget(bare, end)) return true;
-                continue;
-            }
-            // Compare whole path components. A relative path can contain
-            // spaces, and a sibling can have the very same filename.
-            for (size_t offset = 0; offset < path.size() - name.size(); offset = path.find('/', offset) + 1) {
-                const auto length = path.size() - offset;
-                if (length > end || lower.compare(end - length, length, path, offset, length) != 0) continue;
-                auto start = end - length;
-                if (start >= 2 && lower.compare(start - 2, 2, "./") == 0) start -= 2;
-                if (start && (word(lower[start - 1]) || lower[start - 1] == '/')) continue;
-                if (isTarget(start, end)) return true;
-                break;
-            }
-        }
-    }
-    return false;
-}
-
 // Whether the answer says, in its own voice, that it changed a file the user asked it to change.
-bool claimsChange(const std::string& request, const std::string& answer, bool guarded = false,
-                  const std::vector<std::string>& refused = {}) {
+bool claimsChange(const std::string& request, const std::string& answer, bool guarded = false) {
     // "How do I fix it?" asks for advice, so a fixed function in the answer is a suggestion.
     static const std::regex asksForAdvice(
         R"(\bhow\s+(?:do|can|should|would|could|to)\b|\b(?:what|which)\s+(?:should|would|could)\b)"
@@ -11452,23 +11379,13 @@ bool claimsChange(const std::string& request, const std::string& answer, bool gu
     static const std::regex sentenceBreak = detail::longTextRegex(R"((?:[.!?](?:\s+|$))|\n+)");
     static const std::regex clauseBreak = detail::longTextRegex(
         R"([,;:\n]|\s-\s|\b(?:but|however|though|whereas)\b)", std::regex::icase);
-    // Do not split a drive prefix (C:\...). A separate action such
-    // as "and left app.ini alone" is not an object of "I updated".
-    // Keep a comma-separated list of files together.
-    static const std::regex objectBreak = detail::longTextRegex(
-        R"([;\n]|:(?![/\\])|\s-\s|\b(?:but|however|though|whereas|while|without|except)\b)"
-        R"(|,(?=\s*(?:I|we)\b)|(?:,|\band)\s+(?=(?:(?:I|we)\s+)?)"
-        R"((?:left|leaving|kept|keeping|skipped|skipping|never|cannot|can't|can\s+not|not|)"
-        R"((?:did|could|would|was|have)(?:n't|\s+not))\b))",
-        std::regex::icase);
-    const auto& split = refused.empty() ? clauseBreak : objectBreak;
     if (!guarded && (GaiaAgent::asksForNoAction(request) || !task_checks::requestsCodeEdit(request) ||
                      std::regex_search(request, asksForAdvice))) {
         return false;
     }
     const std::string plain = plainPunctuation(answer, "-");
-    if (refused.empty() && std::regex_search(plain, filesChangedLine)) return true;
-    if (guarded && refused.empty()) {
+    if (std::regex_search(plain, filesChangedLine)) return true;
+    if (guarded) {
         static const std::regex completion = detail::longTextRegex(
             R"(^\s*(?:(?:all\s+)?done|changes?\s+(?:applied|saved)|saved|updated|edited|fixed)(?=\s*(?:$|[.!,:-])))",
             std::regex::icase);
@@ -11478,27 +11395,16 @@ bool claimsChange(const std::string& request, const std::string& answer, bool gu
         R"(\b(?:I|we)(?:'ve|\s+have)?\s+saved\b(?!\s+(?:nothing|none|no)\b))", std::regex::icase);
     for (std::sregex_token_iterator s(plain.begin(), plain.end(), sentenceBreak, -1), end; s != end; ++s) {
         const std::string sentence = *s;
-        std::smatch list;
-        if (!refused.empty() && std::regex_search(sentence, list, filesChangedLine)) {
-            const std::string files = list.suffix().str();
-            if (namesRefusedFile(files.substr(0, files.find(';')), refused)) return true;
-        }
         // Clause by clause, so "As you asked, I fixed x.py" counts and "If I changed it, ..." doesn't.
-        for (std::sregex_token_iterator c(sentence.begin(), sentence.end(), split, -1); c != end; ++c) {
+        for (std::sregex_token_iterator c(sentence.begin(), sentence.end(), clauseBreak, -1); c != end; ++c) {
             const std::string clause = *c;
             std::smatch m;
             if (!std::regex_search(clause, m, firstPerson) &&
-                !(refused.empty() && std::regex_search(clause, m, fileChanged)) &&
-                !(guarded && std::regex_search(clause, m, saved))) {
-                // Here the path itself can be the subject ("app.ini was
-                // updated"). The general code-file extension list need not apply.
-                if (!refused.empty() && !std::regex_search(clause, negationOrConditional) &&
-                    !std::regex_search(clause, notAFile) && namesRefusedFile(clause, refused, true)) return true;
-                continue;
-            }
+                !std::regex_search(clause, m, fileChanged) &&
+                !(guarded && std::regex_search(clause, m, saved))) continue;
             const std::string lead = m.prefix().str();
             if (std::regex_search(lead, negationOrConditional) || std::regex_search(clause, notAFile)) continue;
-            if (refused.empty() || namesRefusedFile(m.suffix().str(), refused)) return true;
+            return true;
         }
     }
     return false;
@@ -11518,29 +11424,38 @@ bool runsTestsForChange(const std::string& command, const std::string& output) {
 
 // A follow-up like "go ahead" does not describe a code change. The
 // refusal itself tells us what "Done" would otherwise claim here.
-enum class EditReport { Ordinary, Blocked, Mixed };
+struct EditReport {
+    std::vector<std::string> refused;
+    bool otherOutput = false;
+};
 
 EditReport editReport(const std::string& request, const std::string& answer,
                       const std::vector<GaiaAgent::CallSeen>& calls, const std::string& folder) {
-    std::vector<std::string> refused;
+    // Match retries by normalized path, but keep the spelling the user saw.
+    std::map<std::string, std::string> refused;
     for (const auto& c : calls) {
-        if (workedElsewhere(c)) return EditReport::Ordinary;
+        if (workedElsewhere(c)) return {};
         if (c.name != "file_edit" && c.name != "file_write") continue;
         // A later save can succeed after a lock expires. Clear only that
         // file's earlier refusals. An earlier save cannot undo a later refusal.
         if (c.succeeded && refused.empty()) continue;
         const auto name = paths::expandUser(strArg(c.args, "path"));
-        const auto path = name.empty() ? std::string{} :
-            comparablePath((fs::u8path(folder) / fs::u8path(name)).lexically_normal().u8string());
+        const auto full = (fs::u8path(folder) / fs::u8path(name)).lexically_normal();
+        const auto path = name.empty() ? std::string{} : comparablePath(full.u8string());
         if (c.succeeded) {
-            if (!path.empty()) refused.erase(std::remove(refused.begin(), refused.end(), path), refused.end());
+            if (!path.empty()) refused.erase(path);
             continue;
         }
         const auto result = parseBoundedJsonOrDiscarded(c.output);
         if (!result.is_object() || !result.contains("guarded") || result["guarded"] != true) continue;
-        refused.push_back(path);
+        auto label = full.lexically_proximate(fs::u8path(folder)).generic_u8string();
+        // A filename must not break the correction into multiple lines or end its code span.
+        std::replace_if(label.begin(), label.end(), [](unsigned char ch) {
+            return ch < 32 || ch == 127 || ch == '`';
+        }, '?');
+        refused[path] = path.empty() ? "an unnamed file" : "`" + label + "`";
     }
-    if (refused.empty()) return EditReport::Ordinary;
+    if (refused.empty()) return {};
 
     // A successful script, download or other output can explain "I saved ..."
     // on either side of a refusal. A lookup, a test or a printout cannot.
@@ -11556,10 +11471,13 @@ EditReport editReport(const std::string& request, const std::string& answer,
         if (shellChangesCode(command)) return true;
         return !runsTestsForChange(command, run.text);
     });
-    if (!otherOutput) return claimsChange(request, answer, true) ? EditReport::Blocked : EditReport::Ordinary;
-    // Do not attribute a different output to the refused file. An explicit
-    // claim that the refused file itself changed still needs correction.
-    return claimsChange(request, answer, true, refused) ? EditReport::Blocked : EditReport::Mixed;
+    // The same sentence may describe both a successful save and a refusal.
+    // Report the actual refusals without guessing which verb belongs to which file.
+    if (!otherOutput && !claimsChange(request, answer, true)) return {};
+    EditReport report;
+    report.otherOutput = otherOutput;
+    for (const auto& item : refused) report.refused.push_back(item.second);
+    return report;
 }
 
 }  // namespace
@@ -12767,8 +12685,8 @@ std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) 
         gaps.push_back(*run);
     }
     const auto report = editReport(turnRequest(), reviewed, seen, workingFolder());
-    const bool blocked = report == EditReport::Blocked;
-    if (report == EditReport::Ordinary) {
+    const bool blocked = !report.refused.empty();
+    if (!blocked) {
         if (auto change = unbackedChangeClaim(turnRequest(), reviewed, seen)) gaps.push_back(*change);
     }
     if (auto merge = unbackedMergeClaim(turnRequest(), reviewed, seen)) gaps.push_back(*merge);
@@ -12832,6 +12750,13 @@ std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) 
         out += "\n- " + why + ".";
     }
     if (blocked) {
+        if (report.otherOutput) {
+            std::string notice = "GAIA blocked the file edit for " + nameSome(report.refused) +
+                                 ". The blocked action did not change the file. "
+                                 "Disregard any claim that this edit succeeded.";
+            if (!out.empty()) notice += "\n\n" + out;
+            return ClaimGap{notice, ClaimGap::Kind::PartialEdit};
+        }
         std::string notice = "GAIA blocked the file edit. That call left the file unchanged. "
                              "Check what is protecting the file before trying again.";
         if (!out.empty()) notice += "\n\n" + out;
@@ -13421,10 +13346,10 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
                         "Otherwise say what remains.");
     }
     const auto report = editReport(turnRequest(), answer, seen, workingFolder());
-    if (report == EditReport::Blocked) {
+    if (!report.refused.empty() && !report.otherOutput) {
         notes.push_back("GAIA blocked the file edit. Remove the completion claim and explain the refusal. "
                         "Do not try another write or work around the guard.");
-    } else if (report == EditReport::Ordinary && unbackedChangeClaim(turnRequest(), answer, seen)) {
+    } else if (report.refused.empty() && unbackedChangeClaim(turnRequest(), answer, seen)) {
         // Without a claim about a requested edit, only the matched read
         // and its unsupported status line could have triggered this check.
         if (!claimsChange(turnRequest(), answer)) {
