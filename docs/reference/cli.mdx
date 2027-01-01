@@ -4599,8 +4599,7 @@ a record of it.
 <Note>
   This records the agent's externally visible behaviour — tool calls, arguments,
   results, errors, and timings. It does **not** capture prompt size or token
-  accounting, which exist only in the agent's own per-turn recorder
-  (`GAIA_TURN_LOG`).
+  accounting. For those, set `GAIA_TURN_LOG` on a `gaia -p` run.
 </Note>
 
 <Warning>
