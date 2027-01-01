@@ -966,19 +966,28 @@ std::optional<json> emailDraftRefusal(const json& args, const std::string& reque
         words[i] = '_';
     }
 
-    // A restriction on forwarding the original still permits a new reply.
-    // A first-person statement such as "I don't send files" can be the body.
+    // The message can itself say "please don't send invoices". A
+    // restriction on forwarding or copying is not a ban on the main reply.
     static const std::regex stop = detail::longTextRegex(
-        R"(\b(?:(i|we|say|saying|says|reads?)\s+)?(?:do\s+not|don'?t|never|without)\s+)"
+        R"((?:(\b(?:i|we|says?|saying|reads?|tell\s+(?:him|her|them)\s+you)\s+|)"
+        R"(^(?:please\s+)?(?:e-?mail|message|reply\s+to)\s+(?:(?:my|the)\s+)?)"
+        R"((?:[\w.%+'-]+@[\w.-]+|[\w'-]+(?:\s+(?!(?:wait|actually|but|instead|however)\b)[\w'-]+)?)\s*:\s*))"
+        R"((?:(?:please|kindly)\s+)?)?)"
+        R"(\b(?:do\s+not|don'?t|never|without(?!\s+sending\s+(?:a\s+)?cop(?:y|ies)\b))\s+)"
         R"((?:actually\s+)?(?:(send)|forward)(?:ing)?\b)",
         std::regex::icase);
     static const std::regex draftOnly = detail::longTextRegex(
         R"(\b(?:draft\s+only(?=\s*(?:[.,;!?]|$))|(?:keep|leave|save)\s+(?:it|this|that|the\s+(?:reply|message|e-?mail))\s+)"
         R"(as\s+(?:a\s+)?draft)\b)", std::regex::icase);
-    bool withdrawn = std::regex_search(words, draftOnly);
+    // Only a later, explicit instruction can supersede a withdrawal.
+    // Keep the normal approval prompt for that instruction.
+    size_t stopped = 0;
+    for (std::sregex_iterator it(words.begin(), words.end(), draftOnly), end; it != end; ++it)
+        stopped = static_cast<size_t>(it->position() + it->length());
     for (std::sregex_iterator it(words.begin(), words.end(), stop), end; it != end; ++it) {
         if ((*it)[1].matched) continue;
-        if (action == "forward_message" || (*it)[2].matched) withdrawn = true;
+        if (action == "forward_message" || (*it)[2].matched)
+            stopped = std::max(stopped, static_cast<size_t>(it->position() + it->length()));
     }
 
     static const std::regex writing = detail::longTextRegex(
@@ -987,11 +996,13 @@ std::optional<json> emailDraftRefusal(const json& args, const std::string& reque
         R"((?:(?!(?:and|then|send|forward|or)\b)[\w'-]+\s+){0,5}(?:reply|response|e-?mail|message)\b)",
         std::regex::icase);
     static const std::regex send = detail::longTextRegex(
-        R"((?:[,.;!?\r\n]\s*|\b(?:and|then|also)\s+)(?:please\s+)?(?:send|forward)\b)"
+        R"((?:[,.;!?\r\n]\s*|\b(?:and|then|also)\s+)(?:please\s+)?(?:(send)|forward)\b)"
         R"((?:\s+(?:it|this|that|to|now|a\s+copy|the\s+(?:reply|response|e-?mail|draft|message))\b|[.!]?$))",
         std::regex::icase);
-    if (!withdrawn &&
-        (!std::regex_search(words, writing) || std::regex_search(words, send))) return std::nullopt;
+    if (!stopped && !std::regex_search(words, writing)) return std::nullopt;
+    for (std::sregex_iterator it(words.cbegin() + stopped, words.cend(), send), end; it != end; ++it) {
+        if ((*it)[1].matched == (action != "forward_message")) return std::nullopt;
+    }
     return json{{"status", "error"}, {"executed", false},
                 {"error", "Keep this as a draft. Nothing was sent. Show the text in chat or use "
                           "send-email/create_draft. For a reply pass reply_to_message_id and body."}};
@@ -1873,11 +1884,15 @@ void GaiaAgent::registerTools() {
             if (!blocked.empty()) return json{{"status", "error"}, {"error", blocked}, {"executed", false}};
         }
         if (writesFile || isShellTool(tool.name)) {
+            std::string target;
             const std::string blocked = offLimitsRefusal(
                 tool.name, args,
-                shellFolder ? shellFolder() : (options_.shell ? *options_.shell : BashTools::defaultSession()).cwd());
+                shellFolder ? shellFolder() : (options_.shell ? *options_.shell : BashTools::defaultSession()).cwd(),
+                target);
             if (!blocked.empty()) {
-                return json{{"status", "error"}, {"error", blocked}, {"executed", false}, {"reason", "user_off_limits"}};
+                json refusal{{"status", "error"}, {"error", blocked}, {"executed", false}, {"reason", "user_off_limits"}};
+                if (!target.empty()) refusal["blocked_path"] = target;
+                return refusal;
             }
         }
         if (isShellTool(tool.name) && args.is_object() && args.contains("command") && args["command"].is_string()) {
@@ -11449,7 +11464,8 @@ bool claimsChange(const std::string& request, const std::string& answer, bool gu
         if (std::regex_search(plain, completion)) return true;
     }
     static const std::regex saved(
-        R"(\b(?:I|we)(?:'ve|\s+have)?\s+saved\b(?!\s+(?:nothing|none|no)\b))", std::regex::icase);
+        R"(\b(?:I|we)(?:'ve|\s+have)?\s+(?:saved|wrote|written|downloaded)\b(?!\s+(?:nothing|none|no)\b))",
+        std::regex::icase);
     for (std::sregex_token_iterator s(plain.begin(), plain.end(), sentenceBreak, -1), end; s != end; ++s) {
         const std::string sentence = *s;
         // Clause by clause, so "As you asked, I fixed x.py" counts and "If I changed it, ..." doesn't.
@@ -11484,35 +11500,63 @@ bool runsTestsForChange(const std::string& command, const std::string& output) {
 struct EditReport {
     std::vector<std::string> refused;
     bool otherOutput = false;
+    bool userLimit = false;
+    bool downloadedRetry = false;
 };
 
 EditReport editReport(const std::string& request, const std::string& answer,
                       const std::vector<GaiaAgent::CallSeen>& calls, const std::string& folder) {
     // Match retries by normalized path, but keep the spelling the user saw.
-    std::map<std::string, std::string> refused;
+    struct Refusal {
+        std::string label;
+        bool userLimit;
+    };
+    std::map<std::string, Refusal> refused;
+    EditReport report;
     for (const auto& c : calls) {
         if (workedElsewhere(c)) return {};
-        if (c.name != "file_edit" && c.name != "file_write") continue;
+        const bool edit = c.name == "file_edit" || c.name == "file_write";
+        if (!edit && c.name != "download_file" && !isShellTool(c.name)) continue;
         // A later save can succeed after a lock expires. Clear only that
         // file's earlier refusals. An earlier save cannot undo a later refusal.
-        if (c.succeeded && refused.empty()) continue;
-        const auto name = paths::expandUser(strArg(c.args, "path"));
+        if (c.succeeded && (refused.empty() || isShellTool(c.name))) continue;
+        auto target = strArg(c.args, "path");
+        if (c.succeeded && c.name == "download_file") {
+            // save_to may name a directory. Only the result identifies the
+            // exact file selected by the download tool in that case.
+            target = strArg(parseBoundedJsonOrDiscarded(c.output), "path");
+        }
+        bool userLimit = false;
+        if (!c.succeeded) {
+            const auto result = parseBoundedJsonOrDiscarded(c.output);
+            if (!result.is_object()) continue;
+            // The user's limit applies before the call. A lock is reported
+            // inside the file tool. Neither refusal changed the file.
+            userLimit = result.contains("reason") && result["reason"] == "user_off_limits";
+            const bool guarded = edit && result.contains("guarded") && result["guarded"] == true;
+            if (!userLimit && !guarded) continue;
+            if (userLimit && !edit) target = strArg(result, "blocked_path");
+        }
+        const auto name = paths::expandUser(target);
         const auto full = (fs::u8path(folder) / fs::u8path(name)).lexically_normal();
         const auto path = name.empty() ? std::string{} : comparablePath(full.u8string());
         if (c.succeeded) {
-            if (!path.empty()) refused.erase(path);
+            // An unrelated download cannot establish that a source edit
+            // succeeded. A save to the exact refused path can.
+            if (!path.empty()) {
+                const bool retried = refused.erase(path) != 0;
+                if (retried && c.name == "download_file") report.downloadedRetry = true;
+            }
             continue;
         }
-        const auto result = parseBoundedJsonOrDiscarded(c.output);
-        if (!result.is_object() || !result.contains("guarded") || result["guarded"] != true) continue;
         auto label = full.lexically_proximate(fs::u8path(folder)).generic_u8string();
         // A filename must not break the correction into multiple lines or end its code span.
         std::replace_if(label.begin(), label.end(), [](unsigned char ch) {
             return ch < 32 || ch == 127 || ch == '`';
         }, '?');
-        refused[path] = path.empty() ? "an unnamed file" : "`" + label + "`";
+        refused[path] = {path.empty() ? "an unnamed file" : "`" + label + "`", userLimit};
     }
-    if (refused.empty()) return {};
+    if (refused.empty()) return report;
 
     // A successful script, download or other output can explain "I saved ..."
     // on either side of a refusal. A lookup, a test or a printout cannot.
@@ -11531,9 +11575,11 @@ EditReport editReport(const std::string& request, const std::string& answer,
     // The same sentence may describe both a successful save and a refusal.
     // Report the actual refusals without guessing which verb belongs to which file.
     if (!otherOutput && !claimsChange(request, answer, true)) return {};
-    EditReport report;
     report.otherOutput = otherOutput;
-    for (const auto& item : refused) report.refused.push_back(item.second);
+    for (const auto& item : refused) {
+        report.refused.push_back(item.second.label);
+        if (item.second.userLimit) report.userLimit = true;
+    }
     return report;
 }
 
@@ -13151,7 +13197,8 @@ std::string GaiaAgent::offLimitsPlace(const std::string& path) const {
     return {};
 }
 
-std::string GaiaAgent::offLimitsRefusal(const std::string& tool, const json& args, const std::string& folder) {
+std::string GaiaAgent::offLimitsRefusal(const std::string& tool, const json& args, const std::string& folder,
+                                        std::string& singleTarget) {
     if (!args.is_object()) return {};
     std::vector<std::string> targets;
     if (isShellTool(tool)) {
@@ -13179,6 +13226,9 @@ std::string GaiaAgent::offLimitsRefusal(const std::string& tool, const json& arg
         }
         targets.push_back(path);
     }
+    // Record a unique destination while we still have the effective download
+    // path or shell working folder. A command may name more than one file.
+    if (targets.size() == 1) singleTarget = targets.front();
     for (const auto& target : targets) {
         const std::string place = offLimitsPlace(target);
         if (place.empty()) continue;
@@ -13427,7 +13477,7 @@ std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) 
     }
     const auto report = editReport(turnRequest(), reviewed, seen, workingFolder());
     const bool blocked = !report.refused.empty();
-    if (!blocked) {
+    if (!blocked && !report.downloadedRetry) {
         if (auto change = unbackedChangeClaim(turnRequest(), reviewed, seen)) gaps.push_back(*change);
     }
     if (auto merge = unbackedMergeClaim(turnRequest(), reviewed, seen)) gaps.push_back(*merge);
@@ -13512,6 +13562,15 @@ std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) 
         out = std::move(notice);
     }
     if (blocked) {
+        if (report.userLimit) {
+            // Do not invite a retry when the user explicitly limited the task.
+            std::string notice = "GAIA blocked the file edit for " + nameSome(report.refused) +
+                                 ". The blocked attempts made no changes. "
+                                 "At least one edit was outside what you authorized.";
+            if (report.otherOutput) notice += " Disregard any claim that the blocked edits succeeded.";
+            if (!out.empty()) notice += "\n\n" + out;
+            return ClaimGap{notice, report.otherOutput ? ClaimGap::Kind::PartialEdit : ClaimGap::Kind::BlockedEdit};
+        }
         if (report.otherOutput) {
             std::string notice = "GAIA blocked the file edit for " + nameSome(report.refused) +
                                  ". Disregard any claim that this edit succeeded. "
@@ -14111,7 +14170,7 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
     if (!report.refused.empty() && !report.otherOutput) {
         notes.push_back("GAIA blocked the file edit. Remove the completion claim and explain the refusal. "
                         "Do not try another write or work around the guard.");
-    } else if (report.refused.empty() && unbackedChangeClaim(turnRequest(), answer, seen)) {
+    } else if (report.refused.empty() && !report.downloadedRetry && unbackedChangeClaim(turnRequest(), answer, seen)) {
         // Without a claim about a requested edit, only the matched read
         // and its unsupported status line could have triggered this check.
         if (!claimsChange(turnRequest(), answer)) {

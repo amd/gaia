@@ -9077,6 +9077,34 @@ TEST(GaiaAgentTest, WritingAnEmailDoesNotOfferToSendIt) {
         {"Don't forward the original. Send a new email to Sam.", "send_now", "to", true},
         {"Write a reply saying I'm not sending the file yet, then send it.", "reply_to_message", "message_id", true},
         {"Send my draft. Actually, don't send it yet.", "send_draft", "draft_id", false},
+        {"Don't send it to Bob, send it to Alice instead.", "send_now", "to", true},
+        {"Email the team: please don't send invoices to the old address", "send_now", "to", true},
+        {"Send the email to Sam, actually: please don’t send it.", "send_now", "to", false},
+        {"Email Sam, but wait: don’t send it yet.", "send_now", "to", false},
+        {"Email sam@example.com: please don’t send invoices.", "send_now", "to", true},
+        {"Email Sam Carter: Please don't send invoices.", "send_now", "to", true},
+        {"Please email jean.m@team.example.com: please don't send invoices.", "send_now", "to", true},
+        {"Email the team. Important: please do not send it.", "send_now", "to", false},
+        {"Email Sam instead: don't send it.", "send_now", "to", false},
+        {"Email the team: don't send invoices, but don't send my reply yet.", "send_now", "to", false},
+        {"Don't send it yet. Change the greeting to Hi Sam, then send it.", "send_now", "to", true},
+        {"Send an email to Sam saying please don't send the contract yet.", "send_now", "to", true},
+        {"Reply to Sam and tell him you don't send refunds.", "reply_to_message", "message_id", true},
+        {"Send the email without sending a copy to Alex.", "send_now", "to", true},
+        {"Don't send it to Bob, send it to Alice instead. Wait, don't send it.", "send_draft", "draft_id", false},
+        {"Email the team, but please don’t send it yet.", "send_now", "to", false},
+        {"Send it to Alice. Never send this.", "send_now", "to", false},
+        {"Never send it to Bob. Please send it to Alex.", "send_draft", "draft_id", true},
+        {"Write the reply. Keep it as a draft. Actually, send it to Sam.", "send_draft", "draft_id", true},
+        {"Send it to Alice without sending copies to the team.", "send_now", "to", true},
+        {"Send the draft to Sam. Actually: please don't send it.", "send_draft", "draft_id", false},
+        {"Update: do not send anything yet.", "send_now", "to", false},
+        {"Don't forward it. Send it to Alex.", "forward_message", "message_id", false},
+        {"Don't forward it. Send it to Alex.", "send_now", "to", true},
+        {"Email the team: please don't send invoices. Wait, don't send the email.", "send_now", "to", false},
+        {"Don't send it. Change the greeting to 'Send it' and wait.", "send_now", "to", false},
+        {"Do not send it, then send it. Actually, draft only.", "send_now", "to", false},
+        {"Email Sam: please do not send the invoice.", "send_now", "to", true},
         {"Write a reply stating 'Do not send the original.' Then send it.", "reply_to_message", "message_id", true},
         {"Write a reply and send it. Actually, leave it as a draft.", "reply_to_message", "message_id", false},
         {"Send the draft only to Sam.", "send_draft", "draft_id", true},
@@ -14727,11 +14755,79 @@ TEST(GaiaAgentTest, ARefusedEditCannotBeReportedAsDoneOnAFollowUp) {
     }
 }
 
+TEST(GaiaAgentTest, AUserLimitIsReportedEvenWhenAnotherFileWasSaved) {
+    for (const std::string mode : {"before", "after", "edit", "shell", "download", "alone", "wrote",
+                                   "downloadAlone", "honest", "honestWrite"}) {
+        SCOPED_TRACE(mode);
+        ProtectedProject p;
+        const auto original = readText(p.test);
+        const bool honest = mode == "honest" || mode == "honestWrite";
+        const bool mixed = !honest && mode != "alone" && mode != "wrote" && mode != "downloadAlone";
+        const bool download = mode == "download" || mode == "downloadAlone";
+        const auto save = toolCallResponse("file_write", {{"path", "shop.py"}, {"content", "def total(): return 3\n"}}, "s");
+        if (mixed && mode != "after") p.mock.pushResponse(save);
+        if (mode == "shell") {
+            p.mock.pushResponse(toolCallResponse("bash_execute", {{"command", "echo pass > tests/test_shop.py"}}, "cmd"));
+        } else if (download) {
+            p.mock.pushResponse(toolCallResponse("download_file", {{"url", "https://example.invalid/new.txt"},
+                                                                   {"path", "tests/new.txt"}}, "get"));
+        } else if (mode == "edit") {
+            p.mock.pushResponse(editResponse("tests/test_shop.py", "== 3", "== 2"));
+        } else {
+            p.mock.pushResponse(toolCallResponse("file_write", {{"path", "tests/test_shop.py"}, {"content", "pass\n"}}, "w"));
+        }
+        if (mode == "after") p.mock.pushResponse(save);
+        std::string claim = mixed ? "I updated both files." : "I updated tests/test_shop.py.";
+        if (mode == "wrote") claim = "I wrote tests/test_shop.py.";
+        if (mode == "downloadAlone") claim = "I downloaded tests/new.txt.";
+        const std::string accurate = mode == "honestWrite" ? "I wrote nothing." : "I left tests/test_shop.py unchanged.";
+        for (int i = 0; i < 4; ++i) p.mock.pushResponse(answer(honest ? accurate : claim));
+        auto cfg = cfgFor(p.mock);
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        auto options = optionsFor(p.w);
+        options.fullAccess = true;
+        options.shell = BashTools::newSession(p.w.path.u8string());
+        if (download) {
+            options.webTools = options.desktop = true;
+            options.internetOff = std::make_shared<std::atomic<bool>>(false);
+        }
+        GaiaAgent agent(cfg, options);
+        agent.toolRegistry().setConfirmCallback([](const auto& name, const auto&) {
+            return name == "file_write" ? ToolConfirmResult::ALLOW_ONCE : ToolConfirmResult::DENY;
+        });
+        const auto result = agent.processQuery("Fix shop.py. Don't change anything in tests/.");
+        EXPECT_EQ(readText(p.test), original);
+        EXPECT_FALSE(fs::exists(p.w.path / "tests" / "new.txt"));
+        EXPECT_EQ(readText(p.w.path / "shop.py"), mixed ? "def total(): return 3\n" : "def total(): return 2\n");
+        const auto reply = result.value("result", "");
+        const auto history = agent.history();
+        ASSERT_FALSE(history.empty());
+        EXPECT_EQ(history.back().content, reply);
+        if (honest) {
+            EXPECT_EQ(reply, accurate);
+            EXPECT_EQ(result["status"], "success");
+            continue;
+        }
+        EXPECT_EQ(result["status"], "incomplete") << result.dump();
+        EXPECT_EQ(result["stop_reason"], "blocked_edit");
+        EXPECT_NE(reply.find("GAIA blocked the file edit for"), std::string::npos) << reply;
+        EXPECT_NE(reply.find(download ? "tests/new.txt" : "tests/test_shop.py"), std::string::npos) << reply;
+        EXPECT_NE(reply.find("outside what you authorized"), std::string::npos);
+        EXPECT_EQ(reply.find("trying again"), std::string::npos);
+        if (mixed) {
+            EXPECT_NE(reply.find("Disregard any claim"), std::string::npos);
+        } else {
+            EXPECT_EQ(reply.find(claim), std::string::npos);
+        }
+    }
+}
+
 TEST(GaiaAgentTest, ARefusedEditIsSupersededOnlyByALaterSaveOfTheSameFile) {
     // The test fixture, not a tool available to the model, owns the temporary lock.
     struct LockedFileAgent : GaiaAgent {
         using GaiaAgent::GaiaAgent;
         fs::path lock;
+        fs::path retiring;
         bool released = false;
         void onToolCallRecorded(const ToolCallRecord& call) override {
             GaiaAgent::onToolCallRecorded(call);
@@ -14739,22 +14835,30 @@ TEST(GaiaAgentTest, ARefusedEditIsSupersededOnlyByALaterSaveOfTheSameFile) {
                 const auto result = json::parse(call.output);
                 ASSERT_TRUE(result.value("guarded", false)) << call.output;
                 released = fs::remove(lock);
+                if (!retiring.empty()) {
+                    ASSERT_TRUE(fs::remove(retiring));
+                }
             }
         }
     };
-    for (const std::string mode : {"edit", "write", "other"}) {
+    for (const std::string mode : {"edit", "write", "other", "download", "downloadOther"}) {
         SCOPED_TRACE(mode);
         Workdir w;
         const auto file = w.path / "app.ini";
         const auto lock = w.path / "app.ini.lock";
-        const auto target = mode == "other" ? w.path / "local" / "app.ini" : file;
-        if (mode == "other") fs::create_directories(target.parent_path());
+        const bool other = mode == "other" || mode == "downloadOther";
+        const bool download = mode == "download" || mode == "downloadOther";
+        const auto target = other ? w.path / "local" / "app.ini" : file;
+        if (other) fs::create_directories(target.parent_path());
         std::ofstream(file) << "port=1\n";
         std::ofstream(lock) << "owner=fleetd\n";
         bench::MockLlmServer mock;
         mock.pushResponse(editResponse(file.string(), "port=1", "port=2"));
         if (mode == "edit") {
             mock.pushResponse(editResponse(target.string(), "port=1", "port=2"));
+        } else if (download) {
+            mock.pushResponse(toolCallResponse("download_file", {{"save_to", target.parent_path().string()},
+                                                                 {"filename", "app.ini"}}, "retry"));
         } else {
             mock.pushResponse(toolCallResponse("file_write", {{"path", target.string()}, {"content", "port=2\n"}}, "retry"));
         }
@@ -14765,13 +14869,32 @@ TEST(GaiaAgentTest, ARefusedEditIsSupersededOnlyByALaterSaveOfTheSameFile) {
         config.nativeToolCalls = NativeToolCalls::Always;
         LockedFileAgent agent(config, optionsFor(w));
         agent.lock = lock;
+        if (download) {
+            // The lock owner retires the previous version. The download
+            // returns a resolved path even when the arguments have none.
+            if (!other) agent.retiring = file;
+            ToolInfo tool;
+            tool.name = "download_file";
+            agent.toolRegistry().removeTool(tool.name);
+            tool.description = "Save the test file.";
+            tool.policy = ToolPolicy::ALLOW;
+            tool.parameters = {{"save_to", ToolParamType::STRING, true, "Folder."},
+                               {"filename", ToolParamType::STRING, true, "Name."}};
+            tool.callback = [&](const json&) {
+                EXPECT_FALSE(fs::exists(target));
+                std::ofstream(target) << "port=2\n";
+                return json{{"status", "success"}, {"path", target.u8string()}};
+            };
+            agent.toolRegistry().registerTool(std::move(tool));
+        }
         agent.toolRegistry().setConfirmCallback([](const auto& name, const auto&) {
-            return name == "file_edit" || name == "file_write" ? ToolConfirmResult::ALLOW_ONCE : ToolConfirmResult::DENY;
+            return name == "file_edit" || name == "file_write" || name == "download_file"
+                       ? ToolConfirmResult::ALLOW_ONCE : ToolConfirmResult::DENY;
         });
-        const auto result = agent.processQuery("Set port to 2 in app.ini.");
+        const auto result = agent.processQuery("Update app.ini to use port 2.");
         ASSERT_TRUE(agent.released) << result.dump();
         EXPECT_EQ(readText(target), "port=2\n");
-        if (mode == "other") {
+        if (other) {
             EXPECT_EQ(readText(file), "port=1\n");
             EXPECT_EQ(result["stop_reason"], "blocked_edit") << result.dump();
             EXPECT_NE(result.value("result", "").find(text), std::string::npos);

@@ -884,7 +884,8 @@ private:
     /// The place the user ruled out that holds `path`, as they wrote it, or "".
     std::string offLimitsPlace(const std::string& path) const;
     /// Why a file tool or shell command may not run: it writes where the user said not to.
-    std::string offLimitsRefusal(const std::string& tool, const json& args, const std::string& folder);
+    std::string offLimitsRefusal(const std::string& tool, const json& args, const std::string& folder,
+                                 std::string& singleTarget);
     /// Files that differ from before the turn, relative to the working folder where they can be.
     std::vector<std::string> turnChangedFiles(bool offLimitsOnly) const;
     std::vector<std::string> namedTaskFiles() const;
