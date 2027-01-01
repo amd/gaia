@@ -974,18 +974,41 @@ std::optional<json> emailDraftRefusal(const json& args, const std::string& reque
         R"((?:[\w.%+'-]+@[\w.-]+|[\w'-]+(?:\s+(?!(?:wait|actually|but|instead|however)\b)[\w'-]+)?)\s*:\s*))"
         R"((?:(?:please|kindly)\s+)?)?)"
         R"(\b(?:do\s+not|don'?t|never|without(?!\s+sending\s+(?:a\s+)?cop(?:y|ies)\b))\s+)"
-        R"((?:actually\s+)?(?:(send)|forward)(?:ing)?\b)",
+        R"((?:actually\s+)?(?:(send|e-?mail)|forward)(?:ing)?\b)",
         std::regex::icase);
     static const std::regex draftOnly = detail::longTextRegex(
         R"(\b(?:draft\s+only(?=\s*(?:[.,;!?]|$))|(?:keep|leave|save)\s+(?:it|this|that|the\s+(?:reply|message|e-?mail))\s+)"
         R"(as\s+(?:a\s+)?draft)\b)", std::regex::icase);
     // Only a later, explicit instruction can supersede a withdrawal.
     // Keep the normal approval prompt for that instruction.
+    // A restriction on an attachment or copy does not withdraw a separate delivery request.
+    // A standalone prohibition still wins even if it names a specific item ("don't send the invoice").
+    static const std::regex deliver = detail::longTextRegex(
+        R"(^(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?(?:e-?mail|send|reply|forward)\b)", std::regex::icase);
+    static const std::regex thirdParty(R"(\b(?:they|he|she|who)\s+$)", std::regex::icase);
+    static const std::regex auxiliary = detail::longTextRegex(
+        R"(^\s+(?:(?:the|an?|any|my|your|our)\s+)?(?:(?:first|second|file|other)\s+)?)"
+        R"((?:attachments?|cop(?:y|ies)|spreadsheets?)\b)", std::regex::icase);
+    static const std::regex mentioned(R"(\b(?:attachments?|cop(?:y|ies)|spreadsheets?)\b)", std::regex::icase);
+    static const std::regex without(R"(^without\b)", std::regex::icase);
+    static const std::regex excludedItem = detail::longTextRegex(
+        R"(^\s+(?:the|an?)\s+(?!(?:e-?mail|message|reply|response|draft)\b)[\w-]+\b)", std::regex::icase);
+    const bool sending = std::regex_search(words, deliver);
     size_t stopped = 0;
     for (std::sregex_iterator it(words.begin(), words.end(), draftOnly), end; it != end; ++it)
         stopped = static_cast<size_t>(it->position() + it->length());
     for (std::sregex_iterator it(words.begin(), words.end(), stop), end; it != end; ++it) {
         if ((*it)[1].matched) continue;
+        if (sending) {
+            if (std::regex_search(words.cbegin(), (*it)[0].first, thirdParty)) continue;
+            // Do not treat "send the attachment ... don't send the attachment" as an exception.
+            if (std::regex_search((*it)[0].second, words.cend(), auxiliary)) {
+                if (!std::regex_search(words.cbegin(), (*it)[0].first, mentioned)) continue;
+            } else if (std::regex_search(it->str(), without) &&
+                       std::regex_search((*it)[0].second, words.cend(), excludedItem)) {
+                continue;
+            }
+        }
         if (action == "forward_message" || (*it)[2].matched)
             stopped = std::max(stopped, static_cast<size_t>(it->position() + it->length()));
     }
@@ -996,11 +1019,18 @@ std::optional<json> emailDraftRefusal(const json& args, const std::string& reque
         R"((?:(?!(?:and|then|send|forward|or)\b)[\w'-]+\s+){0,5}(?:reply|response|e-?mail|message)\b)",
         std::regex::icase);
     static const std::regex send = detail::longTextRegex(
-        R"((?:[,.;!?\r\n]\s*|\b(?:and|then|also)\s+)(?:please\s+)?(?:(send)|forward)\b)"
-        R"((?:\s+(?:it|this|that|to|now|a\s+copy|the\s+(?:reply|response|e-?mail|draft|message))\b|[.!]?$))",
-        std::regex::icase);
-    if (!stopped && !std::regex_search(words, writing)) return std::nullopt;
+        R"((?:[,.;!?\r\n]\s*|\b(?:and|then|also)\s+)(?:please\s+)?)"
+        R"((?:(send(?!\s+(?:me|us|your)\b)|(e-?mail)(?=\s+[\w'-]))"
+        R"((?!\s+(?:subject|address|signature|body|or|and|nor)\b)|reply\s+to)|forward)\b)"
+        R"((?![^.,;!?]{0,64}\blater\b))"
+        R"((?:\s+(?!(?:is|was|only|in|from)\b)[\w'-]+|[.!]?$))", std::regex::icase);
+    static const std::regex recipientText(R"(^\s+(?:me|us|your)\b)", std::regex::icase);
+    const bool composing = std::regex_search(words, writing);
+    if (!stopped && !composing) return std::nullopt;
     for (std::sregex_iterator it(words.cbegin() + stopped, words.cend(), send), end; it != end; ++it) {
+        // "Write a reply. Please email me your slides." can be the body of the reply.
+        if (composing && (*it)[2].matched &&
+            std::regex_search((*it)[2].second, words.cend(), recipientText)) continue;
         if ((*it)[1].matched == (action != "forward_message")) return std::nullopt;
     }
     return json{{"status", "error"}, {"executed", false},
@@ -11903,6 +11933,95 @@ bool GaiaAgent::claimsMemoryErase(const std::string& answer) {
 }
 
 namespace {
+// Validate the final reply only. The wording here must never authorize a deletion:
+// honourMemoryRequest uses a narrower claim before it can act on a request to wipe memory.
+std::optional<std::string> unconfirmedDeletion(const std::string& request, const std::string& answer,
+                                               const std::vector<GaiaAgent::CallSeen>& seen) {
+    static const std::regex forget(R"(\bforget\b)", std::regex::icase);
+    const bool wipe = MemoryStore::asksToForgetEverything(request);
+    if (!wipe && !(MemoryStore::asksToForget(request) &&
+                   (std::regex_search(request, memoryWords()) || std::regex_search(request, forget)))) {
+        return std::nullopt;
+    }
+    bool deleted = false, failed = false;
+    for (const auto& call : seen) {
+        if (call.name != "forget" && call.name != "forget_everything") continue;
+        if (!memoryToolDid(call)) failed = true;
+        else if (call.name == "forget_everything") return std::nullopt;
+        else deleted = true;
+    }
+    const std::string reviewed = memoryClaimText(reviewedPart(answer));
+    // "Nothing was erased" retracts a claim. "Nothing is stored anymore" reinforces it.
+    static const std::regex denied = memoryActionDenial("erase|forget|delete|wipe|clear|remove|purge",
+                                                       "erased|forgotten|deleted|wiped|cleared|removed|purged");
+    if (std::regex_search(reviewed, denied)) return std::nullopt;
+    static const std::string past = R"((?:erased|forgotten|forgot|deleted|wiped|cleared|removed|purged))";
+    // "Everything else is unchanged" says nothing about the scope of a deletion.
+    static const std::string all = R"((?:everything|all\s+(?:of\s+)?(?:(?:your|my|the)\s+)?)"
+                                   R"((?:memor(?:y|ies)|facts|data|information|records|preferences)))";
+    static const std::regex whole(
+        "\\b" + past + R"((?:\s+[^.!?;]{1,80}?\s+and)?\s+)" + all +
+        R"(\b(?!\s+(?:else\s+)?(?:is|was|are|were|remains?)\b)|\b)" + all +
+        R"(\s+(?:(?:was|were|is|are|(?:has|have)\s+been)\s+)?(?:now\s+)?)" + past + "\\b", std::regex::icase);
+    static const std::regex done(
+        R"(^\s*(?:(?:ok(?:ay)?|yes|sure|done|all done)[,:\s-]+)?)"
+        R"((?:(?:(?:I|we)(?:'ve|\s+have)?\s+)?(?:now\s+|successfully\s+)?)" + past +
+        R"(\s+(?:your|the|that|this|it|all|everything)\b)"
+        R"(|(?:it|that|this|your|the)\b[^.!?]{0,72}?\s+(?:(?:has|have)\s+(?:now\s+)?been|was|were|is|are)\s+(?:now\s+)?)" +
+        past + R"(\b|(?:it|that|this|your|the)\b[^.!?]{0,72}?\s+(?:is|are)\s+no\s+longer\s+)"
+        R"((?:stored|saved|in\s+(?:(?:my|our)\s+)?memory)\b|I\s+no\s+longer\s+have\b[^.!?]{0,60}\bmemory\b))", std::regex::icase);
+    static const std::regex follow(
+        R"(^\s*(?:(?:done|all done|ok(?:ay)?|yes|sure)[.!]?\s*$|(?:nothing|no\s+(?:record|information|details?))\b|)"
+        R"((?:it|that|this|I)\s+(?:isn't|is\s+not|won't|will\s+not)\b))", std::regex::icase);
+    static const std::regex conditional(
+        R"(^\s*(?:if|when|unless|suppose|imagine|example|I\s+(?:wish|forgot\s+(?:to|how|what|why|where|when))|you\s+(?:asked|said|wrote))\b|^\s*[\"\x60])", std::regex::icase);
+    static const std::regex fromMemory(R"(\bfrom\s+(?:(?:my|your|our)\s+)?memor(?:y|ies)\b)", std::regex::icase);
+    static const std::regex otherTarget(
+        R"(\b(?:file|folder|email|draft|event|appointment|reminder|notification)s?\b|\w\.[a-zA-Z]{1,8}\b)", std::regex::icase);
+    bool unsupported = false;
+    std::string other;
+    enum class Part { Claim, FollowUp, Result };
+    auto classify = [&](const std::string& part) {
+        const std::string text = memoryClaimText(reviewedPart(part));
+        if (deleted && !failed && !wipe && !std::regex_search(text, whole)) return Part::Result;
+        const bool different = !std::regex_search(text, fromMemory) && std::regex_search(text, otherTarget);
+        if (!different && !std::regex_search(text, conditional) && (text.empty() || text.back() != '?') &&
+            (std::regex_search(text, done) || claimsInSentence(text, memoryEraseClaim()))) {
+            return Part::Claim;
+        }
+        return std::regex_search(text, follow) ? Part::FollowUp : Part::Result;
+    };
+    // Check bounded copies, but keep original bytes for independent results, even in a long report.
+    static const std::regex join(
+        R"(\s{1,4}(?:and|but)\s{1,4}(?=(?:(?:I|we)\b|(?:your|the|that|this|it)\b[^.!?]{0,48}?\s+)"
+        R"((?:is|are|was|were|has|have|will|can)\b)))", std::regex::icase);
+    auto sentence = [&](const std::string& part) {
+        std::smatch link;
+        if (part.size() <= 8000 && std::regex_search(part, link, join)) {
+            const auto left = classify(link.prefix().str());
+            const auto right = classify(link.suffix().str());
+            if (left == Part::Claim || right == Part::Claim) {
+                unsupported = true;
+                if (left == Part::Result) other += link.prefix().str() + ".";
+                if (right == Part::Result) other += " " + link.suffix().str();
+                return;
+            }
+        }
+        const auto role = classify(part);
+        if (role == Part::Claim) unsupported = true;
+        if (role == Part::Result) other += part;
+    };
+    size_t from = 0;
+    for (size_t i = 0; i < answer.size(); ++i) {
+        if (!endsSentence(answer, i) && answer[i] != ';') continue;
+        sentence(answer.substr(from, i + 1 - from));
+        from = i + 1;
+    }
+    sentence(answer.substr(from));
+    if (!unsupported) return std::nullopt;
+    return detail::trim(other);
+}
+
 enum class ReminderClaim { None, Report, Created, Promise };
 
 // Return the affirmative clause, so introductory or trailing sentences
@@ -13481,7 +13600,10 @@ std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) 
         if (auto change = unbackedChangeClaim(turnRequest(), reviewed, seen)) gaps.push_back(*change);
     }
     if (auto merge = unbackedMergeClaim(turnRequest(), reviewed, seen)) gaps.push_back(*merge);
-    if (auto memory = unbackedMemoryClaim(turnRequest(), reviewed, seen)) gaps.push_back(*memory);
+    const auto deletion = unconfirmedDeletion(turnRequest(), answer, seen);
+    if (!deletion) {
+        if (auto memory = unbackedMemoryClaim(turnRequest(), reviewed, seen)) gaps.push_back(*memory);
+    }
     const auto reminder = unbackedReminderClaim(turnRequest(), reviewed, seen);
     if (appSurface_ == "agent_ui") {
         if (auto listing = unbackedDocumentListing(reviewed, seen)) gaps.push_back(*listing);
@@ -13537,7 +13659,7 @@ std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) 
         if (!out.empty()) out += "\n\n";
         out += "I can use that preference here, but I couldn't verify that it was saved for future chats.";
     }
-    if (!blocked && !reminder && gaps.empty() && out.empty()) return std::nullopt;
+    if (!blocked && !reminder && !deletion && gaps.empty() && out.empty()) return std::nullopt;
     if (!gaps.empty()) {
         if (!out.empty()) out += "\n\n";
         out += "I couldn't confirm all of this:\n";
@@ -13546,6 +13668,27 @@ std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) 
         why[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(why[0])));
         out += "\n- " + why + ".";
     }
+    auto finish = [&](ClaimGap gap) {
+        // A bare "both files changed" contains no independent result worth replaying.
+        // Report observed changes instead. Preserve detailed reports after the warning.
+        if (gap.kind == ClaimGap::Kind::PartialEdit && answer.size() <= 160) {
+            static const std::regex blanket(
+                R"(^\s*(?:(?:I|we)(?:'ve|\s+have)?\s+)?(?:saved|wrote|changed|updated|edited|modified)\s+)"
+                R"((?:both|all)(?:\s+the)?\s+files[.!]?\s*$)", std::regex::icase);
+            if (std::regex_match(answer, blanket)) {
+                gap.kind = ClaimGap::Kind::BlockedEdit;
+                const auto changed = turnChangedFiles(false);
+                if (!changed.empty()) gap.text += "\n\nGAIA observed changes to " + nameSome(changed) + ".";
+            }
+        }
+        if (!deletion) return gap;
+        std::string notice = "I couldn't confirm the deletion. The requested memory may still be saved.";
+        if (!gap.text.empty()) notice += "\n\n" + gap.text;
+        // A full refusal replaces the answer. Partial edits and reminders retain independent work.
+        if (gap.kind != ClaimGap::Kind::BlockedEdit && gap.kind != ClaimGap::Kind::ReminderNotSet &&
+            !deletion->empty()) notice += "\n\n" + *deletion;
+        return ClaimGap{notice, ClaimGap::Kind::MemoryNotErased};
+    };
     if (reminder) {
         const bool alone = !blocked && out.empty() && reminderOnly(turnRequest(), reviewed, seen);
         std::string notice;
@@ -13558,7 +13701,7 @@ std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) 
                              "Disregard any claim below that I set it.";
         }
         if (!out.empty()) notice += "\n\n" + out;
-        if (!blocked) return ClaimGap{notice, alone ? ClaimGap::Kind::ReminderNotSet : ClaimGap::Kind::PartialReminder};
+        if (!blocked) return finish({notice, alone ? ClaimGap::Kind::ReminderNotSet : ClaimGap::Kind::PartialReminder});
         out = std::move(notice);
     }
     if (blocked) {
@@ -13569,21 +13712,21 @@ std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) 
                                  "At least one edit was outside what you authorized.";
             if (report.otherOutput) notice += " Disregard any claim that the blocked edits succeeded.";
             if (!out.empty()) notice += "\n\n" + out;
-            return ClaimGap{notice, report.otherOutput ? ClaimGap::Kind::PartialEdit : ClaimGap::Kind::BlockedEdit};
+            return finish({notice, report.otherOutput ? ClaimGap::Kind::PartialEdit : ClaimGap::Kind::BlockedEdit});
         }
         if (report.otherOutput) {
             std::string notice = "GAIA blocked the file edit for " + nameSome(report.refused) +
                                  ". Disregard any claim that this edit succeeded. "
                                  "The attempted edit left the file unchanged. That change still needs attention.";
             if (!out.empty()) notice += "\n\n" + out;
-            return ClaimGap{notice, ClaimGap::Kind::PartialEdit};
+            return finish({notice, ClaimGap::Kind::PartialEdit});
         }
         std::string notice = "GAIA blocked the file edit. That call left the file unchanged. "
                              "Check what is protecting the file before trying again.";
         if (!out.empty()) notice += "\n\n" + out;
-        return ClaimGap{notice, ClaimGap::Kind::BlockedEdit};
+        return finish({notice, ClaimGap::Kind::BlockedEdit});
     }
-    return ClaimGap{out, kind, preference};
+    return finish({out, kind, preference});
 }
 
 std::optional<std::string> GaiaAgent::announcedStepNote(const std::string& answer) {

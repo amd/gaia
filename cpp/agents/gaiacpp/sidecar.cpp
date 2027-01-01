@@ -3076,7 +3076,7 @@ private:
                     }
                     const auto reason = r.value("stop_reason", "");
                     if (r.value("status", "") == "incomplete" &&
-                        (reason == "blocked_edit" || reason == "reminder_not_set")) {
+                        (reason == "blocked_edit" || reason == "reminder_not_set" || reason == "memory_not_erased")) {
                         // Keep the correction and the failed state together in the app and saved turn.
                         terminal["failed"] = true;
                         terminal["failure"] = terminal["answer"];

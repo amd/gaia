@@ -108,6 +108,7 @@ struct ClaimGap {
         PartialEdit,   // another action succeeded. Keep its report alongside the refusal.
         ReminderNotSet,   // only preparation was seen. Replace the false confirmation.
         PartialReminder,  // lead with the warning and preserve other results.
+        MemoryNotErased,  // replace a deletion claim with the correction and any separate results.
     };
     std::string text;  // for the user: "I couldn't confirm all of this: ..."
     Kind kind = Kind::Unconfirmed;

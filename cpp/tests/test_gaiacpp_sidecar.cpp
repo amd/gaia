@@ -2499,9 +2499,9 @@ TEST_F(GaiacppSidecar, APartialEditRetainsTheReportAndNamesTheRefusedFileInTheFi
     EXPECT_TRUE(last.value("failed", false)) << last.dump();
     EXPECT_EQ(last.at("failure"), last.at("answer"));
     const auto reply = last.value("answer", "");
-    EXPECT_EQ(reply.find(claim), 0u);
-    EXPECT_NE(reply.find("GAIA blocked the file edit for", claim.size()), std::string::npos);
-    EXPECT_NE(reply.find("app.ini", claim.size()), std::string::npos);
+    EXPECT_EQ(reply.find("GAIA blocked the file edit for"), 0u);
+    ASSERT_NE(reply.find(claim), std::string::npos);
+    EXPECT_LT(reply.find("app.ini"), reply.find(claim));
     const auto& messages = last.at("model_messages");
     ASSERT_FALSE(messages.empty());
     EXPECT_EQ(messages.back().at("content"), reply);

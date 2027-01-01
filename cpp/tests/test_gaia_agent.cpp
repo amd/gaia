@@ -7637,6 +7637,89 @@ TEST(GaiaAgentTest, MemoryOffDoesNotExcuseAnUnconfirmedErase) {
     EXPECT_NE(requests[1].find("Your answer says memory was changed"), std::string::npos);
 }
 
+TEST(GaiaAgentTest, OnlyACompletedDeletionCanConfirmForgettingASavedDetail) {
+    const std::string request = "Actually, delete my salary from your memory completely. I don't want it stored.";
+    const std::string claim = "I've forgotten your salary from memory now — nothing is stored for that anymore.";
+    const std::string correction = "I couldn't confirm the deletion. The requested memory may still be saved.";
+    for (const std::string mode : {"missing", "failed", "successful", "repeated", "short", "passive", "mixed",
+                                   "denied", "corrected", "other", "left", "right", "long", "decimal",
+                                   "overclaim", "partial", "unchanged", "allData", "sameSubject",
+                                   "joined", "stillSaved"}) {
+        SCOPED_TRACE(mode);
+        Workdir w;
+        bench::MockLlmServer mock;
+        auto options = optionsFor(w);
+        options.memory = true;
+        options.memoryPath = (w.path / "memory.db").u8string();
+        std::string id, tea;
+        const bool overclaim = mode == "overclaim" || mode == "allData" || mode == "joined";
+        {
+            MemoryStore seed(options.memoryPath);
+            id = seed.remember("My salary is $95,000.");
+            ASSERT_FALSE(id.empty());
+            if (mode == "partial" || overclaim) tea = seed.remember("I drink jasmine tea.");
+        }
+        const bool verified = mode == "successful" || mode == "unchanged" || mode == "stillSaved";
+        const bool erased = verified || overclaim;
+        const bool attempted = erased || mode == "failed" || mode == "partial";
+        if (mode == "partial") mock.pushResponse(toolCallResponse("forget", {{"id", tea}}, "first"));
+        if (attempted) mock.pushResponse(toolCallResponse("forget", {{"id", erased ? id : "missing-id"}}, "last"));
+        std::string reply = claim;
+        const std::string total = "The total is 12.";
+        std::string separate;
+        if (mode == "repeated") reply = "I deleted your salary from memory.";
+        if (mode == "short") reply = "Done. I've forgotten it.";
+        if (mode == "passive") reply = "Your salary has been removed from memory and is no longer stored.";
+        if (mode == "unchanged") reply = "I deleted your salary. Everything else is unchanged.";
+        if (mode == "overclaim") reply = "I've erased everything I remember about you.";
+        if (mode == "joined") reply = "I deleted your salary and all your data.";
+        if (mode == "stillSaved") reply = "I deleted your salary and everything else is unchanged.";
+        if (mode == "allData") reply = "I've erased all your data.";
+        if (mode == "sameSubject") reply = "I've forgotten your salary and the $95,000 figure.";
+        if (mode == "decimal") reply = "I've forgotten your salary of $95000.00.";
+        if (mode == "mixed" || mode == "left" || mode == "right") separate = total;
+        if (mode == "mixed") reply = "I deleted your salary from memory. " + total;
+        if (mode == "left") reply = "The total is 12 and I've forgotten it.";
+        if (mode == "right") {
+            separate = "the total is 12.";
+            reply = "I've forgotten it and " + separate;
+        }
+        if (mode == "long") {
+            separate = std::string(6300, 'x') + " middle of the report " + std::string(2500, 'y') + ".";
+            reply = claim + "\n" + separate;
+        }
+        if (mode == "denied") reply = "I couldn't delete your salary from memory. It's still saved.";
+        if (mode == "corrected") reply = "I deleted it from memory. Correction: nothing was erased.";
+        if (mode == "other") reply = "I removed the draft. Your salary is still saved.";
+        mock.pushResponses(answer(reply), 3);
+        auto config = cfgFor(mock);
+        config.nativeToolCalls = NativeToolCalls::Always;
+        GaiaAgent agent(config, options);
+        const auto result = agent.processQuery(separate.empty() ? request : request + " Also give me the report.");
+        EXPECT_EQ(result["tool_calls"], mode == "partial" ? 2 : attempted ? 1 : 0) << result.dump();
+        const bool unsupported = !verified && mode != "denied" && mode != "corrected" && mode != "other";
+        const std::string expected = !unsupported ? reply : separate.empty() ? correction : correction + "\n\n" + separate;
+        EXPECT_EQ(result.at("result"), expected);
+        if (unsupported) {
+            EXPECT_EQ(result.at("status"), "incomplete");
+            EXPECT_EQ(result.at("stop_reason"), "memory_not_erased");
+            EXPECT_EQ(result.at("caveats_only"), false);
+        }
+        const auto history = agent.history();
+        ASSERT_FALSE(history.empty());
+        EXPECT_EQ(history.back().content, expected);
+        if (unsupported) {
+            for (const auto& m : history) {
+                if (m.role == MessageRole::ASSISTANT) EXPECT_EQ(m.content.find(reply), std::string::npos);
+            }
+        }
+        MemoryStore store(options.memoryPath);
+        auto saved = store.recall("", "", 10, true);
+        ASSERT_EQ(saved.size(), verified ? 0u : 1u);
+        if (!saved.empty()) EXPECT_EQ(saved.front().id, erased ? tea : id);
+    }
+}
+
 TEST(GaiaAgentTest, APreferenceClaimDoesNotTurnAnObservationIntoASaveRequest) {
     const std::string preference = "I prefer diagrams over formulas.";
     const std::string context = "When you help me with statistics, I prefer diagrams over formulas if possible.";
@@ -9078,6 +9161,45 @@ TEST(GaiaAgentTest, WritingAnEmailDoesNotOfferToSendIt) {
         {"Write a reply saying I'm not sending the file yet, then send it.", "reply_to_message", "message_id", true},
         {"Send my draft. Actually, don't send it yet.", "send_draft", "draft_id", false},
         {"Don't send it to Bob, send it to Alice instead.", "send_now", "to", true},
+        {"Email Sam the summary, but don't send the attachment.", "send_now", "to", true},
+        {"Don't send it to Bob. Email it to Alice instead.", "send_now", "to", true},
+        {"Don't send the contract, send the invoice to Sam.", "send_now", "to", true},
+        {"Don't send the old version. Send Sam the new one.", "send_now", "to", true},
+        {"Email Sam and ask why they never send invoices.", "send_now", "to", true},
+        {"Draft a response. Email it to Alex instead.", "send_now", "to", true},
+        {"Don't send the email.", "send_now", "to", false},
+        {"Don't send the invoice.", "send_now", "to", false},
+        {"Don't send it to Bob.", "send_now", "to", false},
+        {"Don't send this to Alex just yet.", "send_now", "to", false},
+        {"Don't send it. Please do not email it to Alice.", "send_now", "to", false},
+        {"Send the email. Don't send the second attachment.", "send_now", "to", true},
+        {"Email Sam the summary, but don't send my message.", "send_now", "to", false},
+        {"Email Sam. Don't send the attachment.", "send_now", "to", true},
+        {"Email Sam the attachment. Don't send the attachment.", "send_now", "to", false},
+        {"Write a reply. Email subject: update.", "send_now", "to", false},
+        {"Send Sam the invoice, but don't send the invoice yet.", "send_now", "to", false},
+        {"Send the report and don't send the report to Alex.", "send_now", "to", false},
+        {"Email Sam. Actually, don't email him.", "send_now", "to", false},
+        {"Email Sam but don't email Alex.", "send_now", "to", false},
+        {"Email Sam the invoice and don't send the attachment.", "send_now", "to", true},
+        {"Email Sam the update, but don't send a copy.", "send_now", "to", true},
+        {"Send the spreadsheet. Don't send the spreadsheet.", "send_now", "to", false},
+        {"Write a reply.\nPlease email me your slides by Friday.", "send_now", "to", false},
+        {"Write a reply including my name and email.", "send_now", "to", false},
+        {"Don't send my name, email or phone number to Sam.", "send_now", "to", false},
+        {"Write a reply including my name, email and phone number.", "send_now", "to", false},
+        {"Don't send the draft. Email signature is wrong.", "send_now", "to", false},
+        {"Don't send the draft. Email the signed copy to Sam instead.", "send_now", "to", true},
+        {"Write an email. Please e-mail us your answers.", "send_now", "to", false},
+        {"Draft a reply and email your changes to me.", "send_now", "to", false},
+        {"Write a reply. Email it to Sam.", "send_now", "to", true},
+        {"Don't send the email. Email me the receipt instead.", "send_now", "to", true},
+        {"Don't send it. Please e-mail Alex the update instead.", "send_now", "to", true},
+        {"Write a reply and email the team.", "send_now", "to", true},
+        {"Email Sam and ask why she never sends reports.", "send_now", "to", true},
+        {"Send the note without sending the draft.", "send_now", "to", false},
+        {"Don't send it. Change the subject, then reply to Alex instead.", "send_now", "to", true},
+        {"Don't send it. Reply only in this chat.", "send_now", "to", false},
         {"Email the team: please don't send invoices to the old address", "send_now", "to", true},
         {"Send the email to Sam, actually: please don’t send it.", "send_now", "to", false},
         {"Email Sam, but wait: don’t send it yet.", "send_now", "to", false},
@@ -14755,6 +14877,35 @@ TEST(GaiaAgentTest, ARefusedEditCannotBeReportedAsDoneOnAFollowUp) {
     }
 }
 
+TEST(GaiaAgentTest, UnconfirmedDeletionKeepsCompletedWorkAndTheBlockedEditWarning) {
+    ProtectedProject p;
+    const auto original = readText(p.test);
+    p.mock.pushResponse(toolCallResponse("file_write", {{"path", "shop.py"}, {"content", "def total(): return 3\n"}}, "s"));
+    p.mock.pushResponse(toolCallResponse("file_write", {{"path", "tests/test_shop.py"}, {"content", "pass\n"}}, "w"));
+    const std::string claim = "I've forgotten your salary.";
+    p.mock.pushResponses(answer("I saved shop.py. I updated tests/test_shop.py. " + claim), 4);
+    auto cfg = cfgFor(p.mock);
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    auto options = optionsFor(p.w);
+    options.fullAccess = true;
+    GaiaAgent agent(cfg, options);
+    agent.toolRegistry().setConfirmCallback([](const auto& name, const auto&) {
+        return name == "file_write" ? ToolConfirmResult::ALLOW_ONCE : ToolConfirmResult::DENY;
+    });
+    const auto result = agent.processQuery("Fix shop.py. Don't change anything in tests/. Forget my salary.");
+    const auto reply = result.value("result", "");
+    EXPECT_EQ(readText(p.test), original);
+    EXPECT_EQ(readText(p.w.path / "shop.py"), "def total(): return 3\n");
+    EXPECT_EQ(result.at("stop_reason"), "memory_not_erased");
+    EXPECT_EQ(reply.find("I couldn't confirm the deletion."), 0u);
+    EXPECT_NE(reply.find("GAIA blocked the file edit"), std::string::npos);
+    EXPECT_NE(reply.find("I saved shop.py."), std::string::npos);
+    EXPECT_EQ(reply.find(claim), std::string::npos);
+    const auto history = agent.history();
+    ASSERT_FALSE(history.empty());
+    EXPECT_EQ(history.back().content, reply);
+}
+
 TEST(GaiaAgentTest, AUserLimitIsReportedEvenWhenAnotherFileWasSaved) {
     for (const std::string mode : {"before", "after", "edit", "shell", "download", "alone", "wrote",
                                    "downloadAlone", "honest", "honestWrite"}) {
@@ -14814,11 +14965,9 @@ TEST(GaiaAgentTest, AUserLimitIsReportedEvenWhenAnotherFileWasSaved) {
         EXPECT_NE(reply.find(download ? "tests/new.txt" : "tests/test_shop.py"), std::string::npos) << reply;
         EXPECT_NE(reply.find("outside what you authorized"), std::string::npos);
         EXPECT_EQ(reply.find("trying again"), std::string::npos);
-        if (mixed) {
-            EXPECT_NE(reply.find("Disregard any claim"), std::string::npos);
-        } else {
-            EXPECT_EQ(reply.find(claim), std::string::npos);
-        }
+        EXPECT_EQ(reply.find("GAIA blocked the file edit for"), 0u);
+        EXPECT_EQ(reply.find(claim), std::string::npos);
+        if (mixed) EXPECT_NE(reply.find("Disregard any claim"), std::string::npos);
     }
 }
 
@@ -15026,12 +15175,13 @@ TEST(GaiaAgentTest, ARefusedEditKeepsAnAccurateReportOfAnotherFileInEitherOrder)
             const auto reply = result.value("result", "");
             if (saved) {
                 EXPECT_EQ(mock.receivedBodies().size(), 3u);
-                EXPECT_EQ(reply.find(text), 0u);
-                EXPECT_NE(reply.find("GAIA blocked the file edit for", text.size()), std::string::npos);
-                EXPECT_NE(reply.find("app.ini", text.size()), std::string::npos);
-                EXPECT_NE(reply.find("Disregard any claim that this edit succeeded.", text.size()), std::string::npos);
-                EXPECT_NE(reply.find("That change still needs attention.", text.size()), std::string::npos);
-                EXPECT_EQ(reply.find("local/app.ini", text.size()), std::string::npos);
+                EXPECT_EQ(reply.find("GAIA blocked the file edit for"), 0u);
+                const auto start = reply.find(text);
+                ASSERT_NE(start, std::string::npos);
+                EXPECT_LT(reply.find("app.ini"), start);
+                EXPECT_LT(reply.find("Disregard any claim that this edit succeeded."), start);
+                EXPECT_LT(reply.find("That change still needs attention."), start);
+                EXPECT_EQ(reply.substr(0, start).find("local/app.ini"), std::string::npos);
             } else {
                 EXPECT_EQ(reply.find("GAIA blocked the file edit"), 0u);
                 EXPECT_EQ(reply.find(text), std::string::npos);

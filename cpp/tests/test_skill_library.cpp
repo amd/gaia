@@ -159,6 +159,79 @@ Call sheet-check/verify_sheet.
     EXPECT_EQ(error("verify_sheet"), "Tool 'verify_sheet' not found") << "it can't be called here";
 }
 
+TEST(SkillLibraryTest, CallingAnOpenSkillListsActionsWithoutRunningOne) {
+    TempTree t;
+    t.raw("user", "send-email", R"(---
+name: send-email
+description: Prepare mail.
+metadata:
+  gaia:
+    tools:
+      - name: create_draft
+        description: Draft a message.
+      - name: send_now
+        description: Ask to send.
+---
+
+Write a draft unless asked to send.
+)");
+    SkillLibrary lib({t.root("user", "user")});
+    ToolRegistry reg;
+    bool online = true;
+    lib.setToolRunnerCheck([&online] { return online; });
+    lib.registerTools(reg);
+    int calls = 0;
+    const auto count = [&](const json&) {
+        ++calls;
+        return json::object();
+    };
+    reg.registerTool("run_skill_tool", "Run a skill tool.", count);
+    reg.registerTool("call_tool", "Call a tool.", count);
+    const auto error = [&](const std::string& name) {
+        return reg.executeTool(name, json::object()).at("error").get<std::string>();
+    };
+    EXPECT_NE(error("send-email").find("load_skill with name=send-email"), std::string::npos);
+    ASSERT_TRUE(reg.executeTool("load_skill", json{{"name", "send-email"}}).contains("instructions"));
+    const auto direct = error("send_email");
+    EXPECT_EQ(direct.find("load_skill"), std::string::npos) << direct;
+    EXPECT_NE(direct.find("run_skill_tool with skill=send-email, tool="), std::string::npos) << direct;
+    EXPECT_NE(direct.find("create_draft"), std::string::npos) << direct;
+    EXPECT_NE(direct.find("send_now"), std::string::npos) << direct;
+
+    ASSERT_TRUE(reg.setListed("run_skill_tool", false));
+    const auto indirect = error("send-email");
+    EXPECT_NE(indirect.find("call_tool with name="), std::string::npos) << indirect;
+    EXPECT_NE(indirect.find("send-email/create_draft"), std::string::npos) << indirect;
+    EXPECT_NE(indirect.find("send-email/send_now"), std::string::npos) << indirect;
+    online = false;
+    EXPECT_EQ(error("send-email").find("send_now"), std::string::npos);
+    online = true;
+    reg.setOffNotice("send_now", "Sending unavailable");
+    const auto draftOnly = error("send-email");
+    EXPECT_EQ(draftOnly.find("send_now"), std::string::npos) << draftOnly;
+    EXPECT_NE(draftOnly.find("send-email/create_draft"), std::string::npos) << draftOnly;
+
+    ASSERT_TRUE(reg.setListed("call_tool", false));
+    EXPECT_EQ(error("send-email").find("create_draft"), std::string::npos);
+    EXPECT_EQ(error("create_draft").find("call_tool"), std::string::npos);
+    ASSERT_TRUE(reg.setListed("call_tool", true));
+    ASSERT_TRUE(reg.setEnabled("call_tool", false));
+    EXPECT_EQ(error("send-email").find("create_draft"), std::string::npos);
+    ASSERT_TRUE(reg.setEnabled("call_tool", true));
+    ASSERT_TRUE(reg.setEnabled("run_skill_tool", false));
+    EXPECT_EQ(error("send-email").find("create_draft"), std::string::npos);
+    ASSERT_TRUE(reg.setEnabled("run_skill_tool", true));
+    ASSERT_TRUE(reg.setListed("run_skill_tool", true));
+    EXPECT_NE(error("send-email").find("create_draft"), std::string::npos);
+    EXPECT_EQ(error("send-email").find("send_now"), std::string::npos);
+    reg.setOffNotice("create_draft", "Drafts unavailable");
+    EXPECT_EQ(error("send-email").find("Available operations"), std::string::npos);
+    reg.setOffNotice("create_draft", "");
+    reg.withholdTools({"run_skill_tool"});
+    EXPECT_EQ(error("send-email").find("create_draft"), std::string::npos);
+    EXPECT_EQ(calls, 0);
+}
+
 TEST(SkillLibraryTest, AToolHintNeedsOneOpenOwnerAndAWorkingRunner) {
     TempTree t;
     for (const std::string name : {"cost-check", "sheet-check"}) {
