@@ -1594,7 +1594,8 @@ void GaiaAgent::registerTools() {
                 for (const auto& m : toolMaterial_) all += m + "\n";
                 return all;
             },
-            [this] { return !memoryOff() && !memoryPrivate(); }, [this] { return memorySessionId_; });
+            [this] { return !memoryOff() && !memoryPrivate(); }, [this] { return memorySessionId_; },
+            &turnProviders_);
     }
     if (options_.learning && skills_ && memory_) registerLearningTools();
     toolRegistry().registerTool(appHelpTool([this] { return appSurface(); }));
@@ -3928,6 +3929,7 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
 }
 
 void GaiaAgent::onTurnEnd() {
+    turnProviders_.clear();
     if (code_ && isCancelled()) code_->cancelBackground();
     turnMarker_.reset();
     if (browserPane_) browserPane_->releaseDialogsIfTouched();
@@ -3947,7 +3949,7 @@ void GaiaAgent::filterTurnHistory(std::vector<Message>& messages, const ToolCall
     // Replayed history was filtered with its original request dates. Do
     // not reapply older deletions without those dates to newly supplied facts.
     const auto filter = [&](std::vector<Message>& history, std::optional<size_t> request) {
-        memory_->filterForgottenHistory(memorySessionId_, history, {}, turnForgetId_, request);
+        memory_->filterForgottenHistory(memorySessionId_, history, {}, turnForgetId_, request, turnProviders_);
     };
     if (deleted) {
         // The UI can name the erased record. Only the outcome belongs in
@@ -4323,6 +4325,7 @@ void GaiaAgent::onTurnStart() {
     turnEraseCount_.reset();
     turnForgetId_ = 0;
     turnForgotMemory_ = false;
+    turnProviders_.clear();
     // The prompt names this folder, and another GAIA process on the project may have removed it.
     if (!scratchDir_.empty()) {
         try {

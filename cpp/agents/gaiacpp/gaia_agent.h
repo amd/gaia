@@ -1000,6 +1000,7 @@ private:
     std::optional<std::int64_t> turnEraseCount_;
     std::int64_t turnForgetId_ = 0;
     bool turnForgotMemory_ = false;
+    MemoryStore::TurnProviders turnProviders_;
     std::unique_ptr<AutomationStore> automations_;
     std::unique_ptr<LemonadeClient> visionClient_;
     mutable std::mutex workingFolderMu_;

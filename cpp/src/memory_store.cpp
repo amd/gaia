@@ -1100,7 +1100,8 @@ bool MemoryStore::update(const std::string& id, const std::string& rawContent) {
     return true;
 }
 
-std::optional<MemoryEntry> MemoryStore::forget(const std::string& id, const std::string& sessionId) {
+std::optional<MemoryEntry> MemoryStore::forget(const std::string& id, const std::string& sessionId,
+                                               TurnProviders* providers, const std::string& request) {
     std::lock_guard<std::mutex> lock(mutex_);
     Transaction txn(*db_, Transaction::Behavior::Immediate);
     if (!chatWritableCategory(*db_, id, "forget")) return std::nullopt;
@@ -1216,6 +1217,22 @@ std::optional<MemoryEntry> MemoryStore::forget(const std::string& id, const std:
     bool groupSensitive = false;
     for (const auto& m : members) groupSensitive = groupSensitive || m.sensitive;
 
+    // Compare before erasing the source rows. Two people named Willis and
+    // William can leave identical private markers, even in one deletion.
+    // Carry only the name already in the request and only for its matching row.
+    TurnProviders confirmed;
+    std::string role, name;
+    if (providers && request.size() <= 65536) {
+        static const std::regex named = detail::longTextRegex(
+            R"(\bmy\s+([a-z]+)\s+(?:is\s+)?(?:dr\.?|doctor)\s+([a-z]{3,64})(?=\s|[,;.!?]|$))",
+            std::regex::icase);
+        std::smatch m;
+        if (std::regex_search(request, m, named)) {
+            role = detail::lowerAscii(m.str(1));
+            name = detail::lowerAscii(m.str(2));
+        }
+    }
+
     // Recorded so the Python agent's review of old chats doesn't learn it again.
     // A sensitive group member keeps no copy of its text, only the stems Python blocks on.
     const std::string now = nowIso();
@@ -1235,12 +1252,20 @@ std::optional<MemoryEntry> MemoryStore::forget(const std::string& id, const std:
                "VALUES (?, ?, ?, ?, NULLIF(?, ''))")
             .bindAll(tombstone, m.category, groupSensitive ? 1 : 0, now, sessionId)
             .execute();
+        if (!name.empty()) {
+            static const std::regex contact = detail::longTextRegex(
+                R"(^\s*my\s+([a-z]+)\s+is\s+(?:dr\.?|doctor)\s+([a-z]{3,64})[.!]?\s*$)", std::regex::icase);
+            std::smatch match;
+            if (std::regex_match(m.content, match, contact) && role == detail::lowerAscii(match.str(1)) &&
+                name == detail::lowerAscii(match.str(2))) confirmed.emplace(db_->lastInsertRowId(), name);
+        }
         db_->prepare("DELETE FROM knowledge_fts WHERE rowid = (SELECT rowid FROM knowledge WHERE id = ?)")
             .bindAll(m.id)
             .execute();
         db_->prepare("DELETE FROM knowledge WHERE id = ?").bindAll(m.id).execute();
     }
     txn.commit();
+    if (providers) providers->merge(confirmed);
     // Sensitive when any erased row was, so the result never names a private copy's fact.
     gone.sensitive = groupSensitive;
     return gone;
@@ -1552,9 +1577,9 @@ constexpr const char* kOmittedMessage = "[Message omitted because it contains a 
 class ConversationPrivacy {
 public:
     ConversationPrivacy(Database& db, int tier, const std::string& userText, const std::string& query,
-                        std::int64_t afterForgetId = 0) : db_(db) {
+                        std::int64_t afterForgetId = 0, const MemoryStore::TurnProviders& providers = {}) : db_(db) {
         if (tier != 2) withholdSaved(tier == 1 ? userText : "", query);
-        auto s = db_.prepare("SELECT content, sensitive, forgotten_at, origin_session FROM forgotten WHERE id > ?");
+        auto s = db_.prepare("SELECT content, sensitive, forgotten_at, origin_session, id FROM forgotten WHERE id > ?");
         s.bindInt64(1, afterForgetId);
         while (s.step()) {
             Fact fact;
@@ -1607,6 +1632,8 @@ public:
             if (!fact.providers.empty()) {
                 hasProviders_ = true;
                 if (!fact.sensitive) fact.providerWords = withoutAccents(wholeWords(kept));
+                const auto it = providers.find(s.columnInt64(4));
+                if (it != providers.end()) fact.toolProvider = it->second;
             }
             fact.at = instantOf(s.columnText(2));
             if (!s.isNull(3)) fact.origin = s.columnText(3);
@@ -1615,6 +1642,22 @@ public:
     }
 
     bool hasForgotten() const { return !facts_.empty(); }
+
+    // The word boundaries in a filename include both an em dash and a
+    // curly apostrophe. SQLite search terms keep some punctuation attached.
+    static bool containsProvider(const std::string& content, const std::string& name) {
+        const auto text = withoutAccents(detail::searchFold(content));
+        size_t start = 0;
+        for (size_t i = 0; i < text.size();) {
+            const auto [cp, len] = decodeUtf8At(text, i);
+            if (!len || !wordCodePoint(cp)) {
+                if (text.compare(start, i - start, name) == 0) return true;
+                start = i + (len ? len : 1);
+            }
+            i += len ? len : 1;
+        }
+        return text.compare(start, std::string::npos, name) == 0;
+    }
 
     // The current request can contain work still to do. Redact the
     // forgotten value before the normal history check. This never grants
@@ -1742,6 +1785,12 @@ public:
                     continue;
                 }
             }
+            // Compare before the general stem check. Even two unrelated words
+            // ("Therefore William") could otherwise appear to state the entire fact.
+            if (currentTool && !fact.toolProvider.empty()) {
+                if (containsProvider(turn.content, fact.toolProvider)) return true;
+                continue;
+            }
             // Private memories can still contain the original quoted stems.
             const auto* text = fact.quoted && plain->quoted ? plain->quoted.get() : plain.get();
             const bool both = fact.eitherSpelling && text != plain.get();
@@ -1808,6 +1857,7 @@ private:
         std::map<std::string, std::map<Position, bool>> salaryChanges;
         std::map<PrivateValue, Position> namedAgain;
         std::string providerWords;  // Whole words for ordinary records only, never private markers.
+        std::string toolProvider;  // From this request only, never stored in the database.
         std::optional<std::string> shortProvider;  // For this history check only.
         std::string statement;
         Stems core;                      // without "called" and "named": "my dog Biscuit" says it too
@@ -3565,6 +3615,12 @@ private:
             if (word.size() > 2 && word.compare(word.size() - 2, 2, "'s") == 0) word.resize(word.size() - 2);
             static const Stems labels = {"well", "counseling", "clinic", "family", "medical", "medicine"};
             if (fact.providers.count(word) || (!titled && labels.count(word))) continue;
+            // A role prefix is not evidence of a name. "Physical" shares
+            // the first four letters of "physician", as does "Physics.pdf".
+            if (currentTool && !titled && fact.sensitive && fact.stems.size() == 2 &&
+                std::any_of(fact.providers.begin(), fact.providers.end(), [&](const std::string& role) {
+                    return word.compare(0, 4, role, 0, 4) == 0;
+                })) continue;
             if (word.size() == 2 && allAscii(word)) {
                 if (!shortProviderMatches(fact, word)) continue;
             } else if (shared(fact, comparedStems(word)).empty() ||
@@ -4119,11 +4175,11 @@ std::int64_t MemoryStore::latestForgetId() {
 
 void MemoryStore::filterForgottenHistory(const std::string& sessionId, std::vector<Message>& history,
                                          const std::vector<std::string>& askedAt, std::int64_t afterForgetId,
-                                         std::optional<size_t> currentRequest) {
+                                         std::optional<size_t> currentRequest, const TurnProviders& providers) {
     if (history.empty()) return;
     std::lock_guard<std::mutex> lock(mutex_);
     // A current chat may use a saved fact. Only apply the filter for forgotten ones.
-    ConversationPrivacy privacy(*db_, 2, "", "", afterForgetId);
+    ConversationPrivacy privacy(*db_, 2, "", "", afterForgetId, providers);
     if (!privacy.hasForgotten()) return;
 
     // The UI replays the whole exchange, including tool arguments, results and multipart
@@ -4175,7 +4231,7 @@ void MemoryStore::filterForgottenHistory(const std::string& sessionId, std::vect
         const auto pos = framed ? text.find(words) : 0;
         bool dropNotes = framed && (pos == std::string::npos ||
                                     hidden(text.substr(0, pos) + text.substr(pos + size),
-                                           current && original ? &*original : nullptr));
+                                           current && original ? &*original : nullptr, current));
         if (current) {
             // A summary may quote the whole request. Never replace just the first copy.
             const bool repeated = framed && !words.empty() && pos != text.rfind(words);
@@ -4184,7 +4240,7 @@ void MemoryStore::filterForgottenHistory(const std::string& sessionId, std::vect
                 if (repeated) dropNotes = true;
                 else text.replace(pos, size, words);
             }
-            if (framed && size && !dropNotes && hidden(text)) dropNotes = true;
+            if (framed && size && !dropNotes && hidden(text, nullptr, true)) dropNotes = true;
         }
         if (dropNotes) text = current && words.empty() ? kOmittedMessage : words;
         return words;
@@ -4332,11 +4388,11 @@ void MemoryStore::filterForgottenHistory(const std::string& sessionId, std::vect
             // check. Extra notes cannot use that exception or its date.
             const bool checked = request && request->index == i && text == request->turn.content + "\n";
             const auto* subject = original && original->index == i ? &*original : nullptr;
-            const bool sensitive = !checked && hidden(text, tool ? operation : subject, tool && active);
-            if (withNote == i && (sensitive || hidden(m.parts->back().text, subject))) {
+            const bool sensitive = !checked && hidden(text, tool ? operation : subject, tool ? active != nullptr : subject != nullptr);
+            if (withNote == i && (sensitive || hidden(m.parts->back().text, subject, true))) {
                 text.resize(text.size() - m.parts->back().text.size() - 1);
                 m.parts->pop_back();
-                if (hidden(text, subject)) hide(m);
+                if (hidden(text, subject, true)) hide(m);
             } else if (sensitive) hide(m);
         }
         if (m.reasoning && hidden(*m.reasoning)) m.reasoning.reset();
@@ -5381,7 +5437,7 @@ bool mayQuote(const MemoryEntry& entry) { return !entry.sensitive && !MemoryStor
 
 void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::string()> userText,
                                  std::function<std::string()> material, std::function<bool()> writesAllowed,
-                                 std::function<std::string()> sessionId) {
+                                 std::function<std::string()> sessionId, TurnProviders* providers) {
     ToolInfo remember;
     remember.name = "remember";
     remember.description =
@@ -5603,9 +5659,10 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
     forget.policy = ToolPolicy::CONFIRM;
     if (userText) forget.needsConfirm = [userText](const json&) { return !asksToForget(userText()); };
     forget.usesWorkingFolder = false;
-    forget.callback = [this, sessionId](const json& a) -> json {
+    forget.callback = [this, sessionId, providers, userText](const json& a) -> json {
         try {
-            const auto gone = this->forget(a.value("id", ""), sessionId ? sessionId() : std::string{});
+            const auto gone = this->forget(a.value("id", ""), sessionId ? sessionId() : std::string{},
+                                           providers, providers && userText ? userText() : std::string{});
             // A mistaken id can be the very text the user meant to delete.
             // Do not echo it into a tool result or an error recovery prompt.
             if (!gone) return {{"status", "error"}, {"error", "No memory with id supplied. Use the id from recall."}};

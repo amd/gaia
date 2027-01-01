@@ -3591,6 +3591,79 @@ TEST(ForgottenTurns, TheOriginalRequestCanIdentifyANameInTheFolderListing) {
     }
 }
 
+TEST(ForgottenTurns, ADeletedProviderKeepsUnrelatedWordsInFolderNotesAndFileContents) {
+    const std::string task = "Summarize report.txt.";
+    for (const bool sensitive : {false, true}) {
+        SCOPED_TRACE(sensitive);
+        for (const std::string role : {"therapist", "physician", "surgeon"}) {
+            SCOPED_TRACE(role);
+            for (const bool named : {false, true}) {
+                SCOPED_TRACE(named);
+                ForgetCase c;
+                const auto input = std::string(named ? "Forget that my " : "Forget my ") + role +
+                                   (named ? " is Dr. Willis, then " : ". ") + task;
+                MemoryStore::TurnProviders providers;
+                const auto id = c.m->remember("My " + role + " is Dr. Willis.", "fact", "", "", sensitive);
+                ASSERT_TRUE(c.m->forget(id, "friends", &providers, input));
+                ASSERT_EQ(providers.size(), named ? 1u : 0u);
+                const auto check = [&](const std::string& word, bool secret) {
+                    SCOPED_TRACE(word);
+                    const auto file = word + ".txt";
+                    const auto note = "\n\n[GAIA Memory Context]\nIn the working folder as this turn began: "
+                                      "report.txt, " + file + "\n[End GAIA Memory Context]";
+                    std::vector<Message> history{{MessageRole::USER, input + note}};
+                    c.m->filterForgottenHistory("friends", history, {}, 0, 0, providers);
+                    EXPECT_TRUE(has(history[0].content, task));
+                    EXPECT_EQ(has(history[0].content, file), !secret);
+                    EXPECT_FALSE(has(history[0].content, "Dr. Willis"));
+                    Message call{MessageRole::ASSISTANT, ""};
+                    call.toolCalls = {{"read", "file_read", json{{"path", file}}.dump()}};
+                    Message result{MessageRole::TOOL, word + " joined the project."};
+                    result.toolCallId = "read";
+                    history.push_back(call);
+                    history.push_back(result);
+                    for (int pass = 0; pass < 2; ++pass) {
+                        c.m->filterForgottenHistory("friends", history, {}, 0, 0, providers);
+                        EXPECT_TRUE(has(history[0].content, task));
+                        EXPECT_EQ(has(history[0].content, file), !secret);
+                        EXPECT_FALSE(has(history[0].content, "Dr. Willis"));
+                        EXPECT_EQ(history[1].toolCalls.at(0).arguments, secret ? "{}" : call.toolCalls.at(0).arguments);
+                        EXPECT_EQ(has(history[2].content, "omitted"), secret);
+                        EXPECT_EQ(history[2].toolCallId, result.toolCallId);
+                        if (!secret) EXPECT_EQ(history[2].content, result.content);
+                    }
+                };
+                for (const auto* word : {"Therefore", "Physical", "Physics", "Surgery"}) check(word, false);
+                check("Willis", true);
+                if (named) {
+                    for (const auto* word : {"William", "Therefore William"}) check(word, false);
+                    for (const auto* word : {"willis", "Willis-Report", "Willis—Report", "Dr. Willis’s office"})
+                        check(word, true);
+                }
+            }
+        }
+    }
+}
+
+TEST(ForgottenTurns, TwoDeletedProvidersCanLeaveTheSamePrivateMarker) {
+    ForgetCase c;
+    const auto older = c.m->remember("My therapist is Dr. William.", "fact", "", "", true);
+    const auto newer = c.m->remember("My therapist is Dr. Willis.", "fact", "", "", true);
+    ASSERT_NE(older, newer);
+    setSupersededBy(c.db, older, newer);
+    const std::string input = "Forget that my therapist is Dr. Willis, then list the files.";
+    MemoryStore::TurnProviders providers;
+    ASSERT_TRUE(c.m->forget(newer, "friends", &providers, input));
+    ASSERT_EQ(c.m->count(), 0u);
+    ASSERT_EQ(providers.size(), 1u);
+    std::vector<Message> history{{MessageRole::USER, input}, {MessageRole::TOOL, "William.txt"},
+                                 {MessageRole::TOOL, "Willis.txt"}, {MessageRole::TOOL, "Autumn.txt"}};
+    c.m->filterForgottenHistory("friends", history, {}, 0, 0, providers);
+    EXPECT_TRUE(has(history[1].content, "omitted"));
+    EXPECT_TRUE(has(history[2].content, "omitted"));
+    EXPECT_EQ(history[3].content, "Autumn.txt");
+}
+
 TEST(ForgottenTurns, OnlyToolsForTheCurrentRequestUseItsDeletedSubject) {
     const std::string task = "Write a haiku about autumn.";
     const std::string note = "\n\n[GAIA Memory Context]\nIn the working folder as this turn began: "
