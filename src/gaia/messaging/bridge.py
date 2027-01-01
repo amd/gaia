@@ -199,6 +199,15 @@ CONTROL_CANCEL = "cancel"
 #: ``gaiapy.stdio.CONTROL_CLEAR_HISTORY``.
 CONTROL_CLEAR_HISTORY = "clear_history"
 
+#: A message that is only one of these stops the work instead of queuing.
+STOP_WORDS = frozenset(
+    {"stop", "cancel", "abort", "nevermind", "never mind", "stop it", "halt"}
+)
+#: A message that is only one of these starts a fresh conversation.
+NEW_CHAT_WORDS = frozenset(
+    {"new chat", "new conversation", "start over", "start fresh", "reset chat"}
+)
+
 DECISION_ALLOW = "allow"
 DECISION_DENY = "deny"
 DECISION_ALWAYS = "always"
@@ -236,6 +245,11 @@ DEFAULT_CANCEL_GRACE_SECONDS = 30.0
 
 #: How often the writer checks a running turn for progress.
 _IDLE_POLL_SECONDS = 0.5
+
+
+def only_words(text: str) -> str:
+    """*text* lowered and trimmed, for matching a message that is one phrase."""
+    return " ".join(text.lower().strip(" .!?").split())
 
 
 def resolve_agent_argv() -> List[str]:

@@ -50,10 +50,13 @@ from gaia.messaging.bridge import (
     DECISION_ALLOW,
     DECISION_ALWAYS,
     DECISION_DENY,
+    NEW_CHAT_WORDS,
     PLAN_TOOL,
+    STOP_WORDS,
     AgentChannel,
     Turn,
     attachment_path,
+    only_words,
     split_reply,
     stage_line,
     wrapped_tool_name,
@@ -191,18 +194,10 @@ TYPED_DECISIONS = {
     ),
     **dict.fromkeys(("always", "always allow", "always allow it"), DECISION_ALWAYS),
 }
-#: A message that is only one of these stops the work instead of queuing.
-STOP_WORDS = frozenset(
-    {"stop", "cancel", "abort", "nevermind", "never mind", "stop it", "halt"}
-)
 #: Ends the first answer after a start, when the DM holds an older conversation.
 FORGOT_NOTICE = (
     "-# GAIA restarted since your last message, so it doesn't remember what was "
     "said here before. Anything you asked it to remember is still there."
-)
-#: A message that is only one of these starts a fresh conversation.
-NEW_CHAT_WORDS = frozenset(
-    {"new chat", "new conversation", "start over", "start fresh", "reset chat"}
 )
 NEW_CHAT_REPLY = (
     "-# Started a new conversation. I still remember what you've asked me to "
@@ -1145,7 +1140,7 @@ class DiscordAdapter:
             return
         if not msg.attachments and self._answer_by_text(msg):
             return
-        words = "" if msg.attachments else _only_words(msg.content)
+        words = "" if msg.attachments else only_words(msg.content)
         if words in STOP_WORDS:
             self._stop_work(msg.channel_id)
             return
@@ -1877,11 +1872,6 @@ def _holds_settings(path: Path, root: Path) -> bool:
         and len(parts) > 1
         and parts[0].lower() in APP_DATA_FOLDERS
     )
-
-
-def _only_words(text: str) -> str:
-    """*text* lowered and trimmed, for matching a message that is one phrase."""
-    return " ".join(text.lower().strip(" .!?").split())
 
 
 def _grant_keys(action: str, event: Dict[str, Any]) -> Tuple[str, ...]:

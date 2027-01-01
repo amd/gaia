@@ -42,14 +42,21 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Set
 from gaia.home import gaia_home
 from gaia.logger import get_logger
 from gaia.messaging.bridge import (
+    CONTROL_CLEAR_HISTORY,
     DECISION_ALLOW,
     DECISION_ALWAYS,
     DECISION_DENY,
+    NEEDS_CONFIRMATION,
+    NEW_CHAT_WORDS,
     PLAN_TOOL,
+    STOP_WORDS,
+    TERMINAL_EVENTS,
     AgentChannel,
+    AgentChannelError,
     StreamThrottle,
     Turn,
     attachment_path,
+    only_words,
     stage_line,
     wrapped_tool_name,
     written_file_path,
@@ -73,6 +80,11 @@ UNAUTHORIZED_REPLY = "Sorry — you're not authorized to use this GAIA agent."
 FINAL_DELIVERY_WARNING = (
     ":warning: GAIA could not finish its reply here. "
     "Please resend your message and try again."
+)
+
+#: What "new chat" is answered with, once the conversation is cleared.
+NEW_CHAT_REPLY = (
+    "_Started a new conversation. I still remember what you've asked me to keep._"
 )
 
 #: Refusal text when no allowlist is configured. One string so the CLI and the
@@ -223,6 +235,8 @@ class ReplyTarget:
     pending_upload: str = ""
     last_tool: str = ""
     wrapped_tool: str = ""
+    #: The user stopped this turn, so nothing more it does is shown.
+    stopped: bool = False
 
 
 def _truncate(text: str) -> str:
@@ -327,6 +341,8 @@ class SlackAdapter:
         self._targets: Dict[str, ReplyTarget] = {}
         self._lock = threading.RLock()
         self._confirmations: Dict[str, _Confirmation] = {}
+        #: Turns queued or running, oldest first.
+        self._turns: List[Turn] = []
         audit.info(
             "Slack adapter configured for %d allowed member id(s)%s",
             len(self.allowed_users),
@@ -536,7 +552,16 @@ class SlackAdapter:
 
         audit.info("Authorized Slack member %s in %s", user, channel)
         text = (event.get("text") or "").strip()
-        note = self._ingest_files(event.get("files") or [])
+        files = event.get("files") or []
+        words = "" if files else only_words(text)
+        if words in STOP_WORDS:
+            self._stop_work(channel, ts)
+            return
+        if words in NEW_CHAT_WORDS:
+            audit.info("Slack member %s started a new conversation", user)
+            self._start_turn(channel, ts, user, new_chat=True)
+            return
+        note = self._ingest_files(files)
         question = f"{text} {note}".strip()
         if not question:
             self._post(
@@ -545,7 +570,17 @@ class SlackAdapter:
                 thread_ts=ts,
             )
             return
+        self._start_turn(channel, ts, user, question)
 
+    def _start_turn(
+        self,
+        channel: str,
+        ts: str,
+        user: str,
+        question: str = "",
+        new_chat: bool = False,
+    ) -> None:
+        """Post a placeholder reply and queue the turn that fills it in."""
         target = ReplyTarget(channel=channel, thread_ts=ts)
         try:
             target.reply_ts = self._post(channel, "_Thinking…_", thread_ts=ts)
@@ -562,7 +597,64 @@ class SlackAdapter:
             flush=lambda body: self._update(target, body),
             interval=EDIT_INTERVAL,
         )
-        self._agent().submit(Turn(text=question, context=target, sender=user or ""))
+        turn = Turn(
+            text=question,
+            context=target,
+            sender=user,
+            control=CONTROL_CLEAR_HISTORY if new_chat else "",
+        )
+        with self._lock:
+            self._turns.append(turn)
+        try:
+            self._agent().submit(turn)
+        except Exception:
+            self._forget_turn(turn)
+            raise
+
+    def _forget_turn(self, turn: Turn) -> None:
+        with self._lock:
+            if turn in self._turns:
+                self._turns.remove(turn)
+
+    def _stop_work(self, channel: str, ts: str) -> None:
+        """Withdraw the queued messages and cancel the running one."""
+        with self._lock:
+            turns = list(self._turns)
+        running = []
+        for turn in turns:
+            if self._agent().withdraw(turn):
+                self._forget_turn(turn)
+                self._update(turn.context, "_Cancelled — not run._")
+            else:
+                running.append(turn)
+        if running:
+            audit.info("The Slack member stopped the running turn")
+            for turn in running:
+                turn.context.stopped = True
+            try:
+                self._agent().cancel()
+            except AgentChannelError as e:
+                # Restarting after a crash: the turn's first event stops it.
+                log.info("The stop did not reach the agent yet: %s", e)
+            self._close_confirmations()
+        self._post(
+            channel, "_Stopped._" if turns else "_Nothing is running._", thread_ts=ts
+        )
+
+    def _close_confirmations(self) -> None:
+        """Take the buttons off approvals the stopped turn was waiting on."""
+        with self._lock:
+            prompts = list(self._confirmations.values())
+            self._confirmations.clear()
+        for prompt in prompts:
+            prompt.timer.cancel()
+            if prompt.ts:
+                self._edit(
+                    prompt.channel,
+                    prompt.ts,
+                    f"*Stopped* — {prompt.label}",
+                    blocks=[],
+                )
 
     def _ingest_files(self, files: Sequence[Dict[str, Any]]) -> str:
         """Save shared files where the agent can read them, and say where.
@@ -740,6 +832,18 @@ class SlackAdapter:
             log.warning("Dropped an agent event with no Slack reply target")
             return
         etype = event.get("type")
+        if etype in TERMINAL_EVENTS:
+            self._forget_turn(turn)
+        if target.stopped:
+            if etype in TERMINAL_EVENTS:
+                shown = target.throttle.text if target.throttle is not None else ""
+                self._finish(target, f"{shown}\n\n_Stopped._".strip())
+                return
+            if etype == NEEDS_CONFIRMATION:
+                self._agent().decide(DECISION_DENY, event.get("confirm_id"))
+            # The agent ignores a stop that arrives before the question does.
+            self._agent().cancel()
+            return
         if etype == "token":
             if target.throttle is not None:
                 target.throttle.add(str(event.get("delta") or ""))
@@ -766,7 +870,8 @@ class SlackAdapter:
             # Only sent to a client that asks for it; Slack posts the answer, not the thinking.
             pass
         elif etype == "final":
-            self._finish(target, str(event.get("answer") or ""))
+            answer = NEW_CHAT_REPLY if turn.control else event.get("answer")
+            self._finish(target, str(answer or ""))
         elif etype == "error":
             self._finish(
                 target,
@@ -849,13 +954,18 @@ class SlackAdapter:
             self._agent().decide(DECISION_DENY, confirm_id)
             return
         with self._lock:
-            if self._confirmations.get(confirm_id) is not prompt:
-                return  # Closed while posting.
             prompt.ts = ts
-            if prompt.early_click is None:
+            pending = self._confirmations.get(confirm_id) is prompt
+            if pending and not target.stopped and prompt.early_click is None:
                 timer.start()
                 return
-            del self._confirmations[confirm_id]
+            if pending:
+                del self._confirmations[confirm_id]
+        if target.stopped:
+            self._edit(target.channel, ts, f"*Stopped* — {action}", blocks=[])
+            return
+        if not pending:
+            return  # Closed while posting.
         self._answer_confirmation(confirm_id, prompt, *prompt.early_click)
 
     def _refuse_question(self, target: ReplyTarget, event: Dict[str, Any]) -> None:
