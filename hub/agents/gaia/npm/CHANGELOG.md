@@ -64,7 +64,8 @@ Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
   no longer runs a second process after each command.
 - **Fewer harmless commands are refused.** A division or a closing HTML tag in a script
   is no longer taken for a folder. With the internet off, a command that only writes
-  one script and runs it is read and allowed when the script stays offline.
+  one script and runs it is read and allowed when the script stays offline, and so does
+  any file it replaces.
 - **A skill can be used as soon as it is installed.** `gaiacpp` could install or save a
   skill and then say no such skill was installed when it tried to load it in the same
   message.

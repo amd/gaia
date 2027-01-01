@@ -753,6 +753,39 @@ TEST(InternetRefusalTest, ARefusalQuotesTheCommandAsAsked) {
     EXPECT_NE(why.find("mvn -o package && npm install"), std::string::npos) << why;
 }
 
+TEST(WebFetchRefusalTest, ChecksTheExistingScriptTooWhenACommandRewritesIt) {
+    const fs::path dir = fs::temp_directory_path() / testsupport::perProcess("gaia_rewritten_script");
+    fs::remove_all(dir);
+    fs::create_directories(dir / "folder.py");
+    std::ofstream(dir / "online.py") << "import urllib.request\nurllib.request.urlopen('https://example.com')\n";
+    std::ofstream(dir / "online.sh") << "curl https://example.com\n";
+    ToolInfo sh;
+    sh.name = "bash_execute";
+    const auto refusal = [&](const std::string& command) {
+        return webFetchRefusal(sh, {{"command", command}}, {}, dir.u8string());
+    };
+    for (const char* name : {"online.py", "folder.py"}) {
+        const std::string why = refusal(std::string("cat > ") + name + " <<'EOF'\nprint(1)\nEOF\npython " + name);
+        EXPECT_NE(why.find("already there"), std::string::npos) << name << ": " << why;
+    }
+    EXPECT_NE(refusal("cat > online.sh <<'EOF'\nls -la\nEOF\nbash online.sh").find("already there"), std::string::npos);
+    fs::remove_all(dir);
+}
+
+TEST(WebFetchRefusalTest, AHarmlessScriptCanBeWrittenAndRunWhetherOrNotItExists) {
+    const fs::path dir = fs::temp_directory_path() / testsupport::perProcess("gaia_harmless_script");
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    std::ofstream(dir / "again.py") << "print(0)\n";
+    ToolInfo sh;
+    sh.name = "bash_execute";
+    for (const char* name : {"again.py", "new.py"}) {
+        const std::string command = std::string("cat > ") + name + " <<'EOF'\nprint(1)\nEOF\npython " + name;
+        EXPECT_EQ(webFetchRefusal(sh, {{"command", command}}, {}, dir.u8string()), "") << name;
+    }
+    fs::remove_all(dir);
+}
+
 TEST(WebFetchRefusalTest, RefusesShellFetchesButNotInstallsOrLocalRequests) {
     ToolInfo sh;
     sh.name = "bash_execute";
