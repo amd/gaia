@@ -12,7 +12,8 @@
  *     `tray:set-activity` (idle, working, waiting for the model, needs you,
  *     error); see tray-state.cjs and tray-icons.cjs.
  *   - The menu: status line, Needs you, New chat, recent chats, Free memory,
- *     Settings, Quit. Menu actions reach the window over `tray:command`.
+ *     Settings, the background service and its agents, Quit. Menu actions reach
+ *     the window over `tray:command`.
  *   - Windows gets a taskbar overlay for needs-you and unread.
  *   - Tray settings (close to tray, start at login, start minimized) are read
  *     and saved over `tray:get-config` / `tray:set-config`.
@@ -27,6 +28,10 @@ const { validateActivity, deriveTrayView, buildMenuTemplate } = require("./tray-
 const { backendJson, fetchWorkInProgress } = require("./quit-guard.cjs");
 const { desktopExecArg } = require("./appimage-launcher.cjs");
 const { usableZoomLevel } = require("./window-zoom.cjs");
+const { readDaemonState } = require("./daemon-state.cjs");
+
+// The daemon sends no events to the app, and a tray menu must be built before it opens.
+const DAEMON_POLL_MS = 10_000;
 
 /** Why the model can't be freed right now, from the backend's work list; null when it can. */
 function describeBusy(work) {
@@ -154,6 +159,7 @@ class TrayManager {
    * @param {object} [options]
    * @param {number} [options.backendPort=4200] - The GAIA service's port, for Free memory
    * @param {() => Electron.BrowserWindow} options.reopenWindow - Recreate a closed window (macOS keeps the app running without one)
+   * @param {() => Promise<void>} [options.stopDaemon] - `gaia daemon stop`, for Stop background agents
    */
   constructor(mainWindow, options = {}) {
     /** @type {Electron.BrowserWindow} */
@@ -166,6 +172,12 @@ class TrayManager {
       throw new TypeError("TrayManager needs options.reopenWindow to bring back a closed window");
     }
     this._reopenWindow = options.reopenWindow;
+    this._stopDaemon = options.stopDaemon;
+
+    /** @type {Awaited<ReturnType<typeof readDaemonState>> | null} */
+    this._daemon = null;
+    this._daemonTimer = null;
+    this._stoppingAgents = false;
 
     /** Menu commands waiting for a reopened window to start listening. */
     this._pendingCommands = [];
@@ -222,11 +234,15 @@ class TrayManager {
     this.tray.on("double-click", () => this._showWindow());
 
     this._render();
+    this._refreshDaemon();
+    this._daemonTimer = setInterval(() => this._refreshDaemon(), DAEMON_POLL_MS);
+    this._daemonTimer.unref?.();
     console.log("[tray] System tray icon created");
   }
 
   /** Destroy the tray icon. Call before app.quit(). */
   destroy() {
+    clearInterval(this._daemonTimer);
     if (this.tray) {
       this.tray.destroy();
       this.tray = null;
@@ -450,6 +466,7 @@ class TrayManager {
       backendAlive: this._backendAlive,
       unread: this._notificationCount,
       attention: this._attentionCount,
+      daemon: this._daemon,
     });
     const trayAlive =
       this.tray &&
@@ -471,6 +488,7 @@ class TrayManager {
         this._view.canFreeMemory,
         this._view.freeMemoryHint,
         this._view.setupRunning,
+        this._view.daemon,
       ]);
       if (menuKey !== this._menuKey) {
         this._menuKey = menuKey;
@@ -522,6 +540,15 @@ class TrayManager {
         });
       },
       openSettings: () => this._command({ type: "open-settings", section: "general" }),
+      stopAgents: () => {
+        this._stopAgents().catch((err) => {
+          console.error("[tray] Stop background agents failed:", err);
+          dialog.showErrorBox(
+            "GAIA",
+            "GAIA couldn't stop its background agents. Run `gaia daemon stop` in a terminal to see why."
+          );
+        });
+      },
       quit: () => this._quit(),
     };
   }
@@ -611,6 +638,41 @@ class TrayManager {
     const win = this.mainWindow;
     if (win && !win.isDestroyed()) {
       win.webContents.send("tray:command", { type: "refresh-status" });
+    }
+  }
+
+  // ── Private: Background service ──────────────────────────────────────
+
+  async _refreshDaemon() {
+    try {
+      this._daemon = await readDaemonState();
+      this._render();
+    } catch (err) {
+      console.error("[tray] Could not read the background service:", err);
+    }
+  }
+
+  async _stopAgents() {
+    if (this._stoppingAgents) return;
+    this._stoppingAgents = true;
+    try {
+      const { response } = await dialog.showMessageBox({
+        type: "question",
+        title: "Stop background agents?",
+        message: "Stop GAIA's background agents?",
+        detail:
+          "This stops the background service, its agents and GAIA's model server, for every GAIA app. Anything they are doing is cut off. While GAIA is open, it may start the service again right away.",
+        buttons: ["Stop", "Cancel"],
+        defaultId: 1,
+        cancelId: 1,
+        noLink: true,
+      });
+      if (response !== 0) return;
+      await this._stopDaemon();
+      console.log("[tray] Stopped the background service and its agents");
+    } finally {
+      this._stoppingAgents = false;
+      await this._refreshDaemon();
     }
   }
 

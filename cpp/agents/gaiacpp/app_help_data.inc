@@ -3483,13 +3483,22 @@ constexpr SectionEntry kSections[] = {
          "  while an answer is running in this window, when no model is loaded, or when\n"
          "  the model runs in the cloud. If an answer elsewhere or a document index still\n"
          "  needs the model, it says so instead of asking.\n"
-         "- **Settings\342\200\246** and **Quit GAIA**.\n"
+         "- **Settings\342\200\246**.\n"
+         "- **Background service**: whether GAIA's background service (the GAIA daemon)\n"
+         "  is running, and each agent it is running. **Stop background agents\342\200\246** does\n"
+         "  what `gaia daemon stop` does, after asking. It stops the service, its agents\n"
+         "  and GAIA's model server for every GAIA app, and an open GAIA may start the\n"
+         "  service again right away.\n"
+         "- **Quit GAIA**. It doesn't stop the background service by itself.\n"
          "\n"
          "While setup is on screen, **New chat** and **Settings** are greyed out with\n"
          "*finish setup first*, since Settings would change what setup is choosing, and\n"
-         "the chats listed are greyed out too. **Show GAIA** brings setup to the front.\n"
-         "\n"
-         "The first time you close the window, GAIA says once that it is still running\n"
+         "the chats listed are greyed out too. **Show GAIA** brings setup to the front.",
+     "",
+     ""},
+    {"agent_ui",
+     "The desktop app \342\200\272 The tray icon \342\200\272 The tray menu",
+     "The first time you close the window, GAIA says once that it is still running\n"
          "in the tray. A GAIA that sits in the tray or minimised, unused, for 15 minutes\n"
          "unloads its models to give their memory back; your next message loads the\n"
          "model again. Change the wait or turn it off. If you quit, or restart from the update chip, while an\n"

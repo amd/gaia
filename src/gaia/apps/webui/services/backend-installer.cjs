@@ -667,7 +667,9 @@ function liveDaemonPid() {
  * the reinstall that repairs it.
  */
 async function stopRunningDaemon({ gaiaBin = GAIA_BIN, timeoutMs = DAEMON_STOP_TIMEOUT_MS, signal } = {}) {
-  if (!fs.existsSync(gaiaBin) || (gaiaBin === GAIA_BIN && !fs.existsSync(GAIA_PYTHON_BIN))) return;
+  // findGaiaBin() answers a bare "gaia" for one on PATH, which has no file to check here.
+  const missing = gaiaBin !== "gaia" && !fs.existsSync(gaiaBin);
+  if (missing || (gaiaBin === GAIA_BIN && !fs.existsSync(GAIA_PYTHON_BIN))) return;
   const result = await runCommand(gaiaBin, ["daemon", "stop"], {
     stageLabel: "daemon",
     timeoutMs,

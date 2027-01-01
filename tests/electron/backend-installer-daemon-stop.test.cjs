@@ -105,6 +105,12 @@ function loadInstaller(platform, { stop = { code: 0 }, livePids = [], epermPids 
 const install = (installer) => installer.installBackend({ version: "0.25.4", isPackaged: false });
 const ranPipInstall = (spawn) => spawn.mock.calls.some(([cmd, argv]) => cmd === "uv" && argv[0] === "pip");
 
+test("a gaia found on PATH, which has no file to check, is still asked to stop", async () => {
+  const { installer, spawn } = loadInstaller("linux");
+  await installer.stopRunningDaemon({ gaiaBin: "gaia" });
+  expect(spawn.mock.calls.find(isStop)[0]).toBe("gaia");
+});
+
 describe.each(["win32", "linux"])("an upgrade on %s", (platform) => {
   test("stops the daemon with the existing venv's gaia before any uv command", async () => {
     seedVenv(platform);

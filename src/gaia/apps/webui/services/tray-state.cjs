@@ -100,10 +100,12 @@ function plural(n, one, many) {
  * Priority, highest first: error, needs you, waiting for the model, working, idle.
  *
  * @param {ReturnType<typeof validateActivity>|null} activity Null before the window first reports.
- * @param {{backendAlive: boolean, unread: number, attention?: number}} ctx `backendAlive` is false
- *   once the GAIA service process exits; `attention` counts chats in any window that need the user.
+ * @param {{backendAlive: boolean, unread: number, attention?: number,
+ *   daemon?: {running: boolean, agents: string[]|null}|null}} ctx `backendAlive` is false
+ *   once the GAIA service process exits; `attention` counts chats in any window that need the user;
+ *   `daemon` is null until the background service is first read (see daemon-state.cjs).
  */
-function deriveTrayView(activity, { backendAlive, unread, attention = 0 }) {
+function deriveTrayView(activity, { backendAlive, unread, attention = 0, daemon = null }) {
   const unreadNote = unread > 0 ? ` · ${unread} unread ${plural(unread, "notification", "notifications")}` : "";
   const view = {
     state: "idle",
@@ -118,6 +120,7 @@ function deriveTrayView(activity, { backendAlive, unread, attention = 0 }) {
     modelName: null,
     // The window shows setup, so chats and Settings can't open yet.
     setupRunning: false,
+    daemon,
   };
 
   const finish = () => {
@@ -200,7 +203,7 @@ function menuText(text) {
  *
  * @param {ReturnType<typeof deriveTrayView>} view
  * @param {{openChat(id: string): void, newChat(): void, showWindow(): void,
- *   freeMemory(): void, openSettings(): void, quit(): void}} actions
+ *   freeMemory(): void, openSettings(): void, stopAgents(): void, quit(): void}} actions
  */
 function buildMenuTemplate(view, actions) {
   const items = [{ label: menuText(view.statusLine), enabled: false }, { type: "separator" }];
@@ -233,6 +236,20 @@ function buildMenuTemplate(view, actions) {
   });
   items.push({ label: ready ? "Settings…" : untilReady("Settings"), enabled: ready, click: () => actions.openSettings() });
   items.push({ type: "separator" });
+  if (view.daemon) {
+    const { running, agents } = view.daemon;
+    let state = running ? "running" : "not running";
+    if (running && agents === null) state = "not answering";
+    items.push({ label: `Background service — ${state}`, enabled: false });
+    for (const id of agents || []) {
+      items.push({ label: menuText(`${id} agent — running`), enabled: false });
+    }
+    if (running) {
+      // Setup runs through the service, so stopping it would break setup.
+      items.push({ label: untilReady("Stop background agents…"), enabled: ready, click: () => actions.stopAgents() });
+    }
+    items.push({ type: "separator" });
+  }
   items.push({ label: "Quit GAIA", click: () => actions.quit() });
   return items;
 }

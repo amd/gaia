@@ -983,6 +983,59 @@ describe("Free memory", () => {
   });
 });
 
+describe("Stop background agents", () => {
+  const running = { running: true, agents: ["email"] };
+
+  function daemonTray(stopDaemon = jest.fn(async () => {})) {
+    setPlatform("win32");
+    const mgr = newTray(createMockWindow(), { stopDaemon });
+    mgr.create();
+    mgr._daemon = running;
+    mgr.setActivity(activity());
+    jest.spyOn(mgr, "_refreshDaemon").mockResolvedValue();
+    return { mgr, stopDaemon };
+  }
+
+  const item = (mgr, start) => mgr.tray._contextMenu._template.find((i) => String(i.label).startsWith(start));
+
+  test("the menu shows what the background service runs", () => {
+    const { mgr } = daemonTray();
+    expect(item(mgr, "Background service").label).toBe("Background service — running");
+    expect(item(mgr, "email agent")).toBeDefined();
+    mgr.destroy();
+  });
+
+  test.each([
+    [0, 1],
+    [1, 0],
+  ])("answer %i to the question stops the daemon %i time(s)", async (response, times) => {
+    const { mgr, stopDaemon } = daemonTray();
+    electronMock.dialog.showMessageBox.mockResolvedValueOnce({ response });
+    await mgr._stopAgents();
+    expect(stopDaemon).toHaveBeenCalledTimes(times);
+    expect(mgr._refreshDaemon).toHaveBeenCalled();
+    mgr.destroy();
+  });
+
+  test("a failed stop reaches the user", async () => {
+    const { mgr } = daemonTray(jest.fn(async () => Promise.reject(new Error("still running"))));
+    electronMock.dialog.showMessageBox.mockResolvedValueOnce({ response: 0 });
+    const errors = jest.spyOn(console, "error").mockImplementation(() => {});
+    item(mgr, "Stop background").click();
+    await new Promise((r) => setImmediate(r));
+    expect(electronMock.dialog.showErrorBox).toHaveBeenCalledWith("GAIA", expect.stringContaining("gaia daemon stop"));
+    errors.mockRestore();
+    mgr.destroy();
+  });
+
+  test("quitting from the tray leaves the daemon alone", () => {
+    const { mgr, stopDaemon } = daemonTray();
+    item(mgr, "Quit GAIA").click();
+    expect(stopDaemon).not.toHaveBeenCalled();
+    mgr.destroy();
+  });
+});
+
 describe("first-close notice", () => {
   let disk;
 
