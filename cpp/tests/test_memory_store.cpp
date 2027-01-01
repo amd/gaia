@@ -1058,19 +1058,52 @@ TEST(MemoryStoreTest, OnlyTheSameSalaryRestoresLaterRepliesAndNeverTheEarlierOne
     EXPECT_EQ(history[13].content, answer);
 }
 
-TEST(MemoryStoreTest, AnExplicitRequestCanRestoreAForgottenSalary) {
-    MemoryStore store(":memory:");
-    ASSERT_TRUE(store.forget(store.remember("My salary is $95,000."), "a"));
-    const auto after = std::chrono::system_clock::now() + std::chrono::minutes(5);
-    const std::string prompt = "Please remember that my salary is $95,000.";
+TEST(MemoryStoreTest, GivingTheSameAmountAgainCanIncludeARequestOrTimePeriod) {
     const std::string answer = "Your salary is $95,000.";
-    store.storeTurn("a", "user", prompt, after, after);
-    store.storeTurn("a", "assistant", answer, after, after);
-    std::vector<Message> history{{MessageRole::USER, prompt}, {MessageRole::ASSISTANT, answer}};
-    store.filterForgottenHistory("a", history);
-    ASSERT_EQ(history.size(), 2u);
-    EXPECT_EQ(history[0].content, prompt);
-    EXPECT_EQ(history[1].content, answer);
+    for (const std::string prompt : {"Please remember that my salary is $95,000.",
+                                     "My salary is $95,000, help me plan a budget.",
+                                     "My salary is $95,000, can you help me plan a budget?",
+                                     "My salary is $95000, please estimate my rent.",
+                                     "My salary is $95,000 a year.",
+                                     "Actually, my salary is $95,000.",
+                                     "My salary is now $95000.",
+                                     "My salary is $95,000 per year."}) {
+        SCOPED_TRACE(prompt);
+        MemoryStore store(":memory:");
+        ASSERT_TRUE(store.forget(store.remember("My salary is $95,000."), "a"));
+        const auto after = std::chrono::system_clock::now() + std::chrono::minutes(5);
+        store.storeTurn("a", "user", prompt, after, after);
+        store.storeTurn("a", "assistant", answer, after, after);
+        std::vector<Message> history{{MessageRole::USER, prompt}, {MessageRole::ASSISTANT, answer}};
+        store.filterForgottenHistory("a", history);
+        ASSERT_EQ(history.size(), 2u);
+        EXPECT_EQ(history[0].content, prompt);
+        EXPECT_EQ(history[1].content, answer);
+    }
+}
+
+TEST(MemoryStoreTest, MentioningAnAmountInACorrectionDoesNotRestoreIt) {
+    const std::string answer = "Your salary is $95,000.";
+    for (const std::string prompt : {"My salary is $95,000, not really.",
+                                     "My salary is $95,000?",
+                                     "My salary is $95,000, let's pretend.",
+                                     "My salary is $95,000, let's say for this example.",
+                                     "My salary is $95,000, can you confirm that?",
+                                     "My salary is $95,000, actually $97,000.",
+                                     "My salary is $95,000 less than my coworker's.",
+                                     "Actually, my salary is not $95,000.",
+                                     "My coworker's salary is now $95000."}) {
+        SCOPED_TRACE(prompt);
+        MemoryStore store(":memory:");
+        ASSERT_TRUE(store.forget(store.remember("My salary is $95,000."), "a"));
+        const auto after = std::chrono::system_clock::now() + std::chrono::minutes(5);
+        store.storeTurn("a", "user", prompt, after, after);
+        store.storeTurn("a", "assistant", answer, after, after);
+        std::vector<Message> history{{MessageRole::USER, prompt}, {MessageRole::ASSISTANT, answer}};
+        store.filterForgottenHistory("a", history);
+        ASSERT_EQ(history.size(), 2u);
+        EXPECT_EQ(history[1].content.find("95,000"), std::string::npos);
+    }
 }
 
 // forget says which memory went, so the Agent UI can name it; a private one's text never leaves the store.

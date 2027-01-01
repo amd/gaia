@@ -1726,10 +1726,33 @@ private:
     // When the amount matches, still compare the whole statement. Word
     // overlap loses "not" and cannot distinguish my salary from a friend's.
     static std::string amountStatement(const std::string& text) {
+        static const std::regex lead = detail::longTextRegex(
+            R"(^(?:actually|in fact|for reference)\s*,?\s+)", std::regex::icase);
         auto words = std::regex_replace(text, moneyPattern(), "#");
+        words = std::regex_replace(detail::trimAllSpace(words), lead, "");
         words = detail::lowerAscii(detail::trimAllSpace(std::regex_replace(words, savePrefix(), "")));
         if (!words.empty() && (words.back() == '.' || words.back() == '!')) words.pop_back();
         return words;
+    }
+
+    static bool restatesAmount(const Fact& fact, const std::string& part) {
+        const auto amounts = currencyAmounts(part);
+        if (amounts.size() != 1 || !amounts.count(fact.amount)) return false;
+        const auto words = amountStatement(part);
+        if (words == fact.statement) return true;
+        // Keep the owner and the full assertion up to the value. "My salary
+        // is now ..." still states it, but "is not" and "my coworker's" do
+        // not. When a period was already specified, don't change it.
+        if (fact.statement.empty() || fact.statement.back() != '#') return false;
+        const auto value = fact.statement.size() - 1;
+        if (words.compare(0, value, fact.statement, 0, value) != 0) return false;
+        // A question about the value ("my salary is $95000?") is not
+        // a statement. A distinct request after the comma can be a question.
+        static const std::regex ending = detail::longTextRegex(
+            R"((?:(?:now|currently)\s+)?#(?:\s+(?:now|annually|yearly|monthly|(?:a|per)\s+(?:year|month)))?)"
+            R"((?:,\s*(?:(?:can|could|would)\s+you\s+|let's\s+)?(?:please\s+)?(?:help\s+me\s+)?)"
+            R"((?:plan|budget|calculate|estimate|prepare|make|create|draft|compare|work\s+out|set\s+up)\b[^\n]*)?)");
+        return std::regex_match(words.cbegin() + value, words.cend(), ending);
     }
 
     static void describe(Fact& fact) {
@@ -3037,12 +3060,18 @@ private:
             }
         }
         for (size_t i = first; i < parts.size(); ++i) {
-            if (asks(parts[i])) continue;
             // "My code is marigold. Forget it." does not teach the code again.
             if (!fact.quoted && i + 1 < parts.size()) {
                 const auto next = forgetCommands(parts[i + 1]);
                 if (std::any_of(next.begin(), next.end(), refersToPrevious)) continue;
             }
+            if (!fact.amount.empty()) {
+                if (!MemoryStore::asksToForget(parts[i]) && restatesAmount(fact, parts[i])) {
+                    fact.told->emplace_back(Position{said, turn.id}, fact.stems);
+                }
+                continue;
+            }
+            if (asks(parts[i])) continue;
             if (fact.quoted && fact.stems.size() >= 2) {
                 // Do not let a second sentence or a quotation grant more than the user stated.
                 if (rememberValue(fact, turn, parts[i], {said, turn.id}, i == answerAt) ||
@@ -3052,16 +3081,6 @@ private:
                 const Position when{said, turn.id};
                 const auto [it, added] = fact.values.emplace(*name, when);
                 if (!added && when < it->second) it->second = when;
-            }
-            // Repeating "$95000" can restore "$95,000", but matching the
-            // two number fragments in "$95,000.50" cannot.
-            if (!fact.amount.empty()) {
-                const auto amounts = currencyAmounts(parts[i]);
-                if (amounts.size() == 1 && amounts.count(fact.amount) &&
-                    amountStatement(parts[i]) == fact.statement) {
-                    fact.told->emplace_back(Position{said, turn.id}, fact.stems);
-                }
-                continue;
             }
             add(text, parts[i], fact.quoted);
             if (fact.eitherSpelling) add(plain, parts[i], false);
