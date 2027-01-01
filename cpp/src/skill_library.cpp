@@ -1646,8 +1646,8 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
                 search = "use call_tool with name search_skill_hub and arguments {\"query\": \"...\"}";
             }
             if (!search.empty()) {
-                note = "These are only the installed skills. If the user wants one that isn't here, or asks what the "
-                       "skill hub has, " + search + " before answering. An empty query lists the whole hub.";
+                note = "These are only the installed skills. If the user wants one that isn't here, or asks what else "
+                       "is available, " + search + " before answering. An empty query lists every published skill.";
             }
         }
         // The instructions are a tool result, which a cleared or trimmed history no longer holds.
