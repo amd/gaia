@@ -1059,6 +1059,117 @@ An abridged, illustrative file:
   The run step never holds the judge's credentials: `run` removes `ANTHROPIC_API_KEY` and the `CLAUDE_CODE_OAUTH_TOKEN*` tokens from its own environment before the agent starts, because the agent runs shell commands. In CI they exist only in the judge step. The CI artifact is public and holds each task's transcript and diffs as well as the scores; every file is scanned for the CI credentials and redacted before upload, but that catches credentials only.
 </Warning>
 
+## Release benchmarks
+
+Two public benchmarks measure each release's own `gaiacpp`, so the numbers GAIA quotes
+can be checked. A maintainer turns on the runs for releases by setting the repository
+variable `BENCHMARKS_ON_RELEASE` to `true`, because they take lab PCs and spend money;
+until then they start only by hand. Once on, both start when Publish Release finishes. They download the released binary,
+check it against `gaiacpp-SHA256SUMS.txt`, and write one results file. They report and
+never hold up a release. A candidate tagged with `[skip eval]` is skipped.
+
+| | Terminal-Bench 2.1 | AI PC evals |
+|---|---|---|
+| Workflow | `eval_terminal_bench.yml` | `eval_pc_evals.yml` |
+| Tasks | [Terminal-Bench 2.1](https://github.com/harbor-framework/terminal-bench-2-1), work in a Linux terminal | The everyday suite of [ai-pc-evals](https://github.com/amd/ai-pc-evals), office and home tasks |
+| Release candidate | Nothing: each run costs money | The 30-task everyday suite |
+| Patch release (`v0.28.4`) | 12 fixed tasks, one attempt each | The 30-task everyday suite |
+| Minor release (`v0.29.0`) | All 89 tasks, three attempts each | The 30-task everyday suite |
+| Started by hand | `small` (12 tasks) or `full` (89) | `small` (everyday) or `full` (every suite, about 7 hours) |
+| Model | DeepSeek V4.1 Flash on Fireworks | On the PC: `Qwen4-35B-A3B-GGUF`; a full release adds `Gemma-4-E4B-it-GGUF` and `Qwen3.5-2B-GGUF`, one PC each |
+| Runs on | GitHub-hosted Linux, one container per task | A Strix Halo PC on the self-hosted pool |
+| Needs the secret | `FIREWORKS_API_KEY` | `AI_PC_EVALS_ANSWERS_PASSPHRASE`, and a Claude credential for the judge |
+| Results, one file per model | `benchmark-terminal-bench-<model>.json` | `benchmark-ai-pc-evals-<model>.json` |
+
+Start either by hand, with either set, on any published release or any commit on `main`:
+
+```bash
+gh workflow run eval_terminal_bench.yml -f version=v0.28.3-rc16 -f set=small
+gh workflow run eval_pc_evals.yml -f version=main -f set=full -f model=Gemma-4-E4B-it-GGUF
+```
+
+`version` is a release tag, a commit id or `main`; blank means the newest release. A
+commit runs the `gaiacpp` that CI built from it, which is kept for 45 days. If a commit
+has none, the error names the newest earlier commit that does. A commit's results stay a
+workflow artifact. Terminal-Bench also takes `tasks`, `attempts` and `budget_usd`, and
+attaches a hand-started run to its release only with `attach=true`, once publishing is
+on (below).
+
+Results are workflow artifacts, kept up to 90 days, and the run's summary shows the
+scores. Anyone signed in to GitHub can read both. They stay there until a maintainer sets the repository
+variable `BENCHMARK_RESULTS_PUBLIC` to `true`. From then on each release's files are
+attached to it, where anyone can download them without signing in.
+
+Terminal-Bench with `-f model=qwen4` runs the default local model on a Linux Strix Halo
+lab PC instead of the cloud: one attempt per task, no cost, and never attached to a
+release, which carries the cloud model's result. It needs Docker on that PC and stops at
+its first step, saying so, where there is none. Upstream's time limits still apply, so a
+slower model loses tasks to the clock.
+
+### How Terminal-Bench runs
+
+The tasks, their time limits and their graders are upstream's, at a pinned commit, run
+with [Harbor](https://pypi.org/project/harbor/). Everything GAIA chose is in
+[`eval/tasks/terminal_bench.json`](https://github.com/amd/gaia/blob/main/eval/tasks/terminal_bench.json):
+
+- **Spending cap.** $5 for the small set, $60 for the full one, shared out over the
+  machines. The model is reached only through `util/model_relay.py`, which sets aside the
+  most a request could cost before sending it and refuses one that could pass the cap.
+  A run that hits the cap is `partial` and has no score.
+  Re-running failed jobs starts their share of the cap again.
+- **Network.** Published solutions are a download away, so while the agent works its
+  container reaches only package mirrors, plus the hosts that a task's own instruction or
+  reference solution names. Harbor enforces this outside the container. An attempt that
+  tries to fetch the benchmark's own sources counts as a fail (`contaminated`).
+  A run stops before it spends anything if Docker on the machine looks names up without
+  the host, because the filter would then cut the agent off from the mirrors too.
+- **The small set** has the full benchmark's mix of difficulty and category: one easy,
+  seven medium and four hard tasks. A rule picks them by a hash of the name, never by
+  results, and leaves out tasks GAIA was already tuned on. Don't tune GAIA on it. With
+  twelve single attempts one task is 8 points, so it shows a big drop, not a small one.
+- **Reference solutions** run first. A task whose own solution fails on the runner is
+  listed next to the score and still counts.
+- **gaiacpp's settings.** `--yolo --bare`, no step limit, and a time limit 30 seconds
+  inside the task's own.
+
+A pull request that touches these files runs one task with a stand-in model, with no
+secret and no cost, to check the whole path.
+
+### How the AI PC evals run
+
+The benchmark's answers are secret. The agent runs before the passphrase is on the
+machine, grading output is deleted, and only the results file uploads. The benchmark
+requires a separate user account for the agent before numbers are published. The lab PC
+has none, so these results carry the caveat `same-user-isolation` and are not attached
+to the release.
+
+### The results file
+
+`gaia/benchmark-results@1`, written and checked by `util/benchmark_results.py`. Every
+string in it is an identifier, a link or a device name, so no grader's or model's
+sentence can be published. A value nobody measured is `null`, and `missing` beside it
+says why.
+
+| Field | What it holds |
+|---|---|
+| `benchmark`, `release`, `agent`, `model`, `hardware` | What was measured: the versions, commits, the binary's SHA-256, the provider and the judge |
+| `setup.engine` | Lemonade's version, the engine, backend and build, the context window, `temperature`, `top_p`, `top_k` and slots |
+| `setup.model_file` | Hugging Face repo and revision, file name and quantization |
+| `setup.device`, `setup.prices` | CPU, GPU, RAM, GPU driver and OS build; a cloud model's dollars per million tokens |
+| `run` | Link, start and finish, the set, attempts per task, the cap, the isolation, and `spent_usd`: all the money spent, retries and cut-off attempts included |
+| `status`, `partial_reasons` | `complete`, or `partial` with why (`budget`, `time`, `machine_lost`, `provider_refused`) |
+| `totals` | Attempts passed and measured, `score` (percent, `null` when partial), `score_by_attempt`, time, steps, tokens and cost. A total is `null` when any part of it is unknown |
+| `tasks` | Each task's attempts: `status`, `quality`, time, steps, model calls, tool calls and errors, tokens and the share reused, cost |
+| `tasks[].attempts[]`, memory | `peak_context_tokens` against `context_window`, `agent_peak_rss_mb` (gaiacpp's own), `gpu_peak_gb` (everything on the GPU) and `other_models_loaded` |
+| `tasks[].attempts[].trace` | Each tool call: the tool, the program it ran or the file it read, and whether it worked |
+| `change` | Points and tasks gained or lost since the last release with the same `comparison_key`. A full release compares only with a full release |
+| `known_bad_tasks`, `caveats` | What to say next to the score |
+
+An attempt is `pass`, `fail`, `timeout` or `contaminated`, which count in the score, or
+`error`, `not_run` or `not_supported`, which don't. The trace names only well-known
+programs, never the rest of a command or the name of a file the agent wrote, since either can give an answer away. A run whose
+tasks did not all have the same window carries the caveat `mixed-context-window`.
+
 ## Code Retrieval Benchmark
 
 `gaia eval retrieval --component code` measures the code index behind semantic code search ([`src/gaia/code_index/`](https://github.com/amd/gaia/tree/main/src/gaia/code_index)) on real repositories. It answers four questions: does it find the code a real fix changed, does it beat plain `grep`, what does indexing cost, and does a damaged cache fail loudly? No LLM is involved. Every number comes from real embeddings through Lemonade.

@@ -1,0 +1,189 @@
+{
+  "about": [
+    "Terminal-Bench 2.1 as GAIA runs it for each release: util/terminal_bench.py, .github/workflows/eval_terminal_bench.yml.",
+    "The tasks, their time limits and their graders are upstream's, unmodified, at the pinned commit. Only the agent's network is narrowed: the package mirrors below, plus the hosts a task's own instruction or reference solution names. An open network lets an agent download published solutions.",
+    "The full set runs on a minor release (vX.Y.0), the small set on a patch release, nothing on a candidate; either can be started by hand. It is picked by a rule, never by results: the full benchmark's shares of difficulty and category, filled in order of the sha256 of the task's name. small_rule.exclude lists the tasks GAIA's code or history names, so it was already tuned on them. `terminal_bench.py plan` recomputes the set and fails if this list differs. Do not tune GAIA on it."
+  ],
+  "repo": "harbor-framework/terminal-bench-2-1",
+  "version": "2.1",
+  "commit": "12b7565679ce5006230b820666353673a133db93",
+  "tasks": 89,
+  "harbor": "0.32.0",
+  "model": "fireworks.deepseek-v4p1-flash-1214",
+  "provider": "fireworks",
+  "runs_on": "cloud",
+  "hardware": "GitHub-hosted Linux x64 runner, model in the cloud",
+  "runs": {
+    "small": {
+      "attempts": 1,
+      "budget_usd": 5,
+      "shards": 3
+    },
+    "full": {
+      "attempts": 3,
+      "budget_usd": 60,
+      "shards": 30
+    }
+  },
+  "local": {
+    "about": "The qwen4 choice, started by hand: the same tasks on a lab PC that runs the model itself. One attempt each, no cost and no cap.",
+    "model": "Qwen4-35B-A3B-GGUF",
+    "provider": "lemonade",
+    "runs_on": "local",
+    "hardware": "AMD Ryzen AI Max (Strix Halo), Linux, llama.cpp on Vulkan",
+    "runs": {
+      "small": {
+        "attempts": 1,
+        "budget_usd": null,
+        "shards": 1
+      },
+      "full": {
+        "attempts": 1,
+        "budget_usd": null,
+        "shards": 8
+      }
+    }
+  },
+  "small_rule": {
+    "count": 12,
+    "exclude": [
+      "adaptive-rejection-sampler",
+      "chess-best-move",
+      "compile-compcert",
+      "configure-git-webserver",
+      "dna-insert",
+      "fix-ocaml-gc",
+      "gcode-to-text",
+      "path-tracing-reverse",
+      "tune-mjcf"
+    ]
+  },
+  "small": [
+    "build-pmars",
+    "dna-assembly",
+    "extract-elf",
+    "feal-differential-cryptanalysis",
+    "fix-git",
+    "hf-model-inference",
+    "password-recovery",
+    "pytorch-model-recovery",
+    "qemu-alpine-ssh",
+    "regex-log",
+    "sqlite-db-truncate",
+    "torch-pipeline-parallelism"
+  ],
+  "host_groups": {
+    "github": [
+      "github.com",
+      "api.github.com",
+      "codeload.github.com",
+      "raw.githubusercontent.com",
+      "objects.githubusercontent.com",
+      "release-assets.githubusercontent.com"
+    ],
+    "huggingface": [
+      "huggingface.co",
+      "*.hf.co",
+      "*.huggingface.co"
+    ]
+  },
+  "package_hosts": [
+    "deb.debian.org",
+    "security.debian.org",
+    "snapshot.debian.org",
+    "archive.ubuntu.com",
+    "security.ubuntu.com",
+    "ports.ubuntu.com",
+    "ppa.launchpadcontent.net",
+    "keyserver.ubuntu.com",
+    "dl-cdn.alpinelinux.org",
+    "pypi.org",
+    "files.pythonhosted.org",
+    "bootstrap.pypa.io",
+    "astral.sh",
+    "releases.astral.sh",
+    "download.pytorch.org",
+    "registry.npmjs.org",
+    "registry.yarnpkg.com",
+    "nodejs.org",
+    "deb.nodesource.com",
+    "crates.io",
+    "static.crates.io",
+    "index.crates.io",
+    "static.rust-lang.org",
+    "sh.rustup.rs",
+    "rubygems.org",
+    "index.rubygems.org",
+    "proxy.golang.org",
+    "sum.golang.org",
+    "go.dev",
+    "repo.maven.apache.org",
+    "repo1.maven.org",
+    "repo.anaconda.com",
+    "conda.anaconda.org",
+    "cran.r-project.org",
+    "cloud.r-project.org",
+    "opam.ocaml.org",
+    "www.cpan.org",
+    "cpan.metacpan.org",
+    "ftp.gnu.org",
+    "ftpmirror.gnu.org"
+  ],
+  "extra_hosts": {
+    "build-cython-ext": [
+      "@github"
+    ],
+    "build-pmars": [
+      "www.koth.org"
+    ],
+    "build-pov-ray": [
+      "19100.neocities.org",
+      "www.povray.org"
+    ],
+    "caffe-cifar-10": [
+      "@github"
+    ],
+    "compile-compcert": [
+      "@github",
+      "coq.inria.fr"
+    ],
+    "count-dataset-tokens": [
+      "@huggingface"
+    ],
+    "hf-model-inference": [
+      "@huggingface"
+    ],
+    "install-windows-3.11": [
+      "download.qemu.org"
+    ],
+    "make-doom-for-mips": [
+      "benryves.com"
+    ],
+    "mteb-leaderboard": [
+      "@github",
+      "@huggingface",
+      "mteb-leaderboard.hf.space"
+    ],
+    "mteb-retrieve": [
+      "@huggingface"
+    ],
+    "protein-assembly": [
+      "data.rcsb.org",
+      "pubchem.ncbi.nlm.nih.gov",
+      "www.fpbase.org"
+    ],
+    "rstan-to-pystan": [
+      "@github",
+      "httpstan.readthedocs.io"
+    ],
+    "sam-cell-seg": [
+      "@github"
+    ],
+    "train-fasttext": [
+      "@github"
+    ],
+    "winning-avg-corewars": [
+      "corewar.co.uk"
+    ]
+  }
+}
