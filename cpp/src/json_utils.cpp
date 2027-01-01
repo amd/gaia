@@ -540,6 +540,32 @@ std::string stringField(const json& object, const char* key) {
     const auto it = object.find(key);
     return it != object.end() && it->is_string() ? it->get<std::string>() : std::string();
 }
+
+// The object in a reply that is nothing but one fenced {"thought", "answer"} envelope. Any other
+// field makes it data the user asked for, and a call or a plan is not an answer.
+std::optional<json> fencedAnswerEnvelope(const std::string& reply) {
+    if (reply.size() < 6 || reply.compare(0, 3, "```") != 0 || reply.compare(reply.size() - 3, 3, "```") != 0) {
+        return std::nullopt;
+    }
+    const size_t open = skipSpace(reply, reply.compare(3, 4, "json") == 0 ? 7 : 3);
+    if (open >= reply.size() - 3 || reply[open] != '{') return std::nullopt;
+    json body;
+    try {
+        body = parseBoundedJson(reply.substr(open, reply.size() - 3 - open));
+    } catch (const json::parse_error&) {
+        return std::nullopt;  // not one whole object: the reply stays as written
+    }
+    if (!body.contains("thought") || !body.contains("answer") || body["answer"].is_null()) return std::nullopt;
+    for (const auto& [key, value] : body.items()) {
+        if (key == "thought" || key == "goal" || key == "answer") continue;
+        const bool action = key == "tool" || key == "tool_args" || key == "tool_calls" || key == "plan" ||
+                            key == "needs_plan";
+        const bool unused = value.is_null() || value == false || value == "" ||
+                            (value.is_structured() && value.empty());
+        if (!action || !unused) return std::nullopt;
+    }
+    return body;
+}
 }  // namespace
 
 ParsedResponse parseLlmResponse(const std::string& response, const ToolNameCheck& isTool) {
@@ -583,6 +609,13 @@ ParsedResponse parseLlmResponse(const std::string& response, const ToolNameCheck
             parsed.toolArgs = call->first.value("tool_args", json::object());
             parsed.droppedToolCalls = call->first.value("dropped_calls", size_t{0});
             parsed.callText = call->first.value("call_text", std::string());
+            return parsed;
+        }
+        if (auto envelope = fencedAnswerEnvelope(trimmed)) {
+            parsed.thought = stringField(*envelope, "thought");
+            parsed.goal = stringField(*envelope, "goal");
+            const json& answer = envelope->at("answer");
+            parsed.answer = answer.is_string() ? answer.get<std::string>() : answer.dump();
             return parsed;
         }
         parsed.thought = "";
