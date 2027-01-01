@@ -3003,23 +3003,36 @@ bool asksForFollowupEdit(const std::string& text, size_t from, size_t to, FileMe
         R"(using\s+git\s+apply|with\s+tests|for\s+me))?)"
         R"((?:\s+(?:now|immediately|directly|right\s+away))?\s*)", std::regex::icase);
     static const std::regex withoutAsking(R"(\s+without\s+asking\s*$)", std::regex::icase);
+    // Reviewing or testing a patch does not change its target. A copy,
+    // an example, or an in-memory trial does. An explicit instruction
+    // naming the original again is examined separately by relativeTargets.
+    static const std::regex separateTarget = detail::longTextRegex(
+        R"(\b(?:(?:a|an|the|another|this|that|my|your)\s+(?:[\w-]+\s+){0,2})"
+        R"((?:copy|duplicate|clone|example|sample|sandbox|replica|scratchpad|fixture)|)"
+        R"(copies|duplicates|clones|examples|samples|sandboxes|replicas|scratchpads|fixtures|)"
+        R"((?:copy|duplicate|clone)\s+(?:it|them|the\s+original)|in[- ]memory|)"
+        R"((?:leave|protect|preserve|keep)\s+(?:the\s+)?original)\b)", std::regex::icase);
+    static const std::regex pause = detail::longTextRegex(
+        R"(\b(?:wait|pause|hold\s+off|stop|(?:ask|(?:check|confirm)\s+with)\s+(?:me|us)|)"
+        R"((?:get|obtain|request|seek|await|require|needs?|secure|ask\s+for)\s+(?:[\w-]+\s+){0,3})"
+        R"((?:approval|permission|confirmation|authorization|consent|sign[- ]off|go[- ]ahead)|)"
+        R"((?:approval|permission|confirmation|consent)\s+(?:first|required|pending))\b)",
+        std::regex::icase);
     const auto span = text.substr(from, std::min<size_t>(to - from, 400));
-    bool checkedProposal = false;
+    bool protectOriginal = false;
     auto isEdit = [&](size_t first, size_t last) {
         std::string clause = span.substr(first, last - first);
         std::smatch m;
-        // Only the first instruction can implicitly authorize applying a
-        // proposal. "Make a copy. Fix it" and "make a copy and commit the
-        // changes" refer to the copy. A later instruction naming the
-        // original file is examined separately by relativeTargets.
         if (file.proposed) {
-            const auto word = clause.find_first_not_of(" \t\r\n");
-            if (checkedProposal || word == std::string::npos) return false;
-            checkedProposal = true;
-            // Do not skip qualifiers such as "without touching the original"
-            // to reach an apparent instruction later in the same sentence.
-            if (first == 0 && (!std::regex_search(clause, m, separator) ||
-                               static_cast<size_t>(m.position()) != word)) return false;
+            // Read the full sentence before dropping introductory words
+            // such as "with tests" or "without touching the original".
+            clause = std::regex_replace(clause, withoutAsking, "");
+            if (protectOriginal || std::regex_search(clause, separateTarget) || forbids(clause) ||
+                std::regex_search(clause, preserve) || std::regex_search(clause, pause) ||
+                awaitsApproval(actionWords(clause), false)) {
+                protectOriginal = true;
+                return false;
+            }
         }
         if (last < span.size() && span[last] == '?') {
             const auto sentence = sentenceBefore(text, from + last);
@@ -3037,7 +3050,6 @@ bool asksForFollowupEdit(const std::string& text, size_t from, size_t to, FileMe
         }
         if (file.following == FollowingFile::Result && !std::regex_search(clause, explicitEdit)) return false;
         clause = implementationClause(clause);
-        if (file.proposed) clause = std::regex_replace(clause, withoutAsking, "");
         if (forbids(clause) || std::regex_search(clause, preserve) ||
             !grantsChange(text, from + last, text.substr(from + last, 100), clause)) return false;
 
@@ -3051,8 +3063,9 @@ bool asksForFollowupEdit(const std::string& text, size_t from, size_t to, FileMe
             // empty parts. The first real instruction is still "fix".
             if (action.empty()) continue;
             if (file.proposed) {
-                return std::regex_match(action, applyProposal) &&
-                       (!file.several || !std::regex_search(action, singular));
+                if (std::regex_match(action, applyProposal) &&
+                    (!file.several || !std::regex_search(action, singular))) return true;
+                continue;
             }
             // Keep noun lists ("report bugs and missing tests") together.
             // A pronoun can introduce a new request ("check and fix it").
