@@ -23,9 +23,18 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from gaia.llm.lemonade_client import LemonadeClientError
+from gaia.llm.lemonade_client import (
+    VISION_NOT_INSTALLED,
+    VISION_OFF_ON_NPU,
+    LemonadeClientError,
+)
 from gaia.llm.surface_hints import VISION_DOWNLOAD_HINT
-from gaia.llm.vlm_client import VLMClient, VLMExtractionError
+from gaia.llm.vlm_client import (
+    VisionAnswerCutOffError,
+    VisionModelMissingError,
+    VLMClient,
+    VLMExtractionError,
+)
 from tests.unit.image_bytes import PNG
 
 
@@ -357,6 +366,28 @@ class TestIngestReportsAnError:
 
         assert result["status"] == "error"
         assert "text" not in result
+
+    @pytest.mark.parametrize(
+        "error, says",
+        [
+            (VisionModelMissingError("Vision model 'x'", 1, 1), "isn't downloaded"),
+            (VisionAnswerCutOffError("x", 1, 1), "smaller or simpler photo"),
+            (VLMExtractionError(VISION_OFF_ON_NPU), VISION_OFF_ON_NPU),
+            (VLMExtractionError(VISION_NOT_INSTALLED), VISION_NOT_INSTALLED),
+            (ConnectionError("http://10.0.0.5:13305 /home/me/key sk-123"), ""),
+        ],
+    )
+    def test_the_reason_for_a_chat_never_repeats_the_error(self, tmp_path, error, says):
+        from gaia.messaging import ingest
+
+        image = tmp_path / "photo.png"
+        image.write_bytes(b"not-really-a-png")
+
+        with patch.object(ingest, "VLMClient", side_effect=error):
+            reason = ingest.ingest_image_to_vlm(str(image))["reason"]
+
+        assert says in reason if says else reason == ""
+        assert "page 1" not in reason and "10.0.0.5" not in reason
 
 
 # ============================================================================
