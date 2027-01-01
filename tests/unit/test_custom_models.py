@@ -661,6 +661,24 @@ def test_a_name_lemonade_uses_for_another_model_is_refused(web, config_file):
     assert _inspect(catalog=same)["ok"]
 
 
+def test_a_checkpoint_lemonade_lists_under_another_name_is_refused(web, config_file):
+    # Matches built-ins like Gemma-4-E4B-it-GGUF whose MODELS entry omits checkpoint.
+    catalog = [{"id": "Tiny-GGUF", "checkpoint": "UNSLOTH/tiny-gguf:tiny-q4_k_m.gguf"}]
+    report = _inspect(catalog=catalog)
+    assert report["ok"] is False and report["checks"][-1]["id"] == "new"
+    assert "Lemonade already offers this model as Tiny-GGUF" in report["error"]
+
+
+def test_a_genuinely_new_checkpoint_still_passes_with_catalog(web, config_file):
+    catalog = [
+        {"id": "Tiny-Q8_0-GGUF", "checkpoint": "unsloth/Tiny-GGUF:Q8_0"},
+        {"id": "Other-GGUF", "checkpoint": "someone/Other-GGUF:Q4_K_M"},
+        {"id": "Empty-Checkpoint-GGUF", "checkpoint": ""},
+    ]
+    report = _inspect(catalog=catalog)
+    assert report["ok"] is True
+
+
 def test_another_owners_copy_under_the_same_name_is_refused(web, config_file):
     cm.add_custom_model(_inspect())
     report = _inspect("https://huggingface.co/lmstudio-community/Tiny-GGUF")

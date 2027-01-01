@@ -981,6 +981,15 @@ def _already_listed(
                 f"Lemonade already has another model named {listed}, so this "
                 "one can't be added under the same name."
             )
+        if (
+            theirs
+            and theirs.lower() == report["checkpoint"].lower()
+            and not _model_ids_match(listed, report["model_id"])
+        ):
+            return (
+                f"Lemonade already offers this model as {listed}, so it "
+                "doesn't need to be added."
+            )
     return None
 
 
