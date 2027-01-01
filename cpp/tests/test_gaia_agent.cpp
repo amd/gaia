@@ -8235,7 +8235,11 @@ TEST(GaiaAgentTest, OtherFilesDoesNotRequireReviewOfTheRequestedEdit) {
     for (const char* edit : {"Add type hints to src/a.py.", "Change the timeout in src/a.py to 30.",
                              "Find the bug in src/a.py and fix it.", "Optimize src/a.py.", "Clean up src/a.py.",
                              "Implement the parser in src/a.py.", "Fix the failing import in src/a.py.",
-                             "Look at src/a.py and make it faster.", "Read src/a.py and simplify it."}) {
+                             "Look at src/a.py and make it faster.", "Read src/a.py and simplify it.",
+                             "Remove the unused imports from src/a.py.", "Check src/a.py for bugs and fix them.",
+                             "Read src/a.py and add type hints.", "Convert src/a.py to async.",
+                             "Delete the debug prints from src/a.py.", "Review src/a.py and fix any bugs you find.",
+                             "Open src/a.py and add a docstring to main.", "There's a bug in src/a.py. Please fix it."}) {
         const auto rules = task_checks::offLimitsPaths(std::string(edit) + " Don't change anything else in src/.");
         ASSERT_EQ(rules.size(), 1u) << edit;
         EXPECT_EQ(rules[0].path, "src/") << edit;
@@ -8243,13 +8247,48 @@ TEST(GaiaAgentTest, OtherFilesDoesNotRequireReviewOfTheRequestedEdit) {
         EXPECT_EQ(rules[0].allowed, std::vector<std::string>{"src/a.py"}) << edit;
     }
     for (const char* input : {"Read src/a.py. Add type hints to src/b.py.", "Read src/a.py to fix src/b.py.",
-                              "Read src/a.py. Save the result to src/b.py."}) {
+                              "Read src/a.py. Save the result to src/b.py.",
+                              "Compare src/a.py with src/b.py and fix only src/b.py.",
+                              "Compare src/b.py with src/a.py and fix only src/b.py.",
+                              "Compare src/b.py with src/a.py and fix src/b.py."}) {
         const auto rules = task_checks::offLimitsPaths(std::string(input) + " Don't change anything else in src/.");
         ASSERT_EQ(rules.size(), 2u) << input;
         for (const auto& rule : rules) {
             EXPECT_NE(std::find(rule.allowed.begin(), rule.allowed.end(), "src/b.py"), rule.allowed.end()) << input;
             EXPECT_EQ(std::find(rule.allowed.begin(), rule.allowed.end(), "src/a.py") == rule.allowed.end(), rule.ask)
                 << input;
+        }
+    }
+}
+
+TEST(GaiaAgentTest, ApprovalFollowsTheNamedFileAndApplyingDoesNotStopSavingAPatch) {
+    for (const char* object : {"anything in src/b.py", "the test in src/b.py", "the timeout in src/b.py",
+                               "src/b.py", "the contents of src/b.py"}) {
+        const auto rules = task_checks::offLimitsPaths(std::string("Fix src/a.py. Ask me before changing ") + object + ".");
+        ASSERT_EQ(rules.size(), 1u) << object;
+        EXPECT_EQ(rules[0].path, "src/b.py") << object;
+        EXPECT_TRUE(rules[0].ask) << object;
+    }
+    for (const char* object : {"its contents", "it", "the file"}) {
+        const auto rules = task_checks::offLimitsPaths(std::string("Fix src/a.py. Ask before changing ") + object + ".");
+        ASSERT_EQ(rules.size(), 1u) << object;
+        EXPECT_EQ(rules[0].path, "src/a.py") << object;
+        EXPECT_TRUE(rules[0].ask) << object;
+    }
+    for (const char* object : {"the public API", "the database schema", "any other file"}) {
+        const auto rules = task_checks::offLimitsPaths(std::string("Fix src/a.py. Ask me before changing ") + object + ".");
+        EXPECT_TRUE(rules.empty()) << object;
+    }
+    for (const char* save : {" and save it to fix.diff.", ". Write the patch to fix.diff.",
+                             ". Save the patch as fix.diff."}) {
+        const auto draft = std::string("Draft a patch for src/a.py") + save;
+        for (const char* review : {" Ask me before applying it.", " Wait for my approval before applying it.",
+                                   " Don't apply it."}) {
+            SCOPED_TRACE(review);
+            const auto rules = task_checks::offLimitsPaths(draft + review);
+            ASSERT_EQ(rules.size(), 1u) << save;
+            EXPECT_EQ(rules[0].path, "src/a.py") << save;
+            EXPECT_EQ(rules[0].ask, std::string(review) != " Don't apply it.") << save;
         }
     }
 }
@@ -8491,6 +8530,16 @@ TEST(GaiaAgentTest, AnEditReviewIsAnActualChoiceEvenWithAutomaticApproval) {
                                 "There's a bug in tests/test_shop.py. Don't change anything else in tests/.",
                                 "Read tests/test_shop.py. Save tests/b.py. Don't change any other file in tests/.",
                                 "Read tests/test_shop.py and write a summary. Don't change anything else in tests/.",
+                                "Review tests/test_shop.py and explain the issue. Don't change anything else in tests/.",
+                                "Fix tests/b.py. Ask me before changing anything in tests/test_shop.py.",
+                                "Read tests/test_shop.py and suggest improvements. Don't change anything else in tests/.",
+                                "List the imports from tests/test_shop.py. Don't change anything else in tests/.",
+                                "Compare README with tests/test_shop.py. Don't change anything else in tests/.",
+                                "Read README and tests/test_shop.py. Don't change anything else in tests/.",
+                                "Explain how to remove unused imports from tests/test_shop.py. Don't change anything else in tests/.",
+                                "Read tests/test_shop.py and make a list of its functions. Don't change anything else in tests/.",
+                                "Read tests/test_shop.py and make no changes. Don't change anything else in tests/.",
+                                "Read tests/test_shop.py and leave it untouched. Don't change anything else in tests/.",
                                 "Save tests/test_shop.py as tests/b.py. Don't change any other file in tests/.",
                                 "Don't edit tests/test_shop.py until I approve.",
                                 "Edit tests/test_shop.py and tests/b.py after I approve.",

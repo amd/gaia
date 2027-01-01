@@ -1459,7 +1459,8 @@ const char* const kArticles =
     R"((?:(?:the|my|our|your|these|those|any|some|all|of|failing|existing|old|new|a|an|unit|file|folder|directory)\s+){0,4})";
 
 // Reads "a.py, b.py and the tests" at the start of `rest`, and leaves in `rest` what follows it.
-std::vector<std::string> objectsNamed(std::string& rest) {
+// When reading input paths, leave "and fix only b.py" for the next action.
+std::vector<std::string> objectsNamed(std::string& rest, const std::regex* nextAction = nullptr) {
     static const std::regex token(std::string(kPathToken) + R"((\s+(?:folder|directory|files?)\b)?)", std::regex::icase);
     static const std::regex next(R"(\s*(?:,\s*(?:(?:and|or)\s+)?|(?:and|or)\s+)(?:the\s+)?)", std::regex::icase);
     static const std::regex closes(
@@ -1484,6 +1485,7 @@ std::vector<std::string> objectsNamed(std::string& rest) {
         rest = after;
         if (!matchesAtStart(after, am, next)) break;
         from = am.suffix().str();
+        if (nextAction && matchesAtStart(from, am, *nextAction)) break;
     }
     return out;
 }
@@ -1651,7 +1653,8 @@ std::vector<OffLimits> offLimitsPaths(const std::string& request) {
         bans.emplace_back(static_cast<size_t>(i->position()), static_cast<size_t>(i->position() + i->length()));
     }
     std::vector<std::string> requested;
-    for (auto& output : outputsNamed(text, bans)) requested.push_back(std::move(output.path));
+    const auto outputs = outputsNamed(text, bans);
+    for (const auto& output : outputs) requested.push_back(output.path);
     for (std::sregex_iterator i(text.begin(), text.end(), changeRequest()), end; i != end; ++i) {
         if (insideAny(bans, static_cast<size_t>(i->position())) ||
             forbids(lastClauseBefore(text, static_cast<size_t>(i->position())))) continue;
@@ -1686,10 +1689,13 @@ std::vector<OffLimits> offLimitsPaths(const std::string& request) {
             // refers to the preceding proposal, not a separate output file.
             const auto at = static_cast<size_t>(i->position());
             std::vector<std::string> paths;
+            static const std::regex applying(R"(\bapply(?:ing)?\b)", std::regex::icase);
+            bool appliesPatch = rule == &noApply || std::regex_search(i->str(), applying);
             if (rule == &approval) {
                 std::string after = detail::trim(i->suffix().str());
                 std::smatch lead;
                 if (matchesAtStart(after, lead, afterApproval)) {
+                    appliesPatch = std::regex_search(lead.str(), applying);
                     after = detail::trim(lead.suffix().str());
                 } else if ((*i)[1].matched) {
                     // Keep "edit a.py and b.py" and "edit a.py, but only"
@@ -1705,13 +1711,41 @@ std::vector<OffLimits> offLimitsPaths(const std::string& request) {
                     }
                     if (forbids(clause) && pathsNamedIn(sentence).empty()) continue;
                 }
-                for (const auto& name : objectsNamed(after)) {
+                // Include the object of "changing the timeout in b.py",
+                // without taking a path from the next instruction.
+                static const std::regex inFile(
+                    R"((?:(?!(?:and|but|then|so)\b)[\w-]+\s+){0,6}(?:in|inside|under|within|of|to)\s+(?:the\s+)?)",
+                    std::regex::icase);
+                std::string object = matchesAtStart(after, lead, inFile) ? lead.suffix().str() : after;
+                for (const auto& name : objectsNamed(object)) {
                     if (auto path = pathNamed(name, false); !path.empty()) paths.push_back(std::move(path));
                 }
+                // "Ask before changing the public API" has its own object.
+                // Only an implicit reference can apply to a previous file.
+                static const std::regex implicit(
+                    R"((?:$|[.,;!?]|(?:it|its|them|their|anything|this|that|(?:the|my|these|those)\s+(?:changes?|edits?|patch|fix|diff|files?))\b))",
+                    std::regex::icase);
+                if (paths.empty() && !matchesAtStart(after, lead, implicit)) continue;
             }
             if (paths.empty() && at) {
-                auto last = text.find_last_not_of(" \r\n\t.,;!?", at - 1);
-                if (last != std::string::npos) paths = pathsNamedIn(sentenceBefore(text, last + 1));
+                // "Save the patch as fix.diff. Don't apply it." refers to
+                // the proposed change, even with a separate save request.
+                size_t start = at;
+                for (int pass = 0; pass < 2 && start; ++pass) {
+                    const auto last = text.find_last_not_of(" \r\n\t.,;!?", start - 1);
+                    if (last == std::string::npos) break;
+                    const auto prior = sentenceBefore(text, last + 1);
+                    start = last + 1 - prior.size();
+                    paths = pathsNamedIn(prior);
+                    if (paths.empty() || !appliesPatch) break;
+                    const auto saved = [&](const std::string& path) {
+                        return std::any_of(outputs.begin(), outputs.end(), [&](const auto& output) {
+                            return output.at >= start && output.at <= last && output.path == path;
+                        });
+                    };
+                    paths.erase(std::remove_if(paths.begin(), paths.end(), saved), paths.end());
+                    if (!paths.empty()) break;
+                }
             }
             for (auto& path : paths) out.push_back({std::move(path), {}, rule == &approval});
         }
@@ -1787,11 +1821,8 @@ std::vector<OffLimits> offLimitsPaths(const std::string& request) {
             // "Anything else" exempts the named files. Ask before changing
             // an input, without trying to enumerate every possible edit verb.
             static const std::regex source = detail::longTextRegex(
-                std::string(R"(\b(?:read|load|open|inspect|check|compare|review|analyze|summarize|look\s+at|using|use|from|against|copy|convert|(save)|)"
+                std::string(R"(\b(?:read|load|open|inspect|check|compare|review|analyze|summarize|look\s+at|using|use|against|copy|(save)|(from|convert)|)"
                             R"(there(?:'s|\s+is)\s+(?:\w+\s+){1,4}in)\s+)") + kArticles, std::regex::icase);
-            static const std::regex followUp(
-                R"(\s*(?:,?\s*(?:and|then)\s+|[.;,]\s+)(?:then\s+)?)",
-                std::regex::icase);
             auto mentioned = pathsNamedIn(text);
             auto other = [&](const auto& path) {
                 return std::find(named.begin(), named.end(), path) == named.end();
@@ -1799,28 +1830,42 @@ std::vector<OffLimits> offLimitsPaths(const std::string& request) {
             if (std::none_of(mentioned.begin(), mentioned.end(), other)) continue;
             std::vector<std::string> inputs;
             for (std::sregex_iterator j(text.begin(), text.end(), source); j != end; ++j) {
-                std::string tail = j->suffix().str();
-                auto names = objectsNamed(tail);
+                const auto from = static_cast<size_t>(j->position() + j->length());
+                std::string tail = text.substr(from, from < at ? at - from : std::string::npos);
+                static const std::regex modify = detail::longTextRegex(
+                    R"((?:(?:can|could|would)\s+you\s+)?(?:please\s+)?(?:fix|simplify|optimize|clean\s+up|)"
+                    R"(make\s+(?:it|its|(?:the|this)\s+file)|edit|change|update|rewrite|refactor|modify|)"
+                    R"(add|remove|delete|replace|format|reformat)\s+(?:only\s+)?)", std::regex::icase);
+                auto names = objectsNamed(tail, &modify);
                 static const std::regex destination(R"(\s+(?:to|as|into)\b)", std::regex::icase);
                 if ((*j)[1].matched && !matchesAtStart(tail, m, destination)) continue;
                 static const std::regex with(R"(\s+(?:with|against)\s+)", std::regex::icase);
                 if (matchesAtStart(tail, m, with)) {
                     tail = m.suffix().str();
-                    for (auto& name : objectsNamed(tail)) names.push_back(std::move(name));
+                    for (auto& name : objectsNamed(tail, &modify)) names.push_back(std::move(name));
                 }
+                // A comparison can name the file to fix again. Only exempt
+                // that file when a second input is also present.
+                static const std::regex followUp = detail::longTextRegex(
+                    R"((?:\b(?:and|then|but)\s+|[.!?;,]\s+|\n)(?:then\s+)?)", std::regex::icase);
+                const auto task = std::regex_search(tail, m, followUp) ? detail::trim(m.suffix().str()) : std::string();
+                const bool edits = matchesAtStart(task, m, modify);
+                std::string targets = edits ? m.suffix().str() : std::string();
+                const auto edited = objectsNamed(targets);
                 for (const auto& name : names) {
                     auto path = pathNamed(name, false);
                     if (path.empty()) continue;
-                    // "Look at a.py and make it faster" refers back to a.py.
-                    // "Read a.py and fix b.py" does not.
+                    if (std::find(edited.begin(), edited.end(), path) != edited.end()) continue;
                     const auto another = [&](const auto& p) { return other(p) && p != path; };
-                    if (std::none_of(mentioned.begin(), mentioned.end(), another) &&
-                        matchesAtStart(tail, m, followUp)) {
-                        const std::string action = m.suffix().str();
-                        static const std::regex inPlace(
-                            R"((?:fix|simplify|make|optimize|clean\s+up|edit|change|update|rewrite|refactor|modify)\s+(?:it|(?:the|this)\s+file)\b)",
-                            std::regex::icase);
-                        if (matchesAtStart(action, m, inPlace)) continue;
+                    if (std::none_of(mentioned.begin(), mentioned.end(), another)) {
+                        if (edits) continue;  // "Review a.py and fix any bugs."
+                        // "Remove unused imports from a.py" edits it.
+                        // "List the imports from a.py" does not.
+                        if ((*j)[2].matched) {
+                            if (detail::lowerAscii((*j)[2].str()) == "convert") continue;
+                            const auto before = detail::trim(lastClauseBefore(text, static_cast<size_t>(j->position())));
+                            if (matchesAtStart(before, m, modify)) continue;
+                        }
                     }
                     inputs.push_back(std::move(path));
                 }
