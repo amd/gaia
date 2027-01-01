@@ -7732,6 +7732,51 @@ TEST(GaiaAgentTest, OtherFilesRuleRecognizesOutputLabelsAndQuestions) {
     }
 }
 
+TEST(GaiaAgentTest, OtherFilesRuleKeepsProposingAPatchSeparateFromApplyingIt) {
+    for (const auto* request : {
+             "Draft a patch for src/a.py. Do not apply it yet.",
+             "Draft a patch for src/a.py.",
+             "Please propose a fix for src/a.py.",
+             "Suggest a change to src/a.py and wait for approval.",
+             "Could you draft a small fix for src/a.py without applying it?",
+             "Outline a patch for src/a.py.",
+             "Please draft a diff for src/a.py.",
+             "Propose a fix in src/a.py for review.",
+             "Propose a fix in src/a.hpp for review.",
+             "Propose changes in src/page.css and src/a.py. Do not apply them yet.",
+             "Propose changes in src/a.py and src/page.css. Do not apply them yet.",
+             "Draft a patch for src/a.py. Paste it here. Do not apply it yet.",
+             "Draft a patch for src/a.py. Include a summary. Do not apply it yet.",
+             "Draft a patch for src/a.py and apply it after I approve.",
+             "Draft a patch for src/a.py. Apply it in memory only.",
+             "Draft a patch for src/a.py and apply it to an example.",
+             "Propose a fix in src/changes.diff for review.",
+             "Draft a fix to src/a.py. Don't write to disk.",
+             "Prepare a patch for src/a.py, but don't apply it.",
+             "Please propose changes to src/a.py.",
+             "Propose edits for src/a.py.",
+             "Draft a revision of src/a.py for review.",
+             "Propose edits for src/a.py and src/b.py.",
+             "Recommend changes to src/notes.md."}) {
+        checkOtherFiles(request, "src/", {});
+    }
+    for (const auto* request : {
+             "Apply the patch to src/a.py.",
+             "Draft and apply a patch to src/a.py.",
+             "Draft a patch for src/a.py and apply it.",
+             "Propose changes to src/a.py. Apply them.",
+             "Draft a patch for src/a.py. Edit it in place.",
+             "Draft a patch for src/a.py, then implement the fix.",
+             "Draft a patch for src/a.py. Now apply the patch to src/a.py.",
+             "Implement the proposed fix in src/a.py.",
+             "Fix handling of draft messages in src/a.py."}) {
+        checkOtherFiles(request, "src/", {"src/a.py"});
+    }
+    checkOtherFiles("Draft a patch in src/changes.diff.", "src/", {"src/changes.diff"});
+    checkOtherFiles("Draft a patch in src/changes.patch.", "src/", {"src/changes.patch"});
+    checkOtherFiles("Draft a patch for src/a.py and src/b.py. Apply the patch.", "src/", {"src/a.py", "src/b.py"});
+}
+
 TEST(GaiaAgentTest, OtherFilesRuleSeparatesInputChecksFromRequestsToReadData) {
     for (const auto* request : {
              "Use a regex to validate the input in src/a.py.",

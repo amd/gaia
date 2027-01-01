@@ -2954,6 +2954,7 @@ struct FileMention {
     bool several;
     bool subject;
     bool code;
+    bool proposed;
     FollowingFile following;
 };
 
@@ -2990,6 +2991,14 @@ bool asksForFollowupEdit(const std::string& text, size_t from, size_t to, FileMe
     static const std::regex use(
         R"(use\s+(?!(?:it|its|them|their|this|that|the\s+(?:file|code|module))\b)\S)", std::regex::icase);
     static const std::regex explicitEdit(R"(\bin[- ]place\b)", std::regex::icase);
+    // A follow-up such as "include a summary" still describes the draft.
+    // Match a complete application request so "apply it in memory only"
+    // cannot turn into permission to change the source file.
+    static const std::regex applyProposal = detail::longTextRegex(
+        R"((?:(?:apply|implement|make)\s+(?:it|them|both|(?:the|this|these|both)\s+)"
+        R"((?:patch(?:es)?|diffs?|fix(?:es)?|edits?|changes?|revisions?))|)"
+        R"((?:edit|update|modify|change)\s+(?:it|them|both|the\s+files?)))"
+        R"((?:\s+in[- ]place)?(?:\s+now)?\s*)", std::regex::icase);
     const auto span = text.substr(from, std::min<size_t>(to - from, 400));
     auto isEdit = [&](size_t first, size_t last) {
         std::string clause = span.substr(first, last - first);
@@ -3022,6 +3031,7 @@ bool asksForFollowupEdit(const std::string& text, size_t from, size_t to, FileMe
             // "Then fix the bug" and "and then fix the bug" start with
             // empty parts. The first real instruction is still "fix".
             if (action.empty()) continue;
+            if (file.proposed && !std::regex_match(action, applyProposal)) continue;
             // Keep noun lists ("report bugs and missing tests") together.
             // A pronoun can introduce a new request ("check and fix it").
             if (hasAction && !matchesAtStart(action, m, pronoun)) continue;
@@ -3079,6 +3089,16 @@ OtherFiles relativeTargets(std::string text, const std::vector<std::pair<size_t,
         R"(\s+(?:for|from|using|based\s+on|about|covering)\s+)", std::regex::icase);
     static const std::regex referenceUse = detail::longTextRegex(
         R"(\s+(?:as|for|to|when|while|like|from|without)\b)", std::regex::icase);
+    // A patch for a file is a proposal. Only a follow-up such as
+    // "and apply it" makes its subject writable. A separate destination
+    // ("draft a patch in changes.diff") can still receive the draft.
+    static const std::regex proposal = detail::longTextRegex(
+        R"((?:draft|propose|suggest|outline|prepare|recommend)\s+(?:[\w-]+\s+){0,4})"
+        R"((?:patch(?:es)?|diffs?|fix(?:es)?|edits?|changes?|revisions?)\s+(?:for|to|of|in)\s+)"
+        R"((?:(?:the|this|file)\s+){0,2}$)", std::regex::icase);
+    static const std::regex draftDestination(
+        R"((?:draft|prepare)\s+(?:a\s+)?(?:patch|diff)\s+in\s+(?:the\s+)?$)", std::regex::icase);
+    static const std::regex patchFile(R"(\.(?:diff|patch)$)", std::regex::icase);
     static const std::regex transfer = detail::longTextRegex(
         R"((?:(move)|extract)\s+.+\s+from\s+(?:the\s+)?$)", std::regex::icase);
     static const std::regex destination(R"(\s+(?:into|to)\s+(?:the\s+)?)", std::regex::icase);
@@ -3185,7 +3205,11 @@ OtherFiles relativeTargets(std::string text, const std::vector<std::pair<size_t,
                                    ? followingFile(text, group.end, groups[i + 1], out.mentioned[group.first],
                                                    out.mentioned[last], code)
                                    : FollowingFile::Other;
-        const FileMention file{last > group.first + 1, words.empty(), code, following};
+        const bool several = last > group.first + 1;
+        const bool proposed = matchesAtStart(words, match, proposal) &&
+                              (several || !matchesAtStart(words, match, draftDestination) ||
+                               !std::regex_search(out.mentioned[group.first], patchFile));
+        const FileMention file{several, words.empty(), code, proposed, following};
         // "Use pathlib in a.py" changes the code. "Use the helper in a.py
         // as a reference" only reads it.
         const bool implement = use != FileUse::ReadOnly &&
@@ -3193,7 +3217,8 @@ OtherFiles relativeTargets(std::string text, const std::vector<std::pair<size_t,
                                !matchesAtStart(after, match, referenceUse) && file.following != FollowingFile::Result;
         const bool inputTarget = inputWork && (file.following == FollowingFile::Other ||
                                                 file.following == FollowingFile::Report);
-        if ((file.subject || (use != FileUse::Other && !implement && !inputTarget) || !pathsNamedIn(lead).empty() ||
+        if ((file.subject || file.proposed || (use != FileUse::Other && !implement && !inputTarget) ||
+             !pathsNamedIn(lead).empty() ||
              matchesAtStart(lead, match, situation) || describes(lead)) &&
             !asksForFollowupEdit(text, group.end, next, file)) continue;
         for (size_t k = group.first; k < last; ++k) {
