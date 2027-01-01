@@ -2955,12 +2955,65 @@ struct FileMention {
     bool subject;
     bool code;
     bool proposed;
+    bool pluralProposal;
     FollowingFile following;
+    std::vector<std::string>::const_iterator first, last;
 };
 
-// A later "apply it" still refers to the proposal. Only restrictions on
-// applying the patch or editing its target should survive across sentences.
-bool holdsProposedEdit(const std::string& sentence) {
+// "Keep the rest of the file unchanged" protects only the part outside the proposed edit.
+bool namesProposal(std::string object, const FileMention& file) {
+    static const std::regex reference = detail::longTextRegex(
+        R"((?:(?:any\s+of\s+)?(?:it|them|both)|anything|everything|disk|this|that|these|those|)"
+        R"((?:even\s+)?(?:a\s+single|one|any)\s+(?:line|byte|character)|)"
+        R"((?:(?:this|that|these|those)\s+(?:[\w-]+\s+){0,3}|)"
+        R"((?:(?:an?|the|my|our|your|both|each|either|any|all|of|existing|current|actual|same|original|source|)"
+        R"(proposed|suggested|drafted)\s+){0,5}))"
+        R"((?:originals?|files?|source|code|modules?|scripts?|documents?|patch(?:es)?|diffs?|fix(?:es)?|)"
+        R"(edits?|changes?|revisions?|modifications?|proposals?|previews?))(?:\s+(?:itself|themselves))?)");
+    static const std::regex other(R"(\b(?:other|else|unrelated|another|different|rest\s+of)\b)");
+    object = detail::lowerAscii(detail::trim(object));
+    if (std::regex_search(object, other)) return false;
+    static const std::regex extent(
+        R"(^(?:(?:any|all|the|each|even|a|single|one)\s+){0,3}(?:parts?|contents?|lines?|bytes?|characters?)\s+of\s+)");
+    object = std::regex_replace(object, extent, "");
+    if (std::regex_match(object, reference)) return true;
+
+    // A descriptive label can still identify a file such as config.py.
+    static const std::regex labelPrefix(R"(^(?:(?:the|my|our|any|all|original)\s+){1,3})");
+    static const std::regex fileLabel(R"(\s+(?:files?|scripts?|modules?|source|code)$)");
+    const auto topic = std::regex_replace(std::regex_replace(object, labelPrefix, ""), fileLabel, "");
+    return std::any_of(file.first, file.last, [&](const std::string& path) {
+        if ((topic == "test" || topic == "tests") && namesTestFile(path)) return true;
+        const auto name = detail::lowerAscii(fileName(path));
+        const auto dot = name.rfind('.');
+        const auto stem = name.substr(0, dot);
+        if (topic == name || topic == stem || (topic == "configuration" && stem == "config")) return true;
+        if (dot == std::string::npos) return false;
+        const auto ext = name.substr(dot + 1);
+        return topic == ext || (topic == "python" && ext == "py") || (topic == "rust" && ext == "rs") ||
+               (topic == "javascript" && (ext == "js" || ext == "jsx")) ||
+               (topic == "typescript" && (ext == "ts" || ext == "tsx")) ||
+               (topic == "c++" && ext == "cpp") || (topic == "ruby" && ext == "rb") || (topic == "shell" && ext == "sh");
+    });
+}
+
+bool coversProposal(const std::string& path, const FileMention& file) {
+    const auto normalized = [](std::string name) {
+        std::replace(name.begin(), name.end(), '\\', '/');
+        return std::filesystem::u8path(detail::lowerAscii(name)).lexically_normal().generic_u8string();
+    };
+    const auto banned = normalized(path);
+    if (banned.empty()) return true;
+    const auto folder = banned.back() == '/' ? banned : banned + "/";
+    return std::any_of(file.first, file.last, [&](const std::string& subject) {
+        const auto name = normalized(subject);
+        return name == banned || fileName(name) == banned || name.compare(0, folder.size(), folder) == 0;
+    });
+}
+
+// A later "apply it" still refers to the proposal. Carry forward a
+// restriction only when it redirects, pauses or forbids that edit.
+bool holdsProposedEdit(const std::string& sentence, const FileMention& file) {
     static const std::regex separateTarget = detail::longTextRegex(
         R"(\b(?:(?:copy|duplicate|clone)\s+(?:it|them|the\s+original)|in[- ]memory|)"
         R"((?:^(?:(?:a|the|another|this|that|my|your)\s+)?|)"
@@ -2970,49 +3023,100 @@ bool holdsProposedEdit(const std::string& sentence) {
         R"((?:(?:use|work\s+with)\s+|)"
         R"((?:^|(?:apply|try|test|run|work|use|implement)\s+(?:[\w-]+\s+){0,4})(?:to|on|in|against)\s+))"
         R"((?:[\w-]+\s+){0,3}(?:examples?|samples?|fixtures?))\b)", std::regex::icase);
+    static const std::regex copyOf = detail::longTextRegex(
+        R"(^(?:use|make|take|create|keep|prepare)\s+(?:[\w-]+\s+){0,3})"
+        R"((?:cop(?:y|ies)|duplicates?|clones?)\s+of\s+(.+)$)", std::regex::icase);
+    static const std::regex preview = detail::longTextRegex(
+        R"(\bonly\s+(?:(?:want|need)\s+)?(?:to\s+see\s+)?(?:a\s+)?(?:preview|dry[- ]run)\b|)"
+        R"(\b(?:preview|dry[- ]run)\s+only\b)", std::regex::icase);
+    // Use the original clause to identify the reviewer. actionWords turns both
+    // "I want to review" and "I want you to review" into "review".
+    static const std::regex agentReview(R"(\b(?:want|need)\s+you\s+to\s+(?:review|inspect)\b)", std::regex::icase);
+    static const std::regex reviewFirst = detail::longTextRegex(
+        R"(^(?:(?:(?:let|allow)\s+(?:me|us)\s+(?:to\s+)?)?(?:see|review|inspect|approve|preview)|)"
+        R"((?:show|send|give)\s+(?:me|us))\s+((?:[\w-]+\s+){1,8})before\s+(?:(?:you|we)\s+)?)"
+        R"((?:(?:start|begin)\s+(?:to\s+)?)?(.+)$)",
+        std::regex::icase);
+    // In "before the report is saved", the passive subject can be
+    // unrelated to the patch the user wants to see.
+    static const std::regex passiveEdit = detail::longTextRegex(
+        R"((?:(?:(?:it|they)\s+|((?:[\w-]+\s+){1,8}))(?:is|are|gets?|(?:can|will)\s+be)|it's|they're)\s+)"
+        R"((?:applied|implemented|committed|edited|modified|changed|updated|saved|written|overwritten)\b)",
+        std::regex::icase);
     static const std::regex pause = detail::longTextRegex(
         R"(^(?:no|don'?t|do\s+not|never|not\s+(?:now|yet)|read[- ]only)$|)"
-        R"(\bonly\s+(?:(?:want|need)\s+)?(?:to\s+see\s+)?(?:a\s+)?(?:preview|dry[- ]run)\b|)"
-        R"(\b(?:preview|dry[- ]run)\s+only\b|)"
-        R"(\b(?:wait|pause|hold\s+(?:on|off)|^(?:you\s+(?:must|should|need\s+to|have\s+to)\s+)?stop(?=\s*(?:$|)"
-        R"((?:here|there|now|before|until|for|after|immediately|work|working|editing|applying)\b))|)"
-        R"((?:ask|(?:check|confirm)\s+with)\s+(?:me|us)|)"
+        R"(^(?:(?:make\s+sure|ensure)\s+(?:that\s+)?)?)"
+        R"((?:(?:you|we)\s+(?:(?:must|should|need\s+to|have\s+to)\s+)?|(?:let's|let\s+us)\s+)?)"
+        R"((?:(?:first|\w+ly)\s+)?)"
+        R"((?:wait|pause|hold\s+(?:on|off)|stop(?=\s*(?:$|)"
+        R"((?:here|there|now|before|until|for|after|immediately|work|working|editing|applying)\b)))\b|)"
+        R"(\b(?:(?:ask|(?:check|confirm)\s+with)\s+(?:me|us)|)"
         R"((?:get|obtain|request|seek|await|require|needs?|secure|ask\s+for)\s+(?:[\w-]+\s+){0,3})"
         R"((?:approval|permission|confirmation|authorization|consent|sign[- ]off|go[- ]ahead)|)"
         R"((?:approval|permission|confirmation|consent)\s+(?:is\s+)?(?:first|required|pending))\b)",
         std::regex::icase);
-    // Match the object after its verb. "Don't edit this Python file" protects
-    // the file. "Don't over-engineer it" constrains how to implement the fix.
-    static const std::string target =
-        R"((?:(?:any\s+of\s+)?(?:it|them|both)|(?:this|that|these|those)(?=\s*(?:$|yet\b))|)"
-        R"((?:a\s+single|(?:even\s+)?one|any)\s+(?:line|byte|character)|)"
-        R"((?:[\w-]+\s+){0,4}(?:originals?|files?|source|code|modules?|scripts?|documents?|)"
-        R"(patch(?:es)?|diffs?|fix(?:es)?|edits?|changes?|revisions?))\b)";
-    static const std::regex edit = detail::longTextRegex(
-        R"(\b(?:apply(?:ing)?|implement(?:ing)?|commit(?:ting)?|proceed|go\s+ahead|)"
-        R"(mak(?:e|ing)\s+(?:[\w-]+\s+){0,2}(?:edits?|changes?|modifications?)|)"
-        R"((?:edit(?:ing)?|touch(?:ing)?|chang(?:e|ing)|modify(?:ing)?|alter(?:ing)?|updat(?:e|ing)|)"
-        R"(sav(?:e|ing)|(?:re|over)?writ(?:e|ing)(?:\s+to)?)\b\s*(?:$|anything|disk|yet|)" +
-        target + R"())\b)", std::regex::icase);
-    static const std::regex protectedSource = detail::longTextRegex(
-        R"(\b(?:(?:leave|protect|preserve|keep)\s+(?:the\s+)?originals?|)"
-        R"((?:leave|keep)\s+(?:[\w-]+\s+){1,4}alone|)"
-        // Unqualified "no edits" applies even with a time limit. A named
-        // object ("no changes to the API") must refer to the proposed edit.
-        R"((?:no|without)\s+(?:any\s+)?(?:(?:file|code|source)\s+)?)"
-        R"((?:edits?|editing|changes?|modifications?|writes?|writing)\b)"
-        R"((?:(?!\s+(?:to|in)\b)|\s+(?:to|in)\s+)" + target + ")|" + target +
-        R"(\s+(?:(?:must|should|is|are|be|left|remain|stay)\s+){0,4})"
+    static const std::regex preserve = detail::longTextRegex(
+        R"(^(?:(?:leave|protect|preserve|keep)\s+)?((?:[\w-]+\s+){1,9}?))"
+        R"((?:(?:must|should|is|are|be|left|remain|stay|completely|exactly)\s+){0,4})"
         R"((?:alone|unchanged|untouched|intact|preserved|read[- ]only|as[- ](?:is|it\s+is|they\s+are)|)"
         R"((?:not|never|cannot|can't|mustn't|shouldn't)\s+(?:be\s+)?)"
-        R"((?:applied|edited|changed|modified|touched|updated|overwritten)))\b)",
+        R"((?:applied|edited|changed|modified|touched|updated|overwritten))\b|)"
+        R"(^(?:leave|keep)\s+((?:the\s+)?originals?(?:\s+files?)?)\s*$|)"
+        R"(^(?:protect|preserve)\s+(.+)$)", std::regex::icase);
+    static const std::regex noEdits = detail::longTextRegex(
+        R"(\b(?:no|without|(mak(?:e|ing)))\s+(?:(?:any|the|these|file|code|source|proposed|suggested)\s+){0,3})"
+        R"((?:edits?|editing|changes?|modifications?|writes?|writing)\b(?:\s+(?:to|in)\s+(.+))?)",
         std::regex::icase);
+    static const std::regex edit = detail::longTextRegex(
+        R"(\b(?:apply(?:ing)?|implement(?:ing)?|commit(?:ting)?|edit(?:ing)?|touch(?:ing)?|)"
+        R"(chang(?:e|ing)|modify(?:ing)?|alter(?:ing)?|updat(?:e|ing)|)"
+        R"(sav(?:e|ing)|(?:re|over)?writ(?:e|ing)(?:\s+to)?|do(?:ing)?)\b)", std::regex::icase);
+    static const std::regex proceed(R"(\b(?:proceed|go\s+ahead)\b)", std::regex::icase);
+    static const std::regex unwanted = detail::longTextRegex(
+        R"(\bwant\s+((?:[\w-]+\s+){1,8}?)(?:to\s+be\s+)?(?:edited|changed|modified|touched|updated|applied)\b)",
+        std::regex::icase);
+    static const std::regex endObject = detail::longTextRegex(
+        R"((?:^|\s+)(?:yet|now|directly|immediately|at|for|in|into|to|on|under|until|before|unless|with|without|)"
+        R"(or|please|first|only|instead|rather\s+than)\b)",
+        std::regex::icase);
+    const auto object = [&](const std::string& text) {
+        static const std::regex pronoun(R"(^(?:it|them|both)\b)", std::regex::icase);
+        if (std::regex_search(text, pronoun)) return true;
+        std::smatch end;
+        if (!std::regex_search(text, end, endObject)) return namesProposal(text, file);
+        // A named restriction inside this span has already been checked against the proposal.
+        if (!pathsNamedIn(end.suffix().str()).empty()) return false;
+        return end.position() == 0 || namesProposal(end.prefix().str(), file);
+    };
     for (const auto& part : joinedClauses(sentence)) {
         const auto action = detail::trim(actionWords(part));
-        if (std::regex_search(action, pause) || awaitsApproval(action, false) ||
-            std::regex_search(action, protectedSource)) return true;
-        if (std::regex_search(action, separateTarget) ||
-            (forbids(action) && !describes(action) && std::regex_search(action, edit))) return true;
+        if (std::regex_search(part, preview) || std::regex_search(action, pause) ||
+            awaitsApproval(action, false)) return true;
+        std::smatch m;
+        if (std::regex_match(action, m, reviewFirst) && !std::regex_search(part, agentReview) &&
+            namesProposal(m.str(1), file)) {
+            const auto next = m.str(2);
+            if (matchesAtStart(next, m, edit) || matchesAtStart(next, m, proceed) ||
+                matchesAtStart(next, m, noEdits)) return true;
+            if (matchesAtStart(next, m, passiveEdit) && (!m[1].matched || namesProposal(m.str(1), file))) return true;
+        }
+        if (std::regex_search(action, m, preserve)) {
+            for (size_t i = 1; i < m.size(); ++i) {
+                if (m[i].matched && namesProposal(m.str(i), file)) return true;
+            }
+        }
+        if (std::regex_search(action, separateTarget) &&
+            (!std::regex_search(action, m, copyOf) || object(m.str(1)))) return true;
+        const bool denied = forbids(action) && !describes(action);
+        if (std::regex_search(action, m, noEdits) && (!m[1].matched || denied) &&
+            (!m[2].matched || object(m.str(2)))) return true;
+        if (!denied) continue;
+        if (std::regex_search(action, proceed) ||
+            (std::regex_search(action, m, unwanted) && namesProposal(m.str(1), file))) return true;
+        for (std::sregex_iterator it(action.begin(), action.end(), edit), end; it != end; ++it) {
+            const auto rest = detail::trim(it->suffix().str());
+            if (rest.empty() || object(rest)) return true;
+        }
     }
     return false;
 }
@@ -3020,7 +3124,7 @@ bool holdsProposedEdit(const std::string& sentence) {
 // Only complete instructions before the next named path can act on
 // this file. In "Read a.py and add comments to b.py", the last clause
 // belongs to b.py. In "Read a.py and fix the bug", the edit is for a.py.
-bool asksForFollowupEdit(const std::string& text, size_t from, size_t to, FileMention file) {
+bool asksForFollowupEdit(const std::string& text, size_t from, size_t to, const FileMention& file) {
     static const std::regex separator = detail::longTextRegex(
         R"((?:,|\b(?:and|then|but|so)\b)\s*)", std::regex::icase);
     static const std::regex sentenceEnd = detail::longTextRegex(R"([.;!?](?=\s|$)|\n)", std::regex::icase);
@@ -3042,6 +3146,7 @@ bool asksForFollowupEdit(const std::string& text, size_t from, size_t to, FileMe
         std::regex::icase);
     static const std::regex singular(
         R"((?:^|\s)(?:it|its|one|the\s+(?:first|last|second|other))\b)", std::regex::icase);
+    static const std::regex plural(R"(\b(?:them|both)\b)", std::regex::icase);
     static const std::regex instruction(R"([a-z][a-z-]*\s+\S)", std::regex::icase);
     static const std::regex observation = detail::longTextRegex(
         R"((?:there|here|one|a|an|for|with|in|by|from|as|of|about|to|you|thank|thanks|tell|describe|say|report|suggest|)"
@@ -3067,7 +3172,7 @@ bool asksForFollowupEdit(const std::string& text, size_t from, size_t to, FileMe
     static const std::regex withoutAsking = detail::longTextRegex(
         R"(\s+without\s+asking\s*$|((?:^|[,;:]|\b(?:and|then|but|so)\b)\s*))"
         R"((?:please\s+)?(?:don'?t|do\s+not|no\s+need\s+to|you\s+(?:don'?t|do\s+not)\s+need\s+to)\s+)"
-        R"((?:ask\s+(?:me|us)|(?:wait\s+for|ask(?:\s+(?:me|us))?\s+for|seek|request|require)\s+)"
+        R"((?:ask(?:\s+(?:me|us))?|(?:wait\s+for|ask(?:\s+(?:me|us))?\s+for|seek|request|require)\s+)"
         R"((?:(?:my|our|prior|explicit|further)\s+){0,2})"
         R"((?:approval|permission|confirmation|authorization|consent|sign[- ]off|go[- ]ahead)))"
         R"((?:\s+first)?\s*(?=$|[,;:]|\b(?:and|then|but|so)\b))", std::regex::icase);
@@ -3080,7 +3185,7 @@ bool asksForFollowupEdit(const std::string& text, size_t from, size_t to, FileMe
             // Read the full sentence before dropping introductory words
             // such as "with tests" or "without touching the original".
             clause = std::regex_replace(clause, withoutAsking, "$1");
-            if (protectOriginal || holdsProposedEdit(clause)) {
+            if (protectOriginal || holdsProposedEdit(clause, file)) {
                 protectOriginal = true;
                 return false;
             }
@@ -3114,9 +3219,12 @@ bool asksForFollowupEdit(const std::string& text, size_t from, size_t to, FileMe
             // empty parts. The first real instruction is still "fix".
             if (action.empty()) continue;
             if (file.proposed) {
-                if (std::regex_match(action, applyProposal) &&
-                    (!file.several || !std::regex_search(action, singular))) return true;
-                continue;
+                if (!std::regex_match(action, applyProposal)) continue;
+                if (file.several && std::regex_search(action, singular)) continue;
+                // "Edit them" can refer to multiple files or proposed changes,
+                // but cannot authorize a single patch for one file.
+                if (!file.several && !file.pluralProposal && std::regex_search(action, plural)) continue;
+                return true;
             }
             // Keep noun lists ("report bugs and missing tests") together.
             // A pronoun can introduce a new request ("check and fix it").
@@ -3180,7 +3288,7 @@ OtherFiles relativeTargets(std::string text, const std::vector<std::pair<size_t,
     // ("draft a patch in changes.diff") can still receive the draft.
     static const std::regex proposal = detail::longTextRegex(
         R"((?:draft|propose|suggest|outline|prepare|recommend)\s+(?:[\w-]+\s+){0,4})"
-        R"((?:patch(?:es)?|diffs?|fix(?:es)?|edits?|changes?|revisions?)\s+(?:for|to|of|in)\s+)"
+        R"((patch(?:es)?|diffs?|fix(?:es)?|edits?|changes?|revisions?)\s+(?:for|to|of|in)\s+)"
         R"((?:(?:the|this|file)\s+){0,2}$)", std::regex::icase);
     static const std::regex draftDestination(
         R"((?:draft|prepare)\s+(?:a\s+)?(?:patch|diff)\s+in\s+(?:the\s+)?$)", std::regex::icase);
@@ -3292,10 +3400,35 @@ OtherFiles relativeTargets(std::string text, const std::vector<std::pair<size_t,
                                                    out.mentioned[last], code)
                                    : FollowingFile::Other;
         const bool several = last > group.first + 1;
-        const bool proposed = matchesAtStart(words, match, proposal) &&
+        std::smatch proposalMatch;
+        const bool proposed = matchesAtStart(words, proposalMatch, proposal) &&
                               (several || !matchesAtStart(words, match, draftDestination) ||
                                !std::regex_search(out.mentioned[group.first], patchFile));
-        const FileMention file{several, words.empty(), code, proposed, following};
+        const bool pluralProposal = proposed && detail::lowerAscii(proposalMatch.str(1)).back() == 's';
+        const FileMention file{several, words.empty(), code, proposed, pluralProposal, following,
+                               out.mentioned.cbegin() + group.first, out.mentioned.cbegin() + last};
+        // A path in a restriction on other files isn't a new task. Keep
+        // following the proposal, stopping at a new subject or a ban on it.
+        size_t followUntil = next;
+        if (proposed) {
+            static const std::regex elsewhere(R"(\b(?:other\s+files?|anything\s+else)\b)", std::regex::icase);
+            static const std::regex leave(R"(\bleave\b)", std::regex::icase);
+            for (size_t j = i + 1; j < groups.size() && followUntil - group.end < 400; ++j) {
+                const auto& named = groups[j];
+                const auto ban = std::find_if(bans.begin(), bans.end(), [&](const auto& span) {
+                    return span.second == named.begin;
+                });
+                if (ban == bans.end()) break;
+                const auto prefix = text.substr(ban->first, ban->second - ban->first);
+                if (std::regex_search(prefix, leave) &&
+                    !matchesAtStart(text.substr(named.end, 100), match, leftAlone())) break;
+                const auto end = j + 1 < groups.size() ? groups[j + 1].first : out.mentioned.size();
+                if (!std::regex_search(prefix, elsewhere) &&
+                    std::any_of(out.mentioned.cbegin() + named.first, out.mentioned.cbegin() + end,
+                                [&](const auto& path) { return coversProposal(path, file); })) break;
+                followUntil = j + 1 < groups.size() ? groups[j + 1].begin : text.size();
+            }
+        }
         // "Use pathlib in a.py" changes the code. "Use the helper in a.py
         // as a reference" only reads it.
         const bool implement = use != FileUse::ReadOnly &&
@@ -3306,7 +3439,7 @@ OtherFiles relativeTargets(std::string text, const std::vector<std::pair<size_t,
         if ((file.subject || file.proposed || (use != FileUse::Other && !implement && !inputTarget) ||
              !pathsNamedIn(lead).empty() ||
              matchesAtStart(lead, match, situation) || describes(lead)) &&
-            !asksForFollowupEdit(text, group.end, next, file)) continue;
+            !asksForFollowupEdit(text, group.end, followUntil, file)) continue;
         for (size_t k = group.first; k < last; ++k) {
             const auto& path = out.mentioned[k];
             // A data file can live beside a test without being its destination.

@@ -7911,6 +7911,104 @@ TEST(GaiaAgentTest, OtherFilesRuleKeepsProposingAPatchSeparateFromApplyingIt) {
     checkOtherFiles("Draft a patch for src/a.py and src/b.py. Apply the patch.", "src/", {"src/a.py", "src/b.py"});
 }
 
+TEST(GaiaAgentTest, ProposalRestrictionsApplyToTheirOwnTargets) {
+    const auto rule = task_checks::offLimitsPaths(
+        "Propose a fix for src/a.py. Don't change anything else in src/. Apply it.");
+    ASSERT_EQ(rule.size(), 1u);
+    EXPECT_EQ(rule[0].path, "src/");
+    EXPECT_EQ(rule[0].allowed, (std::vector<std::string>{"src/a.py"}));
+
+    for (const auto* request : {
+             "Propose a fix for src/a.py. Don't touch other files. Apply it.",
+             "Propose a fix for src/a.py. Don't make any other changes. Apply it.",
+             "Propose a fix for src/a.py. Leave the tests alone. Apply it.",
+             "Propose a fix for src/a.py. It doesn't wait for the server. Apply the fix.",
+             "Propose a fix for src/a.py. Don't touch anything else. Apply it.",
+             "Propose a fix for src/a.py. Don't change unrelated code. Apply it.",
+             "Propose a fix for src/a.py. Don't edit any other file. Apply it.",
+             "Propose a fix for src/a.py without touching other files and apply it.",
+             "Propose a fix for src/a.py. Don't modify the test files. Apply it.",
+             "Propose a fix for src/a.py. Don't change the config file. Apply it.",
+             "Propose a fix for src/a.py. Keep the rest of the file unchanged. Apply it.",
+             "Propose a fix for src/a.py. Leave the formatting alone. Apply it.",
+             "Propose a fix for src/a.py. It crashes when the file is read-only. Apply it.",
+             "Propose a fix for src/a.py. Use a copy of the list. Apply it.",
+             "Propose a fix for src/a.py. The program doesn't show a preview before saving. Apply it.",
+             "Propose a fix for src/a.py. It crashes when the program shows a preview before saving. Apply it.",
+             "Propose a fix for src/a.py. The program should show a preview before saving. Apply it.",
+             "Propose a fix for src/a.py. I want you to review the patch before applying it. Apply it.",
+             "Draft a patch for src/a.py. I need to see the diff after it is applied. Apply it.",
+             "Draft a patch for src/a.py. I need to see the diff before the report is saved. Apply it.",
+             "Draft a patch for src/a.py. Edit it.",
+             "Draft a patch for src/a.py. Make three examples. Apply the patch.",
+             "Draft two patches for src/a.py. Apply them.",
+             "Propose a fix for src/a.py. Don't ask, just apply it.",
+             "Propose a fix for src/a.py. The worker should wait for a response. Apply it."}) {
+        checkOtherFiles(request, "src/", {"src/a.py"});
+    }
+    for (const auto* request : {
+             "Propose a fix for src/a.py. I don't want any files changed. Apply it.",
+             "Propose a fix for src/a.py. Don't do it yet. Apply it.",
+             "Propose a fix for src/a.py. Don't touch anything. Apply it.",
+             "Propose a fix for src/a.py. Don't touch this file or any other files. Apply it.",
+             "Propose a fix for src/a.py. Don't touch other files but wait for approval. Apply it.",
+             "Propose a fix for src/a.py. You should wait for confirmation. Apply the fix.",
+             "Propose a fix for src/a.py. Please leave that file completely alone. Apply it.",
+             "Propose a fix for src/a.py. Don't change the contents of the file. Apply it.",
+             "Propose a fix for src/a.py. Don't make the suggested changes. Apply it.",
+             "Propose a fix for src/a.py. Apply it to a copy of the test data. Commit it.",
+             "Propose a fix for src/a.py. Use a copy of the original. Apply it.",
+             "Propose a fix for src/a.py. Use a copy of the original instead. Apply it.",
+             "Propose a fix for src/a.py. Do not apply it to the original. Apply it.",
+             "Propose a fix for src/a.py. Don't apply it to the original until I approve. Apply it.",
+             "Propose a fix for src/a.py. Make sure you wait for my approval. Apply it.",
+             "Propose a fix for src/a.py. Don't edit the file itself. Apply it.",
+             "Propose a fix for src/a.py. Do not edit the Python file. Apply it.",
+             "Propose a fix for src/a.py. Don't edit the original Python file until I approve. Apply it.",
+             "Propose a fix for src/config.py. Leave the original config file alone. Apply it.",
+             "Propose a fix for src/a.py. Only a preview. Apply it.",
+             "Propose a fix for src/a.py. I want to see the proposal before you change my file. Apply it.",
+             "Propose a fix for src/a.py. Don't do anything until I've reviewed the diff. Apply it.",
+             "Propose a fix for src/a.py. Let me review the patch before applying it. Apply it.",
+             "Propose a fix for src/a.py. I want to review the patch before applying it. Apply it.",
+             "Propose a fix for src/a.py. Let me review the patch before you start editing. Apply it.",
+             "Propose a fix for src/a.py. Let me review the patch before you begin editing. Apply it.",
+             "Draft a patch for src/a.py. I need to see the diff before it is applied. Apply it.",
+             "Propose changes to src/a.py. Show me the changes before they're committed. Apply them.",
+             "Propose a fix for src/a.py. Let me review the patch before the file is changed. Apply it.",
+             "Draft a patch for src/a.py. Make three examples. Edit them.",
+             "Draft a patch for src/a.py. Make two examples. Edit both.",
+             "Propose a fix for src/a.py. Show me the diff before you make changes. Apply it.",
+             "Propose a fix for src/config.py. Don't change the config file. Apply it.",
+             "Propose a fix for src/test_a.py. Leave the tests alone. Apply it."}) {
+        checkOtherFiles(request, "src/", {});
+    }
+    checkOtherFiles("Draft a patch for src/a.js. Don't edit the Python file. Apply it.", "src/", {"src/a.js"});
+    checkOtherFiles("Draft a patch for src/a.js. Don't edit the original Python file. Apply it.", "src/", {"src/a.js"});
+    checkOtherFiles("Draft a patch for src/a.py and src/b.py. Edit them.", "src/", {"src/a.py", "src/b.py"});
+    checkOtherFiles("Draft a patch for src/a.py. Draft a patch for src/b.py. Apply it.", "src/", {"src/b.py"});
+}
+
+TEST(GaiaAgentTest, AProtectedPathDoesNotBecomeTheTargetOfAProposal) {
+    const auto check = [](const std::string& instruction, const std::string& path,
+                          const std::vector<std::string>& expected) {
+        SCOPED_TRACE(instruction);
+        const auto rules = task_checks::offLimitsPaths(
+            "Propose a fix for src/a.py. " + instruction + " Apply it. Don't change anything else in src/.");
+        ASSERT_EQ(rules.size(), 2u);
+        EXPECT_EQ(rules[0].path, path);
+        EXPECT_TRUE(rules[0].allowed.empty());
+        EXPECT_EQ(rules[1].path, "src/");
+        EXPECT_EQ(rules[1].allowed, expected);
+    };
+    check("Leave README.md alone.", "README.md", {"src/a.py"});
+    check("Don't touch src/b.py.", "src/b.py", {"src/a.py"});
+    check("Don't touch anything in tests/.", "tests/", {"src/a.py"});
+    check("Leave src/a.py alone.", "src/a.py", {});
+    check("Don't touch a.py.", "a.py", {});
+    check("Don't touch src/.", "src/", {});
+}
+
 TEST(GaiaAgentTest, OtherFilesRuleSeparatesInputChecksFromRequestsToReadData) {
     for (const auto* request : {
              "Use a regex to validate the input in src/a.py.",
