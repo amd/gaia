@@ -635,9 +635,9 @@ def render_project_map(
     entries_text = "\n".join(entries)
     index_text = "\n".join(index)
 
-    # Guarantee at least _COMMANDS_SHARE for commands, and let it use spare
-    # budget left by shorter sections (while still leaving room for `index`)
-    # so the approval-required line is not dropped unnecessarily.
+    # Commands get _COMMANDS_SHARE, or whatever the other sections leave if more
+    # (reserving room for `index`), so the approval-required line is not dropped
+    # unnecessarily when the map has spare budget.
     commands_cap = int(token_budget * _COMMANDS_SHARE)
     if commands:
         base_used = used

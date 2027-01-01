@@ -990,12 +990,41 @@ def test_commands_section_uses_spare_budget_to_keep_approval_line():
         top_level_dirs=["src", "tests"],
         tools_absent=["cargo", "docker", "go", "mvn", "rustc"],
         shell_commands=[f"cmd{i}" for i in range(40)],
-        tools_present=["bash", "curl", "git", "node", "npm", "npx", "python", "python3", "uv"],
+        tools_present=[
+            "bash",
+            "curl",
+            "git",
+            "node",
+            "npm",
+            "npx",
+            "python",
+            "python3",
+            "uv",
+        ],
     )
     rendered = render_project_map(pm, token_budget=PROJECT_MAP_TOKEN_BUDGET)
     assert count_tokens(rendered) <= PROJECT_MAP_TOKEN_BUDGET
-    assert "Also on the PATH; run_shell_command runs them once the user approves:" in rendered
-    assert "git" in rendered
-    assert "python" in rendered
-    assert "node" in rendered
-    assert "npm" in rendered
+    approval_lines = [
+        line
+        for line in rendered.splitlines()
+        if line.startswith(
+            "Also on the PATH; run_shell_command runs them once the user approves:"
+        )
+    ]
+    assert len(approval_lines) == 1
+    for tool in ("git", "python", "node", "npm"):
+        assert tool in approval_lines[0]
+
+
+@pytest.mark.parametrize("n", [40, 80, 120, 160])
+def test_longer_command_lists_never_push_out_the_index_line(n):
+    pm = ProjectMap(
+        root="/tmp/demo",
+        is_repository=True,
+        vcs=".git",
+        shell_commands=[f"cmd{i}" for i in range(n)],
+        tools_present=["git", "node", "python"],
+    )
+    rendered = render_project_map(pm, index_status="not built")
+    assert "Code index: not built" in rendered
+    assert count_tokens(rendered) <= PROJECT_MAP_TOKEN_BUDGET
