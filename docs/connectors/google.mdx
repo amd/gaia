@@ -273,7 +273,7 @@ in sync:
 through its bundled `send-email` skill, with a confirmation before anything is
 sent, and `calendar.events` so it can read
 your calendar and, once you approve each change, create, change or cancel
-events. It never asks for `gmail.modify`:
+events. It never asks for `gmail.modify`. If you installed GAIA with `uv pip install amd-gaia`, run `gaia init` first so `installed:gaia` is registered:
 
 ```bash
 gaia connectors connect google --grant-agent installed:gaia
