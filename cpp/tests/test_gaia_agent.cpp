@@ -8231,11 +8231,35 @@ TEST(GaiaAgentTest, WhatTheUserAlsoAskedForStaysAllowed) {
     EXPECT_TRUE(allows("Fix test_a.py. Don't change anything else in tests/.", "test_a.py"));
 }
 
+TEST(GaiaAgentTest, OtherFilesDoesNotRequireReviewOfTheRequestedEdit) {
+    for (const char* edit : {"Add type hints to src/a.py.", "Change the timeout in src/a.py to 30.",
+                             "Find the bug in src/a.py and fix it.", "Optimize src/a.py.", "Clean up src/a.py.",
+                             "Implement the parser in src/a.py.", "Fix the failing import in src/a.py.",
+                             "Look at src/a.py and make it faster.", "Read src/a.py and simplify it."}) {
+        const auto rules = task_checks::offLimitsPaths(std::string(edit) + " Don't change anything else in src/.");
+        ASSERT_EQ(rules.size(), 1u) << edit;
+        EXPECT_EQ(rules[0].path, "src/") << edit;
+        EXPECT_FALSE(rules[0].ask) << edit;
+        EXPECT_EQ(rules[0].allowed, std::vector<std::string>{"src/a.py"}) << edit;
+    }
+    for (const char* input : {"Read src/a.py. Add type hints to src/b.py.", "Read src/a.py to fix src/b.py.",
+                              "Read src/a.py. Save the result to src/b.py."}) {
+        const auto rules = task_checks::offLimitsPaths(std::string(input) + " Don't change anything else in src/.");
+        ASSERT_EQ(rules.size(), 2u) << input;
+        for (const auto& rule : rules) {
+            EXPECT_NE(std::find(rule.allowed.begin(), rule.allowed.end(), "src/b.py"), rule.allowed.end()) << input;
+            EXPECT_EQ(std::find(rule.allowed.begin(), rule.allowed.end(), "src/a.py") == rule.allowed.end(), rule.ask)
+                << input;
+        }
+    }
+}
+
 TEST(GaiaAgentTest, ReviewAppliesToTheEditAndNotLaterWork) {
     for (const char* next : {"Ask me before applying it.", "Wait for my approval before editing.",
                              "Edit src/a.py once I confirm.", "Check with me before you edit it.",
                              "Ask for my approval before applying it.", "Edit src/a.py after I approve the patch.",
-                             "Please ask me before applying it."}) {
+                             "Please ask me before applying it.", "Edit src/a.py, but only after I approve.",
+                             "Don't edit src/a.py until I approve."}) {
         auto rules = task_checks::offLimitsPaths(std::string("Propose a fix for src/a.py. ") + next);
         ASSERT_FALSE(rules.empty()) << next;
         for (const auto& rule : rules) {
@@ -8243,16 +8267,33 @@ TEST(GaiaAgentTest, ReviewAppliesToTheEditAndNotLaterWork) {
             EXPECT_TRUE(rule.ask) << next;
         }
     }
+    const auto both = task_checks::offLimitsPaths("Edit src/a.py and src/b.py after I approve.");
+    ASSERT_EQ(both.size(), 2u);
+    EXPECT_EQ(both[0].path, "src/a.py");
+    EXPECT_EQ(both[1].path, "src/b.py");
+    EXPECT_TRUE(both[0].ask && both[1].ask);
+
     for (const char* next : {"Apply it, wait for CI, then push.", "Apply it, but ask before committing.",
                              "Apply it, but don't commit, and update the docs.",
                              "Apply it then check with me before you push to origin/main.",
                              "Ask before installing dependencies. Apply it.", "Apply it and stop."})
         EXPECT_TRUE(task_checks::offLimitsPaths(std::string("Propose a fix for src/a.py. ") + next).empty()) << next;
 
-    const auto ban = task_checks::offLimitsPaths("Propose a fix for src/a.py. Don't apply it.");
-    ASSERT_EQ(ban.size(), 1u);
-    EXPECT_EQ(ban[0].path, "src/a.py");
-    EXPECT_FALSE(ban[0].ask);
+    const auto separated = task_checks::offLimitsPaths("Propose a fix for src/a.py.\r\n\r\n  Don't apply it.");
+    ASSERT_EQ(separated.size(), 1u);
+    EXPECT_EQ(separated.front().path, "src/a.py");
+    EXPECT_FALSE(separated.front().ask);
+    for (const char* suffix : {". Don't apply it.", ". Don't apply it until I approve.", ", but don't apply it."}) {
+        auto ban = task_checks::offLimitsPaths(std::string("Propose a fix for src/a.py") + suffix);
+        ASSERT_EQ(ban.size(), 1u) << suffix;
+        EXPECT_EQ(ban.front().path, "src/a.py") << suffix;
+        EXPECT_FALSE(ban.front().ask) << suffix;
+    }
+    for (const char* suffix : {" and push when I approve.", ". Wait for my approval before merging.",
+                               ". Once I approve, commit it.", " and run tests after I approve.",
+                               ". Wait for my approval before opening a PR."}) {
+        EXPECT_TRUE(task_checks::offLimitsPaths(std::string("Fix src/a.py") + suffix).empty()) << suffix;
+    }
     for (const char* request : {"Save notes.md. Propose a fix for src/a.py. Don't apply it.",
                                 "Propose a fix for src/a.py. Do not apply it yet. Save the patch to changes.diff.",
                                 "Save notes.md. Ask me before editing src/a.py.",
@@ -8448,7 +8489,12 @@ TEST(GaiaAgentTest, AnEditReviewIsAnActualChoiceEvenWithAutomaticApproval) {
                                 "After I approve the patch, edit tests/test_shop.py.",
                                 "Wait for my approval before editing tests/test_shop.py.",
                                 "There's a bug in tests/test_shop.py. Don't change anything else in tests/.",
-                                "Read tests/test_shop.py. Save tests/b.py. Don't change any other file in tests/."}) {
+                                "Read tests/test_shop.py. Save tests/b.py. Don't change any other file in tests/.",
+                                "Read tests/test_shop.py and write a summary. Don't change anything else in tests/.",
+                                "Save tests/test_shop.py as tests/b.py. Don't change any other file in tests/.",
+                                "Don't edit tests/test_shop.py until I approve.",
+                                "Edit tests/test_shop.py and tests/b.py after I approve.",
+                                "Edit tests/test_shop.py, but only after I approve."}) {
         for (auto mode : {"approve", "decline", "unattended"}) {
             SCOPED_TRACE(request);
             SCOPED_TRACE(mode);
