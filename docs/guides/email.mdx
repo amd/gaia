@@ -80,7 +80,7 @@ gaia connectors configure google \
 
 Both flags are required together — Google rejects token requests that omit the secret even for Desktop-app PKCE clients.
 
-Then sign in, and grant the flagship access:
+Then sign in, and grant the flagship access (if you installed GAIA with `uv pip install amd-gaia`, run `gaia init` from step 2 first so `installed:gaia` is registered):
 
 ```bash
 gaia connectors connect google --grant-agent installed:gaia
