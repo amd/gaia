@@ -51,6 +51,10 @@ def test_shared_speech_text_cases(case):
             "Table with 1 row and 3 columns: Model, Link, Size\n"
             "Model: Gemma, Size: 6 GB",
         ),
+        (
+            "|| RAM |\n|-|-|\n| 1. Install | > 16 GB |",
+            "Table with 1 row and 2 columns: RAM\n1. Install, RAM: > 16 GB",
+        ),
         ("a | b\n---", "a | b"),
         ("| A |\n|---|", "Table with 0 rows and 1 column: A"),
         ("```\n# not a heading\n| a |\n|---|\n```", ""),

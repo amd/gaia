@@ -58,7 +58,12 @@ def _cells(row: str) -> list[str]:
 
 def _describe_table(match: re.Match) -> str:
     columns = _cells(match[1])
-    rows = [[speakable_text(c) for c in _cells(row)] for row in match[2].splitlines()]
+    # A no-break space in front keeps "> 16 GB" or "1. Install" from being read as a
+    # quote or list mark at the start of a cell or row. speakable_text strips it.
+    rows = [
+        [speakable_text(f"\xa0{c}") for c in _cells(row)]
+        for row in match[2].splitlines()
+    ]
     size = " and ".join(
         f"{n} {word}" + ("" if n == 1 else "s")
         for n, word in ((len(rows), "row"), (len(columns), "column"))
@@ -66,7 +71,7 @@ def _describe_table(match: re.Match) -> str:
     lines = [f"Table with {size}: {', '.join(filter(None, columns))}"]
     for row in rows[:_MAX_SPOKEN_ROWS]:
         pairs = [(c, v) for c, v in zip(columns, row) if v]
-        lines.append(", ".join(f"{c}: {v}" if c else v for c, v in pairs))
+        lines.append("\xa0" + ", ".join(f"{c}: {v}" if c else v for c, v in pairs))
     if len(rows) > _MAX_SPOKEN_ROWS:
         lines.append(f"And {len(rows) - _MAX_SPOKEN_ROWS} more")
     return "\n".join(lines) + "\n"
