@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // Desktop notifications must carry a small icon. KDE Plasma's panel crashed on
-// every banner while GAIA passed its 4096 px, 10 MB app icon (#5888).
+// every banner while GAIA passed a 4096 px, 10 MB icon (#5888).
 
 const fs = require("fs");
 const path = require("path");
@@ -35,13 +35,7 @@ describe("notification icon", () => {
     expect(path.resolve(notificationIconPath())).not.toBe(path.resolve(appIconPath("linux")));
   });
 
-  test("is the robot head, not the whole robot the launcher shows", () => {
-    const head = fs.readFileSync(notificationIconPath());
-    const whole = fs.readFileSync(launcherIconPath());
-    expect(head.equals(whole)).toBe(false);
-  });
-
-  test("the AppImage launcher keeps the whole robot", () => {
+  test("the AppImage launcher icon is small too", () => {
     const launcher = fs.readFileSync(path.join(WEBUI, "services", "appimage-launcher.cjs"), "utf-8");
     expect(launcher).toMatch(/iconSource = launcherIconPath\(\)/);
     const { width, height, bytes } = pngSize(launcherIconPath());

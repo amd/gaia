@@ -177,6 +177,34 @@ TEST(JsonUtilsTest, ParseValidAnswer) {
     EXPECT_FALSE(parsed.toolName.has_value());
 }
 
+TEST(JsonUtilsTest, AFencedAnswerEnvelopeIsUnwrapped) {
+    const std::string body =
+        R"({"thought": "done", "goal": "advise", "answer": "Run a 30B model.\n\n```sh\ngaia init\n```"})";
+    for (const std::string& reply : {body, "```json\n" + body + "\n```", "```\n" + body + "\n```\n"}) {
+        auto p = parseLlmResponse(reply);
+        EXPECT_EQ(p.answer.value_or(""), "Run a 30B model.\n\n```sh\ngaia init\n```") << reply;
+        EXPECT_EQ(p.thought, "done") << reply;
+        EXPECT_FALSE(p.toolName.has_value()) << reply;
+    }
+    auto p = parseLlmResponse("```json\n{\"thought\": \"t\", \"tool\": null, \"plan\": [], \"answer\": \"ok\"}\n```");
+    EXPECT_EQ(p.answer.value_or(""), "ok");
+}
+
+TEST(JsonUtilsTest, FencedJsonTheUserAskedForStaysAsWritten) {
+    for (const std::string text : {
+             "```json\n{\"owner\": \"Ada\", \"budget\": 4200}\n```",
+             "```json\n{\"question\": \"6x7?\", \"answer\": \"42\"}\n```",
+             "```json\n{\"thought\": \"t\", \"answer\": \"42\", \"score\": 3}\n```",
+             "The reply format:\n```json\n{\"thought\": \"t\", \"answer\": \"42\"}\n```",
+             "```json\n{\"thought\": \"t\", \"answer\": \"42\"}\n```\nThat is the format.",
+             "```json\n{\"thought\": \"t\", \"answer\": \"a\"}\n```\n```json\n{\"thought\": \"t\", \"answer\": \"b\"}\n```",
+             "```json\n[1, 2]\n```",
+             "```json\n{broken\n```",
+         }) {
+        EXPECT_EQ(parseLlmResponse(text).answer.value_or(""), text);
+    }
+}
+
 TEST(JsonUtilsTest, ParseWithPlan) {
     std::string response = R"({
         "thought": "need multiple steps",

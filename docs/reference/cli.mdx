@@ -1986,13 +1986,13 @@ gaia connectors <subcommand> [OPTIONS]
 
 <CodeGroup>
 ```bash Authorize Google
-gaia connectors connect google
+gaia connectors connect google --grant-agent installed:gaia
 ```
 
 ```bash Authorize Google over SSH (remote or headless)
 # Forward port 8085 from your local browser to the remote host:
 # ssh -L 8085:127.0.0.1:8085 user@remote
-gaia connectors connect google --callback-port 8085
+gaia connectors connect google --grant-agent installed:gaia --callback-port 8085
 ```
 
 ```bash Authorize Microsoft Personal (device code, no app registration)
@@ -4218,7 +4218,7 @@ wait on a busy daemon.
 
 ```bash
 gaia daemon start      # start the daemon, or attach if one is already running
-gaia daemon status     # pid, port, uptime + the supervised sidecar list
+gaia daemon status     # pid, port, uptime, whether the model server answers + the sidecar list
 gaia daemon stop       # graceful shutdown (tree-kills daemon + every sidecar, and GAIA's Lemonade Server)
 gaia daemon restart    # stop then start
 gaia daemon logs [--lines N] [--follow] [--agent AGENT_ID]   # tail the daemon log, or one sidecar agent's log (e.g. --agent gaia)
@@ -4230,7 +4230,7 @@ gaia daemon stop-agent gaia               # stop one sidecar, daemon stays up
 | Action | Options | Description |
 |--------|---------|-------------|
 | `start` | — | Start the daemon or attach to the running one (two callers → one daemon), and start GAIA's Lemonade Server if it is installed and stopped. |
-| `status` | — | Print pid / port / uptime and the supervised sidecar list, or report if no daemon is running. |
+| `status` | — | Print pid / port / uptime, whether the Lemonade Server GAIA uses is running, busy, refusing GAIA's API key or not answering (and what to do about it), and the supervised sidecar list, or report if no daemon is running. |
 | `stop` | — | Shut the daemon down (tree-killing every sidecar, then GAIA's Lemonade Server, whoever started it) and release `~/.gaia/host/instance.json`. With no daemon running it still stops GAIA's Lemonade Server. It then stops any sidecar a terminated or crashed daemon left running, and exits 1 naming the pid if the daemon or a sidecar is still alive. It exits 3 when only GAIA's Lemonade Server would not stop, so an installer can tell the two apart. The desktop app runs it before updating its backend and when it is uninstalled. |
 | `restart` | — | `stop` followed by `start`. |
 | `logs` | `--lines`, `--follow` | Print (or stream) the daemon log tail. |
@@ -4599,8 +4599,7 @@ a record of it.
 <Note>
   This records the agent's externally visible behaviour — tool calls, arguments,
   results, errors, and timings. It does **not** capture prompt size or token
-  accounting, which exist only in the agent's own per-turn recorder
-  (`GAIA_TURN_LOG`).
+  accounting. For those, set `GAIA_TURN_LOG` on a `gaia -p` run.
 </Note>
 
 <Warning>

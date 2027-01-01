@@ -2043,7 +2043,7 @@ SECTIONS = (
     (
         "tui",
         "Terminal UI › The boot sequence › 1. Splash",
-        "The first frame is GAIA's mascot over the wordmark and tagline, while the readiness\ngate spins up behind it — the launch never opens on a blank terminal:\n\n```\n  [ GAIA mascot ]\n\nG A I A    Your local AI agent — by AMD\n\n  starting GAIA…\n```\n\nOn a terminal shorter than 32 rows or narrower than about 44 columns, the mascot\nis dropped and the frame is just the wordmark and tagline on one line.",
+        "The first frame is GAIA's logo over the wordmark and tagline, while the readiness\ngate spins up behind it — the launch never opens on a blank terminal:\n\n```\n  [ GAIA logo ]\n\nG A I A    Your local AI agent — by AMD\n\n  starting GAIA…\n```\n\nOn a terminal shorter than 28 rows or narrower than about 36 columns, the logo\nis dropped and the frame is just the wordmark and tagline on one line.",
     ),
     (
         "tui",

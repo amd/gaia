@@ -28,6 +28,7 @@ import check_release_ci as crc  # noqa: E402
 
 T0 = datetime(2026, 10, 18, 12, 0, tzinfo=timezone.utc)
 LINUX = "Unit Tests (Linux, py3.12)"
+PY313 = "Unit Tests (Linux, py3.13)"
 FLOOR = "Import Every Module (Linux, py3.10)"
 MACOS = "Unit Tests (macOS, py3.12)"
 UNIT_RC = next(c for c in crc.RC_REPORTED if c.workflow == "test_unit.yml")
@@ -55,6 +56,7 @@ def unit_jobs(**overrides):
     names = [
         "Select unit tests",
         LINUX,
+        PY313,
         FLOOR,
         "Offline Integration Tests",
         MACOS,
@@ -118,6 +120,7 @@ def test_the_rc_report_lists_the_linux_suite_first_and_on_its_own():
             "test_unit.yml",
             (MACOS, "Unit Tests (Windows, py3.12)", "Offline Integration Tests"),
         ),
+        ("test_unit.yml", (PY313,)),
         ("test_gaia_cli_linux.yml", ()),
         ("release_train_dryrun.yml", ()),
         ("test_npu_agent_chat.yml", (NPU_ROWS[0],)),
@@ -370,6 +373,7 @@ def test_the_rc5_commit_is_reported_on_the_rc_and_fails_the_final_gate():
     assert [v.state for v in rc if v.workflow == "test_unit.yml"] == [
         "success",
         "failed",
+        "success",
     ]
 
     started: list = []
@@ -586,7 +590,13 @@ def test_an_rc_with_every_check_red_or_absent_still_exits_0(
     monkeypatch, tmp_path, capsys
 ):
     jobs = {
-        1: unit_jobs(**{LINUX: (None, "in_progress"), MACOS: ("failure", "completed")})
+        1: unit_jobs(
+            **{
+                LINUX: (None, "in_progress"),
+                PY313: (None, "in_progress"),
+                MACOS: ("failure", "completed"),
+            }
+        )
     }
 
     def get_runs(w):

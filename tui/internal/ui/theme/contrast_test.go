@@ -8,6 +8,7 @@ import (
 	"math"
 	"reflect"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/charmbracelet/lipgloss"
@@ -58,7 +59,7 @@ const (
 	// roleFaint is deliberately recessive text that always duplicates
 	// something stated elsewhere on the row. WCAG AA for large text.
 	roleFaint
-	// roleChrome is a rule, a bar track, or mascot shading. Not information —
+	// roleChrome is a rule, or a bar track. Not information —
 	// the floor only has to keep it from vanishing into the background.
 	roleChrome
 )
@@ -103,12 +104,6 @@ var tokens = []entry{
 	{"Faint", Faint, roleFaint},
 
 	{"Divider", Divider, roleChrome},
-	{"ArtBright", ArtBright, roleChrome},
-	{"ArtBody", ArtBody, roleChrome},
-	{"ArtMid", ArtMid, roleChrome},
-	{"ArtDetail", ArtDetail, roleChrome},
-	{"ArtShadow", ArtShadow, roleChrome},
-	{"ArtEye", ArtEye, roleChrome},
 
 	// Fills cover the terminal background, so against it they only need to be
 	// visible as a block; legibility is the pair's job (TestFillPairs).
@@ -153,6 +148,48 @@ var fills = []struct {
 // instead: judged against the bare terminal they would fail by design (white
 // text on a white terminal).
 var fillForegrounds = map[string]bool{"OnFill": true, "OnSurface": true}
+
+// isLogo reports whether a token is one of the logo's own colours. They are a
+// picture, not roles: none means anything by hue, and most sit against each
+// other rather than the terminal, so TestLogoReadsOnEveryTerminal judges the
+// drawing instead of each colour alone.
+func isLogo(name string) bool { return strings.HasPrefix(name, "Logo") }
+
+// TestLogoReadsOnEveryTerminal checks what the drawing relies on, in truecolor
+// and at 256 colours: the outline and the shell are far enough apart that one of
+// them always shows the head's edge, and the face stands out inside it.
+func TestLogoReadsOnEveryTerminal(t *testing.T) {
+	asIs := func(hex string) string { return hex }
+	for depth, land := range map[string]func(string) string{"truecolor": asIs, "256 colours": degradeTo256} {
+		ratio := func(a, b lipgloss.AdaptiveColor) float64 {
+			return contrast(land(a.Dark), land(b.Dark))
+		}
+		for _, p := range []struct {
+			name  string
+			a, b  lipgloss.AdaptiveColor
+			floor float64
+		}{
+			{"eye on visor", LogoEye, LogoVisor, 4.5},
+			{"eye core on visor", LogoEyeCore, LogoVisor, 4.5},
+			{"shell on visor", LogoShell, LogoVisor, 4.5},
+			{"shell on outline", LogoShell, LogoOutline, 4.5},
+			{"shade on outline", LogoShade, LogoOutline, 4.5},
+			{"deep shade on outline", LogoDeepShade, LogoOutline, 2.5},
+			{"red on outline", LogoRed, LogoOutline, 3},
+		} {
+			if got := ratio(p.a, p.b); got < p.floor {
+				t.Errorf("%s at %s: %.2f:1, floor %.1f:1", p.name, depth, got, p.floor)
+			}
+		}
+		for _, bg := range backgrounds {
+			outline := contrast(land(LogoOutline.Dark), bg.hex)
+			shell := contrast(land(LogoShell.Dark), bg.hex)
+			if best := math.Max(outline, shell); best < 4.5 {
+				t.Errorf("the head's edge on %s at %s is only %.2f:1", bg.name, depth, best)
+			}
+		}
+	}
+}
 
 // hueFamily is the semantic colour family a token belongs to. Luminance-only
 // floors cannot see a value that clears its contrast target but rounds into a
@@ -227,7 +264,7 @@ const neutralChromaMax = 0.16
 //
 // 30° is picked from the measured palette: the widest distance any legitimate
 // low-chroma value sits from its own arc is 12.0° (every copper that fades —
-// Accent, AccentBright, AccentFillBG, ArtBody, ArtDetail), and the nearest
+// Accent, AccentBright, AccentFillBG), and the nearest
 // proven leak is the sage green at 94.0°, with a blue-violet accent at 132.0°.
 // That leaves 18° of headroom above the real values and 64° below the first
 // false pass.
@@ -241,10 +278,8 @@ var family = map[string]hueFamily{
 	"Text": hueNeutral, "Dim": hueNeutral, "Faint": hueNeutral,
 	"Accent": hueCopper, "AccentBright": hueCopper, "Success": hueGreen,
 	"Warning": hueAmber, "Danger": hueRed, "Info": hueBlue, "Highlight": hueMagenta,
-	"Selected":  hueCopper,
-	"Divider":   hueNeutral,
-	"ArtBright": hueCopper, "ArtBody": hueCopper, "ArtMid": hueCopper, "ArtDetail": hueCopper,
-	"ArtShadow": hueNeutral, "ArtEye": hueCyan,
+	"Selected":     hueCopper,
+	"Divider":      hueNeutral,
 	"AccentFillBG": hueCopper, "WarnFillBG": hueAmber, "DangerFillBG": hueRed, "InfoFillBG": hueBlue,
 	"SurfaceBG": hueNeutral, "OnSurface": hueNeutral, "OnFill": hueNeutral,
 }
@@ -367,14 +402,14 @@ var sharedFamily = map[hueFamily]struct {
 	why     string
 }{
 	hueNeutral: {
-		members: []string{"Text", "Dim", "Faint", "Divider", "ArtShadow", "SurfaceBG", "OnSurface", "OnFill"},
+		members: []string{"Text", "Dim", "Faint", "Divider", "SurfaceBG", "OnSurface", "OnFill"},
 		why: "Greys are the absence of a role, not a role. Rule 4 is about not " +
 			"making two MEANINGS look alike, and none of these means anything by hue.",
 	},
 	hueCopper: {
-		members: []string{"Accent", "AccentBright", "Selected", "AccentFillBG", "ArtBright", "ArtBody", "ArtMid", "ArtDetail"},
+		members: []string{"Accent", "AccentBright", "Selected", "AccentFillBG"},
 		why: "One brand hue, deliberately: the accent, its emphasis, the row you are " +
-			"on, the surface it fills, and the mascot are all the same idea, and the " +
+			"on and the surface it fills are all the same idea, and the " +
 			"design language asks for exactly one brand colour rather than a family of them.",
 	},
 	hueAmber: {
@@ -440,7 +475,7 @@ func TestNoTwoRolesShareAHueFamily(t *testing.T) {
 
 func TestEveryTokenHasAHueFamily(t *testing.T) {
 	for name := range All() {
-		if _, ok := family[name]; !ok {
+		if _, ok := family[name]; !ok && !isLogo(name) {
 			t.Errorf("theme.%s has no declared hue family in this file", name)
 		}
 	}
@@ -693,7 +728,7 @@ func TestEveryTokenHasAFloor(t *testing.T) {
 		covered[name] = true
 	}
 	for name := range All() {
-		if !covered[name] {
+		if !covered[name] && !isLogo(name) {
 			t.Errorf("theme.%s has no contrast floor in this file", name)
 		}
 	}
