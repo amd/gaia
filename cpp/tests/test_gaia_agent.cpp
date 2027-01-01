@@ -8069,11 +8069,14 @@ TEST(GaiaAgentTest, AReminderClaimNeedsAnAutomationThisTurn) {
 
 TEST(GaiaAgentTest, LookingUpAnAlarmDoesNotPromptAnotherCreation) {
     const std::string report = "Your alarm is set for 5pm.";
+    const GaiaAgent::CallSeen listed = {"list_automations", json::object(),
+                                        R"({"automations":[{"name":"Alarm","status":"active"}]})", true};
     for (const char* ask : {"Remind me what time my alarm is set for.", "Remind me when my alarm goes off.",
-                            "Remind me when the reminder is scheduled for.", "Remind me of my current alarm time.",
-                            "Have I already set an alarm?"}) {
-        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, report, {})) << ask;
+                            "Remind me when the reminder is scheduled for.", "Remind me of my current alarm time."}) {
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, report, {})) << ask;
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, report, {listed})) << ask;
     }
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Have I already set an alarm?", report, {}));
     for (const char* ask : {"Set a reminder when my work schedule changes.",
                             "Set a reminder when my alarm goes off to pack my lunch.",
                             "Remind me when my alarm goes off to pack my lunch.",
@@ -8082,13 +8085,31 @@ TEST(GaiaAgentTest, LookingUpAnAlarmDoesNotPromptAnotherCreation) {
     }
     EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(
         "Remind me when my alarm goes off. Also remind me at 5pm to call Sam.", "I'll remind you at 5pm.", {}));
-    Workdir w;
-    bench::MockLlmServer mock;
-    mock.pushResponse(answer(report));
-    GaiaAgent agent(cfgFor(mock), optionsFor(w));
-    const json r = agent.processQuery("Remind me what time my alarm is set for.");
-    EXPECT_EQ(mock.receivedBodies().size(), 1u);
-    EXPECT_EQ(r.at("result"), report);
+}
+
+TEST(GaiaAgentTest, UnverifiedReminderLookupsKeepTheAnswerBelowAWarning) {
+    for (const auto& [request, reply] : std::vector<std::pair<std::string, std::string>>{
+             {"Remind me about the staff schedule in the morning.", "Your reminder is set for 8am."},
+             {"Remind me about the staff schedule before I leave.", "Your reminder is set for tomorrow morning."},
+             {"Remind me what time my alarm is set for.", "Your alarm is set for 5pm."},
+             {"Remind me what reminders I have.", "Your reminder is set."},
+             {"Remind me what reminders I have.", "I've set a reminder to call Sam."}}) {
+        SCOPED_TRACE(request);
+        SCOPED_TRACE(reply);
+        Workdir w;
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer(reply));
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        const auto result = agent.processQuery(request);
+        EXPECT_EQ(mock.requestCount(), 1);
+        EXPECT_EQ(result.at("status"), "incomplete");
+        EXPECT_EQ(result.at("stop_reason"), "reminder_not_set");
+        const auto text = result.at("result").get<std::string>();
+        EXPECT_EQ(text.find("I couldn't verify a reminder"), 0u);
+        EXPECT_NE(text.find("\n\n" + reply), std::string::npos);
+        ASSERT_FALSE(agent.history().empty());
+        EXPECT_EQ(agent.history().back().content, text);
+    }
 }
 
 TEST(GaiaAgentTest, APauseConfirmationNeedsASuccessfulPauseNotJustAListOrPlan) {
@@ -8105,6 +8126,11 @@ TEST(GaiaAgentTest, APauseConfirmationNeedsASuccessfulPauseNotJustAListOrPlan) {
                                   "I’ve paused the reminder.", "Your reminder is now paused.", "I paused it.",
                                   "No problem, I’ve paused it.", "I paused it, so it won’t run.",
                                   "The timesheet reminder has been paused and won’t run again.",
+                                  "The reminder is paused. I won't send it again this week.",
+                                  "Your alarm is paused.", "Your reminder for 5pm is paused.",
+                                  "The reminder is paused. Let me know if you change your mind.",
+                                  "I checked whether it was active and I paused it.",
+                                  "I checked if the reminder is paused and I paused it.",
                                   "The reminder to send timesheet at 5pm every weekday has been paused. "
                                   "I'll check it again next time you ask about it.",
                                   "Your reminder for the meeting at 5:00 pm is now paused.",
@@ -8134,6 +8160,9 @@ TEST(GaiaAgentTest, APauseConfirmationNeedsASuccessfulPauseNotJustAListOrPlan) {
     for (const auto* reply : {"I didn't pause it.", "The reminder is still active.", "The reminder was not paused.",
                               "I could not confirm that the reminder has been paused.", "It was already paused.",
                               "The reminder to send timesheet has not been paused.",
+                              "I cannot confirm the reminder is paused.", "Your reminder is not paused.",
+                              "Let me check whether the reminder is paused.", "I'll see if your alarm is paused.",
+                              "The reminder to check whether the project is paused is still running.",
                               "The reminder to check whether the project was paused is still active.",
                               "The reminder is active. The backup has been paused."})
         EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Pause that reminder.", reply, {declined}));
@@ -8141,6 +8170,8 @@ TEST(GaiaAgentTest, APauseConfirmationNeedsASuccessfulPauseNotJustAListOrPlan) {
     const std::string removal = "I removed the reminder to send timesheets every weekday at 5pm.";
     EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, removal, {listed, plan}));
     EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, "I've deleted that reminder.", {declined}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, "I checked if it was active and I removed the reminder.",
+                                               {listed}));
     const GaiaAgent::CallSeen removed = {"remove_automation", {{"ref", "Send timesheet"}},
                                          R"({"status":"success","message":"Removed 'Send timesheet'."})", true};
     EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, removal, {listed, removed}));
@@ -8302,7 +8333,8 @@ TEST(GaiaAgentTest, FirstPersonReminderClaimsNeedEvidenceForAmbiguousRequests) {
         for (const auto* reply : {"I've set a reminder.", "I created a reminder.", "I've added an alarm.",
                                   "I scheduled a reminder.", "I have set up a reminder.", "A reminder was created.",
                                   "An alarm has been set.", "Your reminder is now set.", "A reminder was added.",
-                                  "The alarm is all set.", "The reminder has been set up."}) {
+                                  "The alarm is all set.", "The reminder has been set up.",
+                                  "Your reminder is set for 8am.", "Your reminder is set for tomorrow morning."}) {
             SCOPED_TRACE(reply);
             EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, reply, {}));
             EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, reply, {empty}));
@@ -8324,11 +8356,27 @@ TEST(GaiaAgentTest, FirstPersonReminderClaimsNeedEvidenceForAmbiguousRequests) {
     EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Remind me about my existing schedule.", reply, {listed}));
     EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Remind me of my current schedule at work.", reply, {listed}));
     EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Remind me about my work schedule reminders.", reply, {listed}));
-    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Remind me of my medication schedule in 24-hour format.",
-                                                 "Your reminder is set for 17:00.", {listed}));
+    const GaiaAgent::CallSeen medication = {"list_automations", json::object(),
+                                            R"({"automations":[{"name":"Medication","status":"active"}]})", true};
+    for (const auto& [request, report] : std::vector<std::pair<std::string, std::string>>{
+             {"Remind me of my medication schedule in 24-hour format.", "Your reminder is set for 17:00."},
+             {"Remind me of my medication schedule in 12 hour format.", "Your reminder is set for 5pm."}}) {
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(request, report, {medication}));
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(request, report, {}));
+    }
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim("Remind me of my medication schedule in 12 hours.",
+                                                "Your reminder is set for 17:00.", {listed}));
     EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(lookup, reply, {listed}));
     EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(lookup, reply, {empty}));
-    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(lookup, "Your reminder is set.", {}));
+    for (const auto* report : {"Your reminder is set.", "Your reminder to call Sam is set for 5pm."}) {
+        SCOPED_TRACE(report);
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(lookup, report, {}));
+        for (const auto& unverified : {empty, failed, clipped, paused, unknown, inactive}) {
+            EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(lookup, report, {unverified})) << unverified.output;
+        }
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(lookup, report, {listed}));
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(lookup, report, {made}));
+    }
     EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Did you set a reminder?", reply, {}));
     EXPECT_TRUE(GaiaAgent::unbackedReminderClaim("Did you set a reminder? Set a reminder for 5pm.", reply, {listed}));
 }
@@ -8358,6 +8406,8 @@ TEST(GaiaAgentTest, FutureEventReminderReportsNeedAnActualSchedule) {
 
 TEST(GaiaAgentTest, LookingUpExistingRemindersDoesNotAskForAnotherOne) {
     const std::string report = "Your reminder to call Sam is set for 5pm.";
+    const GaiaAgent::CallSeen listed = {"list_automations", json::object(),
+                                        R"({"automations":[{"name":"Call Sam","status":"active"}]})", true};
     for (const char* ask : {"Remind me what reminders I have.", "Remind me what reminders I have set.",
                             "Remind me what time I set my alarm for.", "Remind me when my reminder to call Sam is.",
                             "Remind me of my current reminders.", "Remind me if I set an alarm to call Sam.",
@@ -8365,7 +8415,8 @@ TEST(GaiaAgentTest, LookingUpExistingRemindersDoesNotAskForAnotherOne) {
                             "Remind me of my existing reminders at work.",
                             "Remind me of my reminder in the list.", "Remind me about the alarms on my phone.",
                             "Remind me which alarms are active.", "Remind me how many reminders I have."}) {
-        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, report, {})) << ask;
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, report, {})) << ask;
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, report, {listed})) << ask;
     }
     for (const char* ask : {"Remind me what reminders I have, then set a reminder for 6pm.",
                             "Remind me if my alarm goes off tomorrow to call Sam.",
@@ -8377,6 +8428,7 @@ TEST(GaiaAgentTest, LookingUpExistingRemindersDoesNotAskForAnotherOne) {
                             "Remind me at 6pm what time I set my alarm for.", "Can you set an alarm?",
                             "Remind me about my alarm at 6pm.", "Remind me to check which alarms I have."}) {
         EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, report, {})) << ask;
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, report, {listed})) << ask;
     }
     for (const bool create : {false, true}) {
         SCOPED_TRACE(create);

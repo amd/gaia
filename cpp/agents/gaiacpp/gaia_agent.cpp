@@ -11788,17 +11788,23 @@ bool GaiaAgent::claimsMemoryErase(const std::string& answer) {
 namespace {
 enum class ReminderClaim { None, Report, Created, Promise };
 
-bool affirmativeReminderClause(const std::string& text, const std::regex& claim) {
+bool affirmativeReminderClause(const std::string& text, const std::regex& claim, bool status = false) {
     // Only a denial leading into a claim counts. "I can't promise I'll remind
     // you" declines, while "I paused it, so it won't run" asserts success.
     // A clock time in the reminder title (5:00 pm) stays in the clause.
     static const std::regex boundary(R"([,;.!?\n]|:(?!\d{2}(?:[ap]m)?\b)|\b(?:but|so|no\s+(?:problem|worries))\b)",
                                      std::regex::icase);
+    // "I'll check whether the reminder is paused" reports no change.
+    // A conditional promise to remind the user still needs a schedule.
+    static const std::regex condition(
+        R"(\b(?:if|whether)\s+(?:(?!(?:and|then|yet)\b)[\w'-]+\s+){0,6}$)", std::regex::icase);
     for (std::sregex_token_iterator it(text.begin(), text.end(), boundary, -1), end; it != end; ++it) {
-        std::smatch match;
-        if (std::regex_search(it->first, it->second, match, claim) &&
-            !std::regex_search(it->first, match[0].first, memoryClaimDenied()))
-            return true;
+        // A check can precede an actual claim in the same sentence.
+        for (std::sregex_iterator m(it->first, it->second, claim), last; m != last; ++m) {
+            if (status && std::regex_search(it->first, (*m)[0].first, condition)) continue;
+            if (!std::regex_search(it->first, (*m)[0].first, memoryClaimDenied())) return true;
+            break;
+        }
     }
     return false;
 }
@@ -11841,18 +11847,20 @@ const std::regex& reminderConfirmation() {
     return confirmation;
 }
 
+enum class ReminderIntent { PriorAction, Lookup, Ambiguous, Create };
+
 // Identify the object of "remind me", not a fixed ending. A lookup can
 // include the saved reminder's name ("my reminder to call Sam") or a
 // relative clause ("what alarms I have set"). An action after a trigger
 // ("when my alarm rings to call Sam") still asks for a new notification.
-bool reminderLookup(const std::ssub_match& tail, bool confirming) {
+ReminderIntent reminderTarget(const std::ssub_match& tail, bool confirming) {
     static const std::regex schedule(
         R"(\s+(what|which|whether|how|when|if|of|about)\s+)"
         R"((?:(?!(?:to|at|tomorrow|tonight|every)\b)[\w'-]+\s+){0,7})"
         R"((alarms?|reminders?|automations?|schedule)\b)", std::regex::icase);
     std::smatch found;
     if (!std::regex_search(tail.first, tail.second, found, schedule, std::regex_constants::match_continuous))
-        return false;
+        return ReminderIntent::Create;
     const auto word = detail::lowerAscii(found.str(1));
     if (word == "if" || word == "when") {
         // A future outcome can itself be the trigger. The verb belongs
@@ -11862,7 +11870,7 @@ bool reminderLookup(const std::ssub_match& tail, bool confirming) {
             R"(^\s+(?:is|are|has|have)\s+(?:done|completed?|finished|failed|stopped)\b|)"
             R"(^[^.?!;\n]{0,64}\b(?:rings?|fires?|go(?:es)?\s+off|starts?|runs?|ends?|changes?)\b)"
             R"([^.!?;\n]{0,48}\b(?:to|that|about)\s+\w+)", std::regex::icase);
-        if (std::regex_search(found.suffix().first, tail.second, action)) return false;
+        if (std::regex_search(found.suffix().first, tail.second, action)) return ReminderIntent::Create;
     }
     if (word == "of" || word == "about") {
         // In "the reminders for Friday" and "the reminder I already set
@@ -11875,16 +11883,13 @@ bool reminderLookup(const std::ssub_match& tail, bool confirming) {
             R"(^\s+for\s+(?:(?:this|next|last)\s+)?(?:\d+|today|tomorrow|tonight|morning|afternoon|evening|)"
             R"(weekend|week|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b)", std::regex::icase);
         const auto description = found.suffix();
+        // A clock format describes how to show a time. "In 12 hours"
+        // still requests a new notification.
+        static const std::regex format(R"(\s+in\s+(?:12|24)[ -]hour\s+format[.?!]?\s*)", std::regex::icase);
         const bool calendar = detail::lowerAscii(found.str(2)) == "schedule";
-        if (std::regex_search(description.first, tail.second, saved) ||
-            (!calendar && std::regex_search(description.first, tail.second, forDate))) return true;
-        // A schedule can itself be the topic ("the staff schedule
-        // before I leave"). A generic confirmation or "I set" needs
-        // more than a list. Keep detailed reports of existing times.
-        static const std::regex existing(R"(\b(?:existing|current|saved)\b)", std::regex::icase);
-        static const std::regex qualifier(R"(^\s+\w)", std::regex::icase);
-        if (confirming && calendar && !std::regex_search(found[0].first, found[2].first, existing) &&
-            std::regex_search(description.first, tail.second, qualifier)) return false;
+        if (std::regex_match(description.first, tail.second, format) ||
+            std::regex_search(description.first, tail.second, saved) ||
+            (!calendar && std::regex_search(description.first, tail.second, forDate))) return ReminderIntent::Lookup;
         // A topic can intervene before the requested time ("about the
         // schedule change tomorrow"). Stop at the end of this clause.
         static const std::regex future(
@@ -11896,22 +11901,41 @@ bool reminderLookup(const std::ssub_match& tail, bool confirming) {
             R"(|in\s+(?:[\w-]+\s+){0,3}(?:\d+\s*)?(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?)\b)"
             R"(|on\s+(?:(?:mon|tue|wed|thu|fri|sat|sun)\b|\d)))",
             std::regex::icase);
-        if (std::regex_search(found.suffix().first, tail.second, future)) return false;
+        if (std::regex_search(found.suffix().first, tail.second, future)) return ReminderIntent::Create;
+        // A schedule can itself be the topic ("the staff schedule before
+        // I leave"). An unrelated listing cannot verify this. A detailed
+        // report might still be a lookup, so keep it without a creation retry.
+        static const std::regex existing(R"(\b(?:existing|current|saved)\b)", std::regex::icase);
+        static const std::regex qualifier(R"(^\s+\w)", std::regex::icase);
+        if (calendar && !std::regex_search(found[0].first, found[2].first, existing) &&
+            std::regex_search(description.first, tail.second, qualifier)) {
+            return confirming ? ReminderIntent::Create : ReminderIntent::Ambiguous;
+        }
     }
-    return true;
+    return ReminderIntent::Lookup;
 }
 
-enum class ReminderIntent { PriorAction, Lookup, Create };
+// Use the same reading of the request for verification, retry and the final warning.
+std::optional<ReminderIntent> reminderIntent(const std::string& request, const std::string& answer) {
+    if (!std::regex_search(request, reminderRequest())) return std::nullopt;
+    const auto claim = reminderClaim(answer);
+    if (claim == ReminderClaim::None) return std::nullopt;
+    if (claim == ReminderClaim::Promise) return ReminderIntent::Create;
 
-ReminderIntent reminderIntent(const std::string& request, bool confirming) {
+    std::smatch confirmation;
+    const bool confirming = claim == ReminderClaim::Created ||
+                            (std::regex_match(answer, confirmation, reminderConfirmation()) &&
+                             !confirmation[1].matched);
     static const std::regex already(
         R"(\b(?:(?:did|have)\s+(?:i|we|you)|(?:if|whether|when|what\s+time)\s+(?:i|we|you)(?:\s+have)?)\s+)"
         R"((?:already\s+)?$)", std::regex::icase);
     auto intent = ReminderIntent::PriorAction;
     for (std::sregex_iterator it(request.begin(), request.end(), reminderRequest()), end; it != end; ++it) {
         if (std::regex_search(it->prefix().first, it->prefix().second, already)) continue;
-        if (!(*it)[1].matched || !reminderLookup(it->suffix(), confirming)) return ReminderIntent::Create;
-        intent = ReminderIntent::Lookup;
+        if (!(*it)[1].matched) return ReminderIntent::Create;
+        const auto target = reminderTarget(it->suffix(), confirming);
+        if (target == ReminderIntent::Create) return target;
+        if (target == ReminderIntent::Ambiguous || intent == ReminderIntent::PriorAction) intent = target;
     }
     return intent;
 }
@@ -11942,7 +11966,7 @@ std::optional<std::string> unverifiedReminderPause(const std::string& answer,
         // second clause such as "check whether the backup was paused".
         R"(|\b(?:reminder|alarm)\s+)"
         R"((?:(?:to|for|about|named|called|at)\s+(?:(?!(?:if|whether|when|that|and|is|was|has)\b)\S+\s+){1,16})?)"
-        R"((?:has\s+been|was|is\s+now)\s+paused\b)",
+        R"((?:has\s+been|was|is(?:\s+now)?)\s+paused\b)",
         std::regex::icase);
     // After just listing reminders and updating a plan the model can also
     // say "I removed the reminder". Leave reports of actual removals alone.
@@ -11950,8 +11974,8 @@ std::optional<std::string> unverifiedReminderPause(const std::string& answer,
         R"(\bi(?:'ve|\s+have)?\s+(?:now\s+)?(?:removed|deleted)\s+(?:the|your|that|this)\s+)"
         R"((?:reminder|alarm)(?=[.!?,]|\s+(?:to|for|about)\b|\s*$))", std::regex::icase);
     const auto text = plainPunctuation(answer, "-");
-    const bool saysPaused = affirmativeReminderClause(text, claimed);
-    const bool saysRemoved = affirmativeReminderClause(text, removed);
+    const bool saysPaused = affirmativeReminderClause(text, claimed, /*status=*/true);
+    const bool saysRemoved = affirmativeReminderClause(text, removed, /*status=*/true);
     if (!saysPaused && !saysRemoved) return std::nullopt;
     const bool paused = std::any_of(calls.begin(), calls.end(), [](const GaiaAgent::CallSeen& call) {
         return (call.name == "pause_automation" && memoryToolDid(call)) ||
@@ -11998,7 +12022,8 @@ bool reminderOnly(const std::string& request, const std::string& answer,
     static const std::regex opening(R"([ \t]{0,16}(?:(?:can|could|would) you )?(?:please )?)", std::regex::icase);
     static const std::regex more(R"([,;\n&]|[.!?][ \t]+\S|\b(?:and|also|then|plus)\b)", std::regex::icase);
     const bool pausing = asksToPauseReminder(request);
-    if (!pausing && scheduleReport(calls) != ScheduleReport::None) return false;
+    if (!pausing && (scheduleReport(calls) != ScheduleReport::None ||
+                     reminderIntent(request, answer) != ReminderIntent::Create)) return false;
     // A conjunction can join names or days. Even then, a bare confirmation
     // contains no independent result to keep. Match the entire answer.
     if (!pausing) {
@@ -12020,23 +12045,9 @@ bool reminderOnly(const std::string& request, const std::string& answer,
 std::optional<std::string> GaiaAgent::unbackedReminderClaim(const std::string& request, const std::string& answer,
                                                             const std::vector<CallSeen>& calls) {
     if (asksToPauseReminder(request)) return unverifiedReminderPause(answer, calls);
-    if (!std::regex_search(request, reminderRequest())) return std::nullopt;
-    const auto claim = reminderClaim(answer);
-    if (claim == ReminderClaim::None) return std::nullopt;
-    // "I set a reminder" can answer "Did you set one?" directly. A
-    // "remind me" lookup might instead be asking for a notification.
-    // Do not take a first-person claim on trust in that case.
-    if (claim != ReminderClaim::Promise) {
-        std::smatch confirmation;
-        const bool confirming = claim == ReminderClaim::Created ||
-                                (std::regex_match(answer, confirmation, reminderConfirmation()) &&
-                                 !confirmation[1].matched);
-        const auto intent = reminderIntent(request, confirming);
-        if (intent == ReminderIntent::PriorAction) return std::nullopt;
-        if (intent == ReminderIntent::Lookup &&
-            (claim == ReminderClaim::Report || scheduleReport(calls) == ScheduleReport::Found))
-            return std::nullopt;
-    }
+    const auto intent = reminderIntent(request, answer);
+    if (!intent || intent == ReminderIntent::PriorAction) return std::nullopt;
+    if (intent == ReminderIntent::Lookup && scheduleReport(calls) == ScheduleReport::Found) return std::nullopt;
     const bool made = std::any_of(calls.begin(), calls.end(), [](const CallSeen& c) {
         return ((c.name == "create_automation" || c.name == "edit_automation") && memoryToolDid(c)) ||
                shellMadeAutomation(c);
@@ -13129,7 +13140,7 @@ std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) 
         out += "\n- " + why + ".";
     }
     if (reminder) {
-        const bool alone = !blocked && out.empty() && reminderOnly(turnRequest(), answer, seen);
+        const bool alone = !blocked && out.empty() && reminderOnly(turnRequest(), reviewed, seen);
         std::string notice;
         if (asksToPauseReminder(turnRequest())) {
             notice = *reminder;
@@ -13764,7 +13775,10 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
                         ", which this turn changed. List every changed file.");
     }
     if (auto note = honourMemoryRequest(answer)) notes.push_back(*note);
-    if (!asksToPauseReminder(turnRequest()) && unbackedReminderClaim(turnRequest(), answer, seen)) {
+    // An unverified lookup gets a warning above the answer. Retrying as
+    // a creation request could duplicate the user's existing reminder.
+    if (!asksToPauseReminder(turnRequest()) && unbackedReminderClaim(turnRequest(), answer, seen) &&
+        reminderIntent(turnRequest(), answer) == ReminderIntent::Create) {
         const bool canCreate = tools().hasTool("create_automation") && tools().isEnabled("create_automation");
         std::string note = "Your answer says a reminder is set, but no automation was created this turn. ";
         if (scheduleReport(seen) != ScheduleReport::None) {
