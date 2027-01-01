@@ -1707,7 +1707,8 @@ void GaiaAgent::registerTools() {
         },
         [this] {
             return skills_ ? searchableSkillTools(skills_->openTools()) : std::vector<ToolInfo>{};
-        }));
+        },
+        [this] { return config().compactFeatures(); }));
     // The model means the script's own $; the shell would blank it and the script would still exit 0.
     toolRegistry().setArgRewrite([this](const ToolInfo& tool, json& args) {
         if (!isShellTool(tool.name) || !args.is_object() || !args.contains("command") ||
@@ -1730,6 +1731,13 @@ void GaiaAgent::registerTools() {
         if (auto refusal = switchRefusal(tool, args)) return refusal;
         if (tool.name == "run_skill_tool" && options_.internetOff && options_.internetOff->load()) {
             return json{{"status", "error"}, {"error", "Python skill tools need the internet, which is off for this chat"}};
+        }
+        // The Python service also checks this at execution time. Check it here
+        // so the installed list and tool search can avoid suggesting a refused call.
+        if ((tool.name == "search_skill_hub" || tool.name == "install_skill") && !webAvailable()) {
+            return json{{"status", "error"},
+                        {"error", "Internet access is off for this chat. Turn it on to search for or install skills."},
+                        {"executed", false}};
         }
         if ((modifiesSkillLibrary(tool.name) || tool.name == "search_skill_hub") &&
             unattendedCheck_ && unattendedCheck_()) {
@@ -4254,6 +4262,9 @@ std::string GaiaAgent::toolHints(const std::vector<Message>& priorTurns) const {
     if (fastMode() || heldBackTools_.empty() || !hasToolDiscovery()) return {};
     std::vector<std::string> reachable;
     for (const auto& name : heldBackTools_) {
+        if (name == "search_skill_hub" &&
+            (config().compactFeatures() || SkillLibrary::searchInstruction(tools()).empty())) continue;
+        if (modifiesSkillLibrary(name) && !tools().canSuggestTool(name, json::object())) continue;
         if (!tools().isListed(name) && featureAvailable(name)) reachable.push_back(name);
     }
     const std::string request = history_summary::userWords(turnRequest());

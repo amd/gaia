@@ -3,6 +3,8 @@
 
 #include "tool_search.h"
 
+#include "skill_packages.h"
+
 #include <algorithm>
 #include <cctype>
 #include <set>
@@ -82,7 +84,7 @@ std::vector<std::pair<std::string, int>> top(const std::vector<std::pair<std::st
 }  // namespace
 
 json searchTools(const ToolRegistry& registry, const std::map<std::string, std::string>& skills,
-                 const std::string& rawQuery, const std::vector<ToolInfo>& skillTools) {
+                 const std::string& rawQuery, const std::vector<ToolInfo>& skillTools, bool compact) {
     std::string query;
     std::istringstream in(rawQuery);
     for (std::string w; in >> w;) query += (query.empty() ? "" : " ") + w;
@@ -96,10 +98,12 @@ json searchTools(const ToolRegistry& registry, const std::map<std::string, std::
 
     std::vector<std::pair<std::string, int>> toolScores;
     std::map<std::string, const ToolInfo*> byName;
+    const auto search = compact ? std::string{} : SkillLibrary::searchInstruction(registry);
     for (const auto& [name, tool] : registry.allTools()) {
         // Held-back tools stay searchable: hidden from the sent list is not off.
         if (!tool.enabled || tool.policy == ToolPolicy::DENY || registry.isWithheld(name) ||
-            name == "search_tools" || name == "call_tool") continue;
+            name == "search_tools" || name == "call_tool" || (name == "search_skill_hub" && search.empty())) continue;
+        if (modifiesSkillLibrary(name) && !registry.canSuggestTool(name, json::object())) continue;
         // Connector names often differ only in short codes that words() omits.
         const bool exact = tool.mcpServer && (name == query || tool.mcpToolName == query);
         const int points = exact ? static_cast<int>(2 * wanted.size() + 1) : score(wanted, name, tool.description);
@@ -130,9 +134,9 @@ json searchTools(const ToolRegistry& registry, const std::map<std::string, std::
                 {"tools", json::array()},
                 {"skills", json::array()},
                 {"message",
-                 registry.isEnabled("search_skill_hub")
-                     ? "Nothing matches. For a new skill use search_skill_hub."
-                     : "Nothing matches. For a new skill see Settings > Abilities > Skills > Add skills."}};
+                 search.empty()
+                     ? "Nothing matches. For a new skill see Settings > Abilities > Skills > Add skills."
+                     : "Nothing matches. For a new skill " + search + "."}};
     }
 
     json toolNames = json::array();
@@ -249,7 +253,8 @@ std::vector<std::string> toolsForRequest(const std::vector<std::string>& candida
 }
 
 ToolInfo searchToolsTool(const ToolRegistry& registry, std::function<std::map<std::string, std::string>()> skills,
-                         std::function<int()> searchesThisTurn, std::function<std::vector<ToolInfo>()> skillTools) {
+                         std::function<int()> searchesThisTurn, std::function<std::vector<ToolInfo>()> skillTools,
+                         std::function<bool()> compact) {
     ToolInfo info;
     info.name = "search_tools";
     info.description =
@@ -259,7 +264,7 @@ ToolInfo searchToolsTool(const ToolRegistry& registry, std::function<std::map<st
     info.policy = ToolPolicy::ALLOW;
     info.usesWorkingFolder = false;
     info.callback = [&registry, skills = std::move(skills), searchesThisTurn = std::move(searchesThisTurn),
-                     skillTools = std::move(skillTools)](const json& args) -> json {
+                     skillTools = std::move(skillTools), compact = std::move(compact)](const json& args) -> json {
         if (searchesThisTurn && searchesThisTurn() >= kMaxToolSearches) {
             return {{"status", "error"},
                     {"error", "Searched " + std::to_string(kMaxToolSearches) +
@@ -267,7 +272,8 @@ ToolInfo searchToolsTool(const ToolRegistry& registry, std::function<std::map<st
                     {"executed", false}};
         }
         return searchTools(registry, skills ? skills() : std::map<std::string, std::string>{},
-                           args.value("query", ""), skillTools ? skillTools() : std::vector<ToolInfo>{});
+                           args.value("query", ""), skillTools ? skillTools() : std::vector<ToolInfo>{},
+                           compact && compact());
     };
     return info;
 }

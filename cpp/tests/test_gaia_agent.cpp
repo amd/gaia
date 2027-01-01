@@ -10364,6 +10364,55 @@ TEST(GaiaAgentTest, FirstRequestWordingAloneKeepsTheToolsAndSystemMessage) {
     }
 }
 
+TEST(GaiaAgentTest, SkillSuggestionsBesideTheMessageRespectTheCurrentChat) {
+    Workdir w;
+    testsupport::EnvGuard home("GAIA_HOME"), python("GAIA_SKILL_PYTHON"), dynamic("GAIA_DYNAMIC_TOOLS");
+    testsupport::EnvGuard fast("GAIA_FAST"), mail("GAIA_MAIL_PYTHON");
+    fast.set("0");
+    mail.clear();  // Keep optional email tools out of the four suggestions.
+    home.set(w.path.u8string());
+    python.set((w.path / "unused-interpreter").u8string());
+    dynamic.set("1");
+    for (const std::string mode : {"online", "offline", "unattended", "compact"}) {
+        SCOPED_TRACE(mode);
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer("Hi."));
+        auto cfg = cfgFor(mock, mode == "compact" ? "short" : "full");
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        cfg.featureTier = mode == "compact" ? "compact" : "full";
+        auto options = appOptions(w);
+        options.desktop = true;
+        options.internetOff = std::make_shared<std::atomic<bool>>(mode == "offline");
+        GaiaAgent agent(cfg, options);
+        agent.setUnattendedCheck([&] { return mode == "unattended"; });
+        ASSERT_TRUE(agent.tools().hasTool("search_skill_hub"));
+        agent.processQuery("Search for a skill that converts units and install it.");
+        ASSERT_FALSE(mock.receivedBodies().empty());
+        const json sent = json::parse(mock.receivedBodies().front());
+        const auto text = sent.at("messages").back().at("content").get<std::string>();
+        EXPECT_EQ(text.find("- search_skill_hub(") != std::string::npos, mode == "online") << text;
+        const bool attended = mode != "unattended";
+        const bool canInstall = attended && mode != "offline";
+        EXPECT_EQ(text.find("- install_skill(") != std::string::npos, canInstall) << text;
+        if (!attended) EXPECT_EQ(text.find("- capture_skill("), std::string::npos);
+        // The same tools should be discoverable by name. Local changes still work offline.
+        for (const std::string name : {"install_skill", "capture_skill", "remove_skill"}) {
+            SCOPED_TRACE(name);
+            const auto result = agent.toolRegistry().executeTool("search_tools", {{"query", name}});
+            ASSERT_EQ(result.value("status", ""), "success") << result.dump();
+            const auto& found = result.at("tools");
+            const bool expected = name == "install_skill" ? canInstall : attended;
+            EXPECT_EQ(std::find(found.begin(), found.end(), name) != found.end(), expected) << result.dump();
+        }
+        if (mode == "offline") {
+            const auto refused = agent.toolRegistry().executeTool("install_skill", {{"name", "unit-convert"}});
+            EXPECT_EQ(refused.value("status", ""), "error");
+            EXPECT_FALSE(refused.value("executed", true));
+            EXPECT_NE(refused.value("error", "").find("Internet access is off"), std::string::npos);
+        }
+    }
+}
+
 TEST(GaiaAgentTest, AToolNamedBesideTheMessageRunsEitherWayWithTheSameChecks) {
     Workdir w;
     testsupport::EnvGuard mode("GAIA_DYNAMIC_TOOLS");

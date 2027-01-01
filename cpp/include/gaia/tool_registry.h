@@ -322,6 +322,10 @@ public:
     /// Whether a tool is in the sent tool list. False when not registered.
     bool isListed(const std::string& name) const;
 
+    /// Is there a route to suggest under the current settings? This only reads
+    /// settings. It cannot approve a call or replace the checks in executeTool.
+    bool canSuggestTool(const std::string& name, const json& args) const;
+
     /// Run the tool `call_tool` names, through every check executeTool
     /// applies. The stopgap that lets a held-back tool run without changing
     /// the sent list mid-run, which would break prompt caching.
