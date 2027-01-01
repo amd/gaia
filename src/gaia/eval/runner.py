@@ -3697,7 +3697,8 @@ def compare_scorecards(baseline_path, current_path, require_same_setup=False):
             Lemonade build differ (:func:`measurement_warnings`).
 
     Returns:
-        dict with keys: improved, regressed, unchanged, only_in_baseline, only_in_current
+        dict with keys: improved, regressed, flaky, unchanged, only_in_baseline,
+        only_in_current
 
     Raises:
         ScorecardMismatchError: the two were measured with a different agent
@@ -3762,6 +3763,9 @@ def compare_scorecards(baseline_path, current_path, require_same_setup=False):
     regressed = []
     score_regressed = []
     time_regressed = []
+    # flaky: either side both passed and failed it under --iterations, so a
+    # status or score difference is not evidence of a change.
+    flaky = []
     unchanged = []
     only_in_baseline = []
     only_in_current = []
@@ -3841,7 +3845,20 @@ def compare_scorecards(baseline_path, current_path, require_same_setup=False):
         # for it — a PASS→FAIL that also ran long must still count as regressed.
         if entry.get("time_regressed"):
             time_regressed.append(entry)
-        if not b_pass and c_pass:
+        b_stability = b.get("stability") or {}
+        c_stability = c.get("stability") or {}
+        if "flaky" in (b_stability.get("stability"), c_stability.get("stability")):
+            for key, side, runs in (
+                ("baseline_passes", b, b_stability),
+                ("current_passes", c, c_stability),
+            ):
+                entry[key] = (
+                    f"{runs['pass_count']}/{runs['judged']} passed"
+                    if runs
+                    else side.get("status")
+                )
+            flaky.append(entry)
+        elif not b_pass and c_pass:
             improved.append(entry)
         elif b_pass and not c_pass:
             regressed.append(entry)
@@ -3911,6 +3928,13 @@ def compare_scorecards(baseline_path, current_path, require_same_setup=False):
         for e in score_regressed:
             print(
                 f"    {e['scenario_id']:<40} {e['baseline_score']:.1f} → {e['current_score']:.1f} ({e['delta']:+.1f})"
+            )
+
+    if flaky:
+        print(f"\n[~] FLAKY ({len(flaky)} scenario(s)) — passes some runs, not judged:")
+        for e in flaky:
+            print(
+                f"    {e['scenario_id']:<40} {e['baseline_passes']} → {e['current_passes']}"
             )
 
     if time_regressed:
@@ -4008,6 +4032,8 @@ def compare_scorecards(baseline_path, current_path, require_same_setup=False):
         print(
             f"[WARN] {len(score_regressed)} score regression(s) detected (still passing but score dropped ≥{_SCORE_REGRESSION_THRESHOLD})!"
         )
+    if flaky:
+        print(f"[WARN] {len(flaky)} flaky scenario(s) not counted as regressions.")
     if time_regressed:
         print(
             f"[WARN] {len(time_regressed)} time regression(s) detected (elapsed time > 2x baseline)!"
@@ -4019,6 +4045,8 @@ def compare_scorecards(baseline_path, current_path, require_same_setup=False):
             print(
                 f"[OK]   Net improvement: {len(improved)} scenario(s) fixed, 0 regressions."
             )
+        elif flaky:
+            print("[OK]   No regressions outside the flaky scenarios.")
         else:
             print("[OK]   No status changes between runs.")
     print(f"{'='*70}\n")
@@ -4028,6 +4056,7 @@ def compare_scorecards(baseline_path, current_path, require_same_setup=False):
         "regressed": regressed,
         "score_regressed": score_regressed,
         "time_regressed": time_regressed,
+        "flaky": flaky,
         "unchanged": unchanged,
         "only_in_baseline": only_in_baseline,
         "only_in_current": only_in_current,

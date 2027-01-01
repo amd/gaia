@@ -59,3 +59,30 @@ def test_saved_baseline_is_compared(monkeypatch, tmp_path, capsys):
     current = tmp_path / "current.json"
     _scorecard(current, "current", "FAIL")
     assert _compare(monkeypatch, tmp_path, current) == 2
+
+
+@pytest.mark.parametrize("extra", [[], ["--iterations", "2"]])
+def test_baseline_needs_three_iterations(monkeypatch, capsys, extra):
+    def _no_run(*_args, **_kwargs):
+        raise AssertionError("refused before any scenario runs")
+
+    monkeypatch.setattr(runner.AgentEvalRunner, "run", _no_run)
+    monkeypatch.setattr(
+        sys, "argv", ["gaia", "eval", "agent", "--save-baseline", *extra]
+    )
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+    assert exc.value.code == 2
+    assert "--iterations 3" in capsys.readouterr().err
+
+
+def test_baseline_from_three_iterations_is_saved(monkeypatch, tmp_path):
+    monkeypatch.setattr(runner, "RESULTS_DIR", tmp_path)
+    monkeypatch.setattr(runner.AgentEvalRunner, "run", lambda *_a, **_k: {"ok": 1})
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["gaia", "eval", "agent", "--save-baseline", "--iterations", "3"],
+    )
+    cli.main()
+    assert json.loads((tmp_path / "baseline.json").read_text()) == {"ok": 1}

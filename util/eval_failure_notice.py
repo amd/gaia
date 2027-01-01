@@ -443,7 +443,7 @@ def add_diff(notice: Notice, category: str, diff: dict, base: dict, card: dict):
         )
     notice.compared_scenarios += sum(
         len(diff.get(k) or [])
-        for k in ("improved", "regressed", "score_regressed", "unchanged")
+        for k in ("improved", "regressed", "score_regressed", "flaky", "unchanged")
     )
     # A targeted run files unselected baseline scenarios under not_run, so
     # anything left in only_in_baseline was expected and never reported.

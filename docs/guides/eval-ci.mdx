@@ -116,7 +116,7 @@ Regression detection works by comparing scorecard results between runs. The typi
 After a known-good release, save the scorecard as a baseline:
 
 ```bash
-gaia eval agent --save-baseline
+gaia eval agent --iterations 3 --save-baseline
 ```
 
 This writes `eval/results/baseline.json`, which git ignores. To keep a baseline
@@ -362,7 +362,7 @@ jobs:
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
-          gaia eval agent --save-baseline --budget 2.00
+          gaia eval agent --iterations 3 --save-baseline --budget 2.00
       - name: Upload results
         if: always()
         uses: actions/upload-artifact@v4

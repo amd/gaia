@@ -331,7 +331,7 @@ the diff meaningless rather than merely noisy:
 
 ```bash
 # Save current results as baseline
-gaia eval agent --save-baseline
+gaia eval agent --iterations 3 --save-baseline
 
 # Later, compare a new run against the baseline
 gaia eval agent --compare eval/results/eval-20261021-141300/scorecard.json

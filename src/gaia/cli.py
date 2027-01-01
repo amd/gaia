@@ -2543,7 +2543,7 @@ Examples:
   gaia eval agent --compare eval/results/run1/scorecard.json eval/results/run2/scorecard.json
 
   # Save this run as the new baseline
-  gaia eval agent --save-baseline
+  gaia eval agent --iterations 3 --save-baseline
 
   # Compare a run against the baseline you saved (eval/results/baseline.json, local only)
   gaia eval agent --compare eval/results/eval-20261021-141300/scorecard.json
@@ -2695,7 +2695,8 @@ Examples:
     agent_eval_parser.add_argument(
         "--save-baseline",
         action="store_true",
-        help="After eval, save this run's scorecard as eval/results/baseline.json for future --compare",
+        help="After eval, save this run's scorecard as eval/results/baseline.json for future --compare "
+        "(needs --iterations 3 or more)",
     )
     agent_eval_parser.add_argument(
         "--capture-session",
@@ -6342,8 +6343,8 @@ Let me know your answer!
                             print(
                                 f"[ERROR] No saved baseline at {baseline_path}.\n"
                                 "  Save one from a run you've checked with "
-                                "`gaia eval agent --save-baseline`, or pass both paths: "
-                                "`gaia eval agent --compare BASELINE CURRENT`.\n"
+                                "`gaia eval agent --iterations 3 --save-baseline`, or pass "
+                                "both paths: `gaia eval agent --compare BASELINE CURRENT`.\n"
                                 "  The flagship's committed baselines are "
                                 "tests/fixtures/eval_baselines/gaia-flagship/"
                                 "scorecard_<category>.json.",
@@ -6460,6 +6461,15 @@ Let me know your answer!
                         file=sys.stderr,
                     )
                     sys.exit(2)
+
+            # Refused before the run, so a baseline that can't be saved costs nothing.
+            if getattr(args, "save_baseline", False) and iterations < 3:
+                print(
+                    "Error: --save-baseline needs --iterations 3 or more, because one "
+                    "run can't tell a flaky scenario from a stable one.",
+                    file=sys.stderr,
+                )
+                sys.exit(2)
 
             from gaia.eval.runner import AgentEvalRunner
 
