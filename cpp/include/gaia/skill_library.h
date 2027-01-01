@@ -194,6 +194,9 @@ public:
     /// Keep terminal diagnostics out of app replies without changing which skills may load.
     void setAppGuidance(bool enabled) { appGuidance_ = enabled; }
 
+    /// How to search for a published skill in this chat, or empty if unavailable.
+    static std::string searchInstruction(const ToolRegistry& registry);
+
     /// The user root (~/.gaia/skills, or $GAIA_HOME/skills).
     static std::string userRoot();
 

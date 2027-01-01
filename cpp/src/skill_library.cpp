@@ -1589,6 +1589,13 @@ Skill SkillLibrary::loadEffective(const std::string& name, size_t* applied) cons
     return s;
 }
 
+std::string SkillLibrary::searchInstruction(const ToolRegistry& registry) {
+    if (!registry.canSuggestTool("search_skill_hub", {{"query", ""}})) return {};
+    return registry.isListed("search_skill_hub")
+               ? "call search_skill_hub"
+               : "use call_tool with name search_skill_hub and arguments {\"query\": \"...\"}";
+}
+
 void SkillLibrary::registerTools(ToolRegistry& registry) {
     registry_ = &registry;
     registry.setSkillTools([this](const std::string& name) {
@@ -1631,21 +1638,15 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
                              {"loaded", wasOpened || isLoaded(name)}});
         }
         json out = {{"status", "success"}, {"skills", items}, {"failed", failures_}, {"shadowed", shadowed_}};
-        const auto available = [this](const std::string& name, bool listed) {
-            const auto* tool = registry_->findTool(name);
-            return tool && tool->listed == listed && tool->enabled && tool->policy != ToolPolicy::DENY &&
-                   !registry_->isWithheld(name);
-        };
         std::string note;
-        // The Python agent gives compact models no hub, so never point one at it here either.
-        if (!compact_) {
-            std::string search;
-            if (available("search_skill_hub", true)) {
-                search = "call search_skill_hub";
-            } else if (available("search_skill_hub", false) && available("call_tool", true)) {
-                search = "use call_tool with name search_skill_hub and arguments {\"query\": \"...\"}";
-            }
-            if (!search.empty()) {
+        // The Internet switch and whether someone can answer may change between turns.
+        if (const auto search = searchInstruction(*registry_); !search.empty()) {
+            if (compact_) {
+                if (appGuidance_) {
+                    note = "This list covers installed skills only. If the user wants another one, point them to "
+                           "Settings > Abilities > Skills > Add skills in the GAIA desktop app.";
+                }
+            } else {
                 note = "These are only the installed skills. If the user wants one that isn't here, or asks what else "
                        "is available, " + search + " before answering. An empty query lists every published skill.";
             }
