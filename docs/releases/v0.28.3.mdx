@@ -145,7 +145,7 @@ description: "One agent for every GAIA app, Send feedback, better document readi
 - **Usage help can be read on a phone** (PR [#12198](https://github.com/amd/gaia/pull/12198))
 - **Every app and installer shows the same logo** — GAIA used to show four different robots. (PR [#12221](https://github.com/amd/gaia/pull/12221))
 - **Ask for a new skill and GAIA looks for one** — where the chat can search online; with Internet off, approving a pasted skill no longer sends a request. (PRs [#12232](https://github.com/amd/gaia/pull/12232), [#12236](https://github.com/amd/gaia/pull/12236))
-- **Photos sent to Telegram are read with the model you chose** — instead of always Gemma; a cloud model reads them only if you saved it as your vision model. (PR [#12231](https://github.com/amd/gaia/pull/12231))
+- **Photos sent to Telegram are read with the model you chose, if it can read images** — before, always with Gemma; a cloud model reads them only if you saved it as your vision model. (PR [#12231](https://github.com/amd/gaia/pull/12231))
 - **An answer no longer shows up as a block of raw JSON** (PR [#12255](https://github.com/amd/gaia/pull/12255))
 - **`gaia daemon status` shows the model server** — and how to start it when it doesn't answer. (PR [#12256](https://github.com/amd/gaia/pull/12256))
 - **`gaia talk` no longer tells you to change models by mistake** — when GAIA itself chose a smaller context window. (PR [#12254](https://github.com/amd/gaia/pull/12254))
@@ -154,8 +154,9 @@ description: "One agent for every GAIA app, Send feedback, better document readi
 - **`gaia slack start` asks for one member ID** — its help used to suggest several, which it then refused. (PR [#12259](https://github.com/amd/gaia/pull/12259))
 - **Python chat sessions keep all your settings** — the server address and temperature used to be dropped. (PR [#12230](https://github.com/amd/gaia/pull/12230))
 - **A Python chat uses a new server, provider or model from the next message** — after `update_config()`, which now refuses a misspelled setting. (PR [#12267](https://github.com/amd/gaia/pull/12267))
-- **Connecting Google before setup says to run `gaia init`** (PR [#12264](https://github.com/amd/gaia/pull/12264))
+- **Connecting Google in the terminal before setup says to run `gaia init`** (PR [#12264](https://github.com/amd/gaia/pull/12264))
 - **GAIA tells you when a document contradicts itself** — or when a deadline in it has already passed; on a model larger than Gemma 4 E4B. (PR [#12207](https://github.com/amd/gaia/pull/12207))
+- **GAIA adds tests when it changes code in a project that has them** — unless you tell it what to change; on a model larger than Gemma 4 E4B. (PR [#12207](https://github.com/amd/gaia/pull/12207))
 - **Shell commands start faster on Windows** (PR [#12207](https://github.com/amd/gaia/pull/12207))
 
 ## Contributors
