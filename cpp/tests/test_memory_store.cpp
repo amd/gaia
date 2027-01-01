@@ -1083,15 +1083,16 @@ TEST(MemoryStoreTest, GivingTheSameAmountAgainCanIncludeARequestOrTimePeriod) {
 }
 
 TEST(MemoryStoreTest, ARepeatedAmountBelongsToItsOwnClauseAndOnlyRestoresNewReplies) {
-    const auto check = [](const std::string& saved, const std::string& prompt, bool restated) {
+    const auto check = [](const std::string& saved, const std::string& prompt, bool restated,
+                          const std::string& period = "") {
         SCOPED_TRACE(saved);
         SCOPED_TRACE(prompt);
         MemoryStore store(":memory:");
         const auto now = std::chrono::system_clock::now();
         const auto before = now - std::chrono::minutes(5);
         const auto after = now + std::chrono::minutes(5);
-        const std::string question = "What is my salary?";
-        const std::string answer = "Your salary is $95,000.";
+        const std::string question = "What is my salary" + period + "?";
+        const std::string answer = "Your salary is $95,000" + period + ".";
         const auto id = store.remember(saved);
         store.storeTurn("a", "user", question, before, before);
         store.storeTurn("a", "assistant", answer, before, before);
@@ -1113,9 +1114,27 @@ TEST(MemoryStoreTest, ARepeatedAmountBelongsToItsOwnClauseAndOnlyRestoresNewRepl
 
     check("The user's salary is $95,000.", "Hello, my salary is $95000.", true);
     check("User’s salary is $95,000.", "So, my salary is $95,000.", true);
+    check("My salary is $95,000 per year.", "My salary is $95,000 per year. My salary is $95,000 annually.",
+          true, " per year");
+    check("My salary is $95,000 per month.", "My salary is $95,000 per month. My salary is $95,000 per year.",
+          false, " per month");
     for (const auto* prompt : {"My salary is $95,000.",
                                "Hi, my salary is $95,000.",
                                "My salary is $95,000 and my rent is $2,000.",
+                               "My salary is $95,000 and my rent is $2,000, help me budget.",
+                               "My salary is $95,000 and my rent is $2,000, can you make me a budget?",
+                               "My salary is $95,000. Is $95,000 a good salary?",
+                               "My salary is $95,000. Can I afford a $400,000 house on my salary?",
+                               "My salary is $95,000. My salary is enough for a $400,000 house.",
+                               "My salary is $95,000. I want to raise my salary to $110,000.",
+                               "My salary is $95,000. My colleague's salary is $99,000.",
+                               "My salary is $95,000. My salary is $10,000 more than my colleague's.",
+                               "My salary is $95,000. I do not want to spend my salary on a $35,000 car.",
+                               "My salary is $95,000. What if my salary was $105,000?",
+                               "My salary is $95,000. My salary is $99,000?",
+                               "My salary is $95,000. My salary is not $99,000.",
+                               "My salary is $95,000. My salary isn't $99,000.",
+                               "My salary is $95,000. My salary isn’t $99,000.",
                                "My salary is $95,000 and I want to buy a house.",
                                "My salary is $95,000 and I need to make a budget.",
                                "My salary is $95,000. My rent is $2,000.",
@@ -1138,6 +1157,26 @@ TEST(MemoryStoreTest, ARepeatedAmountBelongsToItsOwnClauseAndOnlyRestoresNewRepl
                                "My salary is $95,000 and I want to immediately retract that.",
                                "My salary is $95,000 and I want to buy a house. I take that back.",
                                "My salary is $95,000 and my rent is $2,000. Actually, my salary is $99,000.",
+                               "My salary is $95,000. My salary is $99,000, sorry.",
+                               "My salary is $95,000. Correction: my salary is $99,000.",
+                               "My salary is $95,000. My salary is $99,000, can you help me budget?",
+                               "My salary is $95,000. My salary is now $86,000.",
+                               "My salary is $95,000. My salary is $86,000, compare it with $95,000.",
+                               "My salary is $95,000. My salary is not $95,000.",
+                               "My salary is $95,000. My salary isn't $95,000.",
+                               "My salary is $95,000. My salary isn’t $95,000.",
+                               "My salary is $95,000. That isn't my salary.",
+                               "My salary is $95,000. My salary is no longer $95,000.",
+                               "My salary is $95,000. No, my salary is $99,000.",
+                               "My salary is $95,000. My rent is $2,000 and my salary is $99,000.",
+                               "My salary is $95,000. My salary is $99,000 and my rent is $2,000.",
+                               "My salary is $95,000. I got that wrong, it is $99,000.",
+                               "My salary is $95,000. Disregard that amount.",
+                               "My salary is $95,000. That is not my salary.",
+                               "My salary is $95,000. That was an example, not my actual salary.",
+                               "My salary is $95,000. Please forget my salary.",
+                               "My salary is $95,000 and my salary is $99,000, help me budget.",
+                               "My salary is $95,000 and my rent is $2,000, is that accurate?",
                                "My salary is $95,000. I meant $99,000.",
                                "Hello, my salary is $95,000. Correction: $99,000.",
                                "My salary is $95,000. Correction: $95,000 is not my salary.",
