@@ -743,7 +743,8 @@ gaia skill info gpu-restock-watch
   the former; `log-triage` uses both.
 - **`pairs_with` names skills this one is usually combined with**, so the
   catalogue tells the model to load both. A name that is not installed is
-  ignored, and no starter skill uses it today. See
+  ignored. Four starter skills use it: `office-docs`, `slide-decks`,
+  `report-from-sources`, and `meeting-actions`. See
   [Companion skills](/spec/agent-skills#companion-skills).
 - **`loads_with` names tools only your skill drives**, so GAIA loads the skill
   when a model calls one of them without loading it first. It applies only to
