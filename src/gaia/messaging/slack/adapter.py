@@ -434,7 +434,7 @@ class SlackAdapter:
             raise RuntimeError(
                 "The Slack adapter has no agent channel — start() was never "
                 "called, or it failed. Restart with `gaia slack start "
-                "--allowed-users <ids>`."
+                "--allowed-users <id>`."
             )
         return self._channel
 
@@ -525,11 +525,11 @@ class SlackAdapter:
         ts = event.get("ts", "")
         if not self._allowed(user):
             audit.warning(
-                "Refused a Slack message from unauthorized member %s "
-                "(allowlist holds %d id(s)) — add the id to --allowed-users if "
-                "this refusal is wrong",
+                "Refused a Slack message from unauthorized member %s — this "
+                "bridge serves one member. If that is you, restart it with "
+                "--allowed-users %s",
                 user,
-                len(self.allowed_users),
+                user,
             )
             self._post(channel, UNAUTHORIZED_REPLY, thread_ts=ts)
             return
