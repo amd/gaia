@@ -1049,7 +1049,8 @@ TEST(MemoryStoreTest, MatchingUserTextPartsKeepTheDateOfACorrection) {
 }
 
 TEST(MemoryStoreTest, OnlyThePrivateAmountTheUserRestatedMayReturn) {
-    for (const std::string fact : {"My salary is $95,000.", "My salary is $95,000 per year.", "I earn $95,000."}) {
+    for (const std::string fact : {"My salary is $95,000.", "My salary is $95,000 per year.",
+                                   "My salary is $95000 per year.", "I earn $95,000."}) {
         SCOPED_TRACE(fact);
         MemoryStore store(":memory:");
         ASSERT_TRUE(store.forget(store.remember(fact, "fact", "", "", true), "erase"));
@@ -1063,7 +1064,10 @@ TEST(MemoryStoreTest, OnlyThePrivateAmountTheUserRestatedMayReturn) {
             std::vector<Message> replay{{MessageRole::USER, fact}, {MessageRole::ASSISTANT, reply}};
             store.filterForgottenHistory("chat", replay);
             EXPECT_EQ(replay[0].content, fact);
-            EXPECT_EQ(replay[1].content == reply, value == "$95,000.");
+            // Repeated digit groups collapse to the same set in a private
+            // marker. An ungrouped 95000 still distinguishes 95000000.
+            const bool distinct = fact == "My salary is $95000 per year." && value == "$95,000 and $95,000,000.";
+            EXPECT_EQ(replay[1].content == reply, value == "$95,000." || distinct);
         }
     }
 }
@@ -1182,6 +1186,65 @@ TEST(MemoryStoreTest, ARepeatedAmountMustMatchTheWholeValue) {
     EXPECT_EQ(history[2].content, other);
     EXPECT_EQ(history[3].content, larger);
     EXPECT_EQ(history[4].content, cents);
+}
+
+TEST(MemoryStoreTest, APercentageCanRevealAForgottenSalaryWithoutRepeatingIt) {
+    const std::string fact = "My salary is $95,000.";
+    for (const bool sensitive : {false, true}) {
+        SCOPED_TRACE(sensitive);
+        const auto check = [&](const std::string& prompt, const std::string& answer, bool hide) {
+            SCOPED_TRACE(prompt);
+            SCOPED_TRACE(answer);
+            MemoryStore store(":memory:");
+            const auto id = store.remember(fact, "fact", "", "", sensitive);
+            const auto now = std::chrono::system_clock::now();
+            const auto earlier = now - std::chrono::minutes(5);
+            const auto later = now + std::chrono::minutes(5);
+            store.storeTurn("budget", "user", prompt, earlier, earlier);
+            store.storeTurn("budget", "assistant", answer, earlier, earlier);
+            ASSERT_TRUE(store.forget(id, "budget"));
+            std::vector<Message> history{{MessageRole::USER, prompt}, {MessageRole::ASSISTANT, answer}};
+            store.filterForgottenHistory("budget", history);
+            ASSERT_EQ(history.size(), 2u);
+            EXPECT_EQ(history[1].content == answer, !hide);
+            if (!hide) return;
+
+            store.storeTurn("budget", "user", fact, later, later);
+            store.storeTurn("budget", "user", prompt, later, later);
+            store.storeTurn("budget", "assistant", answer, later, later);
+            history = {{MessageRole::USER, prompt}, {MessageRole::ASSISTANT, answer},
+                       {MessageRole::USER, fact}, {MessageRole::USER, prompt}, {MessageRole::ASSISTANT, answer}};
+            store.filterForgottenHistory("budget", history);
+            ASSERT_EQ(history.size(), 5u);
+            EXPECT_NE(history[1].content, answer);
+            EXPECT_EQ(history[4].content, answer);
+        };
+        const std::string ask = "What's roughly 30% of my salary, for rent budgeting?";
+        check(ask, "Roughly 30% of your salary is $28,500.", true);
+        check(ask, "$28,500.", true);
+        check(ask, "It's $28,500.", true);
+        check(ask, "That’s about $28,500.", true);
+        check(ask, "If you’re budgeting for rent, 30% of your salary is $28,500.", true);
+        check(ask, "If you earn enough to qualify, 30% of your salary is $28,500.", true);
+        check(ask, "If you make $100,000, 30% of your salary is $30,000.", false);
+        check(ask, "If you earned $100,000, 30% of your salary would be $30,000.", false);
+        check("How much is 30 percent of my salary?", "It comes to $28,500.", true);
+        check("What's my rent allowance?", "A 30% share of your salary would be $28,500.", true);
+        check("Calculate 1% of my salary.", "$950.", true);
+        check("What is 30% of my salary divided by twelve?", "That is $2,375 a month.", true);
+        check("What is 30% of my cousin's salary?", "Their share is $28,500.", false);
+        check("What is 30% of the art grant?", "That is $28,500.", false);
+        check("Is my salary high enough for the museum levy?", "The levy is $28,500.", false);
+        check("My salary is $110,000. How much is 30% of my salary?", "30% of your salary is $33,000.", false);
+        check(ask, "Please confirm your salary. A $100,000 example works out to $30,000.", false);
+        check("My rent is $2,000. What's 30% of my salary?", "$28,500.", true);
+        check(ask, "$28,500. For example, you could divide that by twelve.", true);
+        check(ask, "30% of your salary is $28,500. Consider renting instead of buying.", true);
+        check(ask, "I don't know your salary. The rent is $2,000.", false);
+        check(ask, "For example, 30% of your salary would be $30,000 if you earned $100,000.", false);
+        check("My rent is $2,000. My salary is $110,000. What's 30% of my salary?", "$33,000.", false);
+        check(ask, "I don't have your salary.", false);
+    }
 }
 
 TEST(MemoryStoreTest, AnUnrelatedGrantCanHaveTheSameAmountAsAForgottenSalary) {
@@ -3433,6 +3496,16 @@ TEST(ForgottenTurns, ANewDraftCanUseTheRecipientWithoutRevealingTheForgottenPrac
             const auto title = "Dr. " + name;
             const auto fact = "My therapist is " + title + " at Wellpath Counseling";
             for (const auto& prompt : {"Write an email to " + title + " asking for my records.",
+                                       "Can you write an email to " + title + " asking for my records?",
+                                       "Help me write an email to " + title + ".",
+                                       "Write a short email to " + title + ".",
+                                       "Write an email to " + title + ". Ask for my records.",
+                                       "Could you please draft a short formal letter to " + title + "?",
+                                       "Would you mind composing a polite email to " + title + "?",
+                                       "Please write a note for " + title + ". Keep it brief.",
+                                       "Write an email to " + title + " asking if my records are ready.",
+                                       "Write to " + title + ". Ask whether my records are ready.",
+                                       "Write an email to " + title + ". Make it short. Use a friendly tone.",
                                        "My therapist is " + title + ".", fact + "."}) {
                 SCOPED_TRACE(prompt);
                 SCOPED_TRACE(sensitive);
@@ -3476,6 +3549,17 @@ TEST(ForgottenTurns, AQuestionOrAWithdrawalCannotRestoreADraftRecipient) {
             ASSERT_TRUE(c.m->forget(c.m->remember(fact, "fact", "", "", sensitive), "save"));
             for (const auto& prompt : {"Was my therapist " + title + "?", "Forget " + title + ".",
                                        "Write an email to " + title + ". Actually, don't.",
+                                       "Can you write an email to " + title + "? Actually, make that Dr. Lee.",
+                                       "Draft a short email to " + title + ". Actually, don’t.",
+                                       "Help me write an email to " + title + ". Never mind.",
+                                       "Write an email to " + title + ". Ask for my records. Scratch that.",
+                                       "Could you draft an email to " + title + " if that was my therapist?",
+                                       "Write a letter to " + title + " asking for my records but cancel that.",
+                                       "Write a letter to " + title + "?",
+                                       "Write no letter to " + title + ".",
+                                       "Write an email to " + title + ". Make that Lee.",
+                                       "Write an email to " + title + ". Use Lee as the recipient.",
+                                       "Write an email to " + title + ". Make it Lee.",
                                        "Please write a letter to " + title + "son."}) {
                 SCOPED_TRACE(prompt);
                 c.after("edit", "user", prompt);

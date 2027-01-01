@@ -2061,6 +2061,8 @@ private:
         Stems question;  // only the final question in an assistant turn
         std::string askedAbout;  // subject of a direct question in this chat
         bool userQuestion = false;
+        bool salaryShare = false;
+        std::string salaryBasis;  // Input in this question, only for this history check.
         Stems providers;
         Stems explicitTargets;  // only subjects of a request to forget
 
@@ -2085,12 +2087,56 @@ private:
         return named;
     }
 
+    static bool salaryShare(const std::string& text, bool asked) {
+        static const std::regex share = detail::longTextRegex(
+            R"(\b\d{1,3}(?:\.\d{1,3})?\s*(?:%|percent)\s+(?:share\s+)?of\s+(my|your)\s+)"
+            R"((?:(?:annual|yearly|monthly|gross|net)\s+)?salary\b)", std::regex::icase);
+        std::smatch match;
+        return std::regex_search(text, match, share) && detail::lowerAscii(match.str(1)) == (asked ? "my" : "your");
+    }
+
+    // "30% of your salary is $28,500" reveals the salary without printing
+    // it. The percentage and the answer may be in adjacent turns. Require
+    // the personal subject and a price, not just a matching number.
+    bool statesSalaryShare(const Fact& fact, const ConversationTurn& turn, const TurnText& text,
+                           const ConversationTurn* request) {
+        if (!text.assistant || !fact.subject.count("sala") || turn.content.find_first_of("$£€") == std::string::npos)
+            return false;
+        static const std::regex result = detail::longTextRegex(R"((?:\$|£|€)[ \t]*\d)");
+        static const std::regex direct = detail::longTextRegex(
+            R"(^\s*(?:(?:it|that|this)'s\s+|(?:it|that|this|the (?:amount|answer|result)|)"
+            R"(\d+(?:%| percent)(?: of (?:it|that|this))?)\s+)"
+            R"((?:is|was|would be|comes to|works out to)\s+)?(?:(?:roughly|about|approximately)\s+)?)"
+            R"(\**(?:\$|£|€)[ \t]*\d)", std::regex::icase);
+        static const std::regex example = detail::longTextRegex(
+            R"(\b(?:for example|hypothetically)\b|\b(?:assuming|suppose|if)\s+(?:you\s+(?:earn|earned|make|made)|)"
+            R"(your\s+salary\s+(?:were|was|is))\s+(?:(?:about|roughly)\s+)?$)", std::regex::icase);
+        const auto before = request ? read(*request) : neighbour(turn, false);
+        const bool asked = before && !before->assistant && before->salaryShare && namesSubject(fact, before->all);
+        const bool named = namesSubject(fact, text.all);
+        if (!asked && !named) return false;
+        // A rent payment elsewhere in the question isn't a new salary.
+        if (before && !before->salaryBasis.empty() && privateAmounts(fact, before->salaryBasis).empty() &&
+            !currencyAmounts(before->salaryBasis).count(fact.amount)) return false;
+        for (const auto& part : sentences(straightApostrophes(turn.content))) {
+            std::smatch amount;
+            if (!std::regex_search(part, amount, result)) continue;
+            // A separate example or suggestion after the result cannot undo
+            // the disclosure. A different price in an explanation isn't a result.
+            if (std::regex_search(part.cbegin(), amount[0].first, example)) continue;
+            if ((named && salaryShare(part, false)) || (asked && std::regex_search(part, direct))) return true;
+        }
+        return false;
+    }
+
     // A calculation can repeat the amount without saying "salary". The
     // question supplies the subject. An unrelated grant for the same amount
     // in another exchange does not identify the forgotten salary.
     bool statesAmount(const Fact& fact, const ConversationTurn& turn, const TurnText& text, const Stems& money,
                       const ConversationTurn* request) {
-        if (money.empty() && (fact.amount.empty() || !currencyAmounts(turn.content).count(fact.amount))) return false;
+        if (money.empty() && (fact.amount.empty() || !currencyAmounts(turn.content).count(fact.amount))) {
+            return statesSalaryShare(fact, turn, text, request);
+        }
         if (namesSubject(fact, text.all)) return true;
         if (!text.assistant) return false;
         const auto before = request ? read(*request) : neighbour(turn, false);
@@ -3173,18 +3219,50 @@ private:
         return PrivateValue{name, role};
     }
 
-    // An instruction to write to a doctor supplies only the recipient.
-    // Exclude questions and corrections such as "Actually, don't."
+    // A writing request supplies just its recipient. A polite request can
+    // end in a question mark. A question about the name supplies nothing.
     static std::optional<std::string> requestedRecipient(const std::string& text) {
         static const std::regex request = detail::longTextRegex(
-            R"(^\s*(?:please\s+)?(?:(?:write|draft|compose|send)\s+(?:(?:an?|the)\s+)?)"
-            R"((?:email|letter|message|note|reply)\s+(?:to|for)|email|message|contact|write\s+to))"
-            R"(\s+(?:dr\.?|doctor)\s+([^\s.,;:?!]{2,64}))"
-            R"((?:[ \t]+(?:asking|requesting|about|for|to)[ \t]+[^.!?;:,\r\n]{1,512})?[.!]?\s*$)",
+            R"(^\s*(?:please\s+)?(?:(can|could|would|will)\s+you\s+(?:please\s+)?)?)"
+            R"((?:help\s+me\s+(?:to\s+)?)?(?:(?:write|draft|compose|send|mind\s+(?:writing|drafting|composing))\s+)"
+            R"((?:me\s+)?(?:(?:an?|the)\s+)?(?:(?!(?:no|not|never|cancel|dont)\b)[a-z-]{1,24}\s+){0,2})"
+            R"((?:e-?mail|letter|message|note|reply)\s+(?:to|for))"
+            R"(|email|message|contact|write\s+to)\s+(?:dr\.?|doctor)\s+([^\s.,;:?!]{2,64})(?=\s|[.!?]|$))",
             std::regex::icase);
         std::smatch m;
-        if (!std::regex_match(text, m, request) || MemoryStore::asksToForget(text)) return std::nullopt;
-        return detail::searchFold(straightApostrophes(m.str(1)));
+        if (!std::regex_search(text, m, request) || MemoryStore::asksToForget(text)) return std::nullopt;
+
+        // Allow directions about the same draft. Decline a change of mind,
+        // a different addressee or a condition anywhere in those directions.
+        // "Ask if my records are ready" describes the email, whereas
+        // "if that was my therapist" makes the request conditional.
+        static const std::regex askIf = detail::longTextRegex(
+            R"(\bask(?:ing)?\s+(?:if|whether)\b)", std::regex::icase);
+        static const std::regex change = detail::longTextRegex(
+            R"(\b(?:no|not|never|don'?t|cancel|stop|skip|scratch|wait|hold|instead|actually|rather|wrong|)"
+            R"(forget|withdraw|retract|ignore|disregard|nevermind|if|unless|whether|dr|doctor|recipient|addressee)\b)",
+            std::regex::icase);
+        static const std::regex subject = detail::longTextRegex(
+            R"(^(?:asking|requesting|about|for|to|regarding|saying|explaining)\s+[^.!?;:,\r\n]{1,512}$)",
+            std::regex::icase);
+        static const std::regex instruction = detail::longTextRegex(
+            R"(^(?:please\s+)?(?:(?:ask|request|mention|keep|include|say|explain|tell)\s+[^.!?;\r\n]{1,512}|)"
+            R"(make\s+it\s+(?:short|brief|polite|formal|friendly|concise)|)"
+            R"(use\s+(?:a\s+)?[a-z-]{1,24}\s+(?:style|tone))$)",
+            std::regex::icase);
+        const auto tail = straightApostrophes(m.suffix().str());
+        if (tail.size() > 2048 || std::regex_search(tail, privateRetraction()) ||
+            std::regex_search(std::regex_replace(tail, askIf, "ask"), change)) return std::nullopt;
+        bool first = true;
+        for (const auto& part : sentences(tail)) {
+            auto line = detail::trimAllSpace(part);
+            if (line.empty()) continue;
+            if (line.back() == '?' && (!first || !m[1].matched)) return std::nullopt;
+            if (line.back() == '.' || line.back() == '!' || line.back() == '?') line.pop_back();
+            if (!line.empty() && !std::regex_match(line, first ? subject : instruction)) return std::nullopt;
+            first = false;
+        }
+        return detail::searchFold(straightApostrophes(m.str(2)));
     }
 
     static bool confirmsProvider(const Fact& fact, const std::string& text, Position here,
@@ -3726,6 +3804,19 @@ private:
         if (hasProviders_) text->providers = providerRoles(turn.content);
         const auto parts = sentences(detail::trimAllSpace(turn.content));
         for (const auto& sentence : parts) add(*text, sentence);
+        if (turn.role == "user" && text->all.count("sala")) {
+            text->salaryShare = salaryShare(turn.content, true);
+            static const std::regex assignment = detail::longTextRegex(
+                R"(\bmy\s+(?:(?:annual|yearly|monthly|gross|net)\s+)?salary\s+(?:is|was|were|of)\s+)",
+                std::regex::icase);
+            std::smatch m;
+            if (std::regex_search(turn.content, m, assignment)) {
+                const auto first = m[0].second;
+                if (std::regex_search(first, turn.content.cend(), m, moneyPattern(),
+                                      std::regex_constants::match_continuous))
+                    text->salaryBasis = m.str();
+            }
+        }
         text->userQuestion = turn.role == "user" && !parts.empty() && questionMark(parts.back());
         const auto quote = !hasQuoted_ ? std::string::npos : turn.content.find('\'');
         if (quote != std::string::npos && turn.content.find('\'', quote + 1) != std::string::npos) {
