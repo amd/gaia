@@ -321,6 +321,126 @@
       "user_text": "my shoe size is 44, don't remember that please",
       "fact": "Shoe size is 44",
       "refused": true
+    },
+    {
+      "user_text": "Don't save my phone number 555-1234.",
+      "fact": "Phone number is 555-1234",
+      "refused": true
+    },
+    {
+      "user_text": "Do not store my home address, 12 Elm Street.",
+      "fact": "Home address is 12 Elm Street",
+      "refused": true
+    },
+    {
+      "user_text": "Please don't keep my reservation code ABC-123.",
+      "fact": "Reservation code is ABC-123",
+      "refused": true
+    },
+    {
+      "user_text": "Never record my license number D1234567.",
+      "fact": "License number is D1234567",
+      "refused": true
+    },
+    {
+      "user_text": "Don't log my card ending 4242.",
+      "fact": "Card ending is 4242",
+      "refused": true
+    },
+    {
+      "user_text": "Don't save that confirmation number ABC123.",
+      "fact": "Confirmation number is ABC123",
+      "refused": true
+    },
+    {
+      "user_text": "Never save my old gym locker code 4242.",
+      "fact": "Locker code is 4242",
+      "refused": true
+    },
+    {
+      "user_text": "Never store my old gym locker code 4242.",
+      "fact": "Locker code is 4242",
+      "refused": true
+    },
+    {
+      "user_text": "Never keep my old gym locker code 4242.",
+      "fact": "Locker code is 4242",
+      "refused": true
+    },
+    {
+      "user_text": "Never record my old gym locker code 4242.",
+      "fact": "Locker code is 4242",
+      "refused": true
+    },
+    {
+      "user_text": "Never log my old gym locker code 4242.",
+      "fact": "Locker code is 4242",
+      "refused": true
+    },
+    {
+      "user_text": "Never remember my old gym locker code 4242.",
+      "fact": "Locker code is 4242",
+      "refused": true
+    },
+    {
+      "user_text": "I can never remember my phone number 555-1234.",
+      "fact": "Phone number is 555-1234",
+      "refused": false
+    },
+    {
+      "user_text": "Don't save my changes.",
+      "fact": "The theme changes at midnight",
+      "refused": false
+    },
+    {
+      "user_text": "Don't save that draft.",
+      "fact": "The draft launch date is Friday",
+      "refused": false
+    },
+    {
+      "user_text": "Don't save the file yet.",
+      "fact": "The report file is report.docx",
+      "refused": false
+    },
+    {
+      "user_text": "Don't save my new changes.",
+      "fact": "The theme changes at midnight",
+      "refused": false
+    },
+    {
+      "user_text": "Don't save my edited file yet.",
+      "fact": "Report file is report.docx",
+      "refused": false
+    },
+    {
+      "user_text": "Don't save the current draft.",
+      "fact": "Draft launch date is Friday",
+      "refused": false
+    },
+    {
+      "user_text": "Don't save my backup file.",
+      "fact": "Report file is report.docx",
+      "refused": false
+    },
+    {
+      "user_text": "My phone number is 555-1234. Never save my number.",
+      "fact": "Phone number is 555-1234",
+      "refused": true
+    },
+    {
+      "user_text": "My email is sam@example.com. Never log my email.",
+      "fact": "Email is sam@example.com",
+      "refused": true
+    },
+    {
+      "user_text": "My salary is 90k. Never save it.",
+      "fact": "Salary is 90k",
+      "refused": true
+    },
+    {
+      "user_text": "Never memorize my old gym locker code 4242.",
+      "fact": "Locker code is 4242",
+      "refused": true
     }
   ],
   "model_markup": [

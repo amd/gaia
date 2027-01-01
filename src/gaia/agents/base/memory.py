@@ -1134,19 +1134,30 @@ def _is_material(part: str, start: int) -> bool:
 
 
 _DECLINED_OBJECT = r"(?:it|that|this|them|those|these|that\s+one)"
+#: File-work nouns that must stay out of the memory-detail matcher when they are
+#: the thing being saved. The lookahead allows up to two modifier words between
+#: the determiner and the noun ("my edited file"), but no farther, so "my phone
+#: number in the file" still reads as declining the phone number.
+_DECLINED_FILE_WORK = (
+    r"(?:file|files|draft|drafts|change|changes|edit|edits|document|documents|"
+    r"folder|folders|directory|directories|path|paths)\b"
+)
 #: Where a decline must end, so "leave it out of the recipe" is not one.
 _DECLINE_END = (
     r"(?:\s+(?:of|from|in|to)\s+(?:(?:your|my|the)\s+)?memory)?"
     r"(?=\W*$|\s*[.!?,;:)\n]|\s+(?:and|but|please|thanks|thank|ok|okay|though)\b)"
 )
 #: The user telling the agent not to keep something: "leave it out",
-#: "don't save that", "do not remember my address". The object must be a
-#: pronoun, except after remember/memorize, so "don't save the file" is file work.
+#: "don't save that", "do not remember my address". Pronoun objects work after
+#: every verb; save verbs also accept a determiner plus a detail noun, while
+#: file-work objects such as "my changes" and "that draft" stay excluded.
 _DECLINE = re.compile(
     r"\b(?:"
     rf"(?:leave|keep)\s+{_DECLINED_OBJECT}\s+out{_DECLINE_END}"
-    r"|(?:don'?t|do\s+not|no\s+need\s+to)\s+(?:please\s+)?(?:ever\s+)?(?:"
-    rf"(?:save|store|keep|record|log)\s+(?:any\s+of\s+)?{_DECLINED_OBJECT}{_DECLINE_END}"
+    r"|(?:don'?t|do\s+not|never|no\s+need\s+to)\s+(?:please\s+)?(?:ever\s+)?(?:"
+    rf"(?:save|store|keep|record|log)\s+(?:any\s+of\s+)?(?:"
+    rf"{_DECLINED_OBJECT}{_DECLINE_END}"
+    rf"|(?:my|your|the|this|that|these|those|a|an)\s+(?!(?:[\w'-]+\s+){{0,2}}{_DECLINED_FILE_WORK}))"
     rf"|(?:remember|memori[sz]e)\s+(?:{_DECLINED_OBJECT}|my|the|any)\b))",
     re.IGNORECASE,
 )
@@ -1167,7 +1178,25 @@ _DECLINE_CLAUSE_BREAK = re.compile(
 )
 #: Stems of the request words themselves, which say nothing about the detail.
 _DECLINE_NOISE_STEMS = frozenset(
-    {"reme", "memo", "save", "stor", "keep", "reco", "leav", "out", "plea", "actu"}
+    {
+        "reme",
+        "memo",
+        "save",
+        "stor",
+        "keep",
+        "reco",
+        "leav",
+        "out",
+        "plea",
+        "actu",
+        "neve",
+        "don'",
+        "log",
+        "ever",
+        "need",
+        "thos",
+        "thes",
+    }
 )
 
 

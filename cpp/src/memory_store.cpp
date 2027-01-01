@@ -2435,7 +2435,8 @@ std::vector<std::string> ownWords(const std::string& text) {
 // Python's _detail_stems: content stems less the words of a memory request or decline.
 std::set<std::string> detailStems(const std::string& text) {
     std::set<std::string> stems = contentStems(text);
-    for (const char* noise : {"reme", "memo", "save", "stor", "keep", "reco", "leav", "out", "plea", "actu"}) {
+    for (const char* noise : {"reme", "memo", "save", "stor", "keep", "reco", "leav", "out", "plea", "actu",
+                             "neve", "don'", "log", "ever", "need", "thos", "thes"}) {
         stems.erase(noise);
     }
     return stems;
@@ -2445,15 +2446,21 @@ std::set<std::string> detailStems(const std::string& text) {
 // One range per decline: its own clause, or the clause before when its own holds nothing else.
 std::vector<std::pair<size_t, size_t>> declinedSpans(const std::string& part) {
     static const std::regex clauseBreak(R"([.!?]+(?=\s|$)|[;,\n]+|\b(?:and|but)\b)", std::regex::icase);
-    // The object is a pronoun, except after remember/memorize, so "don't save the file" is file work.
+    // Pronoun objects work after every verb. Save verbs also accept a determiner
+    // plus a detail noun, while file-work objects such as "my changes" stay excluded.
     static const std::regex decline = [] {
         const std::string object = R"((?:it|that|this|them|those|these|that\s+one))";
         const std::string finish =
             R"((?:\s+(?:of|from|in|to)\s+(?:(?:your|my|the)\s+)?memory)?)"
             R"((?=\W*$|\s*[.!?,;:)\n]|\s+(?:and|but|please|thanks|thank|ok|okay|though)\b))";
+        const std::string saveObject =
+            R"((?:)" + object + finish +
+            R"(|(?:my|your|the|this|that|these|those|a|an)\s+)"
+            R"((?!(?:[\w'-]+\s+){0,2}(?:file|files|draft|drafts|change|changes|edit|edits|document|documents|)"
+            R"(folder|folders|directory|directories|path|paths)\b)))";
         return std::regex(R"(\b(?:(?:leave|keep)\s+)" + object + R"(\s+out)" + finish +
-                              R"(|(?:don'?t|do\s+not|no\s+need\s+to)\s+(?:please\s+)?(?:ever\s+)?(?:)"
-                              R"((?:save|store|keep|record|log)\s+(?:any\s+of\s+)?)" + object + finish +
+                              R"(|(?:don'?t|do\s+not|never|no\s+need\s+to)\s+(?:please\s+)?(?:ever\s+)?(?:)"
+                              R"((?:save|store|keep|record|log)\s+(?:any\s+of\s+)?)" + saveObject +
                               R"(|(?:remember|memori[sz]e)\s+(?:)" + object + R"(|my|the|any)\b)))",
                           std::regex::icase);
     }();
