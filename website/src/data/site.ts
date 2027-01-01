@@ -213,7 +213,7 @@ export const YOUR_PC = {
     {
       pc: '64 or 128 GB of RAM, with a large integrated GPU such as Ryzen™ AI Max',
       model: 'Qwen4 35B',
-      mode: 'Full: everything, including mail, calendar and helper agents',
+      mode: 'Full: everything, including helper agents',
       download: 'About 44 GB',
       good: 'Cleaning up spreadsheets, fixing code, working through long documents, and building simple websites like the ones in the videos. For long office jobs, such as a full workbook or slide deck, use a cloud model.',
     },
@@ -254,8 +254,8 @@ export const RECOMMENDED_PC = {
 // What the agent does in both apps, each with the limit that applies to it:
 // Light mode (16 GB of RAM or less, local model) keeps chat, files, code, the
 // shell and the web but not document search; automations deliver to the
-// desktop app, and to Discord once connected; mail, calendar and spreadsheets are withheld on the compact model
-// tier (Gemma E4B, the small Qwen3.5 models).
+// desktop app, and to Discord once connected; making pictures, music and sound
+// effects is withheld on the compact model tier (Gemma E4B, the small Qwen3.5 models).
 export const CAPABILITIES: Bullet[] = [
   {
     title: 'Answers from your documents',
@@ -275,7 +275,7 @@ export const CAPABILITIES: Bullet[] = [
   },
   {
     title: 'More with a larger model',
-    body: 'Mail, calendar and large spreadsheets need a large local model or a cloud model.',
+    body: 'Mail, calendar and large spreadsheets work best with a large local model or a cloud model.',
   },
   {
     title: 'Shows its work',

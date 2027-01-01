@@ -301,7 +301,7 @@ Start with \`gaiacpp\`. Download it from ${REPO_URL}/releases (\`gaiacpp-windows
 - One headless run: \`gaiacpp -p "<prompt>" --output-format json\` answers on stdout and exits 0 or 1, for scripts and CI. \`gaiacpp -p\` runs fully unattended with full access by default: it uses every tool and reaches any file you can, without asking and without any switch or variable. Switches only narrow it (\`--accept-edits\`, \`--disallowed-tools\`, \`--allowed-tools\`, \`--no-web\`, \`--no-skills\`, \`--no-memory\`, \`--allow-dir\`, \`--max-steps\`, \`--max-turn-seconds\`); \`--accept-edits\` allows only file edits in the working folder. \`gaiacpp --mcp\` refuses them unless started with \`--dangerously-skip-permissions\`.
 - MCP: \`gaiacpp --mcp --cwd <folder>\` gives another agent GAIA's tools over stdio, confined to that folder, with no model of its own.
 - C++ library: a C++17 framework added to a CMake project with FetchContent. The docs examples track the main branch; pin \`GIT_TAG\` to a release tag for production.
-- The Python agent, for an app whose own interface answers approval prompts, or that needs a tool only the Python agent has: \`npx @amd-gaia/gaia serve\`, or \`startSidecar\` from the \`@amd-gaia/gaia\` package, runs it as an HTTP service on \`127.0.0.1\` (port 8141 by default) behind a bearer token created at each start; a tool call that needs approval arrives as an event the app answers. Needs Node 18 or newer, and has no arm64 Linux or arm64 Windows build. The Python agent also has \`gaia api start\` (OpenAI-compatible, from a source install, refuses tools that need approval), \`gaia -p\` and the \`gaia mcp start\` HTTP bridge.
+- HTTP sidecar, for an app whose own interface answers approval prompts: \`npx @amd-gaia/gaia serve\`, or \`startSidecar\` from the \`@amd-gaia/gaia\` package, runs GAIA as an HTTP service on \`127.0.0.1\` (port 8141 by default) behind a bearer token created at each start; a tool call that needs approval arrives as an event the app answers. Needs Node 18 or newer, and has no arm64 Linux or arm64 Windows build. The Python package also has \`gaia api start\` (OpenAI-compatible, from a source install, refuses tools that need approval) and the \`gaia mcp start\` HTTP bridge.
 - Python SDK: subclass \`Agent\` in your own process, as above.
 
 ### How GAIA releases
@@ -432,7 +432,7 @@ ${MODELS.map((m) => `- ${m.name}. ${tip(m.tip.rows)}`).join('\n')}`,
 | --- | --- | --- |
 ${HARDER.map((h) => `| ${h.work} | ${h.qwen4} | ${h.deepseek} |`).join('\n')}
 
-The two coding figures come from different task sets, so they do not compare.
+The two columns come from different versions of each task set, so they are a guide, not a head-to-head comparison.
 
 ${HARDER.flatMap((h) => [`- ${h.work}, Qwen4. ${tip(h.qwen4Tip.rows)}`, `- ${h.work}, DeepSeek. ${tip(h.deepseekTip.rows)}`]).join('\n')}`,
     `## Terminal-Bench\n\n${TERMINAL_BENCH.value} ${TERMINAL_BENCH.label}. ${tip(TERMINAL_BENCH.tip.rows)}`,

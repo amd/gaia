@@ -57,7 +57,7 @@ Setup picks a model that fits your memory and turns on the parts of GAIA that mo
 |---|---|---|---|---|
 | 8 or 16 GB of RAM | Qwen3.5 2B | Light: chat, files and the web | About 2.5 GB | Summarizing a short report, finding facts on a web page, and simple questions about a small sales file. It passed about one in three of our everyday test runs, so check its answers. It is too small for coding and large spreadsheets. |
 | 32 GB of RAM | Gemma 4 E4B | Balanced: adds document search, reading pictures, memory and skills | About 6 GB | Answering questions from your documents, including long ones, looking things up on the web, and reading text in pictures. |
-| 64 or 128 GB of RAM, with a large integrated GPU such as Ryzen AI Max | Qwen4 35B | Full: everything, including mail, calendar and helper agents | About 44 GB | Cleaning up spreadsheets, fixing code, working through long documents, and building simple websites like the ones in the videos. For long office jobs, such as a full workbook or slide deck, use a cloud model. |
+| 64 or 128 GB of RAM, with a large integrated GPU such as Ryzen AI Max | Qwen4 35B | Full: everything, including helper agents | About 44 GB | Cleaning up spreadsheets, fixing code, working through long documents, and building simple websites like the ones in the videos. For long office jobs, such as a full workbook or slide deck, use a cloud model. |
 
 In tests of 30 everyday tasks, run five times each, GAIA with Qwen4 35B on a PC passed 147 of 150 runs. [See every result](https://amd-gaia.ai/results), including smaller and cloud models.
 
@@ -83,7 +83,7 @@ You can start on the PC you have. If you are choosing one for local AI, look for
 - **Works on your files and code:** reads, edits and runs commands in the folders you allow
 - **Looks things up on the web:** searches and reads pages, with no search key
 - **Works while you are away:** reminders, alerts and scheduled summaries, in the desktop app and on Discord ([guide](https://amd-gaia.ai/docs/guides/automations))
-- **Mail and calendar:** Gmail or Outlook, with a large local model or a cloud model ([guide](https://amd-gaia.ai/docs/guides/email))
+- **Mail and calendar:** Gmail or Outlook, best with a large local model or a cloud model ([guide](https://amd-gaia.ai/docs/guides/email))
 - **Voice and pictures:** talk to it, transcribe recordings (switch this on in Settings with 32 GB of RAM or less), or create images with a larger model ([guide](https://amd-gaia.ai/docs/guides/talk))
 - **Learns new tasks:** add a skill, or write one in a `SKILL.md` with no code ([guide](https://amd-gaia.ai/docs/guides/starter-skills))
 - **Connects to other tools:** any MCP server ([guide](https://amd-gaia.ai/docs/integrations/mcp))
