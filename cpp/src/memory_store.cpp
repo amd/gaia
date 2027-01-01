@@ -1730,12 +1730,16 @@ private:
             R"(correction|sorry|no|wait)\s*[:,]?\s+)",
             std::regex::icase);
         static const std::regex owner(R"(^(?:the\s+)?user's\s+)");
+        static const std::regex earnings(R"(^(?:(?:the\s+)?user\s+earns|i\s+(?:now|currently|actually)\s+earn)\s+)");
+        static const std::regex deniesEarnings(R"(^i\s+(?:do\s+not|don't|no\s+longer)\s+earn\s+)");
         static const std::regex negative(R"(\b(is|are)n't\s+)");
         auto words = std::regex_replace(straightApostrophes(text), moneyPattern(), "#");
         words = std::regex_replace(detail::trimAllSpace(words), lead, "");
         words = detail::lowerAscii(detail::trimAllSpace(std::regex_replace(words, savePrefix(), "")));
         if (!words.empty() && (words.back() == '.' || words.back() == '!')) words.pop_back();
         words = std::regex_replace(words, negative, "$1 not ");
+        words = std::regex_replace(words, earnings, "i earn ");
+        words = std::regex_replace(words, deniesEarnings, "i earn not ");
         return std::regex_replace(words, owner, "my ");
     }
 
@@ -1756,11 +1760,16 @@ private:
         if (words == fact.statement) return true;
         // Keep the owner and the full assertion up to the value. "My salary
         // is now ..." still states it, but "is not" and "my coworker's" do
-        // not. When a period was already specified, don't change it.
-        if (fact.statement.empty() || fact.statement.back() != '#') return false;
-        const auto value = fact.statement.size() - 1;
+        // not. Only a known pay period may be omitted or reworded. Don't
+        // drop other qualifications such as "after tax".
+        const auto value = fact.statement.find('#');
+        if (value == std::string::npos) return false;
         if (words.compare(0, value, fact.statement, 0, value) != 0) return false;
-        return std::regex_match(words.cbegin() + value, words.cend(), amountEnding());
+        if (value + 1 != fact.statement.size() &&
+            !std::regex_match(fact.statement.cbegin() + value, fact.statement.cend(), amountPeriodPattern()))
+            return false;
+        return std::regex_match(words.cbegin() + value, words.cend(), amountEnding()) &&
+               !changedAmountPeriod(fact, words);
     }
 
     static const std::regex& amountJoin() {
@@ -1795,13 +1804,25 @@ private:
         return otherFact(amountStatement(first)) && restatesAmountClause(fact, second);
     }
 
-    // Compare explicit pay periods, including "per year" and "annually".
-    static std::string amountPeriod(const std::string& words) {
+    static const std::regex& amountPeriodPattern() {
         static const std::regex period = detail::longTextRegex(
             R"(#\s+(?:(?:a|per)\s+(month|year)|(monthly|yearly|annually))\b)");
+        return period;
+    }
+
+    static std::string amountPeriod(const std::string& words) {
         std::smatch match;
-        if (!std::regex_search(words, match, period)) return {};
+        if (!std::regex_search(words, match, amountPeriodPattern())) return {};
         return match[1] == "month" || match[2] == "monthly" ? "month" : "year";
+    }
+
+    // An explicit change from a month to a year (or vice versa) revises
+    // the amount. "Per year" and "annually" are equivalent.
+    static bool changedAmountPeriod(const Fact& fact, const std::string& words) {
+        const auto before = amountPeriod(fact.statement);
+        if (before.empty()) return false;
+        const auto after = amountPeriod(words);
+        return !after.empty() && before != after;
     }
 
     // A comparison, a goal or a question about a purchase can mention both
@@ -1813,13 +1834,28 @@ private:
             std::regex::icase);
         if (std::regex_search(part, withdrawal)) return true;
         static const std::regex denial = detail::longTextRegex(
-            R"(^\s*(?:it|that|this)\s+(?:is|was)\s+not\s+(?:my|our)\s+)", std::regex::icase);
+            R"(^\s*(?:it|that|this)(?:\s+(?:is|was)|'s)\s+not\s+(?:my|our)\s+(.{1,96}?))"
+            R"((?:\s+anymore)?)",
+            std::regex::icase);
         const auto words = amountStatement(part);
-        if (std::regex_search(words, denial) && !asks(part) && namesSubject(fact, comparedStems(words))) return true;
         const auto value = fact.statement.find('#');
         if (value == std::string::npos || value == 0) return false;
+        std::smatch denied, saved;
+        if (std::regex_match(words, denied, denial) && !asks(part)) {
+            // "That isn't my salary" can retract an annual salary without
+            // repeating the period. "My brother's salary" is a different subject.
+            if (!std::regex_search(fact.statement, saved, privateAssignment())) return false;
+            const auto subject = saved.str(1);
+            const auto deniedSubject = denied.str(1);
+            if (deniedSubject == subject) return true;
+            if (deniedSubject.compare(0, subject.size(), subject) != 0) return false;
+            const auto period = "#" + deniedSubject.substr(subject.size());
+            return std::regex_match(period, amountPeriodPattern()) && !changedAmountPeriod(fact, period);
+        }
         if (words.compare(0, value, fact.statement, 0, value) != 0) return false;
         const auto start = words.cbegin() + value;
+        static const std::regex deniesValue(R"(not (?:that|this|it)(?: (?:much|amount))?)");
+        if (std::regex_match(start, words.cend(), deniesValue)) return true;
         static const std::regex assigned(R"(^(?:(?:now|currently|actually)\s+)?(?:(not|no longer)\s+)?#)");
         std::smatch assignment;
         if (!std::regex_search(start, words.cend(), assignment, assigned)) return false;
@@ -1831,9 +1867,7 @@ private:
         std::smatch amount;
         if (!std::regex_search(part, amount, moneyPattern())) return false;
         if (!currencyAmounts(amount.str()).count(fact.amount)) return !assignment[1].matched;
-        const auto before = amountPeriod(fact.statement);
-        const auto after = amountPeriod(words);
-        const bool changedPeriod = !before.empty() && !after.empty() && before != after;
+        const bool changedPeriod = changedAmountPeriod(fact, words);
         return assignment[1].matched ? !changedPeriod : changedPeriod;
     }
 

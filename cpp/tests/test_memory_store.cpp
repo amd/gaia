@@ -1084,15 +1084,14 @@ TEST(MemoryStoreTest, GivingTheSameAmountAgainCanIncludeARequestOrTimePeriod) {
 
 TEST(MemoryStoreTest, ARepeatedAmountBelongsToItsOwnClauseAndOnlyRestoresNewReplies) {
     const auto check = [](const std::string& saved, const std::string& prompt, bool restated,
-                          const std::string& period = "") {
+                          const std::string& question = "What is my salary?",
+                          const std::string& answer = "Your salary is $95,000.") {
         SCOPED_TRACE(saved);
         SCOPED_TRACE(prompt);
         MemoryStore store(":memory:");
         const auto now = std::chrono::system_clock::now();
         const auto before = now - std::chrono::minutes(5);
         const auto after = now + std::chrono::minutes(5);
-        const std::string question = "What is my salary" + period + "?";
-        const std::string answer = "Your salary is $95,000" + period + ".";
         const auto id = store.remember(saved);
         store.storeTurn("a", "user", question, before, before);
         store.storeTurn("a", "assistant", answer, before, before);
@@ -1104,20 +1103,58 @@ TEST(MemoryStoreTest, ARepeatedAmountBelongsToItsOwnClauseAndOnlyRestoresNewRepl
         store.filterForgottenHistory("a", history);
         ASSERT_EQ(history.size(), 4u);
         EXPECT_EQ(history[1].content.find("95,000"), std::string::npos);
+        EXPECT_EQ(history[1].content.find("2,000"), std::string::npos);
         if (restated) {
             EXPECT_EQ(history[2].content, prompt);
             EXPECT_EQ(history[3].content, answer);
         } else {
             EXPECT_EQ(history[3].content.find("95,000"), std::string::npos);
+            EXPECT_EQ(history[3].content.find("2,000"), std::string::npos);
         }
     };
+
+    const std::string rent = "My rent is $2,000 a month.";
+    for (const auto* prompt : {"My rent is $2,000.", "My rent is $2,000 per month.", "My rent is $2,000 monthly."})
+        check(rent, prompt, true, "What is my rent?", "Your rent is $2,000.");
+    check(rent, "My rent is $2,000 a year.", false, "What is my rent?", "Your rent is $2,000.");
+    check(rent, "My friend's rent is $2,000 monthly.", false, "What is my rent?", "Your rent is $2,000.");
+    const std::string salary = "My salary is $95,000 per year.";
+    for (const auto* prompt : {"My salary is $95,000 per year, help me plan a budget.", "My salary is $95,000 a year.",
+                               "My salary is now $95,000 annually.", "My salary is $95,000."})
+        check(salary, prompt, true);
+    for (const auto* prompt : {"My salary is $95,000 monthly.", "My salary is $95,000 a month, help me plan a budget.",
+                               "My salary is not $95,000.", "My salary is $95,000 per year?"})
+        check(salary, prompt, false);
+    check("User earns $95,000.", "I earn $95,000.", true, "What do I earn?", "You earn $95,000.");
+    check("The user earns $95,000 annually.", "I earn $95,000 a year.", true, "What do I earn?", "You earn $95,000.");
+    check("User earns $95,000.", "My brother earns $95,000.", false, "What do I earn?", "You earn $95,000.");
+    check("User earns $95,000.", "I earn $95,000. I earn $96,000.", false, "What do I earn?", "You earn $95,000.");
+    check("My salary is $95,000 after tax.", "My salary is $95,000.", false);
+    check(salary, "My salary is $95,000. That isn’t my salary.", false);
+    check(salary, "My salary is $95,000. That’s not my salary.", false);
+    check(salary, "My salary is $95,000. That isn't my salary anymore.", false);
+    check(salary, "My salary is $95,000. That isn't my salary per year.", false);
+    check(salary, "My salary is $95,000. That isn't my salary annually.", false);
+    check(salary, "My salary is $95,000. That isn't my salary a month.", true);
+    check(salary, "My salary is $95,000. That isn't my brother's salary per year.", true);
+    check(salary, "My salary is $95,000. That isn't my rent.", true);
+    check(salary, "My salary is $95,000. That isn’t my brother’s salary.", true);
+    check(salary, "My salary is $95,000. That isn't my coworker's salary.", true);
+    check(salary, "My salary is $95,000. That's not my base salary.", true);
+    for (const auto* prompt : {"I earn $95,000. Actually, I don’t earn $95,000.",
+                               "I earn $95,000. I do not earn $95,000.", "I earn $95,000. I no longer earn $95,000.",
+                               "I earn $95,000. I now earn $96,000.", "I earn $95,000. I don't earn that much."})
+        check("User earns $95,000.", prompt, false, "What do I earn?", "You earn $95,000.");
+    for (const auto* prompt : {"I earn $95,000. I don't earn $96,000.", "I earn $95,000. My brother earns $96,000.",
+                               "I now earn $95,000.", "I currently earn $95,000."})
+        check("User earns $95,000.", prompt, true, "What do I earn?", "You earn $95,000.");
 
     check("The user's salary is $95,000.", "Hello, my salary is $95000.", true);
     check("User’s salary is $95,000.", "So, my salary is $95,000.", true);
     check("My salary is $95,000 per year.", "My salary is $95,000 per year. My salary is $95,000 annually.",
-          true, " per year");
+          true, "What is my salary per year?", "Your salary is $95,000 per year.");
     check("My salary is $95,000 per month.", "My salary is $95,000 per month. My salary is $95,000 per year.",
-          false, " per month");
+          false, "What is my salary per month?", "Your salary is $95,000 per month.");
     for (const auto* prompt : {"My salary is $95,000.",
                                "Hi, my salary is $95,000.",
                                "My salary is $95,000 and my rent is $2,000.",
