@@ -13,7 +13,7 @@ import threading
 import time
 from collections import deque
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, List, Optional
 
 from gaia.chat.prompts import Prompts
@@ -1632,20 +1632,6 @@ class SimpleChat:
         return self._sdk.get_formatted_history()
 
 
-_SESSION_OVERRIDE_KEYS = frozenset(
-    {
-        "model",
-        "max_tokens",
-        "system_prompt",
-        "max_history_length",
-        "show_stats",
-        "logging_level",
-        "use_claude",
-        "assistant_name",
-    }
-)
-
-
 class AgentSession:
     """
     Session-based chat interface for managing multiple separate conversations.
@@ -1686,49 +1672,18 @@ class AgentSession:
         Args:
             session_id: Unique identifier for the session
             config: Optional configuration (uses default if not provided)
-            **config_kwargs: Configuration parameters to override
+            **config_kwargs: AgentConfig fields that override the default config
 
         Returns:
             AgentSDK instance for the session
         """
-        unknown = sorted(set(config_kwargs) - _SESSION_OVERRIDE_KEYS)
-        if unknown:
-            raise TypeError(
-                f"create_session() got unexpected keyword argument(s): "
-                f"{', '.join(unknown)}. Allowed: "
-                f"{', '.join(sorted(_SESSION_OVERRIDE_KEYS))}."
-            )
         if config is not None and config_kwargs:
             raise TypeError(
                 "create_session() takes either config or keyword overrides, "
                 f"not both (got config and {', '.join(sorted(config_kwargs))})."
             )
         if config is None:
-            # Create config from defaults with overrides
-            config = AgentConfig(
-                model=config_kwargs.get("model", self.default_config.model),
-                max_tokens=config_kwargs.get(
-                    "max_tokens", self.default_config.max_tokens
-                ),
-                system_prompt=config_kwargs.get(
-                    "system_prompt", self.default_config.system_prompt
-                ),
-                max_history_length=config_kwargs.get(
-                    "max_history_length", self.default_config.max_history_length
-                ),
-                show_stats=config_kwargs.get(
-                    "show_stats", self.default_config.show_stats
-                ),
-                logging_level=config_kwargs.get(
-                    "logging_level", self.default_config.logging_level
-                ),
-                use_claude=config_kwargs.get(
-                    "use_claude", self.default_config.use_claude
-                ),
-                assistant_name=config_kwargs.get(
-                    "assistant_name", self.default_config.assistant_name
-                ),
-            )
+            config = replace(self.default_config, **config_kwargs)
 
         session = AgentSDK(config)
         self.sessions[session_id] = session
