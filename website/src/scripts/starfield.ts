@@ -29,6 +29,13 @@ export interface MotionEventDetail {
   paused: boolean;
 }
 
+/** Dispatched on `document` to push the field: held while `on`, or one `kick`. */
+export const THRUST = 'gaia-thrust';
+export interface ThrustEventDetail {
+  on: boolean;
+  kick?: boolean;
+}
+
 export const CRUISE = 0.2; // speed at rest
 export const WARP = 8; // the speed a visit starts at
 export const ARRIVE_S = 3.3; // seconds to brake from WARP to CRUISE
@@ -229,6 +236,7 @@ export function mountStarField(canvas: HTMLCanvasElement, opts: StarFieldOptions
   elapsed = moving() ? 0 : ARRIVE_S;
   mounted = true;
   let boost = 0;
+  let thrusting = false;
   let lastScroll = scrollY;
   let last = performance.now();
   let raf = 0;
@@ -340,7 +348,8 @@ export function mountStarField(canvas: HTMLCanvasElement, opts: StarFieldOptions
   const draw = (dt: number, now: number) => {
     if (moving()) {
       elapsed = Math.min(ARRIVE_S, elapsed + dt);
-      boost *= Math.exp(-dt * 2.2);
+      if (thrusting) boost += (1.6 - boost) * Math.min(1, dt * 3);
+      else boost *= Math.exp(-dt * 2.2);
       vx += (tx - vx) * Math.min(1, dt * 0.7);
       vy += (ty - vy) * Math.min(1, dt * 0.7);
     }
@@ -537,6 +546,11 @@ export function mountStarField(canvas: HTMLCanvasElement, opts: StarFieldOptions
     tx = W / 2 + (e.clientX - W / 2) * STEER;
     ty = H * 0.44 + (e.clientY - H / 2) * STEER;
   };
+  const onThrust = (e: Event) => {
+    const { on, kick } = (e as CustomEvent<ThrustEventDetail>).detail;
+    thrusting = on;
+    if (kick) boost = 6;
+  };
   // Hidden tabs stop rAF anyway; resuming without this would replay the gap
   // as one long frame, which the dt clamp then turns into a visible stall.
   const onVisible = () => {
@@ -557,6 +571,7 @@ export function mountStarField(canvas: HTMLCanvasElement, opts: StarFieldOptions
 
   addEventListener('scroll', onScroll, { passive: true });
   document.addEventListener('gaia-motion', onMotion);
+  document.addEventListener(THRUST, onThrust);
   atlas.addEventListener('load', onAtlas);
   atlas.addEventListener('error', onAtlasError);
   if (!reduce) {
@@ -584,5 +599,6 @@ export function mountStarField(canvas: HTMLCanvasElement, opts: StarFieldOptions
     removeEventListener('pointermove', onMove);
     document.removeEventListener('visibilitychange', onVisible);
     document.removeEventListener('gaia-motion', onMotion);
+    document.removeEventListener(THRUST, onThrust);
   };
 }

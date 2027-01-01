@@ -1,0 +1,45 @@
+---
+// Copyright(C) 2024-2026 Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: MIT
+
+// A card of links, each with an optional command to copy. `wide` lays the
+// links side by side.
+import type { Audience } from '../data/site';
+import CopyButton from './CopyButton.astro';
+
+type Props = Audience & { class?: string; wide?: boolean };
+const { id, title, lede, paths, class: className = '', wide = false } = Astro.props;
+---
+
+<section id={`${id}-card`} aria-labelledby={`${id}-title`} class:list={['g-card min-w-0 scroll-mt-[86px] bg-g-bg2 p-[22px] sm:p-[30px]', className]}>
+  <h3 id={`${id}-title`} class="g-h-card">{title}</h3>
+  <p class="g-body mt-2">{lede}</p>
+
+  <ul class:list={['mt-6 border-t border-g-border', wide ? 'grid gap-x-10 md:grid-cols-3' : 'divide-y divide-g-border']}>
+    {paths.map((p) => (
+      <li class:list={['min-w-0 py-4', !wide && 'last:pb-0', wide && 'md:pb-0']}>
+        <a
+          href={p.href}
+          target="_blank"
+          rel="noopener noreferrer"
+          class="group inline-flex items-baseline gap-2 text-[16px] font-semibold text-g-text transition-colors hover:text-g-accent-text"
+        >
+          {p.title}
+          <span class="text-[13px] text-g-faint transition-colors group-hover:text-g-accent-text" aria-hidden="true">→</span>
+        </a>
+        <p class="g-body mt-1">{p.body}</p>
+        {p.code && (
+          /* Focusable: the command overflows at narrow widths, and a
+             scroll region no keyboard user can reach hides its tail. */
+          <div class="g-cmd-plain mt-3 justify-between gap-2 py-2 pr-2 text-[13px]">
+            <div tabindex="0" role="region" aria-label={`Command: ${p.code}`} data-copy-text class="flex min-w-0 items-center gap-2 overflow-x-auto">
+              <span class="select-none text-g-code-accent" aria-hidden="true">$</span>
+              <code class="whitespace-nowrap bg-transparent p-0">{p.code}</code>
+            </div>
+            <CopyButton text={p.code} what={`the command: ${p.code}`} />
+          </div>
+        )}
+      </li>
+    ))}
+  </ul>
+</section>

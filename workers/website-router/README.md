@@ -92,8 +92,8 @@ Non-GET requests bypass the cache untouched.
 
 ## Markdown for AI agents
 
-The website builds a Markdown copy of two pages, `/index.md` and `/hub.md`. A GET or
-HEAD for `/`, `/hub` or `/hub/` gets that copy when its `Accept` header names
+The website builds a Markdown copy of three pages, `/index.md`, `/results.md` and `/hub.md`. A GET or
+HEAD for `/`, `/results` or `/hub` (with or without a trailing slash) gets that copy when its `Accept` header names
 `text/markdown` with a q-value above 0 and no lower than the one HTML gets
 (from `text/html`, else `text/*`, else `*/*`). Claude Code
 sends `text/markdown, text/html, */*` and gets Markdown; a browser, `*/*` and a
@@ -104,7 +104,7 @@ does the same on Mintlify.
   cached under its own `.md` URL with the query string dropped. The Cache API ignores
   `Vary`, so one key for both forms would hand a browser Markdown.
 - Both forms carry `Vary: Accept`; the Markdown one also carries
-  `Content-Location: /index.md` (or `/hub.md`). Nothing from the request is echoed back.
+  `Content-Location: /index.md` (or `/results.md`, `/hub.md`). Nothing from the request is echoed back.
 - A missing `.md` file is returned as the 404 it is, `no-store`. Deploy the website
   before this Worker so the files exist.
 

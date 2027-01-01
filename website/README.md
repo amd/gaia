@@ -2,7 +2,7 @@
 
 Developer-focused landing page for GAIA - Local AI Agents framework.
 
-Serves `amd-gaia.ai` (the landing page, its downloads, and `/hub`, the published
+Serves `amd-gaia.ai` (the landing page, its downloads, `/results`, how GAIA did in tests, and `/hub`, the published
 skills). `/roadmap` redirects to the docs roadmap and the retired `/hub/<agent>` pages to `/hub` (`public/serve.json`). The `/docs` tab is Mintlify, a
 separate origin — see [Deployment](#deployment) for how the two are stitched
 together.
@@ -63,7 +63,7 @@ The build also writes plain-text files an AI agent can read without parsing HTML
 | URL | What it is |
 | --- | ---------- |
 | `/llms.txt` | A short guide to GAIA in the [llmstxt.org](https://llmstxt.org) format: what it is, what an install changes, how to run, build and embed it, and where the docs are |
-| `/index.md`, `/hub.md` | Markdown copies of the landing page and the skills list |
+| `/index.md`, `/results.md`, `/hub.md` | Markdown copies of the landing page, the test results and the skills list |
 | `/sitemap.xml` | The site's pages; `robots.txt` also points at the docs sitemap |
 
 All of them are rendered by `src/data/agent-docs.ts` from the same data the HTML
@@ -71,9 +71,9 @@ pages use (`src/data/site.ts`, the newest stable release, the published skills),
 they cannot say something the site does not. `agent-docs.test.ts` checks every docs
 link against `docs/docs.json`, and that nothing in the files reads as an instruction
 to install without asking. The `website-router` Worker serves the Markdown copy of
-`/` and `/hub` to a client that asks for `text/markdown`.
+`/`, `/results` and `/hub` to a client that asks for `text/markdown`.
 
-The landing page's "Or ask your own AI agent" block (`AgentPrompt.astro`) is the
+The landing page's "Start with Claude Code or Codex" block (`AgentPrompt.astro`) is the
 one-line prompt a visitor pastes into their agent; it points at `/llms.txt` and the
 custom-agent guide, and asks before running commands.
 
@@ -91,6 +91,7 @@ website/
 │   ├── components/                  # Astro components (Downloads, Header, Footer, …)
 │   ├── data/
 │   │   ├── github.ts                # Build-time GitHub releases (downloads) and npm stats
+│   │   ├── results.ts               # Measured results and the setup behind them
 │   │   └── *.test.ts                # Vitest unit tests
 │   ├── design/
 │   │   ├── global.css               # Owns the @tailwind directives
@@ -120,9 +121,9 @@ those variables to `g-*` Tailwind utilities. Read those files rather than
 trusting a copy — the headlines only:
 
 - **Dark-only**: black `#000000` ground, white type. There is no theme toggle.
-- **Accent**: AMD red `#ED1C24` at display size (`--g-brand`), lifted to
-  `#FF4B51` for text (`--g-accent`) and deepened to `#D3121A` for button fills
-- **Release candidates**: AMD orange `#F26522` (`--g-rc`), and nothing else
+- **Accent**: brass `#D9B77C`, to match the desktop app. Buttons carry dark text
+- **Release candidates**: a paler brass `#E7D1AB` (`--g-rc`), marked by the word RC
+- **Logo**: the pixel robot head, `public/gaia-head.svg`
 - **Font (Display)**: Antonio — headings, buttons, figures, the wordmark
 - **Font (UI)**: Titillium Web, standing in for AMD's Klavika
 - **Font (Code)**: JetBrains Mono

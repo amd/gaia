@@ -386,15 +386,15 @@ describe('pickReleaseCandidate', () => {
     const rc5 = release('v0.25.1-rc5', true, { assets: RC5_ASSETS.map(asset) });
     const rc = pickReleaseCandidate([rc5, release('v0.25.0', false)]);
     expect(rc!.downloads.map((d) => [d.label, d.url.split('/').at(-1)])).toEqual([
-      ['Windows — desktop app, terminal, or both (.exe)', 'gaia-0.25.1-rc.5-win-x64-setup.exe'],
-      ['Windows — desktop app only (.exe)', 'gaia-agent-ui-0.25.1-rc.5-x64-setup.exe'],
-      ['macOS (Apple Silicon) — desktop app (.dmg)', 'gaia-agent-ui-0.25.1-rc.5-arm64.dmg'],
-      ['macOS (Apple Silicon) — terminal app (.pkg)', 'gaia-0.25.1-rc.5-darwin-arm64.pkg'],
-      ['macOS (Intel) — terminal app (.pkg)', 'gaia-0.25.1-rc.5-darwin-x64.pkg'],
-      ['Linux — desktop app (.AppImage)', 'gaia-agent-ui-0.25.1-rc.5-x86_64.AppImage'],
-      ['Debian / Ubuntu — desktop app (.deb)', 'gaia-agent-ui-0.25.1-rc.5-amd64.deb'],
-      ['Debian / Ubuntu — terminal app (.deb)', 'gaia_0.25.1-rc.5_amd64.deb'],
-      ['Fedora / RHEL / SUSE — terminal app (.rpm)', 'gaia-0.25.1-rc.5.x86_64.rpm'],
+      ['Windows: desktop app, terminal, or both (.exe)', 'gaia-0.25.1-rc.5-win-x64-setup.exe'],
+      ['Windows: desktop app only (.exe)', 'gaia-agent-ui-0.25.1-rc.5-x64-setup.exe'],
+      ['macOS (Apple Silicon): desktop app (.dmg)', 'gaia-agent-ui-0.25.1-rc.5-arm64.dmg'],
+      ['macOS (Apple Silicon): terminal app (.pkg)', 'gaia-0.25.1-rc.5-darwin-arm64.pkg'],
+      ['macOS (Intel): terminal app (.pkg)', 'gaia-0.25.1-rc.5-darwin-x64.pkg'],
+      ['Linux: desktop app (.AppImage)', 'gaia-agent-ui-0.25.1-rc.5-x86_64.AppImage'],
+      ['Debian / Ubuntu: desktop app (.deb)', 'gaia-agent-ui-0.25.1-rc.5-amd64.deb'],
+      ['Debian / Ubuntu: terminal app (.deb)', 'gaia_0.25.1-rc.5_amd64.deb'],
+      ['Fedora / RHEL / SUSE: terminal app (.rpm)', 'gaia-0.25.1-rc.5.x86_64.rpm'],
     ]);
   });
 

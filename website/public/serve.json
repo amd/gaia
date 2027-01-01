@@ -22,6 +22,15 @@
       ]
     },
     {
+      "source": "results/index.html",
+      "headers": [
+        {
+          "key": "Link",
+          "value": "</llms.txt>; rel=\"describedby\"; type=\"text/plain\", </results.md>; rel=\"alternate\"; type=\"text/markdown\""
+        }
+      ]
+    },
+    {
       "source": "hub/index.html",
       "headers": [
         {
@@ -36,6 +45,19 @@
         {
           "key": "Link",
           "value": "<https://amd-gaia.ai/>; rel=\"canonical\""
+        },
+        {
+          "key": "X-Content-Type-Options",
+          "value": "nosniff"
+        }
+      ]
+    },
+    {
+      "source": "results.md",
+      "headers": [
+        {
+          "key": "Link",
+          "value": "<https://amd-gaia.ai/results>; rel=\"canonical\""
         },
         {
           "key": "X-Content-Type-Options",

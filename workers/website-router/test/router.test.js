@@ -219,6 +219,14 @@ describe("Markdown for agents that ask for it", () => {
     assert.deepEqual(cache.puts, ["https://amd-gaia.ai/index.md"]);
   });
 
+  for (const path of ["/results", "/results/"]) {
+    it(`serves /results.md for ${path}`, async () => {
+      const res = await md(CLAUDE_CODE, path);
+      assert.equal(calls[0].url, `https://${ORIGIN}/results.md`);
+      assert.equal(res.headers.get("content-location"), "/results.md");
+    });
+  }
+
   for (const path of ["/hub", "/hub/"]) {
     it(`serves /hub.md for ${path}`, async () => {
       const res = await md(CLAUDE_CODE, path);
