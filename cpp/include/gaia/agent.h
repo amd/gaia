@@ -109,6 +109,7 @@ struct ClaimGap {
     };
     std::string text;  // for the user: "I couldn't confirm all of this: ..."
     Kind kind = Kind::Unconfirmed;
+    bool keepInHistory = false;  // Retain a correction the next turn needs to see.
 };
 
 class GAIA_API Agent {

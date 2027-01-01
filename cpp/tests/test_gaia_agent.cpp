@@ -7685,6 +7685,70 @@ TEST(GaiaAgentTest, MemoryOffDoesNotExcuseAnUnconfirmedErase) {
     EXPECT_NE(requests[1].find("Your answer says memory was changed"), std::string::npos);
 }
 
+TEST(GaiaAgentTest, APreferenceClaimDoesNotTurnAnObservationIntoASaveRequest) {
+    const std::string preference = "I prefer diagrams over formulas.";
+    const std::string context = "When you help me with statistics, I prefer diagrams over formulas if possible.";
+    const std::string opposite = "I prefer formulas over diagrams.";
+    const std::string promise = "I can use diagrams. That preference is already saved for future chats.";
+    const std::string warning = "I couldn't verify that it was saved for future chats.";
+    for (const std::string mode : {"missing", "opposite", "matching", "private", "off", "current", "denied",
+                                   "hypothetical", "file", "actual", "unrelated", "recorded", "prior", "repeat"}) {
+        SCOPED_TRACE(mode);
+        Workdir w;
+        bench::MockLlmServer mock;
+        auto options = optionsFor(w);
+        options.memory = true;
+        options.memoryPath = (w.path / "memory.db").u8string();
+        options.memoryOff = std::make_shared<std::atomic<bool>>(mode == "off");
+        options.memoryPrivate = std::make_shared<std::atomic<bool>>(mode == "private");
+        const auto prior = mode == "prior" ? context :
+                           mode == "matching" || mode == "off" || mode == "private" ? preference :
+                           mode == "opposite" ? opposite : "My statistics project is due in May.";
+        {
+            MemoryStore store(options.memoryPath);
+            store.remember(prior, "preference");
+        }
+        std::string request = preference;
+        std::string reply = promise;
+        if (mode == "current") reply = "I will use diagrams in this chat.";
+        if (mode == "denied") reply = "That preference is not saved for future chats.";
+        if (mode == "hypothetical") reply = "If that preference is saved, future chats can use it.";
+        if (mode == "file") {
+            // Keep the separate missing-file check from intervening here.
+            std::ofstream(w.path / "settings.json") << R"({"format":"diagrams"})";
+            reply = "The preference is saved in settings.json.";
+        }
+        if (mode == "recorded" || mode == "prior") {
+            request = context;
+            reply = "Noted. (That preference is already saved, so it'll carry over to future chats too.)";
+        }
+        if (mode == "repeat") reply = "That preference is already saved, so you won't need to repeat it in future chats.";
+        const bool writes = mode == "actual" || mode == "unrelated";
+        if (mode == "actual") mock.pushResponse(toolCallResponse("remember", {{"fact", preference}}));
+        if (mode == "unrelated") mock.pushResponse(toolCallResponse("remember", {{"fact", "My cat is named Penny."}}));
+        mock.pushResponse(answer(reply));
+        auto config = cfgFor(mock);
+        config.nativeToolCalls = NativeToolCalls::Always;
+        GaiaAgent agent(config, options);
+        const auto result = agent.processQuery(request);
+        const auto text = result.value("result", "");
+        const bool unsure = mode == "missing" || mode == "opposite" || mode == "private" ||
+                            mode == "off" || mode == "recorded" || mode == "unrelated" || mode == "repeat";
+        EXPECT_EQ(text.find(reply), 0u) << result.dump();
+        EXPECT_EQ(text.find(warning) != std::string::npos, unsure) << text;
+        if (!unsure) EXPECT_EQ(text, reply);
+        const auto history = agent.history();
+        ASSERT_FALSE(history.empty());
+        EXPECT_EQ(history.back().content, text);
+        EXPECT_EQ(result["tool_calls"], writes ? 1 : 0);
+        EXPECT_EQ(mock.receivedBodies().size(), writes ? 2u : 1u);
+        MemoryStore store(options.memoryPath);
+        const auto facts = store.recall("", "", 10, true);
+        ASSERT_EQ(facts.size(), writes ? 2u : 1u);
+        EXPECT_TRUE(std::any_of(facts.begin(), facts.end(), [&](const auto& f) { return f.content == prior; }));
+    }
+}
+
 TEST(GaiaAgentTest, ADeniedMemoryChangeNeitherRunsTheToolNorAddsACorrection) {
     const std::string memoryOffReply =
         "Noted, your boat is Saltmarsh Wren. To be plain: memory is off for this run, so **nothing was saved**; "

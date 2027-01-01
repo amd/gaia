@@ -12668,6 +12668,47 @@ bool GaiaAgent::wantsCodeEdit() const {
            (namesCodeTarget(request) || task_checks::asksForTestRepair(request));
 }
 
+namespace {
+
+// Stating a preference is not a request to save it. Check a promise of
+// persistence here without asking the model for a write or calling remember.
+bool unverifiedPreference(const std::string& request, const std::string& answer, MemoryStore* memory) {
+    static const std::regex saved = detail::longTextRegex(
+        R"(\b(?:that|this|your|the)\s+(?:[\w-]+\s+){0,2}preferences?\s+)"
+        R"((?:is|are|has\s+been|have\s+been|was|were)\s+(?:(?:already|now)\s+)?(?:saved|stored)\b)",
+        std::regex::icase);
+    static const std::regex durable(
+        R"(\b(?:future|other|new|subsequent)\s+(?:chats?|conversations?|sessions?)\b|\b(?:in|to)\s+(?:my\s+)?memory\b)",
+        std::regex::icase);
+    static const std::regex qualified(
+        R"(\b(?:if|unless|once|would|could|might|not|never|cannot|\w+n't)\b)", std::regex::icase);
+    if (!std::regex_search(answer, durable)) return false;
+    const auto sentences = claimSentences(memoryClaimText(answer));
+    if (std::none_of(sentences.begin(), sentences.end(), [](const std::string& line) {
+            std::smatch claim;
+            return std::regex_search(line, claim, saved) && std::regex_search(line, durable) &&
+                   !std::regex_search(claim.prefix().str(), qualified);
+        })) return false;
+    static const std::regex statement = detail::longTextRegex(
+        R"(\b(?:I\s+prefer|my\s+(?:[\w-]+\s+)?preference\s+is)\s+[^.!?\n]{1,256}(?=[.!?\n]|$))",
+        std::regex::icase);
+    std::smatch preference;
+    if (!std::regex_search(request, preference, statement) || MemoryStore::asksToStore(request)) return false;
+    if (!memory) return true;
+    // A successful write can be about something else. Search can match
+    // just one word. Accept the complete preference or the complete user
+    // statement, including context. This lookup must not count as use.
+    const auto wanted = detail::lowerAscii(preference.str());
+    const auto whole = detail::lowerAscii(request);
+    for (const auto& fact : memory->recall(wanted, "", 10, false, false)) {
+        const auto content = detail::lowerAscii(fact.content);
+        if (content == wanted || content == wanted + "." || content == whole) return false;
+    }
+    return true;
+}
+
+}  // namespace
+
 std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) {
     std::vector<CallSeen> seen;
     for (const auto& c : turnToolCalls()) {
@@ -12740,6 +12781,12 @@ std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) 
         out += (out.empty() ? "" : "\n\n") + std::string("Note from GAIA: this turn also changed ") +
                nameSome(unlisted) + ", which the list of changed files leaves out.";
     }
+    const bool preference = unverifiedPreference(turnRequest(), reviewed,
+                                                 memoryOff() || memoryPrivate() ? nullptr : memory_.get());
+    if (preference) {
+        if (!out.empty()) out += "\n\n";
+        out += "I can use that preference here, but I couldn't verify that it was saved for future chats.";
+    }
     if (!blocked && gaps.empty() && out.empty()) return std::nullopt;
     if (!gaps.empty()) {
         if (!out.empty()) out += "\n\n";
@@ -12762,7 +12809,7 @@ std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) 
         if (!out.empty()) notice += "\n\n" + out;
         return ClaimGap{notice, ClaimGap::Kind::BlockedEdit};
     }
-    return ClaimGap{out, kind};
+    return ClaimGap{out, kind, preference};
 }
 
 std::optional<std::string> GaiaAgent::announcedStepNote(const std::string& answer) {

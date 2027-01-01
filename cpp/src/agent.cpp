@@ -6857,7 +6857,15 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             return notes;
         }
         if (cfg.streaming && !cfg.structuredEvents) console_->printWarning(notes);
-        return answer + "\n\n" + notes;
+        answer += "\n\n" + notes;
+        if (unconfirmed && unconfirmed->keepInHistory && messages.size() > turnStart) {
+            auto& last = messages.back();
+            if (last.role == MessageRole::ASSISTANT && last.toolCalls.empty()) {
+                last.content = answer;
+                last.parts.reset();
+            }
+        }
+        return answer;
     };
     auto keepCheckedAnswer = [&] {
         // A review tool can move or delete an output the earlier answer correctly reported.

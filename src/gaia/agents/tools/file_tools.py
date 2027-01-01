@@ -2767,6 +2767,96 @@ def _read_number(val) -> Optional[float]:
     return -result if negative else result
 
 
+_TOTAL_LABEL = re.compile(
+    r"total:?|(?:grand|reported|audited|overall)\s+total(?:\s*[-:–—].*)?", re.I
+)
+_SUBTOTAL_LABEL = re.compile(r"\bsub[- ]?total(?:$|\s*[-:–—])", re.I)
+
+
+def _check_total_row(
+    rows: List[Dict[str, Any]], columns: List[str], summary: Dict[str, Any]
+) -> Optional[Dict[str, Any]]:
+    """Compare a possible total with its detail without discarding any rows."""
+    if len(rows) < 2 or not columns or not any("sum" in v for v in summary.values()):
+        return None
+
+    # Look only in the row label. A product called "Total Energy" or an
+    # unrelated status column containing "Total" is not a summary line.
+    candidate = None
+    for row in rows:
+        cell = row.get(columns[0])
+        label = str(cell).strip() if cell is not None else ""
+        if not label or label.casefold() == "all":
+            if len(columns) < 2:
+                continue
+            label = str(row.get(columns[1]) or "").strip()
+        if _SUBTOTAL_LABEL.search(label):
+            return {
+                "note": "Subtotals can repeat amounts from multiple rows. Check the groups before adding them."
+            }
+        if _TOTAL_LABEL.fullmatch(label):
+            if candidate is not None:
+                return {
+                    "note": "Multiple possible totals. Check which rows each covers."
+                }
+            candidate = row
+    if candidate is None:
+        return None
+
+    # Compare only complete columns. Blank or uncalculated amounts are
+    # unknown, and the displayed row sample may omit some detail rows.
+    checks = {}
+    for name, info in summary.items():
+        if info.get("count") != len(rows):
+            continue
+        reported = _read_number(candidate[name])
+        if reported is None:
+            continue
+        other = sum(
+            value
+            for row in rows
+            if row is not candidate and (value := _read_number(row[name])) is not None
+        )
+        if not math.isfinite(other) or not math.isfinite(reported - other):
+            continue
+        # Compare the two amounts at the same precision as the reader sees.
+        reported, other = round(reported, 2), round(other, 2)
+        checks[name] = {
+            "reported": reported,
+            "sum_of_other_rows": other,
+            "reported_minus_other_rows": round(reported - other, 2),
+        }
+        # Put the comparison beside the raw sum. Readers that look only
+        # at the column summary otherwise see the double-counted figure.
+        difference = checks[name]["reported_minus_other_rows"]
+        comparison = "The figures agree."
+        if difference:
+            direction = "higher" if difference > 0 else "lower"
+            comparison = f"The reported figure is {abs(difference):,.2f} {direction}."
+        subject = (
+            "the other row adds"
+            if len(rows) == 2
+            else f"the other {len(rows) - 1} rows add"
+        )
+        info["total_note"] = (
+            f"Excluding the possible total, {subject} up to {other:,.2f}. "
+            f"The reported total is {reported:,.2f}. "
+            f"{comparison} The raw sum includes both."
+        )
+        if len(checks) == 5:
+            break
+    if not checks:
+        return None
+    return {
+        "note": (
+            "The raw sums include a possible total. Check its scope and flag any "
+            "difference. Do not add a total to the rows it describes."
+        ),
+        "other_rows": len(rows) - 1,
+        "columns": checks,
+    }
+
+
 def _round_total(value: Optional[float]) -> Optional[float]:
     """Keep an unknown total distinct from a measured zero."""
     return round(value, 2) if value is not None else None
@@ -3077,6 +3167,9 @@ def analyze_tabular_file(
 
             summary[col] = col_summary
 
+        total_check = _check_total_row(rows, all_columns, summary)
+        if total_check:
+            result["total_check"] = total_check
         result["summary"] = summary
         groupable = [
             col

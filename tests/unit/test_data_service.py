@@ -95,6 +95,125 @@ def _table(tmp_path, ext, rows, **options):
     return analyze("analyze_data_file", _params(tmp_path / f"t.{ext}", raw, **options))
 
 
+@pytest.mark.parametrize("ext", ["csv", "tsv", "xlsx"])
+def test_an_invoice_total_is_compared_without_changing_the_source_rows(tmp_path, ext):
+    rows = [
+        ["Item", "Quantity", "Amount"],
+        ["Paper", 2, 10],
+        ["Pencils", 3, 15],
+        ["Grand Total", 5, 25],
+    ]
+    result = _table(tmp_path, ext, rows, analysis_type="full")
+    assert result["row_count"] == 3
+    assert result["summary"]["Amount"]["sum"] == 50
+    note = result["summary"]["Amount"]["total_note"]
+    assert "other 2 rows add up to 25.00" in note
+    assert "reported total is 25.00" in note
+    assert "agree" in note
+    assert result["total_check"]["other_rows"] == 2
+    assert result["total_check"]["columns"]["Amount"] == {
+        "reported": 25,
+        "sum_of_other_rows": 25,
+        "reported_minus_other_rows": 0,
+    }
+    assert result["total_check"]["columns"]["Quantity"]["sum_of_other_rows"] == 5
+    assert result["sample_rows"][-1]["Item"] == "Grand Total"
+
+
+def test_compare_a_total_between_records_even_when_its_label_is_not_requested(tmp_path):
+    rows = [
+        ["Period", "Region", "Sales", "Units"],
+        ["Jan", "West", "$80.10", 1],
+        ["ALL", "Reported total - provisional", "$180", 4],
+        ["Feb", "East", "$75", 2],
+        ["Mar", "North", "($5.10)", 1],
+    ]
+    result = _table(tmp_path, "csv", rows, columns="Sales")
+    assert result["total_check"]["columns"] == {
+        "Sales": {
+            "reported": 180,
+            "sum_of_other_rows": 150,
+            "reported_minus_other_rows": 30,
+        }
+    }
+    assert result["summary"]["Sales"]["sum"] == 330
+    note = result["summary"]["Sales"]["total_note"]
+    assert "other 3 rows add up to 150.00" in note
+    assert "reported total is 180.00" in note
+    assert "30.00 higher" in note
+
+
+@pytest.mark.parametrize(
+    "label", ["Total Eclipse", "Total Energy", "Total - Energy", "ALL", 0]
+)
+def test_an_ordinary_name_or_status_is_not_a_total(tmp_path, label):
+    rows = [["Product", "Status", "Count"], [label, "new", 2], ["B", "Total", 3]]
+    result = _table(tmp_path, "csv", rows)
+    assert "total_check" not in result
+    assert result["summary"]["Count"]["sum"] == 5
+    assert "total_note" not in result["summary"]["Count"]
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "Subtotal",
+        "North subtotal",
+        "Subtotal: North",
+        "Subtotal - North",
+        "Grand Total",
+    ],
+)
+def test_multiple_summary_rows_do_not_produce_a_second_inflated_total(tmp_path, label):
+    rows = [["Item", "Amount"], ["A", 10], [label, 10], ["B", 15], ["Total", 25]]
+    result = _table(tmp_path, "csv", rows)
+    assert "columns" not in result["total_check"]
+    assert "multiple" in result["total_check"]["note"].lower()
+    assert result["row_count"] == 4
+
+
+def test_check_uses_all_rows_even_beyond_the_displayed_sample(tmp_path):
+    rows = [["Item", "Amount"]] + [[f"item {i}", 1] for i in range(600)]
+    rows.insert(300, ["Grand total", 550])
+    result = _table(tmp_path, "csv", rows)
+    assert len(result["sample_rows"]) < 600
+    assert (
+        result["total_check"]["columns"]["Amount"]["reported_minus_other_rows"] == -50
+    )
+    assert "50.00 lower" in result["summary"]["Amount"]["total_note"]
+
+
+def test_a_single_record_and_total_use_the_precision_shown_in_the_note(tmp_path):
+    rows = [["Item", "Amount"], ["Paper", 1.004], ["Total", 1.006]]
+    result = _table(tmp_path, "csv", rows)
+    note = result["summary"]["Amount"]["total_note"]
+    assert "the other row adds up to 1.00" in note
+    assert "reported total is 1.01" in note
+    assert "0.01 higher" in note
+    assert (
+        result["total_check"]["columns"]["Amount"]["reported_minus_other_rows"] == 0.01
+    )
+
+
+def test_a_date_filter_does_not_compare_against_a_total_it_excluded(tmp_path):
+    rows = [["Month", "Amount"], ["2026-01", 5], ["2026-02", 10], ["Total", 15]]
+    result = _table(tmp_path, "csv", rows, date_range="2026")
+    assert result["row_count"] == 2
+    assert result["summary"]["Amount"]["sum"] == 15
+    assert "total_check" not in result
+
+
+def test_missing_amounts_do_not_turn_into_zeroes_in_a_total_check(tmp_path):
+    rows = [
+        ["Item", "Amount", "Count"],
+        ["A", 10, 3],
+        ["B", "", 1],
+        ["Total", 20, 4],
+    ]
+    result = _table(tmp_path, "csv", rows)
+    assert set(result["total_check"]["columns"]) == {"Count"}
+
+
 def test_missing_formula_results_are_unknown_in_groups_and_spending(tmp_path):
     rows = [
         ["Month", "Rent", "Food", "Total"],
