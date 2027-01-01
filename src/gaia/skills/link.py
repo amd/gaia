@@ -655,6 +655,7 @@ def add_from_link(
                     manager=manager,
                     force=force or entry.update,
                     allow_experimental=allow_code,
+                    allow_flag="--allow-code",
                 )
             except SkillError as exc:
                 result.failed[entry.name] = str(exc)

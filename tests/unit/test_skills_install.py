@@ -732,6 +732,21 @@ def test_the_experimental_refusal_says_so_when_a_skill_ships_no_code(
         marketplace.install("web-research")
 
 
+def test_the_experimental_refusal_names_bundled_scripts(marketplace, tmp_path):
+    marketplace.keygen()
+    source = _write_source(tmp_path, tier="experimental", permissions=("network:read",))
+    (source / "scripts").mkdir()
+    (source / "scripts" / "run.py").write_text("print('hi')\n", encoding="utf-8")
+    marketplace.publish(source)
+
+    with pytest.raises(SkillInstallError) as excinfo:
+        marketplace.install("web-research")
+    assert "scripts/" in str(excinfo.value)
+    assert "ships no code" not in str(excinfo.value)
+    assert "scripts/" in excinfo.value.app_message
+    assert "ships no code" not in excinfo.value.app_message
+
+
 def test_untrusted_signature_drops_a_community_skill_to_experimental(
     marketplace, tmp_path
 ):

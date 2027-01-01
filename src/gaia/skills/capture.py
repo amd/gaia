@@ -749,6 +749,7 @@ def import_bundle(
     manager: Optional[SkillManager] = None,
     force: bool = False,
     allow_experimental: bool = False,
+    allow_flag: str = "--allow-experimental",
     destination_root: Optional[Path] = None,
     source: str = SOURCE_IMPORTED,
 ) -> ImportResult:
@@ -804,6 +805,8 @@ def import_bundle(
         signature=None,
         allow_experimental=allow_experimental or not has_code,
         confirmer=lambda _prompt: False,
+        source_dir=source_dir,
+        allow_flag=allow_flag,
     )
     report = _gate_bundle(skill, source_dir, name=final_name, action="Import")
 
