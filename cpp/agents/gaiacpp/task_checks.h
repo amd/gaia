@@ -89,7 +89,8 @@ std::optional<std::string> weekStartMismatch(const std::string& request, const s
 // A file or folder the user said not to change ("don't change anything in tests/").
 struct OffLimits {
     std::string path;                  // as the user wrote it
-    std::vector<std::string> allowed;  // named as exceptions, or as something to write
+    std::vector<std::string> allowed;  // named exceptions to this rule
+    bool ask = false;                  // ask for this edit instead of refusing it
 };
 
 // Only a plain instruction that names a path. A condition ("unless", "if possible"), a question,

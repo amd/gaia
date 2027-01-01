@@ -183,6 +183,8 @@ public:
         std::string changes;   // the wider "always", changes to files in the folder, when `grant` is new files only
     };
     const FileCard& fileCard() const { return fileCard_; }
+    /// The user requested a decision on this edit even when automatic editing is on.
+    bool editNeedsReview() const { return reviewEdit_; }
     /// The user chose the card's wider "always"; call it on the turn's thread before returning ALWAYS_ALLOW.
     void coverChanges() {
         if (!fileCard_.changes.empty()) fileCard_.grant = fileCard_.changes;
@@ -882,7 +884,7 @@ private:
     /// `from`): those are compared as written and never looked up.
     std::function<bool(const std::string&)> outsideShares(const std::string& from) const;
     /// The place the user ruled out that holds `path`, as they wrote it, or "".
-    std::string offLimitsPlace(const std::string& path) const;
+    std::string offLimitsPlace(const std::string& path, bool ask = false) const;
     /// Why a file tool or shell command may not run: it writes where the user said not to.
     std::string offLimitsRefusal(const std::string& tool, const json& args, const std::string& folder);
     /// Files that differ from before the turn, relative to the working folder where they can be.
@@ -914,6 +916,7 @@ private:
     struct OffLimitsPlace {
         std::string named;                 // as the user wrote it
         std::string root;                  // full path, or the tail to match when `anywhere`
+        bool ask = false;
         bool anywhere = false;             // nothing is at that path, so any folder of that name counts
         std::vector<std::string> allowed;  // places inside it that may change, in the form of `root`
         void allow(const std::string& path, const std::string& here,
@@ -1045,6 +1048,7 @@ private:
         bool gaiasOnly = false;  // the answer is about a new file, or one GAIA made and nobody changed since
         bool reads = false;
     };
+    bool reviewEdit_ = false;                         // reset for each call, alongside outsideFile_
     std::optional<OutsideFile> outsideFile_;         // the running call's file outside the folders
     std::set<std::string> changeable_;               // files "changes to files in" was answered on
     std::map<std::string, std::string> madeFiles_;   // files GAIA created in this chat -> hash as it left them

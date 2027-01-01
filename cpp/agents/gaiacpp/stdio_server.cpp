@@ -760,7 +760,8 @@ ToolConfirmResult StdioServer::decide(const std::string& tool, const json& args,
                                       const std::function<ToolConfirmResult()>& ask) {
     const bool pathAccess = tool == kPathAccessPrompt;
     // Judged off the lock: it reads the filesystem and PATH.
-    const bool acceptable = acceptsEdit(tool, args, options_.editRoots);
+    const bool review = agent_.editNeedsReview();
+    const bool acceptable = !review && acceptsEdit(tool, args, options_.editRoots);
     // Read off the lock: it looks at the files the command names.
     const bool shell = isShellTool(tool);
     const std::string command =
@@ -776,7 +777,7 @@ ToolConfirmResult StdioServer::decide(const std::string& tool, const json& args,
         std::lock_guard<std::mutex> lock(mutex_);
         // Full access here turns tool prompts off; it never opens another folder unasked. A command GAIA
         // can't check could reach one, so its card still shows.
-        if (fullAccess_ && !pathAccess && !agent_.fileCard().outside && !agent_.browserNeedsPerson(tool, args) && !needsPersonToApprove(tool, args) && !agent_.sendsAttachment(tool) &&
+        if (fullAccess_ && !review && !pathAccess && !agent_.fileCard().outside && !agent_.browserNeedsPerson(tool, args) && !needsPersonToApprove(tool, args) && !agent_.sendsAttachment(tool) &&
             unchecked.empty()) {
             return ToolConfirmResult::ALLOW_ONCE;
         }
@@ -1191,6 +1192,7 @@ int StdioServer::run() {
         wire.toolNote = [this](const std::string& tool) { return agent_.automationDeliveryWarning(tool); };
         wire.grantOffer = [this](const std::string& tool) -> std::optional<std::string> {
             if (tool == kPathAccessPrompt) return readGrant_;
+            if (agent_.editNeedsReview()) return std::string{};
             const GaiaAgent::FileCard& card = agent_.fileCard();
             if (card.outside || !card.grant.empty()) return card.grant;
             return std::nullopt;

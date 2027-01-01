@@ -1744,9 +1744,11 @@ void GaiaAgent::registerTools() {
         }
         return std::nullopt;
     });
+    setForceAsk({});
     toolRegistry().setPreCheck([this, ws, readStaysInside, shellFolder, shellScope](
                                    const ToolInfo& tool, const json& args) -> std::optional<json> {
         outsideFile_.reset();
+        reviewEdit_ = false;
         if (browserPane_ &&
             (tool.name == "browser_click" || tool.name == "browser_type" || tool.name == "browser_upload")) {
             // Checked before the card: a yes could not make it work.
@@ -2797,7 +2799,9 @@ void GaiaAgent::setPreApproval(std::function<bool()> active) {
 }
 
 void GaiaAgent::setForceAsk(std::function<bool(const ToolInfo& tool, const json& args)> ask) {
-    toolRegistry().setForceAsk(std::move(ask));
+    toolRegistry().setForceAsk([this, extra = std::move(ask)](const ToolInfo& tool, const json& args) {
+        return reviewEdit_ || (extra && extra(tool, args));
+    });
 }
 
 std::string GaiaAgent::inferenceLocation(const std::string& modelId, const std::string& baseUrl,
@@ -12356,6 +12360,7 @@ void GaiaAgent::noteOffLimits(const std::vector<task_checks::OffLimits>& named) 
     for (const auto& ban : named) {
         OffLimitsPlace place;
         place.named = ban.path;
+        place.ask = ban.ask;
         place.root = resolvedPath(ban.path, fs::u8path(here), outsideShare);
         std::error_code ec;
         const fs::path root = fs::u8path(place.root);
@@ -12364,7 +12369,7 @@ void GaiaAgent::noteOffLimits(const std::vector<task_checks::OffLimits>& named) 
         } else if (!fs::exists(root, ec) && !fs::u8path(ban.path).is_absolute()) {
             place.anywhere = true;
             place.root = pathTail(ban.path);
-        } else if (!workspace_ || workspace_->checkPath(place.root).empty()) {
+        } else if (!place.ask && (!workspace_ || workspace_->checkPath(place.root).empty())) {
             if (fs::is_regular_file(root, ec)) before.emplace(place.root, fileState(root));
             fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
             for (int budget = 2000; !ec && it != end && budget > 0; it.increment(ec), --budget) {
@@ -12379,7 +12384,8 @@ void GaiaAgent::noteOffLimits(const std::vector<task_checks::OffLimits>& named) 
     for (auto& place : places) {
         // Said twice, it is one rule with the exceptions of both.
         const auto same = std::find_if(turnOffLimits_.begin(), turnOffLimits_.end(), [&](const auto& known) {
-            return known.anywhere == place.anywhere && comparablePath(known.root) == comparablePath(place.root);
+            return known.ask == place.ask && known.anywhere == place.anywhere &&
+                   comparablePath(known.root) == comparablePath(place.root);
         });
         if (same == turnOffLimits_.end()) turnOffLimits_.push_back(std::move(place));
         else same->allowed.insert(same->allowed.end(), place.allowed.begin(), place.allowed.end());
@@ -12419,13 +12425,13 @@ void GaiaAgent::onFollowupTaken(const std::string& text) {
     noteOffLimits(ruledOut);
 }
 
-std::string GaiaAgent::offLimitsPlace(const std::string& path) const {
+std::string GaiaAgent::offLimitsPlace(const std::string& path, bool ask) const {
     std::lock_guard<std::mutex> lock(turnListingMu_);
     if (turnOffLimits_.empty() || inTestCache(fs::u8path(path))) return {};
     const std::string here = resolvedPath(".", fs::u8path(workingFolder()));
     const std::string full = resolvedPath(path, fs::u8path(here), outsideShares(here));
     for (const auto& place : turnOffLimits_) {
-        if (place.holds(full, here)) return place.named;
+        if (place.ask == ask && place.holds(full, here)) return place.named;
     }
     return {};
 }
@@ -12460,10 +12466,17 @@ std::string GaiaAgent::offLimitsRefusal(const std::string& tool, const json& arg
     }
     for (const auto& target : targets) {
         const std::string place = offLimitsPlace(target);
-        if (place.empty()) continue;
+        if (place.empty()) {
+            if (!reviewEdit_ && !offLimitsPlace(target, /*ask=*/true).empty()) reviewEdit_ = true;
+            continue;
+        }
         return "Nothing was changed. The user said not to change " + place + ", and this would write " + target +
                ". Do the task without changing it, and don't reach it another way. If the task can't be done "
                "that way, tell the user why, and that they can allow it by saying \"You can change " + place + "\".";
+    }
+    if (reviewEdit_ && (options_.unattended || (unattendedCheck_ && unattendedCheck_()))) {
+        return "No file was changed. This edit needs the user's approval and nobody can answer here. "
+               "Show the proposed edit and ask the user to approve it in an interactive chat.";
     }
     return {};
 }

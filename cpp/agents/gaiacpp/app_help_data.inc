@@ -2201,7 +2201,7 @@ constexpr SectionEntry kSections[] = {
      "Documents, files and history \342\200\272 Keep a file or folder unchanged",
      "Name the file or folder in your message, such as *\"Don't change anything in tests/\"* or *\"Don't change anything in tests/ except conftest.py\"*. GAIA refuses to write there for that request. *\"Leave tests/ alone\"* works too. You can still ask GAIA to save one file in that folder.\n"
          "\n"
-         "For example, try *\"Read data/input.csv. Save data/clean.csv. Don't change any other file in data/.\"* GAIA can write `clean.csv`. Naming `input.csv` for reading keeps it protected.\n"
+         "For example, try *\"Read data/input.csv. Save data/clean.csv. Don't change any other file in data/.\"* GAIA can write `clean.csv`. If GAIA tries to change `input.csv`, you get a chance to approve or decline the edit. You can also say *\"Propose a fix for src/a.py. Ask me before applying it.\"* GAIA waits for approval even with automatic editing enabled. When nobody can answer, the file stays unchanged.\n"
          "\n"
          "If a script it runs changes one of those files anyway, the answer names the file. To lift it while GAIA is working, say so, such as *\"You can change tests/ after all\"*; only mentioning the folder keeps it. A rule with a condition, such as *\"unless you have to\"*, leaves the choice to GAIA. Name the path: GAIA doesn't enforce *\"don't change the tests\"* without one. *\"Don't delete anything in src/\"* doesn't block anything either, because GAIA may still need to edit those files; say *\"don't change\"* to keep them as they are. The rule covers one request, so repeat it in your next message if you still want it.",
      "",
