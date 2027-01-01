@@ -421,14 +421,14 @@ class UnknownAgentError(ConnectorsError):
     def __init__(self, agent_ids: list[str]):
         self.agent_ids = list(agent_ids)
         hint = (
-            " Run `gaia init` first if the GAIA agent has not been downloaded yet."
+            "Run `gaia init` first if the GAIA agent has not been downloaded yet. "
             if "installed:gaia" in self.agent_ids
             else ""
         )
         super().__init__(
-            f"Unknown agent id(s): {', '.join(self.agent_ids)}. Check the "
+            f"Unknown agent id(s): {', '.join(self.agent_ids)}. {hint}Check the "
             "namespaced agent id (e.g. 'installed:gaia') via `gaia connectors "
-            f"grants list` or the Agent UI's agent picker.{hint}"
+            "grants list` or the Agent UI's agent picker."
         )
 
 
