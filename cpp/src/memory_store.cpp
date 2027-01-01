@@ -1545,6 +1545,8 @@ const std::regex& ownerAsk() {
 
 std::string straightApostrophes(const std::string& text);
 
+constexpr const char* kOmittedMessage = "[Message omitted because it contains a forgotten memory.]";
+
 // A private detail can appear in the original request or an earlier
 // answer. A request to see it never overrides a later deletion.
 class ConversationPrivacy {
@@ -1576,6 +1578,19 @@ public:
                         if (w.find_first_not_of("0123456789") == std::string::npos) fact.digits.insert(w);
                         else fact.subject.insert(w);
                     }
+                    if (!fact.digits.empty() && fact.subject.count("sala")) {
+                        // Private records have unordered stems only. Keep
+                        // owner and pay-period qualifiers. "spen" alone
+                        // could be Spencer, not a note about spending.
+                        if (fact.subject.count("budg")) {
+                            static const Stems purpose = contentStems(
+                                "keep save remember use this for future budgeting questions calculations");
+                            for (const auto& word : purpose) fact.subject.erase(word);
+                        } else if (fact.subject.count("use") && fact.subject.count("plan") &&
+                                   fact.subject.count("spen")) {
+                            for (const auto* word : {"use", "plan", "spen"}) fact.subject.erase(word);
+                        }
+                    }
                 }
             } else {
                 fact.stems = comparedStems(kept);
@@ -1600,6 +1615,72 @@ public:
     }
 
     bool hasForgotten() const { return !facts_.empty(); }
+
+    // The current request can contain work still to do. Redact the
+    // forgotten value before the normal history check. This never grants
+    // an exception to a previous turn, a tool result or a retry prompt.
+    void redactRequest(std::string& text, const std::string& session) {
+        if (text.empty() || text.size() > 65536) return;
+        const auto matches = [&](const std::string& part) {
+            return hides({0, session, "user", part, ""}, "", /*useStoredText=*/false);
+        };
+        if (!matches(text)) return;
+
+        // Keep the subject and any new value in "Forget my salary of
+        // $95,000. It's now $110,000." Match only amounts in this request.
+        std::string masked;
+        size_t start = 0;
+        for (std::sregex_iterator it(text.begin(), text.end(), moneyPattern()), end; it != end; ++it) {
+            const auto amount = it->str();
+            const auto values = currencyAmounts(amount);
+            if (std::none_of(facts_.begin(), facts_.end(), [&](const Fact& fact) {
+                    return values.count(fact.amount) || !privateAmounts(fact, amount).empty();
+                })) continue;
+            masked.append(text, start, static_cast<size_t>(it->position()) - start);
+            masked += "[amount omitted]";
+            start = static_cast<size_t>(it->position() + it->length());
+        }
+        if (start) {
+            masked.append(text, start, std::string::npos);
+            text = std::move(masked);
+            if (!matches(text)) return;
+        }
+
+        // Otherwise keep independent instructions around the matching
+        // clause. Recheck the joined result: two fragments together can
+        // still reveal a fact. Bound the work for pasted documents.
+        static const std::regex split = detail::longTextRegex(
+            R"((?:[.!?;,](?=\s|$)|\n|\s(?:and|then|but)\s))", std::regex::icase);
+        std::string kept;
+        size_t pieces = 0;
+        size_t copyFrom = 0;
+        start = 0;
+        const auto take = [&](size_t stop, size_t next) {
+            const auto clause = detail::trim(text.substr(start, stop - start));
+            if (!clause.empty() && matches(clause)) {
+                // Preserve every byte between omissions, including quotes,
+                // punctuation and the blank lines around a context note.
+                kept.append(text, copyFrom, start - copyFrom);
+                copyFrom = next;
+                while (copyFrom < text.size() && (text[copyFrom] == ' ' || text[copyFrom] == '\t')) ++copyFrom;
+                next = copyFrom;
+            }
+            start = next;
+        };
+        for (std::sregex_iterator it(text.begin(), text.end(), split), end; it != end; ++it) {
+            if (++pieces > 32) return;
+            const auto stop = static_cast<size_t>(it->position());
+            if (stop < start) continue;  // whitespace already removed with the previous clause
+            // A title belongs with the name after it.
+            if (text[stop] == '.' && stop >= 2 && detail::lowerAscii(text.substr(stop - 2, 2)) == "dr") continue;
+            take(stop, stop + static_cast<size_t>(it->length()));
+        }
+        take(text.size(), text.size());
+        kept.append(text, copyFrom, std::string::npos);
+        text = copyFrom && !kept.empty() && !matches(kept)
+                   ? std::move(kept)
+                   : kOmittedMessage;
+    }
 
     bool hidesPrior(const ConversationTurn& turn, const std::string& askedAt, const ConversationTurn* before,
                     const ConversationTurn* after) {
@@ -1806,6 +1887,13 @@ private:
         return request;
     }
 
+    // Use the same subject and pay period for an assertion and a later denial.
+    static std::string salaryPeriod(const std::string& subject) {
+        if (subject == "annual salary" || subject == "yearly salary") return " per year";
+        if (subject == "monthly salary") return " per month";
+        return {};
+    }
+
     // Keep the owner and assertion intact while normalizing how a saved fact refers to the speaker.
     static std::string amountStatement(const std::string& text) {
         static const std::regex lead = detail::longTextRegex(
@@ -1823,7 +1911,21 @@ private:
         words = std::regex_replace(words, negative, "$1 not ");
         words = std::regex_replace(words, earnings, "i earn ");
         words = std::regex_replace(words, deniesEarnings, "i earn not ");
-        return std::regex_replace(words, owner, "my ");
+        words = std::regex_replace(words, owner, "my ");
+        // A saved instruction about using a salary for budgeting is
+        // separate from the assertion. Compare the same assertion when
+        // filtering the old calculation and when the user states it again.
+        if (words.find("salary is ") == std::string::npos) return words;
+        static const std::regex salary = detail::longTextRegex(
+            R"(^my ((?:(?:annual|yearly|monthly) )?salary) is ((?:(?:now|currently|actually) )?(?:(?:not|no longer) )?#))"
+            R"(( (?:(?:a|per) (?:year|month)|yearly|monthly|annually))?)"
+            R"((?:(?:[,.:]| (?:-|—|–))? (?:(?:i |please )?(?:keep|save|remember|use) (?:it|this|that) )?)"
+            R"((?:for (?:future )?budget(?:ing)?(?: questions| calculations)?|to plan my spending))?$)");
+        std::smatch match;
+        if (!std::regex_match(words, match, salary)) return words;
+        const auto period = salaryPeriod(match.str(1));
+        if (!period.empty() && match[3].matched) return words;
+        return "my salary is " + match.str(2) + (period.empty() ? match.str(3) : period);
     }
 
     // A question about the number itself isn't a statement. A separate
@@ -1924,7 +2026,12 @@ private:
             R"((?:\s+(?:any\s*more|any\s+longer|now|after\s+all))?\s*(?:[,;]|$))",
             std::regex::icase);
         std::smatch denied;
-        return std::regex_search(words, denied, denial) && !asks(denied.str()) ? denied.str(1) : "";
+        static const std::regex deniedValue = detail::longTextRegex(
+            R"(^(?:my|our) ((?:(?:annual|yearly|monthly) )?salary) is not (?:that|this|it)(?: (?:much|amount))?$)");
+        if (!std::regex_match(words, denied, deniedValue) &&
+            (!std::regex_search(words, denied, denial) || asks(denied.str()))) return {};
+        const auto period = salaryPeriod(denied.str(1));
+        return period.empty() ? denied.str(1) : "salary" + period;
     }
 
     // A comparison, a goal or a question about a purchase can mention both
@@ -4007,7 +4114,8 @@ std::int64_t MemoryStore::latestForgetId() {
 }
 
 void MemoryStore::filterForgottenHistory(const std::string& sessionId, std::vector<Message>& history,
-                                         const std::vector<std::string>& askedAt, std::int64_t afterForgetId) {
+                                         const std::vector<std::string>& askedAt, std::int64_t afterForgetId,
+                                         std::optional<size_t> currentRequest) {
     if (history.empty()) return;
     std::lock_guard<std::mutex> lock(mutex_);
     // A current chat may use a saved fact. Only apply the filter for forgotten ones.
@@ -4040,7 +4148,7 @@ void MemoryStore::filterForgottenHistory(const std::string& sessionId, std::vect
                              /*ownRequest=*/false, request ? &request->turn : nullptr);
     };
     const auto hide = [](Message& m) {
-        m.content = "[Message omitted because it contains a forgotten memory.]";
+        m.content = kOmittedMessage;
         m.parts.reset();
         m.reasoning.reset();
     };
@@ -4058,6 +4166,14 @@ void MemoryStore::filterForgottenHistory(const std::string& sessionId, std::vect
             m.content = m.parts->front().text;
         }
         if (!m.toolCalls.empty() || m.toolCallId || isToolResultMessage(m)) continue;
+        if (currentRequest == i && m.role == MessageRole::USER) {
+            privacy.redactRequest(m.content, sessionId);
+            if (m.parts) {
+                for (auto& part : *m.parts) {
+                    if (part.kind == ContentPart::Kind::TEXT) privacy.redactRequest(part.text, sessionId);
+                }
+            }
+        }
         // A replay can include GAIA's own notes. Match the actual request with its saved
         // date, and check the notes separately so an old memory hint cannot return with it.
         auto words = m.role == MessageRole::USER ? history_summary::userWords(m.content) : m.content;
@@ -4118,6 +4234,11 @@ void MemoryStore::filterForgottenHistory(const std::string& sessionId, std::vect
         auto& m = history[i];
         if (m.role == MessageRole::SYSTEM) request = nullptr;
         const auto* before = next ? &lines[next - 1].turn : nullptr;
+        // A suppressed reply is no longer beside the current input. It
+        // cannot turn a replacement amount into the value just erased.
+        if (currentRequest == i && before && history[lines[next - 1].index].content == kOmittedMessage) {
+            before = nullptr;
+        }
         if (next < lines.size() && lines[next].index == i) {
             const auto& line = lines[next++];
             request = m.role == MessageRole::USER ? &line : nullptr;

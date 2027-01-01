@@ -3938,22 +3938,23 @@ void GaiaAgent::onTurnEnd() {
     }
 }
 
-void GaiaAgent::filterTurnHistory(std::vector<Message>& messages, const ToolCallRecord* completed) {
+void GaiaAgent::filterTurnHistory(std::vector<Message>& messages, const ToolCallRecord* completed,
+                                  std::optional<size_t> currentRequest) {
     if (!memory_ || memoryOff()) return;
     const bool deleted = completed && completed->name == "forget" && completed->executed && completed->ok();
     if (!deleted && !turnForgotMemory_) return;
 
     // Replayed history was filtered with its original request dates. Do
     // not reapply older deletions without those dates to newly supplied facts.
-    const auto filter = [&](std::vector<Message>& history) {
-        memory_->filterForgottenHistory(memorySessionId_, history, {}, turnForgetId_);
+    const auto filter = [&](std::vector<Message>& history, std::optional<size_t> request) {
+        memory_->filterForgottenHistory(memorySessionId_, history, {}, turnForgetId_, request);
     };
     if (deleted) {
         // The UI can name the erased record. Only the outcome belongs in
         // the model request that produces the confirmation.
         messages.back().content = R"({"status":"success"})";
         turnForgotMemory_ = true;
-        filterStoredOutputs(filter);
+        filterStoredOutputs([&](auto& outputs) { filter(outputs, std::nullopt); });
     }
     // A second forget in the same batch may contain the value instead of
     // an id. Once a deletion succeeds, the model only needs the outcomes.
@@ -3973,7 +3974,7 @@ void GaiaAgent::filterTurnHistory(std::vector<Message>& messages, const ToolCall
         }
     }
     // A later tool or a retry can repeat a value from before the deletion.
-    filter(messages);
+    filter(messages, currentRequest);
 }
 
 void GaiaAgent::onToolCallRecorded(const ToolCallRecord& call) {

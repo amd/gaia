@@ -458,7 +458,8 @@ protected:
     void onMcpServersReady() override;
     void onMcpServersFailed(const std::map<std::string, std::string>& failed) override;
     void onToolCallRecorded(const ToolCallRecord& call) override;
-    void filterTurnHistory(std::vector<Message>& messages, const ToolCallRecord* completed) override;
+    void filterTurnHistory(std::vector<Message>& messages, const ToolCallRecord* completed,
+                           std::optional<size_t> currentRequest) override;
     /// The current time, sent with the turn's message so the system prompt holds only the date.
     std::string turnContext() const override;
     void onHistoryTrimmed(std::vector<Message>& messages, size_t turnStart) const override;

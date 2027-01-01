@@ -5705,6 +5705,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
     // Build conversation
     std::vector<Message> messages;
+    size_t turnStart = 0;
+    std::optional<size_t> userOffset;
     detail::VisibleFileReads fileReads;
     detail::CodingProgress coding;
     if (!cfg.stepBudgetNotices || stepsLimit < 16) coding.stop();
@@ -5771,7 +5773,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             }
         }
         messages.push_back(std::move(msg));
-        filterTurnHistory(messages, &call);
+        // Trimming older history moves turnStart. A tool result or a
+        // follow-up note can itself have the user role.
+        auto currentRequest = userOffset;
+        if (currentRequest) *currentRequest += turnStart;
+        filterTurnHistory(messages, &call, currentRequest);
         return repeatedErrorStopped;
     };
 
@@ -5822,9 +5828,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     prepareTurnHistory(messages);
     prepareTurnMessages(turnMessages);
 
-    size_t turnStart = messages.size();
+    turnStart = messages.size();
     // Append caller-supplied user messages verbatim (may contain image parts).
     for (const auto& m : turnMessages) {
+        if (m.role == MessageRole::USER && !m.toolCallId) userOffset = messages.size() - turnStart;
         messages.push_back(m);
     }
 

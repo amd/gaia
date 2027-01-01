@@ -138,8 +138,10 @@ public:
     /// Keep forgotten facts out of the model's copy of earlier messages, including tool calls
     /// and their replies. Does not change the stored chat, message positions or call IDs.
     // When present, askedAt[i] dates the request that produced history[i], including in a private chat.
+    // Only the current request can retain unrelated instructions from a matching message.
     void filterForgottenHistory(const std::string& sessionId, std::vector<Message>& history,
-                                const std::vector<std::string>& askedAt = {}, std::int64_t afterForgetId = 0);
+                                const std::vector<std::string>& askedAt = {}, std::int64_t afterForgetId = 0,
+                                std::optional<size_t> currentRequest = std::nullopt);
 
     /// Turns matching every word of `query` (else any word), newest-first
     /// when there is no query; `days` and the ISO bounds narrow by time. Turns that repeat

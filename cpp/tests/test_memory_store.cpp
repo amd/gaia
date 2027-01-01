@@ -6,6 +6,7 @@
 #include "support/env.h"
 #include <gaia/database.h>
 #include <gaia/approval_text.h>
+#include <gaia/history_summary.h>
 #include <gaia/memory_store.h>
 #include <gaia/secrets.h>
 #include <gaia/tool_registry.h>
@@ -3437,6 +3438,52 @@ TEST(ForgottenTurns, AClockCorrectionDuringDeletionCannotTeachAnEarlierFactAgain
     }
 }
 
+TEST(ForgottenTurns, OnlyTheActiveRequestKeepsUnrelatedInstructionsAndAttachments) {
+    for (const bool sensitive : {false, true}) {
+        SCOPED_TRACE(sensitive);
+        ForgetCase c;
+        c.forget("My salary is $95,000.", sensitive);
+        const std::string input = "Forget my salary of $95,000. It's now $110,000, please save that.";
+        Message request{MessageRole::USER, input};
+        request.parts = std::vector<ContentPart>{ContentPart::makeText(input),
+                                                 ContentPart::makeImageUrl("data:image/png;base64,AA=="),
+                                                 ContentPart::makeText("Write a haiku about autumn.")};
+        std::vector<Message> history{request, {MessageRole::ASSISTANT, "Your salary is $95,000."}, request};
+        c.m->filterForgottenHistory("budget", history, {}, 0, 2);
+        EXPECT_FALSE(history.front().parts);
+        EXPECT_FALSE(has(history.front().content, "95,000"));
+        EXPECT_FALSE(has(history.back().content, "95,000"));
+        EXPECT_TRUE(has(history.back().content, "110,000"));
+        ASSERT_TRUE(history.back().parts);
+        const auto& parts = *history.back().parts;
+        ASSERT_EQ(parts.size(), 3u);
+        EXPECT_EQ(parts[0].text, history.back().content);
+        EXPECT_EQ(parts[1].imageUrl, "data:image/png;base64,AA==");
+        EXPECT_EQ(parts[2].text, "Write a haiku about autumn.");
+    }
+}
+
+TEST(ForgottenTurns, ANameCanBeRemovedWithoutHidingASeparateInstruction) {
+    for (const bool sensitive : {false, true}) {
+        SCOPED_TRACE(sensitive);
+        ForgetCase c;
+        c.forget("My therapist is Dr. Willis.", sensitive);
+        const std::string task = "Write exactly 'red, green and blue' to colors.txt.";
+        const std::string erase = "Forget that my therapist is Dr. Willis.";
+        for (const auto& request : {erase + " " + task, task + " " + erase}) {
+            std::vector<Message> history{{MessageRole::USER, request}};
+            c.m->filterForgottenHistory("friends", history, {}, 0, 0);
+            EXPECT_FALSE(has(history[0].content, "Willis"));
+            EXPECT_TRUE(has(history[0].content, task));
+        }
+        const std::string header = "[This chat is working in the folder examples]\n\n";
+        std::vector<Message> framed{{MessageRole::USER, header + erase + " " + task}};
+        c.m->filterForgottenHistory("friends", framed, {}, 0, 0);
+        EXPECT_EQ(framed[0].content, header + task);
+        EXPECT_EQ(history_summary::userWords(framed[0].content), task);
+    }
+}
+
 TEST(ForgottenTurns, AnInvertedLaterRequestDoesNotEraseANewStatement) {
     for (const std::string chat : {"erase", "elsewhere"}) {
         ForgetCase c;
@@ -3524,6 +3571,96 @@ TEST(ForgottenTurns, TitlesAndProviderNamesKeepTheirSpellingAfterDeletion) {
             EXPECT_TRUE(has(c.all(), "Your therapist is Dr. " + name + "."));
             EXPECT_FALSE(has(c.all(), "I never said"));
         }
+    }
+}
+
+TEST(ForgottenTurns, ADeletedSalaryDoesNotRequireRepeatingItsBudgetingNote) {
+    const std::string question = "What's roughly 30% of my salary, for rent budgeting?";
+    const std::string answer = "About $28,500 a year, or roughly $2,375 a month. (30% of $95,000.)";
+    for (const bool sensitive : {false, true}) {
+        SCOPED_TRACE(sensitive);
+        for (const std::string fact : {"My salary is $95,000 — keep this for budgeting questions.",
+                                       "My annual salary is $95,000. I use it to plan my spending."}) {
+            SCOPED_TRACE(fact);
+            ForgetCase c;
+            c.before("budget", "user", "Remember that my salary is $95,000.");
+            c.before("budget", "assistant", "Saved your salary of $95,000.");
+            c.before("budget", "user", question);
+            c.before("budget", "assistant", answer);
+            c.before("annual", "user", "What is 30% of my salary?");
+            c.before("annual", "assistant", "A 30% share of your salary is $28,500.");
+            c.before("grant", "user", "What was the grant?");
+            c.before("grant", "assistant", "The grant was $95,000.");
+            c.forget(fact, sensitive);
+            const auto saved = c.all();
+            EXPECT_FALSE(has(saved, "my salary is $95,000")) << saved;
+            EXPECT_FALSE(has(saved, "$28,500")) << saved;
+            EXPECT_FALSE(has(saved, "$2,375")) << saved;
+            EXPECT_TRUE(has(saved, "The grant was $95,000.")) << saved;
+
+            std::vector<Message> history{{MessageRole::USER, question}, {MessageRole::ASSISTANT, answer},
+                                         {MessageRole::USER, "Actually, delete my salary from your memory."}};
+            c.m->filterForgottenHistory("budget", history, {}, 0, 2);
+            ASSERT_EQ(history.size(), 3u);
+            EXPECT_FALSE(has(history[1].content, "$95,000"));
+            EXPECT_FALSE(has(history[1].content, "$2,375"));
+
+            c.after("budget", "user", "My salary is now $110,000.");
+            c.after("budget", "user", question);
+            c.after("budget", "assistant", "$33,000.");
+            const auto updated = c.all();
+            EXPECT_TRUE(has(updated, "$33,000.")) << updated;
+            EXPECT_FALSE(has(updated, "$28,500")) << updated;
+        }
+    }
+}
+
+TEST(ForgottenTurns, AWithdrawalCanNameThePeriodBeforeSalary) {
+    for (const bool sensitive : {false, true}) {
+        SCOPED_TRACE(sensitive);
+        for (const std::string correction : {
+                 "That isn't my annual salary.", "That's not my yearly salary.", "My annual salary isn't $95,000.",
+                 "My yearly salary is $105,000.", "My annual salary isn't that much.",
+                 "My monthly salary isn't that much.", "That isn't my monthly salary."}) {
+            SCOPED_TRACE(correction);
+            ForgetCase c;
+            c.forget("My annual salary is $95,000.", sensitive);
+            c.after("new", "user", "My annual salary is $95,000. " + correction);
+            c.after("new", "assistant", "Your salary is $95,000.");
+            EXPECT_EQ(has(c.all(), "Your salary is $95,000."), correction.find("monthly") != std::string::npos);
+        }
+    }
+}
+
+TEST(ForgottenTurns, ANewSalaryStatementCanOmitTheBudgetingNote) {
+    for (const bool sensitive : {false, true}) {
+        SCOPED_TRACE(sensitive);
+        for (const std::string fact : {"My salary is $95,000 — keep this for budgeting questions.",
+                                       "My annual salary is $95,000. I use it to plan my spending.",
+                                       "My salary is $95,000 per year for budgeting."}) {
+            SCOPED_TRACE(fact);
+            ForgetCase c;
+            c.before("old", "user", "What is 30% of my salary?");
+            c.before("old", "assistant", "Roughly $28,500.");
+            c.forget(fact, sensitive);
+            c.after("other", "user", "My sister's salary is $95,000.");
+            c.after("other", "assistant", "Your salary is $95,000. I know it.");
+            EXPECT_FALSE(has(c.all(), "I know it."));
+            c.after("new", "user", "My salary is $95,000.");
+            c.after("new", "assistant", "Your salary is $95,000.");
+            c.after("new", "user", "What is 30% of my salary?");
+            c.after("new", "assistant", "It comes to $28,500.");
+            const auto found = c.all();
+            EXPECT_TRUE(has(found, "Your salary is $95,000.")) << found;
+            EXPECT_TRUE(has(found, "It comes to $28,500.")) << found;
+            EXPECT_FALSE(has(found, "I know it.")) << found;
+            EXPECT_FALSE(has(found, "Roughly $28,500.")) << found;
+        }
+        ForgetCase other;
+        other.before("budget", "user", "What is 30% of my salary?");
+        other.before("budget", "assistant", "$33,000.");
+        other.forget("Spencer's salary is $95,000.", sensitive);
+        EXPECT_TRUE(has(other.all(), "$33,000."));
     }
 }
 

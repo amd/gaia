@@ -10589,6 +10589,53 @@ TEST(GaiaAgentTest, TheDeletionConfirmationCannotReadAForgottenSalary) {
     }
 }
 
+TEST(GaiaAgentTest, ForgettingADetailDoesNotCancelTheOtherTaskInTheSameRequest) {
+    for (bool sensitive : {false, true}) {
+        for (bool replace : {false, true}) {
+            SCOPED_TRACE(sensitive);
+            SCOPED_TRACE(replace);
+            Workdir w;
+            bench::MockLlmServer mock;
+            auto options = optionsFor(w);
+            options.memory = true;
+            options.memoryPath = (w.path / "memory.db").u8string();
+            std::string id;
+            {
+                MemoryStore store(options.memoryPath);
+                id = store.remember("My salary is $95,000.", "fact", "", "", sensitive);
+            }
+            auto cfg = cfgFor(mock);
+            cfg.nativeToolCalls = NativeToolCalls::Always;
+            GaiaAgent agent(cfg, options);
+            agent.setHistory({{MessageRole::USER, "My salary is $95,000. What is 30% of it?"},
+                              {MessageRole::ASSISTANT, "30% of your salary is $28,500."}});
+            mock.pushResponse(toolCallResponse("forget", {{"id", id}}, "delete-salary"));
+            if (replace) {
+                mock.pushResponse(toolCallResponse("remember", {{"fact", "My salary is $110,000."}}, "new-salary"));
+            }
+            mock.pushResponses(answer(R"({"answer":"I removed the old value."})"), 3);
+            agent.processQuery(replace ? "Forget that my salary is $95,000. It's now $110,000, please save that."
+                                       : "Forget my salary of $95,000, then write a haiku about autumn.");
+            const auto sent = mock.receivedBodies();
+            ASSERT_GE(sent.size(), replace ? 3u : 2u);
+            EXPECT_NE(sent.front().find("95,000"), std::string::npos);
+            for (size_t i = 1; i < sent.size(); ++i) {
+                const auto messages = json::parse(sent[i]).at("messages");
+                EXPECT_EQ(messages.dump().find("95,000"), std::string::npos);
+                EXPECT_EQ(messages.dump().find("28,500"), std::string::npos);
+                std::string user;
+                for (const auto& message : messages) {
+                    if (message.at("role") == "user") user += message.at("content").dump();
+                }
+                EXPECT_NE(user.find(replace ? "$110,000" : "write a haiku about autumn"), std::string::npos);
+                if (replace) EXPECT_NE(user.find("please save that"), std::string::npos);
+            }
+            MemoryStore after(options.memoryPath);
+            EXPECT_EQ(after.count(), replace ? 1u : 0u);
+        }
+    }
+}
+
 TEST(GaiaAgentTest, ASecondFailedCallCannotRestoreDeletedTextInTheRecoveryPrompt) {
     struct Case {
         std::string request, badId, wireName;

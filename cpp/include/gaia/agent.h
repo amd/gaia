@@ -816,7 +816,9 @@ protected:
     /// Recheck text added to the model's working history. A completed call
     /// identifies a newly appended tool reply. Recovery notes and restored
     /// results have no new call. Keep positions and call IDs intact.
-    virtual void filterTurnHistory(std::vector<Message>& /*messages*/, const ToolCallRecord* /*completed*/ = nullptr) {}
+    /// currentRequest is the caller's active user input, never a tool or retry note.
+    virtual void filterTurnHistory(std::vector<Message>& /*messages*/, const ToolCallRecord* /*completed*/ = nullptr,
+                                   std::optional<size_t> /*currentRequest*/ = std::nullopt) {}
 
     /// Count `seconds` the running tool spent waiting on a person to answer a prompt.
     void addApprovalWait(double seconds) { toolApprovalWait_ += seconds; }
