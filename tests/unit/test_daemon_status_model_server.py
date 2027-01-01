@@ -85,7 +85,7 @@ def test_a_chosen_server_that_is_down_is_named(lemonade, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "Model server: not answering at http://***@127.0.0.1" in out
     assert "pw@" not in out
-    assert "gaia daemon logs" in out
+    assert "gaia daemon logs" not in out
     assert "gaia: stopped" in out
 
 
@@ -100,6 +100,29 @@ def test_gaias_own_stopped_server_gets_its_start_command(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "Model server: not answering\n" in out
     assert "gaia lemonade embedded start" in out
+    assert "Where to look: `gaia daemon logs --lines 100`." in out
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "http://localhost:abc",
+        "http://user:hunter2@localhost:99999",
+        # An unescaped "/" makes the parser read the password as the port.
+        "http://user:hunter2/x@localhost:13305",
+    ],
+)
+def test_a_malformed_address_does_not_hide_the_agents(address, monkeypatch, capsys):
+    monkeypatch.setenv("LEMONADE_BASE_URL", address)
+
+    cli._handle_daemon_status()
+
+    captured = capsys.readouterr()
+    assert "Model server: unknown (the Lemonade address isn't valid." in captured.out
+    assert "LEMONADE_BASE_URL" in captured.out
+    assert "gaia lemonade status" in captured.out
+    assert "gaia: stopped" in captured.out
+    assert "hunter2" not in captured.out + captured.err
 
 
 def test_an_unreadable_choice_does_not_hide_the_daemon(monkeypatch, capsys):

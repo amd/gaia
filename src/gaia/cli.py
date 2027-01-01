@@ -9826,23 +9826,31 @@ def _print_model_server_status() -> None:
     from gaia.llm.lemonade_launcher import describe_start_hint, gaia_runs_lemonade
 
     try:
-        if _lemonade_answers():
+        try:
             url = redact_url_userinfo(resolve_lemonade_base_url())
+        except LemonadeChoiceError:
+            raise
+        except ValueError:
+            # The parser's own message can quote part of a password.
+            print(
+                "Model server: unknown (the Lemonade address isn't valid. Check "
+                "LEMONADE_BASE_URL, or run `gaia lemonade status`)"
+            )
+            return
+        if _lemonade_answers():
             print(f"Model server: running at {url}")
             return
+        gaias_own = gaia_runs_lemonade()
         # GAIA's own server picks its port when it starts, so a stopped one has none.
-        where = (
-            ""
-            if gaia_runs_lemonade()
-            else f" at {redact_url_userinfo(resolve_lemonade_base_url())}"
-        )
+        where = "" if gaias_own else f" at {url}"
         hint = describe_start_hint().instruction
     except (GaiaConfigError, LemonadeChoiceError) as e:
         print(f"Model server: unknown ({e})")
         return
     print(f"Model server: not answering{where}")
     print(f"  {hint}")
-    print("  Where to look: `gaia daemon logs --lines 100`.")
+    if gaias_own:
+        print("  Where to look: `gaia daemon logs --lines 100`.")
 
 
 def _daemon_http_detail(response) -> str:
