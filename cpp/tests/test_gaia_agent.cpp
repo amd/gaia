@@ -4858,54 +4858,6 @@ TEST(GaiaAgentTest, AFailedGitCommitAsksForIdentityWithoutGuessingOrChangingGlob
     EXPECT_TRUE(advice("git status", 128, missing).empty());
 }
 
-TEST(GaiaAgentTest, InstalledSkillsPointToTheHubOnlyWhenThisChatCanSearchIt) {
-    Workdir home;
-    addSkill(home);
-    testsupport::EnvGuard gaiaHome("GAIA_HOME"), python("GAIA_SKILL_PYTHON"), dynamic("GAIA_DYNAMIC_TOOLS");
-    testsupport::EnvGuard fast("GAIA_FAST");
-    fast.set("0");
-    gaiaHome.set(home.path.u8string());
-    // Register the Hub as on desktop. Listing local skills must not start the helper.
-    python.set((home.path / "unused-interpreter").u8string());
-    for (const std::string mode : {"direct", "discovery", "withheld", "offline", "no-web", "unattended", "no-hub"}) {
-        SCOPED_TRACE(mode);
-        dynamic.set(mode == "direct" ? "0" : "1");
-        Workdir w;
-        CwdGuard cwd(w.path);
-        bench::MockLlmServer mock;
-        mock.pushResponse(toolCallResponse("list_skills", json::object()));
-        mock.pushResponse(answer("Done."));
-        auto cfg = cfgFor(mock);
-        cfg.featureTier = "full";
-        cfg.contextSize = 131072;
-        cfg.nativeToolCalls = NativeToolCalls::Always;
-        if (mode == "withheld") cfg.disallowedTools = {"search_skill_hub"};
-        auto options = appOptions(w);
-        options.desktop = mode != "no-hub";
-        options.webOff = mode == "no-web";
-        options.internetOff = std::make_shared<std::atomic<bool>>(mode == "offline");
-        GaiaAgent agent(cfg, options);
-        agent.setUnattendedCheck([&mode] { return mode == "unattended"; });
-        agent.applyLaunchConfig();
-        agent.processQuery("Is there a skill I could get for converting units?");
-
-        const auto requests = mock.receivedBodies();
-        ASSERT_EQ(requests.size(), 2u);
-        const auto sent = toolsSent(mock, 0);
-        ASSERT_TRUE(sent.count("list_skills"));
-        EXPECT_EQ(sent.count("search_skill_hub") != 0, mode == "direct");
-        const auto next = json::parse(requests[1]);
-        std::string listing;
-        for (const auto& message : next.at("messages")) {
-            if (message.at("role") == "tool") listing = message.at("content").get<std::string>();
-        }
-        ASSERT_NE(listing.find("notes"), std::string::npos) << listing;
-        EXPECT_EQ(listing.find("search_skill_hub") != std::string::npos, mode == "direct" || mode == "discovery");
-        EXPECT_EQ(listing.find("search_tools") != std::string::npos, mode == "discovery");
-        EXPECT_EQ(listing.find("call_tool") != std::string::npos, mode == "discovery");
-    }
-}
-
 // The full tool list alone is about 5,700 tokens, so in an 8K window every turn failed.
 TEST(GaiaAgentTest, ASmallWindowSendsACoreOfToolsAndTheRestStayReachable) {
     Workdir w;
@@ -7746,6 +7698,67 @@ TEST(GaiaAgentTest, APreferenceClaimDoesNotTurnAnObservationIntoASaveRequest) {
         const auto facts = store.recall("", "", 10, true);
         ASSERT_EQ(facts.size(), writes ? 2u : 1u);
         EXPECT_TRUE(std::any_of(facts.begin(), facts.end(), [&](const auto& f) { return f.content == prior; }));
+    }
+}
+
+TEST(GaiaAgentTest, VerifiedPreferencesKeepTheMeaningAcrossSpeakersAndQuestions) {
+    const std::string diagrams = "I prefer diagrams over formulas.";
+    const std::string metric = "I prefer metric units, so how far is 5 miles?";
+    const std::string reply = "Your preference is saved for future chats.";
+    const std::string warning = "I couldn't verify that it was saved for future chats.";
+    struct Example {
+        std::string request, fact;
+        bool writeNow, matches;
+    };
+    const Example examples[] = {
+        {diagrams, "The user prefers diagrams over formulas", true, true},
+        {diagrams, "User prefers diagrams  over formulas.", false, true},
+        {diagrams, "Studying for finals. The user prefers diagrams over formulas. Term ends in June.", false, true},
+        {metric, "I prefer metric units", false, true},
+        {metric, "The user prefers metric units (km, kg, degrees Celsius)", true, true},
+        {diagrams, "The user prefers formulas over diagrams.", true, false},
+        {diagrams, "Another user prefers diagrams over formulas.", false, false},
+        {diagrams, "It is not true that the user prefers diagrams over formulas.", false, false},
+        {diagrams, "The user prefers diagrams over formulas only for calculus.", false, false},
+        {metric, "User prefers metric units (except for distance).", false, false},
+        {"My coffee preference is dark.", "My theme preference is dark.", false, false},
+        {"My coffee preference is dark.", "The user's coffee preference is dark.", false, true},
+        {"I prefer 1.5 line spacing.", "The user prefers 1.0 line spacing.", false, false},
+        {"I prefer 1.5 line spacing.", "The user prefers 1.5 line spacing.", false, true},
+        {"I prefer Python 3.11.", "The user prefers Python 3.12.", false, false},
+        {"I prefer Python 3.11.", "The user prefers Python 3.11.", false, true},
+    };
+    for (const auto& ex : examples) {
+        SCOPED_TRACE(ex.fact);
+        Workdir w;
+        bench::MockLlmServer mock;
+        auto options = optionsFor(w);
+        options.memory = true;
+        options.memoryPath = (w.path / "memory.db").u8string();
+        if (ex.writeNow) {
+            mock.pushResponse(toolCallResponse("remember", {{"fact", ex.fact}}));
+        } else {
+            MemoryStore store(options.memoryPath);
+            store.remember(ex.fact, "preference");
+        }
+        mock.pushResponse(answer(reply));
+        auto config = cfgFor(mock);
+        config.nativeToolCalls = NativeToolCalls::Always;
+        GaiaAgent agent(config, options);
+        const auto result = agent.processQuery(ex.request);
+        const auto text = result.value("result", "");
+        EXPECT_EQ(text.find(reply), 0u) << result.dump();
+        EXPECT_EQ(text.find(warning) == std::string::npos, ex.matches) << text;
+        if (ex.matches) EXPECT_EQ(text, reply);
+        const auto history = agent.history();
+        ASSERT_FALSE(history.empty());
+        EXPECT_EQ(history.back().content, text);
+        EXPECT_EQ(result["tool_calls"], ex.writeNow ? 1 : 0);
+        EXPECT_EQ(mock.receivedBodies().size(), ex.writeNow ? 2u : 1u);
+        MemoryStore store(options.memoryPath);
+        const auto facts = store.recall("", "", 10, true);
+        ASSERT_EQ(facts.size(), 1u);
+        EXPECT_EQ(facts.front().content, ex.fact);
     }
 }
 
@@ -13851,6 +13864,7 @@ TEST(GaiaAgentTest, ARefusedEditKeepsAnAccurateReportOfAnotherFileInEitherOrder)
                 EXPECT_NE(reply.find("GAIA blocked the file edit for", text.size()), std::string::npos);
                 EXPECT_NE(reply.find("app.ini", text.size()), std::string::npos);
                 EXPECT_NE(reply.find("Disregard any claim that this edit succeeded.", text.size()), std::string::npos);
+                EXPECT_NE(reply.find("That change still needs attention.", text.size()), std::string::npos);
                 EXPECT_EQ(reply.find("local/app.ini", text.size()), std::string::npos);
             } else {
                 EXPECT_EQ(reply.find("GAIA blocked the file edit"), 0u);

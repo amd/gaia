@@ -3845,15 +3845,6 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
         args.contains("command") && args["command"].is_string()) {
         recordPytestRun(args, result);
     }
-    // A list of installed skills cannot answer whether the Hub has another one.
-    if (name == "list_skills" && result.is_object() && result.value("status", "") == "success" &&
-        !result.contains("hint") && !options_.webOff && !(options_.internetOff && options_.internetOff->load()) &&
-        !(unattendedCheck_ && unattendedCheck_()) && canReachTool("search_skill_hub")) {
-        result["hint"] = tools().isListed("search_skill_hub")
-                             ? "These are installed skills only. For other published skills, use search_skill_hub."
-                             : "These are installed skills only. For other published skills, find search_skill_hub "
-                               "with search_tools and run it with call_tool.";
-    }
     if (name == "unload_skill" && result.is_object() && result.value("status", "") == "success") {
         skillMatchNote_.clear();
         rebuildSystemPrompt();
@@ -12670,6 +12661,38 @@ bool GaiaAgent::wantsCodeEdit() const {
 
 namespace {
 
+std::string preferenceWords(const std::string& value) {
+    static const std::regex spaces(R"(\s+)");
+    return std::regex_replace(detail::lowerAscii(detail::trim(value)), spaces, " ");
+}
+
+// The first capture names the subject, if given. The second ends at a
+// sentence boundary, keeping decimal points and version numbers intact.
+constexpr const char* kPreferenceValue = R"(\s+([^!?\n]{1,256}?)(?=\.(?:\s|$)|[!?\n]|$))";
+
+// A memory may use the third person. Compare the entire preference in
+// order, never a bag of words ("A over B" and "B over A" share every word).
+bool statesPreference(const std::string& fact, const std::string& subject, const std::string& wanted) {
+    static const std::regex stored = detail::longTextRegex(
+        std::string(R"((?:^|[.!?\n])\s*(?:(?:the\s+)?user\s+prefers|i\s+prefer|)"
+                    R"((?:my|(?:the\s+)?user's)\s+(?:([\w-]+)\s+)?preference\s+is))") +
+            kPreferenceValue, std::regex::icase);
+    // A list of examples such as "(km, kg, degrees Celsius)" can qualify
+    // units. Keep restrictions such as "(except for distance)" significant.
+    static const std::regex examples(R"( \([^(),]+(?:,[^(),]+)+\))");
+    static const std::regex restriction(R"(\b(?:but|except|if|never|no|not|only|unless|when|without)\b)");
+    for (std::sregex_iterator it(fact.begin(), fact.end(), stored), end; it != end; ++it) {
+        if (preferenceWords((*it)[1].str()) != subject) continue;
+        if ((*it)[2].second != fact.end() && *(*it)[2].second == '?') continue;
+        const auto value = preferenceWords((*it)[2].str());
+        if (value == wanted) return true;
+        if (value.compare(0, wanted.size(), wanted) != 0) continue;
+        const auto tail = value.substr(wanted.size());
+        if (std::regex_match(tail, examples) && !std::regex_search(tail, restriction)) return true;
+    }
+    return false;
+}
+
 // Stating a preference is not a request to save it. Check a promise of
 // persistence here without asking the model for a write or calling remember.
 bool unverifiedPreference(const std::string& request, const std::string& answer, MemoryStore* memory) {
@@ -12690,19 +12713,25 @@ bool unverifiedPreference(const std::string& request, const std::string& answer,
                    !std::regex_search(claim.prefix().str(), qualified);
         })) return false;
     static const std::regex statement = detail::longTextRegex(
-        R"(\b(?:I\s+prefer|my\s+(?:[\w-]+\s+)?preference\s+is)\s+[^.!?\n]{1,256}(?=[.!?\n]|$))",
+        std::string(R"(\b(?:I\s+prefer|my\s+(?:([\w-]+)\s+)?preference\s+is))") + kPreferenceValue,
         std::regex::icase);
     std::smatch preference;
     if (!std::regex_search(request, preference, statement) || MemoryStore::asksToStore(request)) return false;
     if (!memory) return true;
-    // A successful write can be about something else. Search can match
-    // just one word. Accept the complete preference or the complete user
-    // statement, including context. This lookup must not count as use.
-    const auto wanted = detail::lowerAscii(preference.str());
+    // Keep the preference separate from an attached question, as in
+    // "I prefer metric units, so how far is five miles?"
+    const auto subject = preferenceWords(preference[1].str());
+    auto wanted = preferenceWords(preference[2].str());
+    if (preference[2].second != request.end() && *preference[2].second == '?') {
+        static const std::regex question(R"(, (?:so )?(?:how|what|where|which|why|can you|could you|would you)\b)");
+        std::smatch followup;
+        if (std::regex_search(wanted, followup, question)) wanted.erase(followup.position());
+    }
+    if (wanted.empty()) return true;
+    // A lookup for verification must not count as use.
     const auto whole = detail::lowerAscii(request);
     for (const auto& fact : memory->recall(wanted, "", 10, false, false)) {
-        const auto content = detail::lowerAscii(fact.content);
-        if (content == wanted || content == wanted + "." || content == whole) return false;
+        if (detail::lowerAscii(fact.content) == whole || statesPreference(fact.content, subject, wanted)) return false;
     }
     return true;
 }
@@ -12799,8 +12828,8 @@ std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) 
     if (blocked) {
         if (report.otherOutput) {
             std::string notice = "GAIA blocked the file edit for " + nameSome(report.refused) +
-                                 ". The blocked action did not change the file. "
-                                 "Disregard any claim that this edit succeeded.";
+                                 ". Disregard any claim that this edit succeeded. "
+                                 "The attempted edit left the file unchanged. That change still needs attention.";
             if (!out.empty()) notice += "\n\n" + out;
             return ClaimGap{notice, ClaimGap::Kind::PartialEdit};
         }

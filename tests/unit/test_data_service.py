@@ -161,6 +161,12 @@ def test_an_ordinary_name_or_status_is_not_a_total(tmp_path, label):
         "North subtotal",
         "Subtotal: North",
         "Subtotal - North",
+        "Subtotal for North",
+        "Sub-total North",
+        "Subtotal (North)",
+        "North Total",
+        "North Total:",
+        "Total for North",
         "Grand Total",
     ],
 )
@@ -169,7 +175,20 @@ def test_multiple_summary_rows_do_not_produce_a_second_inflated_total(tmp_path, 
     result = _table(tmp_path, "csv", rows)
     assert "columns" not in result["total_check"]
     assert "multiple" in result["total_check"]["note"].lower()
+    assert "total_note" not in result["summary"]["Amount"]
     assert result["row_count"] == 4
+
+
+def test_a_business_name_is_still_a_record_beside_a_grand_total(tmp_path):
+    rows = [
+        ["Customer", "Amount"],
+        ["Total Energy", 10],
+        ["B", 15],
+        ["Grand total", 25],
+    ]
+    result = _table(tmp_path, "csv", rows)
+    assert result["total_check"]["columns"]["Amount"]["sum_of_other_rows"] == 25
+    assert "agree" in result["summary"]["Amount"]["total_note"]
 
 
 def test_check_uses_all_rows_even_beyond_the_displayed_sample(tmp_path):

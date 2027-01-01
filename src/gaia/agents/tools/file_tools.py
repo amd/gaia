@@ -2770,7 +2770,7 @@ def _read_number(val) -> Optional[float]:
 _TOTAL_LABEL = re.compile(
     r"total:?|(?:grand|reported|audited|overall)\s+total(?:\s*[-:–—].*)?", re.I
 )
-_SUBTOTAL_LABEL = re.compile(r"\bsub[- ]?total(?:$|\s*[-:–—])", re.I)
+_SUBTOTAL_LABEL = re.compile(r"\b(?:sub[- ]?total\b|total\s+for\b|total:?$)", re.I)
 
 
 def _check_total_row(
@@ -2790,16 +2790,17 @@ def _check_total_row(
             if len(columns) < 2:
                 continue
             label = str(row.get(columns[1]) or "").strip()
-        if _SUBTOTAL_LABEL.search(label):
-            return {
-                "note": "Subtotals can repeat amounts from multiple rows. Check the groups before adding them."
-            }
+        # Check known whole-table labels before group labels like "West Total".
         if _TOTAL_LABEL.fullmatch(label):
             if candidate is not None:
                 return {
                     "note": "Multiple possible totals. Check which rows each covers."
                 }
             candidate = row
+        elif _SUBTOTAL_LABEL.search(label):
+            return {
+                "note": "Subtotals can repeat amounts from multiple rows. Check the groups before adding them."
+            }
     if candidate is None:
         return None
 
