@@ -11782,11 +11782,57 @@ bool GaiaAgent::claimsReminderSet(const std::string& answer) {
     return claimsInSentence(answer, re);
 }
 
+namespace {
+const std::regex& reminderRequest() {
+    static const std::regex asks(R"(\b(remind\s+me)\b|\b(?:set|create|add|schedule)\s+(?:a|an|me\s+a)\s+(?:reminder|alarm)\b)",
+                                 std::regex::icase);
+    return asks;
+}
+
+// Looking up an existing schedule does not require creating another one.
+bool asksForReminder(const std::string& request) {
+    static const std::regex lookup(
+        R"(\s+(?:(?:what(?:\s+(?:time|day))?|which|when|whether|if|how\s+(?:often|many))\s+)"
+        R"((?:[\w-]+\s+){0,4}(?:alarms?|reminders?|automations?|schedule)\b)"
+        R"((?:\s+(?:go(?:es)?\s+off|rings?|(?:is|are)(?:\s+(?:set|scheduled)(?:\s+for)?)?|starts?|runs?))?)"
+        R"(|of\s+(?:my|the|our)\s+(?:(?:current|next|existing)\s+)?(?:alarm|reminder)\s+(?:time|date|schedule))"
+        R"()\s*(?=[?!.;,]|$))", std::regex::icase);
+    static const std::regex already(R"(\b(?:did|have)\s+(?:i|we|you)\s+(?:already\s+)?$)", std::regex::icase);
+    for (std::sregex_iterator it(request.begin(), request.end(), reminderRequest()), end; it != end; ++it) {
+        if (std::regex_search(it->prefix().first, it->prefix().second, already)) continue;
+        if ((*it)[1].matched && std::regex_search(it->suffix().first, it->suffix().second, lookup,
+                                                 std::regex_constants::match_continuous))
+            continue;
+        return true;
+    }
+    return false;
+}
+
+// Only withdraw the entire reply for an unambiguous, standalone reminder.
+// A second request or a tool that may have done other work needs its report.
+bool reminderOnly(const std::string& request, const std::string& answer,
+                  const std::vector<GaiaAgent::CallSeen>& calls) {
+    static const std::regex opening(R"([ \t]{0,16}(?:(?:can|could|would) you )?(?:please )?)", std::regex::icase);
+    static const std::regex more(R"([,;\n&]|[.!?][ \t]+\S|\b(?:and|also|then|plus)\b)", std::regex::icase);
+    // A conjunction can join names or days. Even then, a bare confirmation
+    // contains no independent result to keep. Match the entire answer.
+    static const std::regex confirmation(
+        R"((?:your|the)\s+(?:reminder|alarm)\s+(?:is|was|has\s+been)\s+(?:set|scheduled|created))"
+        R"((?:\s+(?:for|at)\s+\d{1,2}(?::\d{2})?(?:\s*[ap]m)?)?[.!]?)", std::regex::icase);
+    std::smatch ask;
+    if (!std::regex_search(request, ask, reminderRequest()) ||
+        !std::regex_match(ask.prefix().first, ask.prefix().second, opening)) return false;
+    if (std::regex_search(request, more) && !std::regex_match(answer, confirmation)) return false;
+    return std::all_of(calls.begin(), calls.end(), [](const GaiaAgent::CallSeen& c) {
+        return c.name == "load_skill" || c.name == "list_skills" || c.name == "list_automations" ||
+               c.name == "search_tools" || c.name == "update_plan";
+    });
+}
+}  // namespace
+
 std::optional<std::string> GaiaAgent::unbackedReminderClaim(const std::string& request, const std::string& answer,
                                                             const std::vector<CallSeen>& calls) {
-    static const std::regex asks(R"(\bremind\s+me\b|\b(?:set|create|add|schedule)\s+(?:a|an|me\s+a)\s+(?:reminder|alarm)\b)",
-                                 std::regex::icase);
-    if (!std::regex_search(request, asks) || !claimsReminderSet(answer)) return std::nullopt;
+    if (!asksForReminder(request) || !claimsReminderSet(answer)) return std::nullopt;
     const bool made = std::any_of(calls.begin(), calls.end(), [](const CallSeen& c) {
         return ((c.name == "create_automation" || c.name == "edit_automation") && memoryToolDid(c)) ||
                shellMadeAutomation(c);
@@ -12670,25 +12716,55 @@ std::string preferenceWords(const std::string& value) {
 // sentence boundary, keeping decimal points and version numbers intact.
 constexpr const char* kPreferenceValue = R"(\s+([^!?\n]{1,256}?)(?=\.(?:\s|$)|[!?\n]|$))";
 
+// Rewrite the user's own words only for a memory about "the user".
+// In two first-person statements "my coffee" and "their coffee" differ.
+// Keep quoted words, names and hyphenated identifiers literal.
+std::string preferenceInThirdPerson(const std::string& wanted) {
+    static const std::regex quote(R"((?:^|\W)['"`])");
+    if (std::regex_search(wanted, quote)) return wanted;
+    std::istringstream words(wanted);
+    std::string retold;
+    for (std::string word; words >> word;) {
+        if (word == "i") word = "they";
+        else if (word == "me") word = "them";
+        else if (word == "my") word = "their";
+        else if (word == "mine") word = "theirs";
+        if (!retold.empty()) retold += ' ';
+        retold += word;
+    }
+    return retold;
+}
+
+bool restrictsPreference(const std::string& text) {
+    static const std::regex restriction(
+        R"(\b(?:but|except|if|never|no|not|only|unless|when|without|cannot|\w+n't)\b)");
+    return std::regex_search(plainPunctuation(text, "-"), restriction);
+}
+
 // A memory may use the third person. Compare the entire preference in
 // order, never a bag of words ("A over B" and "B over A" share every word).
-bool statesPreference(const std::string& fact, const std::string& subject, const std::string& wanted) {
+bool statesPreference(const std::string& fact, const std::string& subject, const std::string& wanted,
+                      const std::string& retold) {
     static const std::regex stored = detail::longTextRegex(
         std::string(R"((?:^|[.!?\n])\s*(?:(?:the\s+)?user\s+prefers|i\s+prefer|)"
                     R"((?:my|(?:the\s+)?user's)\s+(?:([\w-]+)\s+)?preference\s+is))") +
             kPreferenceValue, std::regex::icase);
+    static const std::regex thirdPerson(R"(^(?:[.!?\n])?\s*(?:the\s+)?user\b)", std::regex::icase);
     // A list of examples such as "(km, kg, degrees Celsius)" can qualify
     // units. Keep restrictions such as "(except for distance)" significant.
     static const std::regex examples(R"( \([^(),]+(?:,[^(),]+)+\))");
-    static const std::regex restriction(R"(\b(?:but|except|if|never|no|not|only|unless|when|without)\b)");
     for (std::sregex_iterator it(fact.begin(), fact.end(), stored), end; it != end; ++it) {
         if (preferenceWords((*it)[1].str()) != subject) continue;
         if ((*it)[2].second != fact.end() && *(*it)[2].second == '?') continue;
         const auto value = preferenceWords((*it)[2].str());
-        if (value == wanted) return true;
-        if (value.compare(0, wanted.size(), wanted) != 0) continue;
-        const auto tail = value.substr(wanted.size());
-        if (std::regex_match(tail, examples) && !std::regex_search(tail, restriction)) return true;
+        const auto matches = [&](const std::string& expected) {
+            if (value == expected) return true;
+            if (value.compare(0, expected.size(), expected) != 0) return false;
+            const auto tail = value.substr(expected.size());
+            return std::regex_match(tail, examples) && !restrictsPreference(tail);
+        };
+        if (matches(wanted)) return true;
+        if (wanted != retold && matches(retold) && std::regex_search(it->str(), thirdPerson)) return true;
     }
     return false;
 }
@@ -12718,20 +12794,28 @@ bool unverifiedPreference(const std::string& request, const std::string& answer,
     std::smatch preference;
     if (!std::regex_search(request, preference, statement) || MemoryStore::asksToStore(request)) return false;
     if (!memory) return true;
-    // Keep the preference separate from an attached question, as in
-    // "I prefer metric units, so how far is five miles?"
+    // A follow-up request is not a condition on the preference. Keep
+    // qualifiers such as ", but only for calculus" and ", so long as ...".
     const auto subject = preferenceWords(preference[1].str());
     auto wanted = preferenceWords(preference[2].str());
-    if (preference[2].second != request.end() && *preference[2].second == '?') {
-        static const std::regex question(R"(, (?:so )?(?:how|what|where|which|why|can you|could you|would you)\b)");
-        std::smatch followup;
-        if (std::regex_search(wanted, followup, question)) wanted.erase(followup.position());
+    static const std::regex followup(
+        R"(, (?:so (?:use|show|give|explain|apply|write|make)\b|(?:so )?(?:please|can you|could you|would you)\b))");
+    static const std::regex question(R"(, (?:so )?(?:how|what|where|which|why)\b)");
+    const bool asks = preference[2].second != request.end() && *preference[2].second == '?';
+    std::smatch clause;
+    if ((std::regex_search(wanted, clause, followup) && !restrictsPreference(clause.suffix().str())) ||
+        (asks && std::regex_search(wanted, clause, question))) {
+        wanted.erase(clause.position());
     }
     if (wanted.empty()) return true;
     // A lookup for verification must not count as use.
     const auto whole = detail::lowerAscii(request);
-    for (const auto& fact : memory->recall(wanted, "", 10, false, false)) {
-        if (detail::lowerAscii(fact.content) == whole || statesPreference(fact.content, subject, wanted)) return false;
+    const auto retold = preferenceInThirdPerson(wanted);
+    const auto query = wanted == retold ? wanted : wanted + " " + retold;
+    for (const auto& fact : memory->recall(query, "", 10, false, false)) {
+        if (detail::lowerAscii(fact.content) == whole || statesPreference(fact.content, subject, wanted, retold)) {
+            return false;
+        }
     }
     return true;
 }
@@ -12761,7 +12845,7 @@ std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) 
     }
     if (auto merge = unbackedMergeClaim(turnRequest(), reviewed, seen)) gaps.push_back(*merge);
     if (auto memory = unbackedMemoryClaim(turnRequest(), reviewed, seen)) gaps.push_back(*memory);
-    if (auto reminder = unbackedReminderClaim(turnRequest(), reviewed, seen)) gaps.push_back(*reminder);
+    const auto reminder = unbackedReminderClaim(turnRequest(), reviewed, seen);
     if (appSurface_ == "agent_ui") {
         if (auto listing = unbackedDocumentListing(reviewed, seen)) gaps.push_back(*listing);
     }
@@ -12816,7 +12900,7 @@ std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) 
         if (!out.empty()) out += "\n\n";
         out += "I can use that preference here, but I couldn't verify that it was saved for future chats.";
     }
-    if (!blocked && gaps.empty() && out.empty()) return std::nullopt;
+    if (!blocked && !reminder && gaps.empty() && out.empty()) return std::nullopt;
     if (!gaps.empty()) {
         if (!out.empty()) out += "\n\n";
         out += "I couldn't confirm all of this:\n";
@@ -12824,6 +12908,15 @@ std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) 
     for (std::string why : gaps) {
         why[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(why[0])));
         out += "\n- " + why + ".";
+    }
+    if (reminder) {
+        const bool alone = !blocked && out.empty() && reminderOnly(turnRequest(), answer, seen);
+        std::string notice = alone ? "I didn't set a reminder for this request. Don't rely on a notification."
+                                   : "I couldn't verify a reminder for this request. Don't rely on a notification. "
+                                     "Disregard any claim below that I set it.";
+        if (!out.empty()) notice += "\n\n" + out;
+        if (!blocked) return ClaimGap{notice, alone ? ClaimGap::Kind::ReminderNotSet : ClaimGap::Kind::PartialReminder};
+        out = std::move(notice);
     }
     if (blocked) {
         if (report.otherOutput) {

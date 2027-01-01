@@ -410,28 +410,30 @@ def _always_locked(attempts):
     return read
 
 
-def _wait_for_a_retry(handler):
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
-        with handler._cond:
-            if handler._locked_retries:
-                return
-        time.sleep(0.01)
-    pytest.fail("no locked-file retry was scheduled")
+def _advance_to_retry(handler, clock, target, retry):
+    # Advance one scheduled callback. Its next deadline starts at the new time.
+    clock.advance(handler, 4 * HOUR)
+    with handler._cond:
+        assert handler._cond.wait_for(
+            lambda: handler._locked_retries.get(str(target)) == retry, timeout=10
+        )
 
 
-def test_a_new_change_to_a_locked_file_restarts_its_retries(tmp_path):
+def test_a_new_change_to_a_locked_file_restarts_its_retries(tmp_path, clock):
     target = tmp_path / "locked.txt"
     target.write_text("final")
     attempts = []
     read = _always_locked(attempts)
     handler = FileChangeHandler(
-        on_created=read, on_modified=read, extensions=[".txt"], debounce_seconds=0.05
+        on_created=read, on_modified=read, extensions=[".txt"], debounce_seconds=HOUR
     )
     try:
         handler.on_created(_event(target))
-        _wait_for_a_retry(handler)
+        _advance_to_retry(handler, clock, target, 1)
         handler.on_modified(_event(target))
+        for retry in (1, 2, 3):
+            _advance_to_retry(handler, clock, target, retry)
+        clock.advance(handler, 4 * HOUR)
         assert handler.wait_idle(30)
         assert len(attempts) == 5  # the first try, then a fresh try and 3 retries
     finally:
@@ -466,17 +468,17 @@ def test_a_change_queued_during_a_locked_read_is_not_counted_as_a_retry(
         handler.close()
 
 
-def test_deleting_a_locked_file_forgets_its_retries(tmp_path):
+def test_deleting_a_locked_file_forgets_its_retries(tmp_path, clock):
     """No delete callback is set, so nothing else would clear the count."""
     target = tmp_path / "locked.txt"
     target.write_text("final")
     attempts = []
     handler = FileChangeHandler(
-        on_created=_always_locked(attempts), extensions=[".txt"], debounce_seconds=0.05
+        on_created=_always_locked(attempts), extensions=[".txt"], debounce_seconds=HOUR
     )
     try:
         handler.on_created(_event(target))
-        _wait_for_a_retry(handler)
+        _advance_to_retry(handler, clock, target, 1)
         target.unlink()
         handler.on_deleted(_event(target))
         assert handler.wait_idle(30)

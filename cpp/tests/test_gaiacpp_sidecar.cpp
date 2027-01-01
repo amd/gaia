@@ -2405,6 +2405,38 @@ TEST_F(GaiacppSidecar, FileCardsPreviewTheProposedTextWithoutReadingTheTarget) {
     EXPECT_EQ(readFile(appendTarget), "PRIVATE_LAST_LINE");
 }
 
+TEST_F(GaiacppSidecar, OpeningTheReminderGuideNeverConfirmsAReminder) {
+    const std::string claim = "I've set up a reminder to send your timesheet every weekday at 5pm.";
+    mock().pushResponse(nativeToolReply("load_skill", {{"name", "automations"}}));
+    mock().pushResponse(reply(claim));
+    mock().pushResponse(reply(claim));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    Turn t(port_, queryBody("reminder", "Remind me every weekday at 5pm to send my timesheet",
+                            {{"session_id", "chat-reminder"}, {"surface", "agent_ui"}, {"turns", json::array()},
+                             {"model", "fireworks.some-model"}, {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    const auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+    const auto& last = events.back();
+    EXPECT_TRUE(last.value("failed", false)) << last.dump();
+    EXPECT_EQ(last.at("failure"), last.at("answer"));
+    EXPECT_EQ(last.value("answer", "").find("I didn't set a reminder"), 0u);
+    const auto& messages = last.at("model_messages");
+    ASSERT_FALSE(messages.empty());
+    EXPECT_EQ(messages.back().at("content"), last.at("answer"));
+    EXPECT_EQ(messages.dump().find(claim), std::string::npos);
+    bool paired = false;
+    for (size_t i = 1; i < messages.size(); ++i) {
+        if (messages[i].value("role", "") != "tool") continue;
+        const auto& call = messages[i - 1].at("tool_calls").at(0);
+        EXPECT_EQ(call.at("function").at("name"), "load_skill");
+        EXPECT_EQ(call.at("id"), messages[i].at("tool_call_id"));
+        paired = true;
+    }
+    EXPECT_TRUE(paired);
+}
+
 TEST_F(GaiacppSidecar, ABlockedEditOverridesARepeatedSuccessClaimInTheFinalAndHistory) {
     const auto file = work_ / "app.ini";
     const std::string before = "# Managed by fleetd. Local edits are discarded.\nport=1\n";

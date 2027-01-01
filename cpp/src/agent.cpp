@@ -6828,18 +6828,20 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (unconfirmed && !unconfirmed->text.empty()) {
             const bool blocked = unconfirmed->kind == ClaimGap::Kind::BlockedEdit ||
                                  unconfirmed->kind == ClaimGap::Kind::PartialEdit;
-            if (blocked) {
-                stopReason = "blocked_edit";
+            const bool reminder = unconfirmed->kind == ClaimGap::Kind::ReminderNotSet ||
+                                  unconfirmed->kind == ClaimGap::Kind::PartialReminder;
+            if (blocked || reminder) {
+                stopReason = blocked ? "blocked_edit" : "reminder_not_set";
                 notes = unconfirmed->text + (notes.empty() ? "" : "\n\n" + notes);
             } else {
                 notes += (notes.empty() ? "" : "\n\n") + unconfirmed->text;
             }
             // A result the turn never showed is not a finished task.
             incomplete = true;
-            // A failed test or a blocked edit contradicts the claimed result. What is only
+            // Failed tests, refused edits and missing reminders contradict the claimed result. What is only
             // inferred (no run seen, a result that can't be read, a run elsewhere or before the last
             // change) is a caveat on a finished turn: a nonzero exit reads as a harness failure.
-            if (blocked || unconfirmed->kind == ClaimGap::Kind::Contradicted) {
+            if (blocked || reminder || unconfirmed->kind == ClaimGap::Kind::Contradicted) {
                 caveated = false;
                 unresolvedNoted = true;
             } else {
@@ -6850,13 +6852,15 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (stepLogger_) stepLogger_({{"kind", "review"}, {"step", stepsTaken}, {"unresolved", notes}});
         // The app replaces streamed text with the final answer. A terminal may
         // have already printed the claim, so withdraw it explicitly there too.
-        // A separate successful output still belongs in the answer. Both kinds
-        // of refusal keep blocked_edit so history and the app record the failure.
-        if (unconfirmed && unconfirmed->kind == ClaimGap::Kind::BlockedEdit) {
+        // Preserve other outputs on mixed turns. Put a missing reminder first
+        // so a user reading only the beginning knows not to expect a notification.
+        if (unconfirmed && (unconfirmed->kind == ClaimGap::Kind::BlockedEdit ||
+                            unconfirmed->kind == ClaimGap::Kind::ReminderNotSet)) {
             if (cfg.streaming && !cfg.structuredEvents) console_->printAnswerRetracted(notes);
             return notes;
         }
         if (cfg.streaming && !cfg.structuredEvents) console_->printWarning(notes);
+        if (unconfirmed && unconfirmed->kind == ClaimGap::Kind::PartialReminder) return notes + "\n\n" + answer;
         answer += "\n\n" + notes;
         if (unconfirmed && unconfirmed->keepInHistory && messages.size() > turnStart) {
             auto& last = messages.back();
@@ -8299,9 +8303,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         }
     }
 
-    // A later turn must not replay a withdrawn answer as a successful edit.
-    // Keep native tool calls and their refusal results paired in the transcript.
-    if (stopReason == "blocked_edit") {
+    // Withdraw rejected drafts in the transcript without breaking native tool pairs.
+    if (stopReason == "blocked_edit" || stopReason == "reminder_not_set") {
+        const char* withdrawn = stopReason == "blocked_edit" ? "[Answer withdrawn after a blocked edit.]"
+                                                            : "[Answer withdrawn after an unconfirmed reminder.]";
         for (size_t i = turnStart; i < messages.size(); ++i) {
             auto& message = messages[i];
             if (message.role != MessageRole::ASSISTANT || !message.toolCalls.empty()) continue;
@@ -8311,7 +8316,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 if (next.role != MessageRole::USER || (next.content.rfind("[Check before finishing] ", 0) != 0 &&
                                                        next.content.rfind("[Not done yet] ", 0) != 0)) continue;
             }
-            message.content = last ? finalAnswer : "[Answer withdrawn after a blocked edit.]";
+            message.content = last ? finalAnswer : withdrawn;
             message.parts.reset();
         }
     }

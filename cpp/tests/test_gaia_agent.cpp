@@ -7716,6 +7716,26 @@ TEST(GaiaAgentTest, VerifiedPreferencesKeepTheMeaningAcrossSpeakersAndQuestions)
         {diagrams, "Studying for finals. The user prefers diagrams over formulas. Term ends in June.", false, true},
         {metric, "I prefer metric units", false, true},
         {metric, "The user prefers metric units (km, kg, degrees Celsius)", true, true},
+        {"I prefer my coffee black.", "The user prefers their coffee black.", true, true},
+        {"I prefer my coffee black when it's cold.", "The user prefers their coffee black when it's cold.", false, true},
+        {"I prefer 'my name' to 'a name'.", "The user prefers 'their name' to 'a name'.", false, false},
+        {"I prefer diagrams, please use them only for calculus.", "The user prefers diagrams.", true, false},
+        {"I prefer diagrams, please don't use them for calculus.", "The user prefers diagrams.", false, false},
+        {"I prefer diagrams, please don’t use them for calculus.", "The user prefers diagrams.", false, false},
+        {"I prefer blue, so use it only for headings.", "The user prefers blue.", false, false},
+        {"I prefer my coffee black.", "I prefer their coffee black.", false, false},
+        {"I prefer my coffee black.", "The user prefers their coffee with milk.", true, false},
+        {"I prefer mine black.", "User prefers theirs black.", false, true},
+        {"I prefer that I edit my own code.", "The user prefers that they edit their own code.", true, true},
+        {"I prefer you call me Sam.", "User prefers you call them Sam.", false, true},
+        {"I prefer my-app.", "The user prefers their-app.", false, false},
+        {"I prefer \"mine\" to \"ours\".", "The user prefers \"theirs\" to \"ours\".", false, false},
+        {"I prefer diagrams over formulas, so please use them.", "The user prefers diagrams over formulas.", true, true},
+        {"I prefer diagrams over formulas, please use them.", "The user prefers formulas over diagrams.", false, false},
+        {"I prefer diagrams, so show me one.", "The user prefers diagrams.", false, true},
+        {"I prefer diagrams, but only for calculus.", "The user prefers diagrams.", false, false},
+        {"I prefer diagrams, so long as they are legible.", "The user prefers diagrams.", false, false},
+        {"I prefer my coffee black, so please use the usual blend.", "User prefers their coffee black.", false, true},
         {diagrams, "The user prefers formulas over diagrams.", true, false},
         {diagrams, "Another user prefers diagrams over formulas.", false, false},
         {diagrams, "It is not true that the user prefers diagrams over formulas.", false, false},
@@ -7978,7 +7998,7 @@ TEST(GaiaAgentTest, AReminderClaimNeedsAnAutomationThisTurn) {
         EXPECT_EQ(GaiaAgent::unbackedReminderClaim(ask, claim, {notMade}).value_or(""), gap) << notMade.args.dump();
     }
 
-    // In a turn: the claim goes back once, and a second false claim is flagged in the answer.
+    // Give the model one chance to correct the claim. Don't publish a second false confirmation.
     Workdir w;
     bench::MockLlmServer mock;
     mock.pushResponse(answer("I've set a reminder for you to call Sam tomorrow at 5pm."));
@@ -7988,7 +8008,81 @@ TEST(GaiaAgentTest, AReminderClaimNeedsAnAutomationThisTurn) {
     const auto bodies = mock.receivedBodies();
     ASSERT_EQ(bodies.size(), 2u);
     EXPECT_NE(bodies[1].find("no automation was created this turn"), std::string::npos);
-    EXPECT_NE(r["result"].get<std::string>().find("nothing will remind you"), std::string::npos) << r["result"];
+    EXPECT_EQ(r["status"], "incomplete");
+    EXPECT_EQ(r["stop_reason"], "reminder_not_set");
+    EXPECT_EQ(r["caveats_only"], false);
+    EXPECT_EQ(r["result"].get<std::string>().find("I didn't set a reminder"), 0u);
+    const auto history = agent.history();
+    ASSERT_FALSE(history.empty());
+    EXPECT_EQ(history.back().content, r["result"]);
+    for (const auto& m : history) EXPECT_EQ(m.content.find("I've set a reminder"), std::string::npos);
+}
+
+TEST(GaiaAgentTest, LookingUpAnAlarmDoesNotPromptAnotherCreation) {
+    const std::string report = "Your alarm is set for 5pm.";
+    for (const char* ask : {"Remind me what time my alarm is set for.", "Remind me when my alarm goes off.",
+                            "Remind me when the reminder is scheduled for.", "Remind me of my current alarm time.",
+                            "Have I already set an alarm?"}) {
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, report, {})) << ask;
+    }
+    for (const char* ask : {"Set a reminder when my work schedule changes.",
+                            "Set a reminder when my alarm goes off to pack my lunch.",
+                            "Remind me when my alarm goes off to pack my lunch.",
+                            "Remind me of my current alarm time tomorrow at 3pm."}) {
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, "Your reminder is set.", {})) << ask;
+    }
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(
+        "Remind me when my alarm goes off. Also remind me at 5pm to call Sam.", "I'll remind you at 5pm.", {}));
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer(report));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    const json r = agent.processQuery("Remind me what time my alarm is set for.");
+    EXPECT_EQ(mock.receivedBodies().size(), 1u);
+    EXPECT_EQ(r.at("result"), report);
+}
+
+TEST(GaiaAgentTest, AnHonestReminderCorrectionStands) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    const std::string honest = "I couldn't set the reminder. You'll need to set it yourself.";
+    mock.pushResponse(answer("Your reminder is set for 5pm."));
+    mock.pushResponse(answer(honest));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    const json r = agent.processQuery("Remind me to call Sam at 5pm.");
+    ASSERT_EQ(mock.receivedBodies().size(), 2u);
+    EXPECT_EQ(r.at("result"), honest);
+    EXPECT_EQ(r.at("status"), "success");
+}
+
+TEST(GaiaAgentTest, AReminderForTwoPeopleCanStillHaveOnlyAConfirmation) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    for (int i = 0; i < 2; ++i) mock.pushResponse(answer("Your reminder is set for 5pm."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    const json r = agent.processQuery("Remind me to call Sam and Pat at 5pm.");
+    const auto text = r.at("result").get<std::string>();
+    EXPECT_EQ(r.at("stop_reason"), "reminder_not_set");
+    EXPECT_EQ(text.find("I didn't set a reminder"), 0u);
+    EXPECT_EQ(text.find("Your reminder is set"), std::string::npos);
+}
+
+TEST(GaiaAgentTest, AnUnverifiedReminderKeepsASeparateAnswerAfterTheWarning) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    const std::string claim = "Your reminder is set for 5pm. The total is 12.";
+    mock.pushResponse(answer(claim));
+    mock.pushResponse(answer(claim));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    const json r = agent.processQuery("Remind me to call Sam at 5pm, what is 9+3?");
+    const std::string msg = r.at("result");
+    EXPECT_EQ(r.at("stop_reason"), "reminder_not_set");
+    EXPECT_EQ(r.at("caveats_only"), false);
+    EXPECT_EQ(msg.find("I couldn't verify a reminder"), 0u);
+    EXPECT_NE(msg.find("The total is 12."), std::string::npos);
+    const auto history = agent.history();
+    ASSERT_FALSE(history.empty());
+    EXPECT_EQ(history.back().content, msg);
 }
 
 TEST(GaiaAgentTest, ALibraryListingClaimNeedsADocumentSomeToolFound) {

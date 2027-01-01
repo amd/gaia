@@ -3074,9 +3074,10 @@ private:
                     if (r.contains("telemetry") && r["telemetry"].is_object()) {
                         terminal["performance"] = turnRecord(r["telemetry"]);
                     }
-                    if (r.value("status", "") == "incomplete" && r.value("stop_reason", "") == "blocked_edit") {
-                        // The model claimed success after a refusal. Keep the correction and the
-                        // failed state together in the app and in the saved turn.
+                    const auto reason = r.value("stop_reason", "");
+                    if (r.value("status", "") == "incomplete" &&
+                        (reason == "blocked_edit" || reason == "reminder_not_set")) {
+                        // Keep the correction and the failed state together in the app and saved turn.
                         terminal["failed"] = true;
                         terminal["failure"] = terminal["answer"];
                     } else if (r.value("status", "success") == "error") {
