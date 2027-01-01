@@ -11624,20 +11624,25 @@ bool memoryToolDid(const GaiaAgent::CallSeen& c) {
     return c.output.find("\"skipped\"") == std::string::npos && c.output.find("\"error\"") == std::string::npos;
 }
 
-// A shell call whose own `gaia automation add` or `edit` worked: the command ran it (quoted or echoed, it
-// is only a word), it exited 0, and GAIA's confirmation line was printed, which no refusal or --help does.
-bool shellMadeAutomation(const GaiaAgent::CallSeen& c) {
+// Recognize a GAIA automation command only when it ran, exited successfully
+// and printed its own confirmation. Quoted examples and help text don't count.
+enum class AutomationChange { Set, Pause, Remove };
+bool shellChangedAutomation(const GaiaAgent::CallSeen& c, AutomationChange change) {
     if (c.name != "bash_execute" || !c.args.is_object()) return false;
     const std::string command = strArg(c.args, "command");
     if (command.find("<<") != std::string::npos) return false;  // a here-document's lines would read as commands
-    bool added = false, edited = false;
+    bool added = false, edited = false, paused = false, removed = false;
     for (const auto& words : detail::shellWords(command).segments) {
         const size_t at = detail::programIndex(words);
         if (at + 2 >= words.size() || detail::programName(words[at]) != "gaia" || words[at + 1] != "automation") continue;
         added = added || words[at + 2] == "add";
         edited = edited || words[at + 2] == "edit";
+        paused = paused || (at + 3 < words.size() && words[at + 2] == "pause");
+        removed = removed || (at + 3 < words.size() && words[at + 2] == "remove");
     }
-    if (!added && !edited) return false;
+    if (change == AutomationChange::Set && !added && !edited) return false;
+    if (change == AutomationChange::Pause && !paused) return false;
+    if (change == AutomationChange::Remove && !removed) return false;
     const ShellRun run = readShellRun(c.output);
     if (!run.ran || run.interrupted() || run.exitCode != 0) return false;
     // The name is printed as Python quotes it: '...', or "..." around an apostrophe.
@@ -11646,6 +11651,10 @@ bool shellMadeAutomation(const GaiaAgent::CallSeen& c) {
     };
     std::istringstream lines(run.text);
     for (std::string line; std::getline(lines, line);) {
+        if (change != AutomationChange::Set) {
+            if (opens(line, change == AutomationChange::Pause ? "Paused:" : "Removed")) return true;
+            continue;
+        }
         if (edited && opens(line, "Updated")) return true;
         if (!added || line.find(" (id ") == std::string::npos) continue;
         for (const char* kind : {"Reminder", "Summary", "Alert", "Trigger"}) {
@@ -11653,6 +11662,10 @@ bool shellMadeAutomation(const GaiaAgent::CallSeen& c) {
         }
     }
     return false;
+}
+
+bool shellMadeAutomation(const GaiaAgent::CallSeen& c) {
+    return shellChangedAutomation(c, AutomationChange::Set);
 }
 
 // Asking for memory to come back on ("turn memory on", "once memory is back on", "after enabling memory"),
@@ -11772,14 +11785,39 @@ bool GaiaAgent::claimsMemoryErase(const std::string& answer) {
     return claimsInSentence(text, memoryEraseClaim()) && !std::regex_search(text, denied);
 }
 
-bool GaiaAgent::claimsReminderSet(const std::string& answer) {
-    static const std::regex re(
+namespace {
+enum class ReminderClaim { None, Report, Promise };
+
+bool affirmativeReminderClause(const std::string& text, const std::regex& claim) {
+    // Only a denial leading into a claim counts. "I can't promise I'll remind
+    // you" declines, while "I paused it, so it won't run" asserts success.
+    static const std::regex boundary(R"([,;:.!?\n]|\b(?:but|so|no\s+(?:problem|worries))\b)", std::regex::icase);
+    for (std::sregex_token_iterator it(text.begin(), text.end(), boundary, -1), end; it != end; ++it) {
+        std::smatch match;
+        if (std::regex_search(it->first, it->second, match, claim) &&
+            !std::regex_search(it->first, match[0].first, memoryClaimDenied()))
+            return true;
+    }
+    return false;
+}
+
+// "Your reminder is set" can describe a saved reminder. "I'll remind
+// you" makes a commitment even when the topic itself is a schedule.
+ReminderClaim reminderClaim(const std::string& answer) {
+    static const std::regex promise(R"(\bi(?:'ll|\s+will)\s+remind\s+you\b)", std::regex::icase);
+    static const std::regex report(
         R"(\bi(?:'ve|\s+have)?\s+(?:now\s+|also\s+)?(?:set|set\s+up|created|added|scheduled)\s+(?:a|an|the|your)\s+)"
         R"((?:\S+\s+){0,2}?(?:reminder|alarm)\b)"
-        R"(|\b(?:reminder|alarm)\b[^.!?]{0,60}\b(?:is|has\s+been|was)\s+(?:now\s+|all\s+)?(?:set|set\s+up|created|added|scheduled)\b)"
-        R"(|\bi(?:'ll|\s+will)\s+remind\s+you\b)",
+        R"(|\b(?:reminder|alarm)\b[^.!?]{0,60}\b(?:is|has\s+been|was)\s+(?:now\s+|all\s+)?(?:set|set\s+up|created|added|scheduled)\b)",
         std::regex::icase);
-    return claimsInSentence(answer, re);
+    const auto text = plainPunctuation(answer, "-");
+    if (affirmativeReminderClause(text, promise)) return ReminderClaim::Promise;
+    return claimsInSentence(text, report) ? ReminderClaim::Report : ReminderClaim::None;
+}
+}  // namespace
+
+bool GaiaAgent::claimsReminderSet(const std::string& answer) {
+    return reminderClaim(answer) != ReminderClaim::None;
 }
 
 namespace {
@@ -11834,6 +11872,55 @@ bool asksForReminder(const std::string& request) {
     return false;
 }
 
+// Keep follow-ups about the current reminder separate from creation and
+// lookup. A refused pause must never prompt another attempt or a new reminder.
+bool asksToPauseReminder(const std::string& request) {
+    static const std::regex pause(
+        R"(\s*(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?pause\s+(?:that|this|the|my)\s+(?:reminder|alarm))"
+        R"((?:,?\s+please)?[.!?]?\s*)", std::regex::icase);
+    return request.size() <= 160 && std::regex_match(request, pause);
+}
+
+// Removing an already delivered message leaves any future schedule alone.
+bool removedReminder(const GaiaAgent::CallSeen& call) {
+    if (call.name != "remove_automation") return shellChangedAutomation(call, AutomationChange::Remove);
+    if (!call.succeeded) return false;
+    const json result = json::parse(call.output, nullptr, false);
+    return result.is_object() && result.contains("status") && result["status"] == "success" &&
+           strArg(result, "message").rfind("Removed '", 0) == 0;
+}
+
+std::optional<std::string> unverifiedReminderPause(const std::string& answer,
+                                                    const std::vector<GaiaAgent::CallSeen>& calls) {
+    static const std::regex claimed(
+        R"(\bi(?:'ve|\s+have)?\s+(?:now\s+)?paused\s+(?:it|that|this|the|your)\b)"
+        R"(|\b(?:reminder|alarm)\s+(?:has\s+been|was|is\s+now)\s+paused\b)",
+        std::regex::icase);
+    // After just listing reminders and updating a plan the model can also
+    // say "I removed the reminder". Leave reports of actual removals alone.
+    static const std::regex removed(
+        R"(\bi(?:'ve|\s+have)?\s+(?:now\s+)?(?:removed|deleted)\s+(?:the|your|that|this)\s+)"
+        R"((?:reminder|alarm)(?=[.!?,]|\s+(?:to|for|about)\b|\s*$))", std::regex::icase);
+    const auto text = plainPunctuation(answer, "-");
+    const bool saysPaused = affirmativeReminderClause(text, claimed);
+    const bool saysRemoved = affirmativeReminderClause(text, removed);
+    if (!saysPaused && !saysRemoved) return std::nullopt;
+    const bool paused = std::any_of(calls.begin(), calls.end(), [](const GaiaAgent::CallSeen& call) {
+        return (call.name == "pause_automation" && memoryToolDid(call)) ||
+               shellChangedAutomation(call, AutomationChange::Pause);
+    });
+    const bool deleted = std::any_of(calls.begin(), calls.end(), removedReminder);
+    if (saysRemoved && !deleted) {
+        if (paused) return "I paused the reminder. I couldn't verify that it was removed.";
+        return "I couldn't verify that the reminder was paused or removed. It may still run.";
+    }
+    if (saysPaused && !paused) {
+        if (deleted) return "The reminder was removed. I couldn't verify a pause.";
+        return "I couldn't verify that the reminder was paused. It may still run.";
+    }
+    return std::nullopt;
+}
+
 // Only a known empty list is just preparation. Keep the report if it can
 // contain an existing schedule, even if a long result was clipped.
 bool hasScheduleReport(const std::vector<GaiaAgent::CallSeen>& calls) {
@@ -11851,26 +11938,36 @@ bool reminderOnly(const std::string& request, const std::string& answer,
                   const std::vector<GaiaAgent::CallSeen>& calls) {
     static const std::regex opening(R"([ \t]{0,16}(?:(?:can|could|would) you )?(?:please )?)", std::regex::icase);
     static const std::regex more(R"([,;\n&]|[.!?][ \t]+\S|\b(?:and|also|then|plus)\b)", std::regex::icase);
-    if (hasScheduleReport(calls)) return false;
+    const bool pausing = asksToPauseReminder(request);
+    if (!pausing && hasScheduleReport(calls)) return false;
     // A conjunction can join names or days. Even then, a bare confirmation
     // contains no independent result to keep. Match the entire answer.
     static const std::regex confirmation(
         R"((?:your|the)\s+(?:reminder|alarm)\s+(?:is|was|has\s+been)\s+(?:set|scheduled|created))"
         R"((?:\s+(?:for|at)\s+\d{1,2}(?::\d{2})?(?:\s*[ap]m)?)?[.!]?)", std::regex::icase);
-    std::smatch ask;
-    if (!std::regex_search(request, ask, reminderRequest()) ||
-        !std::regex_match(ask.prefix().first, ask.prefix().second, opening)) return false;
-    if (std::regex_search(request, more) && !std::regex_match(answer, confirmation)) return false;
-    return std::all_of(calls.begin(), calls.end(), [](const GaiaAgent::CallSeen& c) {
+    if (!pausing) {
+        std::smatch ask;
+        if (!std::regex_search(request, ask, reminderRequest()) ||
+            !std::regex_match(ask.prefix().first, ask.prefix().second, opening)) return false;
+        if (std::regex_search(request, more) && !std::regex_match(answer, confirmation)) return false;
+    }
+    return std::all_of(calls.begin(), calls.end(), [pausing](const GaiaAgent::CallSeen& c) {
+        // A removal can dismiss a waiting message without changing the
+        // schedule. Keep that separate result alongside the correction.
+        if (pausing && c.name == "remove_automation") return !memoryToolDid(c);
         return c.name == "load_skill" || c.name == "list_skills" || c.name == "list_automations" ||
-               c.name == "search_tools" || c.name == "update_plan";
+               c.name == "search_tools" || c.name == "update_plan" || (pausing && c.name == "pause_automation");
     });
 }
 }  // namespace
 
 std::optional<std::string> GaiaAgent::unbackedReminderClaim(const std::string& request, const std::string& answer,
                                                             const std::vector<CallSeen>& calls) {
-    if (!asksForReminder(request) || !claimsReminderSet(answer)) return std::nullopt;
+    if (asksToPauseReminder(request)) return unverifiedReminderPause(answer, calls);
+    if (!std::regex_search(request, reminderRequest())) return std::nullopt;
+    const auto claim = reminderClaim(answer);
+    if (claim == ReminderClaim::None || (claim == ReminderClaim::Report && !asksForReminder(request)))
+        return std::nullopt;
     const bool made = std::any_of(calls.begin(), calls.end(), [](const CallSeen& c) {
         return ((c.name == "create_automation" || c.name == "edit_automation") && memoryToolDid(c)) ||
                shellMadeAutomation(c);
@@ -12949,9 +13046,15 @@ std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) 
     }
     if (reminder) {
         const bool alone = !blocked && out.empty() && reminderOnly(turnRequest(), answer, seen);
-        std::string notice = alone ? "I didn't set a reminder for this request. Don't rely on a notification."
-                                   : "I couldn't verify a reminder for this request. Don't rely on a notification. "
-                                     "Disregard any claim below that I set it.";
+        std::string notice;
+        if (asksToPauseReminder(turnRequest())) {
+            notice = *reminder;
+            if (!alone) notice += " Disregard the conflicting reminder confirmation below.";
+        } else {
+            notice = alone ? "I didn't set a reminder for this request. Don't rely on a notification."
+                           : "I couldn't verify a reminder for this request. Don't rely on a notification. "
+                             "Disregard any claim below that I set it.";
+        }
         if (!out.empty()) notice += "\n\n" + out;
         if (!blocked) return ClaimGap{notice, alone ? ClaimGap::Kind::ReminderNotSet : ClaimGap::Kind::PartialReminder};
         out = std::move(notice);
@@ -13577,7 +13680,7 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
                         ", which this turn changed. List every changed file.");
     }
     if (auto note = honourMemoryRequest(answer)) notes.push_back(*note);
-    if (unbackedReminderClaim(turnRequest(), answer, seen)) {
+    if (!asksToPauseReminder(turnRequest()) && unbackedReminderClaim(turnRequest(), answer, seen)) {
         const bool canCreate = tools().hasTool("create_automation") && tools().isEnabled("create_automation");
         std::string note = "Your answer says a reminder is set, but no automation was created this turn. ";
         if (hasScheduleReport(seen)) {
