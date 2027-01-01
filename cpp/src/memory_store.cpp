@@ -1571,6 +1571,12 @@ public:
                 fact.eitherSpelling = fact.quoted && !opened;
             } else {
                 fact.stems = comparedStems(kept);
+                const auto amounts = currencyAmounts(kept);
+                if (amounts.size() == 1) {
+                    fact.amount = *amounts.begin();
+                    fact.statement = amountStatement(kept);
+                    fact.subject = comparedStems(fact.statement);
+                }
             }
             if (fact.stems.empty()) continue;
             describe(fact);
@@ -1643,11 +1649,12 @@ public:
             Stems own = shared(fact, text->all);
             if (both) own = joined(own, shared(fact, plain->all));
             const bool namesValue = statesName(fact, turn);
-            if (namesValue) own = joined(own, fact.core);
+            const bool repeatsAmount = statesAmount(fact, turn, *plain);
+            if (namesValue || repeatsAmount) own = joined(own, fact.core);
             if (own.empty() && !fact.quoted) continue;
             const bool ran = ranForget(fact, turn, said);
             if (ran && fact.quoted) own = joined(own, deletionTerms(fact, plain->all));
-            if (own.empty() || (!ran && !namesValue && !states(fact, turn, *text) &&
+            if (own.empty() || (!ran && !namesValue && !repeatsAmount && !states(fact, turn, *text) &&
                                 !(both && states(fact, turn, *plain)))) {
                 const auto repeated = oldForgetExchange(fact, turn, *plain);
                 if (repeated.empty()) continue;
@@ -1674,6 +1681,9 @@ private:
     using PrivateValue = std::pair<std::string, std::string>;  // literal value and any partial subject
     struct Fact {
         Stems stems;
+        std::string amount;
+        Stems subject;
+        std::string statement;
         Stems core;                      // without "called" and "named": "my dog Biscuit" says it too
         std::map<PrivateValue, Position> values;  // first explicit re-teaching of each private value
         bool plain = false;              // nothing but common words
@@ -1685,6 +1695,43 @@ private:
         // The turns since in which the user told GAIA again, and the stems each one gave; unset until needed.
         std::optional<std::vector<std::pair<Position, Stems>>> told;
     };
+    // Ordinary word matching splits 95,000 into two common numbers. Compare
+    // currency, digits and cents together. This is only for comparison in
+    // memory. Never add text to the marker kept after a private deletion.
+    static const std::regex& moneyPattern() {
+        static const std::regex money = detail::longTextRegex(
+            R"((\$|£|€)[ \t]*([0-9]{1,3}(?:,[0-9]{3}){1,5}|[0-9]{4,18})(?:\.([0-9]{1,2}))?(?!\w|[.,][0-9]))");
+        return money;
+    }
+
+    static Stems currencyAmounts(const std::string& text) {
+        Stems values;
+        if (text.find_first_of("$£€") == std::string::npos) return values;
+        for (std::sregex_iterator it(text.begin(), text.end(), moneyPattern()), end; it != end; ++it) {
+            auto units = (*it)[2].str();
+            units.erase(std::remove(units.begin(), units.end(), ','), units.end());
+            auto cents = (*it)[3].str();
+            cents.resize(2, '0');
+            values.insert((*it)[1].str() + units + "." + cents);
+        }
+        return values;
+    }
+
+    static const std::regex& savePrefix() {
+        static const std::regex request = detail::longTextRegex(
+            R"(^\s*(?:please\s+)?(?:remember|store|save)(?:\s+that)?\s+)", std::regex::icase);
+        return request;
+    }
+
+    // When the amount matches, still compare the whole statement. Word
+    // overlap loses "not" and cannot distinguish my salary from a friend's.
+    static std::string amountStatement(const std::string& text) {
+        auto words = std::regex_replace(text, moneyPattern(), "#");
+        words = detail::lowerAscii(detail::trimAllSpace(std::regex_replace(words, savePrefix(), "")));
+        if (!words.empty() && (words.back() == '.' || words.back() == '!')) words.pop_back();
+        return words;
+    }
+
     static void describe(Fact& fact) {
         fact.plain = std::all_of(fact.stems.begin(), fact.stems.end(), plainStem);
         fact.core = fact.stems;
@@ -1792,6 +1839,22 @@ private:
         std::unique_ptr<TurnText> quoted;
     };
     using Text = std::shared_ptr<const TurnText>;
+
+    static bool namesSubject(const Fact& fact, const Stems& words) {
+        return !fact.subject.empty() &&
+               std::includes(words.begin(), words.end(), fact.subject.begin(), fact.subject.end());
+    }
+
+    // A calculation can repeat the amount without saying "salary". The
+    // question supplies the subject. An unrelated grant for the same amount
+    // in another exchange does not identify the forgotten salary.
+    bool statesAmount(const Fact& fact, const ConversationTurn& turn, const TurnText& text) {
+        if (fact.amount.empty() || !currencyAmounts(turn.content).count(fact.amount)) return false;
+        if (namesSubject(fact, text.all)) return true;
+        if (!text.assistant) return false;
+        const auto before = neighbour(turn, false);
+        return before && !before->assistant && namesSubject(fact, before->all);
+    }
 
     static bool completesDeletion(const Fact& fact, const Stems& subject, const Stems& value) {
         const Stems both = joined(subject, value);
@@ -2375,15 +2438,13 @@ private:
     // location. Capture the item first and its preposition separately.
     static PrivateForm privateDetail(std::string::const_iterator first, std::string::const_iterator last,
                                      std::smatch& m) {
-        static const std::regex request = detail::longTextRegex(
-            R"(^\s*(?:please\s+)?(?:remember|store|save)(?:\s+that)?\s+)", std::regex::icase);
         static const std::regex topic = detail::longTextRegex(
             R"(^\s*the\s+([\w-]+(?:\s+[\w-]+){0,5}?)((?:'|’)s\s+name)?\s+(?:is|are)\s+)", std::regex::icase);
         static const std::regex place = detail::longTextRegex(
             R"(^\s*(?:now\s+)?I\s+(?:now\s+)?(keep\s+(?:my|our)\s+[^,;:!?=]{1,96}?)\s+)"
             R"((under|in|on|behind|inside|beside|at|beneath|above)\s+(?:the\s+)?)", std::regex::icase);
         constexpr auto start = std::regex_constants::match_continuous;
-        const bool requested = std::regex_search(first, last, m, request, start);
+        const bool requested = std::regex_search(first, last, m, savePrefix(), start);
         if (requested) first = m[0].second;
         if (std::regex_search(first, last, m, topic, start)) {
             if (!sharedTopic(m.str(1))) return PrivateForm::absent;
@@ -2991,6 +3052,16 @@ private:
                 const Position when{said, turn.id};
                 const auto [it, added] = fact.values.emplace(*name, when);
                 if (!added && when < it->second) it->second = when;
+            }
+            // Repeating "$95000" can restore "$95,000", but matching the
+            // two number fragments in "$95,000.50" cannot.
+            if (!fact.amount.empty()) {
+                const auto amounts = currencyAmounts(parts[i]);
+                if (amounts.size() == 1 && amounts.count(fact.amount) &&
+                    amountStatement(parts[i]) == fact.statement) {
+                    fact.told->emplace_back(Position{said, turn.id}, fact.stems);
+                }
+                continue;
             }
             add(text, parts[i], fact.quoted);
             if (fact.eitherSpelling) add(plain, parts[i], false);
