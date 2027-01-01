@@ -1,6 +1,6 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""`gaia eval agent health`: which scenarios always pass, always fail or flip."""
+"""`gaia eval health`: which scenarios always pass, always fail or flip."""
 
 import json
 import shutil
@@ -264,7 +264,7 @@ def test_cli_prints_the_table_and_writes_health_json(
 ):
     monkeypatch.setattr(runner, "RESULTS_DIR", tmp_path / "results")
     runs = [str(run(n, _result("FAIL"))) for n in ("n1", "n2")]
-    monkeypatch.setattr(sys, "argv", ["gaia", "eval", "agent", "health", *runs])
+    monkeypatch.setattr(sys, "argv", ["gaia", "eval", "health", *runs])
     cli.main()
     assert (
         "| `one` | rag_quality | always-fail | 0/2 (3.0) |" in capsys.readouterr().out
@@ -274,7 +274,7 @@ def test_cli_prints_the_table_and_writes_health_json(
 
 
 def test_cli_names_a_directory_without_a_scorecard(monkeypatch, tmp_path, capsys):
-    monkeypatch.setattr(sys, "argv", ["gaia", "eval", "agent", "health", str(tmp_path)])
+    monkeypatch.setattr(sys, "argv", ["gaia", "eval", "health", str(tmp_path)])
     with pytest.raises(SystemExit) as exc:
         cli.main()
     assert exc.value.code == 1

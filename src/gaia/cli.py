@@ -2526,7 +2526,7 @@ Examples:
   gaia eval agent --compare tests/fixtures/eval_baselines/gaia-flagship/scorecard_rag_quality.json eval/results/eval-20261021-141300/scorecard.json
 
   # Find scenarios that always pass, always fail or flip across finished runs
-  gaia eval agent health eval/results/run1 eval/results/run2
+  gaia eval health eval/results/run1 eval/results/run2
 
   # Convert a real Agent UI conversation into a scenario YAML
   gaia eval agent --capture-session 29c211c7-31b5-4084-bb3f-1825c0210942
@@ -2728,24 +2728,24 @@ Examples:
         "'junit' writes a JUnit XML file for CI integration.",
     )
 
-    agent_eval_actions = agent_eval_parser.add_subparsers(dest="agent_eval_action")
-    agent_health_parser = agent_eval_actions.add_parser(
+    # Which scenarios stopped measuring anything, from finished runs: gaia eval health
+    health_eval_parser = eval_subparsers.add_parser(
         "health",
         help="Report saturated, always-fail, inverted and flaky scenarios from "
         "finished runs (runs nothing)",
     )
-    agent_health_parser.add_argument(
+    health_eval_parser.add_argument(
         "run_dirs",
         nargs="+",
         metavar="RUN_DIR",
         help="Finished runs of one agent model, e.g. the last nightlies",
     )
-    agent_health_parser.add_argument(
+    health_eval_parser.add_argument(
         "--strong",
         metavar="RUN_DIR",
         help="A run on a stronger model (default: RUN_DIR counts as the strongest)",
     )
-    agent_health_parser.add_argument(
+    health_eval_parser.add_argument(
         "--weak", metavar="RUN_DIR", help="A run on a weaker model"
     )
 
@@ -6303,24 +6303,6 @@ Let me know your answer!
     # Handle evaluation
     if args.action == "eval":
         if getattr(args, "eval_command", None) == "agent":
-            # health: report on finished scorecards, no eval run needed
-            if getattr(args, "agent_eval_action", None) == "health":
-                from gaia.eval.health import build_health, render
-                from gaia.eval.runner import RESULTS_DIR, ScorecardMismatchError
-
-                try:
-                    health = build_health(args.run_dirs, args.strong, args.weak)
-                except ValueError as e:
-                    print(f"[ERROR] {e}", file=sys.stderr)
-                    sys.exit(3 if isinstance(e, ScorecardMismatchError) else 1)
-                RESULTS_DIR.mkdir(parents=True, exist_ok=True)
-                health_path = RESULTS_DIR / "health.json"
-                health_path.write_text(json.dumps(health, indent=2), encoding="utf-8")
-                print(render(health))
-                # stderr, so stdout can go straight to a job summary
-                print(f"[HEALTH] Saved report → {health_path}", file=sys.stderr)
-                return
-
             # --capture-session: convert Agent UI session → YAML scenario
             capture_sid = getattr(args, "capture_session", None)
             if capture_sid:
@@ -6645,6 +6627,24 @@ Let me know your answer!
                 f"{card['pass_rate']}% · {card['errors']} error(s)"
             )
             print(f"[OUTPUT] {report_path.resolve()}")
+            return
+
+        # Report on finished scorecards, runs nothing: gaia eval health
+        if getattr(args, "eval_command", None) == "health":
+            from gaia.eval.health import build_health, render
+            from gaia.eval.runner import RESULTS_DIR, ScorecardMismatchError
+
+            try:
+                health = build_health(args.run_dirs, args.strong, args.weak)
+            except ValueError as e:
+                print(f"[ERROR] {e}", file=sys.stderr)
+                sys.exit(3 if isinstance(e, ScorecardMismatchError) else 1)
+            RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+            health_path = RESULTS_DIR / "health.json"
+            health_path.write_text(json.dumps(health, indent=2), encoding="utf-8")
+            print(render(health))
+            # stderr, so stdout can go straight to a job summary
+            print(f"[HEALTH] Saved report → {health_path}", file=sys.stderr)
             return
 
         raise AssertionError(f"unhandled eval command {args.eval_command!r}")

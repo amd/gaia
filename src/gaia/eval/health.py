@@ -3,7 +3,7 @@
 """
 Scenario health report: which scenarios always pass, always fail or flip?
 
-``gaia eval agent health`` reads finished scorecards. "Strongest" is the
+``gaia eval health`` reads finished scorecards. "Strongest" is the
 ``--strong`` run when one is given, otherwise the ``RUN_DIR`` runs themselves.
 
 * **saturated** - passes on every attempt, on every model given.

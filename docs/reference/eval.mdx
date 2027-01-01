@@ -13,9 +13,10 @@ benchmark), `gaia eval tasks` (the flagship's coding-task gate), `gaia eval
 code` (a code-editing benchmark scored by running the tests, not by a judge),
 `gaia eval retrieval` (RAG retrieval quality, answer accuracy and scale on
 real documents), `gaia eval retrieval --component code` (code search
-recall, scale and robustness on real repositories, no LLM), and `gaia eval
+recall, scale and robustness on real repositories, no LLM), `gaia eval
 memory` (memory over months of chats: changing facts, forgets, lessons and
-planted content).
+planted content), and `gaia eval health` (which scenarios always pass, always
+fail or flip, from finished runs).
 The batch-experiment / ground-truth-generation / visualizer workflow this page
 used to document was removed in v0.18.0; git history has it if you need it.
 
@@ -485,11 +486,11 @@ Qwen4, comparing against it exits 3 until you pin Gemma.
 
 ### Scenario health
 
-`gaia eval agent health` reads finished runs and flags the scenarios that always pass,
+`gaia eval health` reads finished runs and flags the scenarios that always pass,
 always fail, flip between attempts, or score higher on a weaker model. It runs no scenarios.
 
 ```bash
-gaia eval agent health RUN_DIR... [--strong RUN_DIR] [--weak RUN_DIR]
+gaia eval health RUN_DIR... [--strong RUN_DIR] [--weak RUN_DIR]
 ```
 
 `RUN_DIR` is one or more runs of one agent model. `--strong` and `--weak` add a run on a
