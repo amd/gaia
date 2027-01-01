@@ -1658,8 +1658,7 @@ public:
         const auto take = [&](size_t stop, size_t next) {
             const auto clause = detail::trim(text.substr(start, stop - start));
             if (!clause.empty() && matches(clause)) {
-                // Preserve every byte between omissions, including quotes,
-                // punctuation and the blank lines around a context note.
+                // Preserve the user's quotes, punctuation and blank lines between omissions.
                 kept.append(text, copyFrom, start - copyFrom);
                 copyFrom = next;
                 while (copyFrom < text.size() && (text[copyFrom] == ' ' || text[copyFrom] == '\t')) ++copyFrom;
@@ -1731,7 +1730,7 @@ public:
 
     // Said before the forget, or since then with a part of the fact the user has not told GAIA again.
     bool hides(const ConversationTurn& turn, const std::string& askedAt, bool useStoredText = true,
-               bool ownRequest = false, const ConversationTurn* request = nullptr) {
+               bool ownRequest = false, const ConversationTurn* request = nullptr, bool currentTool = false) {
         if (facts_.empty()) return false;
         const auto plain = useStoredText ? read(turn) : parseText(turn);
         const auto said = instantOf(askedAt);
@@ -1753,7 +1752,7 @@ public:
             const bool repeatsAmount = statesAmount(fact, turn, *plain, money, request, said);
             if (namesValue || repeatsAmount) own = joined(own, fact.core);
             // A two-letter surname like Wu has no comparison stem at all.
-            const auto providers = namedProviders(fact, turn, *text);
+            const auto providers = namedProviders(fact, turn, *text, request, currentTool);
             if (own.empty() && !fact.quoted && providers.empty()) continue;
             const bool ran = ranForget(fact, turn, said);
             if (ran && fact.quoted) own = joined(own, deletionTerms(fact, plain->all));
@@ -3536,7 +3535,8 @@ private:
     // A title is enough context. A bare name needs the matching role in
     // this reply or in the preceding request. Compare whole names when
     // available, including accented letters, apostrophes and hyphens.
-    Stems namedProviders(Fact& fact, const ConversationTurn& turn, const TurnText& text) {
+    Stems namedProviders(Fact& fact, const ConversationTurn& turn, const TurnText& text,
+                         const ConversationTurn* request, bool currentTool) {
         if (!text.assistant || fact.providers.empty()) return {};
         const auto line = straightApostrophes(turn.content);
         Stems names;
@@ -3573,12 +3573,16 @@ private:
                 continue;
             }
             if (!titled) {
-                const auto previous = neighbour(turn, false);
+                const auto previous = request ? read(*request) : neighbour(turn, false);
                 const auto relevant = [&](const std::string& role) {
                     return text.providers.count(role) ||
                            (previous && !previous->assistant && previous->providers.count(role));
                 };
-                if (std::none_of(fact.providers.begin(), fact.providers.end(), relevant)) continue;
+                // A later tool in this turn can see an already-redacted question.
+                // Only the deletions since this turn began apply to its results.
+                const bool deletedHere = currentTool && previous && previous->providers.empty() &&
+                                         (fact.origin.empty() || fact.origin == turn.sessionId);
+                if (!deletedHere && std::none_of(fact.providers.begin(), fact.providers.end(), relevant)) continue;
             }
             names.insert(std::move(word));
         }
@@ -4134,7 +4138,7 @@ void MemoryStore::filterForgottenHistory(const std::string& sessionId, std::vect
         std::string askedAt;
         std::string thought;
     };
-    const auto hidden = [&](const std::string& text, const Line* request = nullptr) {
+    const auto hidden = [&](const std::string& text, const Line* request = nullptr, bool currentTool = false) {
         if (text.empty()) return false;
         // An operation belongs to the request that invoked it. Use that
         // position for re-statements, without caching tool text as user text.
@@ -4145,14 +4149,48 @@ void MemoryStore::filterForgottenHistory(const std::string& sessionId, std::vect
             if (!parsed.is_discarded()) piece.content = parsed.dump();
         }
         return privacy.hides(piece, request ? request->askedAt : "", /*useStoredText=*/false,
-                             /*ownRequest=*/false, request ? &request->turn : nullptr);
+                             /*ownRequest=*/false, request ? &request->turn : nullptr, currentTool);
     };
     const auto hide = [](Message& m) {
+        // A text tool result uses the user role. Keep it recognizable so a later
+        // pass cannot treat the omission as the start of a new request.
+        const bool textResult = m.role == MessageRole::USER && isToolResultMessage(m);
         m.content = kOmittedMessage;
+        if (textResult) m.content.insert(0, "[Result from tool]: ");
         m.parts.reset();
         m.reasoning.reset();
     };
+    // A name in a listing or tool call can refer to a role the user asked us to forget.
+    // Keep the unredacted question for these checks only, with its own cache id.
+    std::optional<Line> original;
+    // Folder listings and summaries can dwarf the request. Check them separately
+    // so their commas and length never count against the user's redaction limits.
+    const auto requestWords = [&](std::string& text, bool current) {
+        auto words = history_summary::userWords(text);
+        if (current && !original && !words.empty()) {
+            original = Line{*currentRequest, {nextId--, sessionId, "user", words, ""}, {}, {}};
+        }
+        const auto size = words.size();
+        const bool framed = size != text.size();
+        const auto pos = framed ? text.find(words) : 0;
+        bool dropNotes = framed && (pos == std::string::npos ||
+                                    hidden(text.substr(0, pos) + text.substr(pos + size),
+                                           current && original ? &*original : nullptr));
+        if (current) {
+            // A summary may quote the whole request. Never replace just the first copy.
+            const bool repeated = framed && !words.empty() && pos != text.rfind(words);
+            privacy.redactRequest(words, sessionId);
+            if (!dropNotes && text.compare(pos, size, words) != 0) {
+                if (repeated) dropNotes = true;
+                else text.replace(pos, size, words);
+            }
+            if (framed && size && !dropNotes && hidden(text)) dropNotes = true;
+        }
+        if (dropNotes) text = current && words.empty() ? kOmittedMessage : words;
+        return words;
+    };
 
+    std::optional<size_t> withNote;
     std::vector<Line> lines;
     for (size_t i = 0; i < history.size(); ++i) {
         auto& m = history[i];
@@ -4166,21 +4204,20 @@ void MemoryStore::filterForgottenHistory(const std::string& sessionId, std::vect
             m.content = m.parts->front().text;
         }
         if (!m.toolCalls.empty() || m.toolCallId || isToolResultMessage(m)) continue;
-        if (currentRequest == i && m.role == MessageRole::USER) {
-            privacy.redactRequest(m.content, sessionId);
-            if (m.parts) {
-                for (auto& part : *m.parts) {
-                    if (part.kind == ContentPart::Kind::TEXT) privacy.redactRequest(part.text, sessionId);
-                }
+        const bool current = currentRequest == i && m.role == MessageRole::USER;
+        auto words = m.role == MessageRole::USER ? requestWords(m.content, current) : m.content;
+        if (current && m.parts) {
+            // With an image, frameTurnContext appends a separate note after the user's parts.
+            auto& parts = *m.parts;
+            size_t count = parts.size();
+            if (count > 1 && parts.back().kind == ContentPart::Kind::TEXT && !parts.back().text.empty() &&
+                history_summary::userWords(parts.back().text).empty()) {
+                withNote = i;
+                --count;
             }
-        }
-        // A replay can include GAIA's own notes. Match the actual request with its saved
-        // date, and check the notes separately so an old memory hint cannot return with it.
-        auto words = m.role == MessageRole::USER ? history_summary::userWords(m.content) : m.content;
-        if (words != m.content) {
-            const auto pos = m.content.find(words);
-            if (pos == std::string::npos || hidden(m.content.substr(0, pos) + m.content.substr(pos + words.size()))) {
-                m.content = words;
+            for (size_t j = 0; j < count; ++j) {
+                auto& part = parts[j];
+                if (part.kind == ContentPart::Kind::TEXT) requestWords(part.text, true);
             }
         }
         std::string date;
@@ -4230,9 +4267,10 @@ void MemoryStore::filterForgottenHistory(const std::string& sessionId, std::vect
 
     size_t next = 0;
     const Line* request = nullptr;
+    const Line* active = nullptr;
     for (size_t i = 0; i < history.size(); ++i) {
         auto& m = history[i];
-        if (m.role == MessageRole::SYSTEM) request = nullptr;
+        if (m.role == MessageRole::SYSTEM) request = active = nullptr;
         const auto* before = next ? &lines[next - 1].turn : nullptr;
         // A suppressed reply is no longer beside the current input. It
         // cannot turn a replacement amount into the value just erased.
@@ -4242,6 +4280,26 @@ void MemoryStore::filterForgottenHistory(const std::string& sessionId, std::vect
         if (next < lines.size() && lines[next].index == i) {
             const auto& line = lines[next++];
             request = m.role == MessageRole::USER ? &line : nullptr;
+            // The caller identifies the last real user message of a live turn.
+            // Retry and budget notes can use the same role between tool calls.
+            // A dated request or one after a completed answer begins a new turn.
+            if (request) {
+                if (original && original->index == i) {
+                    active = &*original;
+                } else if (active) {
+                    const auto prev = lines[next - 2].index;
+                    // The agent also records a malformed or incomplete reply
+                    // before asking the model to correct it within the same turn.
+                    const auto& note = m.content;
+                    const bool retry = !m.parts && (detail::startsWith(note, "[Your tool call was not run] ") ||
+                                                    detail::startsWith(note, "[Not done yet] ") ||
+                                                    detail::startsWith(note, "[Check before finishing] ") ||
+                                                    detail::startsWith(note, "TOOL EXECUTION FAILED!\n"));
+                    const bool answered = history[prev].role == MessageRole::ASSISTANT && !retry &&
+                                          !isToolResultMessage(history[prev + 1]);
+                    if (answered || !line.askedAt.empty()) active = nullptr;
+                }
+            }
             const auto* after = next < lines.size() ? &lines[next].turn : nullptr;
             if (privacy.hidesPrior(line.turn, line.askedAt, before, after)) {
                 hide(m);
@@ -4260,7 +4318,11 @@ void MemoryStore::filterForgottenHistory(const std::string& sessionId, std::vect
             if (privacy.hidesPrior({nextId--, sessionId, "assistant", m.content, ""}, "", before, after)) hide(m);
         }
         const bool tool = m.role == MessageRole::TOOL || m.toolCallId || isToolResultMessage(m);
-        if ((tool || m.role == MessageRole::SYSTEM) && hidden(m.content, request)) hide(m);
+        const auto* operation = active ? active : request;
+        const bool textCall = active && m.role == MessageRole::ASSISTANT && i + 1 < history.size() &&
+                              isToolResultMessage(history[i + 1]);
+        if ((tool || textCall || m.role == MessageRole::SYSTEM) && hidden(m.content, operation, active != nullptr))
+            hide(m);
         if (m.parts) {
             std::string text;
             for (const auto& part : *m.parts) {
@@ -4269,11 +4331,17 @@ void MemoryStore::filterForgottenHistory(const std::string& sessionId, std::vect
             // A matching user part has already passed the dated user
             // check. Extra notes cannot use that exception or its date.
             const bool checked = request && request->index == i && text == request->turn.content + "\n";
-            if (!checked && hidden(text, tool ? request : nullptr)) hide(m);
+            const auto* subject = original && original->index == i ? &*original : nullptr;
+            const bool sensitive = !checked && hidden(text, tool ? operation : subject, tool && active);
+            if (withNote == i && (sensitive || hidden(m.parts->back().text, subject))) {
+                text.resize(text.size() - m.parts->back().text.size() - 1);
+                m.parts->pop_back();
+                if (hidden(text, subject)) hide(m);
+            } else if (sensitive) hide(m);
         }
         if (m.reasoning && hidden(*m.reasoning)) m.reasoning.reset();
         for (auto& call : m.toolCalls) {
-            if (hidden(call.arguments, request)) call.arguments = "{}";
+            if (hidden(call.arguments, operation, active != nullptr)) call.arguments = "{}";
         }
     }
 }

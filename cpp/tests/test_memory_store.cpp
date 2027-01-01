@@ -3484,6 +3484,214 @@ TEST(ForgottenTurns, ANameCanBeRemovedWithoutHidingASeparateInstruction) {
     }
 }
 
+TEST(ForgottenTurns, AFolderListingDoesNotCountTowardTheRequestLimit) {
+    const std::string task = "write a haiku about autumn.";
+    const std::string request = "Forget that my therapist is Dr. Willis, then " + task;
+    const std::string header = "[This chat is working in the folder examples]\n\n";
+    for (const bool sensitive : {false, true}) {
+        SCOPED_TRACE(sensitive);
+        ForgetCase c;
+        c.forget("My therapist is Dr. Willis.", sensitive);
+        std::vector<Message> plain{{MessageRole::USER, request}};
+        c.m->filterForgottenHistory("friends", plain, {}, 0, 0);
+        const auto& kept = plain[0].content;
+        EXPECT_FALSE(has(kept, "Willis"));
+        EXPECT_TRUE(has(kept, task));
+        for (const int count : {1, 24, 40, 60}) {
+            SCOPED_TRACE(count);
+            std::string note = "\n\n[GAIA Memory Context \xE2\x80\x94 added by GAIA, not by the user, whose message "
+                               "ends above]\nIn the working folder as this turn began: ";
+            for (int i = 0; i < count; ++i) note += (i ? ", file-" : "file-") + std::to_string(i) + ".txt";
+            note += "\n[End GAIA Memory Context]";
+            std::vector<Message> history{{MessageRole::USER, header + request + note}};
+            c.m->filterForgottenHistory("friends", history, {}, 0, 0);
+            EXPECT_EQ(history[0].content, header + kept + note);
+            c.m->filterForgottenHistory("friends", history, {}, 0, 0);
+            EXPECT_EQ(history[0].content, header + kept + note);
+
+            // With an image, frameTurnContext sends the note in its own text part.
+            history = {{MessageRole::USER, request}};
+            history[0].parts = std::vector<ContentPart>{ContentPart::makeText(request),
+                                                       ContentPart::makeImageUrl("data:image/png;base64,AA=="),
+                                                       ContentPart::makeText(note)};
+            c.m->filterForgottenHistory("friends", history, {}, 0, 0);
+            ASSERT_TRUE(history[0].parts);
+            const auto& parts = *history[0].parts;
+            ASSERT_EQ(parts.size(), 3u);
+            EXPECT_EQ(parts[0].text, kept);
+            EXPECT_EQ(parts[2].text, note);
+        }
+    }
+}
+
+TEST(ForgottenTurns, PrivateNotesCannotReintroduceAForgottenName) {
+    ForgetCase c;
+    c.forget("My therapist is Dr. Willis.", true);
+    const std::string task = "Write a haiku about autumn.";
+    const std::string request = "Forget that my therapist is Dr. Willis. " + task;
+    const std::string note = "\n\n[GAIA Memory Context]\nMy therapist is Dr. Willis.\n[End GAIA Memory Context]";
+    const std::string summary = history_summary::renderBlock("- " + request);
+    for (const auto& framed : {request + note, summary + request}) {
+        std::vector<Message> history{{MessageRole::USER, framed}};
+        c.m->filterForgottenHistory("friends", history, {}, 0, 0);
+        EXPECT_EQ(history[0].content, task);
+    }
+    Message message{MessageRole::USER, request};
+    message.parts = std::vector<ContentPart>{ContentPart::makeText(summary + request),
+                                             ContentPart::makeImageUrl("data:image/png;base64,AA=="),
+                                             ContentPart::makeText(note)};
+    std::vector<Message> history{message};
+    c.m->filterForgottenHistory("friends", history, {}, 0, 0);
+    EXPECT_EQ(history[0].content, task);
+    EXPECT_FALSE(has(history[0].toJson().dump(), "Willis"));
+    ASSERT_TRUE(history[0].parts);
+    const auto& parts = *history[0].parts;
+    ASSERT_GE(parts.size(), 2u);
+    EXPECT_EQ(parts[0].text, task);
+    EXPECT_EQ(parts[1].imageUrl, "data:image/png;base64,AA==");
+}
+
+TEST(ForgottenTurns, TheOriginalRequestCanIdentifyANameInTheFolderListing) {
+    const std::string task = "Write a haiku about autumn.";
+    const std::string listing = "\n\n[GAIA Memory Context]\nIn the working folder as this turn began: Willis.txt"
+                                "\n[End GAIA Memory Context]";
+    const auto image = ContentPart::makeImageUrl("data:image/png;base64,AA==");
+    for (const bool sensitive : {false, true}) {
+        SCOPED_TRACE(sensitive);
+        ForgetCase c;
+        c.forget("My therapist is Dr. Willis.", sensitive);
+        for (const auto& request : {"Forget my therapist. " + task,
+                                    "Forget that my therapist is Dr. Willis. " + task}) {
+            SCOPED_TRACE(request);
+            std::vector<Message> history{{MessageRole::USER, request + listing}};
+            c.m->filterForgottenHistory("friends", history, {}, 0, 0);
+            EXPECT_TRUE(has(history[0].content, task));
+            EXPECT_FALSE(has(history[0].content, "Willis"));
+
+            history = {{MessageRole::USER, request}};
+            history[0].parts = std::vector<ContentPart>{ContentPart::makeText(request), image,
+                                                        ContentPart::makeText(listing)};
+            c.m->filterForgottenHistory("friends", history, {}, 0, 0);
+            EXPECT_FALSE(has(history[0].toJson().dump(), "Willis"));
+            ASSERT_TRUE(history[0].parts);
+            const auto& parts = *history[0].parts;
+            ASSERT_EQ(parts.size(), 2u);
+            EXPECT_TRUE(has(parts[0].text, task));
+            EXPECT_EQ(parts[1].imageUrl, image.imageUrl);
+        }
+
+        // Removing the listing alone cannot clear a name in the user's other text.
+        const std::string request = "Forget my therapist. " + task;
+        std::vector<Message> history{{MessageRole::USER, request}};
+        history[0].parts = std::vector<ContentPart>{ContentPart::makeText(request), image,
+                                                   ContentPart::makeText("Willis.txt"), ContentPart::makeText(listing)};
+        c.m->filterForgottenHistory("friends", history, {}, 0, 0);
+        EXPECT_FALSE(history[0].parts);
+        EXPECT_TRUE(has(history[0].content, "omitted"));
+    }
+}
+
+TEST(ForgottenTurns, OnlyToolsForTheCurrentRequestUseItsDeletedSubject) {
+    const std::string task = "Write a haiku about autumn.";
+    const std::string note = "\n\n[GAIA Memory Context]\nIn the working folder as this turn began: "
+                             "roster/, roster/Willis.txt\n[End GAIA Memory Context]";
+    for (const bool sensitive : {false, true}) {
+        SCOPED_TRACE(sensitive);
+        ForgetCase c;
+        ASSERT_TRUE(c.m->forget(c.m->remember("My therapist is Dr. Willis.", "fact", "", "", sensitive), "friends"));
+        for (const bool native : {false, true}) {
+            SCOPED_TRACE(native);
+            const std::string list = native ? "list_files" : "list_directory";
+            const auto check = [&](const std::string& input, bool later) {
+                SCOPED_TRACE(input);
+                SCOPED_TRACE(later);
+                std::vector<Message> history{{MessageRole::USER, "List my files."}};
+                const auto run = [&](const std::string& id, const std::string& tool, const std::string& path,
+                                     const std::string& output) {
+                    Message call{MessageRole::ASSISTANT, ""};
+                    Message result{MessageRole::TOOL, output};
+                    const json args = {{"path", path}};
+                    if (native) {
+                        call.toolCalls = {{id, tool, args.dump()}};
+                        result.toolCallId = id;
+                    } else {
+                        call.content = json{{"tool", tool}, {"tool_args", args}}.dump();
+                        result.role = MessageRole::USER;
+                        result.content = "[Result from " + tool + "]: " + output;
+                    }
+                    history.push_back(call);
+                    history.push_back(result);
+                    return history.size() - 2;
+                };
+                const std::string files = R"({"files":["Willis.txt"]})";
+                const auto old = run("old", list, "roster", files);
+                history.push_back({MessageRole::ASSISTANT, "Done."});
+                const auto request = history.size();
+                history.push_back({MessageRole::USER, input + task + note});
+                // A later tool sees a request that was already cleaned when the deletion succeeded.
+                if (later) c.m->filterForgottenHistory("friends", history, {}, 0, request);
+                const auto listing = run("current", list, "roster", files);
+                if (later) {
+                    c.m->filterForgottenHistory("friends", history, {}, 0, request);
+                    EXPECT_TRUE(has(history[listing + 1].content, "omitted"));
+                    if (!native) EXPECT_EQ(history[listing + 1].content.find("[Result from "), 0u);
+                    history.push_back({MessageRole::USER,
+                                       "[Only the first tool call of your reply ran. The other 1 did not run: "
+                                       "send them again, one tool call per reply.]"});
+                    history.push_back({MessageRole::ASSISTANT, R"({"tool":"file_read","tool_args":)"});
+                    history.push_back({MessageRole::USER,
+                                       "[Your tool call was not run] Missing arguments. "
+                                       "Send the complete call again, or give your final answer."});
+                    history.push_back({MessageRole::ASSISTANT, "All done."});
+                    history.push_back({MessageRole::USER, "[Not done yet] Read the file first."});
+                }
+                const auto read = run("read", "file_read", "roster/Willis.txt", "roster/Willis.txt");
+                const auto safe = run("safe", "file_read", "roster/Autumn.txt", "roster/Autumn.txt");
+                history.push_back({MessageRole::ASSISTANT, "Autumn leaves fall."});
+                history.push_back({MessageRole::USER, "List my files again."});
+                const auto next = run("next", list, "roster", files);
+                const auto before = history;
+                c.m->filterForgottenHistory("friends", history, {}, 0, request);
+                EXPECT_TRUE(has(history[request].content, task));
+                EXPECT_FALSE(has(history[request].content, "Willis"));
+                EXPECT_EQ(history[listing].toJson(), before[listing].toJson());
+                EXPECT_TRUE(has(history[listing + 1].content, "omitted"));
+                EXPECT_EQ(history[listing + 1].toolCallId, before[listing + 1].toolCallId);
+                if (later) EXPECT_EQ(history[listing + 1].toJson(), before[listing + 1].toJson());
+                EXPECT_FALSE(has(history[read].toJson().dump(), "Willis"));
+                EXPECT_TRUE(has(history[read + 1].content, "omitted"));
+                EXPECT_TRUE(has(history[old + 1].content, "Willis.txt"));
+                for (auto i : {old, safe, next}) {
+                    EXPECT_EQ(history[i].toJson(), before[i].toJson());
+                    EXPECT_EQ(history[i + 1].toJson(), before[i + 1].toJson());
+                }
+            };
+            for (bool later : {false, true}) {
+                check("Forget my therapist. ", later);
+                check("Forget that my therapist is Dr. Willis. ", later);
+            }
+        }
+    }
+}
+
+TEST(ForgottenTurns, OnlyTheUsersOwnWordsCanExceedTheRedactionLimits) {
+    ForgetCase c;
+    c.forget("My therapist is Dr. Willis.");
+    const std::string note = "\n\n[GAIA Memory Context]\nFiles: a, b, c\n[End GAIA Memory Context]";
+    std::string request = "Forget that my therapist is Dr. Willis. Write a haiku about autumn";
+    for (int i = 0; i < 30; ++i) request += ", red";  // Two periods and thirty commas.
+    std::vector<Message> history{{MessageRole::USER, request + note}};
+    c.m->filterForgottenHistory("friends", history, {}, 0, 0);
+    EXPECT_TRUE(has(history[0].content, "Write a haiku"));
+    EXPECT_FALSE(has(history[0].content, "Willis"));
+    for (const auto& over : {request + ", blue", request + std::string(65536, 'x')}) {
+        history = {{MessageRole::USER, over + note}};
+        c.m->filterForgottenHistory("friends", history, {}, 0, 0);
+        EXPECT_TRUE(has(history[0].content, "omitted"));
+        EXPECT_FALSE(has(history[0].content, "Willis"));
+    }
+}
+
 TEST(ForgottenTurns, AnInvertedLaterRequestDoesNotEraseANewStatement) {
     for (const std::string chat : {"erase", "elsewhere"}) {
         ForgetCase c;

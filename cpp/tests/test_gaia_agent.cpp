@@ -10636,6 +10636,40 @@ TEST(GaiaAgentTest, ForgettingADetailDoesNotCancelTheOtherTaskInTheSameRequest) 
     }
 }
 
+TEST(GaiaAgentTest, ForgettingANameKeepsTheTaskInABusyWorkingFolder) {
+    Workdir w;
+    CwdGuard cwd(w.path);
+    for (int i = 0; i < 40; ++i) writeText(w.path / ("entry-" + std::to_string(i) + ".txt"), "x");
+    bench::MockLlmServer mock;
+    auto options = optionsFor(w);
+    options.memory = true;
+    options.memoryPath = (w.path / "memory.db").u8string();
+    std::string id;
+    {
+        MemoryStore store(options.memoryPath);
+        id = store.remember("My therapist is Dr. Willis.", "fact", "", "", true);
+    }
+    auto cfg = cfgFor(mock);
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent agent(cfg, options);
+    mock.pushResponse(toolCallResponse("forget", {{"id", id}}, "delete-name"));
+    mock.pushResponses(answer(R"({"answer":"I removed the old name."})"), 3);
+    agent.processQuery("Forget that my therapist is Dr. Willis, then write a haiku about autumn.");
+    const auto sent = mock.receivedBodies();
+    ASSERT_GE(sent.size(), 2u);
+    for (size_t i = 0; i < sent.size(); ++i) {
+        const auto messages = json::parse(sent[i]).at("messages");
+        EXPECT_EQ(messages.dump().find("Willis") != std::string::npos, i == 0);
+        std::string user;
+        for (const auto& message : messages) {
+            if (message.at("role") == "user") user += message.at("content").dump();
+        }
+        EXPECT_NE(user.find("write a haiku about autumn"), std::string::npos);
+        EXPECT_NE(user.find("entry-39.txt"), std::string::npos);
+    }
+    EXPECT_EQ(MemoryStore(options.memoryPath).count(), 0u);
+}
+
 TEST(GaiaAgentTest, ASecondFailedCallCannotRestoreDeletedTextInTheRecoveryPrompt) {
     struct Case {
         std::string request, badId, wireName;
