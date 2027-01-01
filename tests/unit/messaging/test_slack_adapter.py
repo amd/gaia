@@ -96,7 +96,7 @@ class FakeChannel:
     def decide(self, decision, confirm_id=None):
         self.decisions.append((decision, confirm_id))
 
-    def cancel(self):
+    def cancel(self, turn=None):
         self.cancels += 1
 
     def close(self):
@@ -1314,7 +1314,7 @@ def test_stop_while_the_agent_restarts_is_still_answered(adapter, monkeypatch):
     turn = _running(adapter)
     _pending(a)
 
-    def restarting():
+    def restarting(turn=None):
         raise AgentChannelError("The agent is not running right now.")
 
     monkeypatch.setattr(channel, "cancel", restarting)
@@ -1323,6 +1323,46 @@ def test_stop_while_the_agent_restarts_is_still_answered(adapter, monkeypatch):
     assert turn.context.stopped
     assert web.posted[-1]["text"] == "_Stopped._"
     assert web.updated[-1]["text"] == "*Stopped* — run a shell command"
+
+
+def test_a_stopped_answer_still_says_the_agent_failed(adapter):
+    a, web, channel = adapter
+    turn = _running(adapter)
+    a._handle_event(dm_event(text="stop", ts="222.000"))
+
+    crash = {"type": "error", "detail": "It forgot this chat.", "from_bridge": True}
+    channel.on_event(crash, turn)
+
+    assert _shown(web, turn) == "_Stopped._\n:warning: It forgot this chat."
+
+
+def test_the_agents_own_error_after_a_stop_is_not_shown(adapter):
+    a, web, channel = adapter
+    turn = _running(adapter)
+    a._handle_event(dm_event(text="stop", ts="222.000"))
+
+    channel.on_event({"type": "error", "detail": "Cancelled before loading"}, turn)
+
+    assert _shown(web, turn) == "_Stopped._"
+
+
+def test_the_running_answer_is_stopped_before_queued_replies_are_edited(
+    adapter, monkeypatch
+):
+    a, web, channel = adapter
+    _running(adapter)
+    a._handle_event(dm_event(text="and this", ts="112.000"))
+    update = web.chat_update
+    cancels_at_edit = []
+
+    def slow(**kwargs):
+        cancels_at_edit.append(channel.cancels)
+        return update(**kwargs)
+
+    monkeypatch.setattr(web, "chat_update", slow)
+    a._handle_event(dm_event(text="stop", ts="222.000"))
+
+    assert cancels_at_edit == [1]
 
 
 @pytest.mark.parametrize("etype", ["status", "tool_call", "needs_input"])

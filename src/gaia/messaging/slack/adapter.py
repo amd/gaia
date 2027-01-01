@@ -620,23 +620,27 @@ class SlackAdapter:
         """Withdraw the queued messages and cancel the running one."""
         with self._lock:
             turns = list(self._turns)
-        running = []
+        running, dropped = [], []
         for turn in turns:
             if self._agent().withdraw(turn):
                 self._forget_turn(turn)
-                self._update(turn.context, "_Cancelled — not run._")
+                dropped.append(turn)
             else:
                 running.append(turn)
+        # The running answer is stopped before Slack, which can be slow, is told.
         if running:
             audit.info("The Slack member stopped the running turn")
             for turn in running:
                 turn.context.stopped = True
-            try:
-                self._agent().cancel()
-            except AgentChannelError as e:
-                # Restarting after a crash: the turn's first event stops it.
-                log.info("The stop did not reach the agent yet: %s", e)
+            for turn in running:
+                try:
+                    self._agent().cancel(turn)
+                except AgentChannelError as e:
+                    # Restarting after a crash: the turn's first event stops it.
+                    log.info("The stop did not reach the agent yet: %s", e)
             self._close_confirmations()
+        for turn in dropped:
+            self._update(turn.context, "_Cancelled — not run._")
         self._post(
             channel, "_Stopped._" if turns else "_Nothing is running._", thread_ts=ts
         )
@@ -837,12 +841,15 @@ class SlackAdapter:
         if target.stopped:
             if etype in TERMINAL_EVENTS:
                 shown = target.throttle.text if target.throttle is not None else ""
-                self._finish(target, f"{shown}\n\n_Stopped._".strip())
+                ending = "_Stopped._"
+                if event.get("from_bridge"):
+                    ending += f"\n:warning: {event.get('detail')}"
+                self._finish(target, f"{shown}\n\n{ending}".strip())
                 return
             if etype == NEEDS_CONFIRMATION:
                 self._agent().decide(DECISION_DENY, event.get("confirm_id"))
             # The agent ignores a stop that arrives before the question does.
-            self._agent().cancel()
+            self._agent().cancel(turn)
             return
         if etype == "token":
             if target.throttle is not None:

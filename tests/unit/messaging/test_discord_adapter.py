@@ -1211,6 +1211,22 @@ def test_a_stop_word_cancels_the_running_turn_instead_of_queuing(word):
     assert ad.transport.sent[-1]["text"] == "-# Stopped."
 
 
+def test_a_stopped_answer_still_says_the_agent_failed():
+    ad, clock = make()
+    ad.on_ready()
+    ad.handle_message(message(clock, "first"))
+    turn = ad._agent().turns[-1]
+    turn.started = True
+    ad._agent().busy = True
+    clock.now += 0.001
+    ad.handle_message(message(clock, "stop"))
+
+    crash = {"type": "error", "detail": "It forgot this chat.", "from_bridge": True}
+    ad._agent().on_event(crash, turn)
+
+    assert ad.transport.sent[-1]["text"] == "⚠️ It forgot this chat."
+
+
 def test_stop_also_withdraws_the_message_waiting_behind():
     ad, clock = make()
     ad.on_ready()

@@ -1563,6 +1563,7 @@ class DiscordAdapter:
                 target,
                 f"⚠️ {event.get('detail') or 'The agent failed.'}",
                 failed=True,
+                lost=bool(event.get("from_bridge")),
             )
 
     def _ask_confirmation(self, target: ReplyTarget, event: Dict[str, Any]) -> None:
@@ -1741,14 +1742,23 @@ class DiscordAdapter:
         target.uploaded.add(key)
         return bool(self._send(target.channel_id, f"Here's {name}.", file_path=path))
 
-    def _finish(self, target: ReplyTarget, answer: str, failed: bool = False) -> None:
+    def _finish(
+        self,
+        target: ReplyTarget,
+        answer: str,
+        failed: bool = False,
+        lost: bool = False,
+    ) -> None:
         """Post the answer as new messages below everything else, then drop the
         progress placeholder. A new message notifies the phone; an edit does not."""
         with self._lock:
             if target in self._in_flight:
                 self._in_flight.remove(target)
         if target.stopped:
-            # "Stopped." already answered; the cancelled turn's ending is noise.
+            # "Stopped." already answered; the cancelled turn's ending is noise,
+            # but a crash or restart is not: the conversation may be gone.
+            if lost:
+                self._send(target.channel_id, answer)
             if target.reply_id:
                 self._delete(target.channel_id, target.reply_id)
                 target.reply_id = ""

@@ -603,7 +603,8 @@ class AgentChannel:
         self._reader: Optional[threading.Thread] = None
         self._writer: Optional[threading.Thread] = None
         self._closing = threading.Event()
-        self._depth = 0
+        #: Submitted turns that have not finished, oldest first.
+        self._pending: Deque[Turn] = deque()
         #: Set once the channel has given up on its agent: why no turn can run.
         self._dead: Optional[str] = None
         #: Senders the current child has answered, and those whose conversation
@@ -732,9 +733,9 @@ class AgentChannel:
                 "submitting a turn."
             )
         with self._active_lock:
-            ahead = self._depth
-            self._depth += 1
-        self._queue.put(turn)
+            ahead = sum(not t.withdrawn for t in self._pending)
+            self._pending.append(turn)
+            self._queue.put(turn)
         if ahead and self._on_busy is not None:
             self._on_busy(turn, ahead)
         return ahead
@@ -789,9 +790,20 @@ class AgentChannel:
             message["confirm_id"] = confirm_id
         self._write_line(json.dumps(message))
 
-    def cancel(self) -> None:
-        """Stop the running turn. The agent, its history and its grants survive."""
-        self._write_line(json.dumps({CONTROL_KEY: CONTROL_CANCEL}))
+    def cancel(self, turn: Optional[Turn] = None) -> None:
+        """Stop the running turn. The agent, its history and its grants survive.
+
+        With *turn*, nothing is sent unless that turn is the one running, so a
+        late stop cannot end the question after it.
+        """
+        line = json.dumps({CONTROL_KEY: CONTROL_CANCEL})
+        if turn is None:
+            self._write_line(line)
+            return
+        # Held across the write: the next question cannot start in between.
+        with self._active_lock:
+            if self._active is not None and self._active.turn is turn:
+                self._write_line(line)
 
     # ------------------------------------------------------------------
     # Internals
@@ -839,7 +851,11 @@ class AgentChannel:
                     event: Dict[str, Any] = {"type": "final", "answer": ""}
                 except AgentChannelError as e:
                     event = {"type": "error", "detail": str(e)}
-                self._on_event(event, turn)
+                try:
+                    self._on_event(event, turn)
+                except Exception:
+                    # A renderer that raises must not end the writer thread.
+                    log.exception("Messaging adapter raised while rendering a control")
                 self._finish_turn()
                 continue
             self._turn_done.clear()
@@ -1040,8 +1056,8 @@ class AgentChannel:
     def _finish_turn(self) -> None:
         with self._active_lock:
             self._active = None
-            if self._depth:
-                self._depth -= 1
+            # The writer takes turns in the order they were submitted.
+            self._pending.popleft()
 
     def _read_loop(self, proc: Any) -> None:
         stdout = getattr(proc, "stdout", None)
@@ -1181,6 +1197,9 @@ class AgentChannel:
 
     def _show_error(self, state: _TurnState, detail: str) -> None:
         try:
-            self._on_event({"type": "error", "detail": detail}, state.turn)
+            # "from_bridge" marks a crash or restart, which is told even after a stop.
+            self._on_event(
+                {"type": "error", "detail": detail, "from_bridge": True}, state.turn
+            )
         except Exception:
             log.exception("Messaging adapter raised while rendering a crash")

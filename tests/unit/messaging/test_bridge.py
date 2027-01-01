@@ -13,6 +13,7 @@ import pytest
 
 from gaia.messaging.bridge import (
     CONTROL_CANCEL,
+    CONTROL_CLEAR_HISTORY,
     CONTROL_KEY,
     CONTROL_TOOL_DECISION,
     DECISION_ALLOW,
@@ -203,6 +204,58 @@ def test_on_busy_fires_only_for_a_queued_turn():
         ch.close()
 
 
+def test_a_renderer_that_raises_on_new_chat_does_not_end_the_writer():
+    """A chat app that refuses the reply must not leave later messages unread."""
+    proc = FakeProc()
+
+    def refuse(event, turn):
+        raise RuntimeError("the chat app refused the reply")
+
+    ch = AgentChannel(on_event=refuse, spawn=lambda: proc)
+    ch.start()
+    try:
+        ch.submit(Turn(text="", control=CONTROL_CLEAR_HISTORY))
+        ch.submit(Turn(text="next"))
+        assert _wait_for(lambda: len(proc.stdin.lines) == 2)
+        assert json.loads(proc.stdin.lines[1]) == {QUERY_KEY: "next"}
+    finally:
+        ch.close()
+
+
+def test_a_late_stop_does_not_reach_the_next_question(channel):
+    ch, proc, seen = channel
+    first, second = Turn(text="first"), Turn(text="second")
+    ch.submit(first)
+    ch.submit(second)
+    assert _wait_for(lambda: len(proc.stdin.lines) == 1)
+    proc.stdout.emit({"type": "final", "answer": "one"})
+    assert _wait_for(lambda: len(proc.stdin.lines) == 2)
+
+    ch.cancel(first)
+    assert len(proc.stdin.lines) == 2
+
+    ch.cancel(second)
+    assert json.loads(proc.stdin.lines[-1]) == {CONTROL_KEY: CONTROL_CANCEL}
+
+
+def test_a_withdrawn_message_is_not_counted_as_ahead(channel):
+    ch, proc, _ = channel
+    ch.submit(Turn(text="running"))
+    assert _wait_for(lambda: proc.stdin.lines)
+    dropped = Turn(text="dropped")
+    ch.submit(dropped)
+    assert ch.withdraw(dropped)
+
+    assert ch.submit(Turn(text="after stop")) == 1
+
+    # The skipped turn still leaves the queue, so the count comes back to zero.
+    proc.stdout.emit({"type": "final", "answer": ""})
+    assert _wait_for(lambda: len(proc.stdin.lines) == 2)
+    proc.stdout.emit({"type": "final", "answer": ""})
+    assert _wait_for(lambda: not ch._pending)
+    assert ch.submit(Turn(text="later")) == 0
+
+
 def test_a_crashed_child_still_terminates_the_turn(channel):
     """A turn that just goes quiet leaves the user staring at 'Thinking…'."""
     ch, proc, seen = channel
@@ -213,6 +266,7 @@ def test_a_crashed_child_still_terminates_the_turn(channel):
     assert _wait_for(lambda: any(e["type"] == "error" for e, _ in seen))
     detail = [e for e, _ in seen if e["type"] == "error"][0]["detail"]
     assert "stopped responding" in detail
+    assert [e for e, _ in seen if e["type"] == "error"][0]["from_bridge"]
     assert "~/.gaia/logs" in detail, "an error must say where to look next"
 
 
