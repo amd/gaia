@@ -200,6 +200,18 @@ def test_the_last_app_model_on_the_npu_does_not_turn_photos_off(backend, photo):
     assert _models_asked(backend) == [QWEN]
 
 
+def test_the_reason_images_are_off_is_looked_up_with_the_callers_key(backend):
+    def client(api_key=None, **_kwargs):
+        if api_key != "test-key":
+            backend.list_models.side_effect = lc.LemonadeClientError("401")
+        return backend
+
+    GaiaConfig(default_model=NPU).save()
+    with patch("gaia.llm.lemonade_client.LemonadeClient", side_effect=client):
+        with pytest.raises(VLMExtractionError, match="runs on the NPU"):
+            VLMClient(api_key="test-key")
+
+
 def test_an_npu_chat_that_reads_no_images_says_why(backend, photo):
     GaiaConfig(default_model=NPU).save()
     with pytest.raises(VLMExtractionError, match="runs on the NPU"):

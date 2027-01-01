@@ -107,7 +107,7 @@ def downloaded(monkeypatch):
 
     def use(*models):
         class Client:
-            def __init__(self, base_url=None, verbose=True):
+            def __init__(self, base_url=None, api_key=None, verbose=True):
                 pass
 
             def list_models(self, show_all=False):

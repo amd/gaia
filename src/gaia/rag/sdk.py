@@ -56,7 +56,7 @@ from gaia.llm.lemonade_client import (
     vision_off_reason,
 )
 from gaia.llm.local_model import downloaded_on_this_pc, runs_on_this_pc
-from gaia.llm.vlm_client import VLMExtractionError
+from gaia.llm.vlm_client import VisionAnswerCutOffError, VLMExtractionError
 from gaia.logger import get_logger
 from gaia.rag import cache_json
 from gaia.rag.arabic_text import extract_pdf_page_text, normalize_arabic_pdf_text
@@ -212,8 +212,11 @@ class _VisionAttempts:
 
     def record_failure(self, error: Exception) -> None:
         """Count a failed image; raise once the model has failed with nothing read."""
-        if getattr(error, "image_num", 1) > 1:
-            # The page's earlier images were read before this one failed.
+        if getattr(error, "image_num", 1) > 1 or isinstance(
+            error, VisionAnswerCutOffError
+        ):
+            # The page's earlier images were read before this one failed, or the
+            # model answered and only ran out of tokens on this one.
             self.reads += 1
         self.failures += 1
         if self.reads == 0 and self.failures >= VISION_FAILURE_LIMIT:

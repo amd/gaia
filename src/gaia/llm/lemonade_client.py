@@ -646,7 +646,9 @@ VISION_NOT_INSTALLED = (
 )
 
 
-def vision_off_reason(base_url: Optional[str] = None) -> str:
+def vision_off_reason(
+    base_url: Optional[str] = None, api_key: Optional[str] = None
+) -> str:
     """Why reading images is off, once :func:`resolve_default_vision_model` gave None.
 
     Switching chat to the GPU installs nothing, so with no image-reading model
@@ -660,7 +662,9 @@ def vision_off_reason(base_url: Optional[str] = None) -> str:
     if chosen:
         readers.append(chosen)
     try:
-        catalog = LemonadeClient(base_url=base_url, verbose=False).list_models()
+        catalog = LemonadeClient(
+            base_url=base_url, api_key=api_key, verbose=False
+        ).list_models()
     except LemonadeClientError as e:
         return (
             "GAIA can't read this image: it couldn't check which models are "

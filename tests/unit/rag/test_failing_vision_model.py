@@ -23,7 +23,7 @@ pytest.importorskip("reportlab")
 from reportlab.lib.utils import ImageReader  # noqa: E402
 from reportlab.pdfgen import canvas  # noqa: E402
 
-from gaia.llm.vlm_client import VLMExtractionError  # noqa: E402
+from gaia.llm.vlm_client import VLMClient, VLMExtractionError  # noqa: E402
 from gaia.rag.sdk import (  # noqa: E402
     RAGSDK,
     VISION_FAILURE_LIMIT,
@@ -181,6 +181,31 @@ class TestAPdf:
 
         assert metadata["degraded_pages"] == [1, 2, 3, 4]
         assert vlm.extract_from_page_images.call_count == 4
+
+    def test_answers_cut_off_by_the_token_limit_do_not_stop_the_rest(self, tmp_path):
+        """The model works; only those pages were too much for it."""
+
+        def answer(content, finish_reason):
+            message = {"message": {"content": content}, "finish_reason": finish_reason}
+            return {"choices": [message]}
+
+        cut_off = answer("", "length")
+        with patch("gaia.llm.lemonade_client.LemonadeClient"):
+            vlm = VLMClient(vlm_model="vision-model")
+        vlm.check_availability = lambda: True
+        vlm.client.chat_completions.side_effect = [cut_off] * VISION_FAILURE_LIMIT + [
+            answer("read page 3", "stop"),
+            answer("read page 4", "stop"),
+        ]
+
+        text, _pages, metadata = _extract_pdf(
+            tmp_path, _scan(tmp_path / "scan.pdf", 4, caption="Figure"), vlm
+        )
+
+        assert metadata["degraded_pages"] == [1, 2]
+        assert "token limit" in metadata["page_warnings"][1]
+        assert text.count("Figure") == 4
+        assert "read page 3" in text and "read page 4" in text
 
 
 class TestIndexDocument:
