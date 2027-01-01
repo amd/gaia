@@ -3026,6 +3026,46 @@ const std::regex& applyProposal() {
     return action;
 }
 
+// Match the entire step. "Commit or apply" still includes the edit.
+bool separateProposalStep(const std::string& step) {
+    static const std::regex otherFile = detail::longTextRegex(
+        R"((?:edit(?:ing)?|chang(?:e|ing)|modify(?:ing)?|touch(?:ing)?|delet(?:e|ing))\s+)"
+        R"((?:another|(?:(?:any|the)\s+)?other)\s+files?)", std::regex::icase);
+    static const std::regex laterStep = detail::longTextRegex(
+        R"((?:commit(?:ting)?|push(?:ing)?|publish(?:ing)?|deploy(?:ing)?|)"
+        R"((?:open(?:ing)?|creat(?:e|ing)|submit(?:ting)?)\s+(?:(?:a|the|this)\s+)?(?:PR|pull\s+request)|)"
+        R"((?:run(?:ning)?\s+)?(?:(?:the|any)\s+)?tests?))"
+        R"((?:\s+(?:it|them|(?:the|this|these)\s+(?:patch|fix|changes?)))?)", std::regex::icase);
+    return std::regex_match(step, otherFile) || std::regex_match(step, laterStep);
+}
+
+// An approval request can target a later step. Inspect the action after
+// "before" separately from the object being reviewed (often the patch).
+bool separateApprovalStep(const std::string& action) {
+    static const std::regex before = detail::longTextRegex(
+        R"(^(?:(?:I|we|you)\s+(?:(?:should|must|need\s+to)\s+)?)?)"
+        R"((?:(?:ask\s+(?:me|us)|wait|stop|check\s+with\s+(?:me|us)|confirm\s+with\s+(?:me|us))|)"
+        R"((?:wait|ask(?:\s+(?:me|us))?)\s+for\s+(?:(?:my|our)\s+)?(?:approval|confirmation|permission)|)"
+        R"((?:show(?:\s+(?:me|us))?|see|inspect|review|approve|preview)\s+)"
+        R"((?:(?:the|this|these|your|proposed)\s+){0,2}(?:it|them|patch|diff|changes?|edits?|fix)))"
+        R"(\s+before\s+(?:(?:you|we)\s+)?(.+)$)", std::regex::icase);
+    std::smatch m;
+    return std::regex_match(action, m, before) && separateProposalStep(m.str(1));
+}
+
+// A request for access by the running program describes its behavior.
+// Keep the hold on unknown subjects or personal approval ("my permission").
+bool describesAccess(const std::string& action) {
+    static const std::regex runtime = detail::longTextRegex(
+        R"((?:the|this|that|our)\s+(?:(?:new|sync|desktop|mobile|web|login)\s+){0,2})"
+        R"((?:app|application|dialog|prompt|button|form|endpoint|server|client|service|API|function|script|upload)\s+)"
+        R"((?:(?:should|must)\s+)?(?:asks?\s+(?:(?:me|us)\s+)?for\s+(?:permission|confirmation|approval)|)"
+        R"((?:needs?|requires?)\s+(?:(?:(?:admin|read|write|access|elevated)\s+)?permissions?(?:\s+checks?)?|)"
+        R"(confirmation|approval\s+on\s+(?:every\s+)?(?:launch|startup))))"
+        R"((?:\s+(?:on\s+(?:every\s+)?(?:launch|startup)|to\s+read\s+files?))?)", std::regex::icase);
+    return std::regex_match(action, runtime);
+}
+
 // A complete instruction about committing or editing elsewhere does not forbid the proposed edit.
 std::string proposalEditClause(std::string clause, const FileMention& file) {
     static const std::regex waived = detail::longTextRegex(
@@ -3036,28 +3076,15 @@ std::string proposalEditClause(std::string clause, const FileMention& file) {
         std::regex::icase);
     static const std::regex noCommit = detail::longTextRegex(
         R"((?:(?:you\s+)?(?:don'?t|do\s+not|never)\s+(?:(?:make|create)\s+a\s+)?(?:git\s+)?)"
-        R"((?:commit|push)(?:\s+or\s+(?:commit|push))?(?:\s+(?:it|them|anything|the\s+changes))?)"
+        R"((?:commit|push)(?:\s+or\s+(?:commit|push))?(?:\s+(?:it|them|anything|(?:the|this|these)\s+(?:patch|fix|changes?)))?)"
         R"((?:\s+to\s+(?:git|main|master|(?:the\s+)?[\w/-]+\s+branch))?(?:\s+(?:yet|until\s+(?:I|we)\s+(?:approve|confirm|say\s+so)))?)"
         R"(|no\s+(?:git\s+)?(?:commits?|push(?:es)?)))", std::regex::icase);
-    // A complete instruction about a later Git action is independent of the
-    // edit. Keep mixed restrictions such as "don't commit or apply it".
-    static const std::regex beforeGit = detail::longTextRegex(
-        R"((?:stop|ask\s+(?:me|us)|(?:wait|ask)\s+for\s+(?:(?:my|our)\s+)?(?:approval|confirmation|permission)|)"
-        R"(show\s+(?:(?:me|us)\s+)?(?:the\s+)?(?:patch|diff|changes))\s+before\s+)"
-        R"((?:(?:you|we)\s+)?(?:committing|pushing|commit|push)(?:\s+(?:it|them|the\s+changes))?)",
-        std::regex::icase);
     static const std::regex clarification = detail::longTextRegex(
-        R"(ask\s+(?:me|us)\s+if\s+(?:anything|something)\s+is\s+(?:unclear|ambiguous))", std::regex::icase);
+        R"(ask\s+(?:me|us)\s+(?:if\s+(?:(?:anything|something)\s+is\s+(?:unclear|ambiguous)|)"
+        R"(you\s+have\s+(?:any\s+)?questions?)|what\s+to\s+do\s+next|which\s+tests\s+to\s+run))",
+        std::regex::icase);
     static const std::regex returnsUnchanged = detail::longTextRegex(
         R"((?:it|(?:the|this)\s+[\w-]+)\s+(?:returns?|exits?|finishes)\s+with\s+no\s+changes)", std::regex::icase);
-    // Distinguish a component's behavior from a prerequisite for our edit.
-    // An unknown subject ("the requested change") keeps its approval hold.
-    static const std::regex componentBehavior = detail::longTextRegex(
-        R"((?:the|this|our)\s+(?:app|application|dialog|prompt|button|form|endpoint|server|client|service)\s+)"
-        R"((?:(?:should|must)\s+)?(?:(?:asks?\s+(?:(?:me|us)\s+)?for\s+(?:permission|confirmation|approval)|)"
-        R"((?:needs?|requires?)\s+admin\s+permission)(?:\s+on\s+(?:every\s+)?(?:launch|startup))?|)"
-        R"((?:needs?|requires?)\s+(?:permission|confirmation|approval)\s+on\s+(?:every\s+)?(?:launch|startup)))",
-        std::regex::icase);
     static const std::regex elsewhere = detail::longTextRegex(
         R"((?:no|without\s+making|(?:don'?t|do\s+not|never)\s+make)\s+(?:(?:any|file|code|source)\s+){0,3})"
         R"((?:edits?|changes?|modifications?)\s+(?:anywhere\s+else|elsewhere|(?:outside(?:\s+of)?|beyond)\s+(.+)))",
@@ -3088,16 +3115,20 @@ std::string proposalEditClause(std::string clause, const FileMention& file) {
 
     auto parts = joinedClauses(clause);
     bool changed = false;
-    for (auto& part : parts) {
-        const auto action = detail::trim(actionWords(part));
+    // In "ask before committing and pushing" the wait covers two later
+    // steps. Keep it if any step in the list could include the edit.
+    bool laterStepsOnly = true;
+    for (auto it = parts.rbegin(); it != parts.rend(); ++it) {
+        const auto action = detail::trim(actionWords(*it));
         if (std::regex_match(action, waived) || std::regex_match(action, noCommit) ||
-            std::regex_match(action, beforeGit) || std::regex_match(action, clarification) ||
-            std::regex_match(action, returnsUnchanged) ||
-            std::regex_match(action, componentBehavior) ||
+            (laterStepsOnly && separateApprovalStep(action)) || std::regex_match(action, clarification) ||
+            std::regex_match(action, returnsUnchanged) || describesAccess(action) ||
             std::regex_match(action, limitRewrite) ||
             (std::regex_match(action, m, elsewhere) && (!m[1].matched || namesProposal(m.str(1), file)))) {
-            part.clear();
+            it->clear();
             changed = true;
+        } else if (laterStepsOnly && !action.empty()) {
+            laterStepsOnly = separateProposalStep(action);
         }
     }
     return changed ? detail::join(parts, ", ") : clause;
