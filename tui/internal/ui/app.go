@@ -393,7 +393,7 @@ func beforeExit(m tea.Model) {
 // spawn the real agent while believing it had substituted a stand-in.
 // started is process start, for the interactive path's ready-time clock.
 // Returns the process exit code.
-func RunAgent(agentID, query, model string, dev bool, timeout time.Duration, ctrl *control.Options, fullAccess bool, useClaude bool, claudeModel, mockAgent string, agentChoice AgentChoice, trace *event.TraceWriter, started time.Time) (int, error) {
+func RunAgent(agentID, query, model string, dev bool, timeout time.Duration, ctrl *control.Options, fullAccess bool, useClaude bool, claudeModel, mockAgent string, agentChoice AgentChoice, trace *event.TraceWriter, started time.Time, session string) (int, error) {
 	cat, agentNotice, err := loadCatalog(mockAgent, agentChoice.lookup(), agentID)
 	if err != nil {
 		return 1, err
@@ -429,6 +429,16 @@ func RunAgent(agentID, query, model string, dev bool, timeout time.Duration, ctr
 	if query != "" {
 		if agentNotice != "" {
 			fmt.Fprintln(os.Stderr, agentNotice)
+		}
+		// Before readiness, so a session that cannot be used fails at once.
+		var history, kind string
+		if session != "" {
+			file, line, err := oneShotSession(*agent, session)
+			if err != nil {
+				return 1, err
+			}
+			fmt.Fprintln(os.Stderr, line)
+			history, kind = file, sessionstore.KindChat
 		}
 		if notice := syncChatModel(); notice != "" {
 			fmt.Fprintln(os.Stderr, notice)
@@ -479,6 +489,8 @@ func RunAgent(agentID, query, model string, dev bool, timeout time.Duration, ctr
 			UseClaude:   useClaude,
 			ClaudeModel: claudeModel,
 			Trace:       trace,
+			HistoryFile: history,
+			SessionKind: kind,
 		})
 		if err != nil {
 			return 1, err
@@ -532,6 +544,48 @@ func RunAgent(agentID, query, model string, dev bool, timeout time.Duration, ctr
 		return 1, err
 	}
 	return 0, nil
+}
+
+// oneShotSession is --session on a --query run: the transcript the turn reads
+// and adds to, created when there is none. line says which of the two it is, so
+// a mistyped id does not pass for the conversation the user meant. Two runs at
+// once are the agent's to refuse: it holds the session's lock.
+func oneShotSession(agent catalog.Agent, id string) (file, line string, err error) {
+	if agent.ID != catalog.FlagshipID || agent.Transport != catalog.TransportSubprocess {
+		return "", "", fmt.Errorf("--session needs the built-in GAIA agent the TUI starts itself; "+
+			"%q runs over the %s transport, which keeps no sessions", agent.ID, agent.Transport)
+	}
+	if !sessionstore.ValidID(id) {
+		return "", "", fmt.Errorf("--session %q is not a session id: use 8 to 64 characters "+
+			"from 0-9 and a-f, for example the output of `openssl rand -hex 8`", id)
+	}
+	// An older gaiacpp would answer without the session and say nothing.
+	if agent.Native {
+		keeps, err := client.GaiacppKeepsSessions(agent)
+		if err != nil {
+			return "", "", fmt.Errorf("--session could not check the agent: %w", err)
+		}
+		if !keeps {
+			return "", "", errors.New("--session cannot be used: " + client.NativeSessionsUnavailable)
+		}
+	}
+	if pinned := os.Getenv(client.HistoryFileEnv); pinned != "" {
+		return "", "", fmt.Errorf("--session cannot be used while %s=%s pins every launch to that "+
+			"transcript. Unset %s, or drop --session", client.HistoryFileEnv, pinned, client.HistoryFileEnv)
+	}
+	dir, err := sessionstore.Dir()
+	if err != nil {
+		return "", "", err
+	}
+	turns, err := sessionstore.Transcript(dir, id)
+	if err != nil {
+		return "", "", fmt.Errorf("--session: %w", err)
+	}
+	line = "session " + id + ": new"
+	if len(turns) > 0 {
+		line = fmt.Sprintf("session %s: continuing, %d earlier turn(s)", id, len(turns))
+	}
+	return sessionstore.HistoryPath(dir, id), line, nil
 }
 
 // knownIDs names the agents this build can address, for a --agent that named
