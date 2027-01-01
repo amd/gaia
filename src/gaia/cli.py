@@ -1954,8 +1954,8 @@ def build_parser(argv=None):
     s_start.add_argument(
         "--allowed-users",
         help=(
-            "Comma-separated Slack member IDs allowed to use the agent "
-            "(required — every member of a workspace can DM a bot). Find "
+            "Slack member ID allowed to use the agent "
+            "(required, exactly one — every member of a workspace can DM a bot). Find "
             "yours under your avatar -> Profile -> ... -> Copy member ID."
         ),
     )

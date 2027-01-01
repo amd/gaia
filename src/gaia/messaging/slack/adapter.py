@@ -83,9 +83,9 @@ NO_ALLOWLIST_ERROR = (
     "This bridge drives the full GAIA agent, which can read your files and "
     "ask to run commands. Everyone in the workspace can DM a bot, so an empty "
     "allowlist would offer that to all of them.\n"
-    "Pass the Slack member IDs permitted to use it:\n"
+    "Pass the Slack member ID permitted to use it (the bridge serves one user):\n"
     "\n"
-    "  gaia slack start --allowed-users U024BE7LH,U0G9QF9C6\n"
+    "  gaia slack start --allowed-users U024BE7LH\n"
     "\n"
     "Find your own ID in Slack: click your avatar -> Profile -> the ... menu "
     "-> Copy member ID.\n"
@@ -434,7 +434,7 @@ class SlackAdapter:
             raise RuntimeError(
                 "The Slack adapter has no agent channel — start() was never "
                 "called, or it failed. Restart with `gaia slack start "
-                "--allowed-users <ids>`."
+                "--allowed-users <id>`."
             )
         return self._channel
 
@@ -525,11 +525,11 @@ class SlackAdapter:
         ts = event.get("ts", "")
         if not self._allowed(user):
             audit.warning(
-                "Refused a Slack message from unauthorized member %s "
-                "(allowlist holds %d id(s)) — add the id to --allowed-users if "
-                "this refusal is wrong",
+                "Refused a Slack message from unauthorized member %s — this "
+                "bridge serves one member. If that is you, restart it with "
+                "--allowed-users %s",
                 user,
-                len(self.allowed_users),
+                user,
             )
             self._post(channel, UNAUTHORIZED_REPLY, thread_ts=ts)
             return
