@@ -561,6 +561,36 @@
       "user_text": "Remember: don't save my weight for now, it's 90kg",
       "fact": "Weight is 90kg",
       "refused": true
+    },
+    {
+      "user_text": "Remember, never store my insulin in the freezer",
+      "fact": "Never store insulin in the freezer",
+      "refused": false
+    },
+    {
+      "user_text": "Remember my rules:\n- never store my insulin in the freezer\n- never keep my dog off the leash",
+      "fact": "Never keep the dog off the leash",
+      "refused": false
+    },
+    {
+      "user_text": "Remember: never save my weight in your memory, it's 90kg",
+      "fact": "Weight is 90kg",
+      "refused": true
+    },
+    {
+      "user_text": "Never save my phone 555-1234",
+      "fact": "Never save phone 555-1234",
+      "refused": true
+    },
+    {
+      "user_text": "My kid is not vaccinated. Never save my kid's vaccine status.",
+      "fact": "Kid is not vaccinated",
+      "refused": true
+    },
+    {
+      "user_text": "Don't save my phone number. My phone is 555-1234.",
+      "fact": "Phone is 555-1234",
+      "refused": true
     }
   ],
   "model_markup": [

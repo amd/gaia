@@ -54,8 +54,6 @@ REQUESTS = [
     "Don't save the file yet, remember my name is Sam",
     "Leave it out. Remember I'm vegetarian.",
     "Remember my email is sam@example.com",
-    "Remember: never store my insulin in the freezer",
-    "Remember my house rule: never keep my dog off the leash",
 ]
 
 
