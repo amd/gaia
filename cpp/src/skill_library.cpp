@@ -23,6 +23,7 @@
 #include "gaia/model_registry.h"
 #include "gaia/process.h"
 #include "gaia/secure_random.h"
+#include "gaia/skill_permissions.h"
 #include "gaia/skill_signing.h"
 #include "gaia/types.h"
 #include "path_utils.h"
@@ -1085,50 +1086,27 @@ const std::set<std::string>* tierCeiling(const std::string& tier) {
     return rank == 0 ? &experimental : rank == 1 ? &community : nullptr;
 }
 
-struct Grant {
-    std::string pair;  // <domain>:<level>
-    std::string text;  // as Python prints it, scope included
-    bool grantsNothing = false;
-};
-
-Grant parseGrant(const std::string& raw) {
-    const std::string whole = gaia::detail::trimAllSpace(raw);
-    const size_t first = whole.find(':');
-    const size_t second = first == std::string::npos ? std::string::npos : whole.find(':', first + 1);
-    const std::string domain = gaia::detail::trimAllSpace(whole.substr(0, first));
-    const std::string level = first == std::string::npos
-                                  ? ""
-                                  : gaia::detail::trimAllSpace(whole.substr(first + 1, second == std::string::npos
-                                                                                           ? std::string::npos
-                                                                                           : second - first - 1));
-    const std::string scope =
-        second == std::string::npos ? "" : gaia::detail::trimAllSpace(whole.substr(second + 1));
-    Grant grant;
-    grant.pair = domain + ":" + level;
-    grant.text = scope.empty() ? grant.pair : grant.pair + ":" + scope;
-    grant.grantsNothing = level == "none";
-    return grant;
-}
-
 /// Python's enforce_tier_ceiling: throws when a declared permission is above `tier`'s ceiling.
-void enforceTierCeiling(const std::vector<std::string>& permissions, const std::string& tier,
+void enforceTierCeiling(const std::vector<Permission>& permissions, const std::string& tier,
                         const std::string& skillName) {
     const std::set<std::string>* allowed = tierCeiling(tier);
     if (!allowed) return;
-    std::vector<Grant> over;
-    for (const auto& raw : permissions) {
-        Grant grant = parseGrant(raw);
-        if (!grant.grantsNothing && allowed->count(grant.pair) == 0) over.push_back(std::move(grant));
+    std::vector<Permission> over;
+    for (const auto& grant : permissions) {
+        const std::string pair = grant.domain + ":" + grant.level;
+        if (!grant.grantsNothing() && allowed->count(pair) == 0) over.push_back(grant);
     }
     if (over.empty()) return;
 
     std::vector<std::string> declared;
-    for (const auto& grant : over) declared.push_back(grant.text);
+    for (const auto& grant : over) declared.push_back(grant.toString());
     std::string higher = "verified";
     for (const char* candidate : kTierOrder) {
         const std::set<std::string>* ceiling = tierCeiling(candidate);
         if (!ceiling || std::all_of(over.begin(), over.end(),
-                                    [&](const Grant& g) { return ceiling->count(g.pair) > 0; })) {
+                                    [&](const Permission& g) {
+                                        return ceiling->count(g.domain + ":" + g.level) > 0;
+                                    })) {
             higher = candidate;
             break;
         }
@@ -1521,14 +1499,21 @@ std::optional<std::string> heldTierIn(const SkillLock& lock, const Skill& skill)
     return effectiveTier(skill.securityTier(), entry->second.installedTier);
 }
 
-/// Drift for an installed skill, then the ceiling of the tier it was installed at.
-void checkAgainstLock(const Skill& skill, bool app) {
-    if (skill.directory().empty()) return;
+/// Drift for an installed skill, unbridged capability refusal, then the ceiling
+/// of the tier it was installed at (refuseLocalCapabilities runs first so an
+/// experimental/community skill never gets told to upgrade to 'verified' for a
+/// permission that is refused at every tier).
+void checkAgainstLock(const Skill& skill, const std::vector<Permission>& permissions, bool app) {
+    if (skill.directory().empty()) {
+        refuseLocalCapabilities(permissions, skill.name);
+        return;
+    }
     const fs::path directory = fs::u8path(skill.directory());
     const SkillLock lock = readSkillLock(directory.parent_path(), app);
     if (skill.root == kUserRoot) refuseFatalDrift(lock, skill, directory, app);
+    refuseLocalCapabilities(permissions, skill.name);
     const std::optional<std::string> tier = heldTierIn(lock, skill);
-    if (tier) enforceTierCeiling(skill.gaia.permissions, *tier, skill.name);
+    if (tier) enforceTierCeiling(permissions, *tier, skill.name);
 }
 
 }  // namespace
@@ -1564,7 +1549,8 @@ Skill SkillLibrary::loadFull(const std::string& name) const {
                           : (isClaudeRoot(s.root) ? parseProjectSkillFile(s.directory(), s.root, s.readOnly)
                                                   : parseSkillFile(s.directory(), s.root, s.readOnly));
     if (isPlugin) full.name = s.name;
-    checkAgainstLock(full, appGuidance_);
+    const auto permissions = parsePermissions(full.gaia.permissions, full.name);
+    checkAgainstLock(full, permissions, appGuidance_);
     return full;
 }
 
@@ -1842,7 +1828,6 @@ std::string installBundle(const std::string& source, const std::string& destRoot
                          " or later. You're running " + running + ". Update GAIA first, then try again.");
     }
     const std::string tier = hub ? effectiveTier(skill.securityTier(), sig.tier()) : sig.tier();
-    if (tierOut) *tierOut = tier;
     if (sig.tier() == "experimental" && !allowExperimental) {
         throw SkillError(
             std::string("'") + skill.name + "' is " +
@@ -1851,7 +1836,10 @@ std::string installBundle(const std::string& source, const std::string& destRoot
             ", so it is an experimental skill. Install it only if you trust its source: "
             "rerun with --allow-experimental.");
     }
-    if (hub) enforceTierCeiling(skill.gaia.permissions, tier, skill.name);
+    const auto permissions = parsePermissions(skill.gaia.permissions, skill.name);
+    refuseLocalCapabilities(permissions, skill.name);
+    if (hub) enforceTierCeiling(permissions, tier, skill.name);
+    if (tierOut) *tierOut = tier;
 
     const fs::path root = fs::u8path(destRoot);
     fs::create_directories(root, ec);

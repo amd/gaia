@@ -5,6 +5,7 @@
 
 #include "gaia/skill.h"
 
+#include "gaia/skill_permissions.h"
 #include "skill_yaml.h"
 #include "text_util.h"
 
@@ -18,7 +19,6 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
-#include <map>
 #include <regex>
 #include <set>
 #include <sstream>
@@ -254,99 +254,12 @@ std::string emitYaml(const SkillJson& obj) {
 }
 
 // ---------------------------------------------------------------------------
-// Permission grammar
-//
-// validate_skill() validates permissions by parsing them, so the grammar has
-// to live here too. The Permission type, the connector bridge, and the
-// local-capability refusal rule belong to skill_permissions.h (issue #2799);
-// this is the schema-level grammar check only.
+// Permission grammar — delegates to gaia/skill_permissions.h so schema
+// validation and the permission gate share one parser (issue #2799).
 // ---------------------------------------------------------------------------
 
-const std::map<std::string, std::set<std::string>>& domainLevels() {
-    static const std::map<std::string, std::set<std::string>> kLevels = {
-        {"database",   {"read", "write", "none"}},
-        {"desktop",    {"control", "none"}},
-        {"env",        {"read", "none"}},
-        {"filesystem", {"read", "write", "none"}},
-        {"mcp",        {"connect", "none"}},
-        {"network",    {"read", "write", "none"}},
-        {"program",    {"run", "none"}},
-        {"scratch",    {"write", "none"}},
-        {"shell",      {"execute", "none"}},
-    };
-    return kLevels;
-}
-
-std::string sortedDomains() {
-    std::vector<std::string> names;
-    for (const auto& entry : domainLevels()) names.push_back(entry.first);
-    return gaia::detail::join(names, ", ");
-}
-
-std::string sortedLevels(const std::string& domain) {
-    const auto& levels = domainLevels().at(domain);
-    return gaia::detail::join(std::vector<std::string>(levels.begin(), levels.end()), ", ");
-}
-
 void validatePermission(const std::string& raw, const std::string& skillName) {
-    const std::string trimmed = gaia::detail::trimAllSpace(raw);
-    if (trimmed.empty()) {
-        throw SkillValidationError(
-            "Skill '" + skillName +
-            "' declares an empty permission. Each entry of "
-            "metadata.gaia.permissions must be a '<domain>:<level>[:scope]' string, "
-            "e.g. 'network:read:*.brave.com'. Grammar: " + FORMAT_DOCS_URL +
-            "#permission-model");
-    }
-
-    const size_t firstColon = trimmed.find(':');
-    if (firstColon == std::string::npos) {
-        throw SkillValidationError(
-            "Skill '" + skillName + "' declares permission " + pyRepr(raw) +
-            ", which is missing its level. Use '<domain>:<level>[:scope]', e.g. "
-            "'network:read' or 'mcp:connect:mcp-tavily'. Grammar: " + FORMAT_DOCS_URL +
-            "#permission-model");
-    }
-    const size_t secondColon = trimmed.find(':', firstColon + 1);
-
-    const std::string domain = gaia::detail::trimAllSpace(trimmed.substr(0, firstColon));
-    const std::string level = gaia::detail::trimAllSpace(
-        trimmed.substr(firstColon + 1, secondColon == std::string::npos
-                                           ? std::string::npos
-                                           : secondColon - firstColon - 1));
-
-    if (domainLevels().find(domain) == domainLevels().end()) {
-        throw SkillValidationError(
-            "Skill '" + skillName + "' declares permission " + pyRepr(raw) +
-            " with unknown domain " + pyRepr(domain) + ". Valid domains: " +
-            sortedDomains() + ". Grammar: " + FORMAT_DOCS_URL + "#permission-model");
-    }
-
-    static const std::regex kToken(R"(^[a-z][a-z0-9_]*$)");
-    if (!std::regex_match(level, kToken) ||
-        domainLevels().at(domain).count(level) == 0) {
-        throw SkillValidationError(
-            "Skill '" + skillName + "' declares permission " + pyRepr(raw) +
-            " with level " + pyRepr(level) + ", which " + pyRepr(domain) +
-            " does not define. Valid levels for " + pyRepr(domain) + ": " +
-            sortedLevels(domain) + ". Grammar: " + FORMAT_DOCS_URL +
-            "#permission-model");
-    }
-
-    const std::string scope =
-        secondColon == std::string::npos ? std::string() : gaia::detail::trimAllSpace(trimmed.substr(secondColon + 1));
-    if (domain == "program" && level == "run" && scope.empty()) {
-        throw SkillValidationError(
-            "Skill '" + skillName + "' declares " + pyRepr(raw) +
-            " without naming the program. Scope it to the one executable its code runs, e.g. "
-            "'program:run:soffice'. Grammar: " + FORMAT_DOCS_URL + "#permission-model");
-    }
-    if (domain == "scratch" && !scope.empty()) {
-        throw SkillValidationError(
-            "Skill '" + skillName + "' declares " + pyRepr(raw) +
-            "; 'scratch' takes no scope. The folder is a fresh temporary one per tool call. "
-            "Declare 'scratch:write'. Grammar: " + FORMAT_DOCS_URL + "#permission-model");
-    }
+    (void)Permission::parse(raw, skillName);
 }
 
 // ---------------------------------------------------------------------------
