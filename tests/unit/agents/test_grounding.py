@@ -15,6 +15,7 @@ seam, driven through the real loop with a stubbed chat client.
 from __future__ import annotations
 
 import json
+import time
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -1402,6 +1403,1586 @@ def test_a_value_is_not_derived_from_its_own_rounding_source():
 
     assert [f.gate for f in findings] == [CONTENT]
     assert "684" in findings[0].correction
+
+
+@pytest.mark.parametrize(
+    "intro, invented",
+    [
+        ("I benchmarked 2 variants.", 684),
+        ("I benchmarked 2 variants.", 171),
+        ("Median of 3 runs.", 345),
+        ("I ran 2 + 3 trials.", 684),
+        ("I benchmarked 2 algorithms at 342 us.", 684),
+    ],
+)
+def test_an_incidental_count_cannot_ground_a_measurement(intro, invented):
+    bench = _run_python("ran 2 variants, 3 runs each\nbilinear median 341.7 us")
+    answer = (
+        f"{intro}\n\n| variant | median (us) |\n|---|---|\n"
+        f"| bilinear | 342 |\n| lanczos | {invented} |"
+    )
+
+    findings = content_findings(answer, [bench])
+
+    assert [f.gate for f in findings] == [CONTENT]
+    assert str(invented) in findings[0].correction
+    assert "342" not in findings[0].correction
+
+
+@pytest.mark.parametrize(
+    "calculation, result",
+    [("342 × 2", 684), ("342 us / 2", 171), ("342 + 3", 345), ("2 * 342", 684)],
+)
+def test_a_count_used_in_an_explicit_calculation_is_grounded(calculation, result):
+    bench = _run_python("ran 2 variants, 3 runs each\nbilinear median 341.7 us")
+    answer = f"{calculation} = {result}.\n\n| metric | value |\n|---|---|\n| total | {result} |"
+
+    assert content_findings(answer, [bench]) == []
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "Cache size 293.5 MB",
+        "Price $293.5",
+        "Ratio 2.935",
+        "Revenue $293.5M",
+        "293.5",
+        "| Cache (MB) | Revenue ($B) |\n|---|---|\n| 293.5 | 4.2 |",
+        "|Revenue ($B)|Cache (MB)|\n|---|---|\n||293.5|",
+        "Year\tRevenue ($B)\tCache (MB)\n\t4.5\t293.5",
+        "Revenue ($B) 293.5 MB",
+        "Revenue USD 293.5M",
+    ],
+)
+def test_a_matching_mantissa_is_not_evidence_for_a_scaled_amount(source):
+    findings = content_findings("Revenue was $293.5B.", [_run_python(source)])
+
+    assert [f.gate for f in findings] == [CONTENT]
+    assert "$293.5B" in findings[0].correction
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "Revenue was 293,510,000,000.",
+        "Revenue ($B) | 293.5",
+        "Revenue ($B) 293.5",
+        "Revenue USD 293.5B",
+        "|Year|Revenue ($B)|Cache (MB)|\n|---|---|---|\n||293.5|4.5|",
+        "Year\tRevenue ($B)\tCache (MB)\n\t293.5\t4.5",
+        "Sales (USD billions): 293.5",
+        "Year,Revenue ($B)\n2026,293.5",
+        "| Year | Revenue ($B) |\n|---|---|\n| 2026 | 293.5 |",
+    ],
+)
+def test_a_scaled_amount_keeps_its_precision_and_column_scale(source):
+    assert content_findings("Revenue was $293.5B.", [_run_python(source)]) == []
+
+
+def test_a_literal_measurement_still_matches_its_own_value():
+    answer = "| item | size (MB) |\n|---|---|\n| cache | 293.5 |"
+    assert content_findings(answer, [_run_python("Cache size 293.5 MB")]) == []
+
+
+def test_a_count_does_not_support_another_operation_or_supply_its_own_evidence():
+    answer = "342 + 2.\n\n| metric | value |\n|---|---|\n| total | 684 |"
+    assert content_findings(answer, [_run_python("2 samples of 342 us")])
+    assert content_findings(answer.replace("+", "×"), [_run_python("342 us")])
+
+
+@pytest.mark.parametrize(
+    "answer, source",
+    [
+        (
+            "The median fell from 15 us to 10 us.\n\n| speedup |\n|---|\n| 1.5 |",
+            "15 us 10 us",
+        ),
+        ("The share grew from 4% to 6%.\n\n| ratio |\n|---|\n| 1.5 |", "4% 6%"),
+        ("I bought 2 tickets at $342.00 apiece, for $684.00.", "2 units $342.00"),
+        ("2 samples at 342 us\n\n| total |\n|---|\n| 684 |", "2 samples, 342 us"),
+    ],
+)
+def test_small_measurements_and_explicit_prices_remain_operands(answer, source):
+    assert content_findings(answer, [_run_python(source)]) == []
+
+
+@pytest.mark.parametrize(
+    "price, total",
+    [
+        ("USD 342.00", "$684.00"),
+        ("342.00 USD", "$684.00"),
+        ("2,000.00 dollars", "$4,000.00"),
+        ("$2,000.00", "$4,000.00"),
+        ("USD 1,002.00", "$2,004.00"),
+        ("$1,500.00", "$3,000.00"),
+        ("EUR 1,500.00", "€3,000.00"),
+    ],
+)
+def test_a_stated_rate_keeps_its_currency_code_and_grouped_amount(price, total):
+    answer = f"I bought 2 tickets at {price} per ticket. The total is {total}."
+    source = _run_python(f"2 tickets at {price}")
+
+    assert content_findings(answer, [source]) == []
+    assert content_findings(answer.replace(total, "$699.00"), [source])
+    assert content_findings(answer, [_run_python(price)])
+
+
+@pytest.mark.parametrize(
+    "source, expected, wrong",
+    [
+        ("Revenue ($B) 1,293.5", "$1,293.5B", "$293.5B"),
+        ("Revenue ($B),293.5", "$293.5B", "$1,293.5B"),
+        ("Year,Revenue ($B)\n1,293.5", "$293.5B", "$1,293.5B"),
+    ],
+)
+def test_an_adjacent_scale_distinguishes_grouping_from_a_csv_comma(
+    source, expected, wrong
+):
+    records = [_run_python(source)]
+    assert content_findings(f"Revenue was {expected}.", records) == []
+    assert content_findings(f"Revenue was {wrong}.", records)
+
+
+@pytest.mark.parametrize("price", ["$2,000.00", "2,000.00 USD"])
+def test_a_grouped_price_does_not_supply_its_own_quantity(price):
+    answer = f"I bought 2 tickets at {price}. The total is $4,000.00."
+    source = _run_python(f"Ticket price {price}")
+
+    assert content_findings(answer, [source])
+    assert content_findings(answer, [source], context="2 tickets") == []
+    assert content_findings(f"Tickets cost {price} each.", [source]) == []
+
+
+@pytest.mark.parametrize(
+    "row", ["2,342.00", "2,$342.00", "2,342.00 USD", '2,"$342.00"']
+)
+def test_a_csv_quantity_remains_separate_from_the_price(row):
+    answer = "I bought 2 tickets at $342.00. The total is $684.00."
+    assert content_findings(answer, [_run_python(f"quantity,price\n{row}")]) == []
+
+
+def test_converted_measurement_can_be_used_in_a_calculation():
+    answer = "342 us × 2\n\n| metric | time (us) |\n|---|---|\n| single | 342 |\n| total | 684 |"
+
+    assert content_findings(answer, [_run_python("2 samples\n0.342 ms")]) == []
+    assert content_findings(answer, [_run_python("2 samples\n0.342 MB")])
+    assert content_findings(answer, [_run_python("0.342 ms")])
+
+
+def test_a_long_gap_before_prose_does_not_stall_the_calculation_check():
+    answer = "2 +" + " " * 40000 + "note 342\n\n| total |\n|---|\n| 344 |"
+    started = time.perf_counter()
+    assert content_findings(answer, [_run_python("2 samples, 342 us")])
+    assert time.perf_counter() - started < 1.0
+
+
+@pytest.mark.parametrize(
+    "source, row, wrong",
+    [
+        ("12 widgets at $5.25", "| Widget | 12 | $5.25 | $63.00 |", "$64.00"),
+        ("35 passed, 40 total", "| unit | 35 | 40 | 87.5% |", "75.0%"),
+    ],
+)
+def test_grounded_counts_support_arithmetic_in_the_same_row(source, row, wrong):
+    records = [_run_python(source)]
+    assert content_findings(row, records) == []
+    cells = row.strip("|").split("|")
+    assert content_findings(row.replace(cells[-1], wrong), records)
+    assert content_findings(row, [_run_python(cells[2])])
+    # The same numbers in separate rows cannot justify the answer.
+    split = f"| Other | {cells[1]} | | |\n" + row.replace(cells[1], " ")
+    assert content_findings(split, records)
+
+
+def test_row_totals_must_hold_in_every_row_where_they_appear():
+    assert (
+        content_findings("| unit | 3 | 3 | 100.0% |", [_run_python("3 passed of 3")])
+        == []
+    )
+    records = [_run_python("12 widgets at $5.25 plus 2 spares")]
+    rows = "| A | 12 | $5.25 | $63.00 |\n| B | 2 | $5.25 | $63.00 |"
+    assert content_findings(rows, records)
+
+
+def test_a_row_number_or_a_count_in_prose_is_not_a_quantity_cell():
+    records = [_run_python("12 widgets at $5.25")]
+    assert content_findings("| Widget | 12 tests | $5.25 | $63.00 |", records)
+    assert content_findings(
+        "| Rank | Price | Total |\n|---|---|---|\n| 12 | $5.25 | $63.00 |", records
+    )
+
+
+def test_a_count_of_a_total_supports_only_the_stated_ratio():
+    records = [_run_python("3 failed out of 8 runs")]
+    answer = "3 of 8 failed (37.5%).\n\n| Runs |\n|---|\n| 37.5% |"
+    assert content_findings(answer, records) == []
+    assert content_findings(answer.replace("37.5%", "24.0%"), records)
+    assert content_findings(answer, [_run_python("8 runs")])
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "(In millions)\n| Revenue | 26,044 |",
+        "(In millions, unless otherwise stated)\n| Revenue | 26,044 |",
+        "Amounts (in millions, unless otherwise noted)\n\n| Revenue | 26,044 |",
+        "In millions, unless otherwise indicated\n| Revenue | 26,044 |",
+        "$ millions\n| Revenue | 26,044 |",
+        "USD millions\n| Revenue | 26,044 |",
+        "| $ millions | FY24 |\n|---|---|\n| Revenue | 26,044 |",
+        "| Item | $ millions |\n|---|---|\n| Revenue | 26,044 |",
+        "| Revenue $ millions | Cache (MB) |\n|---|---|\n| 26,044 | 123 |",
+        "(In millions)\n\n| Revenue | 26,044 |",
+        "Income statement (in millions)\n\n| Revenue | 26,044 |",
+        "(in millions, except per share data)\n| Revenue | 26,044 |",
+        "In millions, except per share data\n| Revenue | 26,044 |",
+        "Dollars in millions\n| Revenue | 26,044 |",
+        "(in millions of dollars)\n| Revenue | 26,044 |",
+        "All figures in millions\n| Revenue | 26,044 |",
+        "All amounts are in millions of USD\n| Revenue | 26,044 |",
+        "**All figures are in millions of US dollars:**\n\n| Revenue | 26,044 |",
+        "Figures in USD millions\n| Revenue | 26,044 |",
+        "Millions of dollars\n| Revenue | 26,044 |",
+        "Income statement (millions of dollars)\n| Revenue | 26,044 |",
+        "Revenue (in million dollars) | 26,044",
+        "In millions of dollars, except per share amounts\n| Revenue | 26,044 |",
+        "**USD in millions:**\n\n| Revenue | 26,044 |",
+        "In millions\n| Metric | FY24 |\n|---|---|\n| Revenue | 26,044 |",
+        "Income statement ($ in millions, except per-share amounts)\n| Revenue | 26,044 |",
+        "(In millions)\n| 2024 | 26,044 |",
+        "($ in millions)\n| Revenue | 26,044 |",
+        "Revenue ($ in millions) | 26,044",
+        "| Revenue ($ in millions) | Cache (MB) |\n|---|---|\n| 26,044 | 123 |",
+    ],
+)
+def test_a_table_scale_can_be_a_caption_or_follow_a_currency(source):
+    records = [_run_python(source)]
+    assert content_findings("Revenue was $26,044 million.", records) == []
+    assert content_findings("Revenue was $26,044 billion.", records)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "| Metric ($B) | 2024 | 2023 |\n|---|---|---|\n| Revenue | 293.5 | 281.7 |",
+        "Metric ($B),2024,2023\nRevenue,293.5,281.7",
+        "| Metric ($B) | FY2024 | FY2023 |\n| Revenue | 293.5 | 281.7 |",
+        "| Metric ($B) | Q1 | Q2 |\n| Revenue | 293.5 | 281.7 |",
+        "| Metric ($B) | Q1 FY2024 | Q2 FY2024 |\n| Revenue | 293.5 | 281.7 |",
+        "| Metric ($B) | FY 2024 Q1 | FY 2024 Q2 |\n| Revenue | 293.5 | 281.7 |",
+        "Revenue ($B) | 281.7 | 293.5",
+    ],
+)
+def test_row_scales_cover_all_years_but_never_the_year_labels(source):
+    records = [_run_python(source)]
+    assert content_findings("Revenue was $293.5B and $281.7B.", records) == []
+    assert content_findings("Revenue was $2,024B.", records)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "(In millions)\n| Cache (MB) | 26,044 |",
+        "(in millions, except per share data)\n| Earnings per share | 26,044 |",
+        "(in millions, except per share data)\n| EPS | 26,044 |",
+        "Income statement (in millions)\n\n| Cache (MB) | 26,044 |",
+        "(In millions)\n| Revenue | Cache (MB) |\n|---|---|\n| 1.5 | 26,044 |",
+        "(In millions)\nUnrelated text\n| Revenue | 26,044 |",
+        "Revenue ($M) | 4.2 | Cache (MB) | 26,044",
+        "In millions, except per share data\n| EPS | 26,044 |",
+        "Dollars in millions\n| Rate (%) | 26,044 |",
+        "Dollars in millions\n| Rate % | 26,044 |",
+        "Dollars in millions\n| ID | Revenue |\n|---|---|\n| 26,044 | 5.5 |",
+        "Dollars in millions\n| Revenue | 5.5 |\n\n| Other | 26,044 |",
+        "Downloads in millions\n| Count | 26,044 |",
+        "Revenue was 42 dollars in millions\n| Other | 26,044 |",
+        "All figures in millions\n| EPS | 26,044 |",
+        "(in millions of dollars)\n| Cache (MB) | 26,044 |",
+        "All figures in millions\n| Rate (%) | Revenue |\n| 26,044 | 5.5 |",
+        "All figures in millions\n| Revenue | 5.5 |\n\n| Other | 26,044 |",
+        "Figures in millions of downloads\n| Count | 26,044 |",
+        "In millions, unless otherwise stated\n| EPS | 26,044 |",
+        "$ millions\n| Cost (ms) | 26,044 |",
+        "| Revenue $ millions | Cache (MB) |\n|---|---|\n| 123 | 26,044 |",
+        "Values in $ millions of bytes\n| Revenue | 26,044 |",
+        "| Revenue (millions of dollars) | ID |\n| 5.5 | 26,044 |",
+    ],
+)
+def test_a_financial_scale_stops_at_unrelated_labels_or_tables(source):
+    assert content_findings("Revenue was $26,044 million.", [_run_python(source)])
+
+
+def test_a_caption_cannot_reach_across_evidence_sources():
+    caption = _rec("fetch_page", {}, "Income statement (in millions)")
+    other = _rec("fetch_page", {}, "| Count | 26,044 |")
+    assert content_findings("Revenue was $26,044 million.", [caption, other])
+    assert content_findings("Revenue was $26,044 million.", [other], "(In millions)")
+    assert content_findings(
+        "Revenue was $26,044 million.", [other], "Dollars in millions"
+    )
+
+
+def test_unbracketed_scale_keeps_years_and_per_share_data_unscaled():
+    records = [
+        _run_python(
+            "In millions, except per share data\n"
+            "| Metric | 2024 |\n|---|---|\n| Revenue | 26,044 |\n| EPS | 12.34 |"
+        )
+    ]
+    assert content_findings("Revenue was $26,044 million.", records) == []
+    assert content_findings("Revenue was $2,024 million.", records)
+    assert content_findings("EPS was $12.34 million.", records)
+
+
+def test_small_whole_amounts_support_a_profit_in_their_own_row():
+    records = [_run_python("East revenue 240, cost 90")]
+    header = "| Region | Revenue | Cost | Profit |\n|---|---|---|---|\n"
+    row = "| East | 240 | 90 | 150 |"
+    assert content_findings(header + row, records) == []
+    assert content_findings(header + row.replace("150", "151"), records)
+    assert content_findings(header + row, [_run_python("East revenue 240")])
+    assert content_findings(
+        header + "| West | | 90 | |\n| East | 240 | | 150 |", records
+    )
+
+
+@pytest.mark.parametrize(
+    "headers, first, second, expected, wrong",
+    [
+        ("Qty | Price | Total", "120", "5", "600", "601"),
+        ("Qty | Price | Total", "120", "$5", "$600", "$125"),
+        ("Units | Unit cost | Amount", "2,000", "5", "$10,000", "$10,005"),
+        ("Quantity | Cost | Unit price", "120", "90", "$0.75", "$0.85"),
+        ("Price | Quantity | Total", "5", "120", "600", "125"),
+    ],
+)
+def test_small_prices_support_products_and_unit_costs_in_their_row(
+    headers, first, second, expected, wrong
+):
+    quantity, price = (
+        (second, first) if headers.startswith("Price") else (first, second)
+    )
+    records = [_run_python(f"{quantity} widgets, cost {price}")]
+    header = f"| Item | {headers} |\n|---|---|---|---|\n"
+    row = f"| Widget | {first} | {second} | {expected} |"
+    assert content_findings(header + row, records) == []
+    assert content_findings(header + row.replace(expected, wrong), records)
+    assert content_findings(header + row, [_run_python(f"{quantity} widgets")])
+    split = f"| A | {first} | | |\n| B | | {second} | {expected} |"
+    assert content_findings(header + split, records)
+
+
+@pytest.mark.parametrize(
+    "revenue, cost, share",
+    [("240", "90", "37.5%"), ("80", "20", "25%"), ("400", "40", "10%")],
+)
+def test_small_costs_can_be_a_share_of_revenue(revenue, cost, share):
+    records = [_run_python(f"East revenue {revenue}, cost {cost}")]
+    header = "| Region | Revenue | Cost | Cost share |\n|---|---|---|---|\n"
+    row = f"| East | {revenue} | {cost} | {share} |"
+    assert content_findings(header + row, records) == []
+    assert content_findings(header + row.replace(share, "38.5%"), records)
+    assert content_findings(header + row, [_run_python(f"East revenue {revenue}")])
+    split = f"| West | | {cost} | |\n| East | {revenue} | | {share} |"
+    assert content_findings(header + split, records)
+
+
+@pytest.mark.parametrize(
+    "heading, other, total",
+    [
+        ("Qty", "120", "125"),
+        ("Qty", "120", "115"),
+        ("ID", "120", "600"),
+        ("Year", "2024", "10,120"),
+        ("EPS", "120", "600"),
+        ("Cost (ms)", "120", "600"),
+        ("Cost (%)", "120", "600"),
+        ("Rate", "120%", "600"),
+    ],
+)
+def test_small_prices_do_not_turn_unrelated_cells_into_revenue(heading, other, total):
+    records = [_run_python(f"{heading} {other}, price 5")]
+    answer = f"| {heading} | Price | Total |\n|---|---|---|\n| {other} | 5 | {total} |"
+    assert content_findings(answer, records)
+
+
+@pytest.mark.parametrize(
+    "total", ["| Total | 205 |", "| Total | $205.00 |", "Total: $205.00."]
+)
+def test_small_whole_amounts_support_their_cost_column_total(total):
+    records = [_run_python("East cost 120, West cost 85")]
+    table = "| Region | Cost |\n|---|---|\n| East | 120 |\n| West | 85 |\n"
+    assert content_findings(table + total, records) == []
+    assert content_findings(table + total.replace("205", "206"), records)
+    assert content_findings(table + total, [_run_python("East cost 120")])
+
+
+@pytest.mark.parametrize("gap", ["\n", "\n\n", "\n  \n\n"])
+@pytest.mark.parametrize("price", ["85", "$85"])
+def test_prose_total_after_a_table_can_follow_blank_lines(gap, price):
+    records = [_run_python("East cost 1120, West cost 85")]
+    table = f"| Region | Cost |\n|---|---|\n| East | $1,120 |\n| West | {price} |"
+    for total in ("Total: $1,205", "**Total:** $1,205.00"):
+        assert content_findings(table + gap + total, records) == []
+        assert content_findings(table + gap + total.replace("205", "206"), records)
+        assert content_findings(table + gap + total, [_run_python("East cost 1120")])
+
+
+@pytest.mark.parametrize(
+    "text", ["150 seats cost $3,000.", "For 150 seats, the fee is $3,000."]
+)
+def test_prose_can_use_the_price_in_the_table_it_follows(text):
+    records = [_run_python("Pro costs $20 per seat. The request is for 150 seats.")]
+    table = "| Plan | Price |\n|---|---|\n| Pro | $20 |\n\n"
+    assert content_findings(table + text, records) == []
+    assert content_findings(table + text.replace("3,000", "3,010"), records)
+    assert content_findings(table + text, [_run_python("Pro costs $20 per seat.")])
+    assert content_findings(table + text, [_run_python("150 seats")])
+    other = "| Plan | Price |\n|---|---|\n| Lite | $15 |\n\n"
+    assert content_findings(table + other + text, records)
+
+
+@pytest.mark.parametrize("price", ["85", "$85"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The total cost is $1,205.",
+        "- Total: $1,205",
+        "East cost $1,035 more than West.",
+        "East was more expensive.\nThe difference was **$1,035**.",
+    ],
+)
+def test_prose_on_either_side_can_compare_prices_from_one_column(price, text):
+    records = [_run_python("East cost 1120, West cost 85")]
+    table = f"| Region | Cost |\n|---|---|\n| East | $1,120 |\n| West | {price} |"
+    for answer in (text + "\n\n" + table, table + "\n\n" + text):
+        assert content_findings(answer, records) == []
+        wrong = answer.replace("1,035", "1,036").replace("1,205", "1,206")
+        assert content_findings(wrong, records)
+        assert content_findings(answer, [_run_python("East cost 1120")])
+
+
+@pytest.mark.parametrize(
+    "claim, wrong",
+    [
+        ("The total cost is $1,205.", "$1,206"),
+        ("The difference is $1,035.", "$1,036"),
+        ("The average cost was $602.50.", "$602.51"),
+        ("West is 7.6% of East.", "7.7%"),
+    ],
+)
+@pytest.mark.parametrize("price", ["85", "$85"])
+def test_prose_can_use_table_prices_across_paragraphs(claim, wrong, price):
+    records = [_run_python("East cost 1120, West cost 85, North cost 200")]
+    table = f"| Region | Cost |\n|---|---|\n| East | $1,120 |\n| West | {price} |"
+    gap = "\n\nHere's the breakdown:\n\n## Summary\n\n"
+    for answer in (claim + gap + table, table + gap + claim):
+        assert content_findings(answer, records) == []
+        assert content_findings(answer.replace(claim, wrong), records)
+        assert content_findings(answer, [_run_python("East cost 1120")])
+    separated = table + "\n\n| North | $200 |\n\n"
+    assert content_findings(separated, records) == []
+    assert content_findings(separated + claim, records)
+
+
+def test_prose_can_average_a_column_but_cannot_multiply_two_prices():
+    records = [_run_python("Costs 1120, 85, 25")]
+    table = "| Cost |\n|---|\n| $1,120 |\n| $85 |\n| $25 |\n\n"
+    assert content_findings(table + "The average is $410.00.", records) == []
+    assert content_findings(table + "The average is $410.01.", records)
+    assert content_findings(table + "The total is $95,200.", records)
+    assert content_findings(table + "Time: 602.50 ms.", records)
+    table = "| Cost |\n|---|\n| $120 |\n| $180 |\n| $350 |\n\n"
+    records = [_run_python("Costs 120, 180, 350")]
+    assert content_findings(table + "Average: $216.67.", records) == []
+    assert content_findings(table + "Average: $216.66.", records)
+
+
+@pytest.mark.parametrize("mark, noun", [("", "Open bugs"), ("$", "Price")])
+@pytest.mark.parametrize(
+    "first, second, wording, change",
+    [
+        ("40", "50", "rose", "25"),
+        ("50", "40", "fell", "20"),
+        ("50", "40", "changed by", "-20"),
+    ],
+)
+def test_a_change_percentage_uses_the_base_amount_in_its_table(
+    mark, noun, first, second, wording, change
+):
+    records = [_run_python(f"May {mark}{first}, June {mark}{second}")]
+    table = (
+        f"| Month | {noun} |\n|---|---|\n"
+        f"| May | {mark}{first} |\n| June | {mark}{second} |\n"
+    )
+    claim = f"\n{noun} {wording} {change}%."
+    assert content_findings(table + claim, records) == []
+    assert content_findings(table + claim.replace(change, "26"), records)
+    assert content_findings(table + f"\n| Unrelated | {change}% |", records)
+
+
+def test_a_table_of_only_small_prices_still_checks_its_prose_percentage():
+    records = [_run_python("East cost 85, West cost 20")]
+    table = "| Region | Cost |\n|---|---|\n| East | $85 |\n| West | $20 |\n\n"
+    assert content_findings(table + "West is 23.5% of East.", records) == []
+    assert content_findings(table + "West is 29.5% of East.", records)
+    assert content_findings(table + "| Other | 23.5% |", records)
+
+
+@pytest.mark.parametrize(
+    "table",
+    [
+        "| Result | Tests |\n|---|---|\n| Passed | 35 |\n| Total | 40 |",
+        "| Passed | Total |\n|---|---|\n| **35** | 40 |",
+    ],
+)
+def test_small_counts_support_a_prose_rate_only_within_their_table(table):
+    records = [_run_python("35 passed, 40 total")]
+    rate = "\n\n**Pass rate:** 87.5%."
+    assert content_findings(table + rate, records) == []
+    assert content_findings(table + rate.replace("87.5", "87.4"), records)
+    assert content_findings(table + rate, [_run_python("35 passed")])
+    assert content_findings(table + "\n\n| Other | 87.5% |", records)
+    assert content_findings(table + "\n\nTotal $75.00.", records)
+
+
+def test_counts_can_support_a_percentage_in_their_own_column():
+    records = [_run_python("35 passed, 40 total")]
+    header = "| Result | Tests |\n|---|---|\n"
+    counts = "| Passed | 35 |\n| Total | 40 |\n"
+    rate = "| Pass rate | 87.5% |\n"
+    assert content_findings(header + counts + rate, records) == []
+    assert content_findings(header + rate + counts, records) == []
+    assert content_findings(header + counts + "| Pass rate (%) | 87.5 |", records) == []
+    assert content_findings(header + counts + "| Pass rate (%) | 87.4 |", records)
+    assert content_findings(header + counts + rate.replace("87.5", "87.4"), records)
+    assert content_findings(header + counts + rate, [_run_python("35 passed")])
+    assert content_findings(header + counts + "\n" + header + rate, records)
+    assert content_findings(
+        "| Result | A | B |\n|---|---|---|\n"
+        "| Passed | 35 | |\n| Total | | 40 |\n| Pass rate | | 87.5% |",
+        records,
+    )
+
+
+@pytest.mark.parametrize(
+    "source, table, rate, wrong",
+    [
+        ("35 passed, 5 failed", "| Passed | 35 |\n| Failed | 5 |", "87.5", "87.4"),
+        ("35 passed, 0 failed", "| Passed | 35 |\n| Failed | 0 |", "100", "99"),
+        (
+            "12 bugs, 8 features, 5 other",
+            "| Bugs | 12 |\n| Features | 8 |\n| Other | 5 |",
+            "48",
+            "49",
+        ),
+    ],
+)
+def test_counts_support_a_share_of_their_column(source, table, rate, wrong):
+    records = [_run_python(source)]
+    table = "| Result | Count |\n|---|---|\n" + table
+    for claim in (f"\n\n**Share:** {rate}%.", f"\n| Share (%) | {rate} |"):
+        assert content_findings(table + claim, records) == []
+        assert content_findings(table + claim.replace(rate, wrong), records)
+    assert content_findings(table + f"\n\n| Other | {rate}% |", records)
+
+
+def test_count_summaries_use_the_whole_axis_and_no_other_cells():
+    records = [_run_python("120 passed, 35 failed in 2025")]
+    header = "| Result | Tests |\n|---|---|\n"
+    parts = "| Passed | 120 |\n| Failed | 35 |\n| Year | 2025 |\n"
+    total = "| Total | 155 |\n"
+    for result in (parts + total, total + parts):
+        assert content_findings(header + result, records) == []
+        assert content_findings(header + result.replace("155", "156"), records)
+    table = header + parts
+    assert content_findings(table + "| Mean | 77.5 |", records) == []
+    assert content_findings(table + "\nAverage: 77.5.", records) == []
+    assert content_findings(table + "| Mean | 77.6 |", records)
+    assert content_findings(table + "| Total | 2180 |", records)
+    assert content_findings(table + "| Total | $155 |", records)
+    assert content_findings(table + "\n" + header + total, records)
+    assert content_findings(
+        "| Result | A | B |\n|---|---|---|\n"
+        "| Passed | 120 | |\n| Failed | | 35 |\n| Total | 155 | |",
+        records,
+    )
+    for wrong in ("35%", "35 ms", "$35"):
+        assert content_findings(table.replace("35", wrong) + total, records)
+
+
+def test_count_shares_and_totals_work_across_a_row():
+    records = [_run_python("120 passed, 35 failed, 5 skipped")]
+    table = (
+        "| Passed | Failed | Skipped | Total | Pass rate |\n"
+        "|---|---|---|---|---|\n| 120 | 35 | 5 | 160 | 75% |"
+    )
+    assert content_findings(table, records) == []
+    assert content_findings(table.replace("75%", "74%"), records)
+    assert content_findings(table.replace("160", "161"), records)
+    assert content_findings(table.replace("160", "155"), records)
+
+
+def test_a_partial_sum_or_a_count_from_another_table_is_not_the_column_total():
+    records = [_run_python("120 passed, 150 failed, 35 skipped")]
+    header = "| Result | Count |\n|---|---|\n"
+    table = header + "| Passed | 120 |\n| Failed | 150 |\n| Skipped | 35 |\n"
+    assert content_findings(table + "| Total | 305 |", records) == []
+    assert content_findings(table + "| Total | 270 |", records)
+    assert content_findings(
+        header + "| Passed | 120 |\n\n" + header + "| Failed | 150 |\n| Total | 270 |",
+        records,
+    )
+
+
+@pytest.mark.parametrize("counts", ["12", "1200", "0"])
+def test_a_row_total_may_follow_a_different_count(counts):
+    records = [_run_python(f"{counts} files, 120 passed, 150 failed")]
+    table = (
+        "| Suite | Files | Passed | Failed | Total |\n"
+        "|---|---|---|---|---|\n"
+        f"| unit | {counts} | 120 | 150 | 270 |"
+    )
+    assert content_findings(table, records) == []
+    assert content_findings(table.replace("270", "271"), records)
+
+
+@pytest.mark.parametrize(
+    "inputs,first,second",
+    [
+        ("Modules", "Passed", "Failed"),
+        ("Files", "Errors", "Warnings"),
+        ("Stores", "Online", "In person"),
+        ("Test files", "Warnings", "Errors"),
+        ("Store count", "In person", "Online"),
+        ("Department", "Widgets", "Parts"),
+        ("Teams", "Wins", "Losses"),
+        ("Stores", "Pickups", "Deliveries"),
+        ("Projects", "Resolved", "Awaiting review"),
+    ],
+)
+def test_row_summaries_follow_the_breakdown_after_an_input_count(inputs, first, second):
+    records = [_run_python(f"12 {inputs}, 120 {first}, 150 {second}")]
+    table = (
+        f"| Suite | **{inputs}** | {first} | {second} | Total | Mean | Share |\n"
+        "|---|---|---|---|---|---|---|\n| unit | 12 | 120 | 150 | 270 | 135 | 44.44% |"
+    )
+    assert content_findings(table, records) == []
+    for value, wrong in (
+        ("270", "271"),
+        ("135", "136"),
+        ("135", "94.00"),
+        ("44.44%", "44.45%"),
+        ("44.44%", "42.55%"),
+    ):
+        assert content_findings(table.replace(value, wrong), records)
+
+
+@pytest.mark.parametrize(
+    "summary,number", [("Total", "270"), ("Mean", "135"), ("Share", "44.44%")]
+)
+def test_an_immediate_row_summary_can_identify_a_count_breakdown(summary, number):
+    records = [_run_python("12 modules, 120 passed, 150 failed")]
+    table = (
+        f"| Suite | Modules | Passed | Failed | {summary} |\n"
+        f"|---|---|---|---|---|\n| unit | 12 | 120 | 150 | {number} |"
+    )
+    assert content_findings(table, records) == []
+
+
+@pytest.mark.parametrize(
+    "headings,row,total",
+    [
+        ("Stores | Online | In person | Total", "140 | 1200 | 1500 | 2700", 2700),
+        ("Modules | Total | Passed | Failed", "12 | 270 | 120 | 150", 270),
+        ("Stores | Total | Online | In person", "140 | 2700 | 1200 | 1500", 2700),
+        ("Total | Online | In person | Stores", "2700 | 1200 | 1500 | 140", 2700),
+        ("Passed | Failed | Total | Modules", "120 | 150 | 270 | 12", 270),
+        ("Files | Total | Passed | Failed", "1200 | 270 | 120 | 150", 270),
+    ],
+)
+def test_a_row_total_can_border_either_side_of_its_parts(headings, row, total):
+    source = ", ".join(
+        f"{value} {label}"
+        for label, value in zip(headings.split(" | "), row.split(" | "))
+        if label != "Total"
+    )
+    records = [_run_python(source)]
+    table = f"| {headings} |\n|---|---|---|---|\n| {row} |"
+    assert content_findings(table, records) == []
+    assert content_findings(table.replace(str(total), str(total + 1)), records)
+
+
+def test_a_leading_total_selects_the_same_parts_for_means_and_shares():
+    records = [_run_python("1200 teams, 140 projects, 120 resolved, 150 pending")]
+    table = (
+        "| Teams | Projects | **Total** | Resolved | Pending | Mean | Share |\n"
+        "|---|---|---|---|---|---|---|\n"
+        "| 1200 | 140 | 270 | 120 | 150 | 135 | 44.44% |"
+    )
+    assert content_findings(table, records) == []
+    for value, wrong in (("135", "402.5"), ("44.44%", "7.45%"), ("270", "410")):
+        assert content_findings(table.replace(value, wrong), records)
+
+
+def test_an_adjacent_zero_is_still_part_of_the_breakdown():
+    records = [_run_python("140 stores, 1200 online, 1500 in person, 0 by phone")]
+    table = (
+        "| Stores | Total | Online | In person | Phone | Mean |\n"
+        "|---|---|---|---|---|---|\n| 140 | 2700 | 1200 | 1500 | 0 | 900 |"
+    )
+    assert content_findings(table, records) == []
+    assert content_findings(table.replace("900", "1350"), records)
+
+
+@pytest.mark.parametrize(
+    "headings",
+    ["Files | Folders | Links", "Shipped | In transit | Returned"],
+)
+def test_a_leading_total_cannot_drop_the_last_peer(headings):
+    records = [_run_python("120, 135, 110")]
+    table = f"| Total | {headings} |\n|---|---|---|---|\n| 365 | 120 | 135 | 110 |"
+    assert content_findings(table, records) == []
+    assert content_findings(table.replace("365", "255"), records)
+
+
+def test_a_row_summary_cannot_skip_an_unfamiliar_outcome_in_the_breakdown():
+    records = [_run_python("12 packages, 120 shipped, 135 in transit, 110 returned")]
+    table = (
+        "| Packages | Shipped | In transit | Returned | Total |\n"
+        "|---|---|---|---|---|\n| 12 | 120 | 135 | 110 | 365 |"
+    )
+    assert content_findings(table + "\nShipped: 32.88%.", records) == []
+    for wrong in ("245", "255", "230", "366"):
+        assert content_findings(table.replace("365", wrong), records)
+
+
+def test_a_partial_row_sum_must_be_adjacent_to_its_total():
+    records = [_run_python("12 modules, 120 passed, 150 failed, 30 skipped")]
+    header = "| Modules | Passed | Failed | Skipped | Total |\n|---|---|---|---|---|\n"
+    for row in ("12 | 120 | 150 | 30 | 270", "12 | 120 | 150 | - | 270"):
+        assert content_findings(header + f"| {row} |", records)
+
+
+def test_several_input_counts_can_precede_a_row_summary():
+    records = [_run_python("10 teams, 12 projects, 120 resolved, 150 pending")]
+    table = (
+        "| Teams | Projects | Resolved | Pending | Total |\n"
+        "|---|---|---|---|---|\n| 10 | 12 | 120 | 150 | 270 |"
+    )
+    assert content_findings(table, records) == []
+    assert content_findings(table.replace("270", "162"), records)
+
+
+@pytest.mark.parametrize(
+    "headings",
+    [
+        "Delivered | Pending | Cancelled",
+        "Open | Blocked | Pending",
+        "Files | Folders | Links",
+    ],
+)
+@pytest.mark.parametrize("first", [12, 200])
+def test_a_row_summary_keeps_all_peer_counts(headings, first):
+    records = [_run_python(f"{first}, 120, 110")]
+    table = (
+        f"| {headings} | Total |\n|---|---|---|---|\n"
+        f"| {first} | 120 | 110 | {first + 230} |"
+    )
+    assert content_findings(table, records) == []
+    for wrong in (230, first + 110, first + 120):
+        assert content_findings(table.replace(str(first + 230), str(wrong)), records)
+
+
+@pytest.mark.parametrize(
+    "status", ["Delivered", "Completed", "Done", "Open", "On hold"]
+)
+def test_status_columns_include_every_count_in_totals_and_shares(status):
+    records = [_run_python(f"{status} 200, pending 120, cancelled 110")]
+    table = (
+        "| Status | Orders |\n|---|---|\n"
+        f"| {status} | 200 |\n| Pending | 120 |\n| Cancelled | 110 |\n"
+    )
+    assert content_findings(table + "| Total | 430 |", records) == []
+    assert content_findings(table + f"\n{status}: 46.5%.", records) == []
+    assert content_findings(table + "| Total | 230 |", records)
+    assert content_findings(table + f"\n{status}: 46.6%.", records)
+
+
+@pytest.mark.parametrize("inputs", [[], ["Files"], ["Suites"], ["Files", "Suites"]])
+def test_status_rows_include_unfamiliar_headings_and_exclude_inputs(inputs):
+    records = [
+        _run_python("12 files, 12 suites, completed 120, failed 135, skipped 110")
+    ]
+    headers = inputs + ["Completed", "Failed", "Skipped", "Total"]
+    counts = ["12"] * len(inputs) + ["120", "135", "110", "365"]
+    table = (
+        "| "
+        + " | ".join(headers)
+        + " |\n"
+        + "|"
+        + "---|" * len(headers)
+        + "\n"
+        + "| "
+        + " | ".join(counts)
+        + " |"
+    )
+    assert content_findings(table, records) == []
+    assert content_findings(table.replace("365", "245"), records)
+    assert content_findings(table.replace("365", "377"), records)
+
+
+def test_an_inventory_total_includes_files_alongside_other_items():
+    records = [_run_python("200 files, 120 folders, 110 links")]
+    table = (
+        "| Files | Folders | Links | Total |\n"
+        "|---|---|---|---|\n| 200 | 120 | 110 | 430 |"
+    )
+    assert content_findings(table, records) == []
+    assert content_findings(table.replace("430", "230"), records)
+
+
+def test_outcome_counts_exclude_inputs_but_include_skipped_tests():
+    records = [_run_python("12 files, 120 passed, 150 failed, 30 skipped")]
+    table = (
+        "| Files | Passed | Failed | Skipped | Total | Pass rate |\n"
+        "|---|---|---|---|---|---|\n| 12 | 120 | 150 | 30 | 300 | 40% |"
+    )
+    assert content_findings(table, records) == []
+    for wrong in ("312", "270", "180"):
+        assert content_findings(table.replace("300", wrong), records)
+    assert content_findings(table.replace("40%", "41%"), records)
+
+
+def test_a_total_can_describe_the_adjacent_columns_after_an_identifier():
+    records = [_run_python("store 101, 120 bikes and 150 cars")]
+    table = (
+        "| Store | Bikes | Cars | Total |\n|---|---|---|---|\n"
+        "| 101 | 120 | 150 | 270 |"
+    )
+    assert content_findings(table, records) == []
+    assert content_findings(table.replace("270", "221"), records)
+
+
+@pytest.mark.parametrize("evidence", ["", ", 2700 subtotal"])
+def test_a_row_subtotal_and_grand_total_use_their_own_parts(evidence):
+    records = [
+        _run_python("1200 domestic, 1500 international, 140 wholesale" + evidence)
+    ]
+    table = (
+        "| Region | Domestic | International | Subtotal | Wholesale | Total |\n"
+        "|---|---|---|---|---|---|\n| East | 1200 | 1500 | 2700 | 140 | 2840 |"
+    )
+    assert content_findings(table, records) == []
+    assert content_findings(table.replace("2840", "2841"), records)
+    assert content_findings(table.replace("2700", "2701"), records)
+    if not evidence:
+        assert content_findings(table.replace("2840", "2700"), records)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    "headings,values",
+    [
+        ("Men|Women|Total|Salaried|Hourly|Total staff", "1200|1500|2700|2100|600|2700"),
+        ("Total|Men|Women|Staff total|Salaried|Hourly", "2700|1200|1500|2725|2100|625"),
+        (
+            "Total|Domestic|International|Wholesale|Total units",
+            "2840|1200|1500|140|2840",
+        ),
+        (
+            "Domestic|International|Total|Wholesale|Total units",
+            "1200|1500|2700|140|2840",
+        ),
+    ],
+)
+def test_a_plain_total_can_cover_one_group_beside_a_named_total(
+    headings, values, reverse
+):
+    step = -1 if reverse else 1
+    labels = headings.split("|")[::step]
+    counts = values.split("|")[::step]
+    totals = [i for i, label in enumerate(labels) if "total" in label.lower()]
+    source = ", ".join(
+        f"{n} {labels[i]}" for i, n in enumerate(counts) if i not in totals
+    )
+    records = [_run_python(source)]
+    header = (
+        "|Site|" + "|".join(labels) + "|\n|---|" + "---|" * len(labels) + "\n|East|"
+    )
+    assert content_findings(header + "|".join(counts) + "|", records) == []
+    for col, other in (totals, totals[::-1]):
+        # Check each total independently, even when they have the same value.
+        for wrong in {str(int(counts[col]) + 1), counts[other]} - {counts[col]}:
+            changed = counts.copy()
+            changed[col] = wrong
+            assert content_findings(header + "|".join(changed) + "|", records)
+
+
+@pytest.mark.parametrize("evidence", ["", ", 270 first half", ", 270 and 500 halves"])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_half_year_totals_do_not_choose_the_annual_mean_or_share(evidence, reverse):
+    records = [_run_python("120 Q1, 150 Q2, 200 Q3, 300 Q4" + evidence)]
+    headings = "Q1|Q2|H1 Total|Q3|Q4|H2 Total|Year Total|Mean|Share"
+    values = "120|150|270|200|300|500|770|192.5|15.58%"
+    if reverse:
+        headings = "|".join(reversed(headings.split("|")))
+        values = "|".join(reversed(values.split("|")))
+    table = f"|{headings}|\n|" + "---|" * 9 + f"\n|{values}|"
+    assert content_findings(table, records) == []
+    for correct, wrong in (
+        ("270", "271"),
+        ("500", "501"),
+        ("770", "771"),
+        ("192.5", "135"),
+        ("15.58%", "15.59%"),
+    ):
+        assert content_findings(table.replace(correct, wrong), records)
+    if not evidence:
+        assert content_findings(table.replace("770", "500"), records)
+        assert content_findings(table.replace("270", "500"), records)
+
+
+def test_a_subtotal_separates_groups_without_splitting_their_peers():
+    records = [
+        _run_python(
+            "12 files, 120 passed, 150 failed, 30 skipped, 200 open, 310 pending"
+        )
+    ]
+    table = (
+        "| Files | Passed | Failed | Skipped | Subtotal | Open | Pending | Subtotal | Grand total |\n"
+        "|---|---|---|---|---|---|---|---|---|\n"
+        "| 12 | 120 | 150 | 30 | 300 | 200 | 310 | 510 | 810 |"
+    )
+    assert content_findings(table, records) == []
+    for wrong in ("510", "822", "811"):
+        assert content_findings(table.replace("810", wrong), records)
+    assert content_findings(table.replace("300", "180"), records)
+
+
+@pytest.mark.parametrize("label", ["Subtotal", "H1 Total"])
+@pytest.mark.parametrize("year", ["Total", "Annual Total", "Year Total", "Grand Total"])
+def test_a_year_total_cannot_use_just_the_last_two_quarters(label, year):
+    records = [_run_python("120 Q1, 150 Q2, 200 Q3, 300 Q4")]
+    table = (
+        f"| Q1 | Q2 | {label} | Q3 | Q4 | {year} |\n"
+        "|---|---|---|---|---|---|\n| 120 | 150 | 270 | 200 | 300 | 770 |"
+    )
+    assert content_findings(table, records) == []
+    assert content_findings(table.replace("770", "500"), records)
+    assert content_findings(table.replace("270", "770"), records)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_equal_subtotals_can_have_different_numbers_of_parts(reverse):
+    records = [_run_python("120 items, 150 items, 125 items, 135 items, 10 items")]
+    cells = [
+        ("Day 1", 120),
+        ("Day 2", 150),
+        ("Subtotal", 270),
+        ("Day 3", 125),
+        ("Day 4", 135),
+        ("Day 5", 10),
+        ("Subtotal", 270),
+    ]
+    for row in (cells, cells + [("Grand total", 540)]):
+        labels, values = zip(*(reversed(row) if reverse else row))
+        table = (
+            "|"
+            + "|".join(labels)
+            + "|\n|"
+            + "---|" * len(row)
+            + "\n|"
+            + "|".join(map(str, values))
+            + "|"
+        )
+        assert content_findings(table, records) == []
+        assert content_findings(table.replace("270", "271", 1), records)
+
+
+def test_a_grand_total_cannot_be_just_the_remaining_group():
+    records = [_run_python("120 shipped, 110 pending, 150 delivered, 200 open")]
+    table = (
+        "| Shipped | Pending | Subtotal | Delivered | Open | Grand total |\n"
+        "|---|---|---|---|---|---|\n| 120 | 110 | 230 | 150 | 200 | 580 |"
+    )
+    assert content_findings(table, records) == []
+    assert content_findings(table.replace("580", "350"), records)
+    assert content_findings(table.replace("230", "580"), records)
+
+
+@pytest.mark.parametrize("placeholder", ["", "-", "25%"])
+def test_a_missing_count_subtotal_does_not_split_peers(placeholder):
+    records = [_run_python("120 shipped, 110 pending, 150 delivered, 25%")]
+    table = (
+        "| Shipped | Subtotal | Pending | Delivered | Total |\n"
+        f"|---|---|---|---|---|\n| 120 | {placeholder} | 110 | 150 | 380 |"
+    )
+    assert content_findings(table, records) == []
+    assert content_findings(table.replace("380", "260"), records)
+
+
+def test_totals_and_subtotals_keep_separate_groups_in_each_column():
+    records = [_run_python("120 unit, 150 api, 200 ui, 300 cli")]
+    first = "| Suite | Tests |\n|---|---|\n| Unit | 120 |\n| API | 150 |\n"
+    second = "| UI | 200 |\n| CLI | 300 |\n"
+    table = first + "| Subtotal | 270 |\n" + second
+    assert content_findings(table, records) == []
+    table += "| **Subtotal** | 500 |\n| Grand total | 770 |"
+    assert content_findings(table, records) == []
+    for wrong in ("271", "320", "500", "770"):
+        assert content_findings(table.replace("270", wrong), records)
+    assert content_findings(table.replace("500", "770"), records)
+    assert content_findings(table.replace("770", "500"), records)
+
+
+def test_a_sourced_subtotal_starts_a_new_group_in_each_column():
+    records = [_run_python("120 150 200 300 270 and 130 160 210 310")]
+    table = (
+        "| Suite | Old | New |\n|---|---|---|\n"
+        "| Unit | 120 | 130 |\n| API | 150 | 160 |\n"
+        "| Subtotal | 270 | 290 |\n"
+        "| UI | 200 | 210 |\n| CLI | 300 | 310 |\n"
+        "| Subtotal | 500 | 520 |\n| Total | 770 | 810 |"
+    )
+    assert content_findings(table, records) == []
+    assert content_findings(table.replace("520", "500"), records)
+    assert content_findings(table.replace("500", "520"), records)
+
+
+def test_mixed_precision_measurements_are_not_whole_counts():
+    records = [_run_python("East 341.7, West 172")]
+    table = "| Region | Value |\n|---|---|\n| East | 341.7 |\n| West | 172 |\n"
+    assert content_findings(table + "| Total | 513.7 |", records) == []
+    assert content_findings(table + "| Mean | 256.85 |", records) == []
+    assert content_findings(table + "| Total | 513.8 |", records)
+    row = "| East | West | Total |\n|---|---|---|\n| 342 | 172 | 514 |"
+    assert content_findings(row, records) == []
+
+
+def test_count_shares_do_not_count_a_stated_total_twice_or_divide_by_zero():
+    table = "| Result | Tests |\n|---|---|\n| Passed | 35 |\n| Total | 40 |"
+    assert content_findings(
+        table + "\nPass rate: 46.7%.", [_run_python("35 passed, 40 total")]
+    )
+    empty = "| Passed | Failed |\n|---|---|\n| 0 | 0 |\n\nPass rate: 100%."
+    assert content_findings(empty, [_run_python("0 passed, 0 failed")])
+
+
+def test_count_share_and_total_include_cells_beyond_the_pair_limit():
+    records = [_run_python("5 bugs in each group, 120 features")]
+    table = "| Item | Count |\n|---|---|\n" + "| Bugs | 5 |\n" * 20
+    table += "| Features | 120 |\n| Total | 220 |\n\nFeatures: 54.55%."
+    assert content_findings(table, records) == []
+    assert content_findings(table.replace("54.55", "54.56"), records)
+    assert content_findings(table.replace("220", "225"), records)
+
+
+@pytest.mark.parametrize("other", ["Rank", "Date", "Cache (MB)", "Rate (%)", "EPS"])
+def test_a_count_cannot_form_a_rate_with_an_unrelated_measurement(other):
+    answer = (
+        f"| Result | Tests |\n|---|---|\n| {other} | 35 |\n"
+        "| Total | 40 |\n| Pass rate | 87.5% |"
+    )
+    assert content_findings(answer, [_run_python(f"{other} 35, 40 total")])
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "03/08/2025",
+        "3 ms and 8 MB",
+        "3% and 8%",
+        "$3 and $8",
+        "3 million and 8 million",
+    ],
+)
+def test_only_a_count_in_evidence_can_supply_a_table_count(source):
+    answer = (
+        "| Result | Tests |\n|---|---|\n| Passed | 3 |\n| Total | 8 |\n| Rate | 37.5% |"
+    )
+    assert content_findings(answer, [_run_python(source)])
+    assert content_findings(answer, [_run_python(source + ". 3 passed of 8.")]) == []
+
+
+def test_a_rate_cannot_supply_an_amount_for_a_ratio():
+    records = [_run_python("Revenue was 1120 and growth was 85%.")]
+    table = "| Region | Revenue | Growth (%) |\n|---|---|---|\n| East | $1,120 | 85 |"
+    assert content_findings(table + "\nGrowth represents 7.6% of revenue.", records)
+
+
+def test_profit_can_follow_the_prices_in_its_column():
+    records = [_run_python("East revenue 1120, cost 85")]
+    table = "| Metric | Amount |\n|---|---|\n| Revenue | $1,120 |\n| Cost | $85 |\n"
+    assert content_findings(table + "| Profit | $1,035 |", records) == []
+    assert content_findings(table + "| Profit | $1,036 |", records)
+    assert content_findings(table + "\n| Profit | $1,035 |", records)
+
+
+@pytest.mark.parametrize(
+    "table",
+    [
+        "| Region | Revenue | Cost |\n|---|---|---|\n| East | $1,120 | $85 |",
+        "| Metric | Amount |\n|---|---|\n| Revenue | 1120 |\n| Cost | 85 |",
+    ],
+)
+def test_prices_on_either_axis_can_support_prose_profit_and_rates(table):
+    records = [_run_python("East revenue 1120, cost 85")]
+    for claim in ("Profit was $1,035.", "Cost share: 7.6%.", "Gross margin: 92.4%."):
+        assert content_findings(table + "\n\n" + claim, records) == []
+        assert content_findings(claim + "\n\n## Details\n\n" + table, records) == []
+        assert content_findings(table + "\n" + claim, [_run_python("Revenue 1120")])
+    for wrong in ("$1,036.", "$95,200.", "Cost share: 92.4%.", "Gross margin: 92.7%."):
+        assert content_findings(table + "\n\n" + wrong, records)
+
+
+@pytest.mark.parametrize(
+    "table",
+    [
+        "| Revenue | Cost | Gross margin |\n|---|---|---|\n| $1,120 | $85 | 92.4% |",
+        "| Metric | Amount |\n|---|---|\n| Revenue | $1,120 |\n"
+        "| Cost | $85 |\n| Gross margin | 92.4% |",
+    ],
+)
+def test_gross_margin_in_the_table_uses_its_own_prices(table):
+    records = [_run_python("Revenue 1120, cost 85")]
+    assert content_findings(table, records) == []
+    assert content_findings(table.replace("92.4", "92.7"), records)
+
+
+def test_headerless_prices_cannot_explain_other_columns_or_other_tables():
+    records = [_run_python("East cost 1120, West cost 85, North cost 200")]
+    text = "East cost $1,035 more than West."
+    table = "| East | $1,120 |\n| West | $85 |"
+    assert content_findings(table + "\n\n" + text, records) == []
+    assert content_findings("| East | $1,120 | $85 |\n" + text, records)
+    other = "| North | $200 |"
+    assert content_findings(table + "\n\n" + other + "\n\n" + text, records)
+    assert content_findings(text + "\n\n" + other + "\n\n" + table, records)
+
+
+def test_a_quantity_that_looks_like_a_year_can_use_the_price_above():
+    records = [_run_python("Pro costs $20 per seat. The request is for 2024 seats.")]
+    answer = "| Plan | Price |\n|---|---|\n| Pro | $20 |\n\n2024 seats cost $40,480."
+    assert content_findings(answer, records) == []
+    assert content_findings(answer, [_run_python("Pro cost $20 in 2024.")])
+
+
+def test_a_table_price_does_not_support_unrelated_prose_amounts():
+    records = [
+        _run_python("The year is 2024. Pro is $20. Capacity 150 MB on 03/08/2025.")
+    ]
+    table = "| Year | Price |\n|---|---|\n| 2024 | $20 |\n\n"
+    for text in (
+        "Total: $2,044.",
+        "In 2024, the cost was $40,480.",
+        "In 2024 the cost was $40,480.",
+        "The 2024 cost was $40,480.",
+        "2024 was the year we paid $40,480.",
+        "Summary\n\nOn 03/08/2025 the fee was $40,500.",
+        "With 150 MB, the cost was $3,000.",
+        "A 150% increase costs $3,000.",
+        "150 seats cost $170.00.",
+    ):
+        assert content_findings(table + text, records), text
+
+
+@pytest.mark.parametrize("heading", ["ID", "Rank", "Cost (%)", "Cost (ms)", "Count"])
+def test_a_small_cost_cannot_be_added_to_a_nonmonetary_column(heading):
+    records = [_run_python("East cost 85, other 120")]
+    table = (
+        f"| Region | Cost | {heading} |\n|---|---|---|\n"
+        "| East | 85 | |\n| West | | 120 |\n| Total | 205 | |"
+    )
+    assert content_findings(table, records)
+
+
+@pytest.mark.parametrize("cost", ["85", "$85"])
+def test_small_costs_do_not_turn_calendar_years_into_operands(cost):
+    records = [_run_python("In 2024, East cost 85")]
+    table = f"| Year | Cost | Total |\n|---|---|---|\n| 2024 | {cost} | 2109 |"
+    assert content_findings(table, records)
+
+
+@pytest.mark.parametrize(
+    "amount, rate, total",
+    [
+        ("120", "85", "205"),
+        ("85", "120", "205"),
+        ("120.50", "85.25", "205.75"),
+        ("120", "85%", "205"),
+    ],
+)
+def test_a_percentage_is_not_an_amount_for_a_cost_total(amount, rate, total):
+    records = [_run_python(f"East cost {amount}, West percent {rate}")]
+    answer = (
+        "| Region | Cost | Cost (%) |\n|---|---|---|\n"
+        f"| East | {amount} | |\n| West | | {rate} |\n| Total | {total} | |"
+    )
+    assert content_findings(answer, records)
+
+
+def test_a_rate_and_a_cost_can_have_the_same_digits():
+    records = [_run_python("East cost 120, West cost 85, West rate 85%")]
+    answer = (
+        "| Region | Cost | Cost (%) |\n|---|---|---|\n"
+        "| East | 120 | |\n| West | 85 | 85 |\n| Total | 205 | |"
+    )
+    assert content_findings(answer, records) == []
+
+
+@pytest.mark.parametrize("cost", ["85", "$85"])
+def test_small_prices_cannot_complete_a_different_tables_cost_column(cost):
+    records = [_run_python("East cost 120, West cost 85")]
+    header = "| Region | Cost |\n|---|---|\n"
+    answer = (
+        header + "| East | 120 |\n\n" + header + f"| West | {cost} |\n| Total | 205 |"
+    )
+    assert content_findings(answer, records)
+
+
+@pytest.mark.parametrize(
+    "heading",
+    [
+        "Amount ($)",
+        "Cost",
+        "Amount (USD)",
+        "Charges [EUR]",
+        "Price £",
+        "**Cost (CAD)**",
+        "USD",
+        "Monthly cost",
+        "Expense",
+        "Revenue",
+        "Payment",
+        "Price per unit",
+    ],
+)
+def test_money_totals_can_take_their_unit_from_the_header(heading):
+    records = [_run_python("Rent 1200.00, Power 350.50, Gas 25.75")]
+    table = (
+        f"| Bill | {heading} |\n|---|---|\n" "| Rent | 1,200.00 |\n| Power | 350.50 |\n"
+    )
+    assert content_findings(table + "Total: $1,550.50", records) == []
+    assert content_findings(table + "Total: $1,500.50", records)
+    table += "| Gas | 25.75 |\n"
+    assert content_findings(table + "Total: $1,576.25", records) == []
+    assert content_findings(table + "Total: $1,575.25", records)
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        "| Rent | 1,200.00 |\n| Power | 350.50 |\n",
+        "| Bill | Value |\n|---|---|\n| Rent | 1,200.00 |\n| Power | 350.50 |\n",
+        "Rent 1200.00 and Power 350.50. ",
+    ],
+)
+def test_currency_can_be_given_on_the_total_alone(lines):
+    records = [_run_python("Rent 1200.00, Power 350.50, Gas 25.75")]
+    assert content_findings(lines + "Total: $1,550.50.", records) == []
+    assert content_findings(lines + "Total: $1,550.51.", records)
+    gas = "| Gas | 25.75 |\n" if "|" in lines else "Gas 25.75. "
+    assert content_findings(lines + gas + "Total: $1,576.25.", records) == []
+
+
+@pytest.mark.parametrize("unit", ["(%)", "(ms)", "(MB)"])
+def test_a_labelled_measurement_column_cannot_supply_a_bill(unit):
+    rows = f"| Metric {unit} |\n|---|\n| 35.00 |\n| 12.50 |\n"
+    records = [_run_python("35.00 and 12.50")]
+    assert content_findings(rows + "Total: $47.50.", records)
+
+
+def test_explicit_and_implicit_currency_cells_share_a_total():
+    records = [_run_python("12 widgets at 5.25 plus 2.50 shipping")]
+    table = "| Count | Unit cost | Total |\n|---|---|---|\n| 12 | 5.25 | $63.00 |"
+    assert content_findings(table, records) == []
+    assert content_findings(table.replace("63.00", "65.00"), records)
+
+
+@pytest.mark.parametrize("heading", ["Cost (ms)", "Count", "Rate (%)", "Units (MB)"])
+def test_a_measurement_heading_does_not_supply_a_fee(heading):
+    records = [_run_python("35 and 40")]
+    table = f"| {heading} |\n|---|\n| 35 |\n| 40 |\n"
+    assert content_findings(table + "Unit fee: $0.88.", records)
+
+
+@pytest.mark.parametrize(
+    "caption",
+    [
+        "**Income statement (in millions)**",
+        "(in millions):",
+        "## Amounts (in millions):",
+        "_Sales (in millions)_",
+        "Income statement (in millions).",
+        "### **Statements (USD in millions):**",
+    ],
+)
+def test_markdown_does_not_disconnect_a_scale_caption(caption):
+    records = [_run_python(f"{caption}\n\n| Revenue | 26,044 |")]
+    assert content_findings("Revenue was $26,044 million.", records) == []
+    assert content_findings("Revenue was $26,044 billion.", records)
+
+
+@pytest.mark.parametrize(
+    "period",
+    [
+        "FY24",
+        "Fiscal 2024",
+        "FY 24",
+        "Q4 FY24",
+        "Fiscal year 2024",
+        "Dec 2024",
+        "December 31, 2024",
+        "2024-12-31",
+        "Feb. 2024",
+        "**FY24**",
+        "Six months ended June 2024",
+        "Q4 2024",
+        "2024 Q1",
+        "H1 2024",
+    ],
+)
+def test_a_period_heading_carries_the_scale_only_to_its_column(period):
+    source = (
+        f"| Metric ($B) | {period} | Cache (MB) | Margin (%) |\n"
+        "|---|---|---|---|\n| Revenue | 293.5 | 42.5 | 7.5 |"
+    )
+    records = [_run_python(source)]
+    assert content_findings("Revenue was $293.5B.", records) == []
+    for wrong in ("$42.5B", "$7.5B", "$2,024B", "$293.5M"):
+        assert content_findings(f"Revenue was {wrong}.", records)
+
+
+@pytest.mark.parametrize("op", ["/", " ÷ ", " divided by ", " out of ", " of "])
+def test_an_explicit_fraction_supports_its_own_percentage(op):
+    records = [_run_python("35 passed, 40 total")]
+    row = f"| unit | 35{op}40 | 87.5% |"
+    assert content_findings(row, records) == []
+    assert content_findings(row.replace("87.5%", "88.1%"), records)
+    assert content_findings(row, [_run_python("40 total")])
+    assert content_findings(f"| unit | 35{op}0 | 87.5% |", [_run_python("35 and 0")])
+
+
+@pytest.mark.parametrize("wrong", ["$87.50", "0.875%", "87.5", "87.5 ms"])
+def test_an_explicit_fraction_does_not_mix_rates_with_amounts(wrong):
+    records = [_run_python("35 passed, 40 total")]
+    assert content_findings(f"| unit | 35/40 | {wrong} |", records)
+    assert content_findings(f"| unit | 35/40 | 87.5% | {wrong} |", records)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "| unit | 35/40 | $0.88 |",
+        "| unit | 35 | 40 | €0.88 |",
+        "35 out of 40. The fee is $0.88.",
+        "35 of 40. The fee is 0.88 USD.",
+        "| Rates | 35.0% | 12.5% | $47.50 |",
+        "| Rates | 35.0% | 12.5% | $23.75 |",
+        "| Rates | 35.0% | 12.5% | $22.50 |",
+        "| Rates | 35.0% | 12.5% | $1.25 | $47.50 |",
+    ],
+)
+def test_a_fee_cannot_come_from_counts_or_rates_alone(answer):
+    records = [_run_python("35 passed, 40 total, 35.0% and 12.5%, bonus $1.25")]
+    assert content_findings(answer, records)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "The unit cost is $35.00 / 40 = $0.88.",
+        "| unit | $35.00 | 40 | $0.88 |",
+        "| unit | $35 | 40 | $0.88 |",
+        "The unit cost is 35.00 USD divided by 40, or 0.88 USD.",
+        "The fee is $35.00 plus $12.50, so $47.50.",
+        "| Fees | $35.00 | $12.50 | $47.50 |",
+    ],
+)
+def test_dividing_a_price_or_combining_fees_still_supports_money(answer):
+    records = [_run_python("$35.00 for 40 units, delivery $12.50")]
+    assert content_findings(answer, records) == []
+
+
+def test_a_fraction_in_evidence_can_support_a_rate_but_not_the_same_price():
+    records = [_run_python("rate=0.875")]
+    assert content_findings("| Rate | 87.5% |", records) == []
+    assert content_findings("| Rate | 87.5% | $87.50 |", records)
+    assert content_findings("| Rate | $87.50 | 87.5% |", records)
+
+
+def test_two_grounded_percentages_can_sum_to_a_combined_percentage():
+    report = "| A | B | Combined |\n|---|---|---|\n| 12.5% | 25.0% | 37.5% |"
+    records = [_run_python("12.5%, 25.0%")]
+    assert content_findings(report, records) == []
+    assert content_findings(report.replace("37.5%", "37.8%"), records)
+    assert content_findings(report.replace("12.5%", "$12.50"), records)
+
+
+def test_fraction_requires_an_exact_small_count():
+    records = [_run_python("$35.20 and 40 total")]
+    assert content_findings("| unit | 35 out of 40 | 87.5% |", records)
+
+
+@pytest.mark.parametrize("unit", ["(%)", "[%]"])
+def test_a_percent_label_overrides_a_financial_caption(unit):
+    caption = "Income statement (in millions)\n"
+    amount = "Revenue was $12.4 million."
+    row = f"| Metric | FY2024 |\n| Operating margin {unit} | 12.4 |"
+    column = f"| Year | Operating margin {unit} |\n| 2024 | 12.4 |"
+    assert content_findings(amount, [_run_python(caption + row)])
+    assert content_findings(amount, [_run_python(caption + column)])
+    rates = f"| Tests | Rate {unit} |\n|---|---|\n| 35/40 | 87.5 |"
+    assert content_findings(rates, [_run_python("35 passed, 40 total")]) == []
+
+
+@pytest.mark.parametrize("date", ["3/8/2025", "03/08/2025", "2025/3/8"])
+def test_dates_with_slashes_do_not_support_percentages(date):
+    records = [_run_python(f"ran on {date}")]
+    assert content_findings(f"| Test date | {date} | 37.5% |", records)
+
+
+@pytest.mark.parametrize("result", ["23.75%", "22.5%", "47.5%"])
+def test_two_percentages_support_their_mean_difference_or_sum(result):
+    records = [_run_python("35.0% and 12.5%")]
+    row = f"| Measures | 35.0% | 12.5% | {result} |"
+    assert content_findings(row, records) == []
+    assert content_findings(row.replace(result, "28.9%"), records)
+
+
+def test_space_before_the_percent_sign_keeps_the_ratio():
+    records = [_run_python("35 passed, 40 total")]
+    assert (
+        content_findings("35 of 40 (87.5 %).\n\n| Rate |\n|---|\n| 87.5% |", records)
+        == []
+    )
+
+
+@pytest.mark.parametrize(
+    "caption",
+    [
+        "(In millions, except share and per share data)",
+        "Amounts (in millions, except shares and per-share amounts)",
+        "In millions, except number of shares, par value and per share data",
+        "In millions except for shares and per common share data",
+        "Income statement (in millions, excluding share and per-share figures)",
+    ],
+)
+def test_financial_captions_keep_exceptions_with_their_figures(caption):
+    source = (
+        f"{caption}\n\n| Metric | FY2024 |\n|---|---|\n"
+        "| Revenue | 26,044 |\n| Weighted average shares outstanding | 12,345 |\n"
+        "| Earnings per common share | 2.4 |"
+    )
+    records = [_run_python(source)]
+    assert content_findings("Revenue was $26,044 million.", records) == []
+    for amount in ("26,044 billion", "12,345 million", "2.4 million"):
+        assert content_findings(f"Revenue was ${amount}.", records)
+
+
+def test_only_per_share_exceptions_leave_share_counts_scaled():
+    table = "| Shares outstanding | 12,345 |"
+    source = "In millions, except per share amounts\n" + table
+    answer = table + "\n\nThere were 12,345 million shares."
+    assert content_findings(answer, [_run_python(source)]) == []
+    assert content_findings(answer.replace("million", "billion"), [_run_python(source)])
+    source = "(In millions) (except shares and per share amounts)\n" + table
+    assert content_findings(answer, [_run_python(source)])
+
+
+@pytest.mark.parametrize(
+    "caption",
+    [
+        "(In millions) (Unaudited)",
+        "(In millions, except per share amounts) (Unaudited)",
+        "(In millions, unaudited)",
+        "In millions (Preliminary)",
+        "**Income statement (in millions) [Consolidated]**",
+        "In millions, except share and per share data (as adjusted)",
+    ],
+)
+def test_a_caption_keeps_its_scale_through_text_annotations(caption):
+    data = (
+        "| Metric | FY2024 |\n|---|---|\n| Revenue | 26,044 |\n"
+        "| EPS | 2.4 |\n| Cache (MB) | 87.5 |\n| Margin (%) | 12.5 |"
+    )
+    records = [_run_python(f"{caption}\n\n{data}")]
+    assert content_findings("Revenue was $26,044 million.", records) == []
+    for wrong in ("26,044 billion", "2.4 million", "87.5 million", "12.5 million"):
+        assert content_findings(f"Revenue was ${wrong}.", records)
+
+
+@pytest.mark.parametrize(
+    "caption",
+    [
+        "(In millions, year ended June 30, 2024)",
+        "(In millions) Year Ended January 26, 2025",
+        "**(In millions)** (Unaudited) — Year ended 31 Dec 2024",
+        "## Amounts in millions (as of 2024-06-30)",
+        "(In millions, except shares and per share figures) As of 06/30/2024",
+        "(USD in millions) Six months ended June 30, 2024",
+    ],
+)
+def test_dated_captions_keep_their_scale_and_evidence_boundaries(caption):
+    table = (
+        "| Metric | FY2024 |\n|---|---|\n| Revenue | 26,044 |\n"
+        "| EPS | 3.4 |\n| Margin (%) | 34.6 |\n| Cache (MB) | 4.5 |"
+    )
+    records = [_run_python(caption + "\n\n" + table)]
+    claim = "Revenue was $26,044 million."
+    assert content_findings(claim, records) == []
+    assert content_findings(claim, [_run_python(caption), _run_python(table)])
+    for wrong in (
+        "26,044 billion",
+        "2,024 million",
+        "3.4 million",
+        "34.6 million",
+        "4.5 million",
+    ):
+        assert content_findings(f"Revenue was ${wrong}.", records)
+
+
+@pytest.mark.parametrize(
+    "caption",
+    [
+        "In millions, except revenue in billions",
+        "(In millions, except revenue in billions)",
+        "(In millions) (In billions)",
+        "(In millions) (MB)",
+        "(In millions) unrelated text",
+        "(In millions) Year ended June 30, 2024 in billions",
+        "(In millions, 2024 records)",
+        "(In millions) Year ended 26,044",
+    ],
+)
+def test_conflicting_annotations_cannot_supply_a_financial_scale(caption):
+    source = f"{caption}\n| Revenue | 26,044 |"
+    assert content_findings("Revenue was $26,044 million.", [_run_python(source)])
+
+
+def test_diluted_income_per_common_share_is_not_scaled():
+    source = (
+        "Income statement (in millions, except per share data)\n\n"
+        "| Metric | FY2024 | FY2023 |\n| Diluted net income per common share | 2.4 | 3.1 |"
+    )
+    assert content_findings("Revenue was $2.4 million.", [_run_python(source)])
+
+
+def test_a_count_out_of_a_total_can_be_spelled_out_in_prose():
+    records = [_run_python("3 failed, 8 runs")]
+    report = "3 out of 8 (37.5%).\n\n| Rate |\n|---|\n| 37.5% |"
+    assert content_findings(report, records) == []
+    assert content_findings(report.replace("37.5%", "24.0%"), records)
+
+
+def test_a_column_scale_does_not_carry_over_to_another_tool_result():
+    report = _rec(
+        "fetch_page", {}, "| Year | Revenue ($B) |\n|---|---|\n| 2026 | 4.2 |"
+    )
+    cache = _rec("fetch_page", {}, "| Cache | 293.5 |")
+    assert content_findings("Revenue was $293.5B.", [report, cache])
 
 
 def test_a_total_of_two_shown_timings_is_still_derived():

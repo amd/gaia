@@ -603,7 +603,7 @@ def _cell_figures(cell: str, money_column: bool) -> List[Tuple[str, _Value, str]
     if not figures and money_column and _PURE_NUMBER.match(cell):
         figures.append(("money", _value(cell.strip()), ""))
     figures += [
-        ("percent", _value(m.group(1)), m.group(0).strip())
+        ("percent", _value(m.group(1), "%"), m.group(0).strip())
         for m in _PERCENT.finditer(cell)
     ]
     figures += [
