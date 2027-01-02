@@ -265,6 +265,39 @@ describe("buildMenuTemplate", () => {
     expect(t.filter((i) => /^Chat /.test(i.label))).toHaveLength(5);
   });
 
+  const withDaemon = (daemon, overrides) =>
+    deriveTrayView(activity(overrides), { backendAlive: true, unread: 0, daemon });
+
+  test("the background service and its agents come before Quit, with the stop action", () => {
+    const a = { ...actions(), stopAgents: jest.fn() };
+    const t = buildMenuTemplate(withDaemon({ running: true, agents: ["email", "gaia"] }), a);
+    expect(labels(t).slice(-6)).toEqual([
+      "Background service — running",
+      "email agent — running",
+      "gaia agent — running",
+      "Stop background agents…",
+      "separator",
+      "Quit GAIA",
+    ]);
+    t.find((i) => i.label === "Stop background agents…").click();
+    expect(a.stopAgents).toHaveBeenCalled();
+    expect(a.quit).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    [{ running: false, agents: [] }, "Background service — not running", false],
+    [{ running: true, agents: null }, "Background service — not answering", true],
+  ])("%j shows as %s", (daemon, label, canStop) => {
+    const t = labels(buildMenuTemplate(withDaemon(daemon), actions()));
+    expect(t).toContain(label);
+    expect(t.includes("Stop background agents…")).toBe(canStop);
+  });
+
+  test("stopping is off while setup runs through the service", () => {
+    const t = buildMenuTemplate(withDaemon({ running: true, agents: [] }, { setupRunning: true }), actions());
+    expect(t.find((i) => String(i.label).startsWith("Stop background")).enabled).toBe(false);
+  });
+
   test("every action item calls its action", () => {
     const a = actions();
     const t = buildMenuTemplate(view(activity()), a);

@@ -983,6 +983,93 @@ describe("Free memory", () => {
   });
 });
 
+describe("Stop background agents", () => {
+  const running = { running: true, agents: ["email"] };
+
+  function daemonTray(stopDaemon = jest.fn(async () => 0)) {
+    setPlatform("win32");
+    const mgr = newTray(createMockWindow(), { stopDaemon });
+    mgr.create();
+    mgr._daemon = running;
+    mgr.setActivity(activity());
+    jest.spyOn(mgr, "_refreshDaemon").mockResolvedValue();
+    return { mgr, stopDaemon };
+  }
+
+  const item = (mgr, start) => mgr.tray._contextMenu._template.find((i) => String(i.label).startsWith(start));
+
+  test("the menu shows what the background service runs", () => {
+    const { mgr } = daemonTray();
+    expect(item(mgr, "Background service").label).toBe("Background service — running");
+    expect(item(mgr, "email agent")).toBeDefined();
+    mgr.destroy();
+  });
+
+  test.each([
+    [0, 1],
+    [1, 0],
+  ])("answer %i to the question stops the daemon %i time(s)", async (response, times) => {
+    const { mgr, stopDaemon } = daemonTray();
+    electronMock.dialog.showMessageBox.mockResolvedValueOnce({ response });
+    await mgr._stopAgents();
+    expect(stopDaemon).toHaveBeenCalledTimes(times);
+    expect(mgr._refreshDaemon).toHaveBeenCalled();
+    mgr.destroy();
+  });
+
+  test("a failed stop reaches the user", async () => {
+    const { mgr } = daemonTray(jest.fn(async () => Promise.reject(new Error("still running"))));
+    electronMock.dialog.showMessageBox.mockResolvedValueOnce({ response: 0 });
+    const errors = jest.spyOn(console, "error").mockImplementation(() => {});
+    item(mgr, "Stop background").click();
+    await new Promise((r) => setImmediate(r));
+    expect(electronMock.dialog.showErrorBox).toHaveBeenCalledWith(
+      "GAIA",
+      expect.stringMatching(/may still be running.*electron-main\.log/)
+    );
+    errors.mockRestore();
+    mgr.destroy();
+  });
+
+  // The real stop against a stand-in gaia, with no daemon pid left alive.
+  test.each([
+    [1, "some of its agents may still be running"],
+    [3, "GAIA's model server is still running"],
+  ])("exit %i with the daemon gone says what is still running", async (code, what) => {
+    const realFs = jest.requireActual("fs");
+    const dir = realFs.mkdtempSync(require("path").join(require("os").tmpdir(), "gaia-2145-"));
+    const gaiaBin = require("path").join(dir, "gaia");
+    realFs.writeFileSync(gaiaBin, `#!/bin/sh\nexit ${code}\n`, { mode: 0o755 });
+    process.env.GAIA_DAEMON_HOME = dir;
+    const logs = ["log", "error"].map((m) => jest.spyOn(console, m).mockImplementation(() => {}));
+    let stopRunningDaemon;
+    jest.isolateModules(() => {
+      jest.dontMock("fs");
+      ({ stopRunningDaemon } = require("../../src/gaia/apps/webui/services/backend-installer.cjs"));
+    });
+    const { mgr } = daemonTray(() => stopRunningDaemon({ gaiaBin }));
+    // The installer picks its platform on load; only the tray needs to think it is on Windows.
+    electronMock.dialog.showErrorBox.mockClear();
+    electronMock.dialog.showMessageBox.mockResolvedValueOnce({ response: 0 });
+    try {
+      await mgr._stopAgents();
+      expect(electronMock.dialog.showErrorBox).toHaveBeenCalledWith("GAIA", expect.stringContaining(what));
+    } finally {
+      delete process.env.GAIA_DAEMON_HOME;
+      logs.forEach((s) => s.mockRestore());
+      realFs.rmSync(dir, { recursive: true, force: true });
+      mgr.destroy();
+    }
+  });
+
+  test("quitting from the tray leaves the daemon alone", () => {
+    const { mgr, stopDaemon } = daemonTray();
+    item(mgr, "Quit GAIA").click();
+    expect(stopDaemon).not.toHaveBeenCalled();
+    mgr.destroy();
+  });
+});
+
 describe("first-close notice", () => {
   let disk;
 

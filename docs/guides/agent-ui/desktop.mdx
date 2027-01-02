@@ -42,7 +42,15 @@ notification is unread.
   while an answer is running in this window, when no model is loaded, or when
   the model runs in the cloud. If an answer elsewhere or a document index still
   needs the model, it says so instead of asking.
-- **Settings…** and **Quit GAIA**.
+- **Settings…**.
+- **Background service**: whether GAIA's background service (the GAIA daemon)
+  is running, and each agent it is running. **Stop background agents…** does
+  what `gaia daemon stop` does, after asking. It stops the service, its agents
+  and GAIA's model server for every GAIA app, and an open GAIA may start the
+  service again right away.
+- **Quit GAIA**. The background service stops by itself about 30 seconds after
+  the last GAIA app closes, unless something still uses it, such as a scheduled
+  job.
 
 While setup is on screen, **New chat** and **Settings** are greyed out with
 *finish setup first*, since Settings would change what setup is choosing, and
