@@ -12,7 +12,7 @@ description: "One agent for every GAIA app, Send feedback, better document readi
 - GAIA reads past the start of long web pages and doesn't repeat an order it already placed.
 - A crash of the local model server no longer costs you the message or the reply so far.
 - Deleting a memory, goal or message can be undone.
-- 15 contributors merged 435 PRs and closed 200 issues since v0.28.2.
+- 15 contributors merged 427 PRs and closed 195 issues since v0.28.2.
 
 ## Breaking Changes
 
@@ -158,10 +158,6 @@ description: "One agent for every GAIA app, Send feedback, better document readi
 - **GAIA tells you when a document contradicts itself** — or when a deadline in it has already passed; on a model larger than Gemma 4 E4B. (PR [#12207](https://github.com/amd/gaia/pull/12207))
 - **GAIA adds tests when it changes code in a project that has them** — unless you tell it what to change; on a model larger than Gemma 4 E4B. (PR [#12207](https://github.com/amd/gaia/pull/12207))
 - **Shell commands start faster on Windows** (PR [#12207](https://github.com/amd/gaia/pull/12207))
-- **Totals are right in data files with decimal commas** — `1.234,50` used to be added as 1.2345, and `10.02.2026` is now February, not October. (PR [#12284](https://github.com/amd/gaia/pull/12284))
-- **Enter keeps working after it stops a spoken reply in `gaia talk`** — and the sound stops right away. (PRs [#12275](https://github.com/amd/gaia/pull/12275), [#12281](https://github.com/amd/gaia/pull/12281))
-- **Telegram says why it couldn't read a photo or document** — and what to do next, instead of answering without having read it. (PRs [#12273](https://github.com/amd/gaia/pull/12273), [#12283](https://github.com/amd/gaia/pull/12283))
-- **The hardware advisor example reads GPU memory correctly on Windows** — and its guide sets up only what the example needs. (PRs [#12287](https://github.com/amd/gaia/pull/12287), [#12286](https://github.com/amd/gaia/pull/12286))
 
 ## Contributors
 
@@ -177,13 +173,13 @@ Thanks to the community members who contributed to this release:
 - [@jeeva-m-21](https://github.com/jeeva-m-21) — fewer repeated pull request reviews. (PR [#11588](https://github.com/amd/gaia/pull/11588))
 - [@NullLabTests](https://github.com/NullLabTests) — an easier-to-copy build prompt on the website, media switches for `gaia -p`, clearer directions for coding agents that build on GAIA, and evals that run on the chosen model. (PRs [#11578](https://github.com/amd/gaia/pull/11578), [#12138](https://github.com/amd/gaia/pull/12138), [#12134](https://github.com/amd/gaia/pull/12134), [#12135](https://github.com/amd/gaia/pull/12135), [#12139](https://github.com/amd/gaia/pull/12139))
 - [@akshat-lakhera](https://github.com/akshat-lakhera) — installer tests that use an up-to-date release list, and checks against a live Lemonade server. (PRs [#11853](https://github.com/amd/gaia/pull/11853), [#11565](https://github.com/amd/gaia/pull/11565))
-- [@arsalanghogari](https://github.com/arsalanghogari) — `gaia eval tasks` runs on your saved default model, skills checked before the install question, full earlier turns in the terminal app, images read with your chosen model, Python chat settings that are kept, tests on Python 3.13, and fixes for `gaia talk`, Telegram and the hardware advisor example; a first contribution. (PRs [#11928](https://github.com/amd/gaia/pull/11928), [#12001](https://github.com/amd/gaia/pull/12001), [#12064](https://github.com/amd/gaia/pull/12064), [#12216](https://github.com/amd/gaia/pull/12216), [#12230](https://github.com/amd/gaia/pull/12230), [#12231](https://github.com/amd/gaia/pull/12231), [#12233](https://github.com/amd/gaia/pull/12233), [#12267](https://github.com/amd/gaia/pull/12267), [#12273](https://github.com/amd/gaia/pull/12273), [#12275](https://github.com/amd/gaia/pull/12275), [#12286](https://github.com/amd/gaia/pull/12286), [#12287](https://github.com/amd/gaia/pull/12287))
+- [@arsalanghogari](https://github.com/arsalanghogari) — `gaia eval tasks` runs on your saved default model, skills checked before the install question, full earlier turns in the terminal app, images read with your chosen model, Python chat settings that are kept, and tests on Python 3.13; a first contribution. (PRs [#11928](https://github.com/amd/gaia/pull/11928), [#12001](https://github.com/amd/gaia/pull/12001), [#12064](https://github.com/amd/gaia/pull/12064), [#12216](https://github.com/amd/gaia/pull/12216), [#12230](https://github.com/amd/gaia/pull/12230), [#12231](https://github.com/amd/gaia/pull/12231), [#12233](https://github.com/amd/gaia/pull/12233), [#12267](https://github.com/amd/gaia/pull/12267))
 - [@sujalmallick](https://github.com/sujalmallick) — no duplicate entries for models Lemonade already lists, and accurate messages for refused skills; a first contribution. (PRs [#12257](https://github.com/amd/gaia/pull/12257), [#12258](https://github.com/amd/gaia/pull/12258))
 - [@naslouby-salahe](https://github.com/naslouby-salahe) — which settings apply only to Python agents, in the command-line reference; a first contribution. (PR [#11908](https://github.com/amd/gaia/pull/11908))
 - [@ChinmayShringi](https://github.com/ChinmayShringi) — a corrected file access guide; a first contribution. (PR [#12108](https://github.com/amd/gaia/pull/12108))
 
 ## Full Changelog
 
-**436 commits** since v0.28.2. The PR links above are the changelog.
+**428 commits** since v0.28.2. The PR links above are the changelog.
 
 Full Changelog: [v0.28.2...v0.28.3](https://github.com/amd/gaia/compare/v0.28.2...v0.28.3)
