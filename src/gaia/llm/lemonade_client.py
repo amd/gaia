@@ -7258,6 +7258,8 @@ class LemonadeClient:
             if self._gaia_lemonade_home
             else _embedded_lemonade_api_key(self.base_url)
         )
+        # The caller's key was for the server this client just left.
+        self.given_api_key = None
         self.follows_gaia_lemonade = True
 
     def _follow_gaia_lemonade(self, model: Optional[str] = None) -> None:

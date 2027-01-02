@@ -10,6 +10,7 @@ whole load path runs: window sizing, free memory, load, then the image.
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest.mock import patch
 
 import pytest
 
@@ -94,3 +95,15 @@ def test_hardware_lookup_does_not_join_a_request_made_without_the_key(server):
     client = LemonadeClient(base_url=url, api_key=KEY, verbose=False)
 
     assert client.get_hardware_info()["Physical Memory"] == "64 GB"
+
+
+def test_gaias_own_server_is_not_asked_with_the_key_of_the_last_one(server):
+    url, refused = server
+    client = LemonadeClient(base_url=url, api_key="old-server-key", verbose=False)
+
+    with patch("gaia.llm.lemonade_client._embedded_lemonade_api_key", return_value=KEY):
+        client._point_at_gaia_lemonade(url)
+        client._check_free_memory("Gemma-4-E4B-it-GGUF", 4096)
+
+    assert client.given_api_key is None
+    assert refused == []
