@@ -86,6 +86,20 @@ def test_flaky_within_a_run_or_across_runs(run, iterated):
     assert _flags(runs) == {"one": ["flaky"]}
 
 
+@pytest.mark.parametrize(
+    "commits, flag",
+    [("aa", "flaky"), ("ab", "changed"), ((None, None), "flaky"), ("aba", "flaky")],
+)
+def test_a_flip_between_commits_is_changed_not_flaky(run, commits, flag):
+    runs = [
+        run(f"n{i}", {**_result(status), "commit": commit})
+        for i, (status, commit) in enumerate(zip(("PASS", "FAIL", "FAIL"), commits))
+    ]
+    assert _flags(runs) == {"one": [flag]}
+    report = render(build_health(runs))
+    assert ("failed on another" in report) == (flag == "changed")
+
+
 def test_models_that_disagree_are_not_flaky(run):
     nightly = [run("n", _iterated("PASS", "PASS"))]
     weak = run("w", _iterated("FAIL", "FAIL"), agent_model="small")
@@ -173,7 +187,7 @@ def test_the_report_lists_what_needs_a_look_before_what_is_saturated(run):
         agent_model="small",
     )
     report = render(build_health(nightly, weak=weak))
-    counts = "4 scenarios: 1 always-fail, 1 inverted, 1 flaky, 2 saturated"
+    counts = "4 scenarios: 1 always-fail, 1 inverted, 1 flaky, 0 changed, 2 saturated"
     assert report.splitlines()[2] == counts
 
     table, folded = report.split("<details>")

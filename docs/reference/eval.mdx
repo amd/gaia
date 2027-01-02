@@ -503,7 +503,8 @@ baseline directory such as `tests/fixtures/eval_baselines/gaia-flagship`.
 | `saturated` | Every attempt passed, on every model given | Move it to a cheaper smoke lane |
 | `always-fail` | Every attempt on the strongest model failed | Read the judge's `root_cause`: the task or the rubric may be wrong, or the agent can't do it yet |
 | `inverted` | The weak model's mean score is above the strongest model's | Check the task and the rubric |
-| `flaky` | One model both passed and failed it | Repeat it before trusting one result |
+| `flaky` | One model both passed and failed it on the same GAIA commit, or on runs that don't record one | Repeat it before trusting one result |
+| `changed` | It passed on one GAIA commit and failed on another | Run it again on one commit, to tell a fix or a break from a flaky scenario |
 
 Only `PASS`, `FAIL` and `BLOCKED_BY_ARCHITECTURE` count as attempts. A timeout, an
 infrastructure error or a skipped scenario is left out, so it never reads as a failure. Each

@@ -19,6 +19,7 @@ import json
 from pathlib import Path
 
 from gaia.eval.runner import (
+    _STABILITY_JUDGED,
     ScorecardMismatchError,
     baseline_identity,
     summarize_attempts,
@@ -26,7 +27,7 @@ from gaia.eval.runner import (
 from gaia.eval.scorecard import build_scorecard
 
 # In the order the report lists them.
-FLAGS = ("always-fail", "inverted", "flaky", "saturated")
+FLAGS = ("always-fail", "inverted", "flaky", "changed", "saturated")
 
 # Above this judged pass rate a category has no room left to show a better agent.
 LOW_HEADROOM_PASS_RATE = 0.95
@@ -106,7 +107,21 @@ def _attempts(result: dict) -> list:
     block = result.get("stability")
     statuses = block["statuses"] if block else [result.get("status")]
     score = block["score_avg"] if block else result.get("overall_score")
-    return [{"status": status, "overall_score": score} for status in statuses]
+    commit = result.get("commit")
+    return [
+        {"status": status, "overall_score": score, "commit": commit}
+        for status in statuses
+    ]
+
+
+def _flips_on_one_commit(attempts: list) -> bool:
+    """Whether the same code both passed and failed, or that can't be told."""
+    outcomes = {}
+    for attempt in attempts:
+        if attempt["status"] in _STABILITY_JUDGED:
+            passed = attempt["status"] == "PASS"
+            outcomes.setdefault(attempt["commit"], set()).add(passed)
+    return None in outcomes or any(len(seen) > 1 for seen in outcomes.values())
 
 
 def _measure(attempts: list) -> dict:
@@ -116,13 +131,16 @@ def _measure(attempts: list) -> dict:
     score = None
     if judged:
         score = block["score_avg"] if block else attempts[0]["overall_score"]
+    stability = block["stability"] if judged >= MIN_JUDGED else None
+    if stability == "flaky" and not _flips_on_one_commit(attempts):
+        stability = "changed"
     return {
         "attempts": len(attempts),
         "judged": judged,
         "passed": summary["passed"],
         "pass_rate": round(summary["judged_pass_rate"], 4) if judged else None,
         "avg_score": round(score, 2) if score is not None else None,
-        "stability": block["stability"] if judged >= MIN_JUDGED else None,
+        "stability": stability,
     }
 
 
@@ -137,8 +155,9 @@ def _flags(by_model: dict, strongest: str) -> list:
         scores = (by_model["weak"]["avg_score"], best["avg_score"])
         if None not in scores and scores[0] > scores[1]:
             flags.append("inverted")
-    if any(m["stability"] == "flaky" for m in by_model.values()):
-        flags.append("flaky")
+    for flag in ("flaky", "changed"):
+        if any(m["stability"] == flag for m in by_model.values()):
+            flags.append(flag)
     return flags
 
 
@@ -242,7 +261,10 @@ def render(health: dict) -> str:
         (s for s in health["scenarios"] if set(s["flags"]) - {"saturated"}),
         key=lambda s: min(map(FLAGS.index, s["flags"])),
     )
-    out += ["", f"### Always-fail, inverted and flaky scenarios ({len(listed)})"]
+    out += [
+        "",
+        f"### Always-fail, inverted, flaky and changed scenarios ({len(listed)})",
+    ]
     if listed:
         out += [
             "",
@@ -265,6 +287,12 @@ def render(health: dict) -> str:
             "",
             "`inverted` only compares the mean scores, so with few attempts or a "
             "small gap it can be noise.",
+        ]
+    if counts["changed"]:
+        out += [
+            "",
+            "`changed` passed on one GAIA commit and failed on another. That can be a "
+            "fix, a break or a flaky scenario. Run it again on one commit to tell.",
         ]
     few = sum(
         s["models"][strongest]["judged"] < MIN_JUDGED for s in health["scenarios"]
