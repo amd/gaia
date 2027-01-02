@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Guards published docs and READMEs against stale product claims."""
 
+import json
 import re
 from datetime import date
 from pathlib import Path
@@ -35,7 +36,7 @@ REMOVED_COMMAND_PATTERNS = (
     re.compile(r"--provider(?:\s+|=)(?:openai|litellm)\b", re.IGNORECASE),
 )
 
-_STATUS_WORDS = r"(?:planned|planning|in progress|coming soon)"
+_STATUS_WORDS = r"(?:planned|planning|coming soon)"
 _STATUS_VERSION_PATTERNS = (
     re.compile(
         rf"(?P<status>\b{_STATUS_WORDS}\b).{{0,100}}?"
@@ -48,8 +49,27 @@ _STATUS_VERSION_PATTERNS = (
         re.IGNORECASE | re.DOTALL,
     ),
 )
+_IN_PROGRESS_VERSION_PATTERNS = (
+    re.compile(
+        r"\bin progress for\b.{0,100}?" r"\bv?(?P<version>\d+\.\d+\.\d+)\b",
+        re.IGNORECASE | re.DOTALL,
+    ),
+    re.compile(
+        r"\bstatus\s*[:=]\s*in progress\b.{0,100}?" r"\bv?(?P<version>\d+\.\d+\.\d+)\b",
+        re.IGNORECASE | re.DOTALL,
+    ),
+    re.compile(
+        r"\bv?(?P<version>\d+\.\d+\.\d+)\b.{0,100}?" r"\bstatus\s*[:=]\s*in progress\b",
+        re.IGNORECASE | re.DOTALL,
+    ),
+)
 _STATUS_DATE_PATTERN = re.compile(
     rf"(?P<status>\b{_STATUS_WORDS}\b).{{0,100}}?"
+    r"\b(?:by|before|on)\s+(?P<date>\d{4}-\d{2}-\d{2})\b",
+    re.IGNORECASE | re.DOTALL,
+)
+_IN_PROGRESS_DATE_PATTERN = re.compile(
+    r"\bstatus\s*[:=]\s*in progress\b.{0,100}?"
     r"\b(?:by|before|on)\s+(?P<date>\d{4}-\d{2}-\d{2})\b",
     re.IGNORECASE | re.DOTALL,
 )
@@ -62,13 +82,17 @@ def _scan_files(root: Path, *, include_plans: bool = False):
     paths = set()
     docs = root / "docs"
     if docs.is_dir():
+        nav_pages = _navigation_pages(docs / "docs.json")
         for path in docs.rglob("*"):
             if not path.is_file() or path.suffix != ".mdx":
                 continue
             relative = path.relative_to(root).as_posix()
-            if relative.startswith(("docs/releases/", "docs/spec/")):
+            if relative.startswith("docs/releases/"):
                 continue
             if not include_plans and relative.startswith("docs/plans/"):
+                continue
+            doc_page = path.relative_to(docs).with_suffix("").as_posix()
+            if doc_page.startswith("spec/") and doc_page not in nav_pages:
                 continue
             paths.add(path)
         navigation = docs / "docs.json"
@@ -87,6 +111,29 @@ def _scan_files(root: Path, *, include_plans: bool = False):
                 paths.add(path)
 
     return sorted(paths)
+
+
+def _navigation_pages(path: Path):
+    """Return page paths listed under Mintlify navigation's pages keys."""
+    if not path.is_file():
+        return set()
+    navigation = json.loads(path.read_text(encoding="utf-8")).get("navigation", {})
+
+    def pages(value):
+        if isinstance(value, dict):
+            if "pages" in value:
+                yield from pages(value["pages"])
+            else:
+                for child in value.values():
+                    if isinstance(child, (dict, list)):
+                        yield from pages(child)
+        elif isinstance(value, list):
+            for child in value:
+                yield from pages(child)
+        elif isinstance(value, str):
+            yield value
+
+    return set(pages(navigation))
 
 
 def _is_negative_command_mention(line: str, start: int, end: int) -> bool:
@@ -121,6 +168,12 @@ def _stale_claims(text: str, current_version: str, today: date):
             if target <= current:
                 findings.append(f"status target v{match.group('version')}")
 
+    for pattern in _IN_PROGRESS_VERSION_PATTERNS:
+        for match in pattern.finditer(normalized):
+            target = _version_tuple(match.group("version"))
+            if target <= current:
+                findings.append(f"status target v{match.group('version')}")
+
     for match in _STATUS_DATE_PATTERN.finditer(normalized):
         prefix = normalized[max(0, match.start("status") - 16) : match.start("status")]
         if _PAST_TENSE_STATUS.search(prefix):
@@ -129,7 +182,12 @@ def _stale_claims(text: str, current_version: str, today: date):
         if target <= today:
             findings.append(f"status target {target.isoformat()}")
 
-    return findings
+    for match in _IN_PROGRESS_DATE_PATTERN.finditer(normalized):
+        target = date.fromisoformat(match.group("date"))
+        if target <= today:
+            findings.append(f"status target {target.isoformat()}")
+
+    return sorted(set(findings))
 
 
 def test_published_docs_and_readmes_do_not_name_removed_agents():
@@ -196,6 +254,44 @@ def test_stale_status_claim_detection_uses_release_and_date_cutoffs():
     assert not _stale_claims("Planned for v0.29.0.", "0.28.3", today)
     assert not _stale_claims("Planned by 2027-01-03.", "0.28.3", today)
     assert not _stale_claims("It was planned for v0.24.0.", "0.28.3", today)
+    assert _stale_claims("Status: In progress for v0.28.3.", "0.28.3", today)
+    assert not _stale_claims(
+        "From GAIA v0.28.3, pausing a schedule does not interrupt a run already in progress.",
+        "0.28.3",
+        today,
+    )
+
+
+def test_staleness_scan_limits_spec_pages_to_navigation(tmp_path):
+    docs = tmp_path / "docs"
+    (docs / "spec").mkdir(parents=True)
+    (docs / "guides").mkdir()
+    (docs / "spec" / "published.mdx").write_text("# Published spec")
+    (docs / "spec" / "unlisted.mdx").write_text("# Unlisted spec")
+    (docs / "guides" / "guide.mdx").write_text("# Guide")
+    (docs / "docs.json").write_text(
+        json.dumps(
+            {
+                "navigation": {
+                    "tabs": [
+                        {
+                            "groups": [
+                                {
+                                    "group": "Specifications",
+                                    "pages": ["spec/published"],
+                                }
+                            ]
+                        }
+                    ]
+                }
+            }
+        )
+    )
+
+    scanned = {path.relative_to(tmp_path).as_posix() for path in _scan_files(tmp_path)}
+
+    assert "docs/spec/published.mdx" in scanned
+    assert "docs/spec/unlisted.mdx" not in scanned
 
 
 def test_command_guard_allows_explicit_rejection_but_catches_advice():

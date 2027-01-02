@@ -35,6 +35,9 @@ FENCE_OPEN_RE = re.compile(
 FENCE_CLOSE_RE = re.compile(r"^\s*```\s*$")
 
 PYTHON_LANGS = {"python", "py", "python3"}
+IMPORT_LINE_RE = re.compile(
+    r"^\s*(?:from\s+([\w][\w.]*)\s+import\b|import\s+(.+))"
+)
 SKIP_LANGS = {
     "mermaid", "json", "yaml", "yml", "toml", "xml", "csv",
     "text", "txt", "md", "markdown", "mdx", "sql", "graphql",
@@ -319,6 +322,8 @@ def check_python_syntax(source: str, filename: str = "<doc>") -> Optional[str]:
 
 def _module_exists(module: str) -> bool:
     """Resolve a dotted module path without importing or executing it."""
+    if module == "os.path":
+        return True
     search_path = sys.path
     parts = module.split(".")
     for index, part in enumerate(parts):
@@ -341,7 +346,21 @@ def _imported_modules(source: str) -> List[str]:
     try:
         tree = ast.parse(normalized)
     except SyntaxError:
-        return []
+        modules = []
+        for line in normalized.splitlines():
+            match = IMPORT_LINE_RE.match(line)
+            if not match:
+                continue
+            if match.group(1):
+                modules.append(match.group(1))
+                continue
+            import_list = match.group(2).split("#", 1)[0]
+            modules.extend(
+                re.split(r"\s+as\s+", name.strip(), maxsplit=1)[0]
+                for name in import_list.split(",")
+                if name.strip()
+            )
+        return modules
 
     modules = []
     for node in ast.walk(tree):
@@ -353,7 +372,7 @@ def _imported_modules(source: str) -> List[str]:
 
 
 def check_imports(source: str) -> List[str]:
-    """Return unresolved imports, excluding known optional and example modules."""
+    """Return imports whose modules are unresolved, except known optional names."""
     issues: List[str] = []
     for module in _imported_modules(source):
         top_level = module.split(".")[0]
@@ -433,7 +452,7 @@ def check_code_blocks(
                         results.append(CodeResult(
                             block.file, block.line, block.lang,
                             "ok",
-                            "syntax and imports ok"
+                            "syntax and imported modules resolve"
                             if check_imports_flag or strict_imports_flag
                             else "syntax ok",
                             block.title,

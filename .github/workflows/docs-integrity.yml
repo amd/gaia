@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: docs-integrity-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   docs-integrity:
     name: Verify published documentation

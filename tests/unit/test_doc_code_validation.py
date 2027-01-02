@@ -271,6 +271,28 @@ class TestCheckImports:
             "module path 'doc_example_package.missing' not found"
         ]
 
+    def test_os_path_import_resolves(self):
+        assert check_doc_code.check_imports("from os.path import join") == []
+
+    def test_imports_are_checked_in_pseudocode_blocks(self, setup_docs):
+        repo = setup_docs(
+            {
+                "pseudo.mdx": (
+                    "```python\n"
+                    "from missing_doc_example_package.agent import Agent\n"
+                    "Agent() → result\n"
+                    "```\n"
+                ),
+            },
+        )
+
+        summary = check_doc_code.check_code_blocks(repo, strict_imports_flag=True)
+
+        errors = [result for result in summary.results if result.status == "error"]
+        assert any(
+            "missing_doc_example_package.agent" in error.detail for error in errors
+        )
+
     def test_strict_imports_report_errors(self, setup_docs):
         repo = setup_docs(
             {
