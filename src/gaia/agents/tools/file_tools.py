@@ -3051,16 +3051,15 @@ def analyze_tabular_file(
         return date_orders.get(col) == "day-first"
 
     # Match the German names as words, so Datumsformat (date format) and
-    # Betragsart (amount type) cannot displace the actual date and amount.
+    # Betragsart (amount type) cannot displace the actual date and amount. Only
+    # without an English match: a survey's "Datum" is a map reference.
     datum = re.compile(r"\bdatum\b", re.I)
     betrag = re.compile(r"\bbetrag\b", re.I)
 
     def _find_columns(keywords: set, alias: Optional[re.Pattern] = None) -> List[str]:
-        found = []
-        for col in all_columns:
-            lower = col.lower()
-            if (alias and alias.search(col)) or any(kw in lower for kw in keywords):
-                found.append(col)
+        found = [c for c in all_columns if any(kw in c.lower() for kw in keywords)]
+        if not found and alias:
+            found = [c for c in all_columns if alias.search(c)]
         return found
 
     # --- Date range filtering ---

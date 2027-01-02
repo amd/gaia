@@ -446,6 +446,27 @@ def test_ledger_ignores_format_and_amount_type(date, amount):
     assert (month["period"], month["total"]) == ("2026-02", -12.50)
 
 
+@pytest.mark.parametrize(
+    "header,extra",
+    [
+        ("Datum;Sample Date;Cost", "NAD83"),
+        ("Betrag Fremdwährung;Booking Date;Amount", "250"),
+    ],
+)
+def test_english_columns_win_over_german_names(header, extra):
+    result = _analyze_text(
+        f"{header}\n{extra};2026-02-01;10\n{extra};2026-03-01;20\n",
+        date_range="2026-02",
+        analysis_type="full",
+    )
+    _, date, amount = header.split(";")
+    assert result["date_column"] == date
+    assert result["row_count"] == 1
+    assert result["spending_analysis"]["primary_amount_column"] == amount
+    month = result["trends_analysis"]["monthly"][0]
+    assert (month["period"], month["total"]) == ("2026-02", 10)
+
+
 def test_ledger_monthly_totals_use_amount_not_id():
     result = _german_ledger(analysis_type="full")
     spending = result["spending_analysis"]
