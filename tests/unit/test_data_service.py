@@ -370,6 +370,9 @@ def _analyze_text(text, **options):
         # Decimal points, as before.
         (["1,234.50", "89.90", "2,500.00"], 3824.4),
         (["45,000", "1,234"], 46234),
+        (["012,345", "01,234"], 13579),
+        (["012,345", "12,5"], 12357.5),
+        (["0,500", "000,123"], 0.62),
         (["1,234,567", "45,000"], 1279567),
         (["12,34,567", "500"], 1235067),
         # Each cell says which style it uses.
@@ -498,6 +501,64 @@ def test_bad_date_does_not_move_valid_rows(first, second, invalid, month):
     result = _analyze_text(text, date_range=month)
     assert result["summary"]["Amount"]["sum"] == 3
     assert result["date_rows_unreadable"] == 1
+
+
+@pytest.mark.parametrize("month", ["2026-01", "2026-02"])
+def test_filter_explains_ambiguous_dates_even_without_matches(month):
+    text = "Date;Amount\n01/02/2026;1\n01/03/2026;2\n31/04/2026;4\n"
+    result = _analyze_text(text, date_range=month)
+    assert result["numeric_date_order"] == {"Date": "month-first"}
+    assert result["row_count"] == (2 if month == "2026-01" else 0)
+
+
+@pytest.mark.parametrize("analysis", ["spending", "trends", "full"])
+def test_skipped_amounts_reported_outside_summary(analysis):
+    text = (
+        "Date;Amount\n01.02.2026;45,000\n02.02.2026;12,5\n03.02.2026;1,2,3\n"
+        "04.02.2026;10\n05.02.2026;\n13.02.2026;0\n"
+    )
+    result = _analyze_text(text, analysis_type=analysis)
+    if analysis != "trends":
+        spending = result["spending_analysis"]
+        assert spending["net"] == 45022.5
+        assert spending["cells_without_number"] == 1
+    if analysis != "spending":
+        trends = result["trends_analysis"]
+        assert trends["monthly"][0]["total"] == 45022.5
+        assert trends["cells_without_number"] == 1
+    assert result["numeric_date_order"] == {"Date": "day-first"}
+
+
+def test_iso_dates_and_valid_amounts_need_no_warning():
+    result = _analyze_text(
+        "Date;Amount\n2026-01-02;12\n2026-02-03;0\n", analysis_type="full"
+    )
+    assert "numeric_date_order" not in result
+    for name in ("spending_analysis", "trends_analysis"):
+        assert "cells_without_number" not in result[name]
+
+
+def test_invalid_date_alone_cannot_establish_numeric_order():
+    result = _analyze_text(
+        "Date;Amount\n2026-01-02;12\n31/04/2026;7\n", date_range="2026-01"
+    )
+    assert result["date_rows_unreadable"] == 1
+    assert "numeric_date_order" not in result
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Debit;Credit\n10;5\n20;1,2,3\n",
+        "Credit;Debit\n5;10\n1,2,3;20\n",
+    ],
+)
+def test_spending_counts_invalid_cells_once_for_each_totaled_column(text):
+    spending = _analyze_text(text, analysis_type="spending")["spending_analysis"]
+    assert spending["total_debits"] == 30
+    assert spending["total_credits"] == 5
+    assert spending["cells_without_number"] == 1
+    assert spending["cells_without_number_by_column"] == {"Credit": 1}
 
 
 @pytest.mark.parametrize(
