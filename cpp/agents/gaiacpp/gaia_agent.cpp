@@ -1042,10 +1042,11 @@ std::optional<json> emailDraftRefusal(const json& args, const std::string& reque
     // Tokenize the original and any later copies alike, including invoice
     // numbers and versions. "#123" and "1.2" identify particular items.
     static const std::string wordPattern = R"([#\w-]+(?:\.[#\w-]+)*)";
+    static const std::string itemWords =
+        "(" + wordPattern + "(?:[ \\t]+" + wordPattern + R"(){0,9})(?![#\w-]))";
     static const std::regex item = detail::longTextRegex(
         R"(^\s+(?:about\s+(?:(?:the|an?|my|your|our)\s+)?|(?:the|an?|any|my|your|our)\s+|)"
-        R"((?=(?:attachments?|cop(?:y|ies)|spreadsheets?)\b)))"
-        "(" + wordPattern + "(?:[ \\t]+" + wordPattern + R"(){0,9})(?![#\w-]))", std::regex::icase);
+        R"((?=(?:attachments?|cop(?:y|ies)|spreadsheets?)\b)))" + itemWords, std::regex::icase);
     static const std::regex token(wordPattern);
     static const std::regex boundary(R"(to|with|from|before|after|until|today|yet|now|later|if|when|but|instead)");
     static const std::regex message(
@@ -1167,6 +1168,7 @@ std::optional<json> emailDraftRefusal(const json& args, const std::string& reque
             if (std::regex_match(word, boundary)) break;
             if (word.find('_') != std::string::npos || std::regex_match(word, message) ||
                 itemWord(word) == "copy") return false;
+            if (word == "for") break;  // "the file for me" still leaves the file unnamed.
             if (!std::regex_match(word, generic)) named = true;
         }
         return named;
@@ -1254,7 +1256,7 @@ std::optional<json> emailDraftRefusal(const json& args, const std::string& reque
             if (!name.empty()) {
                 // Withholding a copy of the contract does not exclude a recipient
                 // from the summary. Keep the exclusion if either item is unclear.
-                if (withheld.complete && !withheld.subject.empty() && namedItem(withheld)) {
+                if (withheld.complete && !withheld.subject.empty()) {
                     // A request can introduce the delivery with any opening.
                     // Only identify its object here. This cannot authorize a send.
                     if (excludeCopy && !sending && topic == words.cend()) {
@@ -1262,23 +1264,33 @@ std::optional<json> emailDraftRefusal(const json& args, const std::string& reque
                         std::smatch action;
                         if (std::regex_search(start, (*it)[0].first, action, verb)) topic = action[0].second;
                     }
-                    if (topic != words.cend() && namedItem(deliveryItem(topic))) {
-                        if (differentItem(withheld.subject, compareSubject)) continue;
-                    } else if (excludeCopy && !sending) {
+                    const bool specific = namedItem(withheld);
+                    const auto outgoing = topic != words.cend() ? deliveryItem(topic) : DeliveryItem{};
+                    if (namedItem(outgoing)) {
+                        // "The document" can refer to the very contract being sent.
+                        // A summary, however, is distinct from its original or attachment.
+                        static const std::regex summary(R"(^summar(?:y|ies)(?:\s+to\s+)" + people + ")?$");
+                        static const std::regex sourceFile(R"((?:original|attached)\s+(?:document|file)s?)");
+                        const bool summaryOnly = outgoing.complete && std::regex_match(outgoing.name, summary) &&
+                                                 std::regex_match(withheld.subject, sourceFile);
+                        if ((specific || summaryOnly) && differentItem(withheld.subject, compareSubject)) continue;
+                    } else if (specific && excludeCopy && !sending) {
                         // "Summarize the notes and email them" names the item
                         // before the delivery. Require a concrete object there,
                         // regardless of the opening verb. A proposed title alone
                         // cannot identify "it" or undo a quoted restriction.
                         static const std::regex refersBack(
                             R"(\b(?:e-?mail|forward|send)\s+(?:it|them)(?=\s+to\b|[,.;!?]|$))", std::regex::icase);
-                        static const std::regex article(R"(\s+(?:the|an?|my|your|our)\s+)", std::regex::icase);
-                        static const std::regex endsClause(R"([\s,.;!?]*)");
-                        std::smatch found, object;
+                        // A possessive can introduce the object in "summarize
+                        // this week's notes and email them". Keep this grammar
+                        // local to the opening, away from recipient names.
+                        static const std::regex opening = detail::longTextRegex(
+                            R"(\s+(?:the|an?|my|your|our|their|his|her|this|last|[\w-]+'s)\s+)" +
+                                itemWords + R"([\s,.;!?]*$)", std::regex::icase);
+                        std::smatch object;
                         if (std::regex_search(start, (*it)[0].first, refersBack) &&
                             std::find(words.cbegin(), (*it)[0].first, '_') == (*it)[0].first &&
-                            std::regex_search(words.cbegin(), start, found, article) &&
-                            std::regex_search(found[0].first, start, object, item) &&
-                            std::regex_match(object[1].second, start, endsClause) &&
+                            std::regex_search(words.cbegin(), start, object, opening) &&
                             namedItem({detail::lowerAscii(object[1].str()), {}, {}, true})) {
                             const auto source = terms(detail::lowerAscii(std::string(words.cbegin(), start)));
                             if (differentItem(withheld.subject, compareSubject, &source)) continue;
