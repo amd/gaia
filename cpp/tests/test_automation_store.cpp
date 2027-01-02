@@ -612,6 +612,234 @@ TEST(AutomationStoreTest, AReminderIsSavedAsAskedOrRefusedWithTheOneThingToChang
     EXPECT_EQ(store.list().at(0).say, "Water the roses");
 }
 
+TEST(AutomationStoreTest, NamedDayCanMeanOneDateInsteadOfAWeeklyRepeat) {
+    TempDir dir;
+    AutomationStore store((dir.path / "automations" / "automations.json").u8string());
+    ToolRegistry reg;
+    store.registerTools(reg);
+    int cards = 0;
+    reg.setConfirmCallback([&](const std::string&, const json&) { ++cards; return ToolConfirmResult::ALLOW_ONCE; });
+
+    const json friday = {{"name", "Timesheet"}, {"at", "5pm"}, {"days", "fri"}, {"say", "Send your timesheet."}};
+    const auto invalid = reg.executeTool("create_automation", friday);
+    ASSERT_EQ(invalid.value("status", ""), "error") << invalid;
+    const auto advice = invalid.value("error", "");
+    EXPECT_NE(advice.find("one-time reminder"), std::string::npos) << invalid;
+    EXPECT_NE(advice.find("omit 'days' and 'every'"), std::string::npos) << invalid;
+    EXPECT_NE(advice.find("'at' (YYYY-MM-DDTHH:MM)"), std::string::npos) << invalid;
+    EXPECT_NE(advice.find("message in 'say'"), std::string::npos) << invalid;
+    EXPECT_NE(advice.find("For a repeat"), std::string::npos) << invalid;
+    EXPECT_NE(advice.find("the user must ask for repetition"), std::string::npos) << invalid;
+    EXPECT_NE(advice.find("A day and time alone mean one date"), std::string::npos) << invalid;
+    EXPECT_EQ(cards, 0);
+    EXPECT_TRUE(store.list().empty());
+
+    // At 2pm on Thursday, a clock time alone would fire a day early.
+    AutomationStore::CreateRequest once;
+    once.name = "Timesheet";
+    once.at = "2026-11-13T17:00";
+    once.say = "Send your timesheet.";
+    const auto saved = store.create(once, localEpoch(2026, 11, 12, 14, 0));
+    EXPECT_EQ(saved.kind, "reminder");
+    EXPECT_EQ(saved.say, once.say);
+    EXPECT_EQ(saved.everySeconds, 0);
+    EXPECT_TRUE(saved.days.empty());
+    EXPECT_DOUBLE_EQ(saved.nextAt, localEpoch(2026, 11, 13, 17, 0));
+    EXPECT_EQ(store.list().size(), 1u);
+
+    // An explicit weekly request for the same time must still repeat.
+    auto weekly = once;
+    weekly.name = "Friday timesheets";
+    weekly.days = "fri";
+    weekly.at = "5pm";
+    weekly.every = "1d";
+    weekly.say.clear();
+    weekly.prompt = "Reply only: Send your timesheet.";
+    const auto repeating = store.create(weekly, localEpoch(2026, 11, 12, 14, 0));
+    EXPECT_TRUE(repeating.repeats());
+    EXPECT_EQ(repeating.everySeconds, 86400);
+    EXPECT_DOUBLE_EQ(repeating.nextAt, saved.nextAt);
+    EXPECT_EQ(AutomationStore::onAllowedDay(saved.nextAt + 86400, 86400, repeating.days),
+              localEpoch(2026, 11, 20, 17, 0));
+}
+
+TEST(AutomationStoreTest, AdviceUsesTheNextLocalOccurrenceWithoutSavingARequest) {
+    TempDir dir;
+    AutomationStore store((dir.path / "automations" / "automations.json").u8string());
+    const auto advice = [&](const std::string& days, const std::string& at, double now) -> std::string {
+        AutomationStore::CreateRequest req;
+        req.name = "Timesheet";
+        req.days = days;
+        req.at = at;
+        req.say = "Send your timesheet.";
+        try {
+            store.create(req, now);
+            ADD_FAILURE() << "A day without an interval needs clarification.";
+            return {};
+        } catch (const std::invalid_argument& error) {
+            return error.what();
+        }
+    };
+
+    const double wed = localEpoch(2026, 12, 30, 23, 30);
+    const double fri = localEpoch(2027, 1, 1, 17, 0);
+    for (const auto& hint : {advice("fri", "5pm", wed), advice("Friday", "17:00", wed),
+                             advice("FRI", "at 5 pm", fri - 60)}) {
+        EXPECT_NE(hint.find("at='2027-01-01T17:00'"), std::string::npos) << hint;
+        EXPECT_NE(hint.find("keep 'name'"), std::string::npos) << hint;
+        EXPECT_NE(hint.find("For a repeat"), std::string::npos) << hint;
+        EXPECT_LT(hint.find("For a repeat"), hint.find("one-time reminder")) << hint;
+        EXPECT_NE(hint.find("Do not add a repeat"), std::string::npos) << hint;
+    }
+    for (const double now : {fri, fri + 1, fri + 3600}) {
+        const auto hint = advice("fri", "5pm", now);
+        EXPECT_NE(hint.find("at='2027-01-08T17:00'"), std::string::npos) << hint;
+    }
+    EXPECT_NE(advice("Sun", "12am", wed).find("at='2027-01-03T00:00'"), std::string::npos);
+    EXPECT_NE(advice("thursday", "12:30pm", wed).find("at='2026-12-31T12:30'"), std::string::npos);
+    EXPECT_NE(advice("thu", "09:15", localEpoch(2024, 2, 28, 22, 0)).find("at='2024-02-29T09:15'"),
+              std::string::npos);
+
+    for (const auto& hint : {advice("mon-fri", "5pm", wed), advice("mon,wed", "5pm", wed),
+                             advice("friend", "5pm", wed), advice("fri", "tomorrow 5pm", wed),
+                             advice("fri", "2027-01-08T17:00", wed), advice("fri", "10m", wed),
+                             advice("fri", "", wed), advice("fri", "25:00", wed)}) {
+        EXPECT_FALSE(hint.empty());
+        EXPECT_EQ(hint.find("use at='"), std::string::npos) << hint;
+    }
+    EXPECT_TRUE(store.list().empty());
+}
+
+TEST(AutomationStoreTest, AdviceAsksBeforeGuessingInAMissingOrRepeatedHour) {
+    // Refresh after the guard restores the previous process timezone.
+    struct RefreshZone {
+        static void reset() {
+#ifdef _WIN32
+            _tzset();
+#else
+            tzset();
+#endif
+        }
+        ~RefreshZone() { reset(); }
+    } refreshOnExit;
+    testsupport::EnvGuard zone("TZ");
+#ifdef _WIN32
+    zone.set("EST5EDT");
+#else
+    zone.set("EST5EDT,M3.2.0/2,M11.1.0/2");
+#endif
+    RefreshZone::reset();
+
+    TempDir dir;
+    AutomationStore store((dir.path / "automations" / "automations.json").u8string());
+    const auto check = [&](double now, const std::string& at) {
+        AutomationStore::CreateRequest req;
+        req.name = "Clock change";
+        req.days = "sun";
+        req.at = at;
+        req.say = "Check your clock.";
+        try {
+            store.create(req, now);
+            ADD_FAILURE() << "No schedule should have been created";
+        } catch (const std::invalid_argument& error) {
+            const std::string hint = error.what();
+            EXPECT_NE(hint.find("Check the local time with the user"), std::string::npos) << hint;
+            EXPECT_EQ(hint.find("use at='"), std::string::npos) << hint;
+        }
+    };
+    // At the first 1:50, the second 1:20 is still thirty minutes away.
+    const double midnight = localEpoch(2026, 11, 1, 0, 0);
+    ASSERT_DOUBLE_EQ(localEpoch(2026, 11, 1, 2, 0) - midnight, 3 * 3600);
+    check(midnight + 110 * 60, "1:20am");
+    check(localEpoch(2026, 3, 7, 12, 0), "2:15am");
+    EXPECT_TRUE(store.list().empty());
+}
+
+TEST(AutomationStoreTest, WeekdayReminderGuidanceMatchesAnApprovedRepeat) {
+    TempDir dir;
+    AutomationStore store((dir.path / "automations" / "automations.json").u8string());
+    store.setChatSession("weekdays");
+    ToolRegistry reg;
+    store.registerTools(reg);
+    for (bool brief : {false, true}) {
+        bool found = false;
+        for (const auto& schema : reg.buildOpenAiToolSchemas(brief)) {
+            const auto& tool = schema.at("function");
+            if (tool.at("name") != "create_automation") continue;
+            found = true;
+            const auto& fields = tool.at("parameters").at("properties");
+            const auto days = fields.at("days").at("description").get<std::string>();
+            const auto every = fields.at("every").at("description").get<std::string>();
+            EXPECT_NE(every.find("2h"), std::string::npos) << every;
+            EXPECT_NE(every.find("once a day"), std::string::npos) << every;
+            EXPECT_NE(days.find("Once each weekday"), std::string::npos) << days;
+            EXPECT_NE(days.find(R"("every":"1d")"), std::string::npos) << days;
+            EXPECT_NE(days.find(R"("days":"mon-fri")"), std::string::npos) << days;
+            EXPECT_NE(days.find("prompt"), std::string::npos) << days;
+            const auto say = fields.at("say").at("description").get<std::string>();
+            EXPECT_NE(say.find("prompt"), std::string::npos) << say;
+        }
+        EXPECT_TRUE(found);
+    }
+
+    int cards = 0;
+    reg.setConfirmCallback([&](const std::string&, const json&) { ++cards; return ToolConfirmResult::ALLOW_ONCE; });
+    json request = {{"name", "Timesheet"}, {"at", "5pm"}, {"days", "mon-fri"}, {"say", "Send your timesheet."}};
+    const auto missingInterval = reg.executeTool("create_automation", request);
+    EXPECT_EQ(missingInterval.value("status", ""), "error");
+    const auto advice = missingInterval.value("error", "");
+    EXPECT_NE(advice.find("add every='1d'"), std::string::npos) << missingInterval;
+    EXPECT_NE(advice.find("Leave out 'say'"), std::string::npos) << missingInterval;
+    EXPECT_NE(advice.find("'prompt'"), std::string::npos) << missingInterval;
+
+    request["every"] = "1d";
+    const auto repeatWithSay = reg.executeTool("create_automation", request);
+    EXPECT_EQ(repeatWithSay.value("status", ""), "error");
+    const auto fix = repeatWithSay.value("error", "");
+    EXPECT_NE(fix.find("keep 'every'"), std::string::npos) << repeatWithSay;
+    EXPECT_NE(fix.find("Reply only: "), std::string::npos) << repeatWithSay;
+    EXPECT_EQ(fix.find("without 'every'"), std::string::npos) << repeatWithSay;
+
+    // Missing time or text must not trigger approval for a different schedule.
+    const json noMessage = {{"name", "Walk"}, {"days", "mon-fri"}};
+    const auto incomplete = reg.executeTool("create_automation", noMessage);
+    EXPECT_NE(incomplete.value("error", "").find("add every='1d'"), std::string::npos) << incomplete;
+    const json noPrompt = {{"name", "Walk"}, {"every", "2h"}, {"days", "mon-fri"}};
+    const auto missingPrompt = reg.executeTool("create_automation", noPrompt);
+    EXPECT_NE(missingPrompt.value("error", "").find("'prompt'"), std::string::npos) << missingPrompt;
+    EXPECT_EQ(missingPrompt.value("error", "").find("1d"), std::string::npos) << missingPrompt;
+    EXPECT_EQ(cards, 0);
+    EXPECT_TRUE(store.list().empty());
+
+    request.erase("say");
+    request["prompt"] = "Remind me to send my timesheet.";
+    const auto result = reg.executeTool("create_automation", request);
+    ASSERT_EQ(result.value("status", ""), "success") << result;
+    EXPECT_EQ(cards, 1);
+    const auto saved = store.list();
+    ASSERT_EQ(saved.size(), 1u);
+    EXPECT_EQ(saved.front().everySeconds, 86400);
+    EXPECT_EQ(saved.front().days, AutomationStore::parseDays("mon-fri"));
+    EXPECT_EQ(saved.front().prompt, "Remind me to send my timesheet.");
+    EXPECT_TRUE(saved.front().say.empty());
+
+    // Selecting weekdays must not turn a shorter interval into a daily repeat.
+    const json shorter = {{"name", "Inbox"}, {"every", "2h"}, {"days", "mon-fri"},
+                          {"prompt", "Summarize new messages."}};
+    const auto second = reg.executeTool("create_automation", shorter);
+    ASSERT_EQ(second.value("status", ""), "success") << second;
+    EXPECT_EQ(cards, 2);
+    const auto repeats = store.list();
+    ASSERT_EQ(repeats.size(), 2u);
+    int inboxCount = 0;
+    for (const auto& repeat : repeats) {
+        if (repeat.name == "Inbox") ++inboxCount;
+        EXPECT_EQ(repeat.days, AutomationStore::parseDays("mon-fri"));
+        EXPECT_EQ(repeat.everySeconds, repeat.name == "Inbox" ? 7200 : 86400);
+    }
+    EXPECT_EQ(inboxCount, 1);
+}
+
 TEST(AutomationStoreTest, ARepeatCanSetAndClearQuietHoursAndDaysWithApproval) {
     TempDir dir;
     AutomationStore store((dir.path / "automations" / "automations.json").u8string());

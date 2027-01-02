@@ -193,6 +193,10 @@ export interface GaiaElectronAPI {
     /** The OS folder picker. Resolves the chosen absolute path, or null when cancelled. */
     pickFolder: (defaultPath?: string) => Promise<string | null>;
   };
+  feedback?: {
+    /** A picture of GAIA's own window, without browser pane pages, as a JPEG data URL. */
+    captureWindow: () => Promise<string>;
+  };
   /** GAIA's backend process, as services/backend-supervisor.cjs sees it. */
   backend: {
     getState: () => Promise<BackendLifecycle>;
@@ -222,6 +226,8 @@ export interface GaiaWindowFrame {
   setColors: (colors: { color: string; symbolColor: string }) => Promise<boolean>;
   /** Missing in a desktop app older than this page. */
   quit?: () => Promise<void>;
+  /** Missing in a desktop app older than this page. */
+  draftsChanged?: () => void;
 }
 
 /** FAILURE_REASONS in services/backend-installer.cjs. */

@@ -462,6 +462,7 @@ def _scan(
     """
     from gaia.skills.audit.engine import audit_skill_object
     from gaia.skills.capture import _render_findings, _ships_code
+    from gaia.skills.install import require_compatible_core
     from gaia.skills.lock import SkillLock
     from gaia.skills.permissions import (
         describe_permissions,
@@ -536,6 +537,7 @@ def _scan(
             entry.error = permission_error
         else:
             try:
+                require_compatible_core(skill)
                 refuse_unbridged_permissions(permissions, skill_name=skill.name)
                 enforce_tier_ceiling(
                     permissions, tier=LOWEST_TIER, skill_name=skill.name
@@ -653,6 +655,7 @@ def add_from_link(
                     manager=manager,
                     force=force or entry.update,
                     allow_experimental=allow_code,
+                    allow_flag="--allow-code",
                 )
             except SkillError as exc:
                 result.failed[entry.name] = str(exc)

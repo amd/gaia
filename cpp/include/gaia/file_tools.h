@@ -43,7 +43,9 @@ struct FileSearchScope {
     bool singleFile = false;      ///< `target` is one file named without wildcards.
     std::string error;            ///< Set when the pattern names a folder rather than files.
 };
-GAIA_API FileSearchScope fileSearchScope(const std::string& path, std::string pattern);
+/// A pattern naming a place `outsideShare` is true for is taken as one file, without looking.
+GAIA_API FileSearchScope fileSearchScope(const std::string& path, std::string pattern,
+                                         const std::function<bool(const std::string&)>& outsideShare = nullptr);
 
 /// A path as a comparable key: the filesystem's own spelling, case-folded on Windows.
 GAIA_API std::string pathKey(const std::filesystem::path& p);
@@ -76,12 +78,14 @@ GAIA_API bool landsWhereCodeRuns(const std::filesystem::path& resolved);
 /// GAIA_CONFIG_DIR) outside its documents, chat, screenshots and eval folders, gaiacpp's settings
 /// file, or a system folder on the Python agent's list (Windows, Program Files, /etc, /usr/bin,
 /// ~/.ssh and the like). Judged as written and once links are resolved. No approval or Full
-/// access lifts it.
-GAIA_API std::string protectedWriteReason(const std::string& path);
+/// access lifts it. A path `outsideShare` is true for is judged as written only, and never opened.
+GAIA_API std::string protectedWriteReason(const std::string& path,
+                                          const std::function<bool(const std::string&)>& outsideShare = nullptr);
 
 /// The folder of GAIA's own or of the system that `path` lies in, links followed: the folder
 /// part of the write guard above. "" when it is in neither.
-GAIA_API std::string protectedFolderOf(const std::string& path);
+GAIA_API std::string protectedFolderOf(const std::string& path,
+                                       const std::function<bool(const std::string&)>& outsideShare = nullptr);
 
 /// Tracks the content hash of every file an agent has read, so a later write
 /// can tell "the model is editing what it saw" from "the file moved under it".
@@ -278,11 +282,14 @@ public:
     /// Listing, metadata and content read failures also mark the result incomplete.
     /// When the folder contains the user's home, its branch is searched first.
     /// The walk runs on absolute paths after a WorkingFolderHandoff::release().
+    /// With "largest": true it adds up sizes instead, for at most kDiskUsageTimeLimit: {"folder", "size",
+    /// "files", "largest_folders"/"largest_files": [{"path", "size", "at_least"?}], "note", "incomplete"?}.
     /// On error: {"error": string}
     static ToolInfo fileSearch(std::chrono::milliseconds timeLimit = kFileSearchTimeLimit);
 
     /// How long one file_search may walk before it returns what it found.
     static constexpr std::chrono::milliseconds kFileSearchTimeLimit{60000};
+    static constexpr std::chrono::milliseconds kDiskUsageTimeLimit{20000};
 
     /// The grant family file_write and file_edit share: "always" on one covers the other.
     static constexpr const char* kFileChangeFamily = "file_change";

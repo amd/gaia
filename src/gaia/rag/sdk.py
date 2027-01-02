@@ -56,7 +56,7 @@ from gaia.llm.lemonade_client import (
     vision_off_reason,
 )
 from gaia.llm.local_model import downloaded_on_this_pc, runs_on_this_pc
-from gaia.llm.vlm_client import VLMExtractionError
+from gaia.llm.vlm_client import VisionAnswerCutOffError, VLMExtractionError
 from gaia.logger import get_logger
 from gaia.rag import cache_json
 from gaia.rag.arabic_text import extract_pdf_page_text, normalize_arabic_pdf_text
@@ -68,6 +68,7 @@ from gaia.rag.pdf_tables import looks_tabular, tables_as_rows
 from gaia.rag.pdf_utils import (
     check_page_content,
     damaged_pages_note,
+    lists_damage,
     pdf_parse_limits,
     take_out_lost_pages,
 )
@@ -211,8 +212,11 @@ class _VisionAttempts:
 
     def record_failure(self, error: Exception) -> None:
         """Count a failed image; raise once the model has failed with nothing read."""
-        if getattr(error, "image_num", 1) > 1:
-            # The page's earlier images were read before this one failed.
+        if getattr(error, "image_num", 1) > 1 or isinstance(
+            error, VisionAnswerCutOffError
+        ):
+            # The page's earlier images were read before this one failed, or the
+            # model answered and only ran out of tokens on this one.
             self.reads += 1
         self.failures += 1
         if self.reads == 0 and self.failures >= VISION_FAILURE_LIMIT:
@@ -526,6 +530,11 @@ def _count_partial_pdf_read(saved: dict, fresh: dict) -> None:
 def _missing_image_text(results: list, expected: int) -> bool:
     """A successful model response can still contain an empty caption."""
     return len(results) != expected or any(not item["text"].strip() for item in results)
+
+
+def _cut_off_error(results: list) -> Optional[Exception]:
+    """Why a picture among *results* was not read, if one was cut off."""
+    return next((item["error"] for item in results if "error" in item), None)
 
 
 def _vision_record(extracted: Dict[str, Any]) -> Dict[str, Any]:
@@ -1377,7 +1386,13 @@ class RAGSDK:
         pages = metadata.get("damaged_pages")
         if pages:
             stats["damaged_pages"] = pages
-            stats["damaged_pages_note"] = damaged_pages_note(pages)
+        partly_read = metadata.get("partly_read_pages")
+        if partly_read:
+            stats["partly_read_pages"] = partly_read
+        if pages or partly_read:
+            stats["damaged_pages_note"] = damaged_pages_note(
+                pages or [], partly_read or []
+            )
 
     @staticmethod
     def _waiting_for_images(metadata: Dict[str, Any]) -> bool:
@@ -1436,7 +1451,8 @@ class RAGSDK:
             for page in reader.pages:
                 _beat()
                 try:
-                    check_page_content(page)
+                    if lists_damage(page):
+                        return True
                 except Exception as exc:  # pylint: disable=broad-except
                     # A PDF library can report several errors for a missing stream.
                     if _stop_behind(exc) is not None or isinstance(exc, MemoryError):
@@ -2431,6 +2447,8 @@ class RAGSDK:
             - page_warnings: dict[int, str], why each degraded page is listed
             - damaged_pages: list[int], the degraded pages whose text could not
               be read at all; present only when there are any
+            - partly_read_pages: list[int], the degraded pages that lost some of
+              their text; present only when there are any
 
         Raises:
             EncryptedPDFError: PDF needs a password to open.
@@ -2556,6 +2574,7 @@ class RAGSDK:
             unavailable = self._vision_unavailable(vlm_available)
             degraded_pages = []
             damaged_pages = []
+            partly_read_pages = []
             page_warnings = {}
             table_header = None
             attempts = _VisionAttempts(
@@ -2578,8 +2597,19 @@ class RAGSDK:
                 # Step 1: Extract text with pypdf
                 text_warning = None
                 try:
-                    check_page_content(page)
-                    pypdf_text = normalize_arabic_pdf_text(extract_pdf_page_text(page))
+                    damage = check_page_content(page)
+                    pypdf_text = normalize_arabic_pdf_text(
+                        extract_pdf_page_text(page, damage)
+                    )
+                    lost = damage.lost
+                    if lost and not pypdf_text.strip():
+                        raise ValueError(lost)
+                    if lost:
+                        text_warning = (
+                            f"page {i} is damaged, only part was read: {lost}"
+                        )
+                        self.log.warning("%s: %s", file_name, text_warning)
+                        partly_read_pages.append(i)
                 except LimitReachedError:
                     raise
                 except MemoryError:
@@ -2626,6 +2656,7 @@ class RAGSDK:
                 if has_imgs and vlm_available and not read_images:
                     image_pages_skipped += 1
                 elif has_imgs and vlm_available:
+                    failed = None
                     try:
                         try:
                             images = extract_images_from_page_pdfium(
@@ -2641,7 +2672,9 @@ class RAGSDK:
                             )
                             # A photo can have no words. The model still answered,
                             # but only captions add searchable text to the PDF.
-                            attempts.record_read()
+                            failed = _cut_off_error(image_texts)
+                            if failed is None:
+                                attempts.record_read()
                             image_texts = [
                                 item for item in image_texts if item["text"].strip()
                             ]
@@ -2649,11 +2682,11 @@ class RAGSDK:
                                 vlm_pages_count += 1
                                 total_images_processed += len(image_texts)
                     except VLMExtractionError as img_error:
-                        page_warning = (
-                            f"image extraction failed on page {i}: {img_error}"
-                        )
+                        failed = img_error
+                    if failed:
+                        page_warning = f"image extraction failed on page {i}: {failed}"
                         self.log.warning(page_warning)
-                        attempts.record_failure(img_error)
+                        attempts.record_failure(failed)
                         if previous and num_imgs:
                             saved = previous.get(str(i), "")
                             if len(_picture_numbers(saved)) == num_imgs:
@@ -2790,6 +2823,8 @@ class RAGSDK:
                 metadata["page_warnings"] = page_warnings
                 if damaged_pages:
                     metadata["damaged_pages"] = damaged_pages
+                if partly_read_pages:
+                    metadata["partly_read_pages"] = partly_read_pages
                 self.log.warning(
                     "%s: %d of %d page(s) may be incomplete: %s",
                     file_name,
@@ -3099,7 +3134,14 @@ class RAGSDK:
                             image_texts = vlm.extract_from_page_images(
                                 images, page_num=i
                             )
-                            attempts.record_read()
+                            cut_off = _cut_off_error(image_texts)
+                            if cut_off is None:
+                                attempts.record_read()
+                            else:
+                                attempts.record_failure(cut_off)
+                                image_texts = [
+                                    r for r in image_texts if "error" not in r
+                                ]
                             if image_texts:
                                 vlm_slides_count += 1
                                 total_images_processed += len(image_texts)
@@ -3952,10 +3994,15 @@ These positions indicate where to split the text."""
         if self.config.show_stats:
             print(f"  🖼️  Reading image text with {model} ({len(pages)} page(s))...")
         page_texts = []
+        cut_off = {}
         try:
             for page_num, page in enumerate(pages, 1):
                 _beat()
-                results = vlm.extract_from_page_images([page], page_num=page_num)
+                try:
+                    results = vlm.extract_from_page_images([page], page_num=page_num)
+                except VisionAnswerCutOffError as e:
+                    cut_off[page_num] = str(e)
+                    results = []
                 page_texts.append(
                     "\n\n".join(r["text"].strip() for r in results).strip()
                 )
@@ -3973,6 +4020,11 @@ These positions indicate where to split the text."""
                 f"[Page {i}]\n{t}" for i, t in enumerate(page_texts, 1) if t
             )
         if not text.strip():
+            if cut_off:
+                raise ImageExtractionError(
+                    f"Could not read text from image {file_name}: "
+                    f"{next(iter(cut_off.values()))}"
+                )
             raise ImageExtractionError(
                 f"No text found in image: {file_name}\n"
                 f"The vision model ({model}) read the image but returned no text."
@@ -3989,6 +4041,14 @@ These positions indicate where to split the text."""
             "vlm_checked": True,
             "vlm_available": True,
         }
+        if cut_off:
+            # vision_errors keeps a reread from replacing fuller saved text.
+            metadata.update(
+                pdf_status="degraded",
+                degraded_pages=list(cut_off),
+                page_warnings=cut_off,
+                vision_errors=len(cut_off),
+            )
         return text, metadata
 
     def _extract_text_from_epub(self, epub_path: str) -> tuple:
@@ -4085,6 +4145,8 @@ These positions indicate where to split the text."""
                 metadata["page_warnings"] = pdf_metadata.get("page_warnings", {})
             if pdf_metadata.get("damaged_pages"):
                 metadata["damaged_pages"] = pdf_metadata["damaged_pages"]
+            if pdf_metadata.get("partly_read_pages"):
+                metadata["partly_read_pages"] = pdf_metadata["partly_read_pages"]
             return text, metadata
 
         # PowerPoint files
@@ -5178,7 +5240,7 @@ These positions indicate where to split the text."""
                 "total_chunks": int,
                 "error": str (if failed),
                 "error_type": str (some failures: "file_locked",
-                    "cache_busy" or "embedding_unavailable"),
+                    "cache_busy", "no_text" or "embedding_unavailable"),
                 "xlsx_status": str (an unreadable workbook: "corrupted",
                     "unsupported_workbook", "workbook_too_large" or
                     "empty_file"),
@@ -5616,7 +5678,7 @@ These positions indicate where to split the text."""
                     "  4. The text extraction failed\n"
                     "Try opening the file manually to verify it contains readable text"
                 )
-                stats["error"] = "No text content found"
+                stats["error_type"] = "no_text"
                 raise ValueError(error_msg)
 
             new_index, _, file_embeddings = self._create_vector_index(
@@ -5764,7 +5826,7 @@ These positions indicate where to split the text."""
             stats["num_chunks"] = len(new_chunks)
             stats["total_indexed_files"] = len(self.indexed_files)
             stats["total_chunks"] = len(self.chunks)
-            if file_type == ".pdf":
+            if file_type == ".pdf" or file_metadata.get("degraded_pages"):
                 # Whatever extraction reported — "readable" or "degraded".
                 # Hardcoding "readable" here erased the one signal saying some
                 # pages may be incomplete (#3551).

@@ -31,6 +31,7 @@
 #include "utf8_encode.h"
 #include "path_utils.h"
 #include "pdf_text.h"
+#include "search_fold.h"
 #include "text_util.h"
 #include "shell_quote.h"
 
@@ -1564,13 +1565,13 @@ std::vector<std::pair<int, std::string>> extractPptxPages(const std::string& pat
 }
 
 // A PDF's pages, read by GAIA itself, in pdftotext's form: a form feed after each page.
-std::string builtinPdfText(const std::string& path, std::vector<int>* damaged) {
+std::string builtinPdfText(const std::string& path, std::vector<int>* damaged, std::vector<int>* partlyRead) {
     std::ifstream in(fs::u8path(path), std::ios::binary);
     if (!in) throw std::runtime_error("Can't read PDF " + path + ": the file can't be opened.");
     std::ostringstream bytes;
     bytes << in.rdbuf();
     try {
-        return detail::pdfText(bytes.str(), kMaxExtractBytes, damaged);
+        return detail::pdfText(bytes.str(), kMaxExtractBytes, damaged, partlyRead);
     } catch (const detail::PdfTextTooLong&) {
         throw std::runtime_error("PDF " + path + " has more than " + std::to_string(kMaxExtractBytes >> 20) +
                                  " MB of text; split it before indexing.");
@@ -2343,7 +2344,8 @@ std::vector<std::pair<int, std::string>> DocumentIndex::extractPages(const std::
 std::vector<std::pair<int, std::string>> DocumentIndex::extractPages(const std::string& path,
                                                                     std::vector<int>* withoutText,
                                                                     bool docxBodyOnly,
-                                                                    std::vector<int>* damaged) {
+                                                                    std::vector<int>* damaged,
+                                                                    std::vector<int>* partlyRead) {
     std::error_code ec;
     if (!fs::is_regular_file(fs::u8path(path), ec)) throw std::runtime_error("No such file: " + path);
     const std::string ext = lowerExt(path);
@@ -2390,7 +2392,7 @@ std::vector<std::pair<int, std::string>> DocumentIndex::extractPages(const std::
         if (noPdftotext) {
             // No reader program on this PC (a clean Windows or Linux): GAIA's own.
             r = ProcessResult{};
-            r.stdout_output = builtinPdfText(path, damaged ? &unread : nullptr);
+            r.stdout_output = builtinPdfText(path, damaged ? &unread : nullptr, partlyRead);
             r.exitCode = 0;
         }
         if (r.cancelled || r.timedOut || r.exitCode != 0) {
@@ -2520,6 +2522,12 @@ std::string searchLower(const std::string& input) {
     return foldText(searchForm(input), kLowerRanges, kLowerExpansions, true);
 }
 
+}  // namespace
+
+std::string detail::searchFold(const std::string& text) { return searchLower(text); }
+
+namespace {
+
 // Match RAGToolsMixin's search keys. Only the original question contributes
 // keyword matches: "definition" and "guide" are hints for semantic retrieval.
 std::vector<std::string> documentSearchKeys(const std::string& question) {
@@ -2602,12 +2610,37 @@ struct PassageCoverage {
 constexpr const char* kNoTextNote =
     "The pages in pages_without_text hold no text, so they are blank or scanned images and were not searched. Tell "
     "the user when their question may depend on those pages.";
+constexpr const char* kNotInTextNote =
+    "All of the indexed text was searched and this exact text is not in it. Don't search for it again. If another "
+    "common word for it is missing too, say the documents don't state it.";
+constexpr const char* kNotInFileNote =
+    "This exact text is not in the file you named. Don't search that file for it again. The other indexed files were "
+    "not searched.";
 constexpr const char* kDamagedNote =
     "The pages in pages_damaged are damaged in the file, so they could not be read and were not searched. They are not "
     "blank. Tell the user which pages are missing when their question may depend on them.";
+constexpr const char* kPartlyReadNote =
+    "The pages in pages_partly_read are damaged in the file, so some of their text could not be read and was not "
+    "searched. When an answer or a total may depend on one of them, tell the user it may be incomplete.";
 
 void addNote(json& out, const char* note) {
     out["note"] = out.contains("note") ? out.value("note", "") + " " + note : note;
+}
+
+// A phrase that wraps onto the next line of a page is still that phrase.
+std::string phraseForm(const std::string& text) {
+    std::string out;
+    bool gap = false;
+    for (const char c : searchLower(text)) {
+        if (c == ' ' || (c >= '\t' && c <= '\r')) {
+            gap = true;
+            continue;
+        }
+        if (gap && !out.empty()) out += ' ';
+        gap = false;
+        out += c;
+    }
+    return out;
 }
 
 json retrievalResult(const json& args, const std::string& mode, json results) {
@@ -2650,6 +2683,42 @@ json retrievalResult(const json& args, const std::string& mode, json results) {
 
 bool matchesDocument(const std::string& path, const std::string& filter, bool exact) {
     return exact ? path == filter : filter.empty() || path.find(filter) != std::string::npos;
+}
+
+// Turns a name or path as a model writes it into one the index stores: "docs/a.pdf" for "C:\\work\\docs\\a.pdf".
+// Returns what to tell the model when it fits no indexed document, or more than one that exact_file could mean.
+std::string resolveDocument(const std::map<std::string, size_t>& indexed, std::string& filter, bool& exact) {
+    if (filter.empty() || indexed.empty()) return "";
+    const auto form = [](std::string s) {
+        std::replace(s.begin(), s.end(), '\\', '/');
+        s = detail::lowerAscii(std::move(s));
+        while (s.rfind("./", 0) == 0) s.erase(0, 2);
+        return s;
+    };
+    const std::string wanted = form(filter);
+    std::vector<std::string> fits;
+    std::string all;
+    size_t listed = 0;
+    for (const auto& [path, chunks] : indexed) {
+        if (matchesDocument(path, filter, exact)) return "";
+        const std::string stored = form(path), tail = "/" + wanted;
+        const bool ends = stored.size() > tail.size() && stored.compare(stored.size() - tail.size(), tail.size(), tail) == 0;
+        if (stored == wanted || ends || (!exact && stored.find(wanted) != std::string::npos)) fits.push_back(path);
+        if (listed++ < 10) all += "\n" + path;
+    }
+    if (fits.size() == 1) {
+        filter = fits.front();
+        exact = true;
+        return "";
+    }
+    if (!fits.empty()) {
+        std::string which;
+        for (size_t i = 0; i < std::min<size_t>(fits.size(), 10); ++i) which += "\n" + fits[i];
+        return "Nothing was searched: several indexed documents fit " + filter + ". Use exact_file with one of:" + which;
+    }
+    if (listed > 10) all += "\n(" + std::to_string(listed - 10) + " more; list_indexed_documents names them all)";
+    return "Nothing was searched: no indexed document fits " + filter +
+           ". Index it with index_document first, or use one of these:" + all;
 }
 
 
@@ -2784,6 +2853,7 @@ void DocumentIndex::clear() {
     extracts_.clear();
     pagesWithoutText_.clear();
     damagedPages_.clear();
+    partlyReadPages_.clear();
     if (vectors_) vectors_->clear();
 }
 
@@ -2820,6 +2890,7 @@ void DocumentIndex::removeFileLocked(const std::string& path) {
     extracts_.erase(file);
     pagesWithoutText_.erase(file);
     damagedPages_.erase(file);
+    partlyReadPages_.erase(file);
     std::vector<DocumentChunk> chunks;
     std::vector<std::vector<TermCount>> tf;
     std::vector<size_t> lens;
@@ -2872,8 +2943,9 @@ size_t DocumentIndex::indexFile(const std::string& path, std::vector<std::string
     Extract extracted{};
     // Other readers number chapters or slides, which are not PDF page numbers.
     const bool trackPages = retainText_ && lowerExt(file) == ".pdf";
-    std::vector<int> withoutText, damaged;
-    for (const auto& [page, text] : extractPages(file, &withoutText, /*docxBodyOnly=*/false, &damaged)) {
+    std::vector<int> withoutText, damaged, partlyRead;
+    for (const auto& [page, text] :
+         extractPages(file, &withoutText, /*docxBodyOnly=*/false, &damaged, &partlyRead)) {
         if (retainText_) {
             if (!extracted.text.empty()) extracted.text += "\n\n";
             extracted.text += text;
@@ -2948,6 +3020,7 @@ size_t DocumentIndex::indexFile(const std::string& path, std::vector<std::string
         lastUsed_[file] = ++accessOrder_;
         if (!withoutText.empty()) pagesWithoutText_[file] = std::move(withoutText);
         if (!damaged.empty()) damagedPages_[file] = std::move(damaged);
+        if (!partlyRead.empty()) partlyReadPages_[file] = std::move(partlyRead);
         if (retainText_) {
             extracted.revision = ++nextRevision_;
             extracts_[file] = std::move(extracted);
@@ -2977,6 +3050,13 @@ std::vector<int> DocumentIndex::damagedPages(const std::string& path) const {
     return it == damagedPages_.end() ? std::vector<int>{} : it->second;
 }
 
+std::vector<int> DocumentIndex::partlyReadPages(const std::string& path) const {
+    const std::string file = fs::absolute(fs::u8path(path)).lexically_normal().u8string();
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = partlyReadPages_.find(file);
+    return it == partlyReadPages_.end() ? std::vector<int>{} : it->second;
+}
+
 std::string DocumentIndex::exportText(const std::string& file, uint64_t revision) const {
     std::lock_guard<std::mutex> lock(mutex_);
     const auto it = extracts_.find(file);
@@ -3004,9 +3084,11 @@ DocumentIndex::PageCoverage DocumentIndex::pageCoverage(const std::string& file,
     }
     const auto blank = pagesWithoutText_.find(file);
     const auto damaged = damagedPages_.find(file);
+    const auto partly = partlyReadPages_.find(file);
     return {detail::pageRanges(covered), detail::pageRanges(partial), detail::pageRanges(missing),
             blank == pagesWithoutText_.end() ? "" : detail::pageRanges(blank->second),
-            damaged == damagedPages_.end() ? "" : detail::pageRanges(damaged->second)};
+            damaged == damagedPages_.end() ? "" : detail::pageRanges(damaged->second),
+            partly == partlyReadPages_.end() ? "" : detail::pageRanges(partly->second)};
 }
 
 size_t DocumentIndex::indexDirectory(const std::string& root, std::vector<std::string>* failures,
@@ -3363,6 +3445,12 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
 void DocumentIndex::registerTools(ToolRegistry& registry,
                                   std::function<std::string(const std::string&)> checkPath,
                                   size_t maxChunks) {
+    registerTools(registry, std::move(checkPath), maxChunks, {});
+}
+
+void DocumentIndex::registerTools(ToolRegistry& registry,
+                                  std::function<std::string(const std::string&)> checkPath,
+                                  size_t maxChunks, std::function<bool()> canOpenFile) {
     const std::string mode = usesEmbeddings() ? "hybrid (keyword + " + embeddingModel_ + ")"
                                               : "keyword only (no embedding model configured)";
 
@@ -3396,7 +3484,7 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
         json done = json::array(), failed = json::array();
         std::vector<std::string> evicted;
         size_t total = 0;
-        bool pagesMissed = false, pagesDamaged = false;
+        bool pagesMissed = false, pagesDamaged = false, pagesPartlyRead = false;
         for (const auto& t : targets) {
             // Each file too: a folder inside the granted one can be a junction to elsewhere.
             std::string why = checkPath && t != path ? checkPath(t) : "";
@@ -3421,6 +3509,10 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
                     entry["pages_damaged"] = detail::pageRanges(damaged);
                     pagesDamaged = true;
                 }
+                if (const auto partly = partlyReadPages(t); !partly.empty()) {
+                    entry["pages_partly_read"] = detail::pageRanges(partly);
+                    pagesPartlyRead = true;
+                }
                 done.push_back(std::move(entry));
             } catch (const MissingDocumentReader& e) {
                 failed.push_back({{"file", t}, {"error", e.what()}, {"missing_program", e.program}});
@@ -3432,6 +3524,7 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
                     {"chunks", total}, {"retrieval", mode}};
         if (pagesMissed) addNote(out, kNoTextNote);
         if (pagesDamaged) addNote(out, kDamagedNote);
+        if (pagesPartlyRead) addNote(out, kPartlyReadNote);
         if (!evicted.empty()) out["evicted"] = evicted;
         if (!failed.empty()) out["failed"] = failed;
         if (skipped.total() != 0) {
@@ -3458,8 +3551,8 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
     query.name = "query_documents";
     query.description =
         "Find the passages in indexed documents that answer a question. Returns text with file "
-        "and page. Index the documents first. Quote and cite what it returns; if nothing "
-        "relevant comes back, say the documents don't contain it.";
+        "and page. Quote and cite what it returns. If nothing relevant comes back, say "
+        "the documents don't contain it.";
     query.parameters = {
         {"query", ToolParamType::STRING, true, "The question or key terms."},
         {"top_k", ToolParamType::INTEGER, false, "Most passages (1-20). Omit to cover every file."},
@@ -3476,30 +3569,41 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
     // usual byte cutoff. Use the wider limit and keep normal paging beyond it.
     query.wideResult = true;
     query.usesWorkingFolder = false;
-    query.callback = [this, mode, maxChunks](const json& args) -> json {
+    query.callback = [this, mode, maxChunks, canOpenFile = std::move(canOpenFile)](const json& args) -> json {
         if (files().empty()) {
             // A document taken off the chat lands here too: never steer the model back to it.
+            std::string note;
+            if (!canOpenFile || canOpenFile()) {
+                note = "Open a file with index_document only when the user names it in this message. ";
+            }
+            note += "If they ask about a document that isn't attached, tell them it isn't attached and that they can "
+                    "attach it; don't look for a copy on disk.";
             return {{"status", "error"},
                     {"error", "No documents are attached to this chat."},
-                    {"note",
-                     "Index a file only when the user names it in this message. If they ask about a "
-                     "document that isn't attached, tell them it isn't attached and that they can "
-                     "attach it; don't look for a copy on disk."}};
+                    {"note", note}};
         }
         size_t k = static_cast<size_t>(std::clamp<long long>(args.value("top_k", 5LL), 1, 20));
         if (maxChunks) k = std::min(k, maxChunks);
         std::vector<DocumentHit> hits;
-        json damaged = json::object();
-        const auto addDamaged = [&damaged](json& response) {
-            if (damaged.empty()) return;
-            response["pages_damaged"] = damaged;
-            addNote(response, kDamagedNote);
+        json damaged = json::object(), partlyRead = json::object();
+        const auto addDamaged = [&damaged, &partlyRead](json& response) {
+            if (!damaged.empty()) {
+                response["pages_damaged"] = damaged;
+                addNote(response, kDamagedNote);
+            }
+            if (!partlyRead.empty()) {
+                response["pages_partly_read"] = partlyRead;
+                addNote(response, kPartlyReadNote);
+            }
         };
         try {
-            const bool exact = args.contains("exact_file");
-            const auto filter = args.value(exact ? "exact_file" : "file", "");
+            bool exact = args.contains("exact_file");
+            auto filter = args.value(exact ? "exact_file" : "file", "");
             if (exact && (filter.empty() || args.contains("file"))) {
                 return {{"status", "error"}, {"error", "Supply a nonempty exact_file without file."}};
+            }
+            if (const auto unmatched = resolveDocument(files(), filter, exact); !unmatched.empty()) {
+                return {{"status", "error"}, {"error", unmatched}};
             }
             const auto text = args.value("query", "");
             {
@@ -3508,18 +3612,42 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
                 for (const auto& [file, pages] : damagedPages_) {
                     if (matchesDocument(file, filter, exact)) damaged[file] = detail::pageRanges(pages);
                 }
+                for (const auto& [file, pages] : partlyReadPages_) {
+                    if (matchesDocument(file, filter, exact)) partlyRead[file] = detail::pageRanges(pages);
+                }
             }
             if (args.value("literal", false)) {
-                const auto pattern = searchLower(text);
-                if (pattern.find_first_not_of(" \t\r\n") == std::string::npos) {
+                const auto pattern = phraseForm(text);
+                if (pattern.empty()) {
                     return {{"status", "error"}, {"error", "Supply text to match."}};
                 }
                 json results = json::array();
                 size_t count = 0;
+                std::set<std::string> searched;
+                bool leftOut = false;
+                json blank = json::object();
                 std::lock_guard<std::mutex> lock(mutex_);
+                const auto holds = [&pattern](const std::string& s) { return phraseForm(s).find(pattern) != std::string::npos; };
+                const DocumentChunk* before = nullptr;
                 for (const auto& chunk : chunks_) {
-                    if (!matchesDocument(chunk.file, filter, exact) ||
-                        searchLower(chunk.text).find(pattern) == std::string::npos) continue;
+                    if (!matchesDocument(chunk.file, filter, exact)) {
+                        leftOut = true;
+                        continue;
+                    }
+                    searched.insert(chunk.file);
+                    const DocumentChunk* last = std::exchange(before, &chunk);
+                    if (!holds(chunk.text)) {
+                        // A sentence can run over a page break.
+                        if (!last || last->file != chunk.file || last->page + 1 != chunk.page || holds(last->text) ||
+                            !holds(last->text + "\n" + chunk.text)) {
+                            continue;
+                        }
+                        if (++count > k) continue;
+                        if (maxFiles_ || maxTotalChunks_) lastUsed_.at(chunk.file) = ++accessOrder_;
+                        results.push_back({{"file", chunk.file}, {"text", last->text + "\n" + chunk.text},
+                                           {"page", last->page}, {"to_page", chunk.page}});
+                        continue;
+                    }
                     if (++count > k) continue;
                     if (maxFiles_ || maxTotalChunks_) lastUsed_.at(chunk.file) = ++accessOrder_;
                     json item = {{"file", chunk.file}, {"text", chunk.text}};
@@ -3528,6 +3656,18 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
                 }
                 auto response = retrievalResult(args, "literal", std::move(results));
                 response["count"] = count;
+                if (count == 0) {
+                    for (const auto& file : searched) {
+                        const auto pages = pagesWithoutText_.find(file);
+                        if (pages != pagesWithoutText_.end()) blank[file] = detail::pageRanges(pages->second);
+                    }
+                    if (!blank.empty()) {
+                        response["pages_without_text"] = blank;
+                        addNote(response, kNoTextNote);
+                    } else if (!searched.empty() && damaged.empty() && partlyRead.empty()) {
+                        addNote(response, leftOut ? kNotInFileNote : kNotInTextNote);
+                    }
+                }
                 addDamaged(response);
                 return response;
             }
@@ -3569,6 +3709,7 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
             json item = {{"file", f}, {"chunks", n}};
             if (const auto blank = pagesWithoutText(f); !blank.empty()) item["pages_without_text"] = detail::pageRanges(blank);
             if (const auto damaged = damagedPages(f); !damaged.empty()) item["pages_damaged"] = detail::pageRanges(damaged);
+            if (const auto partly = partlyReadPages(f); !partly.empty()) item["pages_partly_read"] = detail::pageRanges(partly);
             items.push_back(std::move(item));
         }
         return {{"status", "success"}, {"documents", items}, {"retrieval", mode},

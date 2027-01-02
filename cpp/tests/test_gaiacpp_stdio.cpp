@@ -475,7 +475,7 @@ protected:
         so.memory = s.memory;
         so.memoryPath = o.memoryPath;
         so.nativeTools = s.nativeTools;
-        so.launchEffort = s.launchEffort;
+        so.chat.effort = s.launchEffort;
         so.unsetWindow = s.unsetWindow;
         so.log = &log_;
         so.hostAlive = s.hostAlive;
@@ -3170,6 +3170,33 @@ TEST_F(GaiacppStdio, ClearingOneConversationLeavesAnotherSessionsGrants) {
         << "the other session's grant is untouched";
 }
 
+TEST_F(GaiacppStdio, ALongChatKeepsBothMessagesAtTheAnswerTimeForDeletion) {
+    Start s;
+    s.memory = true;
+    start(s);
+    ASSERT_TRUE(waitFor("status").is_object());
+    const auto asked = std::chrono::system_clock::now() - std::chrono::minutes(3);
+    agent_->rememberTurn("slow", "Find the astrolabe", "The astrolabe is here.", asked);
+
+    const auto path = (work_ / "memory.db").string();
+    Database raw(path);
+    auto rows = raw.prepare("SELECT role, timestamp, asked_at, (julianday(timestamp) - julianday(asked_at)) * 86400 "
+                            "FROM conversations WHERE session_id = 'slow' ORDER BY id");
+    std::string ended;
+    for (const char* role : {"user", "assistant"}) {
+        ASSERT_TRUE(rows.step());
+        EXPECT_EQ(rows.columnText(0), role);
+        if (ended.empty()) ended = rows.columnText(1);
+        EXPECT_EQ(rows.columnText(1), ended);
+        ASSERT_FALSE(rows.isNull(2));
+        EXPECT_GT(rows.columnDouble(3), 179.0);
+    }
+    ASSERT_FALSE(rows.step());
+    const auto found = MemoryStore(path).searchConversations("astrolabe", 0, 10, ended, ended);
+    ASSERT_EQ(found.size(), 2u);
+    for (const auto& turn : found) EXPECT_EQ(turn.timestamp, ended);
+}
+
 TEST_F(GaiacppStdio, MemoryDumpSentinelAnswersWithTheStoredMemories) {
     {
         MemoryStore store((work_ / "memory.db").string());
@@ -3542,6 +3569,38 @@ TEST_F(GaiacppStdio, ModelSwitchTakesTheContextSizeAndCloudEffortTheUserChoseInG
     ASSERT_EQ(waitTerminal(queries_)["type"], "final");
     EXPECT_FALSE(json::parse(mock_.receivedBodies().back()).contains("reasoning_effort"));
     finish();
+}
+
+TEST_F(GaiacppStdio, SamplingFollowsModelSwitchesAndResetsOnTheNextTurn) {
+    const fs::path cfg = work_ / "gaia-config.json";
+    std::ofstream(cfg) << R"({"chat_sampling":{"user.Gufo":{"temperature":0,"enable_thinking":true},)"
+                          R"("other":{"top_k":42,"reasoning_effort":"medium"}}})";
+    configGuard_.set(cfg.string());
+    mock_.setModelsList(R"({"data":[{"id":"Gufo","downloaded":true},{"id":"other","downloaded":true}]})");
+    for (int i = 0; i < 3; ++i) mock_.pushResponse(answer("ok"));
+    Start s;
+    s.model = "Gufo";
+    start(s);
+    ASSERT_TRUE(waitFor("status").is_object());
+    for (const char* text : {"hello", "/model other", "hello again"}) {
+        ask(text);
+        ASSERT_EQ(waitTerminal(queries_)["type"], "final");
+    }
+    std::ofstream(cfg) << "{}";
+    ask("reset");
+    ASSERT_EQ(waitTerminal(queries_)["type"], "final");
+    const auto bodies = mock_.receivedBodies();
+    ASSERT_EQ(bodies.size(), 3u);
+    const auto first = json::parse(bodies[0]);
+    const auto second = json::parse(bodies[1]);
+    const auto last = json::parse(bodies[2]);
+    EXPECT_EQ(first.at("temperature"), 0);
+    EXPECT_EQ(first.at("chat_template_kwargs").at("enable_thinking"), true);
+    EXPECT_FALSE(second.contains("chat_template_kwargs"));
+    EXPECT_EQ(second.at("top_k"), 42);
+    EXPECT_EQ(second.at("reasoning_effort"), "medium");
+    EXPECT_FALSE(last.contains("top_k"));
+    EXPECT_FALSE(last.contains("reasoning_effort"));
 }
 
 TEST_F(GaiacppStdio, HonorsSavedThinkingLevelsAcrossModelSwitches) {
@@ -5195,6 +5254,44 @@ INSTANTIATE_TEST_SUITE_P(Shells, GaiacppStdioYoloShell, ::testing::Values(YoloSh
                          [](const ::testing::TestParamInfo<YoloShell>&) { return std::string("Posix"); });
 #endif
 
+// "What's using the most space?" is one read-only call: one folder question, and an answer the first time.
+TEST_F(GaiacppStdioBinary, TheLargestFoldersOfAnOutsideFolderCostOneQuestion) {
+    const fs::path outside = dir_ / "outside";
+    fs::create_directories(outside / "videos");
+    std::ofstream(outside / "videos" / "HOLIDAY-7731.mp4", std::ios::binary) << std::string(2000000, 'x');
+    std::ofstream(outside / "note.txt") << "hi";
+    for (const std::string decision : {"allow", "deny"}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(toolCall("file_search", {{"pattern", "*"}, {"path", outside.string()}, {"largest", true}}));
+        mock.pushResponse(answer("done"));
+        auto child = spawn(mock.baseUrl());
+        child->send(json{{"gaia_query", "what is using the most space there?"}}.dump());
+        ASSERT_TRUE(child->out.waitForText("needs_confirmation")) << seen(*child);
+        json card;
+        for (const auto& e : parseEvents(child->out.lines())) {
+            if (e.is_object() && e.value("type", "") == "needs_confirmation") card = e;
+        }
+        EXPECT_EQ(card.value("action", ""), "allow_path_access") << card.dump();
+        child->send(json{{"gaia_control", "tool_decision"}, {"decision", decision},
+                         {"confirm_id", card.value("confirm_id", "")}}.dump());
+        ASSERT_TRUE(child->out.waitUntil([](const std::vector<std::string>& lines) {
+            const auto events = parseEvents(lines);
+            return std::any_of(events.begin(), events.end(), [](const json& e) { return e.is_object() && isTerminal(e); });
+        })) << seen(*child);
+        size_t cards = 0;
+        for (const auto& e : parseEvents(child->out.lines())) cards += e.value("type", "") == "needs_confirmation";
+        EXPECT_EQ(cards, 1u) << seen(*child);
+        ASSERT_GE(mock.receivedBodies().size(), 2u) << seen(*child);
+        // Sizes come from this tool, not from a shell command that asks each time.
+        EXPECT_NE(mock.receivedBodies().at(0).find("For folder sizes use file_search with largest: true instead of `du`."),
+                  std::string::npos);
+        EXPECT_NE(mock.receivedBodies().at(0).find("If file_search is available, use it with largest: true"), std::string::npos);
+        const std::string told = json::parse(mock.receivedBodies().at(1))["messages"].back().dump();
+        EXPECT_EQ(told.find("largest_folders") != std::string::npos, decision == "allow") << told;
+        EXPECT_EQ(told.find("HOLIDAY-7731") != std::string::npos, decision == "allow") << told;
+    }
+}
+
 // --yolo with --stdio: no tool asks for approval, but the file tools stay in the folder. The only
 // question left is the folder one, and a "no" to it keeps the outside untouched and unread.
 TEST_F(GaiacppStdioBinary, YoloAsksNothingButKeepsTheToolsInTheFolder) {
@@ -5414,6 +5511,31 @@ TEST_F(GaiacppStdio, AnEventPostedWhileIdleWaitsForProcessEvents) {
     finish();
     EXPECT_EQ(mock_.requestCount(), 1) << "nothing waited the second time";
     EXPECT_EQ(countInbox(events(), "waiting"), 1u);
+}
+
+TEST_F(GaiacppStdio, EventTurnsReadTheCurrentSamplingSettingsBeforeDrainingTheInbox) {
+    const fs::path cfg = work_ / "gaia-config.json";
+    std::ofstream(cfg) << R"({"chat_sampling":{"Gufo":{"temperature":0,"top_k":23}}})";
+    configGuard_.set(cfg.string());
+    Start s;
+    s.model = "Gufo";
+    start(s);
+    ASSERT_TRUE(waitFor("status").is_object());
+    for (int i = 1; i <= 2; ++i) {
+        if (i == 2) std::ofstream(cfg) << "{}";
+        mock_.pushResponse(answer("ok"));
+        control(postEvent("job", "finished"));
+        ASSERT_TRUE(waitEvent([](const json& e) { return inboxIs(e, "waiting"); }, i).is_object());
+        control(kProcessEvents);
+        ++queries_;
+        ASSERT_EQ(waitTerminal(queries_)["type"], "final");
+    }
+    const auto bodies = mock_.receivedBodies();
+    ASSERT_EQ(bodies.size(), 2u);
+    const auto first = json::parse(bodies[0]);
+    EXPECT_EQ(first.at("temperature"), 0);
+    EXPECT_EQ(first.at("top_k"), 23);
+    EXPECT_FALSE(json::parse(bodies[1]).contains("top_k"));
 }
 
 TEST_F(GaiacppStdio, AnIdleEventGoesWithTheNextQuery) {

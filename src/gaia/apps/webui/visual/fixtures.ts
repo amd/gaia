@@ -249,7 +249,7 @@ export const SYSTEM_STATUS = {
 /** Settings on a PC with the native agent installed. */
 export const SETTINGS = {
     custom_model: null, model_status: null, context_size: null, agent_mode: 'goal_driven', dynamic_tools: false, dynamic_tools_locked: false,
-    history_compaction: true, history_compaction_locked: false,
+    history_compaction: true, history_compaction_locked: false, feedback_after_errors: true,
     network_policy: 'cloud_allowed', flagship_agent: 'gaiacpp', gaiacpp_available: true,
     developer_mode: false, developer_mode_locked: false, developer_mode_blocked_by: 'model', developer_mode_chat_model: 'Gemma-4-E4B-it-GGUF', developer_mode_recommended_model: 'fireworks.deepseek-v4p1-flash-1214', developer_settings_error: '', feature_tier: '', feature_tier_locked: false, developer_coder: 'gaia', developer_coder_model: 'fireworks.deepseek-v4p1-flash-1214', developer_coder_models: ['fireworks.deepseek-v4p1-flash-1214'], developer_coder_claude_code_installed: true,
 };
@@ -388,7 +388,7 @@ export const CONTEXT_CAP = {
 
 export const MODEL_THINKING = {
     model: 'Gemma-4-E4B-it-GGUF', display_name: 'Gemma 4 E4B (Multimodal)', chosen: null, stale: null,
-    options: ['low', 'high', 'xhigh'],
+    options: ['low', 'high', 'xhigh'], sampling: {}, defaults: {},
 };
 
 const ROUTES: Record<string, unknown> = {
@@ -404,6 +404,8 @@ const ROUTES: Record<string, unknown> = {
     'POST /system/warm-up': SYSTEM_STATUS.warm_up,
     'GET /setup/check': { ready: true, steps: [] },
     'GET /setup/status': { state: 'idle' },
+    // Off, so only the scenes about it show the prompt.
+    'GET /feedback/offer': { enabled: false, blocked: null },
     'GET /setup/needs/chat': { job: 'chat', needed: false, model: null, disk_free_gb: null },
     'GET /setup/needs/embedding': { job: 'embedding', needed: false, model: null, disk_free_gb: null },
     'GET /settings': SETTINGS,
@@ -716,7 +718,7 @@ export async function withSettingsPanes(page: Page, options: { networkPolicy?: '
         'GET /settings': {
             custom_model: null, model_status: null, context_size: null, agent_mode: 'goal_driven',
             dynamic_tools: false, dynamic_tools_locked: false,
-            history_compaction: true, history_compaction_locked: false,
+            history_compaction: true, history_compaction_locked: false, feedback_after_errors: true,
             network_policy: options.networkPolicy ?? 'cloud_allowed', policy_warnings: [],
             flagship_agent: 'gaiacpp', gaiacpp_available: true,
             // On and held back by the chat model: the state with the most to read.

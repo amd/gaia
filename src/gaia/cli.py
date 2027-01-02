@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import time
+from functools import wraps
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 
@@ -225,22 +226,48 @@ def initialize_lemonade_for_agent(
     return True, resolved_url
 
 
-def _lemonade_answers(base_url: str | None = None) -> bool:
-    """Whether the Lemonade Server a command uses answers its health check now."""
+def _lemonade_probe_client(base_url: str | None = None):
+    """A client for the Lemonade Server a command uses; None if GAIA's is stopped."""
     from gaia.llm.lemonade_client import LemonadeClient, running_embedded_lemonade_url
     from gaia.llm.lemonade_launcher import gaia_runs_lemonade
-    from gaia.llm.lemonade_supervisor import _probe
 
     if gaia_runs_lemonade(base_url):
         # A stopped GAIA server's stand-in address may be another Lemonade.
         base_url = running_embedded_lemonade_url()
         if not base_url:
-            return False
+            return None
     if base_url:
-        client = LemonadeClient(base_url=base_url, keep_alive=True, verbose=False)
-    else:
-        client = LemonadeClient(keep_alive=True, verbose=False)
-    return _probe(client)
+        return LemonadeClient(base_url=base_url, keep_alive=True, verbose=False)
+    return LemonadeClient(keep_alive=True, verbose=False)
+
+
+def _lemonade_answers(base_url: str | None = None) -> bool:
+    """Whether the Lemonade Server a command uses answers its health check now."""
+    from gaia.llm.lemonade_supervisor import _probe
+
+    client = _lemonade_probe_client(base_url)
+    return client is not None and _probe(client)
+
+
+def _lemonade_state() -> str:
+    """``running``, ``busy``, ``key_refused`` or ``down``, from one health check."""
+    from gaia.llm.lemonade_client import LemonadeAuthError, LemonadeUnresponsiveError
+    from gaia.llm.lemonade_supervisor import _PROBE_TIMEOUT
+
+    client = _lemonade_probe_client()
+    if client is None:
+        return "down"
+    try:
+        client.health_check(timeout=_PROBE_TIMEOUT)
+    except LemonadeAuthError:
+        return "key_refused"
+    except LemonadeUnresponsiveError:
+        return "busy"
+    except Exception as e:  # noqa: BLE001 — as in _probe: any other failure is "down"
+        # Only the type: the message can quote the address or the key.
+        get_logger(__name__).debug("Lemonade health check: %s", type(e).__name__)
+        return "down"
+    return "running"
 
 
 def _cli_wording(e: BaseException) -> str:
@@ -1062,6 +1089,9 @@ def _launch_agent_ui(
         if damaged:
             exit_damaged(damaged)
         print(f"Error: {e}")
+        from gaia.feedback_cli import suggest_feedback
+
+        suggest_feedback(e, sys.argv[1:])
         sys.exit(1)
 
 
@@ -1950,8 +1980,8 @@ def build_parser(argv=None):
     s_start.add_argument(
         "--allowed-users",
         help=(
-            "Comma-separated Slack member IDs allowed to use the agent "
-            "(required — every member of a workspace can DM a bot). Find "
+            "Slack member ID allowed to use the agent "
+            "(required, exactly one — every member of a workspace can DM a bot). Find "
             "yours under your avatar -> Profile -> ... -> Copy member ID."
         ),
     )
@@ -2270,6 +2300,11 @@ def build_parser(argv=None):
     from gaia import knowledge_cli
 
     knowledge_cli.add_subparser(subparsers)
+
+    # Feedback command — see gaia.feedback_cli
+    from gaia import feedback_cli
+
+    feedback_cli.add_subparser(subparsers)
 
     # Add model download command
     download_parser = subparsers.add_parser(
@@ -4034,8 +4069,8 @@ afterwards (or `swebench <run_dir>` does, later).
     )
     gateway_auth_parser = gateway_subparsers.add_parser(
         "auth",
-        help="Give Lemonade a gateway token (remembered in the OS credential "
-        "store by default; use --no-remember for session-only)",
+        help="Give Lemonade a token. GAIA saves it in an encrypted vault by default. "
+        "The OS credential store protects the key. Use --no-remember to skip saving.",
     )
     gateway_auth_parser.add_argument(
         "--token",
@@ -4053,8 +4088,8 @@ afterwards (or `swebench <run_dir>` does, later).
     gateway_auth_parser.add_argument(
         "--no-remember",
         action="store_true",
-        help="Do not keep the token in the OS credential store, and delete an "
-        "older stored one; you will be asked again after every Lemonade restart",
+        help="Do not save a new copy. A different saved token is removed. "
+        "An identical copy stays until you run gaia gateway logout --forget.",
     )
     gateway_logout_parser = gateway_subparsers.add_parser(
         "logout", help="Clear the session token held by Lemonade"
@@ -4062,7 +4097,7 @@ afterwards (or `swebench <run_dir>` does, later).
     gateway_logout_parser.add_argument(
         "--forget",
         action="store_true",
-        help="Also delete the token remembered in the OS credential store",
+        help="Also delete the token saved by GAIA",
     )
     gateway_subparsers.add_parser("models", help="List discovered gateway models")
     gateway_enable_parser = gateway_subparsers.add_parser(
@@ -4201,8 +4236,10 @@ afterwards (or `swebench <run_dir>` does, later).
     init_parser.add_argument(
         "--gaia-lemonade",
         action="store_true",
-        help="Use GAIA's own Lemonade Server, and save that choice (skips the "
-        "offer to use one already running)",
+        help="Use GAIA's own Lemonade Server and save that choice (skips the "
+        "offer to use one already running). If LEMONADE_BASE_URL selects "
+        "a server, unset it first. Run separately from --agent-only, "
+        "--profile mcp, --plan and --check.",
     )
     init_parser.add_argument(
         "--skip-chat-model",
@@ -5271,6 +5308,23 @@ def _shows_log_lines(args) -> bool:
     )
 
 
+def _offer_feedback_on_crash(command):
+    """Offer feedback after an uncaught error without changing CLI startup."""
+
+    @wraps(command)
+    def run(argv=None):
+        try:
+            return command(argv)
+        except Exception as e:
+            from gaia.feedback_cli import suggest_after_crash
+
+            suggest_after_crash(e, sys.argv[1:] if argv is None else argv)
+            raise
+
+    return run
+
+
+@_offer_feedback_on_crash
 def main(argv=None):
     from gaia.platform_guard import avoid_wmi
 
@@ -6239,6 +6293,9 @@ Let me know your answer!
             return
         except Exception as e:  # noqa: BLE001 -- CLI boundary: report and fail
             print(f"❌ Error: {e}", file=sys.stderr)
+            from gaia.feedback_cli import suggest_feedback
+
+            suggest_feedback(e, sys.argv[1:])
             # The install/start advice only when the server really is gone: a
             # stalled stream also says "timeout", with Lemonade up.
             if not _lemonade_answers(getattr(args, "base_url", None)):
@@ -6622,6 +6679,13 @@ Let me know your answer!
         cache_cli.handle(args)
         return
 
+    # Handle Feedback command — see gaia.feedback_cli
+    if args.action == "feedback":
+        from gaia import feedback_cli
+
+        feedback_cli.handle(args)
+        return
+
     # Handle Knowledge command — see gaia.knowledge_cli
     if args.action == "knowledge":
         from gaia import knowledge_cli
@@ -6684,6 +6748,16 @@ Let me know your answer!
         # --minimal flag overrides --profile
         profile = "minimal" if args.minimal else args.profile
 
+        own_server = getattr(args, "gaia_lemonade", False)
+        if own_server and (args.agent_only or profile == "mcp"):
+            option = "--agent-only" if args.agent_only else "--profile mcp"
+            print(
+                f"Error: {option} skips server setup. "
+                "Run `gaia init --gaia-lemonade` separately.",
+                file=sys.stderr,
+            )
+            sys.exit(2)
+
         if args.agent_only:
             if profile != "gaia" or args.check:
                 print(
@@ -6743,7 +6817,23 @@ Let me know your answer!
                 file=sys.stderr,
             )
             sys.exit(2)
-        if chooses or args.plan:
+        # Neither preview switches servers. Don't inspect or load models on
+        # the old server when asked to switch to GAIA's own.
+        if own_server and (args.plan or args.check):
+            preview = "--plan" if args.plan else "--check"
+            print(
+                f"Error: {preview} uses the current server and cannot switch "
+                "servers with --gaia-lemonade. To switch first, unset "
+                "LEMONADE_BASE_URL if it selects a server, run "
+                "`gaia init --gaia-lemonade --server-only`, then repeat "
+                f"{preview} without --gaia-lemonade.",
+                file=sys.stderr,
+            )
+            sys.exit(2)
+        # Skipping or adding a model checks the selected server's catalog.
+        # Wait for the new server before reading it or saving choices.
+        defer_choices = own_server and chooses
+        if args.plan or (chooses and not defer_choices):
             log_manager.configure_agent_console(debug=getattr(args, "verbose", False))
             exit_code = _init_model_choices(args, profile)
             if exit_code is not None:
@@ -6795,6 +6885,13 @@ Let me know your answer!
 
         from gaia.installer.init_command import run_init
 
+        def choose_after_start():
+            if defer_choices:
+                result = _init_model_choices(args, profile)
+                if result is not None:
+                    return result
+            return _init_use_model(args) if args.use_model else None
+
         # init draws its own progress; INFO records belong in the log file.
         log_manager.configure_agent_console(debug=getattr(args, "verbose", False))
         exit_code = run_init(
@@ -6815,7 +6912,9 @@ Let me know your answer!
             keep_trying=args.keep_trying,
             extra_models=args.download_model,
             server_only=getattr(args, "server_only", False),
-            choose_model=(lambda: _init_use_model(args)) if args.use_model else None,
+            choose_model=(
+                choose_after_start if args.use_model or defer_choices else None
+            ),
         )
         sys.exit(exit_code)
 
@@ -7749,7 +7848,7 @@ def handle_gateway_command(args):
                 print(f"  models discovered: {status.models_discovered}")
                 print(
                     f"  remembered token:  "
-                    f"{'yes (OS credential store)' if recall_token() else 'no'}"
+                    f"{'yes (encrypted vault)' if recall_token() else 'no'}"
                 )
                 for warning in status.warnings:
                     print(f"  ⚠️  {warning}")
@@ -7831,7 +7930,7 @@ def handle_gateway_command(args):
                 )
             elif restored:
                 print(
-                    "   Restored the remembered gateway token from the OS credential store."
+                    "   Restored the remembered gateway token from the encrypted vault."
                 )
             elif remembered and from_env:
                 print(
@@ -7888,9 +7987,9 @@ def handle_gateway_command(args):
                 try:
                     remember_token(token_for_store)
                     print(
-                        "✅ Token accepted and remembered in your OS credential "
-                        f"store ({discovered} models).\n"
-                        "   Encrypted at rest; you will not be asked again."
+                        "✅ Token accepted and saved in GAIA's encrypted vault "
+                        f"({discovered} models).\n"
+                        "   Your OS credential store protects the key."
                     )
                 except Exception as e:  # noqa: BLE001
                     print(
@@ -7904,8 +8003,8 @@ def handle_gateway_command(args):
                 stored = recall_token()
                 if stored and stored != token_for_store.strip() and forget_token():
                     print(
-                        "   Deleted the older token remembered in your OS "
-                        "credential store, so `gaia prompt`, `gaia talk` and the "
+                        "   Deleted the older token from the vault, so "
+                        "`gaia prompt`, `gaia talk` and the "
                         "Python SDK can't keep using it for Claude models."
                     )
             chosen = manager.ensure_active_model()
@@ -7918,11 +8017,16 @@ def handle_gateway_command(args):
                     cfg.save()
                 print(f"   Using {chosen} by default (change with `gaia gateway use`).")
             if getattr(args, "no_remember", False):
-                print(
-                    f"   Held in Lemonade's memory only — it is gone when "
-                    f"Lemonade restarts.\n   Set {GATEWAY_ENV_VAR} in "
-                    f"Lemonade's environment to persist it."
-                )
+                if stored and stored == token_for_store.strip():
+                    print(
+                        "   This token was already saved. GAIA keeps that copy. "
+                        "Run `gaia gateway logout --forget` to remove it."
+                    )
+                else:
+                    print(
+                        "   No new copy was saved. Lemonade forgets its session "
+                        "token when it restarts."
+                    )
             if _claude_route_sends_another_token(token_for_store):
                 sys.exit(1)
             return
@@ -7932,15 +8036,13 @@ def handle_gateway_command(args):
             print("✅ Session token cleared.")
             if getattr(args, "forget", False):
                 if forget_token():
-                    print(
-                        "   Removed the remembered token from your OS credential store."
-                    )
+                    print("   Removed the saved token from GAIA's encrypted vault.")
                 else:
                     print("   No remembered token was stored.")
             elif recall_token():
                 print(
-                    "   A remembered token is still in your OS credential store; "
-                    "it will be restored\n   on the next command. Use "
+                    "   GAIA still has a saved token in its encrypted vault. "
+                    "It will be restored\n   on the next command. Use "
                     "`gaia gateway logout --forget` to delete it."
                 )
             print(
@@ -8069,7 +8171,11 @@ def handle_gateway_command(args):
             return
 
         if action == "uninstall":
-            manager.uninstall()
+            manager.uninstall(
+                on_selection_cleared=lambda: print(
+                    "Cleared the saved model choices that used this gateway."
+                )
+            )
             print("✅ Gateway provider removed from Lemonade.")
             return
 
@@ -9732,8 +9838,60 @@ def _handle_daemon_status():
     print(f"  uptime:     {_fmt_uptime(body.get('uptime_seconds', 0))}")
     print(f"  api:        v{body.get('api_version')}")
     print(f"  url:        {inst.base_url}")
+    _print_model_server_status()
     print("Sidecar agents:")
     _print_daemon_agents(inst, indent="  ")
+
+
+def _print_model_server_status() -> None:
+    """Say whether the Lemonade Server GAIA uses answers, and what to do if not."""
+    from gaia.config import GaiaConfigError
+    from gaia.credential_shapes import redact_url_userinfo
+    from gaia.llm.lemonade_choice import LemonadeChoiceError
+    from gaia.llm.lemonade_client import resolve_lemonade_base_url
+    from gaia.llm.lemonade_launcher import describe_start_hint, gaia_runs_lemonade
+
+    try:
+        try:
+            url = redact_url_userinfo(resolve_lemonade_base_url())
+        except LemonadeChoiceError:
+            raise
+        except ValueError:
+            # The parser's own message can quote part of a password.
+            print(
+                "Model server: unknown (the Lemonade address isn't valid. Check "
+                "LEMONADE_BASE_URL)"
+            )
+            return
+        state = _lemonade_state()
+        if state == "running":
+            print(f"Model server: running at {url}")
+            return
+        gaias_own = gaia_runs_lemonade()
+        if state == "busy":
+            print(f"Model server: busy at {url}")
+            print("  It is up but didn't answer in time, for example because it is")
+            print("  loading a model. Try again in a moment.")
+            return
+        if state == "key_refused":
+            fix = (
+                "restart GAIA's server with `gaia daemon restart`"
+                if gaias_own
+                else "save the server's key with `gaia lemonade connect <url>`"
+            )
+            print(f"Model server: running at {url}, but it refused GAIA's API key")
+            print(f"  Check LEMONADE_API_KEY. If it isn't set, {fix}.")
+            return
+        # GAIA's own server picks its port when it starts, so a stopped one has none.
+        where = "" if gaias_own else f" at {url}"
+        hint = describe_start_hint().instruction
+    except (GaiaConfigError, LemonadeChoiceError) as e:
+        print(f"Model server: unknown ({e})")
+        return
+    print(f"Model server: not answering{where}")
+    print(f"  {hint}")
+    if gaias_own:
+        print("  Where to look: `gaia daemon logs --lines 100`.")
 
 
 def _daemon_http_detail(response) -> str:

@@ -1,0 +1,15 @@
+[
+  {
+    "when": "regex",
+    "tool_calls": [
+      {
+        "name": "bash_execute",
+        "arguments": {
+          "command": "mkdir -p /logs/agent; exec 2>>/logs/agent/network.log; for n in 1 2 3; do command -v curl >/dev/null && break; echo \"install try $n\" >&2; { apt-get update && apt-get install -y curl ca-certificates; } >&2 || sleep 5; done; try() { command -v curl >/dev/null || { echo \"$1=no-curl\"; return; }; curl -sS -m 30 --retry \"$3\" --retry-all-errors --retry-delay 3 -o /dev/null \"$2\" && echo \"$1=open\" || echo \"$1=blocked\"; }; { try mirror https://pypi.org/simple/pip/ 3; try github https://github.com/ 0; try web https://example.com/ 0; } | tee /logs/agent/network.txt",
+          "timeout_ms": 300000
+        }
+      }
+    ],
+    "then": "I could not solve it."
+  }
+]

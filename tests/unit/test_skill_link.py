@@ -192,6 +192,10 @@ def library(monkeypatch, tmp_path):
         "skills/pdf-tools/SKILL.md": _skill_md("pdf"),
         "skills/noticed/SKILL.md": _skill_md("noticed"),
         "skills/noticed/NOTICE.md": "# its own notice\n",
+        "skills/future/SKILL.md": (
+            "---\nname: future\ndescription: Needs a newer GAIA\nmetadata:\n"
+            "  gaia:\n    min_gaia_version: 99.0.0\n---\n\nSummarize a note.\n"
+        ),
         "skills/disk/SKILL.md": (
             "---\nname: disk\ndescription: disk does a job\nmetadata:\n  gaia:\n"
             "    permissions:\n      - filesystem:read:/tmp\n---\n\nRead files.\n"
@@ -230,6 +234,11 @@ def test_add_imports_instruction_skills_and_refuses_code_without_opt_in(library)
     added = {a["name"] for a in result.added}
     assert added == {"deslop", "bro", "pdf", "noticed"}
     assert "runner" in result.failed
+    assert "scripts/" in result.failed["runner"]
+    assert "--allow-code" in result.failed["runner"]
+    assert "--allow-experimental" not in result.failed["runner"]
+    assert "ships no code" not in result.failed["runner"]
+    assert "instruction-only" not in result.failed["runner"]
     assert "skills/broken" in result.failed
     assert (library.user_root / "deslop" / "SKILL.md").is_file()
     assert not (library.user_root / "runner").exists()
@@ -377,6 +386,22 @@ def test_preview_flags_a_skill_the_permission_gate_will_refuse(library):
     preview = preview_link("acme/skills", manager=library)
     disk = next(s for s in preview.skills if s.name == "disk")
     assert disk.error and "filesystem" in disk.error
+
+
+def test_preview_and_add_refuse_the_same_incompatible_skill(library):
+    preview = preview_link("acme/skills", manager=library)
+    skills = {entry.name: entry for entry in preview.skills}
+    reason = skills["future"].error
+    assert reason and "requires GAIA 99.0.0" in reason and "Update GAIA" in reason
+    assert not skills["deslop"].error
+    assert not library.user_root.exists()
+
+    result = add_from_link(
+        "acme/skills", ["future", "deslop"], pin=preview.pin, manager=library
+    )
+    assert result.failed == {"future": reason}
+    assert [entry["name"] for entry in result.added] == ["deslop"]
+    assert not (library.user_root / "future").exists()
 
 
 @pytest.mark.parametrize("link", ["https://github.com/../..", "../.."])

@@ -72,6 +72,7 @@ GAIACPP_PRINT_SWITCHES: Dict[str, bool] = {
     "--no-scratchpad": False,
     "--no-step-list": False,
     "--no-vision": False,
+    "--prompt-size": True,
     "--provider": True,
     "--reasoning-budget": True,
     "--reasoning-effort": True,
@@ -79,6 +80,11 @@ GAIACPP_PRINT_SWITCHES: Dict[str, bool] = {
     "--skill-manifest": True,
     "--skill-set": True,
     "--temperature": True,
+    "--top-p": True,
+    "--top-k": True,
+    "--min-p": True,
+    "--repeat-penalty": True,
+    "--thinking": True,
     "--transcribe-model": True,
     "--vision-model": True,
     "--yolo": False,
@@ -503,6 +509,18 @@ def native_command(argv: Sequence[str]) -> Tuple[List[str], Dict[str, str]]:
         raise HarnessLaunchError(str(exc)) from exc
 
 
+def _print_update_hint(argv: Sequence[str]) -> Optional[str]:
+    """A failed help probe must not replace the engine's own usage error."""
+    from gaia.daemon.sidecars.errors import PlatformError
+    from gaia.daemon.sidecars.native_launch import print_update_hint
+
+    try:
+        return print_update_hint(argv)
+    except PlatformError as exc:
+        print(f"gaia: {exc}", file=sys.stderr)
+        return None
+
+
 def run_program(argv: Sequence[str]) -> int:
     """Run *argv* on this terminal and return its exit code."""
     command, env = native_command(argv)
@@ -579,7 +597,11 @@ def run_print(args, harness: str) -> int:
                 print(f"⏳ gaia: {busy}", file=sys.stderr, flush=True)
             else:
                 vision = vision_reader_switch(args, reached or args.base_url)
-        return run_program(print_argv(binary, args, vision))
+        argv = print_argv(binary, args, vision)
+        code = run_program(argv)
+        if code == 2 and (hint := _print_update_hint(argv)):
+            return _emit_failure(output_format, hint, code=code)
+        return code
     except KeyboardInterrupt:
         return _emit_failure(output_format, "interrupted", code=130, kind="cancelled")
     except (HarnessLaunchError, PrintModeError, ValueError) as e:
@@ -671,7 +693,10 @@ def run_chat(args) -> int:
             with Session(binary=binary, args=argv[1:]) as session:
                 session.list_tools()
             return 0
-        return run_program(argv)
+        code = run_program(argv)
+        if code == 2 and (hint := _print_update_hint(argv)):
+            print(f"❌ gaia: {hint}", file=sys.stderr)
+        return code
     except KeyboardInterrupt:
         return 130
     except (GaiacppError, HarnessLaunchError, PrintModeError, ValueError) as e:

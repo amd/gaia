@@ -147,8 +147,10 @@ The app then opens on its setup screen, which asks where chat should run:
   large downloads. The pick follows the memory that is **free right now**, not
   just the memory the PC has, and it leaves room for your other apps:
   Qwen3.5-2B-GGUF (~2 GB) on a PC with 16 GB of RAM or less; Gemma-4-E4B-it-GGUF
-  (~6 GB) on most larger PCs; or Qwen4-35B-A3B-GGUF (~37 GB, about 44 GB in all) on a
-  64 GB+ Strix Halo or a 48 GB GPU, where enough memory is free. Where Lemonade runs AMD's Loom
+  (~6 GB) on most larger PCs; or Qwen4-35B-A3B-GGUF (~37 GB, about 44 GB in all) when a PC has
+  64 GB or more of memory and its integrated GPU can use about 42 GB for models, or when there is
+  a 48 GB discrete GPU, where enough memory is free. The choice depends on usable GPU memory,
+  not the chip name. Where Lemonade runs AMD's Loom
   runtime and about 49 GB is free, such as a 128 GB Strix Halo, you can choose
   Qwen4-35B-A3B-Loom, the same model compiled for Loom and writing about 1.6 times as fast. It
   is tagged **Experimental** because it may crash mid-chat, so setup never picks it for you.
@@ -265,8 +267,17 @@ The choice is stored as `lemonade_mode` and `lemonade_base_url` in
 `~/.gaia/config.json`. Switching tells a running GAIA daemon right away. It stops
 GAIA's own server when you switch to yours, and starts it again when you switch back.
 Switching back needs GAIA's own server installed, and waits until it answers: if it
-isn't installed or won't start, the switch is refused or undone and nothing changes. Run `gaia init --gaia-lemonade` to install it and switch in one
-step.
+isn't installed or won't start, the switch is refused or undone and nothing changes.
+
+To install GAIA's server and switch in one step, run `gaia init --gaia-lemonade`.
+If `LEMONADE_BASE_URL` selects another server in this terminal, setup stops
+before saving your choices or installing anything. Clear the variable for this
+terminal and run the command again. In PowerShell, use
+`Remove-Item Env:LEMONADE_BASE_URL`. In Bash or Zsh, use `unset LEMONADE_BASE_URL`.
+
+`--plan` and `--check` use the current server. To switch before previewing or
+checking models, run `gaia init --gaia-lemonade --server-only` first. Then run
+`gaia init --plan` or `gaia init --check` separately.
 
 ### Try backends GAIA hasn't tested
 
@@ -444,7 +455,15 @@ To also remove your data, run this as your own user before you remove the packag
 ```
 
 ### Linux (AppImage)
-Delete the `.AppImage` file. Its app-grid entry hides itself once the file is gone; to remove it too, delete `~/.local/share/applications/gaia-desktop.desktop` and `~/.local/share/icons/hicolor/256x256/apps/gaia-desktop.png`. To also remove your data, delete `~/.gaia/`.
+If you want to remove your data too, close the app and use the copy of GAIA
+created on first launch. Look in `~/.gaia/app-core/` for the folder matching your
+version. Run `~/.gaia/app-core/<version>/gaia uninstall --purge --dry-run` with
+that folder name in place of `<version>`. Review the list and follow the cleanup
+instructions below before removing the app.
+
+Delete the `.AppImage` file. Its app-grid entry hides itself once the file is
+gone. To remove the entry too, delete `~/.local/share/applications/gaia-desktop.desktop`
+and `~/.local/share/icons/hicolor/256x256/apps/gaia-desktop.png`.
 
 ### Tiered cleanup with `gaia uninstall`
 
@@ -454,9 +473,31 @@ gaia uninstall --purge --dry-run            # Preview the purge tier without del
 gaia uninstall --venv                       # Just the Python env
 gaia uninstall --purge                      # Venv + chats, documents, memory, sessions, undo snapshots, config, agents, saved keys + installer leftovers
 gaia uninstall --purge --purge-lemonade     # Also remove a system-wide Lemonade Server
-gaia uninstall --purge --purge-models       # Also remove downloaded Lemonade models
-gaia uninstall --purge --purge-hf-cache     # Also remove ~/.cache/huggingface/
+gaia uninstall --purge --purge-models --dry-run  # Preview removal of the old Lemonade cache
 ```
+
+To free space used by a model, open **Settings → Models → Model provider → Manage
+downloads and disk space** before uninstalling. Choose **Remove** next to the
+model and confirm. Check whether other apps also use that download.
+
+`--purge-models` covers only the old Lemonade cache. Recent versions store
+downloads in a shared Hugging Face folder or the folder chosen during setup.
+The separate `--purge-hf-cache` option removes the entire Hugging Face hub
+cache, including datasets, Spaces and models used by other apps. Neither
+option selects a separate folder just because you chose it during setup.
+If `HF_HUB_CACHE` or `HF_HOME` points at a folder that holds anything besides a
+Hugging Face cache, GAIA names the variable and stops before removing anything.
+
+If the selected caches have no downloads but GAIA finds models elsewhere,
+it lists the folder and stops before removing anything. You can remove
+individual models first or omit both model cleanup options to keep the
+downloads. Leftover lock files alone do not count as downloads.
+
+Preview with `gaia uninstall --purge --dry-run`. If a shared folder overlaps
+data marked for removal, move the downloads you want to keep before trying
+again. GAIA also stops if it cannot read your model folder setting. Check the
+permissions on the file or folder it names. For a damaged settings file,
+`gaia repair settings` sets it aside and starts with default settings.
 
 ## Where things live
 

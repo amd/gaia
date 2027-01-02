@@ -30,13 +30,10 @@ from typing import Any, Dict, Optional
 
 from gaia.agents.tools.connect_card import AGENT_UI, agent_surface
 from gaia.agents.tools.path_access import image_file_error, read_access_error
-from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME
 from gaia.llm.vlm_client import VisionModelMissingError
 from gaia.logger import get_logger
 
 logger = get_logger(__name__)
-
-DEFAULT_VLM_MODEL = DEFAULT_MODEL_NAME
 
 #: Put on a call that found no vision model, so the model stops instead of reading the pixels with code.
 VISION_MISSING_HINT = (
@@ -96,7 +93,7 @@ class VLMToolsMixin:
     - answer_question_about_image: Answer specific questions about an image
 
     Attributes:
-        vlm_model: VLM model to use (default: Gemma-4-E4B-it-GGUF)
+        vlm_model: VLM model to use, or None when reading images is off
         vlm_client: VLMClient instance for API calls
     """
 
@@ -106,7 +103,7 @@ class VLMToolsMixin:
 
     def init_vlm(
         self,
-        model: Optional[str] = DEFAULT_VLM_MODEL,
+        model: Optional[str] = "",
         base_url: Optional[str] = None,
     ) -> None:
         """
@@ -116,16 +113,20 @@ class VLMToolsMixin:
         No need to call register_vlm_tools() separately.
 
         Args:
-            model: VLM model to use for image analysis; None when reading
+            model: VLM model to use for image analysis. Empty (the default)
+                picks the one GAIA reads images with on this PC; None when reading
                 images is off (an NPU chat model that reads no images), so the tools say so
             base_url: Lemonade Server base URL (default: LEMONADE_BASE_URL,
                 else GAIA's own Lemonade)
 
         Example:
-            self.init_vlm()  # Use default Gemma-4-E4B
+            self.init_vlm()  # Use the model GAIA reads images with
         """
+        from gaia.llm.lemonade_client import resolve_local_vision_model
         from gaia.llm.vlm_client import VLMClient
 
+        if model == "":
+            model = resolve_local_vision_model(getattr(self, "model_id", None))
         self.vlm_model = model
         self.vlm_base_url = base_url
         self.vlm_client = (

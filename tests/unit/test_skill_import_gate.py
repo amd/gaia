@@ -104,6 +104,25 @@ def run(manager, monkeypatch, capsys):
 # ---------------------------------------------------------------------------
 
 
+def test_import_checks_the_minimum_before_replacing_a_local_copy(
+    tmp_path, manager, run
+):
+    directory = _skill_dir(tmp_path, tier="experimental")
+    assert run(str(directory))[0] == 0
+    installed = manager.user_root / "notes" / "SKILL.md"
+    before = installed.read_bytes()
+    source = directory / "SKILL.md"
+    source.write_text(
+        source.read_text("utf-8").replace(
+            "  gaia:", "  gaia:\n    min_gaia_version: 99.0.0"
+        ),
+        "utf-8",
+    )
+    rc, _, error = run(str(directory), "--force")
+    assert rc != 0 and "Update GAIA first" in error
+    assert installed.read_bytes() == before
+
+
 @pytest.mark.parametrize("url", ["http://example.com/s.zip", "HTTP://example.com/s"])
 def test_plain_http_url_is_refused_before_any_fetch(run, monkeypatch, url):
     import requests
@@ -190,6 +209,54 @@ def test_import_without_consent_through_the_api_is_refused(tmp_path, manager):
     source = _skill_dir(tmp_path / "src", with_tools=True)
     with pytest.raises(SkillInstallError, match="--allow-experimental"):
         import_bundle(source, origin=str(source), manager=manager)
+
+
+def test_scripts_only_refusal_reports_scripts_in_cli_and_app_messages(
+    run, tmp_path, manager
+):
+    source = _skill_dir(tmp_path / "src", name="scripted")
+    (source / "scripts").mkdir()
+    (source / "scripts" / "run.py").write_text("print('hi')\n", encoding="utf-8")
+
+    rc, _, err = run(str(source))
+    assert rc == skills_cli.EXIT_INVALID
+    assert "scripts/" in err
+    assert "--allow-experimental" in err
+    assert "ships no code" not in err
+    assert "instruction-only" not in err
+
+    with pytest.raises(SkillInstallError) as exc_info:
+        import_bundle(source, origin=str(source), manager=manager)
+    app_msg = exc_info.value.app_message
+    assert "scripts/" in app_msg
+    assert "ships no code" not in app_msg
+    assert "instruction-only" not in app_msg
+    assert "--allow-experimental" not in app_msg
+
+
+def test_undeclared_tools_file_refusal_reports_tools_py(tmp_path, manager):
+    source = _skill_dir(tmp_path / "src", name="undeclared")
+    (source / "tools.py").write_text(_TOOLS, encoding="utf-8")
+
+    with pytest.raises(SkillInstallError) as exc_info:
+        import_bundle(source, origin=str(source), manager=manager)
+    for message in (str(exc_info.value), exc_info.value.app_message):
+        assert "tools.py" in message
+        assert "ships no code" not in message
+        assert "instruction-only" not in message
+
+
+def test_declared_tools_and_scripts_refusal_reports_both(tmp_path, manager):
+    source = _skill_dir(tmp_path / "src", name="both", with_tools=True)
+    (source / "scripts").mkdir()
+    (source / "scripts" / "run.py").write_text("print('hi')\n", encoding="utf-8")
+
+    with pytest.raises(SkillInstallError) as exc_info:
+        import_bundle(source, origin=str(source), manager=manager)
+    for message in (str(exc_info.value), exc_info.value.app_message):
+        assert "tools.py" in message
+        assert "scripts/" in message
+        assert "ships no code" not in message
 
 
 def test_instruction_only_import_needs_no_opt_in(run, tmp_path, manager):

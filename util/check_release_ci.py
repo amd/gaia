@@ -127,6 +127,12 @@ RC_REPORTED = (
         ),
         events=UNIT_RC_EVENTS,
     ),
+    # Its own row: a push to main skips this job.
+    Check(
+        "test_unit.yml",
+        jobs=("Unit Tests (Linux, py3.13)",),
+        events=UNIT_FULL_SUITE_EVENTS,
+    ),
     Check("test_gaia_cli_linux.yml"),
     Check("release_train_dryrun.yml", remedy_args="-f rc_tag={tag}", why=_DRY_RUN_WHY),
     Check("test_npu_agent_chat.yml", jobs=(_NPU_WINDOWS,), why=_NPU_WHY),

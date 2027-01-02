@@ -58,16 +58,18 @@ func (c contextMeter) percent() int {
 	return min(max(c.used()*100/capacity, 0), 100)
 }
 
-// takeContextUsage records a report, and warns when more turns are at risk.
+// takeContextUsage records a report, and warns when more turns are at risk. An
+// agent can report twice in a turn, so a warning still waiting is kept.
 func (m *ChatModel) takeContextUsage(r event.CanonicalContextUsageEvent) {
 	m.ctxMeter.report = r
 	m.ctxMeter.known = true
 	m.ctxMeter.failure = ""
+	n, waiting := len(r.AtRisk), m.ctxMeter.warning != ""
 	m.ctxMeter.warning = ""
-	if n := len(r.AtRisk); n > m.ctxMeter.atRisk {
+	if n > m.ctxMeter.atRisk || (waiting && n > 0) {
 		m.ctxMeter.warning = atRiskWarning(r.AtRisk)
 	}
-	m.ctxMeter.atRisk = len(r.AtRisk)
+	m.ctxMeter.atRisk = n
 }
 
 // takeFinalContext reads the measurement an HTTP agent sends on its final.
@@ -128,7 +130,7 @@ func (m ChatModel) contextBreakdown() string {
 				"from the provider for an online model, from Lemonade for a local one. " +
 				"Another local model server doesn't send a count GAIA can use."
 		}
-		return "No context report yet. It arrives with the agent's first answer."
+		return "No context report yet. It arrives during the agent's first turn."
 	}
 	r := c.report
 	rows := [][2]string{

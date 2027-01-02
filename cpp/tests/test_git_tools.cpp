@@ -256,7 +256,7 @@ TEST(GitToolsTest, AFailureWithoutTheWordFatalIsStillAnError) {
 }
 
 TEST(GitToolsTest, ShowRefusesACommittedCredentialFile) {
-    for (const char* ref : {"HEAD:.env", "HEAD:config/id_rsa", "main:deploy.pem"}) {
+    for (const char* ref : {"HEAD:.env", "HEAD:config/id_rsa", "main:deploy.pem", "HEAD:kubeconfig", "HEAD:ci/credentials"}) {
         json result = GitTools::gitShow().callback({{"ref", ref}});
         ASSERT_TRUE(result.contains("error")) << ref;
         EXPECT_NE(result["error"].get<std::string>().find("credentials"), std::string::npos) << result.dump();

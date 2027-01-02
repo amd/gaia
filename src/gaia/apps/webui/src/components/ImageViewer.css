@@ -78,12 +78,6 @@
 .image-viewer-prev { inset-inline-start: 16px; }
 .image-viewer-next { inset-inline-end: 16px; }
 
-/* Previous and next point the way the page reads. */
-[dir="rtl"] .image-viewer-prev svg,
-[dir="rtl"] .image-viewer-next svg {
-    transform: scaleX(-1);
-}
-
 .image-viewer-caption {
     max-inline-size: 100%;
     padding-block: 4px;

@@ -113,6 +113,30 @@ def test_an_audit_with_no_rotation_history_is_not_a_failure(health, tmp_path, ca
     assert out == {"failed": "false", "new": "false"}
 
 
+def test_cutoff_run_with_synthesis_is_reported_as_filed_not_missing(
+    health, tmp_path, capsys
+):
+    histories = {
+        CODE: [
+            {
+                **_run(4, "failure", run_id=99),
+                "jobs": [
+                    {"name": "audit (docs, normal)", "conclusion": "failure"},
+                    {"name": "synthesize", "conclusion": "success"},
+                ],
+            }
+        ]
+    }
+    out, body = _check(health, tmp_path, histories, capsys)
+    assert out == {"failed": "true", "new": "true"}
+    assert "cut off" in body.lower()
+    assert (
+        "findings were filed" in body.lower()
+        or "synthesis filed findings" in body.lower()
+    )
+    assert "never filed" not in body.lower()
+
+
 def test_the_rotation_reports_and_resolves_the_one_key():
     steps = yaml.safe_load(ROTATION_WORKFLOW.read_text(encoding="utf-8"))["jobs"][
         "dispatch"

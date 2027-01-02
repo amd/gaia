@@ -71,6 +71,8 @@ const FINDS: Case[] = [
     ['num ctx', 'settings.ctx.label', 2],
     ['ctx', 'settings.ctx.label', 2],
     ['reasoning', 'settings.think.label', 1],
+    ['temperature', 'settings.sampling.temperature', 1],
+    ['repeat penalty', 'settings.sampling.temperature', 1],
     ['vram', 'gpu.settingsTitle', 1],
     ['video memory', 'gpu.settingsTitle', 1],
     ['gguf', 'settings.custom.title', 1],

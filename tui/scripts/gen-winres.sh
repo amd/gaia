@@ -54,7 +54,7 @@ cd "${TUI_DIR}"
 : "${ICON:=../src/gaia/img/gaia.ico}"
 if [ ! -f "${ICON}" ]; then
   echo "gen-winres.sh: icon not found at '${ICON}' (resolved from ${TUI_DIR}). The" \
-       "GAIA robot icon lives at src/gaia/img/gaia.ico in the repo root; pass" \
+       "GAIA logo lives at src/gaia/img/gaia.ico in the repo root; pass" \
        "--icon if you are building from a tree that does not have it." >&2
   exit 1
 fi

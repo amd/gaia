@@ -65,6 +65,7 @@ from gaia.agents.tools.text_files import (
     text_encoding,
 )
 from gaia.agents.tools.workspace_paths import _resolve_target, _workspace_default
+from gaia.canonical_path import is_off_this_pc
 from gaia.credential_shapes import holds_credentials
 from gaia.filesystem.name_match import fold_name, strip_accents
 from gaia.logger import get_logger
@@ -453,14 +454,48 @@ def _parse_date_value(value: str):
     return None
 
 
-def _read_cell_date(value):
+#: "10.02.2026", "3/2/26": the day or the month comes first.
+_NUMERIC_DATE_RE = re.compile(
+    r"(?P<a>[0-2]?\d|3[01])(?P<sep>[./-])(?P<b>[0-2]?\d|3[01])(?P=sep)"
+    r"(?:\d{4}|\d{2})(?!\d)"
+)
+
+
+def _numeric_date_order(values) -> Optional[str]:
+    """How to read numeric dates such as "10.02.2026", if present.
+
+    A part from 13 to 31 can only be the day. Without one, dotted dates are day-first
+    and the others month-first.
+    """
+    order = None
+    for value in values:
+        match = (
+            _NUMERIC_DATE_RE.match(value.strip()) if isinstance(value, str) else None
+        )
+        if match is None:
+            continue
+        # An unreadable date must not move other rows into a different month.
+        # Only parse cells that could change the column's order.
+        if int(match["b"]) > 12:
+            if _read_cell_date(value) is not None:
+                return "month-first"
+        elif order != "day-first" and (int(match["a"]) > 12 or match["sep"] == "."):
+            if _read_cell_date(value, day_first=True) is not None:
+                order = "day-first"
+        elif order is None and _read_cell_date(value) is not None:
+            order = "month-first"
+    return order
+
+
+def _read_cell_date(value, day_first=False):
     """Read a data cell as (("YYYY-MM", "YYYY-MM"), day), or None.
 
     The span is inclusive: a quarter, year or month cell ('2025-Q1', '2025')
     spans its whole period; any other date dateutil can read spans its one
     month. ``day`` is the datetime when the cell names a day, else None.
     Quarter-looking text no pattern reads ('Q1', 'Q3 FY25') is None:
-    dateutil would file it under a made-up month.
+    dateutil would file it under a made-up month. ``day_first`` is the
+    column's order (``_numeric_date_order``).
     """
     if isinstance(value, datetime):
         ym = value.strftime("%Y-%m")
@@ -477,16 +512,21 @@ def _read_cell_date(value):
     from dateutil import parser as date_parser
 
     try:
-        dt = date_parser.parse(text, fuzzy=True)
+        # dateutil's dayfirst also swaps ISO dates, so only numeric ones get it.
+        dt = date_parser.parse(
+            text,
+            fuzzy=True,
+            dayfirst=day_first and _NUMERIC_DATE_RE.match(text) is not None,
+        )
     except (ValueError, TypeError, OverflowError):
         return None
     ym = dt.strftime("%Y-%m")
     return (ym, ym), dt
 
 
-def _cell_month_span(value):
+def _cell_month_span(value, day_first=False):
     """The inclusive ("YYYY-MM", "YYYY-MM") span a data cell is dated in, or None."""
-    cell = _read_cell_date(value)
+    cell = _read_cell_date(value, day_first)
     return None if cell is None else cell[0]
 
 
@@ -507,14 +547,14 @@ def parse_date_range(date_range: str):
     return first[0], last[1]
 
 
-def _cell_period(value):
+def _cell_period(value, day_first=False):
     """The breakdown period of a data cell, or None if it can't be placed.
 
     ("month", "YYYY-MM", day-or-None) for a month or date, and
     ("quarter", "YYYY-Qn", None) for a calendar quarter. A year cell spans
     no single month or quarter, so it is None too.
     """
-    cell = _read_cell_date(value)
+    cell = _read_cell_date(value, day_first)
     if cell is None:
         return None
     (first, last), day = cell
@@ -578,7 +618,8 @@ class FileSearchToolsMixin:
         """
         scope = Path(directory).expanduser()
         if scope.is_absolute():
-            return scope.resolve(), None
+            # The read check that follows refuses it by its spelling.
+            return (scope if is_off_this_pc(scope) else scope.resolve()), None
         workspace = self._search_roots()
         matched = next(
             (
@@ -2651,6 +2692,7 @@ def _per_group_totals(
     groupable: List[str],
     numeric: List[str],
     summary: Dict[str, Any],
+    decimal_comma: set,
 ) -> tuple[Dict[str, Any], List[str]]:
     """Sum the numeric columns per value of each column that fits the size limit.
 
@@ -2669,7 +2711,7 @@ def _per_group_totals(
             key = _group_label(row.get(col))
             group = sums.setdefault(key, {})
             for name in numeric:
-                value = _read_number(row.get(name))
+                value = _read_number(row.get(name), name in decimal_comma)
                 if value is not None:
                     group[name] = group.get(name, 0.0) + value
         # File redaction covers values, not dictionary keys. Use explicit grouping
@@ -2689,7 +2731,128 @@ def _per_group_totals(
     return totals, left_out
 
 
-def _infer_column_type(values: list) -> str:
+#: Only a decimal comma explains these: "12,50", "1.234,50", "1.234.567".
+#: Four groups of up to 255 are an IP address, not thousands.
+_COMMA_DECIMAL_RE = re.compile(
+    r"\d{1,3}(?:[.\s]\d{3})+,\d+"
+    r"|(?!(?:[0-2]?\d?\d\.){3}[0-2]?\d?\d$)\d{1,3}(?:\.\d{3}){2,}"
+    r"|0+,\d+|\d*,\d{1,2}|\d*,\d{4,}|\d{4,},\d+"
+)
+#: Decimal points with Western or Indian grouping, e.g. "1,234,567" or "12,34,567".
+#: Excel's "#,##0.##" writes whole amounts with a bare point, "1,234.".
+_POINT_DECIMAL_RE = re.compile(
+    r"\d{1,3}(?:,\d{3})+\.\d*"
+    r"|\d{1,3}(?:,\d{3}){2,}"
+    r"|\d{1,2}(?:,\d{2})+,\d{3}(?:\.\d*)?"
+    r"|0+\.\d+|\d*\.\d{1,2}|\d*\.\d{4,}|\d{4,}\.\d+"
+)
+#: "12,5" is a decimal comma, or a slip in a column of "45,000" thousands.
+_WEAK_COMMA_DECIMAL_RE = re.compile(r"[1-9]\d{0,2},(?:\d{1,2}|\d{4,})")
+_COMMA_THOUSANDS_RE = re.compile(r"\d{1,3},\d{3}")
+#: "1.234" is 1.234 with a decimal point and 1234 with a decimal comma.
+_EITHER_DECIMAL_RE = re.compile(r"[1-9]\d{0,2}\.\d{3}")
+_COMMA_NUMBER_RE = re.compile(r"(?:\d{1,3}(?:[.\s]\d{3})+|\d*)(?:,\d+)?")
+
+
+def _without_currency(val) -> str:
+    return str(val).replace("$", "").replace("£", "").replace("€", "").strip()
+
+
+def _unsigned(text: str) -> str:
+    return text.strip("()+- ")
+
+
+def _decimal_style(values: list) -> Optional[str]:
+    """How a column writes decimals: "comma", "point", "mixed" or "unclear".
+
+    "unclear" means "1.234" and nothing that settles it. None means no cell
+    depends on the style. Workbook numbers are not text, so they say nothing.
+    """
+    comma = proven_comma = point = thousands = either = False
+    for val in values:
+        if not isinstance(val, str) or not ("," in val or "." in val):
+            continue
+        digits = _unsigned(_without_currency(val))
+        if _COMMA_DECIMAL_RE.fullmatch(digits):
+            comma = True
+            if not _WEAK_COMMA_DECIMAL_RE.fullmatch(digits):
+                proven_comma = True
+        elif _POINT_DECIMAL_RE.fullmatch(digits):
+            point = True
+        elif _COMMA_THOUSANDS_RE.fullmatch(digits):
+            thousands = True
+        elif _EITHER_DECIMAL_RE.fullmatch(digits):
+            either = True
+    if comma and (point or (thousands and not proven_comma)):
+        return "mixed"
+    if comma:
+        return "comma"
+    if point:
+        return "point"
+    return "unclear" if either else None
+
+
+def _decimal_note(styles: Dict[str, Optional[str]]) -> Optional[str]:
+    """Which decimal style was used, for the columns where it isn't obvious."""
+    notes = []
+    for style, text in (
+        ("comma", "read with a decimal comma, so '1.234,50' is 1234.50"),
+        (
+            "mixed",
+            "mixed decimal commas and decimal points. Each cell was read by its own "
+            "style, and ones that fit both ('1.234', '1,234') with a decimal point. "
+            "Tell the user to check them",
+        ),
+        (
+            "unclear",
+            "read with a decimal point, so '1.234' is 1.234. Nothing in the column "
+            "rules out 1234. Tell the user which reading was used",
+        ),
+    ):
+        names = [name for name, found in styles.items() if found == style]
+        if names:
+            listed = ", ".join(repr(name[:60]) for name in names[:5])
+            if len(names) > 5:
+                listed += f" and {len(names) - 5} more"
+            notes.append(f"{listed}: {text}.")
+    return " ".join(notes) or None
+
+
+def _plain_number(val, decimal_comma: bool) -> str:
+    """A cell's text without currency or thousands separators, for ``float``."""
+    text = _without_currency(val)
+    if not isinstance(val, str):
+        return text
+    digits = _unsigned(text)
+    if _POINT_DECIMAL_RE.fullmatch(digits):
+        return text.replace(",", "")
+    if decimal_comma or _COMMA_DECIMAL_RE.fullmatch(digits):
+        if _COMMA_NUMBER_RE.fullmatch(digits):
+            return re.sub(r"[.\s]", "", text).replace(",", ".")
+    elif _COMMA_THOUSANDS_RE.fullmatch(digits):
+        return text.replace(",", "")
+    # Preserve malformed separators so float rejects the cell ("1,2,3" is not 123).
+    return text
+
+
+# Require a whole date or period. Separators also occur in item codes and paths.
+_TABLE_MONTH = (
+    r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|"
+    r"aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+)
+_TABLE_DATE_RE = re.compile(
+    r"(?:\d{4}[-/]\d{1,2}|\d{1,2}[-/]\d{4}"
+    r"|(?:\d{4}|\d{2})(?P<ymd>[-./])\d{1,2}(?P=ymd)\d{1,2}"
+    r"|\d{1,2}(?P<dmy>[-./])\d{1,2}(?P=dmy)(?:\d{2}|\d{4})"
+    rf"|(?:\d{{1,2}}[-./ ])?{_TABLE_MONTH}[-./ ](?:\d{{2}}|\d{{4}})"
+    rf"|{_TABLE_MONTH}[-./ ]\d{{1,2}},?[-./ ](?:\d{{2}}|\d{{4}})"
+    rf"|\d{{4}}[-./ ]{_TABLE_MONTH}(?:[-./ ]\d{{1,2}})?)"
+    r"(?:[ T]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?: ?[ap]m|Z|[+-]\d{2}:?\d{2})?)?",
+    re.I,
+)
+
+
+def _infer_column_type(values: list, decimal_comma: bool = False) -> str:
     """Infer the data type of a column from its values."""
     numeric_count = 0
     date_count = 0
@@ -2705,14 +2868,7 @@ def _infer_column_type(values: list) -> str:
         total += 1
         # Check numeric
         try:
-            cleaned = (
-                str(val)
-                .replace(",", "")
-                .replace("$", "")
-                .replace("£", "")
-                .replace("€", "")
-                .strip()
-            )
+            cleaned = _plain_number(val, decimal_comma)
             if cleaned.startswith("(") and cleaned.endswith(")"):
                 cleaned = cleaned[1:-1]  # Handle accounting negatives
             float(cleaned)
@@ -2720,9 +2876,10 @@ def _infer_column_type(values: list) -> str:
             continue
         except (ValueError, TypeError):
             pass
-        # Check date-like
         val_str = str(val).strip()
-        if any(sep in val_str for sep in ["/", "-"]) and len(val_str) >= 6:
+        if _TABLE_DATE_RE.fullmatch(val_str) or (
+            "q" in val_str.lower() and _parse_date_value(val_str)
+        ):
             date_count += 1
 
     if total == 0:
@@ -2734,21 +2891,15 @@ def _infer_column_type(values: list) -> str:
     return "text"
 
 
-def _read_number(val) -> Optional[float]:
+def _read_number(val, decimal_comma: bool = False) -> Optional[float]:
     """A cell as a float, or None when it holds no number ("N/A", "NaN", "").
 
-    Handles currency symbols and accounting format.
+    Handles currency symbols and accounting format. ``decimal_comma`` is the
+    column's style (``_decimal_style``).
     """
     if val is None:
         return None
-    cleaned = (
-        str(val)
-        .replace(",", "")
-        .replace("$", "")
-        .replace("£", "")
-        .replace("€", "")
-        .strip()
-    )
+    cleaned = _plain_number(val, decimal_comma)
     negative = False
     if cleaned.startswith("(") and cleaned.endswith(")"):
         cleaned = cleaned[1:-1]
@@ -2877,6 +3028,40 @@ def analyze_tabular_file(
             "message": "File is empty or contains only headers.",
         }
 
+    # Judged on the whole file, so a date_range can't change how a cell reads.
+    decimal_styles = {
+        col: _decimal_style([row.get(col) for row in rows]) for col in all_columns
+    }
+    decimal_comma = {col for col, style in decimal_styles.items() if style == "comma"}
+    all_rows = rows
+
+    def _number(row: Dict[str, Any], col: str) -> Optional[float]:
+        return _read_number(row.get(col), col in decimal_comma)
+
+    def _filled(value: Any) -> bool:
+        return value is not None and str(value).strip() != ""
+
+    date_orders: Dict[str, str] = {}
+
+    def _day_first(col: str) -> bool:
+        if col not in date_orders:
+            order = _numeric_date_order(row.get(col) for row in all_rows)
+            if order:
+                date_orders[col] = order
+        return date_orders.get(col) == "day-first"
+
+    # Match the German names as words, so Datumsformat (date format) and
+    # Betragsart (amount type) cannot displace the actual date and amount. Only
+    # without an English match: a survey's "Datum" is a map reference.
+    datum = re.compile(r"\bdatum\b", re.I)
+    betrag = re.compile(r"\bbetrag\b", re.I)
+
+    def _find_columns(keywords: set, alias: Optional[re.Pattern] = None) -> List[str]:
+        found = [c for c in all_columns if any(kw in c.lower() for kw in keywords)]
+        if not found and alias:
+            found = [c for c in all_columns if alias.search(c)]
+        return found
+
     # --- Date range filtering ---
     if date_range:
         parsed_range = parse_date_range(date_range)
@@ -2893,29 +3078,16 @@ def analyze_tabular_file(
         start_ym, end_ym = parsed_range
 
         # Find a date column
-        date_col_candidates = [
-            c
-            for c in all_columns
-            if any(
-                kw in c.lower()
-                for kw in (
-                    "date",
-                    "time",
-                    "posted",
-                    "period",
-                    "month",
-                    "year",
-                    "quarter",
-                )
-            )
-        ]
+        date_col_candidates = _find_columns(
+            {"date", "time", "posted", "period", "month", "year", "quarter"}, datum
+        )
         if not date_col_candidates:
             return {
                 "status": "error",
                 "error": (
                     f"date_range {date_range!r} given, but no date "
                     "column was found (looked for a column name "
-                    "containing date/time/posted/period/month/year/"
+                    "containing date/datum/time/posted/period/month/year/"
                     f"quarter). Available columns: {', '.join(all_columns)}"
                 ),
                 "has_errors": True,
@@ -2925,12 +3097,13 @@ def analyze_tabular_file(
 
         filtered = []
         unreadable = []
+        filter_day_first = _day_first(date_col_filter)
         dated = 0
         for row in rows:
             dv = row.get(date_col_filter)
             if dv is None or str(dv).strip() == "":
                 continue
-            span = _cell_month_span(dv)
+            span = _cell_month_span(dv, filter_day_first)
             if span is None:
                 unreadable.append(str(dv))
                 continue
@@ -2963,6 +3136,7 @@ def analyze_tabular_file(
                 "date_filter_applied": date_range,
                 "date_filter_parsed": {"start": start_ym, "end": end_ym},
                 "date_column": date_col_filter,
+                **({"numeric_date_order": date_orders} if date_orders else {}),
                 **({"date_rows_unreadable": len(unreadable)} if unreadable else {}),
                 "message": (
                     f"No rows in column '{date_col_filter}' fall "
@@ -3017,8 +3191,13 @@ def analyze_tabular_file(
     column_types = {}
     for col in all_columns:
         col_values = [row.get(col) for row in rows]
-        column_types[col] = _infer_column_type(col_values)
+        column_types[col] = _infer_column_type(col_values, col in decimal_comma)
     result["column_types"] = column_types
+    decimal_note = _decimal_note(
+        {c: decimal_styles[c] for c in focus_columns if column_types[c] == "numeric"}
+    )
+    if decimal_note:
+        result["decimal_note"] = decimal_note
 
     # --- Summary analysis ---
     if analysis_type in ("summary", "full"):
@@ -3030,10 +3209,12 @@ def analyze_tabular_file(
             col_summary: Dict[str, Any] = {"type": col_type}
 
             if col_type == "numeric":
-                filled = [
-                    v for v in col_values if v is not None and str(v).strip() != ""
+                filled = [v for v in col_values if _filled(v)]
+                numeric_vals = [
+                    n
+                    for n in (_read_number(v, col in decimal_comma) for v in filled)
+                    if n is not None
                 ]
-                numeric_vals = [n for n in map(_read_number, filled) if n is not None]
                 if len(numeric_vals) < len(filled):
                     col_summary["cells_without_number"] = len(filled) - len(
                         numeric_vals
@@ -3085,7 +3266,9 @@ def analyze_tabular_file(
         numeric = [col for col, info in summary.items() if info["type"] == "numeric"]
         if groupable and numeric and not group_by:
             # Models read the overall sum as the answer to "which X has the most".
-            totals, left_out = _per_group_totals(rows, groupable, numeric, summary)
+            totals, left_out = _per_group_totals(
+                rows, groupable, numeric, summary, decimal_comma
+            )
             if totals:
                 result["per_group_totals"] = totals
             if left_out:
@@ -3143,18 +3326,8 @@ def analyze_tabular_file(
             "particulars",
         }
 
-        def _find_columns(keywords: set) -> List[str]:
-            found = []
-            for col in all_columns:
-                col_lower = col.lower()
-                for kw in keywords:
-                    if kw in col_lower:
-                        found.append(col)
-                        break
-            return found
-
-        amount_cols = _find_columns(amount_keywords)
-        date_cols = _find_columns(date_keywords)
+        amount_cols = _find_columns(amount_keywords, betrag)
+        date_cols = _find_columns(date_keywords, datum)
         desc_cols = _find_columns(desc_keywords)
 
         # Also consider numeric columns as potential amount columns
@@ -3171,10 +3344,16 @@ def analyze_tabular_file(
             # Use the first amount column for primary analysis
             primary_amount_col = amount_cols[0]
             amounts = []
+            missing_by_column = {}
+            missing_amounts = 0
             for row in rows:
-                amount = _read_number(row.get(primary_amount_col))
+                amount = _number(row, primary_amount_col)
                 if amount is not None:
                     amounts.append(amount)
+                elif _filled(row.get(primary_amount_col)):
+                    missing_amounts += 1
+            if missing_amounts:
+                missing_by_column[primary_amount_col] = missing_amounts
 
             debits = [a for a in amounts if a < 0]
             credits = [a for a in amounts if a > 0]
@@ -3219,10 +3398,15 @@ def analyze_tabular_file(
 
                 def _absolute_total(column: str) -> Optional[float]:
                     total = None
+                    missing = 0
                     for row in rows:
-                        value = _read_number(row.get(column))
+                        value = _number(row, column)
                         if value is not None:
                             total = (total or 0.0) + abs(value)
+                        elif _filled(row.get(column)):
+                            missing += 1
+                    if missing:
+                        missing_by_column[column] = missing
                     return _round_total(total)
 
                 spending["separate_columns_detected"] = True
@@ -3230,6 +3414,11 @@ def analyze_tabular_file(
                 spending["credit_column"] = credit_col
                 spending["total_debits"] = _absolute_total(debit_col)
                 spending["total_credits"] = _absolute_total(credit_col)
+
+            if missing_by_column:
+                # A separate debit or credit column may also be the primary one.
+                spending["cells_without_number"] = sum(missing_by_column.values())
+                spending["cells_without_number_by_column"] = missing_by_column
 
             # Group by category/merchant
             if desc_cols:
@@ -3239,7 +3428,7 @@ def analyze_tabular_file(
                     desc = str(row.get(primary_desc_col, "")).strip()
                     if not desc:
                         desc = "Unknown"
-                    amount_val = _read_number(row.get(primary_amount_col))
+                    amount_val = _number(row, primary_amount_col)
                     if amount_val is not None and amount_val < 0:
                         # Accumulate spending (as positive values)
                         category_spending[desc] = category_spending.get(desc, 0) + abs(
@@ -3261,6 +3450,7 @@ def analyze_tabular_file(
             # Monthly breakdown if dates detected
             if date_cols:
                 primary_date_col = date_cols[0]
+                spending_day_first = _day_first(primary_date_col)
                 monthly_totals: Dict[str, Optional[float]] = {}
                 monthly_spending: Dict[str, float] = {}
                 monthly_income: Dict[str, float] = {}
@@ -3271,11 +3461,11 @@ def analyze_tabular_file(
 
                 for row in rows:
                     date_val = row.get(primary_date_col)
-                    amount_val = _read_number(row.get(primary_amount_col))
+                    amount_val = _number(row, primary_amount_col)
                     period = (
                         None
                         if date_val is None or str(date_val).strip() == ""
-                        else _cell_period(date_val)
+                        else _cell_period(date_val, spending_day_first)
                     )
                     if period is None:
                         unplaced += 1
@@ -3360,18 +3550,8 @@ def analyze_tabular_file(
             "payment",
         }
 
-        def _find_cols(keywords: set) -> List[str]:
-            found = []
-            for col in all_columns:
-                cl = col.lower()
-                for kw in keywords:
-                    if kw in cl:
-                        found.append(col)
-                        break
-            return found
-
-        trend_date_cols = _find_cols(date_keywords_t)
-        trend_amount_cols = _find_cols(amount_keywords_t)
+        trend_date_cols = _find_columns(date_keywords_t, datum)
+        trend_amount_cols = _find_columns(amount_keywords_t, betrag)
 
         if not trend_amount_cols:
             trend_amount_cols = [
@@ -3381,19 +3561,23 @@ def analyze_tabular_file(
         if trend_date_cols and trend_amount_cols:
             date_col = trend_date_cols[0]
             amount_col = trend_amount_cols[0]
+            trend_day_first = _day_first(date_col)
 
             monthly_data: Dict[str, List[float]] = {}
             weekly_data: Dict[str, List[float]] = {}
             quarterly_data: Dict[str, List[float]] = {}
             trend_unplaced = 0
+            missing_amounts = 0
 
             for row in rows:
                 date_val = row.get(date_col)
-                amount_val = _read_number(row.get(amount_col))
+                amount_val = _number(row, amount_col)
+                if amount_val is None and _filled(row.get(amount_col)):
+                    missing_amounts += 1
                 period = (
                     None
                     if date_val is None or str(date_val).strip() == ""
-                    else _cell_period(date_val)
+                    else _cell_period(date_val, trend_day_first)
                 )
                 if period is None:
                     trend_unplaced += 1
@@ -3456,6 +3640,8 @@ def analyze_tabular_file(
                 ]
             if trend_unplaced:
                 trends["date_rows_unplaced"] = trend_unplaced
+            if missing_amounts:
+                trends["cells_without_number"] = missing_amounts
 
             trends["date_column"] = date_col
             trends["amount_column"] = amount_col
@@ -3493,7 +3679,7 @@ def analyze_tabular_file(
                     group_counts[key] = 0
                 group_counts[key] += 1
                 for c in numeric_agg_cols:
-                    value = _read_number(row.get(c))
+                    value = _number(row, c)
                     if value is not None:
                         group_sums[key][c] = group_sums[key].get(c, 0.0) + value
             # Sort by the most "revenue-like" numeric column first.
@@ -3536,6 +3722,8 @@ def analyze_tabular_file(
             if group_by_result and sort_col and sort_col in sorted_groups[0][1]:
                 result["top_1"] = group_by_result[0]
 
+    if date_orders:
+        result["numeric_date_order"] = date_orders
     if "sample_rows" in result:
         budget = min(_MAX_ROWS_BYTES, _MAX_RESULT_BYTES - _json_bytes(result))
         result["sample_rows"], result["rows_shown"] = _rows_for_model(

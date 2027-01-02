@@ -93,3 +93,21 @@ def test_a_cancelled_lane_still_fails_the_check():
         '[ "$result" = success ] || { [ "$result" = skipped ] && [ "$must_run" = false ]; }'
         in run
     )
+
+
+def test_every_lane_the_check_waits_for_is_judged():
+    job = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"][
+        "unit-tests-result"
+    ]
+    judged = re.search(r"for job in (.+); do", job["steps"][0]["run"]).group(1).split()
+    assert ["select", *judged] == job["needs"]
+    assert "unit-tests-py313" in judged
+
+
+def test_the_py313_lane_may_skip_only_when_the_full_suite_was_not_picked():
+    jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    step = jobs["unit-tests-result"]["steps"][0]
+    full = "needs.select.outputs.platform_full == 'true'"
+    assert "unit-tests-py313) must_run=$PLATFORM_FULL ;;" in step["run"]
+    assert step["env"]["PLATFORM_FULL"] == "${{ " + full + " }}"
+    assert jobs["unit-tests-py313"]["if"].strip().endswith(full)

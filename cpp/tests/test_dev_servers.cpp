@@ -497,7 +497,8 @@ TEST(DevServerTest, ATimeoutReadsTheOutputOfAServerNobodyCouldName) {
     EXPECT_NE(server.find("progress"), std::string::npos) << server;
     EXPECT_EQ(server.find("run it again"), std::string::npos) << server;
     const auto slow = rig.run("echo 'Started import of customers.csv'; sleep 60", 1500).value("note", "");
-    EXPECT_NE(slow.find("larger timeout_ms"), std::string::npos) << slow;
+    EXPECT_NE(slow.find("timeout_ms"), std::string::npos) << slow;
+    EXPECT_EQ(slow.find("run it again"), std::string::npos) << slow;
     EXPECT_EQ(slow.find("server"), std::string::npos) << slow;
 }
 
@@ -510,4 +511,172 @@ TEST(DevServerTest, AServerLeftInTheBackgroundDoesNotHoldTheCommand) {
     const json ran = rig.run("(./vite >/dev/null 2>&1 &) && echo up", 60000);
     EXPECT_EQ(ran.value("exit_code", -1), 0) << ran.dump();
     EXPECT_LT(std::chrono::steady_clock::now() - began, std::chrono::seconds(35));
+}
+
+namespace {
+#ifdef _WIN32
+const char* const kEndlessPing = "ping -t example.com -w 500";
+const char* const kBoundedPing = "ping -n 4 example.com";
+#else
+const char* const kEndlessPing = "ping example.com -i 5";
+const char* const kBoundedPing = "ping -c 4 example.com";
+#endif
+}  // namespace
+
+// Commands that never end, with what the refusal must offer instead.
+TEST(EndlessCommandTest, IsRefusedAtOnceWithAVersionThatEnds) {
+    Rig rig;
+    const std::pair<std::string, std::string> cases[] = {
+        {"tail -f app.log", "Run `tail -n 50 app.log` instead"},
+        {"tail -F my-job.log", "`tail -n 50 my-job.log`"},
+        {"tail -n 20 -f logs/app.log", "`tail -n 20 logs/app.log`"},
+        {"tail -5f app.log", "`tail -n 5 app.log`"},
+        {"tail -5 -F app.log", "`tail -n 5 app.log`"},
+        {"tail -5f -n 7 app.log", "`tail -n 7 app.log`"},
+        {"tail -fn20 app.log", "`tail -n 20 app.log`"},
+        {"tail -n 0 --follow=name a.log b.log", "`tail -n 50 a.log b.log`"},
+        {"tail -f 'my app.log'", "`tail -n 50 \"my app.log\"`"},
+        {"tail -f \"$LOG\"", "`tail -n 50 FILE`"},
+        {"cd logs && tail -f app.log", "`tail -n 50 app.log`"},
+        {"npm test; sudo tail -f /var/log/syslog", "`tail -n 50 /var/log/syslog`"},
+        {"tail -f app.log | grep --line-buffered ERROR", "`tail -n 50 app.log`"},
+        {"tail -f app.log 2>&1 | tee out.txt", "`tail -n 50 app.log`"},
+        {"bash -c 'tail -f app.log'", "`tail -n 50 app.log`"},
+        {"tail -f app.log & npm test; wait", "`tail -n 50 app.log`"},
+        {"journalctl -fu nginx", "`journalctl -n 50 --no-pager`"},
+        {"journalctl -u nginx --follow", "`journalctl -n 50 --no-pager`"},
+        {"watch -n 2 git status", "without `watch`"},
+        {"npx tsc --watch", "without `--watch`"},
+        {"yarn tsc -p web -w", "without `-w`"},
+        {"npx webpack --watch", "without `--watch`"},
+        {"powershell -Command \"Get-Content app.log -Wait\"", "`Get-Content FILE -Tail 50`"},
+        {"powershell -NoProfile -Command \"gc app.log -Tail 5 -Wait | Select-String error\"", "`Get-Content FILE -Tail 50`"},
+        {"cmd //c \"tail -f app.log\"", "`tail -n 50 app.log`"},
+        {kEndlessPing, std::string("`") + kBoundedPing + "`"},
+    };
+    for (const auto& [command, instead] : cases) {
+        const json r = rig.run(command);
+        const std::string error = r.value("error", "");
+        EXPECT_FALSE(r.value("executed", true)) << command << ": " << r.dump();
+        EXPECT_EQ(error.rfind("Not run: ", 0), 0u) << command << ": " << error;
+        EXPECT_NE(error.find(instead), std::string::npos) << command << ": " << error;
+        EXPECT_EQ(error.find("server"), std::string::npos) << command << ": " << error;
+    }
+    EXPECT_EQ(rig.asked, 0);
+}
+
+// A false refusal is worse than a wait, so whatever might end runs.
+TEST(EndlessCommandTest, WhatEndsOrMightEndStillRuns) {
+    for (const char* command : {
+             "timeout 5 tail -f app.log", "timeout 5 tail -f app.log | grep ERROR", "tail -f app.log | head -5",
+             "(tail -f app.log) | head -5", "tail -f app.log | grep -m1 ready", "tail -f app.log | grep -q ready",
+             "tail -f app.log | sed /ready/q", "tail -f app.log | while read l; do break; done",
+             "tail -f app.log | cat | head -1", "tail -f app.log &", "tail -f app.log > out.txt & sleep 2; kill $!",
+             "nohup tail -f app.log &", "(sleep 5; pkill tail) & tail -f app.log", "tail -f --pid=$PID app.log",
+             "tail -n 50 app.log", "tail -50 app.log", "tail -n5 file-f", "tail -- -f", "cat app.log | tail -f",
+             "tail --help", "grep -f patterns.txt app.log", "echo tail -f app.log", "echo 'tail -f app.log'",
+             "git commit -m \"stop using tail -f app.log\"", "echo hi # tail -f app.log", "cat watch", "./watch",
+             "./watch src", "watch --version", "watch -g ls", "watch -n 1 --chgexit ls", "npm run watch-report",
+             "yarn watch src", "pnpm watch --filter web", "bun watch web", "yarn watch:css styles",
+             "npm run watch", "git log --follow app.log", "ping -n 3 -c 3 example.com", "journalctl -u nginx -n 20",
+             "journalctl -u f", "npx tsc", "npx tsc --watch false", "tsc --noEmit", "webpack --mode production",
+             "docker logs app", "docker logs -f job", "kubectl logs -f job/build", "gh pr checks --watch",
+             "powershell -Command \"Get-Content app.log -Tail 50\"",
+             "powershell -Command \"Get-Content app.log -Wait | Select-Object -First 5\"",
+             "powershell -Command \"Start-Job { cd logs; Get-Content app.log -Wait }; Start-Sleep 2\"",
+             "powershell -Command \"Start-Process notepad -Wait\"", "follow() { tail -f \"$1\"; }; echo ready",
+             "cat > follow.sh <<'EOF'\ntail -f app.log\nEOF"}) {
+        const auto found = serverInCommand(command, "");
+        EXPECT_FALSE(found) << command << ": " << found.what;
+    }
+#ifdef _WIN32
+    for (const char* command : {"ping example.com", "ping -n 3 example.com"}) EXPECT_FALSE(serverInCommand(command, "")) << command;
+#else
+    for (const char* command : {"ping -c 3 example.com", "ping -c3 example.com", "ping -w 5 example.com"})
+        EXPECT_FALSE(serverInCommand(command, "")) << command;
+#endif
+}
+
+TEST(EndlessCommandTest, ATimeoutCanNameWhatOnlyMightNotEnd) {
+    const auto maybe = [](const char* command) { return serverInCommand(command, "", true, /*orMayEnd=*/true); };
+    for (const char* command : {"docker compose logs -f web", "kubectl logs --follow job/build", "tail -f app.log | head -5", "npm run watch",
+                                "npm run build -- --watch", "npx nodemon app.js"}) {
+        EXPECT_FALSE(maybe(command).ends.empty()) << command;
+    }
+    for (const char* command : {"docker compose -f dev.yml logs web", "git log --follow a.c", "npm run watch-report", "timeout 5 tail -f app.log",
+                                "tail -f app.log &", "npm install"}) {
+        EXPECT_FALSE(maybe(command)) << command;
+    }
+    for (const char* command : {"yarn watch", "yarn watch src", "pnpm watch --filter web", "bun watch web", "yarn watch:css styles"}) {
+        const auto script = maybe(command);
+        EXPECT_TRUE(script.mayEnd) << command;
+        EXPECT_EQ(script.ends, "Run the script that does the work once.") << command;
+    }
+    EXPECT_EQ(maybe("yarn watch src").what, "`yarn watch`");
+    EXPECT_EQ(maybe("npm run watch").what, "`npm run watch`");
+    EXPECT_TRUE(serverInCommand("yarn exec watch echo hello", ""));
+    // A server later on the line is still the one to name.
+    EXPECT_TRUE(maybe("gh pr checks --watch && npm run dev").ends.empty());
+}
+
+TEST(EndlessCommandTest, ReadsTheLineAsCmdDoes) {
+    EXPECT_TRUE(serverInCommand("tail -f logs\\app.log", "", /*posix=*/false));
+    EXPECT_TRUE(serverInCommand("tail -f app.log & echo done", "", /*posix=*/false));
+    EXPECT_TRUE(serverInCommand("powershell -Command \"Get-Content C:\\logs\\app.log -Wait\"", "", /*posix=*/false));
+    EXPECT_FALSE(serverInCommand("start /b tail -f app.log", "", /*posix=*/false));
+    EXPECT_FALSE(serverInCommand("type watch", "", /*posix=*/false));
+#ifdef _WIN32
+    EXPECT_TRUE(serverInCommand("ping /t localhost", "", /*posix=*/false));
+    EXPECT_FALSE(serverInCommand("ping -n 3 localhost >nul", "", /*posix=*/false));
+#endif
+}
+
+TEST(EndlessCommandTest, AFollowThatReachesItsLimitIsNotToldToWaitLonger) {
+    if (noBash()) GTEST_SKIP() << "no bash on this machine";
+    Rig rig(/*pane=*/false, /*fullAccess=*/true);
+    // A log can hold rising counters and a server's greeting. Neither makes following it end.
+    put(rig.work / "app.log", "Listening on port 3000\n[1/9] a\n[2/9] b\n[3/9] c\n");
+    const json ran = rig.run("tail -f app.log", 1500);
+    ASSERT_TRUE(ran.value("timed_out", false)) << ran.dump();
+    const std::string note = ran.value("note", "");
+    EXPECT_NE(note.find("`tail -n 50 app.log`"), std::string::npos) << note;
+    EXPECT_EQ(note.find("run it again"), std::string::npos) << note;
+    EXPECT_EQ(note.find("local server"), std::string::npos) << note;
+    // One that isn't certain enough to refuse still gets the reason.
+    put(rig.work / "docker", "#!/bin/sh\nsleep 30\n");
+    fs::permissions(rig.work / "docker", fs::perms::owner_exec, fs::perm_options::add);
+    const std::string docker = rig.run("./docker logs -f web", 1500).value("note", "");
+    EXPECT_NE(docker.find("follow"), std::string::npos) << docker;
+    EXPECT_EQ(docker.find("run it again"), std::string::npos) << docker;
+}
+
+TEST(EndlessCommandTest, ProgressIsACountThatOnlyRisesTowardsItsTotal) {
+    for (const char* output : {"[1/40] Building a\n[2/40] Building b\n", "[ 10%] a\n[ 20%] b\n[ 35%] c\n", "Step 2/9 : RUN a\nStep 3/9 : RUN b\n",
+                               " 1.0%\r 12.5%\r 40.2%\r", "(3 of 12) a\n(4 of 12) b\n", "[==>   ] 12/340: a\r[===>  ] 15/340: b\r"}) {
+        EXPECT_TRUE(showsProgress(output)) << output;
+    }
+    for (const char* output : {"", "Compiling a.c\n", "[1/40] a\n", "[39/40] a\n[40/40] b\n", "cpu 41%\ncpu 38%\ncpu 45%\ncpu 40%\n",
+                               "80%\n90%\n100%\n", "2026/12/28 a\n2026/12/29 b\n", "GET /1/20\nGET /2/20\n", "a%20b%21c%22\n"}) {
+        EXPECT_FALSE(showsProgress(output)) << output;
+    }
+}
+
+TEST(EndlessCommandTest, StepsSayWhatTheyArePipedInto) {
+    const auto steps = parseShellLine("(a | b; c) | d | e; f || g").steps;
+    ASSERT_EQ(steps.size(), 7u);
+    const size_t into[] = {1, 3, 3, 4, 0, 0, 0};
+    for (size_t i = 0; i < steps.size(); ++i) EXPECT_EQ(steps[i].pipesTo, into[i]) << i;
+}
+
+TEST(EndlessCommandTest, OnlyProgressTowardsAnEndEarnsALongerWait) {
+    if (noBash()) GTEST_SKIP() << "no bash on this machine";
+    Rig rig(/*pane=*/false, /*fullAccess=*/true);
+    const std::string building = rig.run("echo '[1/40] a.c'; echo '[2/40] b.c'; sleep 30", 8000).value("note", "");
+    EXPECT_NE(building.find("run it again with a larger timeout_ms"), std::string::npos) << building;
+    for (const char* command : {"sleep 30", "while true; do date; sleep 0.2; done"}) {
+        const std::string note = rig.run(command, 1500).value("note", "");
+        EXPECT_EQ(note.find("run it again"), std::string::npos) << note;
+        EXPECT_NE(note.find("ends by itself"), std::string::npos) << note;
+        EXPECT_NE(note.find("timeout_ms"), std::string::npos) << note;  // a quiet build can still ask
+    }
 }

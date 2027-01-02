@@ -927,7 +927,11 @@ def test_verbose_history_is_only_in_stdout(pc):
     messages = result.record["conversation"]
     assert messages[-1]["content"] == result.answer
     assert any(m["role"] == "user" and "say hello" in m["content"] for m in messages)
-    assert "conversation" not in json.loads(log.read_text(encoding="utf-8"))
+    assert result.record["llm_calls"][-1]["reply"] == result.answer
+    assert "reasoning" in result.record["llm_calls"][-1]
+    logged = json.loads(log.read_text(encoding="utf-8"))
+    assert "conversation" not in logged
+    assert all("reasoning" not in c and "reply" not in c for c in logged["llm_calls"])
 
 
 @pytest.mark.parametrize("fmt", ["json", "stream-json"])
@@ -1930,11 +1934,51 @@ def test_native_bundled_calculator_requires_an_open_skill_but_no_prompt(
         assert "run_skill_tool" not in agent.get_tools_info()
 
 
-def test_native_skill_packages_are_approved_and_rescanned(pc, service_python):
+@pytest.fixture
+def offline_skill_capture(pc, service_python, download_server):
+    """Detect any catalog request made during a local skill operation."""
     _, common = pc
-    common["env"]["GAIA_SKILL_PYTHON"] = service_python
+    url, hits, _ = download_server
+    before = list(hits)
+    common["env"].update(
+        GAIA_SKILL_PYTHON=service_python, GAIA_HUB_URL=url.rsplit("/", 1)[0]
+    )
     common["args"] = ["--no-memory", "--no-web", "--full-access"]
-    saved = Path(common["env"]["GAIA_HOME"]) / "skills" / "ledger-notes" / "SKILL.md"
+    home = Path(common["env"]["GAIA_HOME"])
+    saved = home / "skills" / "ledger-notes" / "SKILL.md"
+    yield common, home, saved
+    assert hits == before
+
+
+def test_native_offline_capture_checks_the_saved_catalog(offline_skill_capture):
+    common, home, saved = offline_skill_capture
+    asked = []
+
+    def approve(event):
+        asked.append(event["summary"])
+        return "allow"
+
+    with Session(on_confirmation=approve, **common) as agent:
+        missing = agent.ask("save the ledger procedure", timeout=120)
+        assert "offline list" in missing.answer, missing.answer
+        assert "Internet access" in missing.answer, missing.answer
+        assert not saved.exists()
+        (home / "catalog-cache.json").write_text(
+            '{"agents": [{"id": "ledger-notes", "type": "skill"}]}', encoding="utf8"
+        )
+        agent.clear_history()
+        reserved = agent.ask("save the ledger procedure", timeout=120)
+        assert "published" in reserved.answer, reserved.answer
+        assert not saved.exists()
+    assert len(asked) == 2 and all("ledger-notes" in text for text in asked)
+
+
+def test_native_skill_packages_are_approved_and_rescanned(offline_skill_capture):
+    common, home, saved = offline_skill_capture
+    # A local save still checks for a published name with Internet switched off.
+    (home / "catalog-cache.json").write_text(
+        '{"agents": [{"id": "other-notes", "type": "skill"}]}', encoding="utf8"
+    )
     asked = []
     decisions = iter(["deny", "allow", "deny", "allow"])
 
@@ -1963,6 +2007,10 @@ def test_native_skill_packages_are_approved_and_rescanned(pc, service_python):
         assert not saved.exists(), removed.answer
         assert len(asked) == 4 and not any(e.get("always_scope") for e in asked)
 
+
+def test_native_skill_tools_follow_the_skill_setting(pc, service_python):
+    _, common = pc
+    common["env"]["GAIA_SKILL_PYTHON"] = service_python
     common["args"] = ["--no-memory"]
     with Session(**common) as agent:
         assert {"search_skill_hub", "install_skill"} <= agent.get_tools_info().keys()

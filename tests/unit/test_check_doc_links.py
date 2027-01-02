@@ -495,3 +495,28 @@ def test_cli_preserves_normal_link_results(results, code, message, monkeypatch, 
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-v"]))
+
+
+def test_a_site_page_in_this_checkout_is_ok_before_it_is_live(tmp_path, monkeypatch):
+    pages = tmp_path / "website" / "src" / "pages"
+    pages.mkdir(parents=True)
+    (pages / "results.astro").write_text("")
+    (pages / "llms.txt.ts").write_text("")
+    urls = [
+        "https://amd-gaia.ai/results",
+        "https://amd-gaia.ai/results/#tasks",
+        "https://amd-gaia.ai/llms.txt",
+        "https://amd-gaia.ai/gone",
+        "https://amd-gaia.ai/docs/results",
+        "https://example.org/results",
+    ]
+    (tmp_path / "README.md").write_text("\n".join(f"[x]({u})" for u in urls))
+    monkeypatch.setattr(
+        cdl, "check_external_link_with_retries", lambda url: ("broken", "HTTP 404")
+    )
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+
+    results = {r.url: r.status for r in cdl.check_links(tmp_path, external_only=True)}
+
+    assert [u for u in urls if results[u] == "ok"] == urls[:3]
+    assert [u for u in urls if results[u] == "broken"] == urls[3:]

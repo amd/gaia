@@ -47,6 +47,7 @@ from gaia.agents.tools.connect_card import CONNECT_CARD_KIND
 from gaia.browser._pane_bridge import DISCOVERY_ENV
 from gaia.credential_shapes import redact_url_userinfo
 from gaia.daemon.broker_client import BrokerUnavailableError, LeaseWaitCancelled
+from gaia.daemon.sidecars.errors import KIND_START_FAILED
 from gaia.disk_full import (
     DISK_FULL,
     DiskFullError,
@@ -115,6 +116,7 @@ from gaia.ui.sidecar.profiles import (
     working_directory_supported,
 )
 from gaia.ui.turn_changes import TurnRecording
+from gaia.unexpected import is_unexpected
 from gaia.utils import awake_clock as _awake_clock
 from gaia.utils.awake_clock import AwakeClockError
 from gaia.utils.file_lock import replace_retrying
@@ -3797,6 +3799,42 @@ def _relayed_thinking_level(proxy, agent_type: str, model_id: str | None) -> str
     return level
 
 
+def _relayed_sampling(
+    proxy, agent_type: str, model_id: str | None, level: str | None
+) -> tuple[str | None, dict]:
+    """Keep chat sampling out of other agents, cloud routes and auxiliary calls."""
+    from gaia.daemon.sidecars import fetch
+    from gaia.llm.chat_sampling import overrides
+    from gaia.llm.thinking_choice import ThinkingChoiceError
+
+    if not model_id or _turn_program(agent_type) != fetch.NATIVE_FLAGSHIP:
+        return level, {}
+    settings = overrides(model_id)
+    if (not settings and not level) or _ui_cloud_provider(model_id):
+        return level, {}
+    effort = settings.pop("reasoning_effort", None)
+    if level and (effort or "enable_thinking" in settings):
+        raise ThinkingChoiceError(
+            f"Conflicting thinking settings for {model_id}. Choose Automatic in Settings › Models."
+        )
+    if effort or level:
+        from gaia.ui.routers.providers import _reported_levels
+
+        offered = _reported_levels(model_id)
+        if offered and (effort or level) not in offered:
+            raise ThinkingChoiceError(
+                f"{model_id} no longer offers {effort or level}. Reset its thinking level in Settings › Models."
+            )
+    caps = proxy.capabilities()
+    if (settings and caps.get("sampling") is not True) or (
+        effort and caps.get("reasoning_effort") is not True
+    ):
+        raise ThinkingChoiceError(
+            f"The installed agent cannot apply the chat settings for {model_id}. Update GAIA or reset them in Settings › Models."
+        )
+    return effort or level, settings
+
+
 def _relayed_ctx_size(proxy, agent_type: str, model_id: str | None) -> int | None:
     """The window gaiacpp should load *model_id* with this turn, as this PC sizes it.
 
@@ -3814,6 +3852,34 @@ def _relayed_ctx_size(proxy, agent_type: str, model_id: str | None) -> int | Non
     if proxy.capabilities().get("ctx_size") is not True:
         return None
     return resolve_ctx_size(model_id)
+
+
+def _relayed_scripted_declines(proxy) -> list | None:
+    """The eval scripted user's commands for a sidecar that puts matching
+    commands to the relay despite pre-approval (#8851), or ``None`` when no
+    script is active (the field is omitted and the sidecar clears its list).
+    A separately running agent that does not advertise the capability gets a
+    clear error when a non-empty script is requested.
+    """
+    from gaia.daemon.sidecars.errors import SidecarError
+    from gaia.ui import scripted_user
+
+    commands = scripted_user.declined_commands()
+    if not scripted_user.active():
+        return None
+    capabilities = getattr(proxy, "capabilities", None)
+    supported = (
+        callable(capabilities) and capabilities().get("scripted_declines") is True
+    )
+    if not supported:
+        if commands:
+            raise SidecarError(
+                "scripted_declines is set, but this agent does not support it. "
+                "Use the native gaiacpp agent for scripted-decline eval runs, or "
+                "clear the script."
+            )
+        return None
+    return commands
 
 
 def _dispatch_sidecar_query(
@@ -3926,6 +3992,7 @@ def _dispatch_sidecar_query(
                 # Ends the turn, so the saved reply carries the cause and its buttons.
                 "fatal": True,
                 "failure": AGENT_FAILED,
+                "unexpected": exc.kind in _UNNAMED_AGENT_FAULTS,
             }
         )
         return
@@ -4071,6 +4138,7 @@ def _dispatch_sidecar_query(
                 "content": plain_error(exc),
                 "fatal": True,
                 "failure": AGENT_FAILED,
+                "unexpected": exc.kind in _UNNAMED_AGENT_FAULTS,
             }
         )
         return
@@ -4089,6 +4157,7 @@ def _dispatch_sidecar_query(
                 # Fatal ends the turn, so the saved reply keeps the cause.
                 "fatal": True,
                 "failure": AGENT_FAILED,
+                "unexpected": True,
             }
         )
         return
@@ -4273,6 +4342,9 @@ def _dispatch_sidecar_query(
 
     try:
         thinking_level = _relayed_thinking_level(proxy, agent_type, model_id)
+        thinking_level, sampling = _relayed_sampling(
+            proxy, agent_type, model_id, thinking_level
+        )
     except ThinkingChoiceError as exc:
         sse_handler._emit({"type": "agent_error", "content": plain_error(exc)})
         return
@@ -4308,6 +4380,22 @@ def _dispatch_sidecar_query(
                 ),
             }
         )
+        return
+
+    try:
+        scripted_declines = _relayed_scripted_declines(proxy)
+    except (SidecarError, requests.exceptions.RequestException) as exc:
+        message = plain_error(exc)
+        if isinstance(exc, SidecarError) and "scripted_declines is set" in message:
+            content = message
+        else:
+            content = (
+                f"Couldn't ask the {profile.display_name} agent whether it "
+                f"takes scripted declines, so this turn was stopped: "
+                f"{message}. Send the message again; if it keeps "
+                "failing, restart the agent from its card."
+            )
+        sse_handler._emit({"type": "agent_error", "content": content})
         return
 
     # /query is a strict contract. Older peers get no extra field and no
@@ -4475,7 +4563,9 @@ def _dispatch_sidecar_query(
             vision_model=vision_model,
             vision_unavailable=vision_unavailable,
             reasoning_effort=thinking_level,
+            sampling=sampling or None,
             ctx_size=ctx_size,
+            scripted_declines=scripted_declines,
             browser_pane_file=browser_pane_file,
             max_steps=max_steps,
             turns=relayed_turns,
@@ -5148,6 +5238,10 @@ def _turn_failure_kind(answer_event: Optional[dict], result: Any) -> Optional[st
     return None
 
 
+#: Agent start failures with no next step of their own; the rest name one.
+_UNNAMED_AGENT_FAULTS = ("", KIND_START_FAILED)
+
+
 #: Typed failures that mean the model is not there, so asking again with the
 #: same model cannot succeed (#7981). Every other typed ``retryable = False``
 #: only says GAIA must not resend automatically: those failures name a fix
@@ -5270,6 +5364,7 @@ def _done_event(
     library_notices: Optional[list[str]] = None,
     agent_program: Optional[str] = None,
     retryable: Optional[bool] = None,
+    unexpected: bool = False,
 ) -> dict:
     """Build the closing ``done`` SSE payload for a persisted turn.
 
@@ -5279,7 +5374,8 @@ def _done_event(
     ``failed`` marks a turn a model failure ended; its content explains why,
     and ``failure`` names a cause the UI offers a fix for. ``agent_program``
     is ``gaiacpp`` when a failed turn ran on it. ``retryable`` is set only
-    when the failure was classified either way.
+    when the failure was classified either way. ``unexpected`` marks a failure
+    that shouldn't happen, for which the UI offers Send feedback.
     ``documents_added`` are the library documents the turn attached to the chat.
     """
     event: dict = {"type": "done", "message_id": msg_id, "content": content}
@@ -5293,6 +5389,8 @@ def _done_event(
             event["agent_program"] = agent_program
         if retryable is not None:
             event["retryable"] = bool(retryable)
+        if unexpected:
+            event["unexpected"] = True
     if stats:
         event["stats"] = stats
     if turn_summary:
@@ -6809,6 +6907,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                 )
             except Exception as e:
                 logger.error("Agent error: %s", e, exc_info=True)
+                result_holder["unexpected"] = is_unexpected(e)
                 # Prefer the typed Lemonade error's user_message over the
                 # raw exception string. ``_classify_chat_exception`` walks
                 # the exception chain so we catch errors raised inside
@@ -6855,6 +6954,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
         fatal_error = None
         # The cause a refusal named before the agent ran (MODEL_UNAVAILABLE).
         refusal_failure = None
+        turn_unexpected = False
         captured_steps = []  # Collect agent steps for DB persistence
         run.steps = captured_steps
         persisted_policy_block_msg_id = None
@@ -7019,6 +7119,8 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                     event.get("failure"), str
                 ):
                     refusal_failure = event["failure"]
+                if event_type in ("agent_error", "answer") and event.get("unexpected"):
+                    turn_unexpected = True
 
                 # Capture agent steps for persistence
                 if (
@@ -7714,6 +7816,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                 failed=turn_failed,
                 failure=failure_kind,
                 retryable=turn_retryable,
+                unexpected=turn_unexpected or bool(result_holder.get("unexpected")),
                 documents_added=documents_added,
                 library_notices=library_notices,
                 agent_program=(
@@ -7873,6 +7976,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                     failed=failed,
                     failure=refusal_failure if failed else None,
                     retryable=turn_retryable,
+                    unexpected=turn_unexpected or bool(result_holder.get("unexpected")),
                     documents_added=documents_added,
                     library_notices=library_notices,
                     agent_program=(
@@ -7928,8 +8032,10 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
             logger.error("Could not persist chat error: %s", exc)
         if link_warning:
             yield _undo_link_warning_event(link_warning)
-        error_data = json.dumps({"type": "error", "content": error_msg})
-        yield f"data: {error_data}\n\n"
+        error_event = {"type": "error", "content": error_msg}
+        if is_unexpected(e):
+            error_event["unexpected"] = True
+        yield _sse(error_event)
     finally:
         await _cleanup_stream()
 
@@ -8216,7 +8322,7 @@ def _index_timeout_from_env() -> float:
     stopped.
 
     Raises:
-        ValueError: the variable is set to something other than a positive number.
+        ValueError: the variable is set to something other than a finite positive number.
     """
     raw = os.environ.get(_INDEX_TIMEOUT_ENV, "").strip()
     if not raw:
@@ -8231,8 +8337,10 @@ def _index_timeout_from_env() -> float:
         raise ValueError(
             f"{_INDEX_TIMEOUT_ENV}={raw!r} is not a number. {remedy}"
         ) from e
-    if value <= 0:
-        raise ValueError(f"{_INDEX_TIMEOUT_ENV}={raw!r} must be positive. {remedy}")
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError(
+            f"{_INDEX_TIMEOUT_ENV}={raw!r} must be a finite positive number. {remedy}"
+        )
     return value
 
 

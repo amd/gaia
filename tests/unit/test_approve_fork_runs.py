@@ -313,3 +313,24 @@ def test_a_file_renamed_out_of_a_sensitive_path_is_still_reported(monkeypatch):
     monkeypatch.setattr(afr, "api", api)
     plan = afr.plan_for("gh", "amd/gaia", 5, SHA[:7], {SHA: [1]}, TEAM)
     assert ".github/workflows/ci.yml" in plan["risky"]
+
+
+def test_bot_pr_runs_are_approved_not_skipped_as_a_maintainers(monkeypatch, capsys):
+    code, out, posts = run_main(
+        monkeypatch,
+        capsys,
+        ["--reviewed", f"5@{SHA[:7]}", "--apply"],
+        login="github-actions[bot]",
+    )
+    assert code == 0 and "APPROVED" in out and len(posts.calls) == 2
+
+
+def test_bot_pr_touching_ci_is_still_refused(monkeypatch, capsys):
+    code, out, posts = run_main(
+        monkeypatch,
+        capsys,
+        ["--reviewed", f"5@{SHA[:7]}", "--apply"],
+        login="dependabot[bot]",
+        files=(".github/workflows/ci.yml",),
+    )
+    assert code == 1 and "REFUSE" in out and posts.calls == []

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import math
 import os
 import re
 import signal
@@ -36,8 +37,9 @@ from gaia.llm.lemonade_client import resolve_default_chat_model
 from gaia.logger import get_logger
 from gaia.mcp.ports import TELEGRAM_HEALTH_PORT
 from gaia.messaging.bridge import split_reply, turn_idle_message
-from gaia.messaging.ingest import ingest_document_to_rag, ingest_image_to_vlm
+from gaia.messaging.ingest import index_uploaded_document, ingest_image_to_vlm
 from gaia.messaging.telegram_api import (
+    TELEGRAM_MESSAGE_LIMIT,
     TelegramAPIError,
     TelegramBotAPI,
     TelegramFileTooBig,
@@ -46,6 +48,7 @@ from gaia.messaging.telegram_api import (
     TelegramTimedOut,
     TelegramUpdate,
     require_token,
+    telegram_length,
 )
 from gaia.stream_timeout import stream_timeout_from_env
 
@@ -60,9 +63,6 @@ _MAX_BACKOFF = 30.0
 #: How long a background start waits for getMe/deleteWebhook before giving up.
 _STARTUP_WAIT = 60.0
 
-#: Telegram rejects a longer message. It counts UTF-16 units, so most emoji
-#: count as two.
-TELEGRAM_MESSAGE_LIMIT = 4096
 #: Seconds between progress edits of one reply.
 EDIT_INTERVAL = 1.0
 #: The longest one message waits out Telegram's rate limit before giving up.
@@ -94,11 +94,6 @@ def get_or_create_session(user_id: int) -> AgentSDK:
 
 
 _SAFE_SUFFIX = re.compile(r"\.[A-Za-z0-9]{1,10}")
-
-
-def telegram_length(text: str) -> int:
-    """*text*'s length as Telegram counts it: UTF-16 code units."""
-    return len(text) + sum(ord(char) > 0xFFFF for char in text)
 
 
 def _preview(text: str) -> str:
@@ -158,6 +153,13 @@ FINAL_CONTENT_WARNING = (
 )
 
 
+#: The temporary file is gone, so resending only the caption cannot help.
+DOCUMENT_NOT_READ_REPLY = "I couldn't read that file, so I didn't answer. "
+DOCUMENT_NOT_READ_HINT = (
+    "Send the file again with your question, or paste the relevant text."
+)
+
+
 #: Posted instead of an answer when an upload could not be fetched.
 FILE_TOO_BIG_REPLY = (
     "That file is too big for me to download: Telegram limits bots to 20 MB. "
@@ -166,6 +168,9 @@ FILE_TOO_BIG_REPLY = (
 DOWNLOAD_FAILED_REPLY = (
     "I couldn't download that from Telegram, so I didn't answer. Please send it again."
 )
+PHOTO_NOT_READ_REPLY = "I couldn't read that photo, so I didn't answer. "
+#: Used when the cause isn't one GAIA can put into words for a chat.
+PHOTO_NOT_READ_HINT = "Check that GAIA works on your PC, then send it again."
 
 
 class EditOutcome(Enum):
@@ -282,8 +287,10 @@ class TelegramAdapter:
     ):
         if idle_limit is None:
             idle_limit = float(stream_timeout_from_env())
-        if idle_limit <= 0:
-            raise ValueError(f"idle_limit must be > 0 seconds, got {idle_limit}")
+        if not math.isfinite(idle_limit) or idle_limit <= 0:
+            raise ValueError(
+                f"idle_limit must be a finite number > 0 seconds, got {idle_limit}"
+            )
         #: Seconds a reply may go without a new chunk before it is stopped.
         self._idle_limit = idle_limit
         # Refused here rather than at start(): an adapter that cannot serve
@@ -459,7 +466,11 @@ class TelegramAdapter:
                         excerpt[:400] + "..." if len(excerpt) > 400 else excerpt
                     )
             else:
-                media_note = "[photo uploaded - VLM failed]"
+                await update.message.reply_text(
+                    PHOTO_NOT_READ_REPLY
+                    + (vlm_result.get("reason") or PHOTO_NOT_READ_HINT)
+                )
+                return
         elif update.message.document:
             file_name = update.message.document.file_name
             tmp_path = await self._download(
@@ -469,18 +480,20 @@ class TelegramAdapter:
                 return
             try:
                 chat = await loop.run_in_executor(None, get_or_create_session, user.id)
-                indexed = await loop.run_in_executor(
-                    None, ingest_document_to_rag, tmp_path, chat
+                indexed, reason = await loop.run_in_executor(
+                    None, index_uploaded_document, tmp_path, chat
                 )
             except Exception:
                 log.exception("Could not index %s for user %s", file_name, user.id)
-                indexed = False
+                indexed, reason = False, ""
             finally:
                 _remove_download(tmp_path)
-            if indexed:
-                media_note = f"[file indexed: {file_name}]"
-            else:
-                media_note = f"[file uploaded: {file_name} - index failed]"
+            if not indexed:
+                await update.message.reply_text(
+                    DOCUMENT_NOT_READ_REPLY + (reason or DOCUMENT_NOT_READ_HINT)
+                )
+                return
+            media_note = f"[file indexed: {file_name}]"
         elif any(
             getattr(update.message, media_type, None)
             for media_type in (

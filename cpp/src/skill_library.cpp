@@ -55,6 +55,11 @@ namespace gaia {
 namespace {
 
 // Python's skill_catalog.CATALOG_HEADER; loaded skills follow it as "==== SKILL: <name> ..." blocks.
+constexpr const char* kBriefCatalogHeader =
+    "==== SKILLS ====\n"
+    "Installed skills: instructions for a kind of work, some with a CLI (such as gh) approved. Before work one of "
+    "these covers, call load_skill with its name and follow what it returns; never refuse such work without loading it. "
+    "A quick question, lookup or small edit needs no skill.";
 constexpr const char* kCatalogHeader =
     "==== SKILLS ====\n"
     "Installed skills. Each carries instructions for a kind of work; some "
@@ -95,6 +100,25 @@ std::string catalogDescription(const std::string& d) {
     size_t cut = kCatalogDescriptionChars;
     while (cut > 0 && (static_cast<unsigned char>(one[cut]) & 0xC0) == 0x80) --cut;
     return one.substr(0, cut) + "…";
+}
+
+// The first sentence of a description, at most kBriefDescriptionBytes.
+std::string firstSentence(const std::string& d) {
+    constexpr size_t kBriefDescriptionBytes = 160;
+    std::string one = catalogDescription(d);
+    for (size_t dot = one.find(". "); dot != std::string::npos; dot = one.find(". ", dot + 1)) {
+        // "e.g. a file" goes on; "work. Use when" starts anew.
+        if (dot + 2 < one.size() && std::islower(static_cast<unsigned char>(one[dot + 2]))) continue;
+        one.resize(dot + 1);
+        break;
+    }
+    if (one.size() <= kBriefDescriptionBytes) return one;
+    size_t cut = one.rfind(' ', kBriefDescriptionBytes);
+    if (cut == std::string::npos || cut == 0) {
+        cut = kBriefDescriptionBytes;
+        while (cut > 0 && (static_cast<unsigned char>(one[cut]) & 0xC0) == 0x80) --cut;
+    }
+    return one.substr(0, cut) + "\xE2\x80\xA6";
 }
 
 // Unique per call, so concurrent installs never share a staging folder.
@@ -800,6 +824,16 @@ std::vector<std::pair<std::string, SkillTool>> SkillLibrary::toolsOfOpenSkills()
 }
 
 std::string SkillLibrary::skillToolHint(const std::string& name) const {
+    {
+        // A small model often calls the skill itself, as if it were a tool.
+        std::string skillName = name;
+        std::replace(skillName.begin(), skillName.end(), '_', '-');
+        std::lock_guard<std::mutex> lock(loadedMutex_);
+        const auto skill = skills_.find(skillName);
+        if (skill != skills_.end() && offered(skill->second) && registry_ && registry_->isEnabled("load_skill")) {
+            return "It is a skill, not a tool: call load_skill with name=" + skillName + ", then follow what it returns.";
+        }
+    }
     if (toolRunnerCheck_ && !toolRunnerCheck_()) return "";
     const auto open = loadedDirectories();  // the list run_skill_tool checks
     std::string hint;
@@ -959,11 +993,17 @@ std::string SkillLibrary::renderPromptWithStatus(json* status) const {
     std::ostringstream out;
     bool any = false;
     std::lock_guard<std::mutex> lock(loadedMutex_);
+    // The catalog and its token estimate must agree, even when a run disables loading.
+    const auto* loader = registry_ ? registry_->findTool("load_skill") : nullptr;
+    const bool catalog = catalogEnabled_ && (!registry_ || (loader && loader->enabled &&
+        loader->policy != ToolPolicy::DENY && !registry_->isWithheld("load_skill")));
     for (const auto& [name, skill] : skills_) {
-        if (!catalogEnabled_ || !offered(skill)) continue;
-        if (!any) out << kCatalogHeader << "\n";
+        if (!catalog) break;
+        if (!offered(skill)) continue;
+        if (!any) out << (briefCatalog_ ? kBriefCatalogHeader : kCatalogHeader) << "\n";
         any = true;
-        out << "- " << name << ": " << catalogDescription(skill.description);
+        out << "- " << name << ": "
+            << (briefCatalog_ ? firstSentence(skill.description) : catalogDescription(skill.description));
         if (collapsed_.count(name)) out << " (previously loaded; call load_skill to reopen)";
         if (deferred_.count(name)) out << " (call load_skill for instructions this turn)";
         out << "\n";
@@ -1549,6 +1589,13 @@ Skill SkillLibrary::loadEffective(const std::string& name, size_t* applied) cons
     return s;
 }
 
+std::string SkillLibrary::searchInstruction(const ToolRegistry& registry) {
+    if (!registry.canSuggestTool("search_skill_hub", {{"query", ""}})) return {};
+    return registry.isListed("search_skill_hub")
+               ? "call search_skill_hub"
+               : "use call_tool with name search_skill_hub and arguments {\"query\": \"...\"}";
+}
+
 void SkillLibrary::registerTools(ToolRegistry& registry) {
     registry_ = &registry;
     registry.setSkillTools([this](const std::string& name) {
@@ -1591,11 +1638,22 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
                              {"loaded", wasOpened || isLoaded(name)}});
         }
         json out = {{"status", "success"}, {"skills", items}, {"failed", failures_}, {"shadowed", shadowed_}};
+        std::string note;
+        // The Internet switch and whether someone can answer may change between turns.
+        if (const auto search = compact_ ? std::string{} : searchInstruction(*registry_); !search.empty()) {
+            note = "These are only the installed skills. If the user wants one that isn't here, or asks what else "
+                   "is available, " + search + " before answering. An empty query lists every published skill.";
+        } else if (appGuidance_) {
+            note = "This list covers installed skills only. If the user wants another one, point them to "
+                   "Settings > Abilities > Skills > Add skills in the GAIA desktop app.";
+        }
         // The instructions are a tool result, which a cleared or trimmed history no longer holds.
         if (anyOpened) {
-            out["note"] = "If a loaded skill's instructions are no longer in this conversation, call load_skill "
-                          "again before using it.";
+            note += std::string(note.empty() ? "" : " ") +
+                    "If a loaded skill's instructions are no longer in this conversation, call load_skill "
+                    "again before using it.";
         }
+        if (!note.empty()) out["note"] = note;
         return out;
     };
     registry.registerTool(std::move(list));
@@ -1738,6 +1796,22 @@ SkillJson hubLockEntry(const Skill& skill, const HubSource& hub, const SkillSign
     return entry;
 }
 
+// Match gaia.hub.catalog.core_satisfies without converting unbounded SemVer digits to integers.
+bool meetsSkillMinimum(const std::string& minimum) {
+    std::istringstream core(GAIA_CORE_VERSION);
+    std::istringstream floor(minimum.substr(0, minimum.find_first_of("-+")));
+    std::string current, required;
+    while (std::getline(core, current, '.') && std::getline(floor, required, '.')) {
+        if (current.size() != required.size()) return current.size() > required.size();
+        if (current != required) return current > required;
+    }
+#ifdef GAIA_CORE_PRERELEASE
+    return minimum.find('-') < minimum.find('+');
+#else
+    return true;
+#endif
+}
+
 std::string installBundle(const std::string& source, const std::string& destRoot, bool allowExperimental,
                           std::string* tierOut, const HubSource* hub) {
     std::error_code ec;
@@ -1758,6 +1832,15 @@ std::string installBundle(const std::string& source, const std::string& destRoot
     }
     const SkillSignature sig =
         verifySkillBundle(src.u8string(), skill.name, skill.version.value_or(""), destRoot);
+    const auto minimum = skill.gaia.extra.value("min_gaia_version", std::string());
+    if (!minimum.empty() && !meetsSkillMinimum(minimum)) {
+        std::string running = GAIA_CORE_VERSION;
+#ifdef GAIA_CORE_PRERELEASE
+        running += " (prerelease)";
+#endif
+        throw SkillError("Skill '" + skill.name + "' requires GAIA " + minimum +
+                         " or later. You're running " + running + ". Update GAIA first, then try again.");
+    }
     const std::string tier = hub ? effectiveTier(skill.securityTier(), sig.tier()) : sig.tier();
     if (tierOut) *tierOut = tier;
     if (sig.tier() == "experimental" && !allowExperimental) {

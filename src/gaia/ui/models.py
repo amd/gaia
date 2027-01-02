@@ -281,6 +281,75 @@ class LogSourcesResponse(BaseModel):
     sources: List[LogSourceInfo]
 
 
+class FeedbackRequest(BaseModel):
+    """What the Send feedback dialog holds; the backend adds the app details."""
+
+    message: str = Field(..., max_length=20000)
+    kind: Optional[Literal["bug", "idea", "comment"]] = None
+    email: Optional[str] = Field(None, max_length=254)
+    #: The open chat, whose text goes only when ``include_transcript`` is true.
+    session_id: Optional[str] = Field(None, max_length=100)
+    include_transcript: bool = False
+    #: The newest lines of GAIA's logs, redacted.
+    include_logs: bool = False
+    #: This PC's specs and GAIA's settings (config.json), redacted.
+    include_system: bool = False
+    #: App details the user took out.
+    leave_out: List[Literal["app_version", "os", "model", "harness", "surface"]] = (
+        Field(default_factory=list)
+    )
+    #: The error the user is reporting, as the app showed it; goes alone or above the logs.
+    error: Optional[str] = Field(None, max_length=4000)
+    surface: Literal["desktop", "browser"] = "browser"
+
+
+class FeedbackPreview(BaseModel):
+    """Exactly what would be sent, so the user can check it first."""
+
+    destination: str
+    #: The submission as it would go: message, kind, email, meta, transcript, logs, system.
+    payload: Dict[str, Any]
+    #: Every app detail there is, the ones left out included, so each can be added back.
+    details: Dict[str, str]
+    #: The setting that keeps feedback on this PC now, if any.
+    blocked: Optional[Literal["offline", "local_only", "internet_off"]] = None
+    #: Sends this same snapshot; absent while the message is still empty.
+    token: Optional[str] = None
+    #: GAIA couldn't read its saved model server key, so it wasn't looked for here.
+    key_unread: bool = False
+
+
+class FeedbackFile(BaseModel):
+    """A screenshot, image or document added to a report, sent as it is."""
+
+    name: str = Field(..., min_length=1, max_length=400)
+    #: The content, base64.
+    data: str = Field(..., min_length=1, max_length=2_000_000)
+
+
+class FeedbackOffer(BaseModel):
+    """Whether to offer Send feedback after an unexpected error."""
+
+    #: The setting: ``feedback_after_errors`` in ``~/.gaia/config.json``.
+    enabled: bool
+    #: The setting that keeps feedback on this PC now, if any.
+    blocked: Optional[Literal["offline", "local_only", "internet_off"]] = None
+
+
+class FeedbackSend(BaseModel):
+    """Send the snapshot a preview showed, with the files the dialog showed."""
+
+    token: str = Field(..., min_length=1, max_length=64)
+    #: The open chat: nothing is sent while its Internet switch is off.
+    session_id: Optional[str] = Field(None, max_length=100)
+    files: List[FeedbackFile] = Field(default_factory=list)
+
+
+class FeedbackSent(BaseModel):
+    id: int
+    duplicate: bool = False
+
+
 class ModelServerBackendRequest(BaseModel):
     """Choose the llama.cpp backend for chat models: ``auto`` or a backend name."""
 
@@ -392,6 +461,8 @@ class SettingsResponse(BaseModel):
     history_compaction: bool = True
     # True when GAIA_HISTORY_COMPACTION decided it, so the switch cannot change it.
     history_compaction_locked: bool = False
+    # Offer Send feedback after an unexpected error.
+    feedback_after_errors: bool = True
     # Developer mode as asked for: GAIA_DEVELOPER_MODE when set, else
     # ~/.gaia/config.json. It runs only when developer_mode_blocked_by is empty.
     developer_mode: bool = False
@@ -551,6 +622,13 @@ class SettingsUpdateRequest(BaseModel):
             "model's context window, instead of dropping them. "
             "GAIA_HISTORY_COMPACTION overrides this when set. Omit the field to "
             "leave the saved value unchanged."
+        ),
+    )
+    feedback_after_errors: Optional[bool] = Field(
+        None,
+        description=(
+            "Offer Send feedback after an unexpected error, in the apps and on the "
+            "command line. Omit the field to leave the saved value unchanged."
         ),
     )
     network_policy: Optional[Literal["cloud_allowed", "local_ai_only"]] = Field(

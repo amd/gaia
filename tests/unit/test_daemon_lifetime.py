@@ -209,9 +209,12 @@ def _watch(on_exit, **kwargs):
     return lifetime.LifetimeWatch(on_exit, interval=0.02, **kwargs)
 
 
-def test_watch_rejects_a_non_positive_interval():
-    with pytest.raises(ValueError):
-        lifetime.LifetimeWatch(lambda _r: None, interval=0)
+@pytest.mark.parametrize(
+    "bad_interval", [0, -1, float("nan"), float("inf"), float("-inf"), 1e12]
+)
+def test_watch_rejects_a_non_positive_interval(bad_interval):
+    with pytest.raises(ValueError, match="interval"):
+        lifetime.LifetimeWatch(lambda _r: None, interval=bad_interval)
 
 
 def test_watch_does_nothing_while_the_daemon_is_reachable(registered):

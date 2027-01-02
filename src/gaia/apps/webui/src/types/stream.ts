@@ -59,6 +59,8 @@ export interface StreamEvent {
     agent_program?: string;
     /** On a failed `done`: whether asking again could succeed, when classified. */
     retryable?: boolean;
+    /** On a failed `done` or an `error`: a failure that shouldn't happen, so feedback is offered. */
+    unexpected?: boolean;
     /** On `followup_taken`: the message the running turn took. */
     text?: string;
     /** On `draft`: the file the text is for, when the tool names one. */

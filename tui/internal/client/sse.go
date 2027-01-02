@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -94,11 +95,21 @@ func isDigit(b byte) bool { return b >= '0' && b <= '9' }
 // Turn is one entry of the host-owned transcript.
 //
 // The sidecar is stateless on /query (contract §2.4), so the TUI accumulates the
-// transcript and pushes the slice as `context` on every turn. A turn is appended
-// only when it terminated in `final`, so a failed run cannot poison the next one.
+// transcript and pushes it on every turn: as `turns` to a peer that takes them,
+// else as `context`. A turn is appended only when it terminated in `final`, so a
+// failed run cannot poison the next one.
 type Turn struct {
 	Role    string `json:"role"`
 	Content string `json:"content"`
+}
+
+// pastTurn is one earlier turn of the transcript.
+type pastTurn struct {
+	// text is the turn as `context` carries it.
+	text []Turn
+	// record is the turn's `final.model_messages`, sent back unchanged in
+	// `turns`; nil when the agent recorded none, and text stands in for it.
+	record json.RawMessage
 }
 
 var _ FollowUpSender = (*SSEClient)(nil)
@@ -162,7 +173,7 @@ type SSEClient struct {
 
 	mu         sync.Mutex
 	inst       *daemon.Instance
-	transcript []Turn
+	transcript []pastTurn
 	closed     bool
 	active     *runHandle
 	// peer is what negotiation learned about the sidecar's contract version --
@@ -206,6 +217,10 @@ type runHandle struct {
 	// Guarded by SSEClient.mu, like every other field this client shares with
 	// its consume goroutine.
 	followUps []string
+	// record is the answered turn's `final.model_messages`, nil without one, and
+	// recorded the follow-ups in it that are not matched to a delivery yet.
+	record   json.RawMessage
+	recorded []string
 }
 
 // NewSSEClient builds a daemon-transport client for agentID (the path segment in
@@ -232,11 +247,13 @@ func NewSSEClient(agentID string, dc *daemon.Client, opts SSEOptions) *SSEClient
 }
 
 type queryRequest struct {
-	Query    string `json:"query"`
-	RunID    string `json:"run_id"`
-	Context  []Turn `json:"context"`
-	Model    string `json:"model,omitempty"`
-	MaxSteps int    `json:"max_steps,omitempty"`
+	Sampling map[string]any `json:"sampling,omitempty"`
+	Effort   string         `json:"reasoning_effort,omitempty"`
+	Query    string         `json:"query"`
+	RunID    string         `json:"run_id"`
+	Context  []Turn         `json:"context"`
+	Model    string         `json:"model,omitempty"`
+	MaxSteps int            `json:"max_steps,omitempty"`
 	// A POINTER, so nil omits the key entirely. Sidecar request models are
 	// strict: a peer that predates this field 422s EVERY request carrying it,
 	// including `false`. Only set once negotiation proves the peer accepts it,
@@ -262,6 +279,13 @@ type queryRequest struct {
 	// Workspace mode (sse_workspace.go): a POINTER, because an empty list is
 	// a real answer ("off") and nil omits the key for a peer below 2.35.
 	WorkspaceFolders *[]string `json:"workspace_folders,omitempty"`
+	// Earlier turns as the model saw them, in place of Context. A POINTER,
+	// because an empty list is what asks for the first turn's record and nil
+	// omits the key for a peer below 2.25.
+	Turns *[]json.RawMessage `json:"turns,omitempty"`
+	// Turns is the whole chat, so the agent may summarize the older ones. Sent
+	// only with Turns and SessionID, to a peer that takes it (negotiate.go).
+	TurnsComplete bool `json:"turns_complete,omitempty"`
 }
 
 // Send starts one turn. The returned channel carries the canonical event types
@@ -299,10 +323,6 @@ func (s *SSEClient) Send(ctx context.Context, query string) (<-chan interface{},
 
 	s.mu.Lock()
 	s.inst = inst
-	// Non-nil even when empty: `context` is a REQUIRED array in the request
-	// schema, and a nil slice would marshal to `null` and fail validation.
-	history := make([]Turn, 0, len(s.transcript))
-	history = append(history, s.transcript...)
 	model := s.model
 	s.mu.Unlock()
 
@@ -345,7 +365,25 @@ func (s *SSEClient) Send(ctx context.Context, query string) (<-chan interface{},
 		return nil, err
 	}
 
+	sampling, effort, err := s.turnSampling(peer, model)
+	if err != nil {
+		return nil, err
+	}
+
+	history := s.transcriptSnapshot()
+	var turns *[]json.RawMessage
+	if peer.supportsTurns {
+		earlier, err := s.turnsSnapshot()
+		if err != nil {
+			return nil, fmt.Errorf("could not encode the earlier turns for '%s': %w", s.agentID, err)
+		}
+		// The peer refuses a request that carries both.
+		turns, history = &earlier, []Turn{}
+	}
+
 	payload, err := json.Marshal(queryRequest{
+		Sampling:           sampling,
+		Effort:             effort,
 		Query:              query,
 		RunID:              runID,
 		Context:            history,
@@ -358,6 +396,8 @@ func (s *SSEClient) Send(ctx context.Context, query string) (<-chan interface{},
 		AllowedPaths:       allowedPaths,
 		ReplyStyle:         replyStyle,
 		WorkspaceFolders:   workspaceFolders,
+		Turns:              turns,
+		TurnsComplete:      peer.supportsCompleteTurns,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("could not encode the '%s' query request: %w", s.agentID, err)
@@ -369,8 +409,8 @@ func (s *SSEClient) Send(ctx context.Context, query string) (<-chan interface{},
 	runCtx, cancel := context.WithCancel(ctx)
 
 	relayPath := fmt.Sprintf("/v1/%s/query", url.PathEscape(s.agentID))
-	s.opts.Logf("sse: POST %s%s run_id=%s model=%q max_steps=%d context_turns=%d",
-		inst.BaseURL(), relayPath, runID, model, s.opts.MaxSteps, len(history))
+	s.opts.Logf("sse: POST %s%s run_id=%s model=%q max_steps=%d context_turns=%d turns=%t",
+		inst.BaseURL(), relayPath, runID, model, s.opts.MaxSteps, len(history), turns != nil)
 
 	resp, inst, err := s.daemon.Do(runCtx, inst, daemon.Request{
 		Method: http.MethodPost,
@@ -417,6 +457,10 @@ func (s *SSEClient) Send(ctx context.Context, query string) (<-chan interface{},
 			return nil, fmt.Errorf(
 				"the '%s' agent is still finishing the previous turn on this session (%s). "+
 					"Wait a moment and try again",
+				s.agentID, detail)
+		case http.StatusRequestEntityTooLarge:
+			return nil, fmt.Errorf(
+				"this chat is too large to send to the '%s' agent (%s). Use /clear to start a new one",
 				s.agentID, detail)
 		case http.StatusBadGateway:
 			if strings.Contains(detail, "did not answer") && !strings.Contains(detail, "Timeout") {
@@ -571,6 +615,7 @@ func (s *SSEClient) consume(
 		}
 		if fin, isFinal := evt.(event.CanonicalFinalEvent); isFinal {
 			answer = fin.Answer
+			handle.keepRecord(fin.ModelMessages)
 		}
 		if tr, isResult := evt.(event.CanonicalToolResultEvent); isResult && tr.Render != "" {
 			// What the user can SEE has to be what the model can refer to. A
@@ -596,10 +641,7 @@ func (s *SSEClient) consume(
 				// empty `final` — keep the streamed text as the turn's answer.
 				answer = streamed.String()
 			}
-			s.mu.Lock()
-			followUps := append([]string(nil), handle.followUps...)
-			s.mu.Unlock()
-			s.appendTurn(query, answer, shown, followUps)
+			s.appendTurn(handle, query, answer, shown)
 		} else {
 			s.fileUnansweredFollowUps(handle, query, unansweredErrored)
 		}
@@ -1024,7 +1066,7 @@ func (s *SSEClient) SendFollowUp(ctx context.Context, text string) error {
 	case http.StatusOK:
 		// Recorded only once the sidecar has it: /query is stateless, so the
 		// host transcript is the only place a follow-up survives into the next
-		// turn's pushed context. Recording an undelivered one would put words
+		// turn's pushed history. Recording an undelivered one would put words
 		// in the conversation the agent never saw.
 		//
 		// Two places to put it, because the turn's own user+assistant pair is
@@ -1033,14 +1075,15 @@ func (s *SSEClient) SendFollowUp(ctx context.Context, text string) error {
 		// it was said (fileUnansweredFollowUps does the same for a turn that
 		// ends without a `final`). If the turn settled during this round-trip,
 		// that pair is already written and the handle is read by nothing — so
-		// it goes straight on the end instead. Late, but present: the user has been
+		// it goes straight on the end instead, unless the agent's record of the
+		// turn already holds it. Late, but present: the user has been
 		// told it was sent, and a conversation missing a line the user can see
 		// on their own screen is the worse of the two.
 		s.mu.Lock()
 		if s.active == active {
 			active.followUps = append(active.followUps, text)
-		} else {
-			s.transcript = append(s.transcript, Turn{Role: "user", Content: text})
+		} else if !active.takeRecorded(text) {
+			s.transcript = append(s.transcript, lateFollowUp(text))
 		}
 		s.mu.Unlock()
 		return nil
@@ -1077,7 +1120,56 @@ func (s *SSEClient) clearActive(handle *runHandle) {
 // reply instead of treating it as a reference note.
 const uiContextMarker = "[ui-context: cards already shown to the user — reference only, never repeat verbatim]"
 
-func (s *SSEClient) appendTurn(query, answer string, shown, followUps []string) {
+// followUpPreamble opens every follow-up in an agent's record of a turn. It is
+// Agent.FOLLOWUP_PREAMBLE in both src/gaia/agents/base/agent.py and
+// cpp/src/agent.cpp.
+const followUpPreamble = "The user sent this while you were still working on their previous " +
+	"request. Finish that request first, then address this as well — do " +
+	"not discard the work already done:\n\n"
+
+// keepRecord takes the turn's `model_messages`. Anything but a list of messages
+// is no record: sent back, it would have every later turn refused.
+func (h *runHandle) keepRecord(record json.RawMessage) {
+	var messages []struct {
+		Role    string          `json:"role"`
+		Content json.RawMessage `json:"content"`
+	}
+	if json.Unmarshal(record, &messages) != nil || len(messages) == 0 {
+		return
+	}
+	h.record = record
+	for _, m := range messages {
+		var content string
+		if m.Role != "user" || json.Unmarshal(m.Content, &content) != nil {
+			continue
+		}
+		if _, said, ok := strings.Cut(content, followUpPreamble); ok {
+			h.recorded = append(h.recorded, said)
+		}
+	}
+}
+
+// takeRecorded reports whether the agent's record holds this follow-up, which
+// the agent may have put a paragraph of its own under. Each copy counts once,
+// so the same words sent twice are matched twice.
+func (h *runHandle) takeRecorded(text string) bool {
+	for i, said := range h.recorded {
+		if rest, ok := strings.CutPrefix(said, text); ok && (rest == "" || strings.HasPrefix(rest, "\n\n")) {
+			h.recorded = slices.Delete(h.recorded, i, i+1)
+			return true
+		}
+	}
+	return false
+}
+
+// lateFollowUp is a delivered follow-up its turn's record does not hold.
+func lateFollowUp(text string) pastTurn {
+	return pastTurn{text: []Turn{{Role: "user", Content: text}}}
+}
+
+// appendTurn files an answered turn. Like fileUnansweredFollowUps, it retires
+// the run under the lock it reads the follow-ups under, so none is missed.
+func (s *SSEClient) appendTurn(handle *runHandle, query, answer string, shown []string) {
 	// The assistant turn records what the USER saw, not only what the model
 	// said. Cards are drawn by this client, so their contents never reach the
 	// sidecar's history on their own — and a follow-up referring to a row
@@ -1089,14 +1181,25 @@ func (s *SSEClient) appendTurn(query, answer string, shown, followUps []string) 
 		)
 	}
 	s.mu.Lock()
-	s.transcript = append(s.transcript, Turn{Role: "user", Content: query})
-	// Between the question and the answer, which is where they were said and
-	// the only order that makes the answer read as a reply to both.
-	for _, f := range followUps {
-		s.transcript = append(s.transcript, Turn{Role: "user", Content: f})
+	defer s.mu.Unlock()
+	if s.active == handle {
+		s.active = nil
 	}
-	s.transcript = append(s.transcript, Turn{Role: "assistant", Content: content})
-	s.mu.Unlock()
+	text := []Turn{{Role: "user", Content: query}}
+	var late []pastTurn
+	// Between the question and the answer, which is where they were said and
+	// the only order that makes the answer read as a reply to both. A record is
+	// sent as it came, so one the agent took too late to record follows it.
+	for _, f := range handle.followUps {
+		if handle.record != nil && !handle.takeRecorded(f) {
+			late = append(late, lateFollowUp(f))
+			continue
+		}
+		text = append(text, Turn{Role: "user", Content: f})
+	}
+	text = append(text, Turn{Role: "assistant", Content: content})
+	s.transcript = append(s.transcript, pastTurn{text: text, record: handle.record})
+	s.transcript = append(s.transcript, late...)
 }
 
 // Assistant-side notes for a turn that ended without an answer. Same metadata
@@ -1108,7 +1211,7 @@ const (
 
 // fileUnansweredFollowUps keeps follow-ups the sidecar confirmed on a turn that
 // ended without a `final`. The user was told they were delivered and still sees
-// them on screen, so they go into the next turn's context together with the
+// them on screen, so they go into the next turn's history together with the
 // question they amended. A turn with no follow-ups leaves no trace, as before.
 //
 // The run is retired under the same lock it is read under: a follow-up landing
@@ -1119,14 +1222,17 @@ func (s *SSEClient) fileUnansweredFollowUps(handle *runHandle, query, note strin
 	if s.active == handle {
 		s.active = nil
 	}
+	// The turn's record is not sent, so it can't stand in for a late follow-up.
+	handle.recorded = nil
 	if len(handle.followUps) == 0 {
 		return
 	}
-	s.transcript = append(s.transcript, Turn{Role: "user", Content: query})
+	text := []Turn{{Role: "user", Content: query}}
 	for _, f := range handle.followUps {
-		s.transcript = append(s.transcript, Turn{Role: "user", Content: f})
+		text = append(text, Turn{Role: "user", Content: f})
 	}
-	s.transcript = append(s.transcript, Turn{Role: "assistant", Content: note})
+	text = append(text, Turn{Role: "assistant", Content: note})
+	s.transcript = append(s.transcript, pastTurn{text: text})
 	handle.followUps = nil
 }
 
@@ -1168,15 +1274,43 @@ func displayedCard(tr event.CanonicalToolResultEvent) string {
 }
 
 // transcriptSnapshot returns a copy of the transcript pushed as `context`.
+//
+// Non-nil even when empty: `context` is a REQUIRED array in the request schema,
+// and a nil slice would marshal to `null` and fail validation.
 func (s *SSEClient) transcriptSnapshot() []Turn {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return append([]Turn(nil), s.transcript...)
+	history := []Turn{}
+	for _, turn := range s.transcript {
+		history = append(history, turn.text...)
+	}
+	return history
 }
 
-// ResetTranscript drops the accumulated context, so the next turn starts fresh.
+// turnsSnapshot returns the transcript pushed as `turns`, never nil. A turn the
+// agent recorded nothing for goes as its text, less the empty answer of one
+// stopped before it said anything: some model servers refuse an empty message.
+func (s *SSEClient) turnsSnapshot() ([]json.RawMessage, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	turns := make([]json.RawMessage, 0, len(s.transcript))
+	for _, turn := range s.transcript {
+		record := turn.record
+		if record == nil {
+			said := slices.DeleteFunc(slices.Clone(turn.text), func(t Turn) bool { return t.Content == "" })
+			var err error
+			if record, err = json.Marshal(said); err != nil {
+				return nil, err
+			}
+		}
+		turns = append(turns, record)
+	}
+	return turns, nil
+}
+
+// ResetTranscript drops the accumulated history, so the next turn starts fresh.
 // Wired to the chat screen's /clear, which would otherwise clear the visible
-// history while still pushing it as `context`.
+// history while still pushing it to the agent.
 //
 // Also drops the session id (#2829): /clear starts a NEW conversation, and a
 // stale id would let the sidecar resolve the pre-clear agent even though the

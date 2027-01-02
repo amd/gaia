@@ -28,6 +28,7 @@ from gaia.agents.base.write_safety import (
     is_too_broad_folder,
     lands_where_code_runs,
 )
+from gaia.canonical_path import is_off_this_pc, join_under
 from gaia.env import child_env
 from gaia.llm.surface_hints import surface_wording
 from gaia.utils.sizes import format_size
@@ -259,7 +260,10 @@ def edit_target(tool_args: Any) -> str:
     target = os.path.expanduser(target)
     project_dir = tool_args.get("project_dir") if isinstance(tool_args, dict) else None
     if project_dir and not os.path.isabs(target):
-        target = os.path.join(os.path.realpath(str(project_dir)), target)
+        folder = str(project_dir)
+        if not is_off_this_pc(folder):
+            folder = os.path.realpath(folder)
+        target = join_under(folder, target)
     return target
 
 
@@ -277,7 +281,7 @@ def edit_is_inside(target: str, roots: Tuple[str, ...]) -> bool:
     file the user owns would be "inside".
     """
     roots = tuple(r for r in roots if not is_too_broad_folder(r))
-    if not roots:
+    if not roots or is_off_this_pc(target):
         return False
     try:
         resolved = os.path.realpath(target)

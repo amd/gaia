@@ -339,10 +339,6 @@ button.setup-rail-step:hover,
     transform: rotate(90deg);
 }
 
-[dir='rtl'] .setup-card-more:not([open]) > summary .setup-card-chevron {
-    transform: rotate(180deg);
-}
-
 .setup-card-more > .setup-reasons {
     margin-block: 8px 0;
     padding-inline-start: 22px;
@@ -529,10 +525,6 @@ button.setup-rail-step:hover,
 
 .setup-disclosure[open] > summary .setup-card-chevron {
     transform: rotate(90deg);
-}
-
-[dir='rtl'] .setup-disclosure:not([open]) > summary .setup-card-chevron {
-    transform: rotate(180deg);
 }
 
 .setup-disclosure .setup-contents {
@@ -932,10 +924,6 @@ div.setup-error > details {
 
 .setup-log-toggle svg.is-open {
     transform: rotate(90deg);
-}
-
-[dir="rtl"] .setup-log-toggle svg:not(.is-open) {
-    transform: scaleX(-1);
 }
 
 .setup-log-pre {
@@ -1357,10 +1345,6 @@ div.setup-error > details {
     cursor: default;
 }
 
-[dir="rtl"] .setup-arrow svg {
-    transform: scaleX(-1);
-}
-
 .setup-topnav .link-btn {
     margin-inline-start: auto;
 }
@@ -1483,10 +1467,6 @@ div.setup-error > details {
 
 .dl-log-toggle svg.is-open {
     transform: rotate(90deg);
-}
-
-[dir="rtl"] .dl-log-toggle svg:not(.is-open) {
-    transform: scaleX(-1);
 }
 
 .dl-log {

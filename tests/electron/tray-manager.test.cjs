@@ -114,7 +114,12 @@ describe("TrayManager icon loading", () => {
     setPlatform("win32");
     const mgr = newTray(createMockWindow());
 
-    expect(new Set(loadedFiles())).toEqual(new Set(["tray-icon.png"]));
+    expect(loadedFiles()).toEqual([
+      "tray-icon-16.png",
+      "tray-icon-20.png",
+      "tray-icon-24.png",
+      "tray-icon.png",
+    ]);
     expect(mgr._icon._reps.map((r) => [r.scaleFactor, r.width])).toEqual([
       [1, 16],
       [1.25, 20],
@@ -132,7 +137,7 @@ describe("TrayManager icon loading", () => {
     expect(mgr._icon._reps.map((r) => r.width)).toEqual([32, 64]);
   });
 
-  test("never feeds the 4K app icon (icon.png) into the tray", () => {
+  test("never feeds the app icon (icon.png) into the tray", () => {
     for (const platform of ["darwin", "win32", "linux"]) {
       setPlatform(platform);
       electronMock.nativeImage.createFromPath.mockClear();
@@ -204,8 +209,11 @@ function solidPng(size, rgba) {
 }
 
 // The Linux tray shipped a flat red 16px square as its "logo" (#5268).
-describe("Linux tray-icon asset", () => {
+describe("Windows and Linux tray-icon assets", () => {
   test.each([
+    ["tray-icon-16.png", 16],
+    ["tray-icon-20.png", 20],
+    ["tray-icon-24.png", 24],
     ["tray-icon.png", 32],
     ["tray-icon@2x.png", 64],
   ])("%s is the %ipx GAIA logo, not a placeholder", (file, size) => {

@@ -802,6 +802,9 @@ class SkillLibraryToolsMixin:
                     name=name.strip() or None,
                     manager=agent.skill_manager,
                     failed_verification=_failed_verification(agent),
+                    offline=getattr(
+                        getattr(agent, "config", None), "skill_catalog_offline", False
+                    ),
                 )
             except SkillError as exc:
                 return _failure("capture_skill", exc, agent=agent)

@@ -33,6 +33,79 @@ ToolRegistry sampleRegistry() {
 
 }  // namespace
 
+TEST(SearchToolsTest, OverflowConnectorToolsStaySearchableAndDoNotRejoinTheStartingList) {
+    ToolRegistry r;
+    r.registerTool(searchToolsTool(r, nullptr, nullptr));
+    r.registerTool(callToolTool(r));
+    for (const auto& name : {"alpha", "beta", "weather"}) {
+        auto t = tool(std::string("mcp_city_") + name, "Lookup.");
+        t.mcpServer = "city";
+        t.mcpToolName = name;
+        t.policy = ToolPolicy::ALLOW;
+        if (t.name == "mcp_city_weather") t.parameters[0].schema = {{"enum", {std::string(9000, 'x')}}};
+        r.registerTool(std::move(t));
+    }
+    EXPECT_EQ(r.limitMcpPrompt(8192), "city");
+    EXPECT_TRUE(r.hasDeferredMcp());
+    EXPECT_TRUE(r.isListed("mcp_city_alpha"));
+    EXPECT_FALSE(r.isListed("mcp_city_weather"));
+    const auto sent = r.buildOpenAiToolSchemas();
+    const auto prose = r.formatForPrompt();
+    EXPECT_EQ(r.formatForPrompt().find("mcp_city_weather"), std::string::npos);
+    EXPECT_EQ(r.buildOpenAiToolSchemas().dump().find("mcp_city_weather"), std::string::npos);
+    EXPECT_EQ(searchTools(r, {}, "weather")["tools"][0], "mcp_city_weather");
+    const json called = r.executeTool("call_tool", {{"name", "mcp_city_weather"}, {"arguments", {{"target", "Paris"}}}});
+    EXPECT_EQ(called, json::object()) << called;
+    // Finding and running a deferred tool must leave the cached list unchanged.
+    EXPECT_EQ(r.buildOpenAiToolSchemas(), sent);
+    EXPECT_EQ(r.formatForPrompt(), prose);
+    r.removeTool("search_tools");
+    r.limitMcpPrompt(8192);
+    EXPECT_TRUE(r.isListed("mcp_city_weather"));
+    EXPECT_FALSE(r.hasDeferredMcp());
+    EXPECT_TRUE(r.mcpPromptOverShare());
+    EXPECT_NE(r.buildOpenAiToolSchemas().dump().find("mcp_city_weather"), std::string::npos);
+    EXPECT_NE(r.formatForPrompt().find("mcp_city_weather"), std::string::npos);
+    r.allowOnlyTools({"mcp_city_alpha"});
+    r.limitMcpPrompt(8192);
+    EXPECT_FALSE(r.mcpPromptOverShare());
+    EXPECT_EQ(r.buildOpenAiToolSchemas().size(), 1u);
+}
+
+TEST(SearchToolsTest, AnExactShortConnectorNameBeatsOtherToolsFromTheSameServer) {
+    ToolRegistry r;
+    for (int i = 0; i < 12; ++i) {
+        const auto code = "t" + std::to_string(i);
+        auto t = tool("mcp_city_" + code, "Lookup.");
+        t.mcpServer = "city";
+        t.mcpToolName = code;
+        t.listed = false;
+        r.registerTool(std::move(t));
+    }
+    for (const auto* query : {"mcp_city_t9", "t9"}) {
+        const auto found = searchTools(r, {}, query);
+        ASSERT_FALSE(found["tools"].empty());
+        EXPECT_EQ(found["tools"][0], "mcp_city_t9");
+    }
+}
+
+TEST(SearchToolsTest, AnExactConnectorNameKeepsTheOpenSkillResult) {
+    ToolRegistry r;
+    r.registerTool(callToolTool(r));
+    r.registerTool(tool("run_skill_tool", "Run an action from an open skill."));
+    auto connector = tool("mcp_city_lookup", "Read city data.");
+    connector.mcpServer = "city";
+    connector.mcpToolName = "lookup";
+    connector.listed = false;
+    r.registerTool(std::move(connector));
+
+    const json before = r.buildOpenAiToolSchemas();
+    const auto found = searchTools(r, {}, "lookup", {tool("accounting/lookup", "Read a spreadsheet cell.")});
+    EXPECT_EQ(found.at("tools"), json::array({"mcp_city_lookup", "accounting/lookup"}));
+    EXPECT_NE(found.at("next_step").get<std::string>().find("run_skill_tool"), std::string::npos);
+    EXPECT_EQ(r.buildOpenAiToolSchemas(), before);
+}
+
 TEST(SearchToolsTest, FindsToolsByWhatTheUserWantsToDo) {
     ToolRegistry r = sampleRegistry();
     json out = searchTools(r, {}, "take screenshots of my screen");
@@ -63,6 +136,42 @@ TEST(SearchToolsTest, NothingMatchingSaysSoAndASearchIsNotItsOwnHit) {
     r.registerTool(tool("search_skill_hub", "Search published skills."));
     out = searchTools(r, {}, "juggle a zebra");
     EXPECT_NE(out["message"].get<std::string>().find("search_skill_hub"), std::string::npos);
+}
+
+TEST(SearchToolsTest, OnlySuggestACatalogSearchTheChatCanUse) {
+    ToolRegistry r;
+    r.registerTool(tool("search_skill_hub", "Search published skills."));
+    const auto named = [&] { return searchTools(r, {}, "published").at("tools").size(); };
+    bool compact = false;
+    const auto testSearch = searchToolsTool(r, nullptr, nullptr, nullptr, [&] { return compact; });
+    const auto guidance = [&] { return testSearch.callback({{"query", "juggle a zebra"}}).value("message", ""); };
+    const auto suggested = [&] { return guidance().find("search_skill_hub") != std::string::npos; };
+    bool allow = true;
+    r.setSettingsCheck([&](const ToolInfo& t, const json&) -> std::optional<json> {
+        if (!allow && t.name == "search_skill_hub") return json{{"status", "error"}};
+        return std::nullopt;
+    });
+    EXPECT_NE(guidance().find("call search_skill_hub"), std::string::npos);
+    EXPECT_EQ(named(), 1u);
+    compact = true;
+    EXPECT_FALSE(suggested());
+    EXPECT_NE(guidance().find("Settings > Abilities > Skills > Add skills"), std::string::npos);
+    compact = false;
+    allow = false;
+    EXPECT_FALSE(suggested());
+    EXPECT_EQ(named(), 0u);
+    allow = true;
+    ASSERT_TRUE(r.setListed("search_skill_hub", false));
+    EXPECT_FALSE(suggested()) << "no call_tool";
+    r.registerTool(callToolTool(r));
+    EXPECT_NE(guidance().find("call_tool with name search_skill_hub"), std::string::npos);
+    EXPECT_EQ(guidance().find("call search_skill_hub"), std::string::npos);
+    r.setSettingsCheck([](const ToolInfo& t, const json& args) -> std::optional<json> {
+        if (t.name == "call_tool" && args.value("name", "") == "search_skill_hub") return json{{"status", "error"}};
+        return std::nullopt;
+    });
+    EXPECT_FALSE(suggested());
+    EXPECT_EQ(named(), 0u);
 }
 
 TEST(SearchToolsTest, AnEmptyQueryIsNotRun) {

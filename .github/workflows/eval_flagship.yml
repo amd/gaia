@@ -214,7 +214,7 @@ on:
         type: boolean
         default: false
       task_suite:
-        description: 'Space-separated suites from eval/tasks/tasks.json (a tag run uses everyday therock; adversarial is the traps; full is everything)'
+        description: 'Space-separated suites from eval/tasks/tasks.json (a tag run uses everyday therock corner; adversarial is the traps; full is everything)'
         required: false
         default: 'core'
       tier:
@@ -479,8 +479,8 @@ jobs:
   # memory and gaia_* lanes.
   #
   # Which suites: a release or RC tag runs `everyday` (the 14 tasks the
-  # published model rankings cite) and `therock` (four real fixes in a
-  # 144K-line repo). A dispatch runs the suites it names (default `core`, the
+  # published model rankings cite), `therock` (four real fixes in a
+  # 144K-line repo) and `corner` (six awkward files). A dispatch runs the suites it names (default `core`, the
   # traps, ~7 tasks). Each suite is judged and gated on its own against
   # eval/tasks/expectations/<model>.<suite>.json once they are committed (from
   # `gaia eval tasks propose` over repeated TASK_MODEL runs on this pool); until
@@ -523,10 +523,12 @@ jobs:
       # through PATH, which a runner's own setup can put ahead of the venv.
       VENV_PY: ${{ github.workspace }}\.venv\Scripts\python.exe
       VENV_GAIA: ${{ github.workspace }}\.venv\Scripts\gaia.exe
-      TASK_SUITES: ${{ github.event.inputs.task_suite || (github.event_name == 'push' && 'everyday therock') || 'core' }}
-      # The local model the expectations were measured on. Changing it means
-      # measuring and committing new expectations for it first.
-      TASK_MODEL: Qwen4-35B-A3B-GGUF
+      TASK_SUITES: ${{ github.event.inputs.task_suite || (github.event_name == 'push' && 'everyday therock corner') || 'core' }}
+      # The same resolved model the lanes job used (dispatch input, else
+      # halo_model in eval/ci_tiers.json), so outcome tasks never mix models
+      # with the lanes. With no committed expectations for that model yet the
+      # gate below only reports and proposes them; it does not fail.
+      TASK_MODEL: ${{ needs.lanes.outputs.agent_model }}
       # Not the model the review jobs run: the pinned eval CLI predates Opus 5.6 and
       # would judge with a 200K window and 32K output. Move both in one change.
       TASK_JUDGE_MODEL: claude-opus-5-5

@@ -63,6 +63,7 @@ json McpStdioServer::handleMessage(const json& message) {
                                                                                     : json::object();
     try {
         json result;
+        if (method == "tools/list" || method == "tools/call") agent_.refreshMcpServers();
         if (method == "initialize") {
             result = {{"protocolVersion", "2024-11-05"},
                       {"capabilities", {{"tools", json::object()}}},

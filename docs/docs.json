@@ -273,6 +273,7 @@
                 "group": "User Guides",
                 "pages": [
                   "cpp/gaia-agent",
+                  "cpp/gaiacpp-features",
                   "cpp/gaiacpp-reference",
                   "cpp/gaiacpp-architecture",
                   "cpp/gaiacpp-recipes",

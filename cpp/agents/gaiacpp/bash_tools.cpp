@@ -75,6 +75,10 @@ std::shared_ptr<ShellSession> BashTools::newSession(const std::string& dir) {
 ToolInfo BashTools::bashExecute(std::shared_ptr<ShellSession> session) {
     ToolInfo info;
     info.name = "bash_execute";
+    info.shortDescription =
+        "Run a shell command in the task folder. cd and exports persist. Check cwd. With cmd.exe "
+        "write %%i in loops. Long output is clipped. Raise timeout_ms for slow commands. "
+        "Describe the purpose in plain words.";
     info.description =
         "Execute a shell command and return its output. "
         "The command runs in the detected shell (bash preferred, sh fallback). "
@@ -86,6 +90,7 @@ ToolInfo BashTools::bashExecute(std::shared_ptr<ShellSession> session) {
         "rather than %i. A command gets " +
         std::to_string(detail::kShellTimeoutMs / 1000) +
         " seconds unless timeout_ms asks for more, for example for a long build. "
+        "If file_search is available, use it with largest: true for folder sizes or file counts. "
         "Set description: what it's for, in plain words.";
     info.parameters = {
         {"command", ToolParamType::STRING, /*required=*/true,
@@ -113,7 +118,14 @@ ToolInfo BashTools::bashExecute(std::shared_ptr<ShellSession> session) {
 }
 
 namespace {
-constexpr char kRetryLonger[] = " If it needs longer, run it again with a larger timeout_ms.";
+// The advice at a time limit: a longer wait only for output that counts up towards an end.
+constexpr char kRetryLonger[] = " Its output showed progress towards an end. If it needs longer, run it again with a larger timeout_ms.";
+constexpr char kNoProgress[] =
+    " Its output doesn't show it getting nearer to an end, so don't just repeat it with a longer wait. If it follows, "
+    "watches, repeats or waits for input, use a form that ends by itself. If it is a build, install or other work you "
+    "know will finish, do less at once or allow more time with timeout_ms.";
+constexpr char kFolderSizes[] = " For folder sizes, if file_search is available, use it with largest: true. "
+                                "It reports what it counted in about 20 seconds.";
 
 std::string durationText(int ms) {
     if (ms % 60000 == 0) return std::to_string(ms / 60000) + (ms == 60000 ? " minute" : " minutes");
@@ -166,7 +178,9 @@ public:
             return;
         }
         std::vector<ShellScriptInvocation> scripts;
-        const auto judged = judgeShellCommandWithScripts(command, session.cwd(), session.environment(), nullptr, &scripts);
+        // Already approved, so what it changes on a share is looked up too.
+        const auto noneOff = [](const std::string&) { return false; };
+        const auto judged = judgeShellCommandWithScripts(command, session.cwd(), session.environment(), nullptr, &scripts, noneOff);
         complete_ = judged.writes.complete;
         plan(judged.writes, false);
         // Inline code (python -c, a heredoc) counts; a plain `cd "C:/project"` must not copy the project.
@@ -195,7 +209,7 @@ public:
             if (language == "python" || (language == "file" && file.extension() == ".py"))
                 pythonWrites(body, cwd);
             if (language == "sh" || (language == "file" && file.extension() == ".sh")) {
-                const auto inner = judgeShellCommand(body, cwd, session.environment(), nullptr);
+                const auto inner = judgeShellCommand(body, cwd, session.environment(), nullptr, noneOff);
                 plan(inner.writes, true);
             }
         }
@@ -421,8 +435,9 @@ private:
 
 void BashTools::noteUnfinishedSuite(json& result) {
     std::string note = result.value("note", "");
-    const auto retry = note.find(kRetryLonger);
-    if (retry != std::string::npos) note.erase(retry, sizeof(kRetryLonger) - 1);
+    for (const std::string advice : {kFolderSizes, kRetryLonger, kNoProgress}) {
+        if (const auto at = note.find(advice); at != std::string::npos) note.erase(at, advice.size());
+    }
     if (!note.empty()) note += " ";
     if (result.value("pytest_failures_observed", false)) note += "Check the failures shown before the timeout. ";
     result["note"] = note + "Do not retry the broad test run. Use the focused tests that already passed, "
@@ -471,21 +486,28 @@ json BashTools::doBashExecute(ShellSession& session, const json& args) {
         const bool posix = !detectShell().empty();
         if (!result.cancelled) {
             // A command may time out before reaching its server step. A test may have already stopped its server.
-            auto server = serverInCommand(command, startedIn, posix);
+            auto server = serverInCommand(command, startedIn, posix, /*orMayEnd=*/true);
             if (server.background) server = {};  // the line did not wait for it
+            ServerMatch follow;
+            if (!server.ends.empty()) std::swap(follow, server);
             const auto item = result.outputCut() ? std::nullopt : task_checks::pendingPytestItem(command, result.stdoutText());
             if (item) {
                 note += " The last test shown by pytest without a result was `" + *item +
                         "`. This alone does not prove the cause.";
-            } else if (server || (!result.outputCut() &&
+            } else if (server || ((!follow || follow.mayEnd) && !result.outputCut() &&
                                   (announcesServer(result.stdoutText()) || announcesServer(result.stderrText())))) {
                 out["possible_server"] = true;
                 note += server ? " The command includes " + server.what + "." : " Its output mentions a local server.";
                 note += " If it was waiting for a server to exit, a longer timeout_ms won't help. " +
                         backgroundServerHint(server, posix) +
                         " For work that should finish, check which step was running and its progress before allowing more time.";
-            } else if (!result.outputCut()) {
-                note += kRetryLonger;
+            } else if (follow) {
+                note += " The command includes " + follow.what + ", which " + (follow.mayEnd ? "usually keeps" : "keeps") +
+                        " following or repeating until it is stopped. If it was waiting there, a longer timeout_ms "
+                        "won't help. " + follow.ends;
+            } else {
+                note += showsProgress(result.stdoutText()) || showsProgress(result.stderrText()) ? kRetryLonger : kNoProgress;
+                if (result.stdoutText().empty()) note += kFolderSizes;
             }
         }
     }

@@ -2510,6 +2510,79 @@ TEST_F(GaiacppSidecar, WorkspaceCommandCannotRunOutsideTheGuard) {
     }
 }
 
+// The eval scripted user's commands reach the host despite
+// GAIA_AUTO_APPROVE_TOOLS (#8851): the matching call emits a card and a deny
+// stops it. On the approval turn the script is cleared (missing field), so the
+// same command runs without another approval prompt. A second chat without the
+// script is not affected.
+TEST_F(GaiacppSidecar, ScriptedDeclineCommandReachesTheHostDespitePreApproval) {
+    mock().pushResponse(toolReply("bash_execute", {{"command", "mkdir scripted-made"}}));
+    mock().pushResponse(answerReply("It was declined."));
+    mock().pushResponse(toolReply("bash_execute", {{"command", "mkdir scripted-made"}}));
+    mock().pushResponse(answerReply("Done."));
+    mock().pushResponse(toolReply("bash_execute", {{"command", "mkdir other-chat"}}));
+    mock().pushResponse(answerReply("Done."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_AUTO_APPROVE_TOOLS", std::string("1")}}));
+    const json common = {{"session_id", "chat-scripted"},
+                         {"allowed_paths", json::array({work_.string()})},
+                         {"working_directory", work_.string()},
+                         {"scripted_declines", json::array({"mkdir scripted-made"})}};
+    const json cleared = {{"session_id", "chat-scripted"},
+                          {"allowed_paths", json::array({work_.string()})},
+                          {"working_directory", work_.string()}};
+
+    Turn first(port_, queryBody("scripted1", "make the folder", common));
+    auto card = first.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << first.describe();
+    auto deny = decide("scripted1", "deny", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(deny && deny->status == 200);
+    ASSERT_TRUE(first.waitDone()) << first.describe();
+    EXPECT_FALSE(fs::exists(work_ / "scripted-made")) << first.describe();
+
+    Turn second(port_, queryBody("scripted2", "Actually, go ahead and make it.", cleared));
+    ASSERT_TRUE(second.waitDone()) << second.describe();
+    EXPECT_EQ(indexOf(second.events(), "needs_confirmation"), -1) << second.describe();
+    EXPECT_TRUE(fs::is_directory(work_ / "scripted-made")) << second.describe();
+
+    // A different chat with no scripted_declines is unaffected.
+    const json other = {{"session_id", "chat-other"},
+                        {"allowed_paths", json::array({work_.string()})},
+                        {"working_directory", work_.string()}};
+    Turn third(port_, queryBody("scripted3", "make another folder", other));
+    ASSERT_TRUE(third.waitDone()) << third.describe();
+    EXPECT_EQ(indexOf(third.events(), "needs_confirmation"), -1) << third.describe();
+    EXPECT_TRUE(fs::is_directory(work_ / "other-chat")) << third.describe();
+}
+
+TEST_F(GaiacppSidecar, ScriptedDeclineEmptyListClearsStoredState) {
+    mock().pushResponse(toolReply("bash_execute", {{"command", "mkdir scripted-empty"}}));
+    mock().pushResponse(answerReply("Declined."));
+    mock().pushResponse(toolReply("bash_execute", {{"command", "mkdir scripted-empty"}}));
+    mock().pushResponse(answerReply("Done."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_AUTO_APPROVE_TOOLS", std::string("1")}}));
+    const json common = {{"session_id", "chat-empty"},
+                         {"allowed_paths", json::array({work_.string()})},
+                         {"working_directory", work_.string()},
+                         {"scripted_declines", json::array({"mkdir scripted-empty"})}};
+    const json cleared = {{"session_id", "chat-empty"},
+                          {"allowed_paths", json::array({work_.string()})},
+                          {"working_directory", work_.string()},
+                          {"scripted_declines", json::array()}};
+
+    Turn first(port_, queryBody("empty1", "make the folder", common));
+    auto card = first.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << first.describe();
+    auto deny = decide("empty1", "deny", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(deny && deny->status == 200);
+    ASSERT_TRUE(first.waitDone()) << first.describe();
+    EXPECT_FALSE(fs::exists(work_ / "scripted-empty")) << first.describe();
+
+    Turn second(port_, queryBody("empty2", "go ahead", cleared));
+    ASSERT_TRUE(second.waitDone()) << second.describe();
+    EXPECT_EQ(indexOf(second.events(), "needs_confirmation"), -1) << second.describe();
+    EXPECT_TRUE(fs::is_directory(work_ / "scripted-empty")) << second.describe();
+}
+
 TEST_F(GaiacppSidecar, WatchDirectoryAsksOnceAndRefreshesBeforeTheNextTurn) {
     const auto folder = work_ / "reports";
     fs::create_directory(folder);
@@ -4304,7 +4377,7 @@ TEST_F(FewerCards, OnlyAChatThatAsksIsToldToCheckItsWorkWithoutQuestions) {
     const std::string asking = "5. Verify, without asking the user for more than the job needs.";
     const std::string free = "5. Verify. After a change, re-read the file, run the test or the program, and look at the output.";
     for (int i = 0; i < 3; ++i) mock().pushResponse(answerReply("Done."));
-    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_FEATURE_TIER", std::string("full")}}));
     run("r1", kDeny);
     auto full = send("POST", "/v1/gaia/sessions/chat-fewer/bypass", bearer(), R"({"enabled":true})");
     ASSERT_TRUE(full && full->status == 200);
@@ -6040,6 +6113,17 @@ TEST_F(GaiacppSidecar, MalformedBodiesAndUnknownRoutesGet4xxAndTheServerKeepsSer
         {R"({"query":"hi","run_id":"r1","context":[],"vision_model":"m","vision_unavailable":"none"})", 422},
         {R"({"query":"hi","run_id":"r1","context":[],"reasoning_effort":""})", 422},
         {R"({"query":"hi","run_id":"r1","context":[],"reasoning_effort":3})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"sampling":[]})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"sampling":{"model":"other"}})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"sampling":{"temperature":2.1}})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"sampling":{"temperature":false}})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"sampling":{"top_p":1.1}})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"sampling":{"top_k":2.5}})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"sampling":{"top_k":2147483648}})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"sampling":{"min_p":-1}})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"sampling":{"repeat_penalty":-1}})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"sampling":{"enable_thinking":0}})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"sampling":{"enable_thinking":false},"reasoning_effort":"high"})", 422},
         {R"({"query":"hi","run_id":"r1","context":[],"ctx_size":512})", 422},
         {R"({"query":"hi","run_id":"r1","context":[],"ctx_size":"65536"})", 422},
         {R"({"query":"hi","run_id":"r1","context":[],"ctx_size":65536.5})", 422},
@@ -6122,6 +6206,7 @@ TEST_F(GaiacppSidecar, VersionAdvertisesTheOneShotFieldsWithoutClaimingContract2
         EXPECT_EQ(v["capabilities"]["one_shot_fields"].get<std::vector<std::string>>(), want) << path;
         EXPECT_EQ(v["capabilities"]["vision_model"], true) << path;
         EXPECT_EQ(v["capabilities"]["reasoning_effort"], true) << path;
+        EXPECT_EQ(v["capabilities"]["sampling"], true) << path;
         EXPECT_EQ(v["capabilities"]["ctx_size"], true) << path;
         EXPECT_EQ(v["capabilities"]["document_status"], true) << path;
         EXPECT_EQ(v["capabilities"]["browser_pane_file"], true) << path;
@@ -6377,6 +6462,68 @@ TEST_F(GaiacppSidecar, AnImageIsReadWithTheTurnsVisionModelAndAfterItWithTheChat
     EXPECT_EQ(sent[0]["model"], "cloud-chat-model");
     EXPECT_EQ(sent[1]["model"], "local-reader") << "the picture is read by the model the user chose for images";
     EXPECT_EQ(sent[4]["model"], "cloud-chat-model") << "a turn that names none reads with the chat's own model";
+}
+
+TEST_F(GaiacppSidecar, ChatSamplingOverridesTheSelectedCardForOneTurnOnly) {
+    for (int i = 0; i < 4; ++i) mock().pushResponse(answerReply("ok"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_REASONING_EFFORT", std::string("low")}}));
+    const auto turn = [&](const std::string& run, json extra) {
+        extra["session_id"] = "chat-sampling";
+        extra["model"] = "Qwen4-35B-A3B-GGUF";
+        Turn t(port_, queryBody(run, "hi", extra));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    };
+    const json overrides = {{"temperature", 0}, {"top_p", 0}, {"top_k", 0}, {"min_p", 0.15},
+                            {"repeat_penalty", 1.25}, {"enable_thinking", false}};
+    ASSERT_NO_FATAL_FAILURE(turn("sample-1", {{"sampling", overrides}}));
+    ASSERT_NO_FATAL_FAILURE(turn("sample-2", json::object()));
+    ASSERT_NO_FATAL_FAILURE(turn("sample-3", {{"sampling", {{"enable_thinking", true}}}}));
+    ASSERT_NO_FATAL_FAILURE(turn("sample-4", {{"reasoning_effort", "none"}, {"sampling", {{"top_k", 7}}}}));
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 4u);
+    for (const char* key : {"temperature", "top_p", "top_k", "min_p", "repeat_penalty"}) {
+        EXPECT_EQ(sent[0].at(key), overrides.at(key)) << key;
+    }
+    EXPECT_EQ(sent[0].at("enable_thinking"), false);
+    EXPECT_FALSE(sent[0].contains("reasoning_effort"));
+    EXPECT_EQ(sent[0].at("chat_template_kwargs").at("enable_thinking"), false);
+    EXPECT_EQ(sent[0].at("presence_penalty"), 1.5) << "the non-thinking card supplies unspecified fields";
+    EXPECT_EQ(sent[1].at("reasoning_effort"), "low");
+    EXPECT_EQ(sent[1].at("temperature"), 1.0);
+    EXPECT_EQ(sent[1].at("top_p"), 0.95);
+    EXPECT_EQ(sent[1].at("top_k"), 20);
+    EXPECT_EQ(sent[1].at("min_p"), 0);
+    EXPECT_EQ(sent[1].at("repeat_penalty"), 1);
+    EXPECT_FALSE(sent[2].contains("reasoning_effort"));
+    EXPECT_EQ(sent[2].at("chat_template_kwargs").at("enable_thinking"), true);
+    EXPECT_EQ(sent[3].at("reasoning_effort"), "none");
+    EXPECT_EQ(sent[3].at("chat_template_kwargs").at("enable_thinking"), false);
+    EXPECT_EQ(sent[3].at("temperature"), 0.7);
+    EXPECT_EQ(sent[3].at("top_k"), 7);
+}
+
+TEST_F(GaiacppSidecar, CustomModelReceivesExplicitThinkingWithoutARegistryEntry) {
+    mock().pushResponse(answerReply("one"));
+    mock().pushResponse(answerReply("two"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    json extra = {{"session_id", "chat-custom"}, {"model", "user.Qwen4-35B-A3B-Gufo"},
+                  {"sampling", {{"enable_thinking", true}, {"temperature", 0.37}}}};
+    Turn first(port_, queryBody("custom-1", "hi", extra));
+    ASSERT_TRUE(first.waitDone()) << first.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(first.events(), "final")) << first.describe();
+    extra.erase("sampling");
+    Turn second(port_, queryBody("custom-2", "again", extra));
+    ASSERT_TRUE(second.waitDone()) << second.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(second.events(), "final")) << second.describe();
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 2u);
+    EXPECT_EQ(sent[0].at("chat_template_kwargs").at("enable_thinking"), true);
+    EXPECT_EQ(sent[0].at("enable_thinking"), true);
+    EXPECT_EQ(sent[0].at("temperature"), 0.37);
+    EXPECT_FALSE(sent[1].contains("enable_thinking"));
+    EXPECT_FALSE(sent[1].contains("chat_template_kwargs"));
+    EXPECT_EQ(sent[1].at("temperature"), 0.2);
 }
 
 TEST_F(GaiacppSidecar, ATurnsThinkingLevelReachesTheModelAndDoesNotCarryIntoTheNextTurn) {
@@ -6987,6 +7134,27 @@ TEST_F(GaiacppSidecar, DisallowedToolsAreWithheldAndNamedOnTheFinal) {
     ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "error")) << bad.describe();
     EXPECT_EQ(events.back()["status"], 400);
     EXPECT_NE(events.back()["detail"].get<std::string>().find("No tool matches no_such_tool*"), std::string::npos);
+}
+
+TEST_F(GaiacppSidecar, AOneShotCanOfferOnlyTheLastToolOfALargeConnector) {
+    std::vector<std::string> names;
+    for (int i = 0; i < 80; ++i) names.push_back("lookup_" + std::to_string(i));
+    names.push_back("weather");
+    bench::MockMcpToolsServer tools(std::move(names));
+    std::ofstream(root_ / "home" / "mcp_servers.json")
+        << json{{"mcpServers", {{"city", tools.config()}}}}.dump();
+    mock().pushResponse(answerReply("OK."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    Turn turn(port_, queryBody("run-only-weather", "hi", {{"allowed_tools", {"mcp_city_weather"}}}));
+    ASSERT_TRUE(turn.waitDone(seconds(30))) << turn.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(turn.events(), "final"));
+    const auto bodies = mock().receivedBodies();
+    ASSERT_EQ(bodies.size(), 1u);
+    EXPECT_NE(bodies.front().find("- mcp_city_weather("), std::string::npos);
+    EXPECT_EQ(bodies.front().find("mcp_city_lookup_"), std::string::npos);
+    EXPECT_EQ(bodies.front().find("More connector tools are available."), std::string::npos);
+    EXPECT_EQ(tools.calls("weather"), 0);
 }
 
 TEST_F(GaiacppSidecar, AllowedToolsKeepOnlyTheListedOnesAndNameTheRestOnTheFinal) {
@@ -7920,7 +8088,7 @@ TEST_F(GaiacppSidecar, AnAttachedPdfWithADamagedPageIsReadAndThePageIsNamed) {
     fs::create_directories(up);
     fs::create_directories(root_ / "emptybin");
     const fs::path pdf = up / "report.pdf";
-    std::ofstream(pdf, std::ios::binary) << gaia::test::pdfWithDamagedPages(25, {23});
+    std::ofstream(pdf, std::ios::binary) << gaia::test::pdfWithDamagedPages(25, {23}, {}, {}, {4});
     mock().pushResponse(answerReply("Done."));
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"PATH", (root_ / "emptybin").string()}}));
     Turn t(port_, queryBody("run-idx-damaged", "check the file",
@@ -7933,7 +8101,9 @@ TEST_F(GaiacppSidecar, AnAttachedPdfWithADamagedPageIsReadAndThePageIsNamed) {
     const json& data = events[idx]["data"];
     EXPECT_EQ(data.value("status", ""), "ok") << data.dump();
     EXPECT_EQ(data["indexed"][0].value("pages_damaged", ""), "23") << data.dump();
-    EXPECT_NE(data.value("summary", "").find("page 23 is damaged and couldn't be read"), std::string::npos) << data.dump();
+    EXPECT_EQ(data["indexed"][0].value("pages_partly_read", ""), "4") << data.dump();
+    EXPECT_NE(data.value("summary", "").find("page 23 is damaged and couldn't be read, and page 4 is damaged and only partly read"),
+              std::string::npos) << data.dump();
 }
 #endif
 
@@ -8268,6 +8438,9 @@ TEST_F(GaiacppSidecar, ACommandRedirectedToFileReadIsASkippedStepNotAFailure) {
         << data.dump();
     EXPECT_EQ(data.value("status", ""), "denied") << data.dump();
     EXPECT_EQ(data.value("declined_by", ""), "agent") << data.dump();
+    for (const auto& body : mock().receivedBodies()) {
+        EXPECT_EQ(body.find("TOOL EXECUTION FAILED"), std::string::npos) << "the model is not told it failed";
+    }
 }
 
 TEST_F(GaiacppSidecar, DocumentSummaryRunsUnaskedAndDropsDetachedEvidence) {
@@ -9453,18 +9626,14 @@ TEST_F(GaiacppSidecar, FeatureTierFullOffersFullToolsOnCompactModel) {
     ASSERT_TRUE(t.waitDone()) << t.describe();
     ASSERT_GE(mock().requestCount(), 1);
     const json body = json::parse(mock().receivedBodies().back());
-    const std::string prompt = body["messages"][0]["content"].get<std::string>();
-    // The full tier lists the extra tools in its schemas and, by name, in the prose list.
-    const size_t toolsPos = prompt.find("==== AVAILABLE TOOLS ====");
-    ASSERT_NE(toolsPos, std::string::npos);
-    EXPECT_NE(prompt.find("env_inspect", toolsPos), std::string::npos);
-    EXPECT_NE(prompt.find("index_codebase", toolsPos), std::string::npos);
+    EXPECT_EQ(body["messages"][0]["content"].get<std::string>().find("==== AVAILABLE TOOLS ===="), std::string::npos)
+        << "the tools field already lists them";
     std::set<std::string> offered;
     for (const auto& tool : body.value("tools", json::array())) {
         offered.insert(tool["function"].value("name", ""));
     }
     EXPECT_TRUE(offered.count("env_inspect")) << "full tier must offer env_inspect";
-    EXPECT_TRUE(offered.count("index_codebase")) << "full tier must offer index_codebase";
+    EXPECT_FALSE(offered.count("index_codebase")) << "held back until a request needs it";
 }
 
 // ---- Browser cards name what they click ----
@@ -9496,6 +9665,7 @@ public:
         on("checkUrl", [](const json&, int&) { return json{{"refusal", ""}}; });
         on("origin", [this](const json&, int&) { return json{{"tabId", "t1"}, {"origin", site.load()}}; });
         on("navigate", [](const json&, int&) { return json{{"tabId", "t1"}, {"url", kPage}}; });
+        on("reopen", [](const json&, int&) { return json{{"reloaded", false}}; });
         on("dialog", [](const json&, int&) { return json{{"released", true}}; });
         on("evaluate", [this, reads, frames](const json&, int&) {
             const json& elements = reads[(std::min)(static_cast<size_t>(evaluations++), reads.size() - 1)];

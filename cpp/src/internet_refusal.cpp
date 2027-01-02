@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "long_option.h"
+#include "share_lookups.h"
 #include "shell_words.h"
 #include "text_util.h"
 
@@ -1285,6 +1286,7 @@ bool spawnsNetworkProgram(const std::string& code) {
 
 // The text of a script a command runs, at most 256 KB of it. False when there is no such file to read.
 bool readScript(const std::string& path, std::string& text) {
+    if (const auto& watch = detail::beforeShellLookup()) watch(path);
     std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
     if (!in) return false;
     text.assign(256 * 1024, '\0');
@@ -1293,13 +1295,30 @@ bool readScript(const std::string& path, std::string& text) {
     return true;
 }
 
+// The file and its text when a command does only this: cat > f <<'EOF' … EOF, then run f. Anything more
+// (another file, an unquoted marker, a command between) could change what runs, so it doesn't match.
+bool writesAndRunsOne(const std::string& command, std::string& text) {
+    static const std::regex head(R"(^cat > ([A-Za-z0-9_][A-Za-z0-9_./-]*) <<'([A-Za-z_]+)'\n)");
+    static const std::regex tail(R"(^(?:python3?|py(?: -3)?|bash|sh|node) ([A-Za-z0-9_./-]+)((?: [A-Za-z0-9_][A-Za-z0-9_./-]*)*)\s*$)");
+    if (command.find('\r') != std::string::npos) return false;
+    std::smatch start, run;
+    if (!std::regex_search(command, start, head, std::regex_constants::match_continuous)) return false;
+    const std::string rest = "\n" + start.suffix().str(), end = "\n" + start[2].str() + "\n";
+    const size_t at = rest.find(end);
+    if (at == std::string::npos) return false;
+    const std::string after = rest.substr(at + end.size());
+    if (!std::regex_match(after, run, tail) || run[1] != start[1]) return false;
+    text = at == 0 ? "" : rest.substr(1, at);
+    return true;
+}
+
 // Why a command can't be shown to stay offline by what the shell guard found in it: a program that
 // reaches another computer, a fetch hidden in a wrapper, a script that connects, or a command whose
 // program is decided while it runs. "" when none was found.
 std::string guardedRouteOnline(const std::string& asked, const std::map<std::string, std::string>& env,
-                               const std::string& cwd, const std::function<bool(const std::string&)>& lineGoesOnline,
-                               int depth = 0) {
-    const ShellJudgement judged = judgeShellCommand(asked, cwd, env, nullptr);
+                               const std::string& cwd, const std::function<bool(const std::string&)>& outsideShare,
+                               const std::function<bool(const std::string&)>& lineGoesOnline, int depth = 0) {
+    const ShellJudgement judged = judgeShellCommand(asked, cwd, env, nullptr, outsideShare);
     if (!judged.network.empty()) return "which reaches another computer (" + judged.network + ")";
     for (const auto& line : judged.resolvedLines) {
         if (decodesAndRuns(line)) return "which decodes text and runs it, so GAIA can't tell whether it goes online";
@@ -1314,27 +1333,42 @@ std::string guardedRouteOnline(const std::string& asked, const std::map<std::str
     }
     for (const auto& [language, path] : judged.scripts) {
         // Written and run by one line: what will run is not there to read yet.
-        if (std::find(judged.written.begin(), judged.written.end(), path) != judged.written.end()) {
-            return "which writes " + path + " and then runs it, so GAIA can't read what will run";
-        }
         std::string text;
-        if (!readScript(path, text)) continue;
-        if (text.find('\0') != std::string::npos) continue;  // a compiled program
-        std::string kind = language;
-        if (kind == "file") {
-            const std::string first = text.substr(0, text.find('\n'));
-            kind = first.rfind("#!", 0) != 0 ? "" : first.find("python") != std::string::npos ? "python"
-                   : first.find("node") != std::string::npos ? "node" : first.find("perl") != std::string::npos ? "perl"
-                   : first.find("ruby") != std::string::npos ? "ruby" : first.find("php") != std::string::npos ? "php" : "sh";
+        const bool written = std::find(judged.written.begin(), judged.written.end(), path) != judged.written.end();
+        if (written && (depth > 0 || !writesAndRunsOne(asked, text))) {
+            return "which writes " + path + " and then runs it, so GAIA can't read what will run. Write it in one command and run it in the next";
         }
-        bool online = decodesAndRuns(text) || spawnsNetworkProgram(text);
-        if (kind == "sh") {
-            online = online || !tooLongToCheck(text).empty() || lineGoesOnline(text) ||
-                     (depth < 2 && !guardedRouteOnline(text, env, cwd, lineGoesOnline, depth + 1).empty());
-        } else if (!kind.empty()) {
-            online = online || codeGoesOnline(kind, text, false);
+        if (detail::offLimitsShare(path, cwd, outsideShare)) {
+            return "which runs " + path + ", a script on another computer, so GAIA can't read what will run";
         }
-        if (online) return "which runs " + path + ", a script that goes online or hides what it runs";
+        if (!written && !readScript(path, text)) continue;
+        const auto scriptGoesOnline = [&, &scriptLanguage = language](const std::string& code) {
+            if (code.find('\0') != std::string::npos) return false;  // a compiled program
+            std::string kind = scriptLanguage;
+            if (kind == "file") {
+                const std::string first = code.substr(0, code.find('\n'));
+                kind = first.rfind("#!", 0) != 0 ? "" : first.find("python") != std::string::npos ? "python"
+                       : first.find("node") != std::string::npos ? "node" : first.find("perl") != std::string::npos ? "perl"
+                       : first.find("ruby") != std::string::npos ? "ruby" : first.find("php") != std::string::npos ? "php" : "sh";
+            }
+            if (decodesAndRuns(code) || spawnsNetworkProgram(code)) return true;
+            if (kind == "sh") {
+                return !tooLongToCheck(code).empty() || lineGoesOnline(code) ||
+                       (depth < 2 && !guardedRouteOnline(code, env, cwd, outsideShare, lineGoesOnline, depth + 1).empty());
+            }
+            return !kind.empty() && codeGoesOnline(kind, code, false);
+        };
+        if (scriptGoesOnline(text)) return "which runs " + path + ", a script that goes online or hides what it runs";
+        if (!written) continue;
+        // The script already there counts too: it is what runs if it can't be replaced.
+        std::error_code ec;
+        const auto there = std::filesystem::status(std::filesystem::u8path(path), ec).type();
+        if (there == std::filesystem::file_type::not_found) continue;
+        std::string old;
+        if (there != std::filesystem::file_type::regular || !readScript(path, old) || scriptGoesOnline(old)) {
+            return "which replaces " + path + " and then runs it, and GAIA can't tell that the file"
+                   " already there stays offline. Write it in one command and run it in the next";
+        }
     }
     if (!judged.hidden.empty()) return "because " + judged.hidden + ", so GAIA can't tell whether it goes online";
     return "";
@@ -1366,6 +1400,7 @@ bool offlineLineGoesOnline(const std::string& asked) {
         R"((?:install|reinstall|upgrade|update|download|search|add|fetch|tap|source|dist-upgrade|full-upgrade)\b)"
         R"(|pacman\s+-S|(?:install|update|find|save)-(?:module|package|script)\b|start-bitstransfer\b|bitsadmin\b)"
         R"(|certutil\b.*-urlcache|aria2c\b|(?:huggingface-cli|hf)\s+(?:download|upload|login)\b|ollama\s+(?:pull|push)\b)"
+        R"(|gaia(?:\.exe|\.cli)?['"]?\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?)*feedback(?=$|[\s;&|)'"`<>]))"
         R"(|gh\s|ssh\b|scp\b|sftp\b|ftp\b|rsync\b|nc\b|ncat\b|telnet\b|socat\b)"
         R"(|nslookup\b|dig\b|ping\b|traceroute\b|tracert\b|/dev/(?:tcp|udp)/)"
         R"(|(?:https?|all|ftp)_proxy=)"
@@ -1396,7 +1431,8 @@ bool offlineLineGoesOnline(const std::string& asked) {
 }  // namespace
 
 std::string webFetchRefusal(const ToolInfo& tool, const json& args, const std::map<std::string, std::string>& shellEnv,
-                            const std::string& shellCwd) {
+                            const std::string& shellCwd,
+                            const std::function<bool(const std::string&)>& outsideShare) {
     if (tool.name == "web_search") {
         return "Web access is off for this run, so GAIA didn't run web_search. "
                "Answer from what is on this PC, or say what you could not check.";
@@ -1423,7 +1459,7 @@ std::string webFetchRefusal(const ToolInfo& tool, const json& args, const std::m
         return why + "`" + asked.substr(0, 80) + "`, which fetches from the web. Don't fetch it another way: "
                "answer from what is on this PC, or say what you could not read.";
     }
-    const std::string route = guardedRouteOnline(asked, shellEnv, shellCwd, [](const std::string& line) {
+    const std::string route = guardedRouteOnline(asked, shellEnv, shellCwd, outsideShare, [](const std::string& line) {
         CodeScan inner(line);
         return commandLineGoesOnline(line, inner, 1);
     });
@@ -1435,7 +1471,8 @@ std::string webFetchRefusal(const ToolInfo& tool, const json& args, const std::m
 }
 
 std::string internetRefusal(const ToolInfo& tool, const json& args, const std::map<std::string, std::string>& shellEnv,
-                            const std::string& shellCwd) {
+                            const std::string& shellCwd,
+                            const std::function<bool(const std::string&)>& outsideShare) {
     const std::string& name = tool.name;
     const std::string why = "The internet is off for this chat, so GAIA didn't run ";
     if (tool.mcpServer) return why + "the " + *tool.mcpServer + " connector. Turn the internet on to use it.";
@@ -1455,7 +1492,7 @@ std::string internetRefusal(const ToolInfo& tool, const json& args, const std::m
         const std::string unchecked = tooLongToCheck(asked);
         if (!unchecked.empty()) return why + unchecked;
         if (offlineLineGoesOnline(asked)) return why + "`" + asked.substr(0, 80) + "`, which goes online.";
-        const std::string route = guardedRouteOnline(asked, shellEnv, shellCwd, [](const std::string& line) {
+        const std::string route = guardedRouteOnline(asked, shellEnv, shellCwd, outsideShare, [](const std::string& line) {
             return !tooLongToCheck(line).empty() || offlineLineGoesOnline(line);
         });
         if (!route.empty()) return why + "`" + asked.substr(0, 80) + "`, " + route + ".";

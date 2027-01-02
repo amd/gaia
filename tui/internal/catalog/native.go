@@ -49,8 +49,8 @@ func gaiaHomeBin() string {
 }
 
 // FindNative locates gaiacpp, in the order the Agent UI's backend uses
-// (native_flagship_candidates in src/gaia/daemon/sidecars/fetch.py): the file
-// NativePathEnv names, the bin folder of GAIA's home (where the Agent UI
+// (native_flagship_candidates in src/gaia/daemon/sidecars/fetch.py): only the
+// file NativePathEnv names when it is set, else the bin folder of GAIA's home (where the Agent UI
 // downloads it), beside this program, PATH, then the flagship's install
 // directory. It only finds; VerifyNative checks what was found before it is
 // run. The in-repo build output is searched only when inRepo is
@@ -60,6 +60,15 @@ func gaiaHomeBin() string {
 // The install directory is searched by name alone. The sentinel Find demands
 // exists because `gaia-agent` names two different programs; `gaiacpp` names one.
 func FindNative(inRepo bool) Lookup {
+	if explicit := nativePathOverride(); explicit != "" {
+		l := Lookup{Looked: []string{explicit + " (" + NativePathEnv + ")"}}
+		if isExecutableFile(explicit) {
+			l.Path = absOr(explicit)
+			l.PresenceOnly = presenceOnly(l.Path)
+		}
+		return l
+	}
+
 	installDir := InstallRoot()
 	if installDir == "" {
 		installDir = filepath.Join("~", ".gaia", "agents")
@@ -70,13 +79,9 @@ func FindNative(inRepo bool) Lookup {
 	if self, err := selfExecutable(); err == nil {
 		beside = filepath.Dir(self)
 	}
-	explicit := strings.TrimSpace(os.Getenv(NativePathEnv))
 	homeBin := gaiaHomeBin()
 
 	var l Lookup
-	if explicit != "" {
-		l.Looked = append(l.Looked, explicit+" ("+NativePathEnv+")")
-	}
 	if homeBin != "" {
 		l.Looked = append(l.Looked, homeBin)
 	}
@@ -101,12 +106,6 @@ func FindNative(inRepo bool) Lookup {
 	}
 	// First match wins. The places GAIA itself fills come before PATH.
 	steps := []func() string{
-		func() string {
-			if explicit != "" && isExecutableFile(explicit) {
-				return explicit
-			}
-			return ""
-		},
 		func() string { return inDir(homeBin) },
 		func() string { return inDir(beside) },
 		func() string {
@@ -135,6 +134,9 @@ func FindNative(inRepo bool) Lookup {
 	return l
 }
 
+// nativePathOverride is the file NativePathEnv names, or "" when it is unset.
+func nativePathOverride() string { return strings.TrimSpace(os.Getenv(NativePathEnv)) }
+
 func absOr(p string) string {
 	if abs, err := filepath.Abs(p); err == nil {
 		return abs
@@ -157,6 +159,12 @@ func (c *Catalog) SelectFlagshipAgent(choice string) (notice string, err error) 
 	case choice == "", strings.EqualFold(name, NativeAgentBinary), strings.EqualFold(name, PythonAgentBinary), strings.EqualFold(name, PythonAgentChoice):
 		l := FindNative(strings.EqualFold(name, NativeAgentBinary))
 		if !l.Found() {
+			// Not a MissingProgramError: that offers a download, which would not be used.
+			if explicit := nativePathOverride(); explicit != "" {
+				return "", fmt.Errorf("%w: %s names %s, which is not an executable file. "+
+					"Correct the path or build %s there, or unset %s to use the one GAIA installed. See %s",
+					ErrNoExecutable, NativePathEnv, explicit, NativeAgentBinary, NativePathEnv, AgentChoiceDocsURL)
+			}
 			return "", missingChoiceError(NativeAgentBinary, l)
 		}
 		if err := VerifyNative(l.Path); err != nil {

@@ -15,6 +15,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from gaia.config import GaiaConfig
+from gaia.llm.lemonade_client import resolve_ctx_size
 from gaia.llm.lemonade_manager import LemonadeManager
 
 MODEL = "Qwen4-35B-A3B-GGUF"
@@ -70,6 +71,21 @@ def _reload(client, lock, quiet=True, own_window_of=None):
     return LemonadeManager._try_reload_with_ctx(
         client, _status(16384), 65536, quiet, lock, own_window_of=own_window_of
     )
+
+
+def test_automatic_window_for_the_users_next_cold_chat(monkeypatch):
+    """Setup and both chat relays size idle loads with resolve_ctx_size."""
+    monkeypatch.delenv("GAIA_CTX_SIZE", raising=False)
+    _use_mine()
+    model = "Qwen3-0.6B-GGUF"
+
+    assert resolve_ctx_size(model) == 8192
+    assert resolve_ctx_size(model, base_url=USER_URL) == 8192
+    assert resolve_ctx_size(model, base_url="http://localhost:13999/api/v1") == 4096
+    assert resolve_ctx_size("user.embeddinggemma-300m-GGUF") == 2048
+
+    monkeypatch.setenv("LEMONADE_BASE_URL", USER_URL)
+    assert resolve_ctx_size(model) == 4096
 
 
 def test_use_mine_keeps_the_owners_load():

@@ -115,6 +115,10 @@ class FakeLemonade:
                     entry.update(
                         runtime_key_set=True, models_discovered=fake.auth_models
                     )
+                if path == "uninstall" and isinstance(body, dict):
+                    fake.providers = [
+                        p for p in fake.providers if p["name"] != body.get("provider")
+                    ]
                 self._reply(
                     {
                         "status": "success",
@@ -557,6 +561,19 @@ class TestSetupConnect:
         assert _yeses() == []
         assert cloud_providers.find("venice") is None
         assert keyring == {}
+
+    def test_a_provider_their_server_has_is_added_without_a_question_or_a_change(
+        self, client, users_server, keyring
+    ):
+        users_server.providers = [
+            {**_provider("venice"), "base_url": self.ADD["base_url"]}
+        ]
+        r = client.post("/api/providers", json={**self.ADD, "api_key": ""})
+        assert r.status_code == 200, r.text
+        assert users_server.setup_writes() == []
+        assert _yeses() == []
+        assert keyring == {}
+        assert cloud_providers.find("venice") is not None
 
     def test_a_yes_adds_the_provider_on_the_users_server(
         self, client, users_server, keyring

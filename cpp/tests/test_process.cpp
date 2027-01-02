@@ -1217,7 +1217,8 @@ TEST(ShellSessionTempFiles, LeftoversOfDeadProcessesAreRemovedAndNothingElse) {
 #endif
     // 2147483646 is not a running process on any system this runs on.
     const std::vector<std::string> stale = {"gaia_shell_2147483646_7.sh", "gaia_shell_2147483646_8.cmd",
-                                            "gaia_shell_2147483646_9.state", "gaia_shell_2147483646_aB3xYz"};
+                                            "gaia_shell_2147483646_9.state", "gaia_shell_2147483646_9.state.names",
+                                            "gaia_shell_2147483646_aB3xYz"};
     const std::vector<std::string> kept = {"gaia_shell_" + mine + "_999999.state",  // this process is alive
                                            "gaia_shell_2147483646_7.txt",           // not a session file type
                                            "gaia_shell_notes.txt",                  // no process id
@@ -1385,10 +1386,13 @@ TEST(BashToolsTest, ATimedOutCommandSaysHowToAskForMoreTime) {
 
     EXPECT_TRUE(r.value("timed_out", false)) << r.dump();
     EXPECT_NE(r.value("note", "").find("time limit of 1500 ms"), std::string::npos) << r.dump();
-    EXPECT_NE(r.value("note", "").find("larger timeout_ms"), std::string::npos) << r.dump();
+    EXPECT_NE(r.value("note", "").find("allow more time with timeout_ms"), std::string::npos) << r.dump();
+    EXPECT_EQ(r.value("note", "").find("run it again"), std::string::npos) << r.dump();
+    EXPECT_NE(r.value("note", "").find("if file_search is available, use it with largest: true"), std::string::npos) << r.dump();
     auto suite = r;
     BashTools::noteUnfinishedSuite(suite);
-    EXPECT_EQ(suite.value("note", "").find("larger timeout_ms"), std::string::npos);
+    EXPECT_EQ(suite.value("note", "").find("timeout_ms"), std::string::npos);
+    EXPECT_EQ(suite.value("note", "").find("file_search"), std::string::npos);
     EXPECT_NE(suite.value("note", "").find("time limit of 1500 ms"), std::string::npos);
     EXPECT_NE(suite.value("note", "").find("full suite did not finish"), std::string::npos);
 }
@@ -1794,6 +1798,21 @@ TEST(RewriteCmdNullRedirectsTest, ARedirectBeforeAHeredocIsStillRewritten) {
 }
 
 #ifdef _WIN32
+TEST(ShellSessionGitBash, StartsWithoutTheWrapperAndSeesWhatItWouldHaveSet) {
+    const std::string wrapper = "C:\\Program Files\\Git\\bin\\bash.exe";
+    if (!std::filesystem::exists(wrapper)) GTEST_SKIP() << "needs Git for Windows";
+    const std::string ask = "uname -s; echo \"$MSYSTEM|$PLINK_PROTOCOL|$HOME\"; command -v ls git sed; type -t cd";
+    const ProcessResult through = ProcessRunner::run("\"\"" + wrapper + "\" -c '" + ask + "'\"", 30000);
+    ShellSession session("", "\"" + wrapper + "\"");
+    const ProcessResult direct = session.run(ask, 30000);
+    EXPECT_EQ(direct.exitCode, 0) << direct.stderr_output;
+    EXPECT_EQ(direct.stdout_output, through.stdout_output) << through.stderr_output;
+    // The program the shell is: the real one, not the wrapper's child.
+    EXPECT_EQ(session.run("cat /proc/$PPID/exename 2>/dev/null | grep -c bash", 30000).stdout_output.substr(0, 1), "0");
+    session.run("export PATH=\"/only/here:$PATH\"", 30000);
+    EXPECT_EQ(session.run("echo \"$PATH\"", 30000).stdout_output.rfind("/only/here:", 0), 0u) << "the session's own PATH is kept";
+}
+
 TEST(ShellSessionNulTest, GitBashLeavesNoFileNamedNul) {
     const char* const bash = "C:\\Program Files\\Git\\bin\\bash.exe";
     std::error_code ec;

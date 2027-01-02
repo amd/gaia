@@ -1,0 +1,39 @@
+---
+// Copyright(C) 2024-2026 Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: MIT
+
+// A figure that shows where it came from on hover, tap or keyboard focus.
+import type { Source } from '../data/results';
+
+interface Props {
+  tip: Source;
+  id: string;
+}
+
+const { tip, id } = Astro.props;
+---
+
+<span class="g-tip">
+  <button type="button" class="g-tip-btn" aria-describedby={id}><slot /><span class="g-tip-i" aria-hidden="true">i</span></button>
+  <span role="tooltip" id={id} class="g-tip-pop">
+    {tip.rows.map(([k, v]) => <span class="g-tip-row"><span class="text-g-muted">{k}</span><span>{v}</span></span>)}
+    {tip.links?.map((l) => <a href={l.href} class="prose-link mt-2 mr-4 inline-block" target="_blank" rel="noopener noreferrer">{l.text}</a>)}
+  </span>
+</span>
+
+<script>
+  // Open towards the middle when there is no room on the right; Escape closes.
+  const tips = document.querySelectorAll<HTMLElement>('.g-tip');
+  const place = () =>
+    tips.forEach((tip) => tip.classList.toggle('is-end', tip.getBoundingClientRect().left + 410 > document.documentElement.clientWidth));
+  const reopen = (e: Event) => (e.currentTarget as HTMLElement).classList.remove('is-closed');
+  tips.forEach((tip) => {
+    tip.addEventListener('pointerenter', reopen);
+    tip.addEventListener('focusin', reopen);
+  });
+  addEventListener('resize', place);
+  place();
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') document.querySelectorAll('.g-tip:hover, .g-tip:focus-within').forEach((t) => t.classList.add('is-closed'));
+  });
+</script>

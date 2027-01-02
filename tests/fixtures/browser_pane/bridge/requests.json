@@ -30,6 +30,11 @@
     "to": "http://127.0.0.1:5000/form.html",
     "allowedOrigins": []
   },
+  "reopen": {
+    "sessionId": "chat-1",
+    "tabId": "tab-1",
+    "allowedOrigins": []
+  },
   "navigate_back": {
     "sessionId": "chat-1",
     "tabId": null,

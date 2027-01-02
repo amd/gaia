@@ -407,6 +407,26 @@ the count *drop*. Scope the count to the current answer region (text after the l
 `▶ You:` line), or scroll to a clean state first. A naive whole-screen count produced
 an unreadable series (`1301 … 1437, 991`) and proved nothing.
 
+## Measure the wait for the first word
+
+On a local model the wait before the first word is mostly reading what GAIA sends, and a laptop
+reads 50-200 tokens a second. Every 1,000 tokens (about 4,000 characters) in the starting prompt
+costs those users 5-20 seconds. Check three things after any change to prompts, tools, skills or history:
+
+| Check | How | Pass |
+|---|---|---|
+| Starting size per tier | `tests_mock --gtest_filter=GaiaAgentTest.ANewChatStays*:GaiaAgentTest.ASmallModelStarts*` | Inside the budgets in the test. Cut before you raise one, and give the measured reason in the PR |
+| Nothing listed twice or never offered | Read the first request. Look for a second tool list, or a rule about a tool this tier can't call | Neither |
+| A long chat stays quick | `tests_mock --gtest_filter=ContextEviction.*` and a chat that reads a file in each of 20+ messages | Old results are cleared in batches. The start of the request otherwise stays byte for byte the same |
+
+A changed id or time near the top of a chat looks harmless and breaks the third one: every new message
+then reads the whole chat again. It once made a 30-file chat read four times the new text. Time it on
+Gemma-4-E4B or Qwen3.5-2B as well as Qwen4: the small models run on the slow PCs. Take timings
+with no build or second model running, and compare token counts first: they do not vary. A tool that few
+requests need stays held back, found by `search_tools`; don't add it to the starting list. Hold back or
+send related tools as a set, and compare a few plain requests on Qwen3.5-2B with main, three times each:
+sent `forget` without `remember`, it answered "please remember that" with `forget`.
+
 ## Robustness checks
 
 | check | how | expected |

@@ -8,9 +8,9 @@ only. So a Fireworks key typed into one TUI worked until that Lemonade stopped,
 and every TUI started afterwards — or pointed at a freshly started embedded
 Lemonade — had to be given it again.
 
-This keeps a copy in the OS credential store (DPAPI / Keychain / SecretService,
-never a GAIA file) and replays it into any Lemonade that has the provider
-registered but no key. ``LEMONADE_<PROVIDER>_API_KEY`` in Lemonade's own
+This saves a copy in the encrypted vault and replays it into any Lemonade
+that has the provider registered but no key. The OS credential store protects
+the vault key. ``LEMONADE_<PROVIDER>_API_KEY`` in Lemonade's own
 environment still takes precedence, and is the remedy where no credential store
 exists.
 
@@ -103,7 +103,7 @@ def env_var_for(provider: str) -> str:
 
 
 def remember_key(provider: str, key: str) -> None:
-    """Keep *key* in the OS credential store. Raises when it was not kept.
+    """Keep *key* in the encrypted vault. Raises when it was not kept.
 
     Read back after writing: keyring's null backend (headless Linux,
     ``PYTHON_KEYRING_BACKEND=null``) accepts a write and stores nothing, and
@@ -146,9 +146,22 @@ def recall_key(provider: str) -> Optional[str]:
 
 def forget_key(provider: str) -> bool:
     """Remove the kept key. True when one was stored."""
-    from gaia.connectors.store import delete_secret, secret_in_use
+    from gaia.connectors import keyring_access, vault
+    from gaia.connectors.errors import ConnectorsError
+    from gaia.connectors.store import delete_secret, no_credential_store, secret_in_use
 
     slot = _check(provider)
+    keyring_access.check_delete()
+    if no_credential_store():
+        path = vault.vault_path()
+        if not path.exists():
+            return False
+        # It can hold a key from when this PC had a store; null would ignore the delete.
+        raise ConnectorsError(
+            f"No credential store is available to open {path}, so a saved "
+            f"{provider} key in it could not be removed. Turn the credential store "
+            "back on (check PYTHON_KEYRING_BACKEND) and try again."
+        )
     # A weak keyring refuses the read but not the delete.
     had = recall_key(provider) is not None or secret_in_use(slot)
     delete_secret(slot)
@@ -301,7 +314,8 @@ def rediscover_models(provider: str, client: Optional[LemonadeClient] = None) ->
 def reconnect_provider(provider: str, client: Optional[LemonadeClient] = None) -> bool:
     """Bring *provider* back on a Lemonade that restarted: register it, then key it.
 
-    A restarted Lemonade forgets its cloud providers as well as their keys, and
+    A restarted Lemonade forgets its keys but keeps its providers in its
+    ``config.json``. One that was reset or replaced has neither, and
     :func:`ensure_authenticated` keys only a provider that is still registered.
     Fireworks and providers the user added are registered again, only on a
     Lemonade GAIA runs itself and only when GAIA holds a key for it (saved,

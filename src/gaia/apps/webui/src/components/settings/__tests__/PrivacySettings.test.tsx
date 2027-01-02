@@ -37,8 +37,8 @@ afterEach(() => {
 });
 
 // The switch is drawn disabled until the saved policy loads; a click before then is dropped.
-async function findReadySwitch(): Promise<HTMLElement> {
-    const toggle = await screen.findByRole('switch', { name: 'Local only' });
+async function findReadySwitch(name: string | RegExp = 'Local only'): Promise<HTMLElement> {
+    const toggle = await screen.findByRole('switch', { name });
     await waitFor(() => expect(toggle).toBeEnabled());
     return toggle;
 }
@@ -46,7 +46,7 @@ async function findReadySwitch(): Promise<HTMLElement> {
 function slowPolicyLoad(): () => void {
     let finish: () => void = () => {};
     mockedApi.getSettings.mockReturnValueOnce(new Promise((r) => {
-        finish = () => r({ network_policy: 'cloud_allowed' });
+        finish = () => r({ network_policy: 'cloud_allowed', feedback_after_errors: true });
     }) as never);
     return () => finish();
 }
@@ -104,12 +104,17 @@ describe('PrivacySettings local only', () => {
         render(<PrivacySettings />);
         const toggle = await screen.findByRole('switch', { name: 'Local only' });
         expect(toggle).toBeDisabled();
+        const offer = screen.getByRole('switch', { name: 'Offer to send feedback after an error' });
+        expect(offer).toBeDisabled();
+        expect(mockedApi.getSettings).toHaveBeenCalledTimes(1);
 
         fireEvent.click(toggle);
         expect(mockedApi.updateSettings).not.toHaveBeenCalled();
 
         await act(async () => { loaded(); });
         expect(toggle).toBeEnabled();
+        expect(offer).toBeEnabled();
+        expect(offer).toBeChecked();
         fireEvent.click(toggle);
         await waitFor(() => expect(mockedApi.updateSettings).toHaveBeenCalledTimes(1));
         expect(await screen.findByRole('status')).toHaveTextContent('Cloud models are unavailable');
@@ -173,7 +178,7 @@ describe('PrivacySettings local only', () => {
         it('says so in Arabic', async () => {
             useChatStore.setState({ locale: 'ar' });
             render(<PrivacySettings />);
-            fireEvent.click(await screen.findByRole('switch'));
+            fireEvent.click(await findReadySwitch(/محلي فقط/));
 
             const alert = await screen.findByRole('alert');
             expect(alert).toHaveTextContent('خادم النماذج لا يستجيب');
@@ -246,7 +251,7 @@ describe('PrivacySettings local only', () => {
         it('says Local only is on once', async () => {
             useChatStore.setState({ locale: 'ar' });
             render(<PrivacySettings />);
-            fireEvent.click(await screen.findByRole('switch'));
+            fireEvent.click(await findReadySwitch(/محلي فقط/));
 
             const alert = await screen.findByRole('alert');
             expect(alert.textContent?.match(/«محلي فقط» مفعّل/g)).toHaveLength(1);

@@ -130,6 +130,7 @@ const { createEngineInstall } = require("./services/engine-install.cjs");
 const autoUpdater = require("./services/auto-updater.cjs");
 const agentSeeder = require("./services/agent-seeder.cjs");
 const folderDialog = require("./services/folder-dialog.cjs");
+const feedbackScreenshot = require("./services/feedback-screenshot.cjs");
 const { startTerminalService } = require("./services/terminal-manager.cjs");
 const {
   isAllowedExternalUrl,
@@ -140,6 +141,7 @@ const {
   linkNoticeText,
 } = require("./services/link-policy.cjs");
 const { installWindowKeys } = require("./services/window-keys.cjs");
+const { keepDrafts } = require("./services/draft-flush.cjs");
 const { keepZoom } = require("./services/window-zoom.cjs");
 const { installContextMenu } = require("./services/context-menu.cjs");
 const { keepSpellCheckLocal } = require("./services/spellcheck.cjs");
@@ -974,6 +976,7 @@ function createWindow() {
     });
   }
   mainWindow.setMenuBarVisibility(false);
+  keepDrafts(mainWindow);
   installContextMenu(mainWindow, { Menu, clipboard, locale: app.getLocale() });
 
   // Open external links in the default browser. The URL here is already
@@ -1184,6 +1187,7 @@ function initializeServices() {
   keepAwake = new KeepAwake();
 
   folderDialog.registerIpcHandlers();
+  feedbackScreenshot.registerIpcHandlers({ getWindow: () => mainWindow });
 
   // GAIA's backend, the pane bridge, and GAIA's other local services: no pane page may reach any.
   const appPorts = () => [backendPort, ...(paneBridge ? [paneBridge.port] : []), ...servicePorts()];

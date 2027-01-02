@@ -2100,8 +2100,9 @@ describe('SetupScreen: cloud', () => {
         expect(connect).toBeDisabled();
         fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'OpenRouter' } });
         fireEvent.change(screen.getByLabelText('API address'), { target: { value: 'https://openrouter.ai/api/v1' } });
-        fireEvent.change(screen.getByLabelText('OpenRouter API key'), { target: { value: 'or-key' } });
+        // Blank is allowed: Lemonade may already have a key for it.
         expect(connect).toBeEnabled();
+        fireEvent.change(screen.getByLabelText('OpenRouter API key'), { target: { value: 'or-key' } });
         fireEvent.click(connect);
         expect(await screen.findByText('Connected to OpenRouter · using openrouter.m1')).toBeInTheDocument();
         expect(addProvider).toHaveBeenCalledWith(

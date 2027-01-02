@@ -345,6 +345,19 @@ class TestLazyLegacyMigration:
         assert not vault.vault_path().exists()
         assert store.peek_secret("discarded") is None
 
+    def test_null_keyring_delete_ends(self, monkeypatch):
+        """That backend accepts every delete, so the chunk sweep never ended."""
+        backend = NullKeyring()
+        deletes = []
+
+        def delete_password(service, username):
+            deletes.append(username)
+            assert len(deletes) < 10, "the chunk sweep did not stop"
+
+        monkeypatch.setattr(backend, "delete_password", delete_password)
+        monkeypatch.setattr(keyring.core, "_keyring_backend", backend)
+        store.delete_secret("anything")
+
     def test_null_keyring_fails_every_vault_backed_save(self, monkeypatch):
         monkeypatch.setattr(keyring.core, "_keyring_backend", NullKeyring())
         with pytest.raises(ConnectorsError, match="null backend"):

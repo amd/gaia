@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 // Chronological shipping-cadence stream: version, date, and badges. A release
-// candidate wears the orange "RC" badge and the newest stable release the red
+// candidate wears the "RC" badge and the newest stable release the brass
 // "Latest" one; anything from the last week also says how recent it is. Older
 // releases get a plain date and no age badge — a badge on every row would stop
 // meaning "recent." Dumb renderer: the page fetches, filters, sorts and slices
@@ -23,6 +23,7 @@ const dateFormatter = new Intl.DateTimeFormat('en-US', {
   month: 'short',
   day: 'numeric',
   year: 'numeric',
+  timeZone: 'UTC', // daysSince counts UTC days; a local date can be one off
 });
 
 const latestStable = releases.find((r) => r.kind === 'stable')?.tag;

@@ -17,7 +17,7 @@ const (
 	tokenAlternative = "Run `gaia gateway auth` once to store the token instead"
 )
 
-// rememberToken asks the daemon to keep the token in the OS credential store.
+// rememberToken asks the daemon to save the token in GAIA's encrypted vault.
 //
 // The store is Python-only and the two keyring libraries do not interoperate:
 // verified on Windows, a value written by go-keyring is invisible to

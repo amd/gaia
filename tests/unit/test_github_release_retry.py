@@ -7,6 +7,7 @@ from __future__ import annotations
 import sys
 from collections import deque
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -614,13 +615,30 @@ def test_a_timed_out_batch_resends_what_did_not_land(tmp_path, monkeypatch):
     assert calls == [["a.whl", "b.whl"], ["b.whl"]]
 
 
-def test_the_upload_timeout_grows_with_the_batch(tmp_path, monkeypatch):
-    big = tmp_path / "big.bin"
-    with open(big, "wb") as f:
-        f.truncate(3 * 1024 * 1024 * 1024)  # sparse: 3 GiB on paper only
-    seen = {}
-    monkeypatch.setattr(
-        release_retry, "_run", lambda args, timeout: seen.update(timeout=timeout)
+def test_the_upload_timeout_grows_with_the_batch(monkeypatch):
+    # Extending a file to 3 GiB can allocate all 3 GiB on Windows.
+    path = Mock()
+    path.return_value.stat.return_value.st_size = 3 * 1024**3
+    monkeypatch.setattr(release_retry, "Path", path)
+    run = Mock()
+    monkeypatch.setattr(release_retry, "_run", run)
+
+    release_retry._upload_assets("amd/gaia", "v1", ["big.bin"])
+
+    path.assert_called_once_with("big.bin")
+    assert (
+        run.call_args.kwargs["timeout"] == release_retry._GH_CALL_TIMEOUT_SECONDS + 3072
     )
-    release_retry._upload_assets("amd/gaia", "v1", [str(big)])
-    assert seen["timeout"] == release_retry._GH_CALL_TIMEOUT_SECONDS + 3 * 1024
+
+
+def test_the_upload_timeout_counts_all_files_before_rounding(tmp_path, monkeypatch):
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.write_bytes(b"abc")
+    second.write_bytes(b"defghi")
+    monkeypatch.setattr(release_retry, "_UPLOAD_BYTES_PER_SECOND", 4)
+    run = Mock()
+    monkeypatch.setattr(release_retry, "_run", run)
+
+    release_retry._upload_assets("amd/gaia", "v1", [str(first), str(second)])
+
+    assert run.call_args.kwargs["timeout"] == release_retry._GH_CALL_TIMEOUT_SECONDS + 2

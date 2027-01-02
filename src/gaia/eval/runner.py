@@ -794,6 +794,25 @@ def validate_scenario(path: Path, data: dict) -> None:
             "user declines, e.g. ['pytest']"
         )
 
+    decline_times = (data.get("setup") or {}).get("decline_commands_times")
+    if decline_times is not None:
+        if (
+            isinstance(decline_times, bool)
+            or not isinstance(decline_times, int)
+            or decline_times < 1
+        ):
+            errors.append(
+                "setup.decline_commands_times must be a positive integer: each "
+                "command in setup.decline_commands is declined at most that "
+                "many times, e.g. 1 to deny a call once and let a later re-ask "
+                "reach the normal approval path"
+            )
+        elif not declined:
+            errors.append(
+                "setup.decline_commands_times needs setup.decline_commands "
+                "naming the commands it limits"
+            )
+
     # Validate persona: must be a non-empty string.
     # The 5 built-in personas (casual_user, power_user, etc.) are documented defaults,
     # but any non-empty string is accepted to support custom persona descriptions.
@@ -2420,18 +2439,30 @@ def _decline_commands(scenario_data: dict) -> list:
     return list((scenario_data.get("setup") or {}).get("decline_commands") or [])
 
 
-def _set_scripted_user(backend_url: str, commands: list) -> Optional[str]:
+def _decline_commands_times(scenario_data: dict):
+    return (scenario_data.get("setup") or {}).get("decline_commands_times")
+
+
+def _set_scripted_user(
+    backend_url: str, commands: list, decline_times=None
+) -> Optional[str]:
     """Script the backend's eval user to decline *commands*; ``[]`` clears it.
+
+    *decline_times* caps declines of each command (see
+    ``setup.decline_commands_times``); unset declines every time.
 
     Returns an actionable error, or None once the backend accepted it.
     """
     import urllib.error
     import urllib.request
 
+    payload: dict = {"decline_commands": commands}
+    if decline_times is not None:
+        payload["decline_commands_times"] = decline_times
     try:
         req = urllib.request.Request(
             f"{backend_url}/api/eval/scripted-user",
-            data=json.dumps({"decline_commands": commands}).encode("utf-8"),
+            data=json.dumps(payload).encode("utf-8"),
             headers={"Content-Type": "application/json", **auth_headers()},
             method="POST",
         )
@@ -2554,8 +2585,10 @@ def run_scripted_scenario(
 
     ``setup.decline_commands`` scripts a user who says no to those commands
     and answers no questions, then is cleared so it never leaks into the next
-    scenario. ``setup.provider_fault`` arms the lane's fault proxy for the
-    scenario and disarms it afterwards for the same reason.
+    scenario. ``setup.decline_commands_times`` caps those denials per command,
+    so a later re-ask the user agrees to reaches the normal approval path.
+    ``setup.provider_fault`` arms the lane's fault proxy for the scenario and
+    disarms it afterwards for the same reason.
     """
     # A local run stages fixtures under its own folder and port (fixture_env).
     scenario_data = localize(scenario_data, *fixture_env_from_env())
@@ -2563,7 +2596,9 @@ def run_scripted_scenario(
     scenario_id = scenario_data["id"]
     declined = _decline_commands(scenario_data)
     if declined:
-        error = _set_scripted_user(backend_url, declined)
+        error = _set_scripted_user(
+            backend_url, declined, _decline_commands_times(scenario_data)
+        )
         if error:
             print(f"[ERROR] {scenario_id} - {error}", file=sys.stderr)
             return _setup_errored_result(scenario_id, error)
@@ -2909,6 +2944,7 @@ def run_scenario_subprocess(
                     result.setdefault("overall_score", None)
                     result.setdefault("turns", [])
                 if isinstance(result, dict):
+                    model_log.record_driver(log_cursor, scenario_data, result)
                     result["scenario_id"] = scenario_id
                 result["elapsed_s"] = elapsed
             except (json.JSONDecodeError, KeyError) as e:

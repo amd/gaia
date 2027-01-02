@@ -17,6 +17,7 @@ from typing import Callable, Dict, List, Optional
 from gaia.agents.base.file_snapshots import SnapshotError, before_change
 from gaia.agents.tools.path_access import read_access_error, write_access_error
 from gaia.agents.tools.workspace_paths import _workspace_target
+from gaia.canonical_path import is_off_this_pc
 from gaia.home import gaia_home
 from gaia.logger import get_logger
 
@@ -1535,7 +1536,7 @@ class AudioToolsMixin:
         GAIA's own transcript folder is exempt: it is where this tool writes,
         and the follow-up calls must be able to read back what it wrote.
         """
-        if Path(os.path.realpath(path)).is_relative_to(
+        if not is_off_this_pc(path) and Path(os.path.realpath(path)).is_relative_to(
             Path(os.path.realpath(TRANSCRIPT_DIR))
         ):
             return None

@@ -10,6 +10,8 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 MAIN = REPO_ROOT / "cpp" / "agents" / "gaiacpp" / "main.cpp"
 TYPES = REPO_ROOT / "cpp" / "src" / "types.cpp"
 PAGE = REPO_ROOT / "docs" / "cpp" / "gaiacpp-reference.mdx"
+FEATURES = REPO_ROOT / "docs" / "cpp" / "gaiacpp-features.mdx"
+REGISTRY = REPO_ROOT / "cpp" / "src" / "model_registry.cpp"
 
 
 def _section(path: Path, start: str, end: str) -> str:
@@ -67,3 +69,96 @@ def test_image_generation_availability_and_approvals():
         assert policy.startswith("Ask" if name in gated else "Free"), name
         if name == "generate_image":
             assert re.search(r"\bfull[ -]tier\b", when, re.I), when
+
+
+def _tools() -> set:
+    # cpp/tests/test_gaia_agent.cpp keeps this list equal to the agent's tools.
+    fixture = REPO_ROOT / "tests" / "fixtures" / "gaiacpp_tools.json"
+    return set(json.loads(fixture.read_text(encoding="utf-8"))["tools"])
+
+
+def _rows(section: str) -> list:
+    rows = re.findall(r"^\| (.*) \|$", section, re.M)
+    return [[cell.strip() for cell in row.split(" | ")] for row in rows][1:]
+
+
+def _features() -> tuple:
+    """The models column and the tools behind each feature, by feature name."""
+    table = _section(FEATURES, "## Every feature", "## Which models get what")
+    tools = FEATURES.read_text(encoding="utf-8").split("## Tools behind", 1)[1]
+    models = {row[0]: row[5] for row in _rows(table) if len(row) == 6}
+    return models, dict(_rows(tools))
+
+
+def test_every_tool_is_in_the_reference_table():
+    table = _section(PAGE, "## Built-in tools", "To find recently changed files")
+    assert not _missing(_tools(), table), "add a row to Built-in tools"
+
+
+def test_every_tool_belongs_to_a_feature():
+    features, behind = _features()
+    assert not _missing(_tools(), "\n".join(behind.values())), "add it to a feature"
+    listed = re.findall(r"`(\w+)`", "\n".join(behind.values()))
+    assert len(listed) == len(set(listed)), "a tool is listed under two features"
+    assert not set(listed) - _tools(), "a listed tool no longer exists"
+    assert not set(behind) - set(features), "feature names differ between the tables"
+
+
+def test_larger_only_matches_the_code():
+    withheld = set(
+        re.findall(
+            r'"(\w+)"', _section(REGISTRY, "& compactWithheldTools() {", "\n}\n")
+        )
+    )
+    assert len(withheld) > 10
+    # Withheld from smaller models outside that list, or limited to one cloud model.
+    withheld.add("delegate_task")
+    elsewhere = {"Learn from corrections", "Developer mode"}
+    models, behind = _features()
+    for feature, tools in behind.items():
+        names = set(re.findall(r"`(\w+)`", tools))
+        if feature in elsewhere:
+            continue
+        expected = "Larger only" if names & withheld else "All"
+        assert models[feature] == expected, feature
+        assert expected == "All" or names <= withheld, f"split {feature}"
+
+
+def test_starting_settings_match_the_code():
+    words = {
+        "memory": "Memory",
+        "document_search": "documents",
+        "image_reading": "reading images",
+        "skills": "skills",
+        "media": "ictures and sound",
+        "helpers": "helpers",
+        "web": "web",
+    }
+    modes = json.loads(
+        (REPO_ROOT / "src" / "gaia" / "harness_modes.json").read_text(encoding="utf-8")
+    )
+    table = _section(FEATURES, "## What is on to start with", "- With skills off")
+    rows = {row[0].strip("*").lower(): row for row in _rows(table)}
+    auto = modes["auto"]
+    assert f"{auto['light_max_ram_gb']} GB or less" in rows["light"][1]
+    assert f"up to {auto['light_models_max_ram_gb']} GB" in rows["light"][1]
+    assert f"Up to {auto['balanced_max_ram_gb']} GB" in rows["balanced"][1]
+    assert f"More than {auto['balanced_max_ram_gb']} GB" in rows["full"][1]
+    for mode, row in rows.items():
+        for part, word in words.items():
+            assert (word in row[2]) != modes["modes"][mode][part], (mode, part)
+
+
+def test_no_app_column_asks_for_a_flag():
+    # The desktop and terminal apps start gaiacpp themselves and pass none of these.
+    table = _section(FEATURES, "## Every feature", "## Which models get what")
+    asks = [
+        row[0] for row in _rows(table) if len(row) == 6 and "`--" in row[2] + row[3]
+    ]
+    assert not asks, "say No, or name the app's own setting"
+
+
+def test_private_chat_covers_both_kinds_of_saved_data():
+    table = _section(FEATURES, "## Every feature", "## Which models get what")
+    flags = next(row[4] for row in _rows(table) if row[0] == "Private chat")
+    assert not _missing({"--no-memory", "--no-session-persistence"}, flags)

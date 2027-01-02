@@ -9,7 +9,8 @@ The standing job: clear what is open on `amd/gaia` into `main`, in this order, e
 
 1. **Outside contributors' bug fixes** (PRs, then issues). They gave GAIA their time for free;
    a PR left without CI, a review or a reply is the most expensive item in the backlog.
-2. **Maintainer bug fixes**, then dependency bumps and test/flake fixes.
+2. **Maintainer bug fixes and our own bots' fixes** (`autofix/issue-*`), then dependency bumps,
+   coverage raises and test/flake fixes.
 3. **Everything else** (features, refactors, plans) waits behind bug fixes. During a freeze it
    is not merged; give it a milestone and move on.
 
@@ -51,9 +52,9 @@ python util/triage_scan.py          # table
 python util/triage_scan.py --json   # for agents
 ```
 
-Read-only, ~1 minute. Third-party PRs first (bug fixes, then the rest), then maintainer PRs,
-then unanswered third-party issues, each PR with its blockers: conflict, mergeability still
-unknown, CI stalled awaiting approval, required checks missing (`--require` overrides the
+Read-only, ~1 minute. Every CI run waiting for approval first, then third-party PRs (bug
+fixes, then the rest), bot PRs and maintainer PRs, then unanswered third-party issues, each
+PR with its blockers: conflict, mergeability still unknown, CI stalled awaiting approval, required checks missing (`--require` overrides the
 list), red or cancelled checks, a review-bot "request changes" verdict (a missing or
 stale approve is only a note: the merge step reads those), unresolved review threads, comments after the last commit, draft, >5k lines. "Ready
 candidate" means the cheap signals are clean: it is where reading starts, not permission to
@@ -68,11 +69,11 @@ Keep a ledger file outside the repo (PR, owner, head SHA, state). Connections dr
 contexts reset mid-triage; on "continue", rebuild state from `gh` plus the ledger and
 verify what actually merged rather than trusting a summary.
 
-## Step 2 — review, then approve the stalled workflows (third-party PRs)
+## Step 2 — review, then approve the stalled workflows (third-party and bot PRs)
 
 A first-time contributor's workflows wait in `action_required` until a maintainer approves
-them, so the PR looks green-ish (only label/bot checks) while its tests never ran. Approving
-executes the contributor's code on our runners, so **review first, then approve, every
+them, and so do those of PRs our own bot opens, so the PR looks green-ish (only label/bot
+checks) while its tests never ran. Approving executes the PR's code on our runners, so **review first, then approve, every
 time — and approve right after reviewing, not later**:
 
 1. Read the diff of the exact head commit. Look for changes to `.github/`, scripts, install
@@ -92,10 +93,27 @@ time — and approve right after reviewing, not later**:
    maintainers' PRs, and fails loudly on any run it could not approve. A network blip leaves
    some runs unapproved; re-running the same command approves only what is still stalled.
 3. A contributor push creates new stalled runs for the new SHA. Re-read the new commits,
-   then approve again. Re-scan afterwards: the PR now shows "CI pending" until the runs finish.
+   then approve again. The coverage bot pushes after most merges to `main`, so approve its runs
+   right before merging, not every round. Re-scan afterwards: the PR now shows "CI pending"
+   until the runs finish.
 4. A draft PR's CI is gated on the `ready_for_ci` label. Add it only after reviewing.
 
 Approving CI is not approving the PR; Step 3 still applies.
+
+### Bot PRs: check them every round
+
+Nobody else finishes these. The review bot usually skips PRs opened by bots, so "no
+review-bot verdict" means nobody has reviewed it, and its tests may still wait for approval.
+
+- **Auto-fixes (`autofix/issue-*`)**: review like any bug fix, with an independent reviewer
+  standing in for the review bot. First read the issue: if an outside contributor offered or
+  opened a fix, compare the two and prefer theirs when it is as good. Push a repair to the
+  bot's branch, or close it as superseded. Never leave one parked without a reason.
+- **Coverage raises (`bot/coverage-baseline-*`)**: check that only
+  `tests/coverage-baseline.json` changed and every changed percentage rose, then merge. Hold them while
+  a release is being tagged, since a higher floor can turn `main` red.
+- **Dependency bumps (Dependabot)**: read red checks first. Ask for `@dependabot rebase` when
+  the branch is stale, and read a major version's release notes.
 
 ## Step 3 — the per-PR loop
 
@@ -241,3 +259,5 @@ approved CI for, and what you did not and why.
 - Hardcoding issue numbers for "known flakes" so a new regression is waved through; read the log.
 - Acting on a stale checkout, or blaming a PR for what `main` already breaks.
 - Two sessions working the same PR; check ownership first.
+- Calling a round clean because the only runs awaiting approval belong to bots: #12284 fixed a
+  silent wrong total, and its tests had never run.

@@ -104,6 +104,9 @@ type fakeRelay struct {
 	// route sends (404 for a run that ended, 409 for an agent that will not
 	// take one), because BOTH have to reach the user rather than be swallowed.
 	followUpStatus int
+	// onFollowUp runs after a follow-up is recorded and before it is answered:
+	// a turn that settles while the confirmation is on its way.
+	onFollowUp func()
 
 	mu             sync.Mutex
 	token          string
@@ -334,6 +337,9 @@ func (f *fakeRelay) handle(w http.ResponseWriter, r *http.Request) {
 		f.followUps = append(f.followUps, followUpCall{runID: parts[len(parts)-2], text: body.Text})
 		status := f.followUpStatus
 		f.mu.Unlock()
+		if f.onFollowUp != nil {
+			f.onFollowUp()
+		}
 		if status != 0 {
 			w.WriteHeader(status)
 			_, _ = w.Write([]byte(`{"detail":"no run in flight"}`))
@@ -469,6 +475,39 @@ func (f *fakeRelay) handle(w http.ResponseWriter, r *http.Request) {
 					AllowedPaths       []string  `json:"allowed_paths"`
 					ReplyStyle         string    `json:"reply_style"`
 					WorkspaceFolders   *[]string `json:"workspace_folders"`
+					Turns              *[][]any  `json:"turns"`
+					TurnsComplete      bool      `json:"turns_complete"`
+				}
+				derr = dec.Decode(&strict)
+			case contractAtLeast(f.contractVersion, 2, 34) || strings.Contains(f.versionBody, `"turns_complete":true`):
+				var strict struct {
+					Query              string   `json:"query"`
+					RunID              string   `json:"run_id"`
+					Context            []Turn   `json:"context"`
+					Model              string   `json:"model"`
+					MaxSteps           int      `json:"max_steps"`
+					CanAnswerQuestions *bool    `json:"can_answer_questions"`
+					SessionID          string   `json:"session_id"`
+					Surface            string   `json:"surface"`
+					WorkingDirectory   string   `json:"working_directory"`
+					AllowedPaths       []string `json:"allowed_paths"`
+					Turns              *[][]any `json:"turns"`
+					TurnsComplete      bool     `json:"turns_complete"`
+				}
+				derr = dec.Decode(&strict)
+			case contractAtLeast(f.contractVersion, 2, 25):
+				var strict struct {
+					Query              string   `json:"query"`
+					RunID              string   `json:"run_id"`
+					Context            []Turn   `json:"context"`
+					Model              string   `json:"model"`
+					MaxSteps           int      `json:"max_steps"`
+					CanAnswerQuestions *bool    `json:"can_answer_questions"`
+					SessionID          string   `json:"session_id"`
+					Surface            string   `json:"surface"`
+					WorkingDirectory   string   `json:"working_directory"`
+					AllowedPaths       []string `json:"allowed_paths"`
+					Turns              *[][]any `json:"turns"`
 				}
 				derr = dec.Decode(&strict)
 			case contractAtLeast(f.contractVersion, 2, 34):

@@ -24,10 +24,9 @@ jobs:
   benchmark:
     name: ${{ inputs.sizes_only && 'C++ Binary Size' || 'C++ Benchmarks' }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    # Windows MSVC does two cold builds (static + shared) of gaia_core from an
-    # unpopulated FetchContent cache (PR runs don't restore the main-only cache),
-    # which now exceeds 15 min after gaia_core grew. Linux finishes in ~4 min.
-    timeout-minutes: 30
+    # A cold Windows run can spend ten minutes building OpenSSL before
+    # compiling gaia_core twice. Allow both builds to finish and upload results.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 45 || 30 }}
 
     strategy:
       fail-fast: false
@@ -86,6 +85,8 @@ jobs:
       # Measure sizes and run all benchmarks on Linux
       - name: Run benchmarks (Linux)
         if: runner.os == 'Linux'
+        env:
+          SIZES_ONLY: ${{ inputs.sizes_only }}
         run: |
           STATIC=$(stat -c%s cpp/build-bench/libgaia_core.a)
           SHARED=$(stat -c%s cpp/build-bench-shared/libgaia_core.so)
@@ -93,7 +94,17 @@ jobs:
           echo "Static lib:  $STATIC bytes"
           echo "Shared lib:  $SHARED bytes"
           echo "Example exe: $EXE bytes"
-          cpp/build-bench/gaia_benchmarks \
+          # Use fresh processes for the full memory gate. Only exercise that
+          # sampling on size-only PRs when the benchmark itself is changing.
+          benchmark=(cpp/build-bench/gaia_benchmarks)
+          if [ "$SIZES_ONLY" = "true" ]; then
+            changes=$(git diff --name-only HEAD^1 HEAD -- cpp/benchmarks/ .github/workflows/benchmark_cpp.yml)
+          fi
+          if [ "$SIZES_ONLY" != "true" ] || [ -n "$changes" ]; then
+            uname -r
+            benchmark=(python3 cpp/benchmarks/sample_memory.py "${benchmark[@]}")
+          fi
+          "${benchmark[@]}" \
             --output cpp/benchmark-results.json \
             --static-lib-size "$STATIC" \
             --shared-lib-size "$SHARED" \

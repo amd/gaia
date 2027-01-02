@@ -244,14 +244,22 @@ json spillToFile(const std::string& tool, const json& result, const std::string&
     const std::string page = pageTool ? std::string(" Read a part with ") + kPageTool + "(path=\"" + where +
                                             "\", start_line=N, end_line=M)."
                                       : "";
+    // The tool may have kept only the ends of what the command printed.
+    const bool cut = result.is_object() && result.contains("output_truncated") && result["output_truncated"] == true;
+    const std::string saved =
+        cut ? "what GAIA kept of it was saved to " + where +
+                  ". That is not all of it: the middle was dropped, so a search there that finds nothing proves "
+                  "nothing. To look through everything, run the command again and filter it as it runs "
+                  "(... | grep ...) or send its output to a file."
+            : "it was saved whole to " + where + ".";
     json notice = viewOpening(result, masked);
     notice["saved_to_file"] = where;
     notice["total_chars"] = masked.size();
     notice["lines"] = lines;
     notice["output_id"] = outputId;
     notice["note"] = "This " + tool + " result is too large for the context (" + std::to_string(masked.size()) +
-                     " chars, about " + std::to_string(estimateTokens(masked)) + " tokens), so it was saved whole to " +
-                     where + ". Only its first " + std::to_string(shown.size()) +
+                     " chars, about " + std::to_string(estimateTokens(masked)) + " tokens), so " + saved +
+                     " Only its first " + std::to_string(shown.size()) +
                      " chars are shown below; do not answer from them alone. Find what you need with " + kSearchTool +
                      "(pattern=\"" + path.filename().u8string() + "\", path=\"" + dir.u8string() +
                      "\", content_pattern=\"...\")." + page +
