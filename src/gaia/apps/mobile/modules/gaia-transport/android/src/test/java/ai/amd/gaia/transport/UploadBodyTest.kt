@@ -34,10 +34,10 @@ class UploadBodyTest {
   @Test
   fun sendsOnlyReadableFilesUnderTheCache() {
     val picked = File(cache, "ImagePicker/photo.jpg").apply { parentFile!!.mkdirs(); writeText("jpg") }
-    val saved = File(files, "notes.txt").apply { writeText("notes") }
-    assertRefused(saved.path, "isn't one this app picked")
     assertEquals(picked.canonicalFile, sendableFile(picked.path, roots))
 
+    val saved = File(files, "notes.txt").apply { writeText("notes") }
+    assertRefused(saved.path, "isn't one this app picked")
     val outside = folder.newFile("elsewhere.txt")
     assertRefused(outside.path, "isn't one this app picked")
     assertRefused("${cache.path}/ImagePicker/../../elsewhere.txt", "isn't one this app picked")

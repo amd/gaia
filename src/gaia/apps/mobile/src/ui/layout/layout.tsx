@@ -3,9 +3,10 @@
 
 import { View, type AccessibilityRole, type DimensionValue, type ViewStyle } from 'react-native';
 import { Children, cloneElement, isValidElement, type ReactElement, type ReactNode } from 'react';
+import { dirProp } from '@/platform/dirProp';
 import { Ltr } from '../text/Ltr';
 import { Text } from '../text/Text';
-import { useLargeText } from '../theme/a11y';
+import { spoken, useLargeText } from '../theme/a11y';
 import { useTheme } from '../theme/ThemeProvider';
 import type { Space } from '../tokens/space';
 
@@ -37,8 +38,10 @@ export interface StackProps extends BoxProps {
     padding?: Space;
     paddingX?: Space;
     paddingY?: Space;
-    /** Reads the whole box as one item with this label. */
+    /** The box's label. With `accessible` it is the one item a screen reader reads; without, it only labels the group. */
     accessibilityLabel?: string;
+    /** Merge the box into ONE screen-reader item. Only for a leaf with nothing to press: a merged box hides its children. */
+    accessible?: boolean;
 }
 
 export interface RowProps extends BoxProps {
@@ -63,7 +66,7 @@ function boxStyle(space: Record<Space, number>, p: BoxProps): Mut<ViewStyle> {
     return style;
 }
 
-export function Stack({ children, padding, paddingX, paddingY, testID, accessibilityRole, accessibilityLabel, ...box }: StackProps) {
+export function Stack({ children, padding, paddingX, paddingY, testID, accessibilityRole, accessibilityLabel, accessible, ...box }: StackProps) {
     const { space } = useTheme();
     const style = boxStyle(space, box);
     if (padding) style.padding = space[padding];
@@ -72,10 +75,11 @@ export function Stack({ children, padding, paddingX, paddingY, testID, accessibi
     return (
         <View
             style={style}
+            {...(box.dir ? dirProp(box.dir) : {})}
             testID={testID}
             accessibilityRole={accessibilityRole}
-            accessible={accessibilityLabel ? true : undefined}
-            accessibilityLabel={accessibilityLabel}
+            accessible={accessible ? true : undefined}
+            accessibilityLabel={spoken(accessibilityLabel)}
         >
             {children}
         </View>
@@ -90,9 +94,11 @@ function shrinkable(child: ReactNode): ReactNode {
     return child;
 }
 
-/** A `flex` share only means something along a row; in a column it would collapse the child. */
+/** A `flex` share only means something along a row; in a column it would collapse the child. A button takes the full width. */
 function unflexed(child: ReactNode): ReactNode {
-    if (isValidElement(child) && child.type === Stack) return cloneElement(child as ReactElement<StackProps>, { flex: undefined });
+    if (!isValidElement(child)) return child;
+    if (child.type === Stack || child.type === Row) return cloneElement(child as ReactElement<StackProps>, { flex: undefined });
+    if (typeof child.type === 'function' && 'fillsStackedRow' in child.type) return cloneElement(child as ReactElement<{ full?: boolean }>, { full: true });
     return child;
 }
 
@@ -110,7 +116,7 @@ export function Row({ children, wrap, stack, align = 'center', testID, accessibi
         if (box.maxWidth === undefined) style.maxWidth = '100%';
     }
     return (
-        <View style={style} testID={testID} accessibilityRole={accessibilityRole}>
+        <View style={style} {...(box.dir ? dirProp(box.dir) : {})} testID={testID} accessibilityRole={accessibilityRole}>
             {stacked ? Children.map(children, unflexed) : largeText ? Children.map(children, shrinkable) : children}
         </View>
     );

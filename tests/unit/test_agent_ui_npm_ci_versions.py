@@ -103,13 +103,14 @@ CASES = [
         "npx -y npm@11 ci",
         None,
     ),
-    # The generated-files check needs the webui dev dependency behind gen-api-types.
+    # The generated-files check needs the webui dev dependency behind gen-api-types,
+    # and the phone app's packages for its license notices.
     (
         ".github/workflows/generated_files.yml",
         "check",
         ">=26.15.1 <27",
         "npx -y npm@11 ci",
-        CACHE_PATH,
+        f"{CACHE_PATH}\nsrc/gaia/apps/mobile/package-lock.json\n",
     ),
     (
         ".github/workflows/test_electron.yml",

@@ -14,7 +14,7 @@ export default function Pair() {
             backActive={focused}
             initialStep="how"
             onPaired={() => router.replace('/')}
-            onExit={from === 'pcs' ? () => router.replace('/pair/pcs') : undefined}
+            onExit={from === 'pcs' ? () => router.replace('/pair/pcs') : () => (router.canGoBack() ? router.back() : router.replace('/'))}
         />
     );
 }

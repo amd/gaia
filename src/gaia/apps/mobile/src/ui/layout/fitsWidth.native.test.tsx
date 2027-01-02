@@ -1,14 +1,16 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { render, screen } from '@testing-library/react-native';
+import { act, fireEvent, render, screen } from '@testing-library/react-native';
 import type { ReactNode } from 'react';
 import { Platform, StyleSheet } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { translate } from '@webui/i18n/registry';
+import { translator } from '@webui/i18n/translator';
+import { placeInLine } from '@webui/utils/chatAlerts.core';
 
-import { Button, ListRow, Notice, Row, Text, ThemeProvider } from '@/ui';
+import { Button, ListRow, Notice, Row, ScrollBox, Text, ThemeProvider } from '@/ui';
 
 const describeNative = Platform.OS === 'web' ? describe.skip : describe;
 
@@ -19,9 +21,23 @@ const wrap = ({ children }: { children: ReactNode }) => (
 );
 
 // "رقم 1 في الدور (#1 in line)": the Arabic UI carries the English in brackets.
-const glossed = translate('ar', 'row.inLine', { n: 1 });
+const glossed = placeInLine(translator('ar'), 'row.queuePlace', 1);
 
 describeNative('Arabic text keeps its room', () => {
+    it('gives a glossed line twice its cap, so the clamp never cuts into the English', async () => {
+        await render(
+            <>
+                <Text testID="glossed" numberOfLines={1}>{glossed}</Text>
+                <Text testID="plain" numberOfLines={1}>Weekly planning notes</Text>
+                <Text testID="compact" numberOfLines={1} compact>{glossed}</Text>
+            </>,
+            { wrapper: wrap },
+        );
+        expect(screen.getByTestId('glossed').props.numberOfLines).toBe(2);
+        expect(screen.getByTestId('plain').props.numberOfLines).toBe(1);
+        expect(screen.getByTestId('compact').props.numberOfLines).toBe(1);
+    });
+
     it('lets a button shrink inside its row and wrap its label instead of running off the screen', async () => {
         await render(
             <Row gap="sm">
@@ -52,7 +68,7 @@ describeNative('Arabic text keeps its room', () => {
     it('keeps a trailing list-row button at its own width', async () => {
         await render(<ListRow title="A long row title" trailing={<Button label="Use" testID="use" shrink={false} />} />, { wrapper: wrap });
         expect(StyleSheet.flatten(screen.getByTestId('use').parent?.props.style)).toMatchObject({ flexShrink: 0 });
-        expect(StyleSheet.flatten(screen.getByTestId('use').parent?.parent?.props.style)).toMatchObject({ flexShrink: 0 });
+        expect(StyleSheet.flatten(screen.getByTestId('use').parent?.parent?.parent?.props.style)).toMatchObject({ flexShrink: 0 });
         expect(StyleSheet.flatten(screen.getByText('A long row title').parent?.props.style)).toMatchObject({ flex: 1 });
     });
 
@@ -66,5 +82,25 @@ describeNative('Arabic text keeps its room', () => {
             { wrapper: wrap },
         );
         expect(StyleSheet.flatten(screen.getByTestId('inner').props.style).maxWidth).toBe('100%');
+    });
+
+    it('marks a scroll box that holds more below, until it is scrolled to the end', async () => {
+        await render(
+            <ScrollBox maxHeight={100} hint testID="box">
+                <Text>{glossed}</Text>
+            </ScrollBox>,
+            { wrapper: wrap },
+        );
+        const box = screen.getByTestId('box');
+        expect(screen.queryByTestId('box-more')).toBeNull();
+        await act(async () => {
+            fireEvent(box, 'layout', { nativeEvent: { layout: { width: 300, height: 100 } } });
+            fireEvent(box, 'contentSizeChange', 300, 260);
+        });
+        expect(screen.getByTestId('box-more')).toBeTruthy();
+        await act(async () => {
+            fireEvent.scroll(box, { nativeEvent: { contentOffset: { x: 0, y: 160 } } });
+        });
+        expect(screen.queryByTestId('box-more')).toBeNull();
     });
 });

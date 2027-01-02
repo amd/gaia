@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 export { PairingFlow, type PairingFlowProps, type PairingStep } from './PairingFlow';
-export { usePairAgain } from './pairedPcs';
+export { useDropPcDataOnChange, usePairAgain } from './pairedPcs';
 export { PairedPcsScreen } from './PairedPcsScreen';
 export { PinMismatchScreen } from './PinMismatchScreen';
 export { PairingGate } from './PairingGate';
+export { NeedsPc, NeedsPcLine, useLookingAround, usePcMissing } from './NeedsPc';
+export { NeedsPcRoute, NeedsPcScreen } from './NeedsPcRoute';
 export { createFakePairingService } from './fakePairingService';
 export { parseInvite, PairingInviteError, type PairingInvite } from './invite';
 export { PairingScanner, type PairingScannerProps } from './PairingScanner';

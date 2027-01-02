@@ -6,7 +6,7 @@ import type { ReactElement, ReactNode } from 'react';
 import { Platform, StyleSheet } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
-import { Notice, ThemeProvider } from '@/ui';
+import { Button, Notice, ThemeProvider } from '@/ui';
 
 const describeNative = Platform.OS === 'web' ? describe.skip : describe;
 
@@ -35,6 +35,19 @@ describeNative('Notice and VoiceOver', () => {
     it('is one element when it has no buttons', async () => {
         await render(<Notice tone="warning" message="Careful" testID="n" />, { wrapper: wrap });
         expect(screen.getByTestId('n').props.accessible).toBe(true);
+    });
+
+    it('keeps buttons passed as children outside any accessible ancestor', async () => {
+        await render(
+            <Notice tone="info" message="Pasted" testID="n">
+                <Button label="Attach" onPress={() => {}} />
+                <Button label="Keep" onPress={() => {}} />
+            </Notice>,
+            { wrapper: wrap },
+        );
+        expect(screen.getByTestId('n').props.accessible).not.toBe(true);
+        expect(hasAccessibleAncestor(screen.getByRole('button', { name: 'Attach' }) as never)).toBe(false);
+        expect(hasAccessibleAncestor(screen.getByRole('button', { name: 'Keep' }) as never)).toBe(false);
     });
 
     it('keeps a status notice polite instead of an assertive alert', async () => {

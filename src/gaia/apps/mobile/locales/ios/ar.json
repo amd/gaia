@@ -1,0 +1,7 @@
+{
+  "ios": {
+    "CFBundleDisplayName": "GAIA",
+    "NSCameraUsageDescription": "يستخدم GAIA الكاميرا لمسح رمز الاقتران على جهاز الكمبيوتر.",
+    "NSLocalNetworkUsageDescription": "يستخدم GAIA هذا للتواصل مع الكمبيوتر لديك مباشرةً عبر شبكة Wi\u2011Fi المنزلية."
+  }
+}

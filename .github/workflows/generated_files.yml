@@ -52,11 +52,18 @@ jobs:
         with:
           node-version: '>=26.15.1 <27'
           cache: 'npm'
-          cache-dependency-path: src/gaia/apps/webui/package-lock.json
+          cache-dependency-path: |
+            src/gaia/apps/webui/package-lock.json
+            src/gaia/apps/mobile/package-lock.json
 
       # gen-api-types.mjs compiles the schemas with a webui dev dependency.
       - name: Install Agent UI dependencies
         working-directory: src/gaia/apps/webui
+        run: npx -y npm@11 ci
+
+      # notices.mjs reads each bundled package's license out of the phone app's node_modules.
+      - name: Install phone app dependencies
+        working-directory: src/gaia/apps/mobile
         run: npx -y npm@11 ci
 
       - name: Check every generated file

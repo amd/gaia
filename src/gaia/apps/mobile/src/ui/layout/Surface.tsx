@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { View } from 'react-native';
-import type { ReactNode } from 'react';
+import { Children, Fragment, isValidElement, type ReactNode } from 'react';
 import { useTheme, type Theme } from '../theme/ThemeProvider';
 import type { Space } from '../tokens/space';
 import { Pressable } from '../controls/Pressable';
@@ -96,4 +96,18 @@ export function Divider({ inset = false, vertical = false, line }: { inset?: boo
     if (line) return <View style={{ height: 2, backgroundColor: line === 'accent' ? colors.accent : 'transparent' }} />;
     if (vertical) return <View style={{ width: 3, alignSelf: 'stretch', borderRadius: 2, backgroundColor: colors.border }} />;
     return <View style={{ height: 1, backgroundColor: colors.borderLight, marginStart: inset ? space.lg : 0 }} />;
+}
+
+/** A line between a card's rows, in place of a box each. */
+export function Rules({ children }: { children?: ReactNode }) {
+    return (
+        <>
+            {Children.toArray(children).map((child, i) => (
+                <Fragment key={isValidElement(child) && child.key !== null ? child.key : i}>
+                    {i > 0 ? <Divider /> : null}
+                    {child}
+                </Fragment>
+            ))}
+        </>
+    );
 }

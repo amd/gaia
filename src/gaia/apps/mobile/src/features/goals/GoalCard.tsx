@@ -21,7 +21,7 @@ export function GoalCard({ goal }: { goal: Goal }) {
             <Pressable
                 onPress={() => setOpen((was) => !was)}
                 accessibilityLabel={`${goal.title}. ${t(STATUS_KEYS[goal.status] ?? STATUS_KEYS.queued!)}, ${t(PRIORITY_KEYS[goal.priority])}`}
-                accessibilityState={{ expanded: open }}
+                aria-expanded={open}
                 testID={`goal-toggle-${goal.id}`}
             >
                 <Stack gap="sm" padding="md">

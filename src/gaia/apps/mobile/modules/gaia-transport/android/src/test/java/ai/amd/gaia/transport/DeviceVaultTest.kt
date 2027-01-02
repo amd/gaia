@@ -20,7 +20,11 @@ class DeviceVaultTest {
   val folder = TemporaryFolder()
 
   private val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
-  private val secret = DeviceSecret("https://192.168.1.20:4243", "ab".repeat(32), "gaiad_secret-token")
+  private val secret = DeviceSecret(
+    listOf(RouteOrigin("home", "https://192.168.1.20:4243"), RouteOrigin("tailnet", "https://100.64.0.1:4243")),
+    "ab".repeat(32),
+    "gaiad_secret-token",
+  )
 
   private fun vault(dir: File = File(folder.root, "vault")) = DeviceVault(dir, AesGcmCipher { key })
 
@@ -82,6 +86,21 @@ class DeviceVaultTest {
       assertEquals("not_paired", e.code)
     }
     assertEquals(secret, vault.load("pc-1"))
+  }
+
+  @Test
+  fun replaceOriginsKeepsThePinAndToken() {
+    val vault = vault()
+    vault.save("pc-1", secret)
+    val away = listOf(RouteOrigin("tailnet", "https://100.64.0.1:4243"))
+    vault.replaceOrigins("pc-1", away)
+    assertEquals(secret.copy(origins = away), vault.load("pc-1"))
+    try {
+      vault.replaceOrigins("pc-2", away)
+      fail("saved routes for a PC that isn't paired")
+    } catch (e: TransportException) {
+      assertEquals("not_paired", e.code)
+    }
   }
 
   @Test

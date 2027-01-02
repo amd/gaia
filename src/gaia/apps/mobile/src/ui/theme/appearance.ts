@@ -13,12 +13,14 @@ export interface AppearanceState {
     scheme: SchemePreference;
     palette: AppearancePaletteId;
     custom: CustomColors;
+    showAnswerStats: boolean;
 }
 
 export const DEFAULT_APPEARANCE: AppearanceState = {
     scheme: 'system',
     palette: 'default',
     custom: DEFAULT_CUSTOM,
+    showAnswerStats: false,
 };
 
 export function resolveScheme(preference: SchemePreference, system: Scheme): Scheme {
@@ -58,5 +60,6 @@ export function parseStored(raw: unknown): Partial<AppearanceState> {
     if (typeof v.palette === 'string' && PALETTE_IDS.has(v.palette)) out.palette = v.palette as AppearancePaletteId;
     const c = v.custom as Partial<CustomColors> | undefined;
     if (c && isHexColor(c.accent) && isHexColor(c.base)) out.custom = { accent: c.accent, base: c.base };
+    if (typeof v.showAnswerStats === 'boolean') out.showAnswerStats = v.showAnswerStats;
     return out;
 }
