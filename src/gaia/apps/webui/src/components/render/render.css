@@ -799,11 +799,33 @@
 .render-needs-input__scroll {
     min-height: 0;
     overflow-y: auto;
-    /* Room for the fade, so the last choice reads clearly at the end of the scroll. */
-    padding-block-end: 1.4em;
-    animation: fade-cut-block both;
-    animation-timeline: scroll(self);
 }
 .render-needs-input__foot {
     flex-shrink: 0;
+}
+/* The field's built-in width would push a narrow voice screen sideways; it grows from none. */
+.render-needs-input--pinned .render-needs-input__free-text-input {
+    width: 0;
+}
+/* The app's cut-text fade, on whichever edge has more behind it. */
+@supports (animation-timeline: scroll()) {
+    .render-needs-input__scroll,
+    .vs-prompt:has(.render-needs-input) {
+        animation: fade-cut-edges both;
+        animation-timeline: scroll(self);
+    }
+    @keyframes fade-cut-edges {
+        from {
+            -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 1.4em), transparent);
+            mask-image: linear-gradient(to bottom, #000 calc(100% - 1.4em), transparent);
+        }
+        2%, 98% {
+            -webkit-mask-image: linear-gradient(to bottom, transparent, #000 1.4em, #000 calc(100% - 1.4em), transparent);
+            mask-image: linear-gradient(to bottom, transparent, #000 1.4em, #000 calc(100% - 1.4em), transparent);
+        }
+        to {
+            -webkit-mask-image: linear-gradient(to bottom, transparent, #000 1.4em);
+            mask-image: linear-gradient(to bottom, transparent, #000 1.4em);
+        }
+    }
 }

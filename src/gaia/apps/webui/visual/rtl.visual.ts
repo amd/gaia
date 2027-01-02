@@ -11110,15 +11110,15 @@ test('voice mode fades both edges it cuts with a permission card and a question 
     await expect(page.locator('.voice-screen .perm-card')).toBeVisible();
     await expect(page.locator('.voice-screen .render-needs-input')).toBeVisible();
     const prompt = page.locator('.voice-screen .vs-prompt');
-    const maskAt = async (top: 'start' | 'end') => {
-        await prompt.evaluate((el, to) => { el.scrollTop = to === 'start' ? 0 : el.scrollHeight; }, top);
-        await nextFrames(page);
-        return prompt.evaluate((el) => getComputedStyle(el).maskImage);
-    };
-    const [start, end] = [await maskAt('start'), await maskAt('end')];
-    expect(start).not.toBe('none');
-    expect(end).not.toBe('none');
-    expect(end).not.toBe(start);
+    // Scroll timelines apply on a later frame, so each edge is polled.
+    const maskAt = (edge: 'start' | 'end') => prompt.evaluate((el, to) => {
+        el.scrollTop = to === 'start' ? 0 : el.scrollHeight;
+        return getComputedStyle(el).maskImage;
+    }, edge);
+    await expect.poll(() => maskAt('start')).toContain('gradient');
+    const start = await maskAt('start');
+    await expect.poll(() => maskAt('end')).not.toBe(start);
+    expect(await maskAt('end')).toContain('gradient');
 });
 
 test('voice mode sends what was said during a turn once that turn ends (en)', async ({ page }) => {
