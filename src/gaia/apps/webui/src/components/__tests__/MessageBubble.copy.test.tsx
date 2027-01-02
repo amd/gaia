@@ -28,6 +28,11 @@ describe('Copy message', () => {
         expect(text).toBe('• Sunlight — light energy\n• Water — from the roots');
     });
 
+    it('copies a note, the spoken words and the detail without tags', () => {
+        const text = copied({ ...base, content: 'Let me check. <spoken>Four invoices.</spoken> Table below.' });
+        expect(text).toBe('Let me check.\n\nFour invoices.\n\nTable below.');
+    });
+
     it('copies what the user typed exactly', () => {
         const text = copied({ ...base, role: 'user', content: 'make **this** bold' });
         expect(text).toBe('make **this** bold');

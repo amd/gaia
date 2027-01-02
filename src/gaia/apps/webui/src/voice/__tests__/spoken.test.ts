@@ -92,3 +92,16 @@ describe('untagged', () => {
         expect(untagged(text)).toBe(shown);
     });
 });
+
+describe('leadLine with a note before the block', () => {
+    it.each([
+        ['Let me check. <spoken>Four.</spoken> Table.', 'Let me check.\n\nFour.\n\nTable.'],
+        ['Checking. <spoken>Four inv', 'Checking.\n\nFour inv'],
+        ['Checking. <spoken>Four.</spo', 'Checking.\n\nFour.'],
+        ['Checking. <spo', 'Checking.'],
+        ['The `<spoken>` tag wraps it.', 'The `<spoken>` tag wraps it.'],
+        ['Struck with <s', 'Struck with <s'],
+    ])('%j', (content, body) => {
+        expect(leadLine(content)).toEqual({ lead: '', body });
+    });
+});

@@ -75,7 +75,8 @@ func (t *TurnSpeech) read(text string) {
 			t.block += p.Text
 		}
 	}
-	if !t.splitter.missing {
+	// Most answers have no tag at all: skip masking them on every delta.
+	if !t.splitter.missing || !strings.Contains(t.segment, openTag) {
 		return
 	}
 	// A note ahead of the block: the block is still the spoken answer.
@@ -160,6 +161,15 @@ func Untagged(text string) string {
 		}
 	}
 	return strings.Join(kept, "\n\n")
+}
+
+// AnswerText is an answer as plain text, for the clipboard: no tags.
+func AnswerText(answer string) string {
+	lead, detail := DisplayParts(answer)
+	if lead == "" {
+		return detail
+	}
+	return strings.TrimSpace(lead + "\n\n" + detail)
 }
 
 // outsideCode is text with code spans and fenced blocks blanked, byte for byte.

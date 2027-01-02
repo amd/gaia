@@ -137,15 +137,27 @@ export function splitSpoken(answer: string): SplitAnswer {
 /**
  * A stored or streaming message as shown: the spoken lead line, if it opens with one,
  * and the rest. Text that is only the start of an open tag shows as nothing yet.
+ * Tags after a note are removed, with no lead.
  */
 export function leadLine(content: string): { lead: string; body: string } {
     const stripped = content.trimStart();
     if (!stripped.startsWith(OPEN)) {
         if (stripped && OPEN.startsWith(stripped)) return { lead: '', body: '' };
-        return { lead: '', body: content };
+        return { lead: '', body: withoutLaterTags(content) };
     }
     const { spoken, detail } = splitSpoken(content);
     return { lead: spoken, body: detail };
+}
+
+/** A message that doesn't open with the block, minus any tag after its note. */
+function withoutLaterTags(content: string): string {
+    // Every open tag, whole or half typed, starts with "<sp".
+    if (!content.includes(OPEN.slice(0, 3))) return content;
+    const masked = outsideCode(content);
+    if (masked.includes(OPEN)) return untagged(content);
+    // A half-typed tag; "<s" alone is a tag of its own.
+    const n = partialSuffix(masked, OPEN);
+    return n > 2 ? content.slice(0, -n).trimEnd() : content;
 }
 
 /** `text` with code spans and fenced blocks blanked, character for character. */
@@ -213,6 +225,8 @@ function spanEnd(text: string, from: number, n: number): number {
 
 /** Where the first open tag outside code is, or -1. */
 export function openTagAt(text: string): number {
+    // Most answers have no tag at all: skip masking them on every delta.
+    if (!text.includes(OPEN)) return -1;
     return outsideCode(text).indexOf(OPEN);
 }
 

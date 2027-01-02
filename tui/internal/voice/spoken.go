@@ -180,10 +180,22 @@ func SplitSpoken(answer string) (spoken, detail string, missing bool) {
 }
 
 // DisplayParts is what the chat shows for a stored answer: the spoken lead
-// and the detail. An answer with no <spoken> block comes back unchanged with
-// an empty lead, so ordinary text answers are never touched.
+// and the detail. An answer that doesn't open with the block has no lead; tags
+// after a note are removed, and ordinary text answers are never touched.
 func DisplayParts(answer string) (lead, detail string) {
 	if !strings.HasPrefix(strings.TrimLeftFunc(answer, unicode.IsSpace), openTag) {
+		// Every open tag, whole or half typed, starts with "<sp".
+		if !strings.Contains(answer, openTag[:3]) {
+			return "", answer
+		}
+		masked := outsideCode(answer)
+		if strings.Contains(masked, openTag) {
+			return "", Untagged(answer)
+		}
+		// A half-typed tag; "<s" alone is a tag of its own.
+		if n := partialSuffix(masked, openTag); n > 2 {
+			return "", strings.TrimRightFunc(answer[:len(answer)-n], unicode.IsSpace)
+		}
 		return "", answer
 	}
 	spoken, rest, _ := SplitSpoken(answer)

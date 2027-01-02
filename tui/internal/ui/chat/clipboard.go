@@ -17,6 +17,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/amd/gaia/tui/internal/textutil"
+	"github.com/amd/gaia/tui/internal/voice"
 )
 
 // The whole point of a terminal answer is to use it somewhere else — paste the
@@ -68,7 +69,7 @@ func copyToClipboard(text, label string) tea.Cmd {
 func (m ChatModel) lastAnswer() string {
 	for i := len(m.messages) - 1; i >= 0; i-- {
 		if m.messages[i].Role == RoleAssistant {
-			return m.messages[i].Content
+			return voice.AnswerText(m.messages[i].Content)
 		}
 	}
 	return ""

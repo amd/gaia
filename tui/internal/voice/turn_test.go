@@ -25,3 +25,18 @@ func TestUntagged(t *testing.T) {
 		}
 	}
 }
+
+func TestDisplayPartsWithANoteBeforeTheBlock(t *testing.T) {
+	for _, tc := range [][2]string{
+		{"Let me check. <spoken>Four.</spoken> Table.", "Let me check.\n\nFour.\n\nTable."},
+		{"Checking. <spoken>Four inv", "Checking.\n\nFour inv"},
+		{"Checking. <spoken>Four.</spo", "Checking.\n\nFour."},
+		{"Checking. <spo", "Checking."},
+		{"The `<spoken>` tag wraps it.", "The `<spoken>` tag wraps it."},
+		{"Struck with <s", "Struck with <s"},
+	} {
+		if lead, detail := DisplayParts(tc[0]); lead != "" || detail != tc[1] {
+			t.Errorf("DisplayParts(%q) = (%q, %q), want body %q", tc[0], lead, detail, tc[1])
+		}
+	}
+}

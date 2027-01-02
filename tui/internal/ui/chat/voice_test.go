@@ -572,3 +572,20 @@ func TestVoiceTurnSpeaksADifferentAnswerAfterMoreWork(t *testing.T) {
 		t.Fatalf("spoken = %q", got)
 	}
 }
+
+func TestAnswerWithANoteBeforeTheBlockShowsAndCopiesNoTags(t *testing.T) {
+	m, _ := newTestModel(t)
+	m.width, m.height = 100, 30
+	m.messages = []Message{{Role: RoleAssistant, Content: "Let me check. <spoken>Four invoices.</spoken> Table below."}}
+	picked, _ := messageCopyText(&m.messages[0])
+	for name, text := range map[string]string{
+		"shown":      ansi.Strip(m.renderMessage(&m.messages[0])),
+		"picked":     picked,
+		"last":       m.lastAnswer(),
+		"transcript": transcriptMarkdown(m.messages, "GAIA"),
+	} {
+		if strings.Contains(text, "spoken>") || !strings.Contains(text, "Four invoices.") {
+			t.Errorf("%s = %q", name, text)
+		}
+	}
+}

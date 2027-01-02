@@ -434,7 +434,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
         () => (message.role === 'assistant' ? leadLine(cleanedContent) : { lead: '', body: cleanedContent }),
         [cleanedContent, message.role],
     );
-    const readText = lead ? `${lead}\n\n${body}`.trim() : cleanedContent;
+    const readText = lead ? `${lead}\n\n${body}`.trim() : body;
     const readAloudId = `${message.session_id}:${message.id}`;
     const [copyState, copy] = useCopyFeedback();
     const collapsibleUser = message.role === 'user' && isLongUserMessage(message.content);

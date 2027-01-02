@@ -11,6 +11,8 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+
+	"github.com/amd/gaia/tui/internal/voice"
 )
 
 // In-app text selection, for while the app holds the mouse (Ctrl+T).
@@ -514,6 +516,9 @@ func messageCopyText(msg *Message) (string, bool) {
 	}
 	if strings.TrimSpace(msg.Content) == "" {
 		return "", false
+	}
+	if msg.Role == RoleAssistant {
+		return voice.AnswerText(msg.Content), true
 	}
 	return msg.Content, true
 }
