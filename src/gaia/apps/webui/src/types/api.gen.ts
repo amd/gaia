@@ -3235,7 +3235,7 @@ export interface ModelStatus {
   loaded?: boolean;
 }
 /**
- * A folder of models another Lemonade downloaded, or null for the default.
+ * The folder to keep models in, or null for the default.
  */
 export interface ModelsFolderRequest {
   path?: string | null;

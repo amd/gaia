@@ -10,7 +10,6 @@ disk shortfall in the same words and numbers. Nothing here downloads a model.
 
 from __future__ import annotations
 
-import os
 import re
 import shutil
 import time
@@ -475,16 +474,9 @@ def backend_fit(
 
 
 def _hf_hub_cache() -> Path:
-    from gaia.llm.models_folder import chosen_models_folder
+    from gaia.llm.models_folder import models_cache_dir
 
-    chosen = chosen_models_folder()
-    if chosen:
-        return chosen
-    if os.environ.get("HF_HUB_CACHE"):
-        return Path(os.environ["HF_HUB_CACHE"])
-    if os.environ.get("HF_HOME"):
-        return Path(os.environ["HF_HOME"]) / "hub"
-    return Path.home() / ".cache" / "huggingface" / "hub"
+    return models_cache_dir()
 
 
 def _free_gb_at(path: Path) -> Optional[float]:

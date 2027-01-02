@@ -1109,6 +1109,13 @@ class SetupRunner:
                 for entry in self._models.values()
             )
 
+    def busy(self) -> bool:
+        """Whether setup is running or stopping, or any model is downloading."""
+        with self._lock:
+            if self._run is not None and self._run.state in ("running", "verifying"):
+                return True
+            return bool(self._pulls) or not self._check_idle.is_set()
+
     def start(
         self,
         skip_chat_model: bool,

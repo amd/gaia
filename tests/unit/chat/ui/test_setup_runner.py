@@ -1723,6 +1723,18 @@ def test_a_failed_pull_shows_fixed_words_and_logs_lemonades(caplog):
     assert "/secret/path" in caplog.text
 
 
+@pytest.mark.parametrize(
+    "state, busy",
+    [("running", True), ("verifying", True), ("cancelled", False), ("done", False)],
+)
+def test_the_runner_is_busy_only_while_setup_runs(state, busy):
+    runner = sr.SetupRunner()
+    assert not runner.busy()
+    runner._run = sr.SetupRun(skip_chat_model=False)
+    runner._run.state = state
+    assert runner.busy() is busy
+
+
 def test_progress_after_cancel_does_not_revive_a_cancelled_row():
     runner = sr.SetupRunner()
     run = sr.SetupRun(skip_chat_model=False)
@@ -2440,8 +2452,10 @@ def test_retry_on_a_fine_file_tests_it_again_without_downloading(monkeypatch):
     assert row["state"] == "verifying" and row["error"] is None
     # Remove must not delete a model under test.
     assert runner.busy_with(VOICE)
+    assert runner.busy()
     gate.set()
     assert _wait_until(lambda: _models(runner)[VOICE]["state"] == "ready")
+    assert not runner.busy()
     assert calls == [(VOICE, "voice")]
     row = _models(runner)[VOICE]
     assert row["error_kind"] is None and row["log"][-1] == "Test passed"

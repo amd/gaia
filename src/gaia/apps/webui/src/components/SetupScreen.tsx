@@ -1227,7 +1227,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                 <OtherServerForm onChosen={chooseOtherServer} />
                             )}
                             {statusRead && plan && checksDone && viewing == null && plan.lemonade.mode !== 'external' && plan.lemonade.reachable && (
-                                <ModelsFolderForm folder={plan.lemonade.models_folder ?? null} onChanged={() => { loadHardware(); void loadPlan(); }} />
+                                <ModelsFolderForm folder={plan.lemonade.models_folder ?? null} missing={plan.lemonade.models_folder_missing} onChanged={() => { loadHardware(); void loadPlan(); }} />
                             )}
                         </>
                     )}

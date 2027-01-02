@@ -32,6 +32,7 @@ describe('ModelsFolderForm', () => {
         const onChanged = openForm();
         const use = screen.getByRole('button', { name: /Use this folder/ });
         expect(use).toBeDisabled();
+        expect(screen.getByText(/already downloaded stay in the old folder/)).toBeInTheDocument();
         fireEvent.change(screen.getByRole('textbox', { name: 'Models folder' }), { target: { value: `  ${HUB}  ` } });
         fireEvent.click(use);
         await waitFor(() => expect(onChanged).toHaveBeenCalled());
@@ -40,22 +41,41 @@ describe('ModelsFolderForm', () => {
 
     it('says why a folder was refused and keeps the plan as it was', async () => {
         vi.spyOn(api, 'chooseSetupModelsFolder').mockRejectedValue(
-            new api.ApiError('No Lemonade models are in D:\\empty.', 422, 'No Lemonade models are in D:\\empty.', null),
+            new api.ApiError("GAIA can't save files in D:\\empty.", 422, "GAIA can't save files in D:\\empty.", null),
         );
         const onChanged = openForm();
         fireEvent.change(screen.getByRole('textbox', { name: 'Models folder' }), { target: { value: 'D:\\empty' } });
         fireEvent.click(screen.getByRole('button', { name: /Use this folder/ }));
-        expect(await screen.findByRole('alert')).toHaveTextContent('No Lemonade models are in D:\\empty.');
+        expect(await screen.findByRole('alert')).toHaveTextContent("GAIA can't save files in D:\\empty.");
         expect(onChanged).not.toHaveBeenCalled();
     });
 
     it('shows the chosen folder open and goes back to the usual one', async () => {
         const choose = vi.spyOn(api, 'chooseSetupModelsFolder').mockResolvedValue({} as never);
         const onChanged = openForm(HUB);
+        expect(screen.getByText(/already downloaded stay in the old folder/)).toBeInTheDocument();
         expect(screen.getByText(HUB)).toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', { name: /Go back to the usual folder/ }));
         await waitFor(() => expect(onChanged).toHaveBeenCalled());
         expect(choose).toHaveBeenCalledWith(null);
+        expect(screen.getByRole('textbox', { name: 'Models folder' })).toHaveValue(HUB);
+    });
+
+    it('goes straight from one chosen folder to another', async () => {
+        const choose = vi.spyOn(api, 'chooseSetupModelsFolder').mockResolvedValue({} as never);
+        const onChanged = openForm(HUB);
+        fireEvent.change(screen.getByRole('textbox', { name: 'Models folder' }), { target: { value: 'E:\\models' } });
+        fireEvent.click(screen.getByRole('button', { name: /Use this folder/ }));
+        await waitFor(() => expect(onChanged).toHaveBeenCalled());
+        expect(choose.mock.calls).toEqual([['E:\\models']]);
+    });
+
+    it('says when the chosen folder is gone and what to do', () => {
+        const { rerender } = render(<ModelsFolderForm folder={HUB} onChanged={vi.fn()} />);
+        expect(screen.queryByRole('alert')).toBeNull();
+        rerender(<ModelsFolderForm folder={HUB} missing onChanged={vi.fn()} />);
+        expect(screen.getByRole('alert')).toHaveTextContent(/can't find this folder.*plug it back in, then go back to the usual folder and choose this one again/);
+        expect(screen.getByRole('button', { name: /Go back to the usual folder/ })).toBeEnabled();
     });
 
     it('offers the folder picker only in the desktop app', async () => {

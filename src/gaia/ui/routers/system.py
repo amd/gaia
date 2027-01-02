@@ -181,6 +181,15 @@ def _get_download_progress(model_name: str) -> Optional[Dict[str, Any]]:
         return dict(entry) if entry else None
 
 
+def download_running() -> bool:
+    """Whether a model picked in Settings is downloading now."""
+    with _download_progress_lock:
+        return any(
+            entry.get("state") in ("starting", "downloading")
+            for entry in _download_progress.values()
+        )
+
+
 async def _evict_progress_after_ttl(model_name: str) -> None:
     """Retire a finished entry so a completed download doesn't linger.
 

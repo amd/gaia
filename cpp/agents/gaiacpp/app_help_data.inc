@@ -543,7 +543,8 @@ constexpr SectionEntry kSections[] = {
          "Every choice can be changed later in **Settings \342\206\222 Models \342\206\222 Model provider**: the default chat\n"
          "model and the models on this PC under **Manage downloads and disk space**\n"
          "(tick a skipped model and **Apply** to download it; **Remove** deletes one\n"
-         "only after you confirm), **GPU memory** on integrated-GPU PCs, and the\n"
+         "only after you confirm), the folder they're kept in,\n"
+         "**GPU memory** on integrated-GPU PCs, and the\n"
          "downloads in progress, which also show in the sidebar while they run.\n"
          "\n"
          "The **Default chat model** list offers the same models as the **Models** list on\n"
@@ -917,9 +918,9 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "What you can do \342\200\272 The app itself \342\200\272 Guided setup",
-     "The first launch checks your PC, recommends a model that fits, shows the download size before any model downloads, and tests that it all works.\n"
+     "The first launch checks your PC, recommends a model that fits, shows the download size before any model downloads, and tests that it all works. Models can go in a folder on another drive, or you can reuse ones already on this PC.\n"
          "\n"
-         "First-time setup",
+         "First-time setup \302\267 Choose the models folder",
      "",
      ""},
     {"agent_ui",
@@ -4156,7 +4157,7 @@ constexpr SectionEntry kSections[] = {
          "Open **Settings \342\206\222 Models \342\206\222 Model provider \342\206\222 Manage downloads and disk space**.\n"
          "Other apps may use the same files. Removing the app or deleting `~/.gaia`\n"
          "can leave models in the shared Hugging Face cache or a separate folder you\n"
-         "chose during setup.\n"
+         "chose in setup or Settings.\n"
          "\n"
          "To remove GAIA data such as chats and settings, back up what you want to keep\n"
          "and close the app. Check what will be removed before confirming. The\n"
@@ -4305,6 +4306,8 @@ constexpr SectionEntry kSections[] = {
      "Where chat runs, the models on this PC, cloud providers and keys, and this month's cloud spend. See Choose a model.\n"
          "\n"
          "Before a model download that would leave less than 10 GB on the drive, GAIA shows how much space to free. Choose **Cancel** to keep the space or **Download anyway** to continue. When you choose **Resume all**, GAIA asks separately about each model that would leave too little space. If you close Settings, choose **Review download** to return to the waiting model.\n"
+         "\n"
+         "To keep models on another drive, or reuse ones already on this PC, open **Manage downloads and disk space** and choose the folder there. See Use models already on this PC.\n"
          "\n"
          "At the top, one card per mode: **Local** (on this PC), **AMD LLM Gateway** (AMD's network; shown only when this PC reaches it, or while chat runs on it) and **Cloud** (third-party providers). Each mode remembers its own chat model. **Use Local**, **Use AMD LLM Gateway** or **Use Cloud** switches the mode, and **Reset to defaults** puts the mode back on its recommended model. Each card also lists what serves every other capability, with **Change** where you can pick another model. Each card's **Chat** picker sets that mode's chat model; the run-mode chip in the composer switches it too. See Choose where GAIA runs and Switching models.",
      "settings.model",
@@ -4718,7 +4721,7 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "- **Free some space on that drive**, then do it again. You don't need to restart GAIA. A document that failed for this reason has **Retry**\n"
          "- **An answer that couldn't be saved stays on screen** with a note under it. Copy it before you send another message or leave the chat, because GAIA has no other copy\n"
-         "- **Models take the most room.** Remove ones you don't use in **Settings \342\206\222 Models \342\206\222 Model provider**, under **Manage downloads and disk space**",
+         "- **Models take the most room.** Remove ones you don't use in **Settings \342\206\222 Models \342\206\222 Model provider**, under **Manage downloads and disk space**. To put new downloads on a bigger drive, choose another models folder there",
      "",
      "settings.model"},
     {"agent_ui",
@@ -4789,7 +4792,8 @@ constexpr SectionEntry kSections[] = {
          "If your environment blocks `huggingface.co`, pre-seed the cache on a\n"
          "machine with internet access and copy it to the target machine, or set\n"
          "`HF_HOME` to point at a pre-populated cache directory before launching\n"
-         "the UI.",
+         "the UI. A models folder you chose\n"
+         "in setup or Settings wins over `HF_HOME`.",
      "",
      "settings.model"},
     {"agent_ui",

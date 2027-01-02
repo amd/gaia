@@ -170,15 +170,33 @@ again** button and the command to run in a terminal instead.
 
 ### Use models already on this PC
 
-If another Lemonade on this PC already downloaded models, open **Use models
-already on this PC** on the setup screen and choose the folder it keeps them in
-(usually `.cache\huggingface\hub` in your home folder; choosing the
-`huggingface` folder above it works too). GAIA's own Lemonade switches to that
-folder at once, so models already there count as downloaded and setup skips
-them, and new downloads go there too. GAIA keeps the choice across restarts;
-**Go back to the usual folder** undoes it. A folder with no Lemonade models in
-it is refused, with the reason. This applies to GAIA's own Lemonade only: a
-Lemonade you run keeps its own `models_dir`.
+You choose the folder GAIA keeps its models in. On the setup screen, or later in
+**Settings → Models → Model provider** under **Manage downloads and disk space**,
+open **Use models already on this PC, or keep them on another drive** and choose:
+
+- **An empty folder**, for example on a drive with more room. New models are
+  downloaded there.
+- **The folder another Lemonade on this PC keeps its models in** (usually
+  `.cache\huggingface\hub` in your home folder; choosing the `huggingface` or
+  `.cache` folder above it works too). Models already there count as downloaded, so setup skips
+  them, and new downloads go there too.
+
+GAIA's own Lemonade switches to the folder at once and keeps it across restarts;
+**Go back to the usual folder** undoes it. Changing the folder doesn't move any
+models: the ones already downloaded stay in the old folder. GAIA refuses a folder
+it can't save files in, one that holds other files and no models, and one without
+models on a drive with less than 10 GB free. The root of an empty drive counts as
+empty. You can't change the folder while setup is running or a model you chose in
+setup or Settings is downloading. The voice model, which downloads the first time
+GAIA reads aloud, doesn't block the change, so let it finish first.
+
+If the chosen folder is gone, for example because its drive is unplugged, the form
+says so. Plug the drive back in, choose **Go back to the usual folder**, then choose
+your folder again. GAIA finds the models in it without downloading them again.
+
+This applies to GAIA's own Lemonade only: a Lemonade you run keeps its own
+`models_dir`. The folder you choose here wins over the `HF_HUB_CACHE` and
+`HF_HOME` environment variables.
 
 ### What if the app can't start its backend?
 
@@ -481,10 +499,10 @@ downloads and disk space** before uninstalling. Choose **Remove** next to the
 model and confirm. Check whether other apps also use that download.
 
 `--purge-models` covers only the old Lemonade cache. Recent versions store
-downloads in a shared Hugging Face folder or the folder chosen during setup.
+downloads in a shared Hugging Face folder or the folder chosen in setup or Settings.
 The separate `--purge-hf-cache` option removes the entire Hugging Face hub
 cache, including datasets, Spaces and models used by other apps. Neither
-option selects a separate folder just because you chose it during setup.
+option selects a separate folder just because you chose it in setup or Settings.
 If `HF_HUB_CACHE` or `HF_HOME` points at a folder that holds anything besides a
 Hugging Face cache, GAIA names the variable and stops before removing anything.
 
@@ -516,7 +534,7 @@ permissions on the file or folder it names. For a damaged settings file,
 | The copy of its `gaia` an AppImage runs, which outlives the AppImage's mount | `~/.gaia/app-core/` |
 | Agent run traces | `~/.gaia/traces/` (`$GAIA_HOME/traces/` when `GAIA_HOME` is set) |
 | Daemon state (token, custody database, logs) | `~/.gaia/host/` (`$GAIA_HOME/host/` when `GAIA_HOME` is set) |
-| Models (managed by Lemonade) | The Hugging Face cache (`~/.cache/huggingface/hub/`, or under `HF_HOME`), or the folder chosen under **Use models already on this PC** |
+| Models (managed by Lemonade) | The folder [you chose](#use-models-already-on-this-pc) in setup or Settings; otherwise the folder `HF_HUB_CACHE` names, `hub` inside the one `HF_HOME` names, or `~/.cache/huggingface/hub/` |
 
 Setting `GAIA_HOME` moves everything GAIA stores as you use it: chats, documents, memory, saved website sign-ins, schedules, skills, installed agents and the MCP server list. The programs in `bin/`, `core/` and `app-core/`, the desktop app's logs, the terminal UI's own chats and pasted images, and the sign-ins of your connected accounts don't move. Memory settings, schedules and website sign-ins that an older version left in `~/.gaia` are still read until the new folder has its own. It must not be your home directory or one of its parents.
 

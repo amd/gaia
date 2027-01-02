@@ -705,7 +705,14 @@ describe('SetupScreen: the recommendation', () => {
         mockedApi.getSetupPlan.mockResolvedValue(plan([QWEN, GEMMA, EMBED]));
         renderSetup();
         expect(await screen.findByText('No models have been downloaded yet.')).toBeInTheDocument();
-        expect(await screen.findByRole('button', { name: 'Use models already on this PC' })).toBeInTheDocument();
+        expect(await screen.findByRole('button', { name: 'Use models already on this PC, or keep them on another drive' })).toBeInTheDocument();
+    });
+
+    it('says when the chosen models folder is gone', async () => {
+        const gone = plan([QWEN, GEMMA, EMBED]);
+        mockedApi.getSetupPlan.mockResolvedValue({ ...gone, lemonade: { ...gone.lemonade, models_folder: 'E:\\models', models_folder_missing: true } });
+        renderSetup();
+        expect(await screen.findByText(/can't find this folder/)).toBeInTheDocument();
     });
 
     it('offers Test and start when there is nothing to download', async () => {
