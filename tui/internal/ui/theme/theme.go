@@ -77,7 +77,7 @@ var (
 	// amber; the dark value keeps its brass hue at that depth.
 	Accent = lipgloss.AdaptiveColor{Light: "#755C40", Dark: "#D9B77C"}
 	// AccentBright is the emphasised brass: titles and selected rows.
-	AccentBright = lipgloss.AdaptiveColor{Light: "#755F4D", Dark: "#F7B189"}
+	AccentBright = lipgloss.AdaptiveColor{Light: "#745A3E", Dark: "#E7D1AB"}
 	// Success means a check passed, a connection is live. Light's B channel is
 	// kept low (0x2D) so a 256-colour terminal rounds it to the cube's one true
 	// green, #005F00 — a higher B rounds to the teal at #005F5F, which reads as

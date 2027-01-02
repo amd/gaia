@@ -56,8 +56,8 @@ func TestAgentMarkdownIsActuallyStyled(t *testing.T) {
 	if heading == "" || heading == body {
 		t.Errorf("headings are indistinguishable from body text (%q vs %q)", heading, body)
 	}
-	// Bold is deliberately body-coloured — a model bolds half a dozen phrases
-	// per answer, and copper on each one is the speckle the palette reserves
+	// Bold is deliberately body-coloured: a model bolds half a dozen phrases
+	// per answer, and brass on each one is the speckle the palette reserves
 	// for the prompt. What it must not lose is the SGR bold attribute, which is
 	// the whole signal once the colour is gone.
 	strong := styledRun(out, "3 issues")

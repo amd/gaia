@@ -132,6 +132,12 @@ describe('the TUI and Agent UI share their brass accent', () => {
     expect(appValues, `${appToken} is declared nowhere in index.css`).toHaveLength(2);
     expect(tuiValues).toEqual(appValues);
   });
+
+  it('pins AccentFillBG to the light --accent in both modes', () => {
+    const appValues = readValues(agentUi, '--accent');
+    expect(appValues).toHaveLength(2);
+    expect(tui.get('AccentFillBG')).toEqual([appValues[0], appValues[0]]);
+  });
 });
 
 // A drift guard that CI never runs is not a guard. This suite only executes in

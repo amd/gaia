@@ -5,7 +5,7 @@
 
 export const colors = {
     light: {
-        accent: '#7A5A22',
+        accent: '#755C40',
         accentLight: '#B59B71',
         accentDim: 'rgba(165, 133, 82, 0.16)',
         accentDim2: 'rgba(165, 133, 82, 0.08)',
@@ -13,7 +13,7 @@ export const colors = {
         accentSolid: '#A58552',
         accentRing: 'rgba(165, 133, 82, 0.38)',
         accentFill: '#F2EEE7',
-        accentFillText: '#7A5A22',
+        accentFillText: '#755C40',
         accentFillHover: '#EBE4D9',
         accentGreen: '#04702B',
         accentGreenDim: 'rgba(4, 112, 43, 0.08)',

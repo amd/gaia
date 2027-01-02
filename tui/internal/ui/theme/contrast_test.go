@@ -223,8 +223,8 @@ func (f hueFamily) String() string {
 // still differ. Measured, the three families are
 //
 //	red     every value lands on exactly 0.0 (#AF0000, #FFAFAF)
-//	brass   21.8 … 38.1 (degraded #D7AF87, truecolor #755C40)
-//	amber   30.0 … 45.0 (degraded #FFAF5F, #875F00, #FFD75F)
+//	brass   30.0 to 38.1 (degraded #D7AF87, truecolor #D9B77C)
+//	amber   30.0 to 45.0 (degraded #FFAF5F, #875F00, #FFD75F)
 //
 // so the brass and amber arcs overlap, but their 256-colour entries remain
 // distinct, which TestBrassDoesNotDegradeIntoAnotherRole enforces. Red's arc
@@ -232,7 +232,7 @@ func (f hueFamily) String() string {
 // still leaves red ample room under brass.
 var hueArcs = map[hueFamily][2]float64{
 	hueRed:     {350, 370},
-	hueBrass:   {12, 40},
+	hueBrass:   {26, 40},
 	hueAmber:   {28, 55},
 	hueGreen:   {65, 168},
 	hueCyan:    {173, 197},
@@ -257,17 +257,18 @@ const neutralChromaMax = 0.16
 // neutralHueSlack is how far outside its family's arc a FADED value may sit —
 // low chroma buys tolerance, not immunity.
 //
-// Chroma alone cannot do this job. #875F5F (Accent.Light degraded — a warm
-// grey, 12.0° from brass's arc) and #5F875F (a sage green, 94.0° from it) both
+// Chroma alone cannot do this job. #875F5F (Accent.Light degraded: a warm
+// grey, 26.0° from brass's arc) and #5F875F (a sage green, 80.0° from it) both
 // measure chroma 0.157, so a ceiling that admits the first admits the second,
 // and a green motif installs cleanly into the palette whose one hard rule is
 // that the motif is not green. Hue distance separates them; chroma does not.
 //
 // 30° is picked from the measured palette: the widest distance any legitimate
-// low-chroma value sits from its own arc is 12.0° (all fading brass values:
-// Accent, AccentBright, and AccentFillBG), and the nearest
-// proven leak is the sage green at 94.0°, with a blue-violet accent at 132.0°.
-// That leaves 18° of headroom above the real values and 64° below the first
+// low-chroma value sits from its own arc is 26.0° (the fading light brass
+// values #875F5F for Accent, AccentBright, and AccentFillBG, while
+// AccentBright.Dark degrades to #D7D7AF at 20.0°), and the nearest
+// proven leak is the sage green at 80.0°, with a blue-violet accent at 146.0°.
+// That leaves 4° of headroom above the real values and 50° below the first
 // false pass.
 const neutralHueSlack = 30
 
@@ -370,16 +371,17 @@ func TestFadedColoursKeepTheirHue(t *testing.T) {
 		want bool
 		why  string
 	}{
-		{"#875F5F", hueBrass, true, "faded brass, 12° out: inside the slack"},
-		{"#5F875F", hueBrass, false, "faded sage green, 94° out: same chroma, wrong colour"},
-		{"#5F5F87", hueBrass, false, "faded blue-violet, 132° out"},
+		{"#875F5F", hueBrass, true, "faded brass, 26° out: inside the slack"},
+		{"#5F875F", hueBrass, false, "faded sage green, 80° out: same chroma, wrong colour"},
+		{"#5F5F87", hueBrass, false, "faded blue-violet, 146° out"},
 		{"#5F5F5F", hueBrass, true, "chroma 0: no hue exists to be wrong about"},
-		{"#D7875F", hueBrass, true, "saturated brass, inside the arc"},
-		{"#AF0000", hueBrass, false, "saturated and 12° out: slack is for faded values only"},
+		{"#D7AF87", hueBrass, true, "saturated brass, inside the arc"},
+		{"#D7875F", hueBrass, false, "old copper 256-colour value, 20° is outside brass"},
+		{"#AF0000", hueBrass, false, "saturated and 26° out: slack is for faded values only"},
 		{"#AF0000", hueRed, true, "hue 0 matches red's 350–370 arc across the wrap"},
 		{"#FFAFAF", hueRed, true, "the other end of red, also across the wrap"},
 		{"#875F5F", hueNeutral, true, "faded enough to pass as grey"},
-		{"#D7875F", hueNeutral, false, "too much colour left to be a neutral"},
+		{"#D7AF87", hueNeutral, false, "too much colour left to be a neutral"},
 	} {
 		if got, hue, chroma := inFamily(c.hex, c.f); got != c.want {
 			t.Errorf("inFamily(%s, %s) = %v, want %v — %s (hue %.1f, chroma %.3f)",
