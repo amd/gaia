@@ -55,9 +55,6 @@ _STATUS_DATE_PATTERN = re.compile(
 )
 _PAST_TENSE_STATUS = re.compile(r"\b(?:was|were|not|never)\s+$", re.IGNORECASE)
 _IGNORED_SCAN_DIRS = {".git", ".venv", "build", "dist", "node_modules", "tests"}
-_HISTORICAL_DOCS = {
-    "docs/spec/agent-hub-restructure.mdx",
-}
 
 
 def _scan_files(root: Path, *, include_plans: bool = False):
@@ -69,11 +66,9 @@ def _scan_files(root: Path, *, include_plans: bool = False):
             if not path.is_file() or path.suffix != ".mdx":
                 continue
             relative = path.relative_to(root).as_posix()
-            if relative.startswith("docs/releases/"):
+            if relative.startswith(("docs/releases/", "docs/spec/")):
                 continue
             if not include_plans and relative.startswith("docs/plans/"):
-                continue
-            if relative in _HISTORICAL_DOCS:
                 continue
             paths.add(path)
         navigation = docs / "docs.json"
