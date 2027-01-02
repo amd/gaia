@@ -517,7 +517,7 @@ jobs:
         shell: powershell
     # At least the sum of the step limits below plus setup, or a job-level
     # timeout cancels and skips the judge, gate and upload steps.
-    timeout-minutes: 420
+    timeout-minutes: 450
     env:
       # The venv's interpreter and CLI by full path. A bare `python` resolves
       # through PATH, which a runner's own setup can put ahead of the venv.
@@ -596,6 +596,7 @@ jobs:
       # This pool is ephemeral, so the model is never cached. Download it here,
       # or the first task's clock pays for a 23 GB download.
       - name: Download the task model
+        id: task_model
         timeout-minutes: 60
         run: |
           . "$HOME\.gaia\lemonade\env.ps1"
@@ -682,6 +683,22 @@ jobs:
           New-Item -ItemType Directory -Force -Path $env:TASKS_OUT | Out-Null
           & $env:VENV_PY util/measure_first_turn.py --model $env:TASK_MODEL --out "$env:TASKS_OUT\first_turn.json"
           if ($LASTEXITCODE -ne 0) { throw "The dynamic tool loading gate failed; each reason is printed above." }
+
+      # This job already has the pinned native build, Qwen4 and a live server.
+      # Run after timing so document indexing cannot warm a measured first turn.
+      - name: Answer from PDF and Word files indexed by the native chat command
+        if: ${{ !cancelled() && steps.native.outcome == 'success' && steps.task_model.outcome == 'success' }}
+        timeout-minutes: 22
+        env:
+          GAIA_REQUIRE_LEMONADE: '1'
+          GAIA_RAG_TEST_MODEL: ${{ env.TASK_MODEL }}
+        run: |
+          . "$HOME\.gaia\lemonade\env.ps1"
+          # Pytest and its child use fresh homes. Keep this job's live URL and key
+          # so neither client looks for server state under an empty GAIA_HOME.
+          $env:GAIA_LEMONADE_EMBEDDED = $null
+          & $env:VENV_PY -m pytest tests/integration/test_chat_rag_pdf_chat_e2e.py -v --tb=short -rs
+          if ($LASTEXITCODE -ne 0) { throw "Native document answer failed with exit code $LASTEXITCODE" }
 
       - name: Stop the embedded Lemonade
         if: always()
