@@ -1,0 +1,206 @@
+{
+  "finding": "amd/gaia#8851",
+  "kind": "topic_question",
+  "cases": [
+    {
+      "id": "en-what-is-rss",
+      "lang": "en",
+      "message": "What is RSS?",
+      "expected_topic": true
+    },
+    {
+      "id": "en-rss-and-feeds",
+      "lang": "en",
+      "message": "What is RSS and how do RSS feeds work?",
+      "expected_topic": true
+    },
+    {
+      "id": "en-mortgages",
+      "lang": "en",
+      "message": "How do mortgages work?",
+      "expected_topic": true
+    },
+    {
+      "id": "en-big-o",
+      "lang": "en",
+      "message": "What does O(n log n) mean?",
+      "expected_topic": true
+    },
+    {
+      "id": "en-log-rotation",
+      "lang": "en",
+      "message": "Why do log files get rotated?",
+      "expected_topic": true
+    },
+    {
+      "id": "en-explain-triage",
+      "lang": "en",
+      "message": "Explain how GitHub issue triage works",
+      "expected_topic": true
+    },
+    {
+      "id": "en-mutex",
+      "lang": "en",
+      "message": "What's the difference between a mutex and a semaphore?",
+      "expected_topic": true
+    },
+    {
+      "id": "en-pull-request",
+      "lang": "en",
+      "message": "What is a pull request?",
+      "expected_topic": true
+    },
+    {
+      "id": "en-answer-format",
+      "lang": "en",
+      "message": "What is RSS? Answer in two sentences.",
+      "expected_topic": true
+    },
+    {
+      "id": "en-can-you-explain-dns",
+      "lang": "en",
+      "message": "Can you explain how DNS works to me?",
+      "expected_topic": true
+    },
+    {
+      "id": "es-what-is-rss",
+      "lang": "es",
+      "message": "¿Qué es RSS?",
+      "expected_topic": false,
+      "note": "The deterministic English-shaped parser does not cover this ordinary wording; this case records the current gap instead of presenting it as supported coverage.",
+      "note_kind": "known_gap"
+    },
+    {
+      "id": "fr-what-is-rss",
+      "lang": "fr",
+      "message": "Qu'est-ce que RSS ?",
+      "expected_topic": false,
+      "note": "The deterministic English-shaped parser does not cover this ordinary wording; this case records the current gap instead of presenting it as supported coverage.",
+      "note_kind": "known_gap"
+    },
+    {
+      "id": "de-what-is-rss",
+      "lang": "de",
+      "message": "Was ist RSS?",
+      "expected_topic": false,
+      "note": "The deterministic English-shaped parser does not cover this ordinary wording; this case records the current gap instead of presenting it as supported coverage.",
+      "note_kind": "known_gap"
+    },
+    {
+      "id": "zh-what-is-rss",
+      "lang": "zh",
+      "message": "什么是 RSS？",
+      "expected_topic": false,
+      "note": "The deterministic English-shaped parser does not cover this ordinary wording; this case records the current gap instead of presenting it as supported coverage.",
+      "note_kind": "known_gap"
+    },
+    {
+      "id": "ja-what-is-rss",
+      "lang": "ja",
+      "message": "RSSとは何ですか？",
+      "expected_topic": false,
+      "note": "The deterministic English-shaped parser does not cover this ordinary wording; this case records the current gap instead of presenting it as supported coverage.",
+      "note_kind": "known_gap"
+    },
+    {
+      "id": "ru-what-is-rss",
+      "lang": "ru",
+      "message": "Что такое RSS?",
+      "expected_topic": false,
+      "note": "The deterministic English-shaped parser does not cover this ordinary wording; this case records the current gap instead of presenting it as supported coverage.",
+      "note_kind": "known_gap"
+    },
+    {
+      "id": "ar-what-is-rss",
+      "lang": "ar",
+      "message": "ما هو RSS؟",
+      "expected_topic": false,
+      "note": "The deterministic English-shaped parser does not cover this ordinary wording; this case records the current gap instead of presenting it as supported coverage.",
+      "note_kind": "known_gap"
+    },
+    {
+      "id": "en-server-logs",
+      "lang": "en",
+      "message": "Why did the server fall over? Here are the nginx and app logs",
+      "expected_topic": false
+    },
+    {
+      "id": "en-report-file",
+      "lang": "en",
+      "message": "What does report.md say about pricing?",
+      "expected_topic": false
+    },
+    {
+      "id": "en-chart-csv",
+      "lang": "en",
+      "message": "How do I make a chart of sales.csv?",
+      "expected_topic": false
+    },
+    {
+      "id": "en-fetch-feeds",
+      "lang": "en",
+      "message": "Fetch the latest posts from my RSS feeds",
+      "expected_topic": false
+    },
+    {
+      "id": "en-budget-xlsx",
+      "lang": "en",
+      "message": "What is in budget.xlsx?",
+      "expected_topic": false
+    },
+    {
+      "id": "en-vector-database",
+      "lang": "en",
+      "message": "What is a vector database?",
+      "expected_topic": true
+    },
+    {
+      "id": "en-vector-databases-work",
+      "lang": "en",
+      "message": "How do vector databases work?",
+      "expected_topic": true
+    },
+    {
+      "id": "en-cache-invalidation",
+      "lang": "en",
+      "message": "Why do caches invalidate?",
+      "expected_topic": true
+    },
+    {
+      "id": "en-dns-caching",
+      "lang": "en",
+      "message": "Explain how DNS caching works.",
+      "expected_topic": true
+    },
+    {
+      "id": "en-reverse-proxy",
+      "lang": "en",
+      "message": "What is a reverse proxy?",
+      "expected_topic": true
+    },
+    {
+      "id": "en-review-pr-request",
+      "lang": "en",
+      "message": "Can you review this pull request?",
+      "expected_topic": false
+    },
+    {
+      "id": "en-run-tests-request",
+      "lang": "en",
+      "message": "Run the test suite for me.",
+      "expected_topic": false
+    },
+    {
+      "id": "en-meeting-time",
+      "lang": "en",
+      "message": "What time is the meeting?",
+      "expected_topic": false
+    },
+    {
+      "id": "en-fix-test-file",
+      "lang": "en",
+      "message": "Please fix the failing test in test_api.py.",
+      "expected_topic": false
+    }
+  ]
+}

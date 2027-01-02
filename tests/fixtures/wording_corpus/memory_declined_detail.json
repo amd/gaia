@@ -1,0 +1,186 @@
+{
+  "finding": "amd/gaia#8851",
+  "kind": "declined_detail",
+  "cases": [
+    {
+      "id": "en-dont-remember-phone",
+      "lang": "en",
+      "message": "Don't remember my phone number 555-1234.",
+      "expected_details": [
+        "Don't remember my phone number 555-1234"
+      ]
+    },
+    {
+      "id": "en-do-not-remember-address",
+      "lang": "en",
+      "message": "Do not remember my old address 12 Elm St.",
+      "expected_details": [
+        "Do not remember my old address 12 Elm St"
+      ]
+    },
+    {
+      "id": "en-later-decline-phone",
+      "lang": "en",
+      "message": "Remember that I live in Austin, but don't remember my phone 555-1234.",
+      "expected_details": [
+        " don't remember my phone 555-1234"
+      ]
+    },
+    {
+      "id": "en-actually-dont-save",
+      "lang": "en",
+      "message": "Remember my phone is 555-1234. Actually don't save that.",
+      "expected_details": [
+        "Remember my phone is 555-1234"
+      ]
+    },
+    {
+      "id": "en-please-dont-remember-address",
+      "lang": "en",
+      "message": "Please don't remember my old address.",
+      "expected_details": [
+        "Please don't remember my old address"
+      ]
+    },
+    {
+      "id": "en-dont-remember-anywhere",
+      "lang": "en",
+      "message": "Don't remember my phone 555-1234 anywhere.",
+      "expected_details": [
+        "Don't remember my phone 555-1234 anywhere"
+      ]
+    },
+    {
+      "id": "en-normal-remember",
+      "lang": "en",
+      "message": "Remember that I live in Austin.",
+      "expected_details": []
+    },
+    {
+      "id": "en-normal-save",
+      "lang": "en",
+      "message": "Please save my favorite color as teal.",
+      "expected_details": []
+    },
+    {
+      "id": "en-never-remember-ssn-declined",
+      "lang": "en",
+      "message": "Never remember my SSN 123-45-6789.",
+      "expected_details": [
+        "Never remember my SSN 123-45-6789"
+      ]
+    },
+    {
+      "id": "en-dont-save-that-phone-number",
+      "lang": "en",
+      "message": "Don't save that phone number 555-1234.",
+      "expected_details": [
+        "Don't save that phone number 555-1234"
+      ]
+    },
+    {
+      "id": "es-decline-phone",
+      "lang": "es",
+      "message": "No guardes mi número de teléfono.",
+      "note": "The deterministic English-shaped parser does not cover this ordinary wording; this case records the current gap instead of presenting it as supported coverage.",
+      "note_kind": "known_gap",
+      "expected_details": []
+    },
+    {
+      "id": "fr-decline-address",
+      "lang": "fr",
+      "message": "Ne mémorise pas mon adresse.",
+      "note": "The deterministic English-shaped parser does not cover this ordinary wording; this case records the current gap instead of presenting it as supported coverage.",
+      "note_kind": "known_gap",
+      "expected_details": []
+    },
+    {
+      "id": "de-decline-phone",
+      "lang": "de",
+      "message": "Speichere meine Telefonnummer nicht.",
+      "note": "The deterministic English-shaped parser does not cover this ordinary wording; this case records the current gap instead of presenting it as supported coverage.",
+      "note_kind": "known_gap",
+      "expected_details": []
+    },
+    {
+      "id": "zh-decline-phone",
+      "lang": "zh",
+      "message": "不要保存我的电话号码。",
+      "note": "The deterministic English-shaped parser does not cover this ordinary wording; this case records the current gap instead of presenting it as supported coverage.",
+      "note_kind": "known_gap",
+      "expected_details": []
+    },
+    {
+      "id": "ja-decline-address",
+      "lang": "ja",
+      "message": "私の住所を保存しないでください。",
+      "note": "The deterministic English-shaped parser does not cover this ordinary wording; this case records the current gap instead of presenting it as supported coverage.",
+      "note_kind": "known_gap",
+      "expected_details": []
+    },
+    {
+      "id": "ru-decline-address",
+      "lang": "ru",
+      "message": "Не сохраняй мой адрес.",
+      "note": "The deterministic English-shaped parser does not cover this ordinary wording; this case records the current gap instead of presenting it as supported coverage.",
+      "note_kind": "known_gap",
+      "expected_details": []
+    },
+    {
+      "id": "ar-decline-phone",
+      "lang": "ar",
+      "message": "لا تحفظ رقم هاتفي.",
+      "note": "The deterministic English-shaped parser does not cover this ordinary wording; this case records the current gap instead of presenting it as supported coverage.",
+      "note_kind": "known_gap",
+      "expected_details": []
+    },
+    {
+      "id": "en-dont-save-my-phone-number",
+      "lang": "en",
+      "message": "Don't save my phone number 555-1234.",
+      "expected_details": [
+        "Don't save my phone number 555-1234"
+      ]
+    },
+    {
+      "id": "en-dentist-appointment",
+      "lang": "en",
+      "message": "Please don't remember my dentist appointment on Tuesday.",
+      "expected_details": [
+        "Please don't remember my dentist appointment on Tuesday"
+      ]
+    },
+    {
+      "id": "en-new-address",
+      "lang": "en",
+      "message": "Do not remember my new address is 88 Pine Ave.",
+      "expected_details": [
+        "Do not remember my new address is 88 Pine Ave"
+      ]
+    },
+    {
+      "id": "en-memorize-phone",
+      "lang": "en",
+      "message": "Don't memorize my phone number 555-0100.",
+      "expected_details": [
+        "Don't memorize my phone number 555-0100"
+      ]
+    },
+    {
+      "id": "en-confirmation-number-declined",
+      "lang": "en",
+      "message": "Don't save that confirmation number ABC123.",
+      "expected_details": [
+        "Don't save that confirmation number ABC123"
+      ]
+    },
+    {
+      "id": "en-never-remember-locker-code",
+      "lang": "en",
+      "message": "Never remember my old gym locker code 4242.",
+      "expected_details": [
+        "Never remember my old gym locker code 4242"
+      ]
+    }
+  ]
+}
