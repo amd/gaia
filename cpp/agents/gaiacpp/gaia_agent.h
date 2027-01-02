@@ -183,6 +183,8 @@ public:
         std::string changes;   // the wider "always", changes to files in the folder, when `grant` is new files only
     };
     const FileCard& fileCard() const { return fileCard_; }
+    /// The user requested a decision on this edit even when automatic editing is on.
+    bool editNeedsReview() const { return reviewEdit_; }
     /// The user chose the card's wider "always"; call it on the turn's thread before returning ALWAYS_ALLOW.
     void coverChanges() {
         if (!fileCard_.changes.empty()) fileCard_.grant = fileCard_.changes;
@@ -877,12 +879,15 @@ private:
     void snapshotShellTargets(const std::string& command, const std::string& folder);
     std::optional<std::string> shellFolderState(const std::string& folder) const;
     /// Take the places the user ruled out, and record what they hold.
-    void noteOffLimits(const std::vector<task_checks::OffLimits>& named);
+    void noteOffLimits(const std::string& request, const std::vector<std::string>& kept = {});
     /// Which paths lie on a network share outside the chat's folders (with full access, outside
     /// `from`): those are compared as written and never looked up.
     std::function<bool(const std::string&)> outsideShares(const std::string& from) const;
     /// The place the user ruled out that holds `path`, as they wrote it, or "".
-    std::string offLimitsPlace(const std::string& path) const;
+    std::string offLimitsPlace(const std::string& path, bool ask = false,
+                               task_checks::LimitedEdit edit = task_checks::LimitedEdit::None,
+                               const std::string* state = nullptr) const;
+    void noteLimitedEdit(const std::string& path, const std::string* prefix = nullptr);
     /// Why a file tool or shell command may not run: it writes where the user said not to.
     std::string offLimitsRefusal(const std::string& tool, const json& args, const std::string& folder);
     /// Files that differ from before the turn, relative to the working folder where they can be.
@@ -905,6 +910,8 @@ private:
         bool editBeforeLast = false;  // a later command can fail after an earlier edit succeeded
     };
     std::optional<ShellCheck> pendingShellCheck_;
+    // An explicitly requested log append. Verify the original bytes after the command.
+    std::optional<std::pair<std::string, std::string>> pendingShellAppend_;
     // Explicit outputs absent before a command, and the versions it created this turn.
     std::optional<std::vector<std::filesystem::path>> requestedDestinations_;
     std::set<std::filesystem::path> pendingMissingOutputs_;
@@ -914,6 +921,11 @@ private:
     struct OffLimitsPlace {
         std::string named;                 // as the user wrote it
         std::string root;                  // full path, or the tail to match when `anywhere`
+        bool ask = false;
+        task_checks::FileGroup group = task_checks::FileGroup::Named;
+        task_checks::LimitedEdit edit = task_checks::LimitedEdit::None;
+        std::string editTarget;  // the precise path, even when the ban also covers matching names
+        std::string afterEdit;   // fileState after a successful append or local change
         bool anywhere = false;             // nothing is at that path, so any folder of that name counts
         std::vector<std::string> allowed;  // places inside it that may change, in the form of `root`
         void allow(const std::string& path, const std::string& here,
@@ -1045,6 +1057,7 @@ private:
         bool gaiasOnly = false;  // the answer is about a new file, or one GAIA made and nobody changed since
         bool reads = false;
     };
+    bool reviewEdit_ = false;                         // reset for each call, alongside outsideFile_
     std::optional<OutsideFile> outsideFile_;         // the running call's file outside the folders
     std::set<std::string> changeable_;               // files "changes to files in" was answered on
     std::map<std::string, std::string> madeFiles_;   // files GAIA created in this chat -> hash as it left them

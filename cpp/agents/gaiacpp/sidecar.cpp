@@ -1453,7 +1453,9 @@ private:
         const CardCall shownCall = cardCall(tool, args);
         const std::string shownTool = visible(shownCall.tool, Shown::Name);
         const bool standalone = s.agent && s.agent->standaloneBrowserTool(tool);
-        const bool personal = (s.agent && s.agent->browserNeedsPerson(tool, args)) || needsPersonToApprove(tool, args);
+        const bool review = s.agent && s.agent->editNeedsReview();
+        const bool personal = review || (s.agent && s.agent->browserNeedsPerson(tool, args)) ||
+                              needsPersonToApprove(tool, args);
         // A scripted decline (#8851) is answered by the host relay, so neither
         // full access nor this run's skip-permissions may answer it here.
         const bool scripted = s.scriptedMatch(args);
@@ -1468,7 +1470,7 @@ private:
             return ToolConfirmResult::ALLOW_ONCE;
         }
         if (!run) return ToolConfirmResult::UNATTENDED;
-        if (tool == "file_write" || tool == "file_edit" || tool == "run_skill_tool") {
+        if (!review && (tool == "file_write" || tool == "file_edit" || tool == "run_skill_tool")) {
             std::lock_guard<std::mutex> lock(s.workspaceMu);
             if (!s.workspaceFolders.empty() && acceptsEdit(tool, args, s.workspaceFolders)) {
                 run->push({{"type", "status"}, {"level", "warning"},
@@ -1503,7 +1505,8 @@ private:
         const bool pathAccess = tool == kPathAccessPrompt;
         // "Always" only where the grant is narrower than the tool: a write's grant covers the one folder it lands in.
         const ToolInfo* info = s.agent ? s.agent->tools().findTool(tool) : nullptr;
-        const std::string key = pathAccess                              ? readGrant
+        const std::string key = review                                  ? ""
+                                : pathAccess                            ? readGrant
                                 : !card.grant.empty() || card.outside ? card.grant
                                                                       : alwaysOffer(info, args, riskNote);
         const std::string autoSummary =

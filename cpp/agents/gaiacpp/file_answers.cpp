@@ -290,8 +290,24 @@ bool GaiaAgent::opensReads(const std::string& target) {
 }
 
 ToolConfirmResult GaiaAgent::putFileCard(const ToolInfo& tool, const json& args, const ToolConfirmCallback& ask) {
-    if (outsideFile_ && outsideFile_->answered) return ToolConfirmResult::ALLOW_ONCE;
     const bool outside = outsideFile_.has_value();
+    if (reviewEdit_) {
+        // Only this edit, even if a previous card or a folder grant covers the file.
+        struct Reset {
+            FileCard& card;
+            ~Reset() { card = {}; }
+        } reset{fileCard_};
+        fileCard_ = {outside, {}, {}};
+        json shown = args;
+        if (outside) shown["path"] = outsideFile_->path;
+        const auto decision = ask(tool.name, shown);
+        if (decision == ToolConfirmResult::ALLOW_ONCE || decision == ToolConfirmResult::ALWAYS_ALLOW) {
+            if (outside) outsideFile_->answered = true;
+            return ToolConfirmResult::ALLOW_ONCE;
+        }
+        return decision;
+    }
+    if (outside && outsideFile_->answered) return ToolConfirmResult::ALLOW_ONCE;
     if (!workspace_ || tool.name != "file_write" || !plainWrite(args) || !(outside || cardsShown())) {
         return ask(tool.name, args);
     }

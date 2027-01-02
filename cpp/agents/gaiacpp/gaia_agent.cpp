@@ -1752,9 +1752,11 @@ void GaiaAgent::registerTools() {
         }
         return std::nullopt;
     });
+    setForceAsk({});
     toolRegistry().setPreCheck([this, ws, readStaysInside, shellFolder, shellScope](
                                    const ToolInfo& tool, const json& args) -> std::optional<json> {
         outsideFile_.reset();
+        reviewEdit_ = false;
         if (browserPane_ &&
             (tool.name == "browser_click" || tool.name == "browser_type" || tool.name == "browser_upload")) {
             // Checked before the card: a yes could not make it work.
@@ -2805,7 +2807,9 @@ void GaiaAgent::setPreApproval(std::function<bool()> active) {
 }
 
 void GaiaAgent::setForceAsk(std::function<bool(const ToolInfo& tool, const json& args)> ask) {
-    toolRegistry().setForceAsk(std::move(ask));
+    toolRegistry().setForceAsk([this, extra = std::move(ask)](const ToolInfo& tool, const json& args) {
+        return reviewEdit_ || (extra && extra(tool, args));
+    });
 }
 
 std::string GaiaAgent::inferenceLocation(const std::string& modelId, const std::string& baseUrl,
@@ -3921,6 +3925,7 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
         const bool succeeded = result.is_object() && !result.contains("error") &&
                                result.value("status", "") != "error" && result.value("status", "") != "denied" &&
                                (!result.contains("ok") || !result["ok"].is_boolean() || result["ok"].get<bool>());
+        if (succeeded) noteLimitedEdit(args["path"].get_ref<const std::string&>());
         if (succeeded && editInvalidatesTestRun(
                 result.contains("path") && result["path"].is_string()
                     ? result["path"].get_ref<const std::string&>()
@@ -4012,12 +4017,16 @@ void GaiaAgent::onTurnEnd() {
 void GaiaAgent::onToolCallRecorded(const ToolCallRecord& call) {
     if (call.name == "bash_execute") {
         std::optional<ShellCheck> check;
+        decltype(pendingShellAppend_) append;
         std::set<fs::path> missing;
         {
             std::lock_guard<std::mutex> lock(turnListingMu_);
             check.swap(pendingShellCheck_);
+            append.swap(pendingShellAppend_);
             missing.swap(pendingMissingOutputs_);
         }
+        // Even a failed test can append a useful result to the requested log.
+        if (call.executed && append) noteLimitedEdit(append->first, &append->second);
         if (call.executed && call.ok()) {
             for (const auto& file : missing) {
                 std::error_code ec;
@@ -4326,6 +4335,7 @@ void GaiaAgent::onTurnStart() {
         foldersChanged = folders != userFolders_;
         userFolders_ = std::move(folders);
         pendingShellCheck_.reset();
+        pendingShellAppend_.reset();
         requestedDestinations_.reset();
         pendingMissingOutputs_.clear();
         createdOutputs_.clear();
@@ -4333,7 +4343,7 @@ void GaiaAgent::onTurnStart() {
         turnOffLimits_.clear();
         turnFilesBefore_.clear();
     }
-    noteOffLimits(task_checks::offLimitsPaths(turnRequest()));
+    noteOffLimits(turnRequest());
     // A host may have taken search_tools or call_tool away without offering the rest.
     if (!heldBackTools_.empty() && !hasToolDiscovery()) offerListedTools({});
     {
@@ -12280,8 +12290,15 @@ std::string textState(std::string content) {
     return " text " + FileStateTracker::hashContent(content);
 }
 
+// A failed read cannot show that creating the requested log is safe.
+bool absentLog(const fs::path& path) {
+    std::error_code ec;
+    return fs::symlink_status(path, ec).type() == fs::file_type::not_found;
+}
+
 // What a file holds, so one put back as it was reads as unchanged. "" when there is no file.
-std::string fileState(const fs::path& path) {
+std::string fileState(const fs::path& path, const json* change = nullptr,
+                      task_checks::LimitedEdit* edit = nullptr, std::optional<std::string>* bytes = nullptr) {
     if (const auto& watch = detail::beforeShellLookup()) watch(path.u8string());
     std::error_code ec;
     if (!fs::is_regular_file(path, ec)) return {};
@@ -12290,6 +12307,33 @@ std::string fileState(const fs::path& path) {
     std::ifstream in(path, std::ios::binary);
     if (!in) return "unreadable";
     const std::string content(std::istreambuf_iterator<char>(in), {});
+    if (bytes) *bytes = content;
+    if (change && edit) {
+        using task_checks::LimitedEdit;
+        // Match the LF text returned by file_read on Windows.
+        const auto asRead = [](std::string value) {
+            value.erase(std::remove(value.begin(), value.end(), '\r'), value.end());
+            return value;
+        };
+        const auto shown = asRead(content);
+        const auto old = asRead(strArg(*change, "old_string"));
+        const auto replacement = asRead(strArg(*change, "new_string"));
+        // An insertion can repeat the entire original line. Only extending
+        // the last match at the end of the file counts as appending.
+        const auto at = shown.find(old);
+        if (!old.empty() && at != std::string::npos && replacement.size() > old.size() &&
+            (!change->contains("replace_all") || change->at("replace_all") == false) &&
+            (replacement.compare(0, old.size(), old) == 0 || detail::endsWith(replacement, old))) {
+            // An edit can add a line just before the last newline and leave
+            // every byte of the original file in place.
+            auto result = shown;
+            result.replace(at, old.size(), replacement);
+            *edit = result.compare(0, shown.size(), shown) == 0 ? LimitedEdit::Append : LimitedEdit::Insert;
+        } else if (!old.empty() && textState(detail::trimAllSpace(content)) != textState(detail::trimAllSpace(old))) {
+            // Outer whitespace alone cannot make a whole-file replacement a small edit.
+            *edit = LimitedEdit::Partial;
+        }
+    }
     return FileStateTracker::hashContent(content) + textState(content);
 }
 
@@ -12341,14 +12385,21 @@ std::string nameSome(std::vector<std::string> names) {
 
 void GaiaAgent::OffLimitsPlace::allow(const std::string& path, const std::string& here,
                                       const std::function<bool(const std::string&)>& outsideShare) {
+    // Exceptions name children, never the rule itself (including "./" aliases).
+    // A follow-up granting the whole place removes that rule in onFollowupTaken.
     if (anywhere) {
         const std::string tail = pathTail(path);
+        if (tail == root) return;
         allowed.push_back(hasTail(tail, root) ? tail : root + "/" + tail);
         return;
     }
     // "Update src/, but don't change src/a.py" still rules out src/a.py.
     const std::string full = resolvedPath(path, fs::u8path(here), outsideShare);
-    if (samePlaceOrUnder(full, root)) allowed.push_back(full);
+    if (samePlaceOrUnder(full, root)) {
+        if (comparablePath(full) != comparablePath(root)) allowed.push_back(full);
+        return;  // "data/clean.csv" never also means "data/data/clean.csv".
+    }
+    // A bare exception such as "except clean.csv" may be relative to the protected folder.
     const std::string inside = resolvedPath(path, fs::u8path(root), outsideShare);
     if (samePlaceOrUnder(inside, root) && comparablePath(inside) != comparablePath(root)) allowed.push_back(inside);
 }
@@ -12360,7 +12411,10 @@ bool GaiaAgent::OffLimitsPlace::holds(const std::string& full, const std::string
     const auto in = [&](const std::string& place) {
         return anywhere ? hasTail(path, place) : samePlaceOrUnder(full, place);
     };
-    return in(root) && std::none_of(allowed.begin(), allowed.end(), in);
+    if (!in(root)) return false;
+    if (group != task_checks::FileGroup::Named &&
+        !task_checks::matchesFileGroup(group, path.substr(comparablePath(root).size()))) return false;
+    return std::none_of(allowed.begin(), allowed.end(), in);
 }
 
 std::function<bool(const std::string&)> GaiaAgent::outsideShares(const std::string& from) const {
@@ -12368,7 +12422,12 @@ std::function<bool(const std::string&)> GaiaAgent::outsideShares(const std::stri
     return [readable = workspace_->forReading()](const std::string& p) { return readable->outsideShare(p); };
 }
 
-void GaiaAgent::noteOffLimits(const std::vector<task_checks::OffLimits>& named) {
+void GaiaAgent::noteOffLimits(const std::string& request, const std::vector<std::string>& kept) {
+    // Only -p leaves a possible input edit to the ordinary tool policy. Explicit rules still apply.
+    auto named = task_checks::offLimitsPaths(request, /*inferCopies=*/!(options_.unattended && config().headless));
+    for (const auto& name : kept) {
+        if (name.find_first_of("/\\.") != std::string::npos) named.push_back({name, {}});
+    }
     if (named.empty()) return;
     const std::string here = resolvedPath(".", fs::u8path(workingFolder()));
     const auto outsideShare = outsideShares(here);
@@ -12377,15 +12436,29 @@ void GaiaAgent::noteOffLimits(const std::vector<task_checks::OffLimits>& named) 
     for (const auto& ban : named) {
         OffLimitsPlace place;
         place.named = ban.path;
-        place.root = resolvedPath(ban.path, fs::u8path(here), outsideShare);
+        place.ask = ban.ask;
+        place.group = ban.group;
+        place.edit = ban.edit;
+        place.root = ban.group == task_checks::FileGroup::Named
+                         ? resolvedPath(ban.path, fs::u8path(here), outsideShare)
+                         : here;
         std::error_code ec;
+        if (place.edit != task_checks::LimitedEdit::None) place.editTarget = comparablePath(place.root);
         const fs::path root = fs::u8path(place.root);
         if (outsideShare(place.root)) {
             // Matched as written, so nothing there is looked up or recorded.
-        } else if (!fs::exists(root, ec) && !fs::u8path(ban.path).is_absolute()) {
-            place.anywhere = true;
-            place.root = pathTail(ban.path);
-        } else if (!workspace_ || workspace_->checkPath(place.root).empty()) {
+        } else if (!fs::exists(root, ec)) {
+            // An explicit append may create its exact target. Record its
+            // initial absence before reducing a relative ban to its tail.
+            if (place.edit == task_checks::LimitedEdit::Append && !place.ask &&
+                (!workspace_ || workspace_->checkPath(place.root).empty()) &&
+                absentLog(root))
+                before.emplace(place.root, "");
+            if (!fs::u8path(ban.path).is_absolute()) {
+                place.anywhere = true;
+                place.root = pathTail(ban.path);
+            }
+        } else if (!place.ask && (!workspace_ || workspace_->checkPath(place.root).empty())) {
             if (fs::is_regular_file(root, ec)) before.emplace(place.root, fileState(root));
             fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
             for (int budget = 2000; !ec && it != end && budget > 0; it.increment(ec), --budget) {
@@ -12400,7 +12473,10 @@ void GaiaAgent::noteOffLimits(const std::vector<task_checks::OffLimits>& named) 
     for (auto& place : places) {
         // Said twice, it is one rule with the exceptions of both.
         const auto same = std::find_if(turnOffLimits_.begin(), turnOffLimits_.end(), [&](const auto& known) {
-            return known.anywhere == place.anywhere && comparablePath(known.root) == comparablePath(place.root);
+            return known.ask == place.ask && known.edit == place.edit && known.editTarget == place.editTarget &&
+                   known.group == place.group &&
+                   known.anywhere == place.anywhere &&
+                   comparablePath(known.root) == comparablePath(place.root);
         });
         if (same == turnOffLimits_.end()) turnOffLimits_.push_back(std::move(place));
         else same->allowed.insert(same->allowed.end(), place.allowed.begin(), place.allowed.end());
@@ -12413,13 +12489,18 @@ void GaiaAgent::onFollowupTaken(const std::string& text) {
     const std::string here = resolvedPath(".", fs::u8path(workingFolder()));
     const auto outsideShare = outsideShares(here);
     const auto names = [&](const std::string& name, const OffLimitsPlace& place) {
+        // "Edit tests/" grants the folder, not the test files elsewhere.
+        if (place.group != task_checks::FileGroup::Named && name.find_first_of("/\\") != std::string::npos)
+            return false;
         const std::string tail = detail::lowerAscii(pathTail(name));
         if (tail.find('/') != std::string::npos) {
             return place.anywhere ? tail == detail::lowerAscii(place.root)
                                   : comparablePath(resolvedPath(name, fs::u8path(here), outsideShare)) == comparablePath(place.root);
         }
         // "The tests" and "the test files" are tests/.
-        const std::string known = detail::lowerAscii(fs::u8path(comparablePath(place.root)).filename().u8string());
+        const std::string known = place.group == task_checks::FileGroup::Named
+                                      ? detail::lowerAscii(fs::u8path(comparablePath(place.root)).filename().u8string())
+                                      : place.named;
         return tail == known || tail + "s" == known || tail == known + "s";
     };
     {
@@ -12433,35 +12514,100 @@ void GaiaAgent::onFollowupTaken(const std::string& text) {
             for (const auto& name : permitted.names) place.allow(name, here, outsideShare);
         }
     }
-    auto ruledOut = task_checks::offLimitsPaths(text);
-    for (const auto& name : permitted.kept) {
-        if (name.find_first_of("/\\.") != std::string::npos) ruledOut.push_back({name, {}});
-    }
-    noteOffLimits(ruledOut);
+    noteOffLimits(text, permitted.kept);
 }
 
-std::string GaiaAgent::offLimitsPlace(const std::string& path) const {
+// Remember the exact result, so the final check still catches a later write by a script.
+void GaiaAgent::noteLimitedEdit(const std::string& path, const std::string* prefix) {
+    using task_checks::LimitedEdit;
+    {
+        std::lock_guard<std::mutex> lock(turnListingMu_);
+        if (std::none_of(turnOffLimits_.begin(), turnOffLimits_.end(),
+                         [](const auto& p) { return p.edit != LimitedEdit::None; })) return;
+    }
+    const std::string here = resolvedPath(".", fs::u8path(workingFolder()));
+    const auto outsideShare = outsideShares(here);
+    const auto full = resolvedPath(path, fs::u8path(here), outsideShare);
+    if (outsideShare(full)) return;
+    if (prefix) {
+        // The append may have taken the log over the fileState hash limit.
+        // Read only the original bytes and the first new byte in either case.
+        std::ifstream in(fs::u8path(full), std::ios::binary);
+        std::string after(prefix->size() + 1, '\0');
+        if (!in.read(after.data(), static_cast<std::streamsize>(after.size())) ||
+            after.compare(0, prefix->size(), *prefix) != 0) return;
+    }
+    const auto state = fileState(fs::u8path(full));
+    std::lock_guard<std::mutex> lock(turnListingMu_);
+    for (auto& place : turnOffLimits_) {
+        if (place.edit != LimitedEdit::None && place.editTarget == comparablePath(full)) place.afterEdit = state;
+    }
+}
+
+std::string GaiaAgent::offLimitsPlace(const std::string& path, bool ask, task_checks::LimitedEdit edit,
+                                      const std::string* state) const {
+    using task_checks::LimitedEdit;
     std::lock_guard<std::mutex> lock(turnListingMu_);
     if (turnOffLimits_.empty() || inTestCache(fs::u8path(path))) return {};
     const std::string here = resolvedPath(".", fs::u8path(workingFolder()));
     const std::string full = resolvedPath(path, fs::u8path(here), outsideShares(here));
     for (const auto& place : turnOffLimits_) {
-        if (place.holds(full, here)) return place.named;
+        if (place.ask != ask || !place.holds(full, here)) continue;
+        if (state && place.edit != LimitedEdit::None && place.editTarget == comparablePath(full)) {
+            // Only an explicit append may create a missing file. An
+            // edit to fix a typo needs an existing file, even if empty.
+            if (state->empty() && place.edit != LimitedEdit::Append) return place.named;
+            // Only an uninterrupted sequence of permitted edits can account for the final contents.
+            if (edit == LimitedEdit::None) {
+                if (!place.afterEdit.empty() && *state == place.afterEdit) continue;
+            } else if (edit == LimitedEdit::Append || edit == place.edit || place.edit == LimitedEdit::Partial) {
+                const auto before = turnFilesBefore_.find(full);
+                if (before != turnFilesBefore_.end() &&
+                    *state == (place.afterEdit.empty() ? before->second : place.afterEdit)) continue;
+            }
+        }
+        return place.named;
     }
     return {};
 }
 
 std::string GaiaAgent::offLimitsRefusal(const std::string& tool, const json& args, const std::string& folder) {
     if (!args.is_object()) return {};
+    using task_checks::LimitedEdit;
+    LimitedEdit edit = LimitedEdit::None;
+    std::string state;
     std::vector<std::string> targets;
     if (isShellTool(tool)) {
         {
             std::lock_guard<std::mutex> lock(turnListingMu_);
+            if (tool == "bash_execute") pendingShellAppend_.reset();
             if (turnOffLimits_.empty()) return {};
         }
         const std::string command = tool == "wait_for_condition" ? waitCommandAsRun(args) : strArg(args, "command");
-        const auto writes = judgeShellCommand(command, folder, {}, nullptr, outsideShares(folder)).writes;
+        const auto outsideShare = outsideShares(folder);
+        const auto judged = judgeShellCommand(command, folder, {}, nullptr, outsideShare);
+        const auto& writes = judged.writes;
         targets = writes.paths;
+        if (tool == "bash_execute" && task_checks::appendsToLog(judged)) {
+            const auto full = resolvedPath(paths::fromShellPath(targets.front()), fs::u8path(folder), outsideShare);
+            bool tracked;
+            {
+                std::lock_guard<std::mutex> lock(turnListingMu_);
+                tracked = turnFilesBefore_.count(full) != 0;
+            }
+            if (tracked && !outsideShare(full) && (!workspace_ || workspace_->checkPath(full).empty())) {
+                std::optional<std::string> prefix;
+                state = fileState(fs::u8path(full), nullptr, nullptr, &prefix);
+                if (state.empty() && absentLog(fs::u8path(full)))
+                    prefix.emplace();
+                if (prefix && offLimitsPlace(full, false, LimitedEdit::Append, &state).empty()) {
+                    edit = LimitedEdit::Append;
+                    targets.front() = full;
+                    std::lock_guard<std::mutex> lock(turnListingMu_);
+                    pendingShellAppend_.emplace(full, std::move(*prefix));
+                }
+            }
+        }
         for (const auto& [dest, names] : writes.into) {
             for (const auto& name : names) targets.push_back((fs::u8path(dest) / fs::u8path(name)).u8string());
         }
@@ -12469,7 +12615,11 @@ std::string GaiaAgent::offLimitsRefusal(const std::string& tool, const json& arg
         const auto outsideShare = outsideShares(workingFolder());
         const std::string full = resolvedPath(path, fs::u8path(workingFolder()), outsideShare);
         if (tool != "download_file" && !outsideShare(full)) {
-            const std::string state = fileState(fs::u8path(full));
+            state = fileState(fs::u8path(full), tool == "file_edit" ? &args : nullptr, &edit);
+            if (tool == "file_write") {
+                if (state.empty() ? absentLog(fs::u8path(full)) : args.contains("append") && args["append"] == true)
+                    edit = LimitedEdit::Append;
+            }
             std::lock_guard<std::mutex> lock(turnListingMu_);
             const auto before = turnFilesBefore_.emplace(full, state).first;
             // Putting back what the file held is the one write that keeps the user's word.
@@ -12480,11 +12630,19 @@ std::string GaiaAgent::offLimitsRefusal(const std::string& tool, const json& arg
         targets.push_back(path);
     }
     for (const auto& target : targets) {
-        const std::string place = offLimitsPlace(target);
-        if (place.empty()) continue;
+        const std::string place =
+            offLimitsPlace(target, /*ask=*/false, edit, edit == LimitedEdit::None ? nullptr : &state);
+        if (place.empty()) {
+            if (!reviewEdit_ && !offLimitsPlace(target, /*ask=*/true).empty()) reviewEdit_ = true;
+            continue;
+        }
         return "Nothing was changed. The user said not to change " + place + ", and this would write " + target +
                ". Do the task without changing it, and don't reach it another way. If the task can't be done "
                "that way, tell the user why, and that they can allow it by saying \"You can change " + place + "\".";
+    }
+    if (reviewEdit_ && (options_.unattended || (unattendedCheck_ && unattendedCheck_()))) {
+        return "No file was changed. This edit needs the user's approval and nobody can answer here. "
+               "Show the proposed edit and ask the user to approve it in an interactive chat.";
     }
     return {};
 }
@@ -12498,8 +12656,10 @@ std::vector<std::string> GaiaAgent::turnChangedFiles(bool offLimitsOnly) const {
     const std::string here = resolvedPath(".", fs::u8path(workingFolder()));
     std::vector<std::string> out;
     for (const auto& [path, state] : before) {
-        if (isScratchEdit(path, scratchDir_) || (offLimitsOnly && offLimitsPlace(path).empty()) ||
-            fileState(fs::u8path(path)) == state) continue;
+        if (isScratchEdit(path, scratchDir_)) continue;
+        const auto now = fileState(fs::u8path(path));
+        if (now == state || (offLimitsOnly && offLimitsPlace(path, false, task_checks::LimitedEdit::None, &now).empty()))
+            continue;
         out.push_back(path != here && samePlaceOrUnder(path, here) ? path.substr(here.size() + (here.back() != '/')) : path);
     }
     return out;

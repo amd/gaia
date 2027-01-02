@@ -54,6 +54,7 @@ struct ShellPart {
     bool fed = false;                // may read a pipe, a here-doc or a file on its standard input
     bool braces = false;             // a word holds a brace list ({a,b}, {1..3}) the shell expands
     bool bracesHide = false;         // ...and may give an option, or a path that isn't plainly inside the folder
+    bool appendRedirect = false;     // one >> redirection, optionally joining stderr to stdout
 };
 
 struct ShellJudgement {

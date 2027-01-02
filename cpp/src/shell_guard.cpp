@@ -3123,6 +3123,8 @@ private:
             noteBraces(w, part);
             part.quotes = part.quotes || std::any_of(w.parts.begin(), w.parts.end(), [](const Part& p) { return p.quoted; });
         }
+        size_t appends = 0;
+        bool onlyAppend = assigns.empty();
         for (size_t r = 0; r < redirs.size(); ++r) {
             const std::string to = text(targets[r]);
             const std::string& body = redirs[r]->heredoc;
@@ -3130,7 +3132,11 @@ private:
             const bool stream = redirs[r]->text == ">&" && to.find_first_not_of("0123456789-") == std::string::npos;
             part.redirects = part.redirects || (!redirs[r]->hasBody && to != "/dev/null" && !stream);
             part.fed = part.fed || redirs[r]->text[0] == '<';
+            // Joining stderr to stdout (2>&1) adds no file destination.
+            if (redirs[r]->text == ">>") ++appends;
+            else if (!stream || to != "1") onlyAppend = false;
         }
+        part.appendRedirect = onlyAppend && appends == 1;
         out_.commands.push_back(std::move(part));
     }
 
