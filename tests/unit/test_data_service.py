@@ -370,8 +370,12 @@ def _analyze_text(text, **options):
         # Decimal points, as before.
         (["1,234.50", "89.90", "2,500.00"], 3824.4),
         (["45,000", "1,234"], 46234),
+        (["012,345", "01,234"], 13579),
+        (["012,345", "12,5"], 12357.5),
+        (["0,500", "000,123"], 0.62),
         (["1,234,567", "45,000"], 1279567),
         (["12,34,567", "500"], 1235067),
+        (["1,234.", "950.", "1,500.25", "12,34,567."], 1238251.25),
         # Each cell says which style it uses.
         (["1.234,50", "1,234.50"], 2469),
         # Comma thousands stay thousands beside a lone "12,5".
@@ -389,6 +393,120 @@ def test_amounts_are_read_in_their_columns_decimal_style(cells, total):
     summary = _analyze_text(text)["summary"]["Betrag"]
     assert summary["sum"] == total
     assert summary["count"] == len(cells)
+
+
+def _german_ledger(**options):
+    return _analyze_text(
+        "Datum;Posten;ID;Betrag\n"
+        "01.02.2026;Item-1;1001;1.234,50\n"
+        "03.02.2026;Item-2;1002;89,90\n"
+        "10.02.2026;Item-400;1003;2.500,00\n"
+        "01.03.2026;Item-401;1004;-12,50\n",
+        **options,
+    )
+
+
+def test_ledger_distinguishes_dates_and_item_labels():
+    result = _german_ledger()
+    expected = {"Datum": "date", "Posten": "text", "ID": "numeric", "Betrag": "numeric"}
+    assert result["column_types"] == expected
+    assert {k: v["type"] for k, v in result["summary"].items()} == expected
+    assert result["summary"]["Betrag"]["sum"] == 3811.90
+
+
+@pytest.mark.parametrize("month,count", [("2026-02", 3), ("2026-04", 0)])
+def test_ledger_filters_on_datum(month, count):
+    result = _german_ledger(date_range=month)
+    assert result["status"] == "success"
+    assert result["date_column"] == "Datum"
+    assert result["numeric_date_order"] == {"Datum": "day-first"}
+    assert result["row_count"] == count
+    if count:
+        assert result["summary"]["Betrag"]["sum"] == 3824.40
+
+
+@pytest.mark.parametrize(
+    "date,amount", [("Date", "Amount"), ("DATUM", "Betrag (EUR)"), ("Date", "Betrag")]
+)
+def test_ledger_ignores_format_and_amount_type(date, amount):
+    result = _analyze_text(
+        f"Datumsformat;{date};Betragsart;{amount}\n"
+        "ISO;2026-02-01;Soll;-12,50\n"
+        "ISO;2026-03-01;Haben;39,90\n",
+        date_range="2026-02",
+        analysis_type="full",
+    )
+    assert result["date_column"] == date
+    assert result["row_count"] == 1
+    spending = result["spending_analysis"]
+    assert spending["date_column"] == date
+    assert spending["primary_amount_column"] == amount
+    assert spending["net"] == -12.50
+    month = result["trends_analysis"]["monthly"][0]
+    assert (month["period"], month["total"]) == ("2026-02", -12.50)
+
+
+@pytest.mark.parametrize(
+    "header,extra",
+    [
+        ("Datum;Sample Date;Cost", "NAD83"),
+        ("Betrag Fremdwährung;Booking Date;Amount", "250"),
+    ],
+)
+def test_english_columns_win_over_german_names(header, extra):
+    result = _analyze_text(
+        f"{header}\n{extra};2026-02-01;10\n{extra};2026-03-01;20\n",
+        date_range="2026-02",
+        analysis_type="full",
+    )
+    _, date, amount = header.split(";")
+    assert result["date_column"] == date
+    assert result["row_count"] == 1
+    assert result["spending_analysis"]["primary_amount_column"] == amount
+    month = result["trends_analysis"]["monthly"][0]
+    assert (month["period"], month["total"]) == ("2026-02", 10)
+
+
+def test_ledger_monthly_totals_use_amount_not_id():
+    result = _german_ledger(analysis_type="full")
+    spending = result["spending_analysis"]
+    assert spending["primary_amount_column"] == "Betrag"
+    assert spending["date_column"] == "Datum"
+    assert spending["net"] == 3811.90
+    expected = [("2026-02", 3824.40), ("2026-03", -12.50)]
+    assert [(r["month"], r["net"]) for r in spending["monthly_breakdown"]] == expected
+    monthly = result["trends_analysis"]["monthly"]
+    assert [(r["period"], r["total"]) for r in monthly] == expected
+
+
+@pytest.mark.parametrize(
+    "value,kind",
+    [
+        ("ABC/123", "text"),
+        ("team-2026-02", "text"),
+        ("192.168.100.200", "text"),
+        ("2026-02", "date"),
+        ("2026-Q1", "date"),
+        ("Q1 2026", "date"),
+        ("99.02.01", "date"),
+        ("2026-02-03T10:15:30Z", "date"),
+        ("13.02.2026 10:15", "date"),
+        ("2/13/26", "date"),
+        ("03-Feb-2026", "date"),
+        ("03-February-2026", "date"),
+        ("Feb-03-2026", "date"),
+        ("Jan-2026", "date"),
+        ("2026-Feb-03", "date"),
+        ("2026-Qtr1", "date"),
+        ("first quarter of 2026", "date"),
+        ("Q1 FY26", "text"),
+        ("part-03-2026", "text"),
+        ("12.50", "numeric"),
+    ],
+)
+def test_summary_recognizes_date_shapes(value, kind):
+    result = _analyze_text(f"Item;Value\nA;{value}\nB;{value}\n")
+    assert result["column_types"]["Value"] == kind
 
 
 def test_a_decimal_comma_reaches_every_total():
@@ -480,6 +598,103 @@ def test_numeric_dates_follow_their_columns_order(dates, months):
     text = "Date;Amount\n" + "".join(f"{d};5\n" for d in dates)
     monthly = _analyze_text(text, analysis_type="trends")["trends_analysis"]["monthly"]
     assert [m["period"] for m in monthly] == months
+
+
+@pytest.mark.parametrize(
+    "first,second,invalid,month",
+    [
+        ("01.02.2026", "13.02.2026", "02.30.2026", "2026-02"),
+        ("01/02/2026", "01/03/2026", "31/04/2026", "2026-01"),
+        ("01/02/2026", "01/03/2026", "29/02/2026", "2026-01"),
+        ("01/02/2026", "01/03/2026", "00.01.2026", "2026-01"),
+        ("01/02/2026", "01/03/2026", "31/04/2026 08:00", "2026-01"),
+        ("01/02/2024", "29/02/2024", "02/30/2024", "2024-02"),
+    ],
+)
+def test_bad_date_does_not_move_valid_rows(first, second, invalid, month):
+    text = f"Date;Amount\n{first};1\n{invalid};4\n{second};2\n"
+    result = _analyze_text(text, date_range=month)
+    assert result["summary"]["Amount"]["sum"] == 3
+    assert result["date_rows_unreadable"] == 1
+
+
+@pytest.mark.parametrize("month", ["2026-01", "2026-02"])
+def test_filter_explains_ambiguous_dates_even_without_matches(month):
+    text = "Date;Amount\n01/02/2026;1\n01/03/2026;2\n31/04/2026;4\n"
+    result = _analyze_text(text, date_range=month)
+    assert result["numeric_date_order"] == {"Date": "month-first"}
+    assert result["row_count"] == (2 if month == "2026-01" else 0)
+
+
+@pytest.mark.parametrize("analysis", ["spending", "trends", "full"])
+def test_skipped_amounts_reported_outside_summary(analysis):
+    text = (
+        "Date;Amount\n01.02.2026;45,000\n02.02.2026;12,5\n03.02.2026;1,2,3\n"
+        "04.02.2026;10\n05.02.2026;\n13.02.2026;0\n"
+    )
+    result = _analyze_text(text, analysis_type=analysis)
+    if analysis != "trends":
+        spending = result["spending_analysis"]
+        assert spending["net"] == 45022.5
+        assert spending["cells_without_number"] == 1
+    if analysis != "spending":
+        trends = result["trends_analysis"]
+        assert trends["monthly"][0]["total"] == 45022.5
+        assert trends["cells_without_number"] == 1
+    assert result["numeric_date_order"] == {"Date": "day-first"}
+
+
+def test_iso_dates_and_valid_amounts_need_no_warning():
+    result = _analyze_text(
+        "Date;Amount\n2026-01-02;12\n2026-02-03;0\n", analysis_type="full"
+    )
+    assert "numeric_date_order" not in result
+    for name in ("spending_analysis", "trends_analysis"):
+        assert "cells_without_number" not in result[name]
+
+
+def test_invalid_date_alone_cannot_establish_numeric_order():
+    result = _analyze_text(
+        "Date;Amount\n2026-01-02;12\n31/04/2026;7\n", date_range="2026-01"
+    )
+    assert result["date_rows_unreadable"] == 1
+    assert "numeric_date_order" not in result
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Debit;Credit\n10;5\n20;1,2,3\n",
+        "Credit;Debit\n5;10\n1,2,3;20\n",
+    ],
+)
+def test_spending_counts_invalid_cells_once_for_each_totaled_column(text):
+    spending = _analyze_text(text, analysis_type="spending")["spending_analysis"]
+    assert spending["total_debits"] == 30
+    assert spending["total_credits"] == 5
+    assert spending["cells_without_number"] == 1
+    assert spending["cells_without_number_by_column"] == {"Credit": 1}
+
+
+@pytest.mark.parametrize(
+    "invalid", ["1,2,3", "(1,2,3)", "1,2,3.40", "1,,234", "1,234,"]
+)
+def test_bad_grouping_is_counted_as_unreadable(invalid):
+    text = f"Item;Amount\nA;45,000\nB;12,5\nC;{invalid}\nD;10\n"
+    summary = _analyze_text(text)["summary"]["Amount"]
+    assert summary["sum"] == 45022.5
+    assert summary["count"] == 3
+    assert summary["cells_without_number"] == 1
+
+
+@pytest.mark.parametrize(
+    "amount,total", [("12,34,567", 1235891.4), ("1,23,456.70", 124781.1)]
+)
+def test_indian_grouping_alongside_decimal_commas(amount, total):
+    text = f"Item;Amount\nA;1.234,50\nB;89,90\nC;{amount}\n"
+    result = _analyze_text(text)
+    assert result["summary"]["Amount"]["sum"] == total
+    assert "mixed decimal commas" in result["decimal_note"]
 
 
 def test_workbook_numbers_keep_their_value_in_a_decimal_comma_column():
