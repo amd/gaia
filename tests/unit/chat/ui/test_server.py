@@ -2405,6 +2405,16 @@ class TestExportEndpoint:
         assert content.count("**Assistant (alpha/Maverick):**") == 2
         assert content.count("**Assistant (beta/Maverick):**") == 1
 
+    def test_export_drops_tags_behind_a_note(self, client, db):
+        sid = client.post("/api/sessions", json={}).json()["id"]
+        db.add_message(
+            sid, "assistant", "Let me check. <spoken>Four.</spoken> Table below."
+        )
+
+        content = client.get(f"/api/sessions/{sid}/export").json()["content"]
+        assert "Let me check.\n\nFour.\n\nTable below." in content
+        assert "<spoken>" not in content
+
     def test_export_single_recorded_model_is_singular(self, client, db):
         sid = client.post("/api/sessions", json={}).json()["id"]
         db.add_message(sid, "user", "Q")

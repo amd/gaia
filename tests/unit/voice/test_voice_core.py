@@ -6,6 +6,7 @@ session, against an in-process fake of Lemonade's realtime WebSocket."""
 import asyncio
 import base64
 import json
+import time
 from pathlib import Path
 
 import aiohttp
@@ -788,6 +789,39 @@ def test_without_tags_keeps_the_summary_as_lead():
     assert without_tags("<spoken>Done.</spoken>\n\nDetail.") == "Done.\n\nDetail."
     assert without_tags("Plain answer.") == "Plain answer."
     assert without_tags("Mentions <spoken> later") == "Mentions <spoken> later"
+
+
+def test_without_tags_handles_a_note_before_the_block():
+    from gaia.voice.spoken import without_tags
+
+    answer = "Let me check.\n<spoken>Four invoices.</spoken> Table below."
+    assert without_tags(answer) == "Let me check.\n\nFour invoices.\n\nTable below."
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "Wrap it in `<spoken>hi</spoken>` tags.",
+        "Use ``a ` <spoken>hi</spoken>`` here.",
+        "Like this:\n```\n<spoken>hi</spoken>\n```\nDone.",
+        "~~~xml\n<spoken>hi</spoken>",
+    ],
+)
+def test_without_tags_keeps_tags_quoted_in_code(answer):
+    from gaia.voice.spoken import without_tags
+
+    assert without_tags(answer) == answer
+
+
+def test_without_tags_stays_fast_with_many_backticks():
+    from gaia.voice.spoken import without_tags
+
+    runs = " ".join("`" * n for n in range(1, 300))
+    answer = f"x {'`' * 100_000}\n\n{runs}\n\n{'<spoken> ' * 5_000}<spoken>A.</spoken>"
+    start = time.perf_counter()
+    shown = without_tags(answer)
+    assert time.perf_counter() - start < 5
+    assert shown.endswith("A.") and "</spoken>" not in shown
 
 
 def test_chat_search_shows_a_voice_answer_without_its_tags():

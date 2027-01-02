@@ -23,6 +23,15 @@ MISSING_SPOKEN_LINE = "Done. The details are on screen."
 
 _WS = re.compile(r"\s+")
 
+# A fenced block, a code span, or a whole spoken pair. The lookarounds keep a long
+# run of backticks from being rescanned at every position.
+_CODE_OR_BLOCK = re.compile(
+    r"^[ \t]*(?P<fence>```|~~~).*?(?:^[ \t]*(?P=fence)|\Z)"
+    r"|(?<!`)(?P<tick>`+)(?!`)(?:(?!\n\n).)*?(?<!`)(?P=tick)(?!`)"
+    r"|<spoken>(?P<spoken>(?:(?!</?spoken>).)*)</spoken>",
+    re.MULTILINE | re.DOTALL,
+)
+
 
 @dataclass
 class SpokenSplitter:
@@ -123,13 +132,22 @@ def _partial_suffix(text: str, tag: str) -> int:
 
 
 def without_tags(answer: str) -> str:
-    """*answer* as text: a leading spoken block becomes its own first paragraph."""
+    """*answer* as text: a spoken block becomes its own paragraph, without tags."""
     if OPEN not in answer:
         return answer
     spoken, detail, missing = split_spoken(answer)
-    if missing:
+    if not missing:
+        return f"{spoken}\n\n{detail}".strip()
+    # A note came first: unwrap whole pairs, leaving tags quoted in code.
+    parts, last = [], 0
+    for match in _CODE_OR_BLOCK.finditer(answer):
+        if match["spoken"] is not None:
+            parts += [answer[last : match.start()], match["spoken"]]
+            last = match.end()
+    if not parts:
         return answer
-    return f"{spoken}\n\n{detail}".strip()
+    parts.append(answer[last:])
+    return "\n\n".join(part.strip() for part in parts if part.strip())
 
 
 def split_spoken(answer: str) -> Tuple[str, str, bool]:
