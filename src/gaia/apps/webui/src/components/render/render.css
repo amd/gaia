@@ -810,8 +810,7 @@
 }
 /* The app's cut-text fade, on whichever edge has more behind it. */
 @supports (animation-timeline: scroll()) {
-    .render-needs-input__scroll,
-    .vs-prompt:has(.render-needs-input) {
+    .render-needs-input__scroll {
         animation: fade-cut-edges both;
         animation-timeline: scroll(self);
     }

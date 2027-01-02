@@ -55,6 +55,8 @@ export interface VoiceState {
     heardPartial: boolean;
     caption: VoiceCaption | null;
     log: VoiceLogRow[];
+    /** Questions that timed out behind a permission card, shown as their note. */
+    lapsed: string[];
     /** The turn is waiting on the user's OK or answer. */
     waiting: boolean;
     pushToTalk: boolean;
@@ -78,6 +80,7 @@ export const VOICE_IDLE: VoiceState = {
     caption: null,
     log: [],
     waiting: false,
+    lapsed: [],
     pushToTalk: false,
     holding: false,
     turnRunning: false,

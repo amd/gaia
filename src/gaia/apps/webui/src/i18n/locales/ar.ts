@@ -2947,6 +2947,8 @@ const messages: Messages = {
     'voice.englishOnly': 'الردود المنطوقة بالإنجليزية فقط حاليًا. سيجيب GAIA على الشاشة.',
     'voice.missingSpoken': 'تم. التفاصيل على الشاشة.',
     'voice.turnFailed': 'لم يكتمل هذا الدور. تجد السبب في المحادثة.',
+    'voice.questionAfter': 'لدى GAIA سؤال بعد هذا.',
+    'voice.questionAfterTimed': 'لدى GAIA سؤال بعد هذا (المتبقي {time}).',
     'voice.question': 'لديّ سؤال، تجده على الشاشة.',
     'voice.stillWaiting': 'ما زلت بانتظار إجابتك، تجد السؤال على الشاشة.',
     'voice.stopped': 'توقف.',

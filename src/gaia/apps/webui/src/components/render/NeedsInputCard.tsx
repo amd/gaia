@@ -124,8 +124,13 @@ export function waitingQuestionId(live: Record<string, LiveQuestion>, sessionId:
     return found;
 }
 
+/** Time left as the card words it: whole minutes until the last one. */
+export function timeLeftText(left: number, t: ReturnType<typeof useT>): string {
+    return spokenDuration(left >= 60_000 ? Math.ceil(left / 60_000) * 60_000 : left, t.bare);
+}
+
 /** "5 min" / "40 s" left on a question with a deadline, ticking while it shows. */
-function useTimeLeft(expiresAt: number | null | undefined): number | null {
+export function useTimeLeft(expiresAt: number | null | undefined): number | null {
     const [now, setNow] = useState(() => Date.now());
     useEffect(() => {
         if (!expiresAt) return;
@@ -296,7 +301,7 @@ export function NeedsInputCard({ data, ownField = false, onDraft, onTyping }: {
             )}
             {left !== null && left > 0 && (
                 <p className="render-needs-input__hint">
-                    {t('question.timeLeft', { time: spokenDuration(left >= 60_000 ? Math.ceil(left / 60_000) * 60_000 : left, t.bare) })}
+                    {t('question.timeLeft', { time: timeLeftText(left, t) })}
                 </p>
             )}
             {state.status === 'error' && (

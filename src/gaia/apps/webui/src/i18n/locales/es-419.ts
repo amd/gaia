@@ -2903,6 +2903,8 @@ const messages: Messages = {
     'voice.englishOnly': 'Por ahora, las respuestas habladas solo están en inglés. GAIA responderá en la pantalla.',
     'voice.missingSpoken': 'Listo. Los detalles están en la pantalla.',
     'voice.turnFailed': 'Este turno no terminó. El chat explica por qué.',
+    'voice.questionAfter': 'GAIA tiene una pregunta después de esto.',
+    'voice.questionAfterTimed': 'GAIA tiene una pregunta después de esto (tiempo restante: {time}).',
     'voice.question': 'Tengo una pregunta. Está en la pantalla.',
     'voice.stillWaiting': 'Sigo esperando tu respuesta. La pregunta está en la pantalla.',
     'voice.stopped': 'Detenido.',

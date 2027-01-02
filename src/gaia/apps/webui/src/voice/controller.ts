@@ -60,6 +60,8 @@ interface Live {
     hearing: boolean;
     /** When the user last said or typed something. */
     lastInput: number;
+    /** A question arrived behind a permission card, and hasn't been said to be on screen. */
+    unannounced: boolean;
     /** Utterances heard while a turn was still running, sent when it ends. */
     pending: string[];
     /** The running turn is being stopped because the user said something new. */
@@ -247,6 +249,20 @@ function say(key: Parameters<ReturnType<typeof getT>>[0]): void {
     else live?.socket?.speak(tEn(key), 'status');
 }
 
+function permissionOpen(sessionId: string | null): boolean {
+    return !!sessionId && !!selectSessionPermissionPrompt(sessionId)(useNotificationStore.getState());
+}
+
+function announce(key: 'voice.askYesNo' | 'voice.question'): void {
+    note(key);
+    say(key);
+}
+
+/** GAIA went on, so a timed-out question's note has been seen. */
+function clearLapsed(): void {
+    if (get().lapsed.length && !permissionOpen(get().sessionId)) set({ lapsed: [] });
+}
+
 function startTurn(text: string): void {
     if (!live) return;
     // A new request never plays under the end of the last answer.
@@ -255,13 +271,14 @@ function startTurn(text: string): void {
     live.spokeThisTurn = false;
     live.answerRow = null;
     live.pieces = [];
-    set({ turnRunning: true, waiting: false, phase: 'thinking', caption: null });
+    set({ turnRunning: true, waiting: false, lapsed: [], phase: 'thinking', caption: null });
     // A turn outlives the screen when voice mode closes mid-answer; it then writes nothing here.
     const mine = live;
     const own = <A extends unknown[]>(fn: (...args: A) => void) => (...args: A) => { if (live === mine) fn(...args); };
     const tap = new VoiceTurnTap({
         spokenPiece: own((piece) => {
             if (!live) return;
+            clearLapsed();
             live.spokenSoFar += piece;
             live.spokeThisTurn = true;
             const shown = collapse(live.spokenSoFar);
@@ -277,6 +294,7 @@ function startTurn(text: string): void {
             if (speaks()) live?.socket?.speakEnd();
         }),
         statusLine: own((line) => {
+            clearLapsed();
             addRow({ kind: 'status', text: line });
             if (!live) return;
             if (speaks() && live.status?.status_updates) live.socket?.speak(line, 'status');
@@ -292,14 +310,19 @@ function startTurn(text: string): void {
             patchRow(row.id, { step, label: toolRowText(step, getT()) });
         }),
         needsYou: own((kind) => {
-            // A permission can be answered out loud; a question card is answered on screen.
-            const key = kind === 'permission' ? 'voice.askYesNo' : 'voice.question';
-            if (kind === 'permission') setAsking(true);
             set({ waiting: true });
-            note(key);
-            say(key);
+            // A permission can be answered out loud; a question card is answered on screen.
+            if (kind === 'permission') {
+                setAsking(true);
+                announce('voice.askYesNo');
+            } else if (live && permissionOpen(get().sessionId)) {
+                live.unannounced = true;
+            } else {
+                clearLapsed();
+                announce('voice.question');
+            }
         }),
-        resumed: own(() => set({ waiting: false })),
+        resumed: own(() => set({ waiting: unanswered(get().sessionId ?? '').length > 0 })),
         toolFinished: own((result, ok, event) => {
             setAsking(false);
             // A setting saved elsewhere is heard in this very reply.
@@ -321,6 +344,7 @@ function startTurn(text: string): void {
         detail: own((detail) => {
             if (!live) return;
             const text = detail.trim();
+            if (text) clearLapsed();
             if (!text) {
                 if (live.answerRow !== null) set((s) => ({ log: s.log.filter((r) => r.id !== live?.answerRow) }));
                 live.answerRow = null;
@@ -344,7 +368,7 @@ function endTurn(outcome: TurnOutcome): void {
     setAsking(false);
     // Settings may have been saved elsewhere during the turn.
     refreshSettings();
-    set({ turnRunning: false, waiting: false });
+    set({ turnRunning: false, waiting: false, lapsed: [] });
     if (outcome.failed) {
         bargeIn();
         const text = outcome.reason ? failureLine(outcome.reason) : getT()('voice.turnFailed');
@@ -655,7 +679,8 @@ function remindIn(me: Live, requestId: string, ms: number): void {
 function remind(me: Live, requestId: string): void {
     const question = useChatStore.getState().liveQuestions[requestId];
     if (live !== me || !question || (question.expiresAt !== null && question.expiresAt - Date.now() < QUIET_MS)) return;
-    const busy = (me.hearing && !me.userPaused) || get().holding || me.asking || me.drafting.has(requestId);
+    const busy = (me.hearing && !me.userPaused) || get().holding || me.asking || me.drafting.has(requestId)
+        || permissionOpen(get().sessionId);
     const wait = busy ? QUIET_MS : me.lastInput + QUIET_MS - Date.now();
     if (wait > 0) {
         remindIn(me, requestId, wait);
@@ -684,16 +709,41 @@ export function questionTyped(requestId: string, hasText: boolean): void {
     else live.drafting.delete(requestId);
 }
 
-/** An answered or expired question ends "Waiting for you", unless something else still waits on the user. */
+/** An answered or expired question, or an answered permission, ends "Waiting for you" when nothing else waits. */
 function watchQuestions(me: Live, sessionId: string): () => void {
+    let blocked = permissionOpen(sessionId);
     timeReminders(me, unanswered(sessionId));
-    return useChatStore.subscribe((state, before) => {
+    const unwatchQuestions = useChatStore.subscribe((state, before) => {
         if (state.liveQuestions === before.liveQuestions && state.questionAnswers === before.questionAnswers) return;
         const open = unanswered(sessionId, state);
         timeReminders(me, open);
-        if (open.length || unanswered(sessionId, before).every((id) => open.includes(id))) return;
-        if (!selectSessionPermissionPrompt(sessionId)(useNotificationStore.getState())) set({ waiting: false });
+        const ended = unanswered(sessionId, before).filter((id) => !open.includes(id));
+        if (!ended.length) return;
+        if (permissionOpen(sessionId)) {
+            const timedOut = ended.filter((id) => !(id in state.questionAnswers)
+                // The card's timer can fire a moment before the deadline.
+                && (before.liveQuestions[id].expiresAt ?? Infinity) - Date.now() < 1000);
+            if (timedOut.length) set((s) => ({ lapsed: [...s.lapsed, ...timedOut] }));
+        } else if (!open.length) {
+            set({ waiting: false });
+        }
     });
+    const unwatchPermissions = useNotificationStore.subscribe(() => {
+        if (permissionOpen(sessionId) === blocked) return;
+        blocked = !blocked;
+        if (blocked) return;
+        setAsking(false);
+        // The reminder gives the returned question a moment first.
+        me.lastInput = Date.now();
+        const open = unanswered(sessionId);
+        set({ waiting: open.length > 0 });
+        if (me.unannounced && open.length) announce('voice.question');
+        me.unannounced = false;
+    });
+    return () => {
+        unwatchQuestions();
+        unwatchPermissions();
+    };
 }
 
 /** Open voice mode on a chat. Call from the click or tap itself: it creates the AudioContext. */
@@ -704,7 +754,7 @@ export function openVoice(sessionId: string, host: VoiceHost, { phone = false } 
     const mic = new MicCapture(ctx, (frame) => live?.socket?.sendAudio(frame));
     live = {
         ctx, mic, player, socket: null, host, status: null, userPaused: false, speechSent: false, pending: [], replacing: false, asking: false, attention: null, playing: false, unwatch: () => {},
-        reminders: new Map(), drafting: new Set(), hearing: false, lastInput: 0,
+        reminders: new Map(), drafting: new Set(), hearing: false, lastInput: 0, unannounced: false,
         pieces: [], spokenSoFar: '', spokeThisTurn: false, answerRow: null, ticker: null, wakeLock: null, phone,
     };
     player.onIdle = () => {

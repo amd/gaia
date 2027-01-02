@@ -5,7 +5,10 @@ import { useEffect, useLayoutEffect, useMemo, useRef, type Dispatch, type SetSta
 import { PermissionPrompt } from '../components/PermissionPrompt';
 import { NeedsInputCard } from '../components/render/NeedsInputCard';
 import { VoiceScreen } from '../components/voice/VoiceScreen';
+import { VoiceWaitingLine } from '../components/voice/VoiceWaitingLine';
 import { useChatStore } from '../stores/chatStore';
+import { selectSessionPermissionPrompt, useNotificationStore } from '../stores/notificationStore';
+import { useVoiceStore } from '../stores/voiceStore';
 import type { RenderCardData } from '../types';
 import { questionTyped } from '../voice/controller';
 
@@ -20,11 +23,15 @@ export function useVoiceQuestions({ sessionId, voiceOpen, phone, cards, setInput
     setInput: Dispatch<SetStateAction<string>>;
     followToEnd: () => void;
 }) {
+    const permissionOpen = useNotificationStore((s) => !!selectSessionPermissionPrompt(sessionId)(s));
+    const lapsed = useVoiceStore((s) => s.lapsed);
     // An open question moves to the voice screen, so there is only ever one card to answer.
     const liveQuestions = useChatStore((s) => s.liveQuestions);
-    const voiceQuestions = useMemo(() => (voiceOpen ? cards.filter((card) => card.render === 'needs_input'
-        && liveQuestions[(card.data as { request_id: string }).request_id]?.sessionId === sessionId) : NO_CARDS),
-    [voiceOpen, cards, liveQuestions, sessionId]);
+    const voiceQuestions = useMemo(() => (voiceOpen ? cards.filter((card) => {
+        if (card.render !== 'needs_input') return false;
+        const id = (card.data as { request_id: string }).request_id;
+        return liveQuestions[id]?.sessionId === sessionId || lapsed.includes(id);
+    }) : NO_CARDS), [voiceOpen, cards, liveQuestions, lapsed, sessionId]);
     const chatCards = useMemo(() => (voiceQuestions.length ? cards.filter((card) => !voiceQuestions.includes(card)) : cards),
         [cards, voiceQuestions]);
 
@@ -52,14 +59,21 @@ export function useVoiceQuestions({ sessionId, voiceOpen, phone, cards, setInput
             prompt={(
                 <>
                     <PermissionPrompt sessionId={sessionId} />
+                    {permissionOpen && <VoiceWaitingLine sessionId={sessionId} />}
                     {voiceQuestions.map((card) => (
-                        <NeedsInputCard
+                        // Behind a permission card it stays mounted, keeping its text, but out of reach.
+                        <div
                             key={(card.data as { request_id: string }).request_id}
-                            data={card.data}
-                            ownField
-                            onDraft={(text) => voiceDrafts.current.set((card.data as { request_id: string }).request_id, text)}
-                            onTyping={(hasText) => questionTyped((card.data as { request_id: string }).request_id, hasText)}
-                        />
+                            className={`vs-held${permissionOpen ? ' is-aside' : ''}`}
+                            inert={permissionOpen}
+                        >
+                            <NeedsInputCard
+                                data={card.data}
+                                ownField
+                                onDraft={(text) => voiceDrafts.current.set((card.data as { request_id: string }).request_id, text)}
+                                onTyping={(hasText) => questionTyped((card.data as { request_id: string }).request_id, hasText)}
+                            />
+                        </div>
                     ))}
                 </>
             )}

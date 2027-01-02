@@ -415,7 +415,8 @@ describe('voice mode: the state after a question is answered', () => {
         act(() => streams[0].callbacks.onAgentEvent(
             { type: 'permission_request', confirm_id: 'c1', tool: 'run_python', args: {} } as unknown as StreamEvent,
         ));
-        await pick();
+        // Answered from somewhere else: this screen's card is held behind the permission.
+        act(() => { useChatStore.getState().recordAnswer('req-1', 'Garden list'); useChatStore.getState().closeQuestion('req-1'); });
         expect(state()).toHaveTextContent('Waiting for you');
     });
 
@@ -438,7 +439,7 @@ describe('voice mode: the state after a question is answered', () => {
         act(() => streams[0].callbacks.onAgentEvent(
             { type: 'permission_request', confirm_id: 'c1', tool: 'run_python', args: {} } as unknown as StreamEvent,
         ));
-        await waitFor(() => expect(voiceCards()).toHaveLength(0));
+        await waitFor(() => expect(voice().queryByRole('button', { name: 'Garden list' })).toBeNull());
         expect(state()).toHaveTextContent('Waiting for you');
     });
 });
@@ -496,5 +497,168 @@ describe('voice mode: the question stays in view in the chat', () => {
         act(() => useChatStore.getState().closeQuestion('req-1'));
         await settle();
         expect(scroll()).not.toHaveBeenCalled();
+    });
+});
+
+describe('voice mode: a permission card is shown on its own', () => {
+    const NEXT = 'GAIA has a question after this';
+    const QUESTION_LINE = "I have a question. It's on screen.";
+    const STILL = "I'm still waiting for your answer. It's on screen.";
+    const held = () => document.querySelector('.voice-screen .vs-held') as HTMLElement;
+    const field = () => document.querySelector('.voice-screen .render-needs-input__free-text-input') as HTMLInputElement;
+    const noted = (line: string) => useVoiceStore.getState().log.filter((r) => r.text === line).length;
+    const heard = () => document.querySelector('.vs-heard')?.textContent ?? '';
+    const shownLine = () => document.querySelector('.vs-after-line')?.textContent ?? '';
+    const event = (data: object) => act(() => streams[0].callbacks.onAgentEvent(data as unknown as StreamEvent));
+    const permission = () => event({ type: 'permission_request', confirm_id: 'c1', tool: 'run_python', args: {} });
+    const allow = () => event({ type: 'permission_resolved', confirm_id: 'c1', approved: true });
+    const pick = () => act(async () => { fireEvent.click(voice().getByRole('button', { name: 'Garden list' })); });
+    const state = () => document.querySelector('.voice-screen .vs-state');
+
+    beforeEach(() => {
+        useChatStore.setState({ liveQuestions: {}, questionAnswers: {} });
+        useNotificationStore.setState({ notifications: [] });
+        mockedApi.respondToInput.mockResolvedValue({ status: 'ok', request_id: 'req-1' });
+    });
+    afterEach(() => { vi.useRealTimers(); });
+
+    it('sets an open question aside, and returns it with its typed text', async () => {
+        await askDuringVoiceTurn();
+        fireEvent.change(field(), { target: { value: 'the shed li' } });
+        permission();
+        expect(held()).toHaveAttribute('inert');
+        expect(held()).toHaveClass('is-aside');
+        allow();
+        expect(held()).not.toHaveAttribute('inert');
+        expect(held()).not.toHaveClass('is-aside');
+        expect(field()).toHaveValue('the shed li');
+        expect(state()).toHaveTextContent('Waiting for you');
+    });
+
+    it('returns an answer that is still being sent as it was', async () => {
+        mockedApi.respondToInput.mockReturnValue(new Promise(() => {}));
+        await askDuringVoiceTurn();
+        await pick();
+        permission();
+        allow();
+        expect(voice().getByRole('button', { name: 'Garden list' })).toBeDisabled();
+    });
+
+    it('holds a question that arrives during a permission, and announces it only when it appears', async () => {
+        await openVoiceMode();
+        serve({ type: 'final', text: FIRST });
+        await waitFor(() => expect(sent()).toEqual([FIRST]));
+        permission();
+        ask();
+        expect(held()).toHaveAttribute('inert');
+        expect(noted(QUESTION_LINE)).toBe(0);
+        allow();
+        expect(held()).not.toHaveAttribute('inert');
+        expect(noted(QUESTION_LINE)).toBe(1);
+    });
+
+    it.each([
+        ['answered', () => { useChatStore.getState().recordAnswer('req-1', 'Garden list'); useChatStore.getState().closeQuestion('req-1'); }],
+        ['withdrawn', () => useChatStore.getState().closeSessionQuestions(SESSION.id)],
+    ])('does not bring back a question %s while it waited', async (_, end) => {
+        await openVoiceMode();
+        serve({ type: 'final', text: FIRST });
+        await waitFor(() => expect(sent()).toEqual([FIRST]));
+        permission();
+        ask();
+        act(() => end());
+        allow();
+        expect(voiceCards()).toHaveLength(0);
+        expect(noted(QUESTION_LINE)).toBe(0);
+    });
+
+    it.each([
+        ['GAIA says something next', () => act(() => streams[0].callbacks.onChunk({ type: 'chunk', content: '<spoken>Moving on.</spoken>' } as StreamEvent))],
+        ['the turn ends', () => finish(0)],
+    ])('shows the timed-out note after the permission, until %s', async (_, next) => {
+        await askDuringVoiceTurn({ timeout_seconds: 0.05 });
+        permission();
+        await waitFor(() => expect(useVoiceStore.getState().lapsed).toEqual(['req-1']));
+        expect(held()).toHaveAttribute('inert');
+        allow();
+        expect(held()).not.toHaveAttribute('inert');
+        expect(held()).toHaveTextContent('no longer waiting for an answer');
+        expect(held().querySelector('button, input')).toBeNull();
+        expect(state()).not.toHaveTextContent('Waiting for you');
+        await next();
+        await waitFor(() => expect(voiceCards()).toHaveLength(0));
+    });
+
+    it('shows the note for a question that arrived and timed out behind a permission', async () => {
+        await openVoiceMode();
+        serve({ type: 'final', text: FIRST });
+        await waitFor(() => expect(sent()).toEqual([FIRST]));
+        permission();
+        ask({ timeout_seconds: 0.05 });
+        await waitFor(() => expect(useChatStore.getState().liveQuestions).toEqual({}));
+        allow();
+        expect(held()).toHaveTextContent('no longer waiting for an answer');
+    });
+
+    it('sends what is said to the permission only, never to the question', async () => {
+        await askDuringVoiceTurn();
+        permission();
+        serve({ type: 'final', text: 'Garden list' });
+        serve({ type: 'final', text: 'yes' });
+        await act(async () => {});
+        expect(mockedApi.respondToInput).not.toHaveBeenCalled();
+    });
+
+    it('takes focus off the question, and gives none back', async () => {
+        await askDuringVoiceTurn();
+        field().focus();
+        permission();
+        expect(document.activeElement).toBe(document.querySelector('.voice-screen .perm-card'));
+        const stop = voice().getByRole('button', { name: 'Stop' });
+        allow();
+        stop.focus();
+        expect(document.activeElement).toBe(stop);
+    });
+
+    it('says a question comes next, with its time left, while it waits', async () => {
+        await askDuringVoiceTurn({ timeout_seconds: 300 });
+        expect(document.querySelector('.vs-after')).toBeNull();
+        vi.useFakeTimers();
+        permission();
+        ask({ timeout_seconds: 300 });
+        expect(shownLine()).toBe(`${NEXT} (5 min left).`);
+        const first = heard();
+        expect(first).toContain(NEXT);
+        await act(() => vi.advanceTimersByTimeAsync(100_000));
+        expect(shownLine()).toBe(`${NEXT} (4 min left).`);
+        expect(heard()).toBe(first);
+        act(() => useChatStore.getState().closeQuestion('req-1'));
+        expect(shownLine()).toBe('');
+        allow();
+        expect(document.querySelector('.vs-after')).toBeNull();
+    });
+
+    it('leaves the time out for a question with no limit', async () => {
+        await askDuringVoiceTurn();
+        permission();
+        expect(shownLine()).toBe(`${NEXT}.`);
+    });
+
+    it('never reminds during a permission, waits 20 seconds after it, and reminds once', async () => {
+        await openVoiceMode();
+        serve({ type: 'final', text: FIRST });
+        await waitFor(() => expect(sent()).toEqual([FIRST]));
+        vi.useFakeTimers();
+        ask({ request_id: 'req-behind', timeout_seconds: 600 });
+        permission();
+        await act(() => vi.advanceTimersByTimeAsync(200_000));
+        expect(noted(STILL)).toBe(0);
+        allow();
+        await act(() => vi.advanceTimersByTimeAsync(19_000));
+        expect(noted(STILL)).toBe(0);
+        await act(() => vi.advanceTimersByTimeAsync(21_000));
+        expect(noted(STILL)).toBe(1);
+        await act(() => vi.advanceTimersByTimeAsync(200_000));
+        expect(noted(STILL)).toBe(1);
     });
 });
