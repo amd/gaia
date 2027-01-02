@@ -442,7 +442,7 @@ describe('voice mode turn loop', () => {
         serve({ type: 'ready', speech: true });
         serve({ type: 'final', text: 'book it' });
         tap!.agentEvent({ type: 'needs_input', request_id: 'q1' } as StreamEvent);
-        expect(socket().speak).toHaveBeenCalledWith("I have a question. It's on screen.", 'status');
+        expect(socket().speak).toHaveBeenCalledWith("I have a question for you on screen.", 'status');
         expect(socket().speakQuestion).not.toHaveBeenCalled();
         expect(socket().expect).not.toHaveBeenCalled();
     });
@@ -506,7 +506,7 @@ describe('voice mode turn loop', () => {
         serve({ type: 'final', text: "Don't respond, we're talking to each other, okay?" });
         expect(h.sendTurn).not.toHaveBeenCalled();
         expect(state().standby).toBe(true);
-        expect(socket().speak).toHaveBeenLastCalledWith("Okay. Say 'Hey GAIA' when you want me.", 'status');
+        expect(socket().speak).toHaveBeenLastCalledWith("Okay, say 'Hey GAIA' when you want me.", 'status');
         serve({ type: 'final', text: 'I see the vision, this is impressive.' });
         serve({ type: 'final', text: 'Thank you.' });
         expect(h.sendTurn).not.toHaveBeenCalled();
@@ -751,7 +751,7 @@ describe('voice mode failures', () => {
 });
 
 describe('voice mode: a question left unanswered', () => {
-    const LINE = "I'm still waiting for your answer. It's on screen.";
+    const LINE = "I'm still waiting for your answer on screen.";
     let next = 0;
     let id = '';
     const said = () => socket().speak.mock.calls.filter(([text]: string[]) => text === LINE).length;

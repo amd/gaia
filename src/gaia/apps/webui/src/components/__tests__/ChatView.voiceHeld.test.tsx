@@ -362,7 +362,7 @@ describe('voice mode: typing on the card holds the reminder back', () => {
     });
     afterEach(() => { vi.useRealTimers(); });
 
-    const LINE = "I'm still waiting for your answer. It's on screen.";
+    const LINE = "I'm still waiting for your answer on screen.";
 
     it.each([
         ['a text', {}, 'textbox'],
@@ -502,8 +502,8 @@ describe('voice mode: the question stays in view in the chat', () => {
 
 describe('voice mode: a permission card is shown on its own', () => {
     const NEXT = 'GAIA has a question after this';
-    const QUESTION_LINE = "I have a question. It's on screen.";
-    const STILL = "I'm still waiting for your answer. It's on screen.";
+    const QUESTION_LINE = "I have a question for you on screen.";
+    const STILL = "I'm still waiting for your answer on screen.";
     const held = () => document.querySelector('.voice-screen .vs-held') as HTMLElement;
     const field = () => document.querySelector('.voice-screen .render-needs-input__free-text-input') as HTMLInputElement;
     const noted = (line: string) => useVoiceStore.getState().log.filter((r) => r.text === line).length;
