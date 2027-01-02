@@ -12,10 +12,15 @@ from unittest.mock import patch
 import pytest
 from PIL import Image
 
-from gaia.llm.lemonade_client import entry_ctx_size, resolve_ctx_size
+from gaia.llm.lemonade_client import (
+    PIN_UNLOAD_SETTLE_DEADLINE_S,
+    entry_ctx_size,
+    resolve_ctx_size,
+)
 from gaia.llm.vlm_client import VLMClient
 
 
+@pytest.mark.real_free_memory
 @pytest.mark.usefixtures("require_lemonade")
 def test_a_cold_extraction_loads_the_model_once():
     vlm = VLMClient()
@@ -25,6 +30,10 @@ def test_a_cold_extraction_loads_the_model_once():
     if lemonade.cloud_model_provider(vlm.vlm_model):
         pytest.skip(f"{vlm.vlm_model} is a cloud model, so nothing loads here")
     lemonade.unload_model(vlm.vlm_model, ignore_if_not_loaded=True)
+    # /unload is asynchronous: a model still listed would skip the load below.
+    lemonade._wait_model_state(
+        vlm.vlm_model, present=False, deadline_s=PIN_UNLOAD_SETTLE_DEADLINE_S
+    )
 
     png = io.BytesIO()
     Image.new("RGB", (64, 64), "white").save(png, format="PNG")
