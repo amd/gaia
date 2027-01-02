@@ -38,6 +38,11 @@ DECLINES = [
     "Don't remember my phone number, it's 555-1234",
     "remember my phone is 555-1234 please don't store it in memory",
     "My phone is 555-1234, no need to save it",
+    "Don't save my phone number 555-1234.",
+    "Never remember my phone number, it's 555-1234",
+    "My phone is 555-1234. Never save that.",
+    "My phone number is 555-1234. Don't save my phone number.",
+    "My phone number is 555-1234, never save my phone number",
 ]
 
 REQUESTS = [
@@ -54,8 +59,9 @@ REQUESTS = [
 
 @pytest.mark.parametrize("text", DECLINES)
 def test_a_decline_names_the_detail_and_is_not_a_request(text):
-    (clause,) = declined_details(text)
-    assert "555-1234" in clause or "phone" in clause
+    clauses = declined_details(text)
+    assert clauses
+    assert all("555-1234" in clause or "phone" in clause for clause in clauses)
     assert not asks_to_keep_in_memory(text)
 
 
@@ -72,6 +78,11 @@ def test_an_ordinary_request_declines_nothing(text):
         "Remember my kids don't keep them",  # a statement, not an instruction
         "Remember to leave it out for the dog",
         'Reply to this email: "Please leave it out."',
+        "I can never remember my locker code",
+        "Don't save the file",
+        "Don't save my changes",
+        "Don't save that draft",
+        "Never save my code to that repo",
     ],
 )
 def test_statements_and_quotes_are_not_declines(text):

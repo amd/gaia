@@ -21,6 +21,7 @@ import platform
 import re
 from collections import Counter
 from datetime import datetime, timedelta
+from io import StringIO
 from pathlib import Path, PureWindowsPath
 from typing import Any, Dict, List, Optional
 
@@ -136,7 +137,8 @@ def _read_delimited_rows(
     are given. Numbers that look like years (``Region,2024,2025``)
     keep the header, with a note that it may be data.
     """
-    lines = content.splitlines()
+    # Let csv distinguish record endings from line breaks inside quoted cells.
+    lines = StringIO(content, newline="")
     first_rows = list(itertools.islice(csv.reader(lines, delimiter=delimiter), 2))
     if not first_rows:
         return [], [], None
@@ -182,6 +184,7 @@ def _read_delimited_rows(
                     f"First row: {first_row_preview}."
                 )
 
+    lines.seek(0)
     reader = csv.DictReader(lines, fieldnames=fieldnames, delimiter=delimiter)
     names = list(reader.fieldnames or [])
     columns, repeats_note = _number_repeats(names)
@@ -2731,10 +2734,12 @@ def _per_group_totals(
     return totals, left_out
 
 
+# Allow dots and horizontal spaces, excluding the line breaks recognized by splitlines().
+_GROUPED_INTEGER = r"\d{1,3}(?:(?:\.|[^\S\r\n\v\f\x1c-\x1e\x85\u2028\u2029])\d{3})+"
 #: Only a decimal comma explains these: "12,50", "1.234,50", "1.234.567".
 #: Four groups of up to 255 are an IP address, not thousands.
 _COMMA_DECIMAL_RE = re.compile(
-    r"\d{1,3}(?:[.\s]\d{3})+,\d+"
+    rf"{_GROUPED_INTEGER},\d+"
     r"|(?!(?:[0-2]?\d?\d\.){3}[0-2]?\d?\d$)\d{1,3}(?:\.\d{3}){2,}"
     r"|0+,\d+|\d*,\d{1,2}|\d*,\d{4,}|\d{4,},\d+"
 )
@@ -2749,9 +2754,12 @@ _POINT_DECIMAL_RE = re.compile(
 #: "12,5" is a decimal comma, or a slip in a column of "45,000" thousands.
 _WEAK_COMMA_DECIMAL_RE = re.compile(r"[1-9]\d{0,2},(?:\d{1,2}|\d{4,})")
 _COMMA_THOUSANDS_RE = re.compile(r"\d{1,3},\d{3}")
+#: "0,750" can't be thousands, so "1,250" beside it needn't be either. "0,75"
+#: says nothing about cells with three digits after the comma.
+_ZERO_LED_COMMA_RE = re.compile(r"0+,\d{3}")
 #: "1.234" is 1.234 with a decimal point and 1234 with a decimal comma.
 _EITHER_DECIMAL_RE = re.compile(r"[1-9]\d{0,2}\.\d{3}")
-_COMMA_NUMBER_RE = re.compile(r"(?:\d{1,3}(?:[.\s]\d{3})+|\d*)(?:,\d+)?")
+_COMMA_NUMBER_RE = re.compile(rf"(?:{_GROUPED_INTEGER}|\d*)(?:,\d+)?")
 
 
 def _without_currency(val) -> str:
@@ -2763,28 +2771,36 @@ def _unsigned(text: str) -> str:
 
 
 def _decimal_style(values: list) -> Optional[str]:
-    """How a column writes decimals: "comma", "point", "mixed" or "unclear".
+    """How a column writes decimals, or None when no cell depends on it.
 
-    "unclear" means "1.234" and nothing that settles it. None means no cell
-    depends on the style. Workbook numbers are not text, so they say nothing.
+    "comma" and "point" hold for the whole column. In a mixed column each cell
+    that proves a style keeps it, and the majority decides the ones that fit
+    both: "mostly comma", or "mixed" (a decimal point, also in a tie). "45,000"
+    counts for the decimal point unless a cell like "0,750" is there.
+    "unclear" means "1.234" and nothing that settles it. Workbook numbers are
+    not text, so they say nothing.
     """
-    comma = proven_comma = point = thousands = either = False
+    comma = point = thousands = 0
+    proven_comma = zero_led = either = False
     for val in values:
         if not isinstance(val, str) or not ("," in val or "." in val):
             continue
         digits = _unsigned(_without_currency(val))
         if _COMMA_DECIMAL_RE.fullmatch(digits):
-            comma = True
+            comma += 1
             if not _WEAK_COMMA_DECIMAL_RE.fullmatch(digits):
                 proven_comma = True
+            if _ZERO_LED_COMMA_RE.fullmatch(digits):
+                zero_led = True
         elif _POINT_DECIMAL_RE.fullmatch(digits):
-            point = True
+            point += 1
         elif _COMMA_THOUSANDS_RE.fullmatch(digits):
-            thousands = True
+            thousands += 1
         elif _EITHER_DECIMAL_RE.fullmatch(digits):
             either = True
     if comma and (point or (thousands and not proven_comma)):
-        return "mixed"
+        against = point if zero_led else point + thousands
+        return "mostly comma" if comma > against else "mixed"
     if comma:
         return "comma"
     if point:
@@ -2802,6 +2818,12 @@ def _decimal_note(styles: Dict[str, Optional[str]]) -> Optional[str]:
             "mixed decimal commas and decimal points. Each cell was read by its own "
             "style, and ones that fit both ('1.234', '1,234') with a decimal point. "
             "Tell the user to check them",
+        ),
+        (
+            "mostly comma",
+            "mixed decimal commas and decimal points, mostly commas. Each cell was "
+            "read by its own style, and ones that fit both ('1.234', '1,234') with a "
+            "decimal comma. Tell the user to check them",
         ),
         (
             "unclear",
@@ -3371,7 +3393,11 @@ def analyze_tabular_file(
     decimal_styles = {
         col: _decimal_style([row.get(col) for row in rows]) for col in all_columns
     }
-    decimal_comma = {col for col, style in decimal_styles.items() if style == "comma"}
+    decimal_comma = {
+        col
+        for col, style in decimal_styles.items()
+        if style in ("comma", "mostly comma")
+    }
     all_rows = rows
 
     def _number(row: Dict[str, Any], col: str) -> Optional[float]:
