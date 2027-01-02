@@ -335,6 +335,10 @@ describe('voice mode: an answer left half-typed on the card', () => {
         act(() => closeVoice());
         await act(async () => { fail(new Error('offline')); });
         expect(box().value).toBe('');
+        // The card that sent it is gone, so nothing is kept for a later close either.
+        reopen();
+        act(() => closeVoice());
+        expect(box().value).toBe('');
     });
 
     it('stays out of the box when the question belongs to another chat', async () => {
