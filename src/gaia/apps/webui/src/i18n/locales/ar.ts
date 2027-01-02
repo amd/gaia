@@ -2948,6 +2948,7 @@ const messages: Messages = {
     'voice.missingSpoken': 'تم. التفاصيل على الشاشة.',
     'voice.turnFailed': 'لم يكتمل هذا الدور. تجد السبب في المحادثة.',
     'voice.question': 'لديّ سؤال، تجده على الشاشة.',
+    'voice.stillWaiting': 'ما زلت بانتظار إجابتك، تجد السؤال على الشاشة.',
     'voice.stopped': 'توقف.',
     'voice.quick.open': "إعدادات الصوت",
     'voice.quick.volume': "مستوى الصوت",

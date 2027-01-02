@@ -2950,6 +2950,7 @@ export const enMessages = {
     'voice.missingSpoken': 'Done. The details are on screen.',
     'voice.turnFailed': "This turn didn't finish. The chat says why.",
     'voice.question': "I have a question. It's on screen.",
+    'voice.stillWaiting': "I'm still waiting for your answer. It's on screen.",
     'voice.stopped': 'Stopped.',
     'voice.quick.open': "Voice settings",
     'voice.quick.volume': "Volume",

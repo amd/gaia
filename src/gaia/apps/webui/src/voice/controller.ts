@@ -52,6 +52,14 @@ interface Live {
     speechSent: boolean;
     /** Stops watching the chat's questions. */
     unwatch: () => void;
+    /** The "still waiting" timer of each open question. */
+    reminders: Map<string, ReturnType<typeof setTimeout>>;
+    /** Questions with text in their card's field. */
+    drafting: Set<string>;
+    /** The server hears speech right now. */
+    hearing: boolean;
+    /** When the user last said or typed something. */
+    lastInput: number;
     /** Utterances heard while a turn was still running, sent when it ends. */
     pending: string[];
     /** The running turn is being stopped because the user said something new. */
@@ -72,6 +80,12 @@ interface Live {
     phone: boolean;
 }
 
+
+const REMIND_MS = 60_000;
+/** Quiet needed before a reminder, and the least wait a question must have left. */
+const QUIET_MS = 20_000;
+/** Each question is reminded of once, also across reopening voice mode. */
+const reminded = new Set<string>();
 
 let live: Live | null = null;
 let rowId = 0;
@@ -360,6 +374,9 @@ function endTurn(outcome: TurnOutcome): void {
 
 function onEvent(event: ServerEvent): void {
     if (!live) return;
+    if (event.type === 'speech_started') live.hearing = true;
+    else if (['speech_stopped', 'ignored', 'recovering', 'final'].includes(event.type)) live.hearing = false;
+    if (['partial', 'holding', 'final'].includes(event.type)) live.lastInput = Date.now();
     switch (event.type) {
         case 'ready':
             set({ phase: resting() });
@@ -630,11 +647,50 @@ function unanswered(sessionId: string, state = useChatStore.getState()): string[
         .map(([id]) => id);
 }
 
+function remindIn(me: Live, requestId: string, ms: number): void {
+    me.reminders.set(requestId, setTimeout(() => remind(me, requestId), ms));
+}
+
+/** Say once that a question still waits, unless the user is busy or it is about to run out. */
+function remind(me: Live, requestId: string): void {
+    const question = useChatStore.getState().liveQuestions[requestId];
+    if (live !== me || !question || (question.expiresAt !== null && question.expiresAt - Date.now() < QUIET_MS)) return;
+    const busy = (me.hearing && !me.userPaused) || get().holding || me.asking || me.drafting.has(requestId);
+    const wait = busy ? QUIET_MS : me.lastInput + QUIET_MS - Date.now();
+    if (wait > 0) {
+        remindIn(me, requestId, wait);
+        return;
+    }
+    reminded.add(requestId);
+    note('voice.stillWaiting');
+    say('voice.stillWaiting');
+}
+
+/** Start a reminder timer for each newly open question, and drop those of ended ones. */
+function timeReminders(me: Live, open: string[]): void {
+    for (const [id, timer] of me.reminders) {
+        if (open.includes(id)) continue;
+        clearTimeout(timer);
+        me.reminders.delete(id);
+    }
+    for (const id of open) if (!me.reminders.has(id) && !reminded.has(id)) remindIn(me, id, REMIND_MS);
+}
+
+/** The card's field on the voice screen changed; only whether it holds text is kept. */
+export function questionTyped(requestId: string, hasText: boolean): void {
+    if (!live) return;
+    live.lastInput = Date.now();
+    if (hasText) live.drafting.add(requestId);
+    else live.drafting.delete(requestId);
+}
+
 /** An answered or expired question ends "Waiting for you", unless something else still waits on the user. */
-function watchQuestions(sessionId: string): () => void {
+function watchQuestions(me: Live, sessionId: string): () => void {
+    timeReminders(me, unanswered(sessionId));
     return useChatStore.subscribe((state, before) => {
         if (state.liveQuestions === before.liveQuestions && state.questionAnswers === before.questionAnswers) return;
         const open = unanswered(sessionId, state);
+        timeReminders(me, open);
         if (open.length || unanswered(sessionId, before).every((id) => open.includes(id))) return;
         if (!selectSessionPermissionPrompt(sessionId)(useNotificationStore.getState())) set({ waiting: false });
     });
@@ -648,6 +704,7 @@ export function openVoice(sessionId: string, host: VoiceHost, { phone = false } 
     const mic = new MicCapture(ctx, (frame) => live?.socket?.sendAudio(frame));
     live = {
         ctx, mic, player, socket: null, host, status: null, userPaused: false, speechSent: false, pending: [], replacing: false, asking: false, attention: null, playing: false, unwatch: () => {},
+        reminders: new Map(), drafting: new Set(), hearing: false, lastInput: 0,
         pieces: [], spokenSoFar: '', spokeThisTurn: false, answerRow: null, ticker: null, wakeLock: null, phone,
     };
     player.onIdle = () => {
@@ -655,7 +712,7 @@ export function openVoice(sessionId: string, host: VoiceHost, { phone = false } 
         finishSpeakingIfDone();
     };
     set({ ...VOICE_IDLE, open: true, sessionId });
-    live.unwatch = watchQuestions(sessionId);
+    live.unwatch = watchQuestions(live, sessionId);
     document.addEventListener('visibilitychange', onVisibility);
     if (phone) void holdWakeLock();
     void connect();
@@ -669,6 +726,7 @@ export function closeVoice(): void {
     const me = live;
     live = null;
     me.unwatch();
+    me.reminders.forEach(clearTimeout);
     stopTickerFor(me);
     me.socket?.close();
     me.mic.stop();

@@ -99,6 +99,7 @@ import { getT, useT } from '../i18n/useT';
 import { STOP_GRACE_MS } from '../utils/turnEnding.core';
 import { withVoiceTap, type VoiceTurnTap } from '../voice/turnTap';
 import { useVoiceMode } from '../hooks/useVoiceMode';
+import { questionTyped } from '../voice/controller';
 import { useTurnTiming } from '../hooks/useTurnTiming';
 import { VoiceScreen } from './voice/VoiceScreen';
 import { describeFailedTurn } from '../utils/failedTurn';
@@ -2212,6 +2213,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                                     data={card.data}
                                     ownField
                                     onDraft={(text) => voiceDrafts.current.set((card.data as { request_id: string }).request_id, text)}
+                                    onTyping={(hasText) => questionTyped((card.data as { request_id: string }).request_id, hasText)}
                                 />
                             ))}
                         </>

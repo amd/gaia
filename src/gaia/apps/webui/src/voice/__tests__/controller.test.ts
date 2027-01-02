@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { spokenApproval } from '../conversationRules.core';
 import { getT } from '../../i18n/useT';
 import type { VoiceStatus } from '../../services/voiceApi';
+import { useChatStore } from '../../stores/chatStore';
 import { useVoiceStore } from '../../stores/voiceStore';
 import type { StreamEvent } from '../../types';
 import type { ServerEvent } from '../protocol';
@@ -72,7 +73,7 @@ vi.mock('../../services/voiceApi', () => ({
     updateVoiceSettings: vi.fn(async (change: object) => { saved.value = { ...saved.value, ...change }; return saved.value; }),
 }));
 
-import { afterName, afterStopWord, asksForQuiet, closeVoice, FOLLOW_UP_MS, imageIn, toggleMute, openVoice, primaryAction, type VoiceHost } from '../controller';
+import { afterName, afterStopWord, asksForQuiet, closeVoice, FOLLOW_UP_MS, imageIn, toggleMute, openVoice, primaryAction, questionTyped, type VoiceHost } from '../controller';
 
 const state = () => useVoiceStore.getState();
 const socket = () => fx.sockets[fx.sockets.length - 1];
@@ -746,5 +747,146 @@ describe('voice mode failures', () => {
         (socket().handlers as { onFailure: (f: unknown) => void }).onFailure({ code: 'session_lost', detail: 'closed with code 1006' });
         expect(state().error?.code).toBe('session_lost');
         expect(fx.mics[fx.mics.length - 1].stop).toHaveBeenCalled();
+    });
+});
+
+describe('voice mode: a question left unanswered', () => {
+    const LINE = "I'm still waiting for your answer. It's on screen.";
+    let next = 0;
+    let id = '';
+    const said = () => socket().speak.mock.calls.filter(([text]: string[]) => text === LINE).length;
+    const noted = () => state().log.filter((r) => r.text === LINE).length;
+    const wait = (seconds: number) => vi.advanceTimersByTimeAsync(seconds * 1000);
+    const ask = (timeout: number | null = 300, sessionId = 's1') => {
+        id = `remind-${++next}`;
+        useChatStore.getState().openQuestion(id, sessionId, timeout);
+    };
+    const start = async (s: VoiceStatus = READY) => {
+        await open(host(), s);
+        serve({ type: 'ready', speech: true });
+        vi.useFakeTimers();
+    };
+
+    beforeEach(() => useChatStore.setState({ liveQuestions: {}, questionAnswers: {} }));
+    afterEach(() => { vi.useRealTimers(); });
+
+    it('says so once after 60 seconds, with its line in what GAIA did', async () => {
+        await start();
+        ask();
+        await wait(59);
+        expect(said()).toBe(0);
+        await wait(1);
+        expect(said()).toBe(1);
+        expect(noted()).toBe(1);
+        await wait(200);
+        expect(said()).toBe(1);
+    });
+
+    it('counts a question already open when voice mode opens, and never repeats it after reopening', async () => {
+        const reopen = async () => {
+            status.value = READY;
+            openVoice('s1', host());
+            await wait(1);
+            serve({ type: 'ready', speech: true });
+        };
+        vi.useFakeTimers();
+        ask();
+        await reopen();
+        await wait(60);
+        expect(said()).toBe(1);
+        closeVoice();
+        await reopen();
+        await wait(120);
+        expect(said()).toBe(0);
+    });
+
+    it('captions it where there is no voice', async () => {
+        await start({ ...READY, speaks: false });
+        ask();
+        await wait(60);
+        expect(said()).toBe(0);
+        expect(state().caption).toMatchObject({ text: LINE });
+        expect(noted()).toBe(1);
+    });
+
+    it.each([
+        ['with under 20 seconds of its wait left', () => {}, 75],
+        ['once answered', () => useChatStore.getState().recordAnswer(id, 'Garden'), 300],
+        ['once expired', () => useChatStore.getState().closeQuestion(id), 300],
+        ['once its turn is stopped', () => useChatStore.getState().closeSessionQuestions('s1'), 300],
+        ['once voice mode is closed', () => closeVoice(), 300],
+    ])('says nothing %s', async (_, end, timeout) => {
+        await start();
+        ask(timeout);
+        await wait(30);
+        end();
+        await wait(300);
+        expect(said()).toBe(0);
+        expect(noted()).toBe(0);
+    });
+
+    it('says nothing about a question of another chat, or for a permission', async () => {
+        await start();
+        ask(300, 's2');
+        serve({ type: 'final', text: 'hello' });
+        tap!.agentEvent({ type: 'permission_request', confirm_id: 'c1', tool: 'run_python' } as StreamEvent);
+        await wait(200);
+        expect(said()).toBe(0);
+    });
+
+    it('holds it while a yes or no is being asked', async () => {
+        await start();
+        ask();
+        serve({ type: 'final', text: 'hello' });
+        tap!.agentEvent({ type: 'permission_request', confirm_id: 'c1', tool: 'run_python' } as StreamEvent);
+        await wait(200);
+        expect(said()).toBe(0);
+    });
+
+    it('waits while the person speaks, until 20 seconds after their last word', async () => {
+        await start();
+        ask();
+        await wait(55);
+        serve({ type: 'speech_started' });
+        await wait(30);
+        expect(said()).toBe(0);
+        serve({ type: 'speech_stopped' });
+        serve({ type: 'final', text: 'mm-hm' });
+        await wait(19);
+        expect(said()).toBe(0);
+        await wait(20);
+        expect(said()).toBe(1);
+    });
+
+    it('waits 20 seconds after the last key', async () => {
+        await start();
+        ask();
+        await wait(50);
+        questionTyped(id, false);
+        await wait(19);
+        expect(said()).toBe(0);
+        await wait(1);
+        expect(said()).toBe(1);
+    });
+
+    it('says nothing while text is in the field', async () => {
+        await start();
+        ask();
+        questionTyped(id, true);
+        await wait(150);
+        expect(said()).toBe(0);
+        questionTyped(id, false);
+        await wait(40);
+        expect(said()).toBe(1);
+    });
+
+    it('does not happen when the person is busy until the wait is nearly over', async () => {
+        await start();
+        ask(100);
+        questionTyped(id, true);
+        await wait(85);
+        questionTyped(id, false);
+        await wait(100);
+        expect(said()).toBe(0);
     });
 });

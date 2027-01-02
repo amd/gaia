@@ -2642,6 +2642,7 @@ const messages: Messages = {
     'voice.missingSpoken': 'Erledigt. Die Details stehen auf dem Bildschirm.',
     'voice.turnFailed': 'Dieser Durchgang wurde nicht abgeschlossen. Der Chat sagt, warum.',
     'voice.question': 'Ich habe eine Frage. Sie steht auf dem Bildschirm.',
+    'voice.stillWaiting': 'Ich warte noch auf deine Antwort. Die Frage steht auf dem Bildschirm.',
     'voice.stopped': 'Gestoppt.',
     'voice.quick.open': 'Spracheinstellungen',
     'voice.quick.volume': 'Lautstärke',

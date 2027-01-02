@@ -137,9 +137,15 @@ function useTimeLeft(expiresAt: number | null | undefined): number | null {
 
 /**
  * `ownField`: free text gets its own field, where no message box is in reach.
- * `onDraft` hears what is typed there, never a hidden answer.
+ * `onDraft` hears what is typed there, never a hidden answer; `onTyping` only
+ * hears whether the field holds text.
  */
-export function NeedsInputCard({ data, ownField = false, onDraft }: { data: unknown; ownField?: boolean; onDraft?: (text: string) => void }) {
+export function NeedsInputCard({ data, ownField = false, onDraft, onTyping }: {
+    data: unknown;
+    ownField?: boolean;
+    onDraft?: (text: string) => void;
+    onTyping?: (hasText: boolean) => void;
+}) {
     const t = useT();
     const [state, setState] = useState<SubmitState>({ status: 'pending' });
     const [freeText, setFreeText] = useState('');
@@ -268,6 +274,7 @@ export function NeedsInputCard({ data, ownField = false, onDraft }: { data: unkn
                         dir={data.sensitive ? undefined : 'auto'}
                         onChange={(e) => {
                             setFreeText(e.target.value);
+                            onTyping?.(e.target.value !== '');
                             if (!data.sensitive) onDraft?.(e.target.value);
                         }}
                         autoComplete="off"

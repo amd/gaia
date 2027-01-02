@@ -356,6 +356,33 @@ describe('voice mode: an answer left half-typed on the card', () => {
     });
 });
 
+describe('voice mode: typing on the card holds the reminder back', () => {
+    beforeEach(() => {
+        useChatStore.setState({ liveQuestions: {}, questionAnswers: {} });
+    });
+    afterEach(() => { vi.useRealTimers(); });
+
+    const LINE = "I'm still waiting for your answer. It's on screen.";
+
+    it.each([
+        ['a text', {}, 'textbox'],
+        ['a hidden', { sensitive: true }, 'password'],
+    ])('while %s answer sits in the field', async (_, extra, kind) => {
+        await openVoiceMode();
+        serve({ type: 'final', text: FIRST });
+        await waitFor(() => expect(sent()).toEqual([FIRST]));
+        vi.useFakeTimers();
+        ask({ request_id: `req-typing-${kind}`, timeout_seconds: 300, ...extra });
+        const field = document.querySelector('.voice-screen .render-needs-input__free-text-input') as HTMLInputElement;
+        fireEvent.change(field, { target: { value: 'half' } });
+        await act(() => vi.advanceTimersByTimeAsync(120_000));
+        expect(useVoiceStore.getState().log.filter((r) => r.text === LINE)).toHaveLength(0);
+        fireEvent.change(field, { target: { value: '' } });
+        await act(() => vi.advanceTimersByTimeAsync(40_000));
+        expect(useVoiceStore.getState().log.filter((r) => r.text === LINE)).toHaveLength(1);
+    });
+});
+
 describe('voice mode: the state after a question is answered', () => {
     beforeEach(() => {
         useChatStore.setState({ liveQuestions: {}, questionAnswers: {} });

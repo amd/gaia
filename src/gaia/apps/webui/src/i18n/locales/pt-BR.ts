@@ -2904,6 +2904,7 @@ const messages: Messages = {
     'voice.missingSpoken': 'Pronto. Os detalhes estão na tela.',
     'voice.turnFailed': 'Esta vez não terminou. A conversa explica o motivo.',
     'voice.question': 'Tenho uma pergunta. Está na tela.',
+    'voice.stillWaiting': 'Ainda estou esperando sua resposta. A pergunta está na tela.',
     'voice.stopped': 'Parei.',
     'voice.quick.open': 'Configurações de voz',
     'voice.quick.volume': 'Volume',
