@@ -2975,13 +2975,15 @@ def _rows_for_model(
         held = f"20 of {len(focus_columns)} columns for {held}"
     return shown, (
         f"The table is too long to show whole: sample_rows has {held} {total}. "
-        "Totals and counts cover every row. Pass columns or date_range to narrow "
+        f"Totals and counts cover every {'matching ' if scope else ''}row. Pass columns or date_range to narrow "
         "it: once it is small enough, every row is returned."
     )
 
 
 # Totals for these columns are useful, but are not the transaction value.
 _AUXILIARY_AMOUNTS = {"balance", "balances", "fee", "fees"}
+_COMPONENTS = {"tax", "taxes", "vat", "discount", "discounts", "unit", "sub"}
+_GROUP_ONLY = {"limit", "limits", "count"}
 
 
 def _header_words(label: str) -> set[str]:
@@ -2991,13 +2993,21 @@ def _header_words(label: str) -> set[str]:
     label = re.sub(
         r"\b(customer|client|transaction|payment|invoice|reference|account|"
         r"posting|posted|booking|order|trade|purchase|settlement|effective|"
-        r"sales?|net|gross|total|debit|credit|unit)"
-        r"(date|time|amounts?|price|id|number|code|type|method)\b",
+        r"sales?|net|gross|total|debit|credit|unit|grand|sub|amount|tax|vat|discount|"
+        r"trans|due|ship|shipping|delivery|issue|value|start|end)"
+        r"(dates?|time|amounts?|price|id|number|code|type|method|total|cost|paid|due|tax|vat|discount)\b",
         r"\1 \2",
         label.replace("_", " ").casefold(),
     )
-    label = re.sub(r"\bnumber\s+of\b", "count", label)
+    label = re.sub(r"\bnumber\s+(?:of\b|(?=sold\b))", "count ", label)
     return set(re.findall(r"[^\W_]+", label))
+
+
+def _component_amount(words: set[str]) -> bool:
+    """A tax total is a component, but a total including tax is a final amount."""
+    if words & {"incl", "including", "included", "inclusive", "with"}:
+        words = words - {"tax", "taxes", "vat"}
+    return bool(words & _COMPONENTS)
 
 
 def _ledger_columns(
@@ -3032,7 +3042,6 @@ def _ledger_columns(
     money = {
         "debit",
         "credit",
-        "total",
         "price",
         "cost",
         "payment",
@@ -3047,25 +3056,30 @@ def _ledger_columns(
         if words & metadata or col.rstrip().endswith("#"):
             continue
         # A Payment Date is not a payment. Posted Amount is still an amount.
-        if words & {"date", "datetime", "timestamp"}:
+        if words & {"date", "dates", "datetime", "timestamp"}:
             dates[col] = 0 if col.casefold() == "date" else 1
-        elif words & {"limit", "limits"}:
+        elif words & _GROUP_ONLY:
+            measures[col] = words
             continue
+        elif col.casefold() == "amount":
+            amounts[col] = 0
         elif words & _AUXILIARY_AMOUNTS:
-            amounts[col] = 3
-        elif words & {"amount", "amounts"}:
-            amounts[col] = 0 if col.casefold() == "amount" else 1
-        elif words & {"posted", "period", "month", "year", "quarter", "time"}:
+            amounts[col] = 5
+        elif words & {"total", "totals", "amount", "amounts"}:
+            amounts[col] = 4 if _component_amount(words) else 1
+        elif words & {"period", "month", "year", "quarter", "time"}:
+            dates[col] = 2
+        elif any(w in money or w.removesuffix("s") in money for w in words):
+            amounts[col] = 4 if _component_amount(words) else 2
+        elif "posted" in words:
             dates[col] = 2
         elif "datum" in words:
             # Prefer an English date, since a survey's Datum is a map reference.
             dates[col] = 3
+        elif words & {"betrag", "value"}:
+            amounts[col] = 4 if _component_amount(words) else 3
         elif words and words <= {"transaction", "effective", "settlement", "booking"}:
             dates[col] = 4
-        elif any(w in money or w.removesuffix("s") in money for w in words):
-            amounts[col] = 2
-        elif "betrag" in words:
-            amounts[col] = 4
         if col not in dates:
             measures[col] = words
     return (
@@ -3207,6 +3221,15 @@ def analyze_tabular_file(
                 "has_errors": True,
                 "operation": "analyze_data_file",
             }
+        date_counts = {
+            "source_row_count": len(all_rows),
+            "date_rows_outside_range": dated - len(filtered),
+        }
+        blank = len(all_rows) - dated - len(unreadable)
+        if blank:
+            date_counts["date_rows_blank"] = blank
+        if unreadable:
+            date_counts["date_rows_unreadable"] = len(unreadable)
         rows = filtered
         if not rows:
             return {
@@ -3218,7 +3241,7 @@ def analyze_tabular_file(
                 "date_filter_parsed": {"start": start_ym, "end": end_ym},
                 "date_column": date_col_filter,
                 **({"numeric_date_order": date_orders} if date_orders else {}),
-                **({"date_rows_unreadable": len(unreadable)} if unreadable else {}),
+                **date_counts,
                 "message": (
                     f"No rows in column '{date_col_filter}' fall "
                     f"between {start_ym} and {end_ym} (inclusive), "
@@ -3265,8 +3288,7 @@ def analyze_tabular_file(
         result["date_filter_applied"] = date_range
         result["date_filter_parsed"] = {"start": start_ym, "end": end_ym}
         result["date_column"] = date_col_filter
-        if unreadable:
-            result["date_rows_unreadable"] = len(unreadable)
+        result.update(date_counts)
 
     # Infer column types
     column_types = {}
@@ -3275,7 +3297,11 @@ def analyze_tabular_file(
         column_types[col] = _infer_column_type(col_values, col in decimal_comma)
     result["column_types"] = column_types
     if not amount_cols:
-        amount_cols = [c for c in measures if column_types[c] == "numeric"]
+        amount_cols = [
+            c
+            for c in measures
+            if column_types[c] == "numeric" and not measures[c] & _GROUP_ONLY
+        ]
     decimal_note = _decimal_note(
         {c: decimal_styles[c] for c in focus_columns if column_types[c] == "numeric"}
     )
@@ -3387,19 +3413,48 @@ def analyze_tabular_file(
         and "uncalculated" not in (column_types[debit_col], column_types[credit_col])
     )
 
+    # Signs apply to a whole column, even if a filter selects only a refund.
+    # A one-sign bank column gives magnitudes. When signs vary, preserve them.
+    mixed_signs = set()
+    if separate and analysis_type in ("full", "spending", "trends"):
+        for column in (debit_col, credit_col):
+            signs = set()
+            for row in all_rows:
+                value = _number(row, column)
+                if value:
+                    signs.add(value > 0)
+                    if len(signs) == 2:
+                        mixed_signs.add(column)
+                        break
+    calculation = (
+        "credits minus debits, keeping signs in columns with both signs"
+        if mixed_signs
+        else "absolute credits minus absolute debits"
+    )
+
+    def _side_amount(row, column):
+        value = _number(row, column)
+        if value is None or column in mixed_signs:
+            return value
+        return abs(value)
+
+    def _entered(value):
+        # Accounting exports use a dash for the empty side of a transaction.
+        return _filled(value) and _without_currency(value) not in {"-", "–", "—"}
+
     def _flows(row):
         if split:
-            paid = _number(row, debit_col)
-            received = _number(row, credit_col)
+            paid = _side_amount(row, debit_col)
+            received = _side_amount(row, credit_col)
             # A blank is normal on the opposite side of a split statement.
             # A filled but unreadable value makes the row's net unknown.
-            if (paid is None and _filled(row.get(debit_col))) or (
-                received is None and _filled(row.get(credit_col))
+            if (paid is None and _entered(row.get(debit_col))) or (
+                received is None and _entered(row.get(credit_col))
             ):
                 return None
             if paid is None and received is None:
                 return None
-            return abs(paid or 0.0), abs(received or 0.0)
+            return paid or 0.0, received or 0.0
         value = _number(row, amount_cols[0])
         return None if value is None else (max(-value, 0.0), max(value, 0.0))
 
@@ -3451,7 +3506,7 @@ def analyze_tabular_file(
                         missing_by_column.get(primary_amount_col, 0) + 1
                     )
             if split:
-                spending["net_calculation"] = "absolute credits minus absolute debits"
+                spending["net_calculation"] = calculation
 
             spending["primary_amount_column"] = primary_amount_col
             spending["total_transactions"] = len(amounts)
@@ -3460,29 +3515,33 @@ def analyze_tabular_file(
                     f"No numeric amounts in {primary_amount_col!r}. "
                     "Totals for this column are unavailable."
                 )
-            spending["total_spending"] = round(abs(sum(debits)), 2) if amounts else None
+            spending["total_spending"] = round(-sum(debits), 2) if amounts else None
             spending["total_income"] = round(sum(credits), 2) if amounts else None
             spending["net"] = round(sum(amounts), 2) if amounts else None
             spending["avg_transaction"] = (
                 round(sum(amounts) / len(amounts), 2) if amounts else None
             )
             spending["largest_expense"] = (
-                round(min(debits, default=0), 2) if amounts else None
+                round(min((a for a in debits if a < 0), default=0), 2)
+                if amounts
+                else None
             )
             spending["largest_income"] = (
-                round(max(credits, default=0), 2) if amounts else None
+                round(max((a for a in credits if a > 0), default=0), 2)
+                if amounts
+                else None
             )
 
             if separate:
 
-                def _absolute_total(column: str) -> Optional[float]:
+                def _side_total(column: str) -> Optional[float]:
                     total = None
                     missing = 0
                     for row in rows:
-                        value = _number(row, column)
+                        value = _side_amount(row, column)
                         if value is not None:
-                            total = (total or 0.0) + abs(value)
-                        elif _filled(row.get(column)):
+                            total = (total or 0.0) + value
+                        elif _entered(row.get(column)):
                             missing += 1
                     if missing:
                         missing_by_column[column] = missing
@@ -3491,8 +3550,8 @@ def analyze_tabular_file(
                 spending["separate_columns_detected"] = True
                 spending["debit_column"] = debit_col
                 spending["credit_column"] = credit_col
-                spending["total_debits"] = _absolute_total(debit_col)
-                spending["total_credits"] = _absolute_total(credit_col)
+                spending["total_debits"] = _side_total(debit_col)
+                spending["total_credits"] = _side_total(credit_col)
 
             if missing_by_column:
                 # A separate debit or credit column may also be the primary one.
@@ -3628,7 +3687,7 @@ def analyze_tabular_file(
                 amount_val = pair[1] - pair[0] if pair is not None else None
                 if split:
                     for name in (debit_col, credit_col):
-                        if _filled(row.get(name)) and _number(row, name) is None:
+                        if _entered(row.get(name)) and _number(row, name) is None:
                             missing_amounts += 1
                 elif amount_val is None and _filled(row.get(amount_col)):
                     missing_amounts += 1
@@ -3706,7 +3765,7 @@ def analyze_tabular_file(
             if split:
                 trends["debit_column"] = debit_col
                 trends["credit_column"] = credit_col
-                trends["net_calculation"] = "absolute credits minus absolute debits"
+                trends["net_calculation"] = calculation
         else:
             trends["message"] = (
                 "Could not detect both date and amount columns for trend analysis. "
@@ -3744,31 +3803,29 @@ def analyze_tabular_file(
                     value = _number(row, c)
                     if value is not None:
                         group_sums[key][c] = group_sums[key].get(c, 0.0) + value
-            # Sort by the most "revenue-like" numeric column first.
-            # Try keywords in priority order so "revenue" beats "unit_price".
-            _SORT_PRIORITY = (
-                "revenue",
-                "sales",
-                "total",
-                "amount",
-                "amounts",
-                "betrag",
-                "gross",
-                "net",
-                "value",
-            )
+            # Revenue and sales still beat unit prices. Otherwise rank by the
+            # chosen amount. Counts and limits are valid grouping measures,
+            # even though they do not represent a transaction.
             ranked = [c for c in numeric_agg_cols if c in measures]
-            primary = [c for c in ranked if not measures[c] & _AUXILIARY_AMOUNTS]
-            sort_col = None
-            for _kw in _SORT_PRIORITY:
-                _match = next((c for c in primary if _kw in measures[c]), None)
-                if _match:
-                    sort_col = _match
-                    break
+            priority = [
+                c
+                for c in ranked
+                if not measures[c] & (_AUXILIARY_AMOUNTS | _GROUP_ONLY)
+                and not _component_amount(measures[c])
+            ]
+            sort_col = next(
+                (
+                    c
+                    for word in ("revenue", "sales", "total")
+                    for c in priority
+                    if word in measures[c]
+                ),
+                None,
+            )
             if sort_col is None:
                 sort_col = next(
                     (c for c in amount_cols if c in ranked),
-                    ranked[0] if ranked else None,
+                    next(iter(ranked), None),
                 )
             sorted_groups = sorted(
                 group_sums.items(),
