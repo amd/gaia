@@ -13,7 +13,12 @@ import logging
 import os
 from typing import TYPE_CHECKING, Any, Dict
 
-from gaia.llm.lemonade_client import VISION_NOT_INSTALLED, VISION_OFF_ON_NPU
+from gaia.llm.lemonade_client import (
+    VISION_NOT_INSTALLED,
+    VISION_OFF_ON_NPU,
+    InsufficientMemoryError,
+    LemonadeServerDownError,
+)
 from gaia.llm.surface_hints import VISION_DOWNLOAD_HINT
 from gaia.llm.vlm_client import (
     VisionAnswerCutOffError,
@@ -58,16 +63,37 @@ def _chat_safe_reason(error: Exception) -> str:
     Only fixed sentences: an error's own text can name a server address, a
     file path or a key. Empty when the cause isn't one of these.
     """
-    if isinstance(error, VisionModelMissingError):
-        return f"The vision model isn't downloaded yet. {VISION_DOWNLOAD_HINT}"
     if isinstance(error, VisionAnswerCutOffError):
         return (
             "The model reached its limit before it wrote anything. "
             "Try a smaller or simpler photo."
         )
-    return next(
-        (r for r in (VISION_OFF_ON_NPU, VISION_NOT_INSTALLED) if r in str(error)), ""
-    )
+    if isinstance(error, VisionModelMissingError):
+        reason = f"The vision model isn't downloaded yet. {VISION_DOWNLOAD_HINT}"
+    else:
+        reason = next(
+            (r for r in (VISION_OFF_ON_NPU, VISION_NOT_INSTALLED) if r in str(error)),
+            "",
+        )
+    if reason:
+        # These were written for a file that is still there; the photo is deleted.
+        reason = reason.replace(", then ask again.", ".")
+        return f"{reason} Then send the photo again."
+    # The client wraps what went wrong, so the typed error is further down.
+    cause: BaseException | None = error
+    while cause is not None:
+        if isinstance(cause, LemonadeServerDownError):
+            return (
+                "The model server isn't answering. Check that it's running, "
+                "then send the photo again."
+            )
+        if isinstance(cause, InsufficientMemoryError):
+            return (
+                "Your PC doesn't have enough free memory. Close some apps, "
+                "then send the photo again."
+            )
+        cause = cause.__cause__
+    return ""
 
 
 def ingest_document_to_rag(file_path: str, session: AgentSDK) -> bool:

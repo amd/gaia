@@ -164,6 +164,11 @@ DOWNLOAD_FAILED_REPLY = (
 PHOTO_NOT_READ_REPLY = "I couldn't read that photo, so I didn't answer. "
 #: Used when the cause isn't one GAIA can put into words for a chat.
 PHOTO_NOT_READ_HINT = "Check that GAIA works on your PC, then send it again."
+DOCUMENT_NOT_READ_REPLY = (
+    "I couldn't read that file, so I didn't answer. It may be empty, protected "
+    "with a password, or a type I can't read. If not, check that GAIA works on "
+    "your PC, then send it again."
+)
 
 
 class EditOutcome(Enum):
@@ -481,10 +486,10 @@ class TelegramAdapter:
                 indexed = False
             finally:
                 _remove_download(tmp_path)
-            if indexed:
-                media_note = f"[file indexed: {file_name}]"
-            else:
-                media_note = f"[file uploaded: {file_name} - index failed]"
+            if not indexed:
+                await update.message.reply_text(DOCUMENT_NOT_READ_REPLY)
+                return
+            media_note = f"[file indexed: {file_name}]"
         elif any(
             getattr(update.message, media_type, None)
             for media_type in (

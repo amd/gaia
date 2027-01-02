@@ -8,14 +8,16 @@ import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, call
+from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
 
 sys.path.insert(0, os.path.abspath("src"))
 
+from gaia.llm.lemonade_client import InsufficientMemoryError
 from gaia.messaging import telegram as telegram_module
 from gaia.messaging.telegram import (
+    DOCUMENT_NOT_READ_REPLY,
     DOWNLOAD_FAILED_REPLY,
     FILE_TOO_BIG_REPLY,
     FINAL_CONTENT_WARNING,
@@ -474,9 +476,7 @@ async def test_photo_ingest_is_included_in_session_input(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_document_ingest_failure_is_visible_in_session_input(
-    monkeypatch, tmp_path
-):
+async def test_document_ingest_failure_tells_the_sender(monkeypatch, tmp_path):
     adapter = TelegramAdapter(token="fake-token", allowed_users={12345})
     streamed_reply = AsyncMock()
     reply_text = AsyncMock(return_value=streamed_reply)
@@ -518,11 +518,28 @@ async def test_document_ingest_failure_is_visible_in_session_input(
     await adapter._handle_message(update, None)
 
     _assert_private_download(downloaded_file, tmp_path, ".pdf")
-    assert sent_inputs == ["Summarize this [file uploaded: notes.pdf - index failed]"]
+    assert sent_inputs == []
+    reply_text.assert_awaited_once_with(DOCUMENT_NOT_READ_REPLY)
 
 
 @pytest.mark.asyncio
-async def test_photo_ingest_failure_tells_the_sender_why(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    "error, says",
+    [
+        (
+            ConnectionError("http://10.0.0.5:13305 refused the key"),
+            "Check that GAIA works on your PC, then send it again.",
+        ),
+        (
+            InsufficientMemoryError("http://10.0.0.5:13305 has 2 GB free"),
+            "Your PC doesn't have enough free memory. Close some apps, "
+            "then send the photo again.",
+        ),
+    ],
+)
+async def test_photo_ingest_failure_tells_the_sender_why(
+    monkeypatch, tmp_path, error, says
+):
     adapter = TelegramAdapter(token="fake-token", allowed_users={12345})
     streamed_reply = AsyncMock()
     reply_text = AsyncMock(return_value=streamed_reply)
@@ -551,13 +568,7 @@ async def test_photo_ingest_failure_tells_the_sender_why(monkeypatch, tmp_path):
     monkeypatch.setattr(
         "gaia.messaging.telegram.tempfile.gettempdir", lambda: str(tmp_path)
     )
-    monkeypatch.setattr(
-        "gaia.messaging.telegram.ingest_image_to_vlm",
-        lambda path: {
-            "status": "error",
-            "error": "http://10.0.0.5:13305 refused the key",
-        },
-    )
+    monkeypatch.setattr("gaia.messaging.ingest.VLMClient", MagicMock(side_effect=error))
     monkeypatch.setattr(
         "gaia.messaging.telegram.get_or_create_session",
         lambda user_id: StubSession(),
@@ -568,8 +579,7 @@ async def test_photo_ingest_failure_tells_the_sender_why(monkeypatch, tmp_path):
     _assert_private_download(downloaded_file, tmp_path, ".jpg")
     assert sent_inputs == []
     reply_text.assert_awaited_once_with(
-        "I couldn't read that photo, so I didn't answer. "
-        "Check that GAIA works on your PC, then send it again."
+        "I couldn't read that photo, so I didn't answer. " + says
     )
 
 
@@ -850,11 +860,11 @@ async def test_document_index_error_is_reported_and_download_removed(
         "gaia.messaging.telegram.get_or_create_session", lambda user_id: StubSession()
     )
 
-    await adapter._handle_message(
-        _document_update("document-4", "bad.pdf", download), None
-    )
+    update = _document_update("document-4", "bad.pdf", download)
+    await adapter._handle_message(update, None)
 
-    assert sent_inputs == ["[file uploaded: bad.pdf - index failed]"]
+    assert sent_inputs == []
+    update.message.reply_text.assert_awaited_once_with(DOCUMENT_NOT_READ_REPLY)
     assert not written[0].exists()
 
 

@@ -26,7 +26,9 @@ import pytest
 from gaia.llm.lemonade_client import (
     VISION_NOT_INSTALLED,
     VISION_OFF_ON_NPU,
+    InsufficientMemoryError,
     LemonadeClientError,
+    LemonadeServerDownError,
 )
 from gaia.llm.surface_hints import VISION_DOWNLOAD_HINT
 from gaia.llm.vlm_client import (
@@ -45,6 +47,15 @@ def vlm():
         client = VLMClient(base_url="http://localhost:13305/api/v1")
     client.client = MagicMock()
     return client
+
+
+def _wrapped(cause):
+    """``cause`` as it reaches ingest: behind the load error and the VLM error."""
+    load = LemonadeClientError("Failed to load model")
+    load.__cause__ = cause
+    error = VLMExtractionError("x", 1, 1)
+    error.__cause__ = load
+    return error
 
 
 # ============================================================================
@@ -371,9 +382,17 @@ class TestIngestReportsAnError:
         "error, says",
         [
             (VisionModelMissingError("Vision model 'x'", 1, 1), "isn't downloaded"),
+            (
+                _wrapped(LemonadeServerDownError("10.0.0.5:13305")),
+                "isn't answering",
+            ),
+            (_wrapped(InsufficientMemoryError("x")), "enough free memory"),
             (VisionAnswerCutOffError("x", 1, 1), "smaller or simpler photo"),
             (VLMExtractionError(VISION_OFF_ON_NPU), VISION_OFF_ON_NPU),
-            (VLMExtractionError(VISION_NOT_INSTALLED), VISION_NOT_INSTALLED),
+            (
+                VLMExtractionError(VISION_NOT_INSTALLED),
+                "(GAIA offers to download it). Then send",
+            ),
             (ConnectionError("http://10.0.0.5:13305 /home/me/key sk-123"), ""),
         ],
     )
@@ -387,6 +406,8 @@ class TestIngestReportsAnError:
             reason = ingest.ingest_image_to_vlm(str(image))["reason"]
 
         assert says in reason if says else reason == ""
+        assert "ask again" not in reason
+        assert not says or "photo" in reason
         assert "page 1" not in reason and "10.0.0.5" not in reason
 
 
