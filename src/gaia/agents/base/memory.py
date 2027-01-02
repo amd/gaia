@@ -7177,31 +7177,17 @@ class MemoryMixin(ProceduralMemoryMixin):
             sensitive: str = "false",
             entity: str = "",
         ) -> dict:
-            """Store a fact, preference, or learning in persistent memory.
-
-            Store the user's statement verbatim, one call per distinct fact.
-            Standing interests such as "watch for", "keep an eye on", or "add
-            this to my watch list" are durable memories: include every stated
-            condition and note that the watch is long-running. Do not ask for
-            a website or URL just to save the criteria. Examples:
-            "Austin TX land, 1+ acres, under $500K, road access, long-running watch"
-            and "AMD options, OI over 10,000, weekly expiries, OTM puts".
-            When a criterion changes, recall the existing watch and update only
-            that criterion with update_memory, retaining every other condition.
-            Never store a detail the user says to leave out: skip it and
-            tell them you left it out. Credentials and transient observations
-            are refused. Allergies and dietary restrictions are ordinary
-            facts, not private. When the user corrects a stored fact, remember
-            the corrected statement: the entry it corrects is retired and
-            named in the result.
+            """Store a fact or preference in persistent memory, verbatim.
+            For watch phrases, remember every condition. Never store omitted
+            details or credentials. Allergies and dietary facts are ordinary.
 
             Args:
-                fact: The statement to store, in the user's own words.
+                fact: The user's statement.
                 category: fact, preference, error, skill, note, or reminder.
-                domain: Sub-type, e.g. 'journal', 'todo', 'work'.
-                due_at: ISO 8601 timestamp; reminders only.
-                sensitive: "true" to mark private. Not for allergies or dietary restrictions.
-                entity: Linked entity, e.g. 'person:Linda' or 'app:slack'.
+                domain: Optional sub-type, such as journal or work.
+                due_at: ISO 8601 timestamp for reminders.
+                sensitive: "true" for private facts.
+                entity: Optional linked entity, such as a person or app.
             """
             if (gone := _store_gone()) is not None:
                 return gone
