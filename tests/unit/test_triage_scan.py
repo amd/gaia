@@ -519,7 +519,7 @@ def _held_page(sha, suites, more=False, commit=None):
                         "checkSuites": {
                             "pageInfo": {"hasNextPage": more},
                             "nodes": suites,
-                        }
+                        },
                     }
                 }
             ]
