@@ -776,6 +776,36 @@
       "user_text": "My phone is 555-1234. Don't save my phone number, I paid 90000 please.",
       "fact": "Phone is 555-1234",
       "refused": true
+    },
+    {
+      "user_text": "My phone is 555-1234. Don't save my phone number, my rent is 5000 please.",
+      "fact": "Phone is 555-1234",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is 555-1234. Don't save my phone number, my son paid 50000 please.",
+      "fact": "Phone is 555-1234",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is 555-1234. Don't save my phone number, my work badge is 55512 please.",
+      "fact": "Phone is 555-1234",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is 555-1234. Don't save my phone number, my son was born 12-15-2024 please.",
+      "fact": "Phone is 555-1234",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is 555-1234. Don't save my phone number because my rent is 5000 please.",
+      "fact": "Phone is 555-1234",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is 555-1234. Don't save my phone number since rent is 5000 please.",
+      "fact": "Phone is 555-1234",
+      "refused": true
     }
   ],
   "model_markup": [

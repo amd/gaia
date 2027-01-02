@@ -1184,6 +1184,12 @@ _DECLINE_FIRST_PERSON = re.compile(r"\b(?:i|we)\b[^.!?\n]*$", re.IGNORECASE)
 _NUMBER = re.compile(r"[0-9][0-9-]*")
 _LAST_NUMBER = re.compile(r"([0-9][0-9-]*)\W*$")
 _YEAR = re.compile(r"(?:19|20)[0-9]{2}")
+#: The declined value given next: "…my home phone, it's 555-2222".
+_ITS_NUMBER = re.compile(r"\W*it(?:'s|\s+is)\W+[0-9][0-9-]*\W*", re.IGNORECASE)
+#: What starts another statement, so a number after it is not the declined value.
+_OTHER_STATEMENT = re.compile(
+    r"\b(?:my|our|his|her|their|i|we|because|since|as|so|when|while)\b", re.IGNORECASE
+)
 #: Where a clause starts to state a detail of the user's: "my phone is", "I have
 #: asthma". "I work at Contoso" is not one.
 _STATED = re.compile(r"\b(?:my|i\s+(?:have|take|am)|i'(?:ve|m))\b", re.IGNORECASE)
@@ -1263,7 +1269,8 @@ def _ends_in_value(text: str) -> bool:
     """Whether *text* ends in the declined value itself ("my home phone 555-2222").
 
     Only a number of four digits or more that is no year: "my son is 12" and "my
-    salary of 2026" end in something else. Nor after "I", "we", or where or when.
+    salary of 2026" end in something else. Nor after another statement ("because my
+    rent is 5000"), or where or when.
     """
     last = _LAST_NUMBER.search(text)
     return (
@@ -1271,7 +1278,9 @@ def _ends_in_value(text: str) -> bool:
         and len(last[1].replace("-", "")) >= 4
         and not _YEAR.fullmatch(last[1])
         and not _RULE_PLACE.search(text)
-        and not re.search(r"\b(?:i|we)\b", text, re.IGNORECASE)
+        and not _OTHER_STATEMENT.search(
+            re.sub(r"^(?:any\s+of\s+)?my\b", "", text, flags=re.IGNORECASE)
+        )
     )
 
 
@@ -1293,7 +1302,9 @@ def _stating_clauses(
     others = clauses[:index] + clauses[index + 1 :]
     found = [(s, e) for s, e in others if numbers & set(_NUMBER.findall(part[s:e]))]
     rest = _DECLINE_CLOSING.sub("", part[name_at:stop])
-    if _ends_in_value(name) or _ends_in_value(rest):
+    if _ends_in_value(name) or (
+        _ITS_NUMBER.fullmatch(rest[len(name) :]) and _ends_in_value(rest)
+    ):
         return found
     stated = [_STATED.search(part, s, e) for s, e in others]
     shared = [

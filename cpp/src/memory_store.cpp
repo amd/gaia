@@ -2545,17 +2545,19 @@ std::set<std::string> numbersIn(const std::string& text) {
 
 // Python's _ends_in_value: `text` ends in the declined value itself ("my home phone 555-2222").
 // Only a number of four digits or more that is no year: "my son is 12" and "my salary of 2026"
-// end in something else. Nor after "I", "we", or where or when.
+// end in something else. Nor after another statement ("because my rent is 5000"), or where or when.
 bool endsInValue(const std::string& text) {
     static const std::regex lastNumber(R"(([0-9][0-9-]*)\W*$)");
     static const std::regex year(R"((?:19|20)[0-9]{2})");
-    static const std::regex speaker(R"(\b(?:i|we)\b)", std::regex::icase);
+    static const std::regex lead(R"(^(?:any\s+of\s+)?my\b)", std::regex::icase);
+    static const std::regex otherStatement(
+        R"(\b(?:my|our|his|her|their|i|we|because|since|as|so|when|while)\b)", std::regex::icase);
     std::smatch last;
     if (!std::regex_search(text, last, lastNumber)) return false;
     const std::string number = last[1].str();
     const auto digits = std::count_if(number.begin(), number.end(), [](char c) { return c != '-'; });
     return digits >= 4 && !std::regex_match(number, year) && !saysWhereOrWhen(text) &&
-           !std::regex_search(text, speaker);
+           !std::regex_search(std::regex_replace(text, lead, ""), otherStatement);
 }
 
 // Python's _stating_clauses: the other clauses that state the detail named at `nameAt` in clause
@@ -2576,7 +2578,12 @@ std::vector<std::pair<size_t, size_t>> statingClauses(const std::string& part,
     const std::set<std::string> numbers = numbersIn(part.substr(start, stop - start));
     const std::string name = withoutClosing(part.substr(nameAt, end - nameAt));
     const std::set<std::string> named = detailStems(std::regex_replace(name, owner, " "));
-    const bool hasValue = endsInValue(name) || endsInValue(withoutClosing(part.substr(nameAt, stop - nameAt)));
+    // The declined value given next: "...my home phone, it's 555-2222".
+    static const std::regex itsNumber(R"(\W*it(?:'s|\s+is)\W+[0-9][0-9-]*\W*)", std::regex::icase);
+    const std::string rest = withoutClosing(part.substr(nameAt, stop - nameAt));
+    const bool hasValue =
+        endsInValue(name) || (std::regex_match(rest.substr((std::min)(name.size(), rest.size())), itsNumber) &&
+                              endsInValue(rest));
     size_t most = 0;
     std::vector<std::pair<size_t, size_t>> found, stated;
     for (size_t i = 0; i < clauses.size(); ++i) {
