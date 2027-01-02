@@ -10,8 +10,11 @@
   classes, a broad `except` that drops the error, or assertions under
   `if "field" in response:` with no failing `else`.
 
+`LemonadeClientError` counts as broad: it is the base of the client's errors.
+
 It does not catch other ways a mock can hide a bug, such as indexing into
-`call_args`. Sites that predate the check are counted per file in
+`call_args`, or a dict nested in a list argument. Sites that predate the check,
+or are right as they are, are counted per file in
 `util/mocked_contract_allowlist.yml`.
 """
 
@@ -71,8 +74,9 @@ def _keeps_error(handler: ast.ExceptHandler) -> bool:
 def _is_broad(handler: ast.ExceptHandler) -> bool:
     if handler.type is None:
         return True
+    broad = ("Exception", "BaseException", "LemonadeClientError")
     return any(
-        isinstance(node, ast.Name) and node.id in ("Exception", "BaseException")
+        isinstance(node, ast.Name) and node.id in broad
         for node in ast.walk(handler.type)
     )
 
@@ -142,12 +146,14 @@ _ADVICE = {
         "assert_called*_with() is given a dict literal. A mock accepts any "
         "payload, so this cannot show the real peer would. Cover the contract "
         "with a test against the real peer (CLAUDE.md, 'Mocks prove \"we called "
-        'it," not "the call is valid."\').'
+        'it," not "the call is valid."\'). Then, or if there is no outside '
+        "peer, raise this file's number in util/mocked_contract_allowlist.yml."
     ),
     "cannot_fail": (
         "This integration test can pass when the thing under test is broken. "
         "Re-raise or pytest.fail() in the except, and assert the field is there "
-        "instead of guarding on it."
+        "instead of guarding on it. A test that expects the error and fails "
+        "afterwards goes in util/mocked_contract_allowlist.yml."
     ),
 }
 

@@ -57,6 +57,12 @@ def test_other_asserts_are_not_flagged():
             pass
         """,
         """
+        try:
+            pull()
+        except LemonadeClientError as e:
+            print(e)
+        """,
+        """
         if "all_models_loaded" in response:
             assert response["all_models_loaded"]
         else:
