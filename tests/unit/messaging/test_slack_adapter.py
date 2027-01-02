@@ -8,6 +8,7 @@ allowlist, the DM rule, the workspace pin, and the confirmation gate do.
 """
 
 import logging
+import threading
 import time
 
 import pytest
@@ -1277,6 +1278,32 @@ def test_stop_with_nothing_running_says_so(adapter):
     assert web.posted[-1]["text"] == "_Nothing is running._"
 
 
+def test_stop_drops_a_message_whose_file_is_still_downloading(adapter, monkeypatch):
+    a, web, channel = adapter
+    downloading, downloaded = threading.Event(), threading.Event()
+
+    def slow_download(_files):
+        downloading.set()
+        assert downloaded.wait(5)
+        return "[file saved]"
+
+    monkeypatch.setattr(a, "_ingest_files", slow_download)
+    event = dm_event(text="read this", files=[{"name": "big.pdf"}])
+    message = threading.Thread(target=a._handle_event, args=(event,))
+    message.start()
+    assert downloading.wait(5)
+
+    a._handle_event(dm_event(text="stop", ts="222.000"))
+    assert web.posted[-1]["text"] == "_Stopped._"
+    downloaded.set()
+    message.join(5)
+
+    assert channel.turns == []
+    assert web.updated[-1]["text"] == "_Cancelled — not run._"
+    a._handle_event(dm_event(text="stop", ts="333.000"))
+    assert web.posted[-1]["text"] == "_Nothing is running._"
+
+
 def test_a_message_that_fails_to_queue_is_not_running(adapter, monkeypatch):
     a, web, channel = adapter
 
@@ -1334,6 +1361,18 @@ def test_a_stopped_answer_still_says_the_agent_failed(adapter):
     channel.on_event(crash, turn)
 
     assert _shown(web, turn) == "_Stopped._\n:warning: It forgot this chat."
+
+
+def test_a_long_stopped_answer_still_says_the_agent_failed(adapter):
+    a, web, channel = adapter
+    turn = _running(adapter)
+    channel.on_event({"type": "token", "delta": "word " * 2000}, turn)
+    a._handle_event(dm_event(text="stop", ts="222.000"))
+
+    crash = {"type": "error", "detail": "It forgot this chat.", "from_bridge": True}
+    channel.on_event(crash, turn)
+
+    assert _shown(web, turn).endswith("_Stopped._\n:warning: It forgot this chat.")
 
 
 def test_the_agents_own_error_after_a_stop_is_not_shown(adapter):

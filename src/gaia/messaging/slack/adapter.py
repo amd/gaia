@@ -343,6 +343,9 @@ class SlackAdapter:
         self._confirmations: Dict[str, _Confirmation] = {}
         #: Turns queued or running, oldest first.
         self._turns: List[Turn] = []
+        #: Messages still on their way to becoming a turn, such as one whose
+        #: file is downloading. A stop empties it, so none of them starts.
+        self._arriving: Set[object] = set()
         audit.info(
             "Slack adapter configured for %d allowed member id(s)%s",
             len(self.allowed_users),
@@ -557,23 +560,31 @@ class SlackAdapter:
         if words in STOP_WORDS:
             self._stop_work(channel, ts)
             return
-        if words in NEW_CHAT_WORDS:
-            audit.info("Slack member %s started a new conversation", user)
-            self._start_turn(channel, ts, user, new_chat=True)
-            return
-        note = self._ingest_files(files)
-        question = f"{text} {note}".strip()
-        if not question:
-            self._post(
-                channel,
-                "I got an empty message — send me a question.",
-                thread_ts=ts,
-            )
-            return
-        self._start_turn(channel, ts, user, question)
+        arrival = object()
+        with self._lock:
+            self._arriving.add(arrival)
+        try:
+            if words in NEW_CHAT_WORDS:
+                audit.info("Slack member %s started a new conversation", user)
+                self._start_turn(arrival, channel, ts, user, new_chat=True)
+                return
+            note = self._ingest_files(files)
+            question = f"{text} {note}".strip()
+            if not question:
+                self._post(
+                    channel,
+                    "I got an empty message — send me a question.",
+                    thread_ts=ts,
+                )
+                return
+            self._start_turn(arrival, channel, ts, user, question)
+        finally:
+            with self._lock:
+                self._arriving.discard(arrival)
 
     def _start_turn(
         self,
+        arrival: object,
         channel: str,
         ts: str,
         user: str,
@@ -604,7 +615,12 @@ class SlackAdapter:
             control=CONTROL_CLEAR_HISTORY if new_chat else "",
         )
         with self._lock:
-            self._turns.append(turn)
+            stopped = arrival not in self._arriving
+            if not stopped:
+                self._turns.append(turn)
+        if stopped:
+            self._update(target, "_Cancelled — not run._")
+            return
         try:
             self._agent().submit(turn)
         except Exception:
@@ -620,6 +636,8 @@ class SlackAdapter:
         """Withdraw the queued messages and cancel the running one."""
         with self._lock:
             turns = list(self._turns)
+            stopped = bool(turns or self._arriving)
+            self._arriving.clear()
         running, dropped = [], []
         for turn in turns:
             if self._agent().withdraw(turn):
@@ -642,7 +660,7 @@ class SlackAdapter:
         for turn in dropped:
             self._update(turn.context, "_Cancelled — not run._")
         self._post(
-            channel, "_Stopped._" if turns else "_Nothing is running._", thread_ts=ts
+            channel, "_Stopped._" if stopped else "_Nothing is running._", thread_ts=ts
         )
 
     def _close_confirmations(self) -> None:
@@ -844,6 +862,8 @@ class SlackAdapter:
                 ending = "_Stopped._"
                 if event.get("from_bridge"):
                     ending += f"\n:warning: {event.get('detail')}"
+                # Cut here, or a long answer would push the ending off the message.
+                shown = shown[: SLACK_MESSAGE_LIMIT - len(ending) - 2]
                 self._finish(target, f"{shown}\n\n{ending}".strip())
                 return
             if etype == NEEDS_CONFIRMATION:
