@@ -5,7 +5,9 @@
 import base64
 import csv
 import io
+import json
 from datetime import date, time, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -13,6 +15,13 @@ from gaia.agents.tools import file_tools
 from gaia.credential_shapes import redact_file_content
 from gaia.data_service import analyze
 from tests.unit.test_native_service import ask
+
+# gaiacpp runs the same table in cpp/tests/test_file_tools.cpp.
+_LOCALE_CASES = json.loads(
+    (
+        Path(__file__).resolve().parents[1] / "fixtures" / "csv_locale_cases.json"
+    ).read_text(encoding="utf-8")
+)
 
 
 def _params(path, data, **options):
@@ -392,50 +401,7 @@ def _analyze_text(text, **options):
     return analyze("analyze_data_file", _params("ledger.csv", text.encode(), **options))
 
 
-@pytest.mark.parametrize(
-    "cells,total",
-    [
-        (["1.234,50", "89,90", "2.500,00"], 3824.4),
-        (["12,50", "1.234"], 1246.5),
-        (["1.234.567,50", "1.000.000"], 2234567.5),
-        (["1 234,50", "1\u00a0000,25", "1\u202f000"], 3234.75),
-        (["€ 1.234,50", "-89,90 €", "(1.000,00)"], 144.6),
-        (["0,125", "0,250"], 0.38),
-        # Decimal points, as before.
-        (["1,234.50", "89.90", "2,500.00"], 3824.4),
-        (["45,000", "1,234"], 46234),
-        (["012,345", "01,234"], 13579),
-        (["012,345", "12,5"], 12357.5),
-        (["0,500", "000,123"], 0.62),
-        (["1,234,567", "45,000"], 1279567),
-        (["12,34,567", "500"], 1235067),
-        (["1,234.", "950.", "1,500.25", "12,34,567."], 1238251.25),
-        # Each cell says which style it uses.
-        (["1.234,50", "1,234.50"], 2469),
-        # Comma thousands stay thousands beside a lone "12,5".
-        (["45,000", "30,000", "12,5"], 75012.5),
-        (["1,234", "500", "89,90"], 1823.9),
-        (["45,000", "12,3456"], 45012.35),
-        # A cell that proves the decimal comma settles "45,000".
-        (["45,000", "12,5", "1.234,50"], 1292),
-        (["45,000", "12,5", "0,500"], 58),
-        (["89,90", "12,50"], 102.4),
-        # In a mixed column the majority settles the cells that fit both styles.
-        (["12,50", "1.234,50", "89,90", "7.25", "1.234"], 2578.15),
-        (["12,50", "1,250", "89,90", "7,25"], 110.9),
-        # "0,750" is zero-led, so "1,250" is no vote against the comma.
-        (["0,750", "1,250", "2,500", "12,50", "7.25"], 24.25),
-        # "1.234,50" is not zero-led, so "45,000" keeps its vote.
-        (["45,000"] * 10 + ["1,234.50", "1.234,50", "2.500,75"], 454969.75),
-        # "0,75" has two decimals, so it says nothing about "45,000".
-        (["45,000"] * 10 + ["1,234.50", "0,75", "0,50"], 451235.75),
-        (["12.50", "1,234.50", "89.90", "7,25", "1,250"], 2594.15),
-        (["12.50", "89.90", "7,25", "1.234"], 110.88),
-        # A tie keeps the decimal point, and "45,000" counts for it.
-        (["12,50", "7.25", "1.234"], 20.98),
-        (["45,000", "30,000", "1,234.50", "12,5", "89,90"], 76336.9),
-    ],
-)
+@pytest.mark.parametrize("cells,total", [c[:2] for c in _LOCALE_CASES["amounts"]])
 def test_amounts_are_read_in_their_columns_decimal_style(cells, total):
     text = "Item;Betrag\n" + "".join(f"Row {i};{c}\n" for i, c in enumerate(cells))
     summary = _analyze_text(text)["summary"]["Betrag"]
@@ -1739,19 +1705,7 @@ def test_a_date_range_keeps_the_columns_decimal_style():
     assert result["summary"]["Amount"]["sum"] == 1234
 
 
-@pytest.mark.parametrize(
-    "cells,said",
-    [
-        (["1.234", "2.500"], "'1.234' is 1.234"),
-        (["1.234,50", "12.5"], "mixed decimal commas"),
-        (["45,000", "12,5"], "Tell the user to check them"),
-        (["89,90", "12,5"], "read with a decimal comma"),
-        (["1.234,50", "12.5", "89,90"], "('1.234', '1,234') with a decimal comma"),
-        (["1.234,50", "12.5", "89.90"], "('1.234', '1,234') with a decimal point"),
-        (["1,234.50", "12.5"], None),
-        (["45,000", "30,000"], None),
-    ],
-)
+@pytest.mark.parametrize("cells,said", _LOCALE_CASES["notes"])
 def test_an_unsettled_decimal_style_is_reported(cells, said):
     text = "Item;Amount\n" + "".join(f"A;{cell}\n" for cell in cells)
     note = _analyze_text(text).get("decimal_note")
@@ -1801,16 +1755,11 @@ def test_ip_addresses_are_not_amounts():
 @pytest.mark.parametrize(
     "dates,months",
     [
-        (["01.02.2026", "10.02.2026"], ["2026-02"]),
-        (["01/02/2026", "13/02/2026"], ["2026-02"]),
-        (["01/02/2026", "01/13/2026"], ["2026-01"]),
-        (["01.02.2026", "01.13.2026"], ["2026-01"]),
-        (["01/02/2026", "01/03/2026"], ["2026-01"]),
-        (["2026-02-01", "13.02.2026"], ["2026-02"]),
+        *_LOCALE_CASES["dates"],
+        # Year-first short dates are read here only.
         (["99-02-01", "99-02-03"], ["1999-02"]),
         (["99.02.01", "99.02.03"], ["1999-02"]),
         (["99-02-01", "02-03-99"], ["1999-02"]),
-        (["2026-02-01 10:00", "13.02.2026 10:00"], ["2026-02"]),
     ],
 )
 def test_numeric_dates_follow_their_columns_order(dates, months):
@@ -1895,9 +1844,7 @@ def test_spending_counts_invalid_cells_once_for_each_totaled_column(text):
     assert spending["cells_without_number_by_column"] == {"Credit": 1}
 
 
-@pytest.mark.parametrize(
-    "invalid", ["1,2,3", "(1,2,3)", "1,2,3.40", "1,,234", "1,234,"]
-)
+@pytest.mark.parametrize("invalid", _LOCALE_CASES["unreadable"])
 def test_bad_grouping_is_counted_as_unreadable(invalid):
     text = f"Item;Amount\nA;45,000\nB;12,5\nC;{invalid}\nD;10\n"
     summary = _analyze_text(text)["summary"]["Amount"]

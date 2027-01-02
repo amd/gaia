@@ -392,6 +392,146 @@ TEST_F(FileToolsTest, FileRead_ACsvComesWithItsTotals) {
     EXPECT_FALSE(tool.callback({{"path", words}}).contains("summary"));
 }
 
+// Python runs the same table in tests/unit/test_data_service.py.
+TEST_F(FileToolsTest, FileRead_ACsvsNumberAndDateStylesAreReadAsThePythonToolDoes) {
+    std::ifstream in(fs::u8path(GAIA_REPO_FIXTURES_DIR) / "csv_locale_cases.json");
+    ASSERT_TRUE(in) << "tests/fixtures/csv_locale_cases.json is missing";
+    const json fixture = json::parse(in);
+    ToolInfo tool = FileIOTools::fileRead();
+    const auto summarize = [&](const std::string& text) {
+        return tool.callback({{"path", writeFile("ledger.csv", text)}}).value("summary", "");
+    };
+    const auto table = [](const json& cells) {
+        std::string text = "Item;Amount\n";
+        for (const auto& cell : cells) text += "A;" + cell.get<std::string>() + "\n";
+        return text;
+    };
+
+    ASSERT_GE(fixture["amounts"].size(), 30u);
+    for (const auto& c : fixture["amounts"]) {
+        const std::string summary = summarize(table(c[0]));
+        const std::string label = "Amount: total ";
+        const size_t at = summary.find(label);
+        ASSERT_NE(at, std::string::npos) << c.dump() << summary;
+        EXPECT_NEAR(std::strtod(summary.c_str() + at + label.size(), nullptr), c[1].get<double>(), 0.0051) << c.dump();
+        EXPECT_NE(summary.find(" over " + std::to_string(c[0].size()) + " rows"), std::string::npos)
+            << c.dump() << summary;
+    }
+    ASSERT_GE(fixture["notes"].size(), 8u);
+    for (const auto& c : fixture["notes"]) {
+        const std::string summary = summarize(table(c[0]));
+        ASSERT_NE(summary.find("Amount: total "), std::string::npos) << c.dump() << summary;
+        if (c[1].is_null()) {
+            EXPECT_EQ(summary.find("decimal"), std::string::npos) << c.dump() << summary;
+        } else {
+            EXPECT_NE(summary.find(c[1].get<std::string>()), std::string::npos) << c.dump() << summary;
+        }
+    }
+    ASSERT_GE(fixture["dates"].size(), 7u);
+    for (const auto& c : fixture["dates"]) {
+        std::string text = "Date;Amount\n";
+        for (const auto& date : c[0]) text += date.get<std::string>() + ";5\n";
+        const std::string summary = summarize(text);
+        ASSERT_EQ(c[1].size(), 1u);
+        const std::string want = "Amount by Date: " + c[1][0].get<std::string>() + " " +
+                                 std::to_string(5 * c[0].size()) + " (100.0%)";
+        EXPECT_NE(summary.find(want), std::string::npos) << c.dump() << summary;
+    }
+    ASSERT_GE(fixture["unreadable"].size(), 5u);
+    for (const auto& c : fixture["unreadable"]) {
+        const std::string summary = summarize(table({"45,000", "12,5", c, "10", "20"}));
+        EXPECT_NE(summary.find("Amount: total 45042.50 over 4 rows"), std::string::npos) << c << summary;
+        EXPECT_NE(summary.find("1 cells are not numbers"), std::string::npos) << c << summary;
+    }
+}
+
+TEST_F(FileToolsTest, FileRead_AGermanCsvIsTotalledByMonth) {
+    ToolInfo tool = FileIOTools::fileRead();
+    const auto summarize = [&](const std::string& text) {
+        return tool.callback({{"path", writeFile("umsatz.csv", text)}}).value("summary", "");
+    };
+    const std::string german = summarize(
+        "Datum;Posten;Betrag\n13.02.2026;Miete;1.234\n01.03.2026;Strom;89,90\n03.02.2026;Miete;1.234,50 \xE2\x82\xAC\n");
+    EXPECT_NE(german.find("Betrag: total 2558.40 over 3 rows"), std::string::npos) << german;
+    EXPECT_NE(german.find("rows by Datum (dates read day first): 2026-02 2, 2026-03 1"), std::string::npos) << german;
+    EXPECT_NE(german.find("Betrag by Datum: 2026-02 2468.50 (96.5%), 2026-03 89.90 (3.5%)"), std::string::npos)
+        << german;
+    EXPECT_NE(german.find("Betrag by Posten: Miete 2468.50"), std::string::npos) << german;
+
+    // A date that doesn't exist moves no other row.
+    const std::string invalid = summarize("Datum;Betrag\n13.02.2026;1\n01.02.2026, 10:15;2\n02.30.2026;4\n");
+    EXPECT_NE(invalid.find("2026-02 3 "), std::string::npos) << invalid;
+    EXPECT_NE(invalid.find("02.30.2026 4 "), std::string::npos) << invalid;
+    EXPECT_NE(summarize("Date;Amount\n01/02/2026;1\n01/03/2026;2\n").find("rules out day first"), std::string::npos);
+    EXPECT_NE(summarize("Date;Amount\n01/02/2026;1\n01/13/2026;2\n").find("(dates read month first):"),
+              std::string::npos);
+
+    // Proof of both orders is reported, whichever comes first. A date that doesn't exist proves nothing.
+    for (const char* dates : {"01.03.2026;1\n13.02.2026;2\n02.14.2026;4\n", "02.14.2026;4\n13.02.2026;2\n01.03.2026;1\n"}) {
+        const std::string both = summarize(std::string("Datum;Betrag\n") + dates);
+        EXPECT_NE(both.find("(mixed day-first and month-first dates."), std::string::npos) << both;
+        EXPECT_NE(both.find("Tell the user to check them): 2026-01 1, 2026-02 2"), std::string::npos) << both;
+        EXPECT_NE(both.find("Betrag by Datum: 2026-01 1 (14.3%), 2026-02 6 (85.7%)"), std::string::npos) << both;
+    }
+    for (const char* dates : {"02.14.2026;1\n01.03.2026;2\n", "02.14.2026;1\n31.04.2026;2\n"}) {
+        const std::string clean = summarize(std::string("Datum;Betrag\n") + dates);
+        EXPECT_NE(clean.find("rows by Datum (dates read month first):"), std::string::npos) << clean;
+    }
+
+    // A time zone after an ISO date doesn't matter, in every cell or only one.
+    for (const std::string zoned : {"2026-02-01 10:00:00+00", "2026-02-01 10:00:00 UTC", "2026-02-01 10:00:00 -0500"}) {
+        for (const std::string& other : {zoned, std::string("2026-02-03"), std::string("13.02.2026")}) {
+            const std::string summary = summarize("Date;Amount\n" + other + ";1\n" + zoned + ";2\n2026-03-05;4\n");
+            EXPECT_NE(summary.find("Amount by Date: 2026-02 3 (42.9%), 2026-03 4 (57.1%)"), std::string::npos)
+                << other << " " << zoned << "\n" << summary;
+        }
+    }
+
+    // A two-digit year may stand first or last, and part codes and versions look the same, so the whole column
+    // stays as written. Python groups these, so they are not in the shared table.
+    for (const auto& dates : std::vector<std::vector<std::string>>{
+             {"26-01-15", "26-01-16", "26-02-03"}, {"26/01/15", "26/01/16", "26/02/03"},
+             {"26.01.15", "26.01.16", "26.02.03"}, {"21-12-31", "22-12-31"},
+             {"24-02-28", "25-02-28", "26-02-28"}, {"22-01-25", "23-01-25", "24-01-25", "25-01-25", "26-01-25"},
+             {"13.02.26", "14.02.26", "01.03.26"}, {"13.02.26", "14.02.2026", "15.02.2026"},
+             {"1/15/26", "1/16/26"}, {"99-02-01", "13.02.2026"}, {"14-02-20", "15-02-20", "16-02-20"},
+             {"10-20-30", "10-25-30"}, {"10-02-15", "10-03-15"}, {"10.12.24", "12.12.24"}, {"1.2.10", "1.3.11"}}) {
+        std::string text = "Date;Amount\n";
+        for (size_t i = 0; i < dates.size(); ++i) text += dates[i] + ";" + std::to_string(i + 1) + "\n";
+        const std::string summary = summarize(text);
+        EXPECT_NE(summary.find("rows by Date: "), std::string::npos) << summary;
+        for (size_t i = 0; i < dates.size(); ++i) {
+            EXPECT_NE(summary.find(" " + dates[i] + " " + std::to_string(i + 1) + " ("), std::string::npos) << summary;
+        }
+    }
+
+    const std::string totals = summarize("Posten;Betrag\nA;1.000,00\nB;2.000,00\nSumme;3.000,00\nGesamt;3.000,00\n");
+    EXPECT_NE(totals.find("Betrag: total 3000 over 2 rows"), std::string::npos) << totals;
+
+    // Addresses are not amounts.
+    const std::string hosts = summarize("Host;Address\na;192.168.100.200\nb;192.168.100.201\n");
+    EXPECT_EQ(hosts.find("Address: total"), std::string::npos) << hosts;
+    // A line break inside a cell never groups thousands.
+    const std::string split = summarize("Item;Amount\nA;12,50\nB;\"1\n234\"\nC;20\nD;10\nE;5\n");
+    EXPECT_NE(split.find("Amount: total 47.50 over 4 rows"), std::string::npos) << split;
+}
+
+TEST_F(FileToolsTest, FileRead_ADecimalPointCsvIsTotalledAsBefore) {
+    ToolInfo tool = FileIOTools::fileRead();
+    const std::string path = writeFile(
+        "us.csv", "Date,Item,Amount,Share\n2026-01-04,Desk,\"$1,204.50\",10%\n2026-01-06,Lamp,(80.50),12.5%\n"
+                  "2026-02-09,Desk,\"45,000\",7.5%\n2026-02-10,Lamp,1 250,5%\n");
+    const std::string summary = tool.callback({{"path", path}}).value("summary", "");
+    EXPECT_EQ(summary.rfind("Computed from all 4 data rows:\n"
+                            "Amount: total 47374.00 over 4 rows (average 11843.50, lowest -80.50, highest 45000.00)\n"
+                            "Share: total 35.00 over 4 rows (average 8.75, lowest 5.00, highest 12.50)\n"
+                            "rows by Date: 2026-01 2, 2026-02 2\n"
+                            "Amount by Date: 2026-01 1124.00, 2026-02 46250.00\n",
+                            0),
+              0u)
+        << summary;
+}
+
 TEST_F(FileToolsTest, FileRead_ACsvsRowsThatAreNotDataAreNamed) {
     ToolInfo tool = FileIOTools::fileRead();
     const std::string messy = writeFile(
