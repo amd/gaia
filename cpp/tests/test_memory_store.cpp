@@ -3599,12 +3599,13 @@ TEST(ForgottenTurns, ADeletedProviderKeepsUnrelatedWordsInFolderNotesAndFileCont
             SCOPED_TRACE(role);
             const auto exercise = [&](const std::string& contact, bool named,
                                       const std::vector<std::string>& keep, const std::vector<std::string>& hide,
-                                      const std::string& join = ", then ", const std::string& omittedClinic = "") {
+                                      const std::string& join = ", then ", const std::string& omittedClinic = "",
+                                      const std::string& byRole = "Forget my ") {
                 SCOPED_TRACE(contact);
                 SCOPED_TRACE(named);
                 SCOPED_TRACE(omittedClinic);
                 ForgetCase c;
-                const auto input = std::string(named ? "Forget that my " : "Forget my ") + role +
+                const auto input = (named ? "Forget that my " : byRole) + role +
                                    (named ? " is Dr. " + contact : "") + join + task;
                 MemoryStore::TurnProviders providers;
                 const auto id = c.m->remember("My " + role + " is Dr. " + contact + omittedClinic + ".",
@@ -3669,6 +3670,12 @@ TEST(ForgottenTurns, ADeletedProviderKeepsUnrelatedWordsInFolderNotesAndFileCont
                      {"Okafor", "okafor", "Family Medical Clinic"});
             exercise("Okafor at Heart and Mind", false, {"Heart", "keep in mind"},
                      {"Okafor", "heart_and_mind"});
+            exercise("Okafor at Hope Counseling", false, {"hope", "we hope to finish Friday", "Hopeful"},
+                     {"Okafor", "Hope", "HOPE", "hope-counseling", "Résumé — Hope"});
+            exercise("Okafor at Sleep Clinic", false, {"sleep", "get enough sleep", "Sleepless"},
+                     {"Okafor", "Sleep", "sleep_clinic"}, ", then ", "", "Forget about my ");
+            exercise("Okafor at Wellpath Counseling", false, {"Wellington", "Therefore William"},
+                     {"Okafor", "Wellpath", "wellpath counseling"}, ", then ", "", "Erase the entry about my ");
             exercise("Theresa Willis", true, {"Thermal"}, {"Theresa", "Willis", "Wellpath"},
                      ", then ", " at Wellpath Counseling");
             exercise("Theresa Willis at Wellpath Counseling", false, {"Thermal"},
@@ -3725,6 +3732,29 @@ TEST(ForgottenTurns, DeletingByRoleKeepsAnIndependentRequestAboutADifferentClini
         EXPECT_TRUE(has(history[0].content, task));
         EXPECT_TRUE(has(history[1].content, "omitted"));
         EXPECT_EQ(history[2].content, "Patel.txt");
+    }
+}
+
+TEST(ForgottenTurns, ARoleMentionBeforeTheDeletedNameStillHidesShortNames) {
+    for (const bool sensitive : {false, true}) {
+        SCOPED_TRACE(sensitive);
+        for (const std::string lead : {"Regarding my therapist, ", "After seeing my therapist Dr. Patel, "}) {
+            SCOPED_TRACE(lead);
+            ForgetCase c;
+            const auto id = c.m->remember("My therapist is Dr. Wu at Family Medical Clinic.", "fact", "", "", sensitive);
+            const std::string task = "summarize report.txt.";
+            const auto input = lead + "forget that my therapist is Dr. Wu, then " + task;
+            MemoryStore::TurnProviders providers;
+            ASSERT_TRUE(c.m->forget(id, "friends", &providers, input));
+            ASSERT_EQ(providers.size(), 1u);
+            std::vector<Message> history{{MessageRole::USER, input}, {MessageRole::TOOL, "Therefore we hope to finish."},
+                                         {MessageRole::TOOL, "Wu.txt"}};
+            c.m->filterForgottenHistory("friends", history, {}, 0, 0, providers);
+            EXPECT_FALSE(has(history[0].content, "Wu"));
+            EXPECT_TRUE(has(history[0].content, task));
+            EXPECT_EQ(history[1].content, "Therefore we hope to finish.");
+            EXPECT_TRUE(has(history[2].content, "omitted"));
+        }
     }
 }
 
