@@ -1231,13 +1231,17 @@ bool validTimeSuffix(const std::string& value, size_t at) {
     }
     while (take(' ')) {}
     if (at == value.size()) return true;
-    const auto marker = detail::lowerAscii(value.substr(at, 2));
-    if (marker == "am" || marker == "pm") {
+    // Local clocks may end in "Uhr", "a.m." or "p.m." before a zone.
+    const auto marker = detail::lowerAscii(value.substr(at, 3));
+    if (marker == "uhr") {
+        at += 3;
+    } else if (marker == "a.m" || marker == "p.m" || marker.substr(0, 2) == "am" || marker.substr(0, 2) == "pm") {
         if (hour < 1 || hour > 12) return false;
-        at += 2;
-        while (take(' ')) {}
-        if (at == value.size()) return true;
+        at += marker[1] == '.' ? 3 : 2;
+        take('.');
     }
+    while (take(' ')) {}
+    if (at == value.size()) return true;
     if (!take('+') && !take('-')) {
         // A local zone abbreviation such as CET or CEST doesn't change the date.
         if (at + 1 == value.size()) return value[at] == 'Z' || value[at] == 'z';
