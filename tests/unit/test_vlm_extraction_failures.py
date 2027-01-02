@@ -24,11 +24,14 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from gaia.llm.lemonade_client import (
+    MODELS,
     VISION_NOT_INSTALLED,
     VISION_OFF_ON_NPU,
     InsufficientMemoryError,
     LemonadeClientError,
     LemonadeServerDownError,
+    LemonadeStatus,
+    resolve_ctx_size,
 )
 from gaia.llm.surface_hints import VISION_DOWNLOAD_HINT
 from gaia.llm.vlm_client import (
@@ -140,13 +143,46 @@ class TestModelLoading:
 
     _OK = {"choices": [{"message": {"content": "text"}}]}
 
-    def test_extraction_never_loads_without_a_context_size(self, vlm):
+    def test_extraction_leaves_the_load_to_the_request(self, vlm):
         vlm.client.chat_completions.return_value = self._OK
 
         vlm.extract_from_image(PNG)
 
-        for call in vlm.client.load_model.call_args_list:
-            assert call.kwargs.get("ctx_size"), f"load without ctx_size: {call}"
+        vlm.client.load_model.assert_not_called()
+
+    def test_two_pages_load_the_model_once_at_gaias_context_size(self):
+        """The real client, with only the server's answers faked."""
+        client = VLMClient(vlm_model=_GEMMA, base_url="http://localhost:13305/api/v1")
+        lemonade = client.client
+        loaded = []
+
+        def load_model(model, **kwargs):
+            loaded.append(
+                {"id": model, "recipe_options": {"ctx_size": kwargs.get("ctx_size")}}
+            )
+
+        reply = MagicMock(status_code=200)
+        reply.json.return_value = self._OK
+        with (
+            patch.object(
+                lemonade,
+                "get_status",
+                side_effect=lambda **_: LemonadeStatus(
+                    running=True, loaded_models=list(loaded)
+                ),
+            ),
+            patch.object(lemonade, "list_models", return_value=_catalog()),
+            patch.object(lemonade, "load_model", side_effect=load_model) as load,
+            patch("requests.post", return_value=reply),
+        ):
+            client.extract_from_image(PNG)
+            client.extract_from_image(PNG)
+            expected = resolve_ctx_size(model=_GEMMA, base_url=lemonade.base_url)
+
+        assert expected >= MODELS["gemma-4-e4b"].min_ctx_size
+        load.assert_called_once_with(
+            _GEMMA, auto_download=True, prompt=False, ctx_size=expected
+        )
 
     def test_the_request_does_the_ctx_aware_load(self, vlm):
         vlm.client.chat_completions.return_value = self._OK
