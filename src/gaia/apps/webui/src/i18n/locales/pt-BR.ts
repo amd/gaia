@@ -2902,7 +2902,7 @@ const messages: Messages = {
     'voice.englishOnly': 'Por enquanto, as respostas faladas só existem em inglês. O GAIA responderá na tela.',
     'voice.missingSpoken': 'Pronto. Os detalhes estão na tela.',
     'voice.turnFailed': 'Esta vez não terminou. A conversa explica o motivo.',
-    'voice.needsYou': 'Tenho uma pergunta. Está na tela.',
+    'voice.question': 'Tenho uma pergunta. Está na tela.',
     'voice.stopped': 'Parei.',
     'voice.quick.open': 'Configurações de voz',
     'voice.quick.volume': 'Volume',

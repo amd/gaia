@@ -2640,7 +2640,7 @@ const messages: Messages = {
     'voice.englishOnly': 'Gesprochene Antworten gibt es vorerst nur auf Englisch. GAIA antwortet auf dem Bildschirm.',
     'voice.missingSpoken': 'Erledigt. Die Details stehen auf dem Bildschirm.',
     'voice.turnFailed': 'Dieser Durchgang wurde nicht abgeschlossen. Der Chat sagt, warum.',
-    'voice.needsYou': 'Ich habe eine Frage. Sie steht auf dem Bildschirm.',
+    'voice.question': 'Ich habe eine Frage. Sie steht auf dem Bildschirm.',
     'voice.stopped': 'Gestoppt.',
     'voice.quick.open': 'Spracheinstellungen',
     'voice.quick.volume': 'Lautstärke',

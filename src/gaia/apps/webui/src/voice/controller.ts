@@ -276,7 +276,7 @@ function startTurn(text: string): void {
         }),
         needsYou: own((kind) => {
             // A permission can be answered out loud; a question card is answered on screen.
-            const key = kind === 'permission' ? 'voice.askYesNo' : 'voice.needsYou';
+            const key = kind === 'permission' ? 'voice.askYesNo' : 'voice.question';
             if (kind === 'permission') setAsking(true);
             set({ waiting: true });
             note(key);

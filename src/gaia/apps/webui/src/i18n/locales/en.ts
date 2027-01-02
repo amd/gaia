@@ -2948,7 +2948,7 @@ export const enMessages = {
     'voice.englishOnly': 'Spoken replies are English-only for now. GAIA will answer on screen.',
     'voice.missingSpoken': 'Done. The details are on screen.',
     'voice.turnFailed': "This turn didn't finish. The chat says why.",
-    'voice.needsYou': "I have a question. It's on screen.",
+    'voice.question': "I have a question. It's on screen.",
     'voice.stopped': 'Stopped.',
     'voice.quick.open': "Voice settings",
     'voice.quick.volume': "Volume",

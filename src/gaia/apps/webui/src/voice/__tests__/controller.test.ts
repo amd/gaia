@@ -1,6 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+import { translateBare } from '../../i18n/registry';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { spokenApproval } from '../conversationRules.core';
 import { getT } from '../../i18n/useT';
@@ -443,6 +444,16 @@ describe('voice mode turn loop', () => {
         expect(socket().speak).toHaveBeenCalledWith("I have a question. It's on screen.", 'status');
         expect(socket().speakQuestion).not.toHaveBeenCalled();
         expect(socket().expect).not.toHaveBeenCalled();
+    });
+
+    it('asks yes or no for a permission, and announces a question as a question', async () => {
+        await open();
+        serve({ type: 'ready', speech: true });
+        serve({ type: 'final', text: 'book it' });
+        tap!.agentEvent({ type: 'permission_request', confirm_id: 'c1', tool: 'run_python' } as StreamEvent);
+        expect(socket().speakQuestion).toHaveBeenLastCalledWith(translateBare('en', 'voice.askYesNo'));
+        tap!.agentEvent({ type: 'needs_input', request_id: 'q1' } as StreamEvent);
+        expect(socket().speak).toHaveBeenLastCalledWith(translateBare('en', 'voice.question'), 'status');
     });
 
     it('a turn still streaming after voice mode closes writes nothing to the next session', async () => {
