@@ -16,6 +16,7 @@ import { getT, tEn } from '../i18n/useT';
 import { ApiError } from '../services/api';
 import { downloadVoiceModel, getVoiceSettings, getVoiceStatus, updateVoiceSettings, type VoiceSettings, type VoiceStatus } from '../services/voiceApi';
 import { useChatStore } from '../stores/chatStore';
+import { selectSessionPermissionPrompt, useNotificationStore } from '../stores/notificationStore';
 import { useVoiceStore, VOICE_IDLE, type VoiceLogRow, type VoicePhase } from '../stores/voiceStore';
 import { describeFailedTurn, failedTurnDetails, serverMessageText } from '../utils/failedTurn';
 import { log } from '../utils/logger';
@@ -49,6 +50,8 @@ interface Live {
     userPaused: boolean;
     /** The server said its speech for now is all sent. */
     speechSent: boolean;
+    /** Stops watching for answered questions. */
+    unwatch: () => void;
     /** Utterances heard while a turn was still running, sent when it ends. */
     pending: string[];
     /** The running turn is being stopped because the user said something new. */
@@ -620,6 +623,16 @@ function onVisibility(): void {
     }
 }
 
+/** An accepted answer ends "Waiting for you" at once, unless something else still waits on the user. */
+function watchAnswers(sessionId: string): () => void {
+    return useChatStore.subscribe((state, before) => {
+        if (state.questionAnswers === before.questionAnswers || !get().waiting) return;
+        const stillAsked = Object.entries(state.liveQuestions)
+            .some(([id, q]) => q.sessionId === sessionId && !(id in state.questionAnswers));
+        if (!stillAsked && !selectSessionPermissionPrompt(sessionId)(useNotificationStore.getState())) set({ waiting: false });
+    });
+}
+
 /** Open voice mode on a chat. Call from the click or tap itself: it creates the AudioContext. */
 export function openVoice(sessionId: string, host: VoiceHost, { phone = false } = {}): void {
     if (live) closeVoice();
@@ -627,7 +640,7 @@ export function openVoice(sessionId: string, host: VoiceHost, { phone = false } 
     const player = new SpeechPlayer(ctx);
     const mic = new MicCapture(ctx, (frame) => live?.socket?.sendAudio(frame));
     live = {
-        ctx, mic, player, socket: null, host, status: null, userPaused: false, speechSent: false, pending: [], replacing: false, asking: false, attention: null, playing: false,
+        ctx, mic, player, socket: null, host, status: null, userPaused: false, speechSent: false, pending: [], replacing: false, asking: false, attention: null, playing: false, unwatch: () => {},
         pieces: [], spokenSoFar: '', spokeThisTurn: false, answerRow: null, ticker: null, wakeLock: null, phone,
     };
     player.onIdle = () => {
@@ -635,6 +648,7 @@ export function openVoice(sessionId: string, host: VoiceHost, { phone = false } 
         finishSpeakingIfDone();
     };
     set({ ...VOICE_IDLE, open: true, sessionId });
+    live.unwatch = watchAnswers(sessionId);
     document.addEventListener('visibilitychange', onVisibility);
     if (phone) void holdWakeLock();
     void connect();
@@ -647,6 +661,7 @@ export function closeVoice(): void {
     }
     const me = live;
     live = null;
+    me.unwatch();
     stopTickerFor(me);
     me.socket?.close();
     me.mic.stop();

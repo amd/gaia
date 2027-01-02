@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatView } from '../ChatView';
 import { useChatStore } from '../../stores/chatStore';
 import { useVoiceStore } from '../../stores/voiceStore';
+import { useNotificationStore } from '../../stores/notificationStore';
 import { closeVoice } from '../../voice/controller';
 import type { ServerEvent } from '../../voice/protocol';
 import type { Session, StreamEvent, SystemStatus } from '../../types';
@@ -312,6 +313,44 @@ describe('voice mode: an answer left half-typed on the card', () => {
         act(() => closeVoice());
         expect(box().value).toBe('');
     });
+});
+
+describe('voice mode: the state after a question is answered', () => {
+    beforeEach(() => {
+        useChatStore.setState({ liveQuestions: {}, questionAnswers: {} });
+        useNotificationStore.setState({ notifications: [] });
+        mockedApi.respondToInput.mockResolvedValue({ status: 'ok', request_id: 'req-1' });
+    });
+
+    const pick = () => act(async () => { fireEvent.click(voice().getByRole('button', { name: 'Garden list' })); });
+    const state = () => document.querySelector('.voice-screen .vs-state');
+
+    it('stops waiting as soon as the answer is accepted, and the next event does no harm', async () => {
+        await askDuringVoiceTurn();
+        expect(state()).toHaveTextContent('Waiting for you');
+        await pick();
+        expect(state()).toHaveTextContent('Thinking');
+        act(() => streams[0].callbacks.onAgentEvent({ type: 'tool_end', success: true } as StreamEvent));
+        expect(state()).toHaveTextContent('Thinking');
+    });
+
+    it('keeps waiting, with the card, when sending fails', async () => {
+        mockedApi.respondToInput.mockRejectedValue(new Error('offline'));
+        await askDuringVoiceTurn();
+        await pick();
+        expect(state()).toHaveTextContent('Waiting for you');
+        expect(voice().getByRole('button', { name: 'Garden list' })).toBeInTheDocument();
+    });
+
+    it('keeps waiting while a permission is still open', async () => {
+        await askDuringVoiceTurn();
+        act(() => streams[0].callbacks.onAgentEvent(
+            { type: 'permission_request', confirm_id: 'c1', tool: 'run_python', args: {} } as unknown as StreamEvent,
+        ));
+        await pick();
+        expect(state()).toHaveTextContent('Waiting for you');
+    });
+
 });
 
 describe('voice mode: the question card layout', () => {
