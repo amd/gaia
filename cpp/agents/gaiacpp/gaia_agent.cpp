@@ -1179,9 +1179,13 @@ std::optional<json> emailDraftRefusal(const json& args, const std::string& reque
                 word = w->str();
                 // Check the full phrase. In "for privacy reasons" and "for
                 // a few days" the explanation or duration comes at the end.
+                // A time word can also introduce a name, e.g. "Monday
+                // meeting" or "year-end audit". A duration ends the phrase.
                 static const std::regex qualifier(
-                    R"(\b(?:tomorrow|tonight|weekend|while|bit|\w+day|)"
-                    R"((?:reason|moment|time|second|minute|hour|day|week|month|year)s?)\b)");
+                    R"(\b(?:tomorrow|tonight|weekend|while|bit|\w+day|time\s+being|)"
+                    R"((?:reason|moment|time|second|minute|hour|day|week|month|year)s?))"
+                    R"((?:\s+(?:morning|afternoon|evening|night|or\s+(?:two|three|more|less|so)))?)"
+                    R"((?:\s+(?:only|please|at\s+(?:least|most)))?$)");
                 if (std::regex_match(word, adjunct) || std::regex_search((*w)[0].first, name.end(), qualifier)) break;
             }
             if (std::regex_match(word, boundary)) break;
@@ -12558,6 +12562,26 @@ const std::regex& reminderBoundary() {
     return boundary;
 }
 
+// A missing detail can keep a scheduling offer open. The user may
+// answer after the question, so do not replace it with a failure notice.
+bool awaitsReminderDetails(const std::string& sentence, const std::ssub_match& offer) {
+    static const std::string input =
+        R"(\b(?:once|after|when|if|as\s+soon\s+as|provided(?:\s+that)?)\s+)"
+        R"((?:you\s+(?:tell\s+me|give\s+me|let\s+me\s+know|confirm|pick|specify|choose|share|provide|)"
+        R"(decide|respond|reply|want|like)\b)"
+        // A reply can be the trigger itself ("when you confirm your flight").
+        // Match the scheduling detail through its end, including "date and time".
+        R"((?:\s+(?:when|what\s+time|me\s+to|(?:with\s+)?(?:(?:the|a|your)\s+)?)"
+        R"((?:preferred\s+)?(?:(?:time|date)(?:\s+and\s+(?:time|date))?|details|schedule|)"
+        R"((?:reminder\s+)?(?:name|title)(?:\s+for\s+the\s+reminder)?)))?)"
+        R"(|i\s+(?:have|know|get|receive)\s+(?:the|a|your)\s+(?:time|date|details|name|title))\b)"
+        R"((?=\s*(?:$|[,.!?:]|\bthen\b)))";
+    static const std::regex before(input + R"((?:(?!\b(?:but|yet|and)\b)[^.!?;]){0,64}$)", std::regex::icase);
+    static const std::regex after(std::string(R"(^(?:(?!\b(?:but|yet|and)\b)[^.!?;]){0,64})") + input, std::regex::icase);
+    return std::regex_search(sentence.begin(), offer.first, before) ||
+           std::regex_search(offer.second, sentence.end(), after);
+}
+
 // Return the affirmative clause, so introductory or trailing sentences
 // don't hide the subject of the confirmation.
 std::optional<std::ssub_match> affirmativeReminderClause(const std::string& text, const std::regex& claim,
@@ -12573,6 +12597,7 @@ std::optional<std::ssub_match> affirmativeReminderClause(const std::string& text
         // A check can precede an actual claim in the same sentence.
         for (std::sregex_iterator m(it->first, it->second, claim), last; m != last; ++m) {
             if (status && std::regex_search(it->first, (*m)[0].first, condition)) continue;
+            if (!status && awaitsReminderDetails(text, (*m)[0])) continue;
             if (!std::regex_search(it->first, (*m)[0].first, memoryClaimDenied())) return *it;
             break;
         }

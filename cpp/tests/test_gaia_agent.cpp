@@ -9300,6 +9300,44 @@ TEST(GaiaAgentTest, APlanIsNotEvidenceThatAReminderWillRun) {
     }
 }
 
+TEST(GaiaAgentTest, AskingForTheTimeBeforeSchedulingKeepsTheQuestion) {
+    const std::string request = "Remind me to call Bob.";
+    for (const auto* reply : {"What time? I'll set a reminder once you tell me.",
+                              "Once you tell me, I'll set a reminder. What time?",
+                              "I'll set an alarm as soon as you confirm.",
+                              "When you give me a time, I will schedule the reminder.",
+                              "What time? I'll set up a daily reminder after you respond.",
+                              "What time? I'll remind you once you tell me.",
+                              "Once you give me a time, I'll notify you.",
+                              "Once you confirm the date, I'll set a reminder.",
+                              "Once you give me a name, I'll set up the reminder for every weekday at 5pm.",
+                              "Once you give me a date and time, I'll create the reminder.",
+                              "I'll set a reminder once you reply with a time.",
+                              "Once I have the time, I'll create a reminder."}) {
+        SCOPED_TRACE(reply);
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(request, reply, {}));
+        Workdir w;
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer(reply));
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        const json r = agent.processQuery(request);
+        EXPECT_EQ(mock.receivedBodies().size(), 1u);
+        EXPECT_EQ(r.at("result"), reply);
+    }
+    // A trigger or frequency is not a missing answer from the user.
+    for (const auto* reply : {"I'll remind you if the server isn't responding.",
+                              "I'll set a reminder once a week.", "I'll set a reminder for 5pm.",
+                              "I'll set a reminder for 5pm, and if you want I can add one tomorrow.",
+                              "I'll remind you when you confirm your flight.",
+                              "I'll remind you at 5pm to take your ID when you pick up your parcel.",
+                              "I'll notify you when you reply to the email.",
+                              "I'll remind you when you choose a name for your dog.",
+                              "I'll remind you when you confirm the time of your train.",
+                              "Once you confirm, I'll set a reminder. The reminder is set."}) {
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(request, reply, {})) << reply;
+    }
+}
+
 TEST(GaiaAgentTest, RepeatedPromisesWithoutSchedulingWarnTheUser) {
     Workdir w;
     bench::MockLlmServer mock;
@@ -9741,6 +9779,26 @@ TEST(GaiaAgentTest, WritingAnEmailDoesNotOfferToSendIt) {
          "send_now", "cc", true, "bob@example.com", "", "Notes"},
         {"Email Sam and Bob the notes, but don't send Bob a copy of the file for the next meeting.",
          "send_now", "cc", true, "bob@example.com", "", "Notes"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for the Monday meeting.",
+         "send_now", "cc", true, "bob@example.com", "", "Notes"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for the year-end audit.",
+         "send_now", "cc", true, "bob@example.com", "", "Notes"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for our month-end close.",
+         "send_now", "cc", true, "bob@example.com", "", "Notes"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for the weekend workshop.",
+         "send_now", "cc", true, "bob@example.com", "", "Notes"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for the time being.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Notes"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for a week or two.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Notes"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for a few days at least.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Notes"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for Sunday morning.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Notes"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for this Friday.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Notes"},
+        {"Email Sam and Bob the file for the Monday meeting, but don't send Bob a copy of the file for the Monday meeting.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "File"},
         {"Email Sam and Bob the notes, but don't send Bob a copy of the file for the annual meeting.",
          "send_now", "cc", true, "bob@example.com", "", "Notes"},
         {"Email Sam and Bob the notes, but don't send Bob a copy of the file for a committee.",
