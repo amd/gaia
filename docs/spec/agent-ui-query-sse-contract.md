@@ -933,17 +933,19 @@ same canonical stream and never re-derives the mapping.
 ## 10. The stdio transport (TUI ↔ flagship agent)
 
 Besides its HTTP `/query` surface, the flagship agent has a stdio transport: the
-TUI spawns it as a child process (`gaiapy/stdio.py`) and talks
+TUI spawns it as a child process (`gaiacpp --stdio`) and talks
 newline-delimited JSON over its stdin/stdout. Events on stdout use the canonical vocabulary above. stdin and the
 `status` extension are specific to this transport and are defined here.
 
 The machine-readable twin of this section is
 [`tests/fixtures/stdio/gaia_stdio_wire.json`](../../tests/fixtures/stdio/gaia_stdio_wire.json).
-The Python agent (`hub/agents/gaia/python/tests/test_stdio_wire_contract.py`)
-and the Go TUI (`tui/internal/client/wire_contract_test.go`,
+`gaiacpp` (`cpp/tests/test_gaiacpp_stdio.cpp`,
+`cpp/tests/test_json_event_handler.cpp`), the Python reference agent
+(`hub/agents/gaia/python/tests/test_stdio_wire_contract.py`) and the Go TUI
+(`tui/internal/client/wire_contract_test.go`,
 `tui/internal/event/wire_contract_test.go`, `tui/test/mockagent/main_test.go`)
-are both tested against it. To change the protocol, edit the fixture and both
-sides in the same change.
+are all tested against it. To change the protocol, edit the fixture and every
+side in the same change.
 
 ### 10.1 stdin: queries
 
@@ -971,7 +973,7 @@ turn is running. A control message never writes to stdout.
 
 `gaiacpp --stdio` reads two more verbs, `post_event` and `process_events`
 (experimental; they answer with a `status` carrying `event_inbox`). They are not
-part of this contract: the TUI never sends them, the Python agent logs them as
+part of this contract: the TUI never sends them, the Python reference agent logs them as
 unknown, and the shared fixture lists only the `event_inbox` field, so that
 `gaiacpp`'s output stays checkable against it. See
 `docs/cpp/gaia-agent.mdx`.
