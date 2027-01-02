@@ -298,7 +298,7 @@ class TalkSDK:
             self.log.info("Voice chat session ended")
 
     async def halt_generation(self) -> None:
-        """Halt the current LLM generation."""
+        """Stop the reply being spoken. Has no effect before speech starts."""
         try:
             await self.audio_client.halt_generation()
         except Exception as e:

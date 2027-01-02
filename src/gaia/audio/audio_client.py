@@ -248,11 +248,6 @@ class AudioClient:
                     self.log.debug("stdin closed; Enter-to-interrupt disabled")
                     return
                 self._playback_interrupt.set()
-                if (
-                    self.llm_client.is_generating()
-                    and self.llm_client.halt_generation()
-                ):
-                    print("\nGeneration interrupted.")
 
         self._stdin_listener = threading.Thread(
             target=listen, name="gaia-talk-stdin", daemon=True
@@ -516,10 +511,5 @@ class AudioClient:
                 self.tts_thread.join(timeout=1.0)  # Add timeout to thread join
 
     async def halt_generation(self):
-        """Send a request to halt the current generation."""
-        if self.llm_client.halt_generation():
-            self.log.debug("Successfully halted generation via LLMClient")
-            print("\nGeneration interrupted.")
-        else:
-            self.log.debug("Halt requested - generation will stop on next iteration")
-            print("\nInterrupt requested.")
+        """Stop the reply being spoken. Has no effect before speech starts."""
+        self._playback_interrupt.set()

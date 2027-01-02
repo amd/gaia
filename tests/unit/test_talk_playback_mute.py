@@ -242,7 +242,6 @@ def test_stale_enter_press_does_not_cut_off_the_next_reply():
 
 def test_one_stdin_listener_per_session():
     client = _client(enable_tts=True)
-    client.llm_client.is_generating.return_value = False
     presses = iter(["", EOFError()])
 
     def fake_input():
@@ -261,6 +260,41 @@ def test_one_stdin_listener_per_session():
         assert client._stdin_listener is first
         assert client._playback_interrupt.wait(timeout=2)
         first.join(timeout=2)
+
+
+def test_enter_keeps_working_after_the_first_press():
+    client = _client(enable_tts=True)
+    client.llm_client = object()  # no provider can halt or report generating
+    first_seen, again = threading.Event(), threading.Event()
+
+    def fake_input():
+        if not first_seen.is_set():
+            first_seen.set()
+            return ""
+        if not again.is_set():
+            client._playback_interrupt.clear()  # the next reply starts
+            again.set()
+            return ""
+        raise EOFError
+
+    with (
+        patch("gaia.audio.audio_client.stdin_is_interactive", return_value=True),
+        patch("builtins.input", side_effect=fake_input),
+    ):
+        client._start_stdin_listener()
+        client._stdin_listener.join(timeout=2)
+
+    assert again.is_set(), "the listener died on the first press"
+    assert client._playback_interrupt.is_set()
+
+
+def test_halt_generation_stops_the_spoken_reply():
+    client = _client(enable_tts=True)
+    client.llm_client = object()
+
+    _run(client.halt_generation())
+
+    assert client._playback_interrupt.is_set()
 
 
 def test_no_listener_without_a_terminal():
