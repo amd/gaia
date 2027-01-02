@@ -852,7 +852,7 @@ TEST_F(GaiacppSidecar, AVoiceTurnAsksForASpokenLeadAndATypedTurnAfterItDoesNot) 
     EXPECT_NE(spoken.find("Begin your final answer with <spoken>"), std::string::npos) << spoken;
     EXPECT_NE(spoken.find("Before each tool call, write one short sentence"), std::string::npos) << spoken;
     EXPECT_NE(spoken.find("what time is it"), std::string::npos) << spoken;
-    EXPECT_LT(spoken.find("[Voice turn:"), spoken.find("what time is it")) << "the note is in the turn's context";
+    EXPECT_GT(spoken.find("[Voice turn:"), spoken.find("what time is it")) << "the note is in the turn's context";
     for (size_t i : {1u, 2u}) {
         EXPECT_EQ(lastUserText(sent[i]).find("[Voice turn:"), std::string::npos) << lastUserText(sent[i]);
     }

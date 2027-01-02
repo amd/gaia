@@ -3299,7 +3299,7 @@ TEST_F(GaiacppStdio, AVoiceQueryAsksForASpokenLeadAndTheNextTypedOneDoesNot) {
     ASSERT_EQ(bodies.size(), 3u);
     const std::string voiceTurn = lastUserText(json::parse(bodies[0]));
     EXPECT_NE(voiceTurn.find(gaia::voiceTurnNote()), std::string::npos) << voiceTurn;
-    EXPECT_LT(voiceTurn.find("[Voice turn:"), voiceTurn.find("what time is it"));
+    EXPECT_GT(voiceTurn.find("[Voice turn:"), voiceTurn.find("what time is it"));
     for (size_t i : {1u, 2u}) {
         const std::string typed = lastUserText(json::parse(bodies[i]));
         EXPECT_EQ(typed.find("[Voice turn:"), std::string::npos) << typed;
