@@ -1022,7 +1022,8 @@ std::optional<json> emailDraftRefusal(const json& args, const std::string& reque
     // A restriction on an attachment or copy does not withdraw a separate delivery request.
     // A standalone prohibition still wins even if it names a specific item ("don't send the invoice").
     static const std::regex deliver = detail::longTextRegex(
-        R"(^(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?(?:e-?mail|send|reply|forward)\b)", std::regex::icase);
+        R"(^(?:(?:(?:can|could|would|will)\s+you|i\s+(?:need|want|would\s+like)\s+you\s+to)\s+)?)"
+        R"((?:please\s+)?(?:e-?mail|send|reply|forward)\b)", std::regex::icase);
     static const std::regex thirdParty(R"(\b(?:they|he|she|who)\s+$)", std::regex::icase);
     // Compare the item being withheld with the original request. A different item
     // ("don't send the raw data") leaves the message subject to normal approval.
@@ -1134,7 +1135,7 @@ std::optional<json> emailDraftRefusal(const json& args, const std::string& reque
     ItemTerms requested;
     std::string requestedWords;
     std::optional<ItemTerms> proposed;
-    const auto differentItem = [&](const std::string& name, bool compareSubject) {
+    const auto differentItem = [&](const std::string& name, bool compareSubject, const ItemTerms* source = nullptr) {
         bool different = false;
         for (std::sregex_iterator w(name.begin(), name.end(), token), end; w != end; ++w) {
             const auto word = w->str();
@@ -1145,7 +1146,7 @@ std::optional<json> emailDraftRefusal(const json& args, const std::string& reque
                 return source.words.count(itemWord(word)) || source.words.count(itemWord(stem)) ||
                        (stem == word && source.fileStems.count(itemWord(word)));
             };
-            if (std::regex_match(word, message) || matches(requested) ||
+            if (std::regex_match(word, message) || matches(requested) || (source && matches(*source)) ||
                 (compareSubject && proposed && matches(*proposed))) return false;
             different = true;
         }
@@ -1248,10 +1249,28 @@ std::optional<json> emailDraftRefusal(const json& args, const std::string& reque
             if (!name.empty()) {
                 // Withholding a copy of the contract does not exclude a recipient
                 // from the summary. Keep the exclusion if either item is unclear.
-                if (withheld.complete && !withheld.subject.empty() && namedItem(withheld) &&
-                    differentItem(withheld.subject, compareSubject) && topic != words.cend() &&
-                    namedItem(deliveryItem(topic)))
-                    continue;
+                if (withheld.complete && !withheld.subject.empty() && namedItem(withheld)) {
+                    if (topic != words.cend() && namedItem(deliveryItem(topic))) {
+                        if (differentItem(withheld.subject, compareSubject)) continue;
+                    } else if (excludeCopy && !sending) {
+                        // "Find the notes and forward it" names the document
+                        // before the delivery. A different proposed title must
+                        // never override a match in that original instruction.
+                        static const std::regex lookup(
+                            R"(^(?:please\s+)?(?:find|get|open|locate|retrieve|read|look\s+up)\b)", std::regex::icase);
+                        // Only refer back to the lookup for "email them" or
+                        // "forward it". A quoted delivery object can be hidden.
+                        static const std::regex refersBack(
+                            R"(\b(?:e-?mail|forward|send)\s+(?:it|them)(?=\s+to\b|[,.;!?]|$))", std::regex::icase);
+                        const auto source = terms(detail::lowerAscii(std::string(words.cbegin(), start)));
+                        std::smatch found, object;
+                        const bool namedSource = std::regex_search(words.cbegin(), start, found, lookup) &&
+                                                 std::regex_search(found[0].second, start, object, item) &&
+                                                 namedItem({detail::lowerAscii(object[1].str()), {}, {}, true});
+                        if (namedSource && std::regex_search(start, (*it)[0].first, refersBack) &&
+                            differentItem(withheld.subject, compareSubject, &source)) continue;
+                    }
+                }
                 // A later instruction can restore a particular person's copy
                 // of this message, but a copy of another item is independent.
                 for (const auto& excluded : withheld.copies) {
