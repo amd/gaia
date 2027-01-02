@@ -9058,6 +9058,40 @@ TEST(GaiaAgentTest, AHeadlessEditCanProceedWhenOnlyTheDestinationSuggestsACopy) 
     }
 }
 
+TEST(GaiaAgentTest, AnotherDeliverableCanCoexistWithAnExplicitProgramFix) {
+    for (const bool inferCopies : {true, false}) {
+        for (const auto* task : {" and fix the bug. Put the helper in a separate file.",
+                                 ", fix the crash and add a test in a new file.",
+                                 " and fix the bug. Save a backup copy.",
+                                 " and fix the bug. Save a copy of the notes.",
+                                 " and fix the crash. Write a unit test to a new file.",
+                                 " and fix the bug. Put the notes in a separate file."}) {
+            const auto request = std::string("Read src/a.py") + task + " Don't change anything else in src/.";
+            SCOPED_TRACE(request);
+            const auto rules = task_checks::offLimitsPaths(request, inferCopies);
+            ASSERT_EQ(rules.size(), 1u);
+            EXPECT_FALSE(rules.front().ask);
+            const auto& allowed = rules.front().allowed;
+            EXPECT_NE(std::find(allowed.begin(), allowed.end(), "src/a.py"), allowed.end());
+        }
+        for (const auto* task : {"but only in a copy.", "Save a copy instead.", "Put the result in a separate file.",
+                                 "Save the revised code to a new file.", "Write the changes in a new file.",
+                                 "Save a fixed copy instead.", "Apply the fix to a copy.",
+                                 "Save an updated copy.", "Save an edited copy.", "Save a working copy.",
+                                 "Save a copy of the fixed code.", "Write the patch to another file.",
+                                 "Do it in a copy.", "Save your edits in a separate file."}) {
+            const auto request = std::string("Read src/a.py and fix the bug, ") + task +
+                                 " Don't change anything else in src/.";
+            SCOPED_TRACE(request);
+            const auto rules = task_checks::offLimitsPaths(request, inferCopies);
+            ASSERT_EQ(rules.size(), 2u);
+            EXPECT_TRUE(rules.front().ask);
+            const auto& allowed = rules.front().allowed;
+            EXPECT_EQ(std::find(allowed.begin(), allowed.end(), "src/a.py"), allowed.end());
+        }
+    }
+}
+
 TEST(GaiaAgentTest, ATableExportIsNotACopyOfASourceProgram) {
     for (const char* task : {"fix the bug and put the table in docs/README.md.",
                              "refactor it and export the table to data/results.csv."}) {
@@ -9116,16 +9150,36 @@ TEST(GaiaAgentTest, AnInputFileCanBeSeparateFromTheProgramBeingFixed) {
         for (const auto* request : {
                  "Read src/parser.py and fix the crash when it loads a CSV. Leave the input file unchanged.",
                  "Open src/convert.py and fix the date bug. Leave the input file unchanged.",
+                 "Read src/parser.py and add support for TSV files. Leave the input file unchanged.",
+                 "Read src/parser.py and fix the memory leak. Leave the input file unchanged.",
+                 "Read src/parser.py and support tab-delimited data. Leave the input file unchanged.",
+                 "Read src/parser.py and handle missing headers. Leave the input file unchanged.",
+                 "Read src/parser.py and refactor the loop. Leave the input file unchanged.",
+                 "Read src/parser.py and improve the error messages. Leave the input file unchanged.",
+                 "Read src/parser.py and rewrite the parser. Leave the input file unchanged.",
                  "Read src/a.py and correct its handling of the input file. Leave the input file unchanged."}) {
             EXPECT_TRUE(task_checks::offLimitsPaths(request, inferCopies).empty()) << request;
         }
         for (const auto* request : {
                  "Read src/parser.py and fix the crash when it loads a CSV. Leave src/parser.py unchanged.",
                  "Read src/parser.py and fix the typo. Leave the input file unchanged.",
+                 "Read src/parser.py and add support for TSV files. Leave src/parser.py unchanged.",
+                 "Read src/parser.py and refactor the loop. Leave src/parser.py unchanged.",
+                 "Read src/parser.py and fix the dates. Leave the input file unchanged.",
+                 "Read src/parser.py and correct the spelling errors. Leave the input file unchanged.",
+                 "Read src/parser.py and fix the typo in the error message. Leave the input file unchanged.",
+                 "Read src/parser.py and fix the crash. Save the code to a new file. Leave the input file unchanged.",
                  "Read src/parser.py and fix the crash, but only in a copy. Leave the input file unchanged.",
                  "Read src/parser.py and fix the crash, but only in a copy named src/new.py. "
                  "Leave the input file unchanged.",
                  "Read src/parser.py and fix the crash. Save a copy instead. Leave the input file unchanged.",
+                 "Read src/parser.py and fix the crash. Save a fixed copy instead. Leave the input file unchanged.",
+                 "Read src/parser.py and fix the crash. Save an updated copy. Leave the input file unchanged.",
+                 "Read src/parser.py and fix the crash. Save an edited copy. Leave the input file unchanged.",
+                 "Read src/parser.py and fix the crash. Apply the fix to a copy. Leave the input file unchanged.",
+                 "Read src/parser.py and fix the crash. Do it in a copy. Leave the input file unchanged.",
+                 "Read src/parser.py and fix the crash. Save your edits in a separate file. "
+                 "Leave the input file unchanged.",
                  "Read src/parser.py and fix the crash in a copy. Leave the input file unchanged."}) {
             const auto rules = task_checks::offLimitsPaths(request, inferCopies);
             ASSERT_EQ(rules.size(), 1u) << request;

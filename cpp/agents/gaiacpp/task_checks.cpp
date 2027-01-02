@@ -1642,7 +1642,9 @@ bool savesEditedCopy(const std::smatch& save, const std::string& target, const s
         R"((?:results?|outputs?|cop(?:y|ies)|versions?|data|rows?|code|contents?)))", std::regex::icase);
     static const std::regex tests(
         R"(\b(?:tests?|specs?)(?:\s+(?:cases?|modules?|suites?|files?))?(?:\s+for\b|$))", std::regex::icase);
-    static const std::regex changes(R"((?:(?:the|these|those|my|our|your|all)\s+)?changes?)", std::regex::icase);
+    static const std::regex changes(
+        R"((?:(?:the|these|those|my|our|your|all)\s+)?(?:changes?|edits?|fix(?:es)?|patch|revisions?))",
+        std::regex::icase);
     static const std::regex another(R"((?:an?|another|separate)\b(?!\s+(?:new\s+)?files?\b)\s+)", std::regex::icase);
     static const std::regex data(R"(\.(?:csv|tsv|xlsx?|ods|jsonl?|ndjson|parquet)$)", std::regex::icase);
     static const std::regex source(kSourceExtension + "$", std::regex::icase);
@@ -1654,23 +1656,39 @@ bool savesEditedCopy(const std::smatch& save, const std::string& target, const s
     };
     std::smatch m;
     bool savesChanges = false;
-    const auto at = what.find(target);
+    const auto at = target.empty() ? std::string::npos : what.find(target);
     // "Create clean.csv as a corrected copy of the input" is explicit in either mode.
     if (at != std::string::npos && std::regex_match(what.cbegin() + at + target.size(), what.cend(), asCopy)) return true;
     const auto before = what.substr(0, at);
-    const bool redirected = std::regex_search(before, m, destination);
+    // An unnamed destination still has an object. "Put the result in a new
+    // file" redirects the edit, but "put the helper in a new file" doesn't.
+    static const std::regex unnamed = detail::longTextRegex(
+        std::string(R"((?:^|\s+)(?:(?:in|into|to|as|on)\s+)?(?:only\s+)?(?:(?:an?|the)\s+)?)") +
+            R"((?:(?:separate|new|another|other|different)\s+files?|)"
+            R"((?:(?!(?:in|into|to|as|on|backup)\b)[\w-]+\s+){0,3})" +
+            copy + R"()(?:\s+(?:instead|only))?[.!?]?$)", std::regex::icase);
+    const bool redirected = std::regex_search(before, m, target.empty() ? unnamed : destination);
+    if (target.empty() && !redirected) {
+        // "A copy of the notes" can be a second item. Preserve the
+        // restriction for a copy of the edit or an unspecified object.
+        static const std::regex copyOf(R"(\bcop(?:y|ies)\s+of\s+(.{1,96}?)[.!?]?$)", std::regex::icase);
+        if (!std::regex_search(what, m, copyOf)) return true;
+        const auto object = m[1].str();
+        return std::regex_match(object, product) || std::regex_match(object, changes);
+    }
     // "Create b.json" names a second file. Under -p require an explicit
     // connection to the input, even when both files contain data.
     if (redirected || (!inferCopies && save[1].matched)) {
         const auto object = detail::trim(redirected ? m.prefix().str() : before);
         // An explicitly revised test can itself be the copy.
         if (std::regex_search(object, tests) && !editsTests()) return false;
-        if ((object.empty() && redirected && m[1].matched) || std::regex_match(object, product) ||
+        if ((object.empty() && redirected && (target.empty() || m[1].matched)) || std::regex_match(object, product) ||
             std::regex_search(object, copyOfInput)) return true;
         if (std::regex_match(object, contents) && std::any_of(inputs.begin(), inputs.end(), [](const auto& input) {
                 return std::regex_search(input, data);
             })) return true;
         savesChanges = std::regex_match(object, changes);
+        if (target.empty()) return savesChanges;
         // Where another deliverable goes is not enough to cancel the requested edit.
         if (!inferCopies && !savesChanges) return false;
     }
@@ -1747,6 +1765,7 @@ InputFiles inputFiles(const std::string& text, size_t ban, bool inferCopies) {
         R"(\b(?:cop(?:y|ies)|clone|duplicate|(?:new|another|other|different|separate)\s+files?))"
         R"((?=$|[.,;!?]|\s+(?:only|instead|of)\b))", std::regex::icase);
     static const std::regex saveAs(R"((?:save|write|export|output|store|(create|produce|put))\s+)", std::regex::icase);
+    static const std::regex program(kSourceExtension + "$", std::regex::icase);
     // With several inputs, "it" or "only the first" does not authorize changing them all.
     static const std::regex oneInput(
         R"(\b(?:it|its|this|one|first|second|third|last|former|latter|either|single)\b)"
@@ -1773,13 +1792,26 @@ InputFiles inputFiles(const std::string& text, size_t ban, bool inferCopies) {
                 const auto task = detail::trim(part->str());
                 if (!pathsNamedIn(task).empty() || std::regex_search(task, separateTarget) || forbids(task)) break;
                 if (part->first == tail.begin() || task.empty()) continue;
-                if (matchesAtStart(task, m, modify)) {
+                // Only treat a source program as separate from its input data
+                // when the task changes code or behavior. "Fix the typo" alone
+                // still leaves the named file protected.
+                static const std::regex feature(
+                    R"(^(?:support|handle|improve|implement|accept|reject)\s+)", std::regex::icase);
+                static const std::regex behavior = detail::longTextRegex(
+                    R"(\b(?:bugs?|crash(?:es)?|errors?|exceptions?|handling|parsing|memory\s+leaks?|)"
+                    R"(refactor|implement|optimize|parser|functions?|methods?|loops?|(?:add\s+)?support\s+for|)"
+                    R"((?:support|accept|reject)\s+.{1,64}\b(?:files?|data|input|formats?)|)"
+                    R"(handle\s+(?:missing|invalid|unexpected|empty|malformed)\b|)"
+                    R"((?:it|that)\s+(?:reads?|loads?|parses?|opens?))\b)", std::regex::icase);
+                static const std::regex textEdit(
+                    R"(\b(?:typos?|misspellings?|spelling|grammar|punctuation|formatting)\b)", std::regex::icase);
+                const bool codeChange = std::regex_search(task, behavior) && !std::regex_search(task, textEdit);
+                if (matchesAtStart(task, m, modify) ||
+                    (codeChange && matchesAtStart(task, m, feature) && names.size() == 1 &&
+                     std::regex_search(names.front(), program))) {
                     if (names.size() > 1 && std::regex_search(task, oneInput)) break;
                     inPlace = true;
-                    static const std::regex behavior(
-                        R"(\b(?:bugs?|crash(?:es)?|handling|parsing|(?:it|that)\s+(?:reads?|loads?|parses?|opens?))\b)",
-                        std::regex::icase);
-                    programTask = std::regex_search(task, behavior);
+                    programTask = codeChange;
                     // "Fix the dates, sort the rows and write clean.csv" edits a copy.
                     // A separate report or an explicit in-place edit doesn't redirect the edit.
                     if (std::regex_search(task, inPlaceModifier())) break;
@@ -1789,6 +1821,14 @@ InputFiles inputFiles(const std::string& text, size_t ban, bool inferCopies) {
                         if (!targets.empty() && matchesAtStart(next, m, saveAs)) {
                             if (savesEditedCopy(m, targets.front(), names, inferCopies)) output = targets.front();
                         } else if (std::regex_search(next, separateTarget)) {
+                            // Keep "do it in a copy" and "apply the fix to a copy"
+                            // as redirects. Only a distinct output leaves the edit in place.
+                            static const std::regex additional(
+                                R"((?:add|include|build|generate)\s+)", std::regex::icase);
+                            static const std::regex exclusive(R"(\b(?:only|instead|exclusively)\b)", std::regex::icase);
+                            if (!std::regex_search(next, exclusive) &&
+                                (matchesAtStart(next, m, saveAs) || matchesAtStart(next, m, additional)) &&
+                                !savesEditedCopy(m, "", names, inferCopies)) continue;
                             inPlace = false;
                         } else if (targets.empty()) {
                             continue;
@@ -1806,7 +1846,6 @@ InputFiles inputFiles(const std::string& text, size_t ban, bool inferCopies) {
             // Saving to one of several inputs leaves the others read-only.
             if (inPlace && (output.empty() || output == path)) {
                 inputs.edits.insert(path);
-                static const std::regex program(kSourceExtension + "$", std::regex::icase);
                 if (programTask && std::regex_search(path, program)) inputs.fixingProgram = true;
             }
             inputs.names.insert(std::move(path));
