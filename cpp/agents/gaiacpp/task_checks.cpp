@@ -1499,15 +1499,22 @@ enum class ObjectList { Paths, Folders, Edits };
 // Reads "a.py, b.py and the tests" at the start of `rest`, and leaves in `rest` what follows it.
 // When reading input paths, leave "and fix only b.py" for the next action.
 std::vector<std::string> objectsNamed(std::string& rest, const std::regex* nextAction = nullptr,
-                                      ObjectList list = ObjectList::Paths) {
+                                      ObjectList list = ObjectList::Paths, size_t* firstShared = nullptr) {
     static const std::regex token(kNamedObject, std::regex::icase);
     static const std::regex next(
-        R"(\s*(?:(?:,\s*)?(or)\s+|,\s*(?:and\s+)?|and\s+)(?:the\s+)?)", std::regex::icase);
+        R"(\s*(?:(?:,\s*)?(or)\s+|,\s*(?:and\s+)?|and\s+)(the\s+)?)", std::regex::icase);
     static const std::regex nextProblem = detail::longTextRegex(
         R"(^(?:(?:an?|another|other|remaining)\s+)?(?:(?:syntax|spelling|formatting|grammar)\s+)?)"
         R"((?:bugs?|typos?|errors?|issues?|mistakes?|problems?|crash(?:es)?|failures?|warnings?|)"
         R"(misspellings?|spelling|grammar|punctuation|formatting)\s+(?:in|inside|within|under)\s+(?:the\s+)?)",
         std::regex::icase);
+    // "and the broken link in README.md" shares the edit verb. Stop
+    // before references such as "the report about errors in b.py".
+    static const std::regex sharedObject = detail::longTextRegex(
+        R"(^(?:(?!(?:and|or|but|then|so|for|from|of|about|on|to|with|in|inside|under|within|)"
+        R"(the|using|shown|described|reported|logged|documented|tracked|mentioned|recorded|listed|referenced|)"
+        R"(covering|describing|explaining|showing|that|which|where)\b)[\w-]+\s+){1,7})"
+        R"((?:in|inside|within|under)\s+(?:the\s+)?)", std::regex::icase);
     static const std::regex closes(
         R"(\s*(?:$|[.,;:!?)\n-]|(?:and|but|or|so|to|with|against|then|too|also|after|now|as|if|when|though|instead|)"
         R"(for|again|please|anyway|directly|in|because|shown\s+in|since|that|where|wherever|whenever|only|unless|except|myself|)"
@@ -1533,10 +1540,13 @@ std::vector<std::string> objectsNamed(std::string& rest, const std::regex* nextA
         if (!matchesAtStart(after, am, next)) break;
         from = am.suffix().str();
         const bool alternatives = am[1].matched;
+        const bool definite = am[2].matched;
         if (nextAction && matchesAtStart(from, am, *nextAction)) break;
         // "Fix the bug in a.py and the typo in b.py" shares one verb.
         // Don't extend it to another action such as "report the typo in b.py".
-        if (list == ObjectList::Edits && !alternatives && matchesAtStart(from, am, nextProblem)) {
+        if (list == ObjectList::Edits && !alternatives &&
+            (matchesAtStart(from, am, nextProblem) || (definite && matchesAtStart(from, am, sharedObject)))) {
+            if (firstShared && *firstShared == std::string::npos) *firstShared = out.size();
             from = am.suffix().str();
         }
     }
@@ -1897,25 +1907,43 @@ bool redirectsEdit(const std::string& prior, const std::string& path, bool infer
 
 InputFiles inputFiles(const std::string& text, size_t ban, bool inferCopies) {
     static const std::regex modify = detail::longTextRegex(
-        R"(\b(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?)" + kFileChange + R"(\s+(?:only\s+)?)",
+        R"(\b(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?(?:)" + kFileChange +
+            R"(|(?:write|create)(?=\s+(?:(?:a|the|unit|regression|integration|new)\s+){0,3})"
+            R"((?:(tests?)|(notes?|docs?|documentation))\b))\s+(?:only\s+)?)",
         std::regex::icase);
     static const std::regex inFile(
         R"((?:(?!(?:and|but|then|so)\b)[\w-]+\s+){1,8}(?:(from)|in|inside|under|within|(to))\s+(?:the\s+)?)",
         std::regex::icase);
-    static const std::regex repair(R"(\b(?:fix|correct)\s+(?:only\s+)?$)", std::regex::icase);
+    static const std::regex repair(R"(\b(?:fix|correct|edit|change|update|modify)\s+(?:only\s+)?$)", std::regex::icase);
     static const std::regex aboutProblem = detail::longTextRegex(
-        R"(\b(?:tests?|cases?|examples?|reports?|notes?|docs?|documentation)\s+)"
+        R"(\b(?:(tests?|cases?)|(notes?|docs?|documentation)|examples?|reports?)\s+)"
         R"((?:for|about|on|covering|describing|explaining|showing)\b)", std::regex::icase);
+    static const std::regex documentationFile = detail::longTextRegex(
+        R"((?:^|[/\\])(?:readme|changelog|contributing|notes)(?:\.txt)?$|\.(?:mdx?|rst|adoc|asciidoc)$)",
+        std::regex::icase);
+    static const std::regex program(kSourceExtension + "$", std::regex::icase);
     InputFiles inputs;
     std::smatch m;
     for (std::sregex_iterator i(text.begin(), text.end(), modify), end; i != end; ++i) {
         if (!detail::trim(lastClauseBefore(text, static_cast<size_t>(i->position()))).empty()) continue;
         std::string rest = text.substr(static_cast<size_t>(i->position() + i->length()), 1024);
+        bool testTarget = false, docTarget = false;
         if (matchesAtStart(rest, m, inFile)) {
-            // "Add tests for the bug in a.py" names the subject of the
-            // tests. "Add tests for the bug to test_a.py" names the
-            // destination instead.
-            if (!m[2].matched && std::regex_search(m.str(), aboutProblem)) continue;
+            // "Add ... to" names a destination. With "in", check each path
+            // separately: a test belongs in test_a.py, but the bug
+            // it covers may be in a.py.
+            const auto clause = m.str();
+            std::smatch subject;
+            if ((*i)[2].matched || (*i)[3].matched) {
+                // "Write a test that reproduces X in ..." also names a test,
+                // even when "for" does not immediately follow "test".
+                testTarget = (*i)[2].matched;
+                docTarget = (*i)[3].matched;
+            } else if (!m[2].matched && std::regex_search(clause, subject, aboutProblem)) {
+                testTarget = subject[1].matched;
+                docTarget = subject[2].matched;
+                if (!testTarget && !docTarget) continue;
+            }
             // Removing or moving code from a.py edits it. Adding examples from it only reads it.
             if (m[1].matched && !(*i)[1].matched) continue;
             rest = m.suffix().str();
@@ -1923,14 +1951,32 @@ InputFiles inputFiles(const std::string& text, size_t ban, bool inferCopies) {
         // Bind "only in copies" to the complete list after the edit
         // verb. An earlier read of the same path has a different tail.
         const auto list = std::regex_search(i->str(), repair) ? ObjectList::Edits : ObjectList::Paths;
-        const auto named = objectsNamed(rest, &modify, list);
+        size_t firstShared = std::string::npos;
+        const auto named = objectsNamed(rest, &modify, list, &firstShared);
         if (named.empty()) continue;
         const std::sregex_token_iterator first(rest.begin(), rest.end(), fileFollowUp(), -1), last;
         const auto suffix = first == last ? std::string{} : detail::trim(first->str());
-        const auto dest = editDestination(suffix, pathsNamedIn(suffix), named, inferCopies);
-        for (const auto& name : named) {
-            auto path = pathNamed(name, false);
-            if (!path.empty() && (!dest || *dest == path)) inputs.edits.insert(std::move(path));
+        const auto targets = pathsNamedIn(suffix);
+        const auto dest = editDestination(suffix, targets, named, inferCopies);
+        // "and the typo in b.py only in a copy of b.py" names the
+        // second edit again. Without that name, keep both originals.
+        static const std::regex onlyCopy(R"(^only\s+(?:in|on)\s+(?:a|the)\s+copy\s+of\s+)", std::regex::icase);
+        const bool lastOnly = firstShared < named.size() && firstShared + 1 == named.size() &&
+                              targets.size() == 1 && targets.front() == pathNamed(named.back(), false) &&
+                              std::regex_search(suffix, onlyCopy);
+        bool foundTarget = false;
+        for (size_t j = 0; j < named.size(); ++j) {
+            // After "fix the test for X in test_a.py", "and the bug in a.py"
+            // is a new edit. A list of source references grants no such edit.
+            if (j == firstShared && foundTarget) testTarget = docTarget = false;
+            auto path = pathNamed(named[j], false);
+            if (path.empty()) continue;
+            if (testTarget && (!matchesFileGroup(FileGroup::Tests, path) || !std::regex_search(path, program))) continue;
+            if (docTarget && !std::regex_search(path, documentationFile)) continue;
+            foundTarget = true;
+            if (!dest || *dest == path || (lastOnly && j < firstShared && path != targets.front())) {
+                inputs.edits.insert(std::move(path));
+            }
         }
     }
 
@@ -1942,7 +1988,6 @@ InputFiles inputFiles(const std::string& text, size_t ban, bool inferCopies) {
     static const std::regex destination(R"(\s+(?:to|as|into)\b)", std::regex::icase);
     static const std::regex with(R"(\s+(?:with|against)\s+)", std::regex::icase);
     static const std::regex investigate(R"((?:find|identify|locate|diagnose|look\s+for)\b)", std::regex::icase);
-    static const std::regex program(kSourceExtension + "$", std::regex::icase);
     // With several inputs, "it" or "only the first" does not authorize changing them all.
     static const std::regex oneInput(
         R"(\b(?:it|its|this|one|first|second|third|last|former|latter|either|single)\b)"
@@ -1989,7 +2034,9 @@ InputFiles inputFiles(const std::string& text, size_t ban, bool inferCopies) {
                     R"((?:dates?|rows?|values?|data))\b)"
                     R"((?!\s+(?:bugs?|issues?|logic|handling|parsing)\b)))", std::regex::icase);
                 const bool codeChange = !std::regex_search(task, textEdit);
-                if (matchesAtStart(task, m, modify) ||
+                // "Write tests for it" describes a separate output. It
+                // cannot turn an earlier input into an in-place edit.
+                if ((matchesAtStart(task, m, modify) && !m[2].matched && !m[3].matched) ||
                     (codeChange && matchesAtStart(task, m, feature) && names.size() == 1 &&
                      std::regex_search(names.front(), program))) {
                     if (names.size() > 1 && std::regex_search(task, oneInput)) break;
@@ -2336,6 +2383,12 @@ std::vector<OffLimits> offLimitsPaths(const std::string& request, bool inferCopi
         if (std::regex_search(terms, conditional) || matchesAtStart(sentence, m, ifNext) ||
             std::regex_search(sentence, addingAllowed)) continue;
         std::vector<std::string> allowed = requested;
+        // An earlier edit cannot exempt the very file the user has put
+        // off limits. Keep other files in the folder and any explicit
+        // exceptions listed below.
+        allowed.erase(std::remove_if(allowed.begin(), allowed.end(), [&](const auto& path) {
+            return std::find(named.begin(), named.end(), path) != named.end();
+        }), allowed.end());
         bool vague = false;
         for (const std::string& part : {lead, sentence}) {
             if (std::regex_search(part, m, exception)) {

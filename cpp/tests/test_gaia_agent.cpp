@@ -9180,6 +9180,13 @@ TEST(GaiaAgentTest, OtherwiseLeavesOnlyTheRequestedEditOpen) {
                  "Fix the bug in src/a.py. Run the tests and save the fix in src/b.py. Otherwise, keep src/a.py unchanged.",
                  "Fix the bug in src/a.py. Run the tests and save the results to logs/test.log. "
                  "Save the edit to src/b.py. Otherwise, keep src/a.py unchanged.",
+                 "Reformat src/a.py. Keep src/a.py unchanged.",
+                 "Reformat src/a.py. Keep src/a.py read-only.",
+                 "Reformat src/a.py only in a copy. Don't change src/a.py.",
+                 "Fix the bug in src/a.py and the typo in src/a.py only in a copy of src/a.py. "
+                 "Otherwise, keep src/a.py unchanged.",
+                 "Edit src/a.py. Run the formatter and save the output to src/b.py without changing the original. "
+                 "Otherwise, keep src/a.py unchanged.",
                  "Fix the bug in src/a.py. Keep src/a.py read-only.",
                  "Fix the bug in src/a.py. Otherwise, keep src/a.py read-only.",
                  "Fix the bug in src/a.py, but only in a copy. Otherwise, keep src/a.py unchanged.",
@@ -9262,6 +9269,13 @@ TEST(GaiaAgentTest, TwoExplicitProblemsCanShareAnEditVerb) {
         for (const auto* request : {
                  "Fix the bug in src/a.py and the typo in src/b.py. Otherwise, keep src/a.py and src/b.py unchanged.",
                  "Fix the bug in src/a.py and a typo in src/b.py. Otherwise, keep src/a.py and src/b.py unchanged.",
+                 "Fix the bug in src/a.py and the broken link in README.md. "
+                 "Otherwise, keep src/a.py and README.md unchanged.",
+                 "Fix the bug in src/a.py and the slow query in src/b.py. "
+                 "Otherwise, keep src/a.py and src/b.py unchanged.",
+                 "Fix the bug in src/a.py and the import in src/b.py. Otherwise, keep src/a.py and src/b.py unchanged.",
+                 "Update the version in setup.py and the date in CHANGELOG.md. "
+                 "Otherwise, keep setup.py and CHANGELOG.md unchanged.",
                  "Correct the error in src/b.py, and the spelling in src/a.py. "
                  "Otherwise, keep src/a.py and src/b.py unchanged.",
                  "Fix the bug in src/a.py. Run npm test and save the output to out.txt. "
@@ -9269,7 +9283,15 @@ TEST(GaiaAgentTest, TwoExplicitProblemsCanShareAnEditVerb) {
             EXPECT_TRUE(task_checks::offLimitsPaths(request, inferCopies).empty()) << request;
         }
         for (const auto* request : {
+                 "Fix the bug in src/a.py and the typo in src/b.py only in a copy of src/b.py. "
+                 "Otherwise, keep src/a.py and src/b.py unchanged.",
                  "Fix the bug in src/a.py and report the typo in src/b.py. "
+                 "Otherwise, keep src/a.py and src/b.py unchanged.",
+                 "Fix the bug in src/a.py and the report about errors in src/b.py. "
+                 "Otherwise, keep src/a.py and src/b.py unchanged.",
+                 "Fix the bug in src/a.py and the error logged in src/b.py. "
+                 "Otherwise, keep src/a.py and src/b.py unchanged.",
+                 "Fix the bug in src/a.py and the tests for the crash in src/b.py. "
                  "Otherwise, keep src/a.py and src/b.py unchanged.",
                  "Fix the bug in src/a.py and check the error in src/b.py. "
                  "Otherwise, keep src/a.py and src/b.py unchanged."}) {
@@ -9284,6 +9306,15 @@ TEST(GaiaAgentTest, TwoExplicitProblemsCanShareAnEditVerb) {
 
 TEST(GaiaAgentTest, TestsAndDocumentationAboutAnIssueLeaveItsSourcesProtected) {
     for (const auto* request : {
+             "Add a test for the crash in tests/test_a.py. Otherwise, keep tests/test_a.py unchanged.",
+             "Write a test for empty input in tests/check.py. Otherwise, keep tests/check.py unchanged.",
+             "Update the docs about installing in README.md. Otherwise, keep README.md unchanged.",
+             "Fix the test for empty input in tests/test_a.py. Otherwise, keep tests/test_a.py unchanged.",
+             "Add notes on setup in README.md. Otherwise, keep README.md unchanged.",
+             "Add tests for path parsing in src/b.spec.ts. Otherwise, keep src/b.spec.ts unchanged.",
+             "Add notes explaining setup in docs/start.mdx. Otherwise, keep docs/start.mdx unchanged.",
+             "Fix the test for login in tests/test_login.py and the bug in src/login.py. "
+             "Otherwise, keep tests/test_login.py and src/login.py unchanged.",
              "Add regression tests for the crash to tests/test_a.py. Otherwise, keep tests/test_a.py unchanged.",
              "Add documentation for the bug to README.md. Otherwise, keep README.md unchanged."}) {
         for (const bool inferCopies : {true, false}) {
@@ -9305,6 +9336,40 @@ TEST(GaiaAgentTest, TestsAndDocumentationAboutAnIssueLeaveItsSourcesProtected) {
             EXPECT_EQ(rules[1].path, "src/b.py");
             EXPECT_FALSE(rules[0].ask);
             EXPECT_FALSE(rules[1].ask);
+        }
+    }
+}
+
+TEST(GaiaAgentTest, TestAndDocTargetsDoNotExemptOtherFiles) {
+    for (const bool inferCopies : {true, false}) {
+        for (const auto& [request, path] : std::vector<std::pair<std::string, std::string>>{
+                 {"Add a test for the malformed input in tests/fixtures/bad.csv. "
+                  "Otherwise, keep tests/fixtures/bad.csv unchanged.", "tests/fixtures/bad.csv"},
+                 {"Fix the bug in src/a.py and the error logged in logs/error.log. "
+                  "Otherwise, keep src/a.py and logs/error.log unchanged.", "logs/error.log"},
+                 {"Fix the bug in src/a.py and the crash documented in README.md. "
+                  "Otherwise, keep src/a.py and README.md unchanged.", "README.md"}}) {
+            SCOPED_TRACE(request);
+            const auto rules = task_checks::offLimitsPaths(request, inferCopies);
+            ASSERT_EQ(rules.size(), 1u);
+            EXPECT_EQ(rules.front().path, path);
+            EXPECT_FALSE(rules.front().ask);
+        }
+        for (const auto* request : {
+                 "Read src/a.py and write tests for it. Otherwise, keep src/a.py unchanged.",
+                 "Read src/a.py and create notes about it. Otherwise, keep src/a.py unchanged.",
+                 "Write regression tests for changes to src/a.py. Otherwise, keep src/a.py unchanged.",
+                 "Write a regression test that reproduces the crash in src/a.py. Otherwise, keep src/a.py unchanged.",
+                 "Create a test to reproduce the bug in src/a.py. Otherwise, keep src/a.py unchanged.",
+                 "Add a test for the crash in tests/test_a.py and src/a.py. "
+                 "Otherwise, keep tests/test_a.py and src/a.py unchanged.",
+                 "Update docs about setup in README.md and src/a.py. "
+                 "Otherwise, keep README.md and src/a.py unchanged."}) {
+            SCOPED_TRACE(request);
+            const auto rules = task_checks::offLimitsPaths(request, inferCopies);
+            ASSERT_EQ(rules.size(), 1u);
+            EXPECT_EQ(rules.front().path, "src/a.py");
+            EXPECT_FALSE(rules.front().ask);
         }
     }
 }
