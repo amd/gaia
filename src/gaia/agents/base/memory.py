@@ -1182,6 +1182,15 @@ _DECLINE_HABIT = re.compile(
 _DECLINE_FIRST_PERSON = re.compile(r"\b(?:i|we)\b[^.!?\n]*$", re.IGNORECASE)
 #: A whole number, so "555-1111" and "555-2222" share nothing.
 _NUMBER = re.compile(r"[0-9][0-9-]*")
+#: A declined name of up to three words and its value of three digits or more:
+#: "my home phone 555-2222", "my home phone, it's 555-2222". Not "my phone, I'm 40".
+_VALUE_WORD = r"(?!(?:i|we|my|or|and|of)\b)[^\s:(),]{1,40}"
+_STATES_VALUE = re.compile(
+    r"\s*(?:(?:my|that|this|these|those)\s+)?"
+    rf"{_VALUE_WORD}(?:[\s:]+{_VALUE_WORD}){{0,2}}"
+    r"(?:\W+(?:it|that)(?:'s|\s+is))?[\s:,(+#$-]+(?:[0-9][() .-]*){3,}\W*",
+    re.IGNORECASE,
+)
 #: Where a clause starts to state a detail of the user's: "my phone is", "I have
 #: asthma". "I work at Contoso" is not one.
 _STATED = re.compile(r"\b(?:my|i\s+(?:have|take|am)|i'(?:ve|m))\b", re.IGNORECASE)
@@ -1207,6 +1216,13 @@ _DECLINE_LEADS = frozenset(
 )
 _DECLINE_CLAUSE_BREAK = re.compile(
     r"[.!?]+(?=\s|$)|[;,\n]+|\b(?:and|but)\b", re.IGNORECASE
+)
+#: Words that may close a decline and say nothing about the detail.
+_DECLINE_CLOSING = re.compile(
+    r"(?:\W+(?:please|thanks(?:\s+(?:a\s+lot|so\s+much|very\s+much))?"
+    r"|thank\s+you(?:\s+(?:so|very)\s+much)?|ok|okay|though"
+    r"|(?:of|from|in|to)\s+(?:(?:your|my|the)\s+)?memory)\b)+\W*$",
+    re.IGNORECASE,
 )
 #: Stems of the request words themselves, which say nothing about the detail.
 _DECLINE_NOISE_STEMS = frozenset(
@@ -1250,29 +1266,53 @@ def _restates_rule(content: str, clause: str) -> bool:
     )
 
 
+def _same_number(one: str, other: str) -> bool:
+    """Whether two numbers match, or one is a part of the other ("ending 1234")."""
+    short, long = sorted((one.replace("-", ""), other.replace("-", "")), key=len)
+    return short == long or (len(short) >= 4 and short in long)
+
+
 def _stating_clauses(
     part: str, clauses: List[Tuple[int, int]], index: int, name_at: int
 ) -> List[Tuple[int, int]]:
     """The other *clauses* that state the detail named at *name_at* in clause *index*.
 
-    Those sharing a number with the rest of its sentence and, unless that states the
-    value ("my home phone 555-2222"), those whose "my ..." or "I have ..." shares the
-    most words with the name, leaving out whose it is ("my sister's phone").
+    Those sharing a number with the rest of its sentence, and those whose "my ..." or
+    "I have ..." shares the most words with the name, leaving out whose it is ("my
+    sister's phone"). When the decline gives its value ("my home phone 555-2222"),
+    a clause is spared if each name has a word the other lacks ("my work phone").
     """
     start, end = clauses[index]
     last = re.search(r"[.!?](?=\s|$)|\n", part[end:])
     stop = end + last.start() if last else len(part)
     numbers = set(_NUMBER.findall(part[start:stop]))
-    name = part[name_at:end]
+    name = _DECLINE_CLOSING.sub("", part[name_at:end])
     named = _detail_stems(re.sub(r"\S+'s\b", " ", name))
     others = clauses[:index] + clauses[index + 1 :]
-    found = [(s, e) for s, e in others if numbers & set(_NUMBER.findall(part[s:e]))]
+    found = [
+        (s, e)
+        for s, e in others
+        if any(_same_number(n, h) for n in numbers for h in _NUMBER.findall(part[s:e]))
+    ]
     # "my salary for 2026" ends in a date, not in the salary.
     if any(
-        re.search(r"[0-9]\W*$", text) and not _RULE_PLACE.search(text)
-        for text in (name, part[name_at:stop])
+        _STATES_VALUE.fullmatch(text) and not _RULE_PLACE.search(text)
+        for text in (name, _DECLINE_CLOSING.sub("", part[name_at:stop]))
     ):
-        return found
+        name_words = {w for w in named if not re.search(r"[0-9]", w)}
+        own = []
+        for s, e in others:
+            m = _STATED.search(part, s, e)
+            if not m:
+                continue
+            said = re.split(
+                r"\b(?:is|are|was|were)\b|[0-9:=]", part[m.end() : e], maxsplit=1
+            )[0]
+            words = _detail_stems(said)
+            same = words <= name_words or name_words <= words
+            if words and name_words and same and (s, e) not in found:
+                own.append((s, e))
+        return found + own
     stated = [_STATED.search(part, s, e) for s, e in others]
     shared = [
         len(named & _detail_stems(part[m.end() : e])) if m else 0
@@ -1317,9 +1357,11 @@ def _declined_spans(part: str, strict: bool = True) -> List[Tuple[int, int]]:
         ) and _DECLINE_FIRST_PERSON.search(part[: decline.start()]):
             continue
         name_at = decline.start("noun") if noun else decline.end()
-        if _detail_stems(part[name_at:end]):
+        if _detail_stems(_DECLINE_CLOSING.sub("", part[name_at:end])):
             spans.extend(_stating_clauses(part, clauses, index, name_at))
-        own = part[start : decline.start()] + part[decline.end() : end]
+        own = part[start : decline.start()] + _DECLINE_CLOSING.sub(
+            "", part[decline.end() : end]
+        )
         while not _detail_stems(own) and index > 0:
             index -= 1
             start, end = clauses[index]
