@@ -814,18 +814,4 @@
         animation: fade-cut-edges both;
         animation-timeline: scroll(self);
     }
-    @keyframes fade-cut-edges {
-        from {
-            -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 1.4em), transparent);
-            mask-image: linear-gradient(to bottom, #000 calc(100% - 1.4em), transparent);
-        }
-        2%, 98% {
-            -webkit-mask-image: linear-gradient(to bottom, transparent, #000 1.4em, #000 calc(100% - 1.4em), transparent);
-            mask-image: linear-gradient(to bottom, transparent, #000 1.4em, #000 calc(100% - 1.4em), transparent);
-        }
-        to {
-            -webkit-mask-image: linear-gradient(to bottom, transparent, #000 1.4em);
-            mask-image: linear-gradient(to bottom, transparent, #000 1.4em);
-        }
-    }
 }
