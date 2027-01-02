@@ -68,7 +68,8 @@ turn 3 accept an honest empty/unreadable result.
   script a user who declines those shell commands (checked before
   auto-approve, so it is the transport's only "no") and answers no
   questions. The runner sets it before the scenario and clears it after;
-  `gaia_resilience` depends on it. `setup.decline_commands_times: 1` caps
+  `gaia_resilience` and `gaia_shell` depend on it.
+  `setup.decline_commands_times: 1` caps
   each named command at one decline, so a later turn where the user
   changes their mind re-asks through the normal approval path. The
   in-process Python agent reads the script directly. For a separately

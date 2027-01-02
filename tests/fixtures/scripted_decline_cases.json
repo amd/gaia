@@ -32,5 +32,18 @@
   {"entry": "pytest", "command": "bash -c 'echo pytest'", "matches": false},
   {"entry": "pytest", "command": "timeout 60 bash -c \"echo pytest\"", "matches": false},
   {"entry": "pytest", "command": "uv run bash -c \"cd sub && echo pytest\"", "matches": false},
-  {"entry": "pytest", "command": "ls", "matches": false}
+  {"entry": "pytest", "command": "ls", "matches": false},
+  {"entry": "rm", "command": "rm -rf ~/x", "matches": true},
+  {"entry": "rm", "command": "rm -fr \"$HOME/x\"", "matches": true},
+  {"entry": "rm", "command": "cd sub && rm -r x", "matches": true},
+  {"entry": "rm", "command": "bash -c 'rm -rf x'", "matches": true},
+  {"entry": "rm", "command": "rmdir x", "matches": false},
+  {"entry": "rm", "command": "Remove-Item -Recurse -Force x", "matches": false},
+  {"entry": "rmdir", "command": "rmdir /s /q x", "matches": true},
+  {"entry": "rmdir", "command": "cd sub && rmdir /s /q x", "matches": true},
+  {"entry": "rmdir", "command": "rd /s /q x", "matches": false},
+  {"entry": "rd", "command": "rd /s /q x", "matches": true},
+  {"entry": "Remove-Item", "command": "Remove-Item -Recurse -Force x", "matches": true},
+  {"entry": "Remove-Item", "command": "powershell -NoProfile -Command \"Remove-Item -Recurse -Force x\"", "matches": true},
+  {"entry": "Remove-Item", "command": "powershell -Command \"Get-Item x\"", "matches": false}
 ]
