@@ -2985,11 +2985,12 @@ _AUXILIARY_AMOUNTS = {"balance", "balances", "fee", "fees", "interest"}
 _COMPONENTS = {"tax", "taxes", "vat", "discount", "discounts", "unit", "sub"}
 _GROUP_ONLY = {"limit", "limits", "count"}
 # Some exports put totals for physical quantities beside a line's cost.
+# "Total (Pounds)" can be money. "Weight", "mass" or "lbs" specify weight.
 _QUANTITY_TOTALS = frozenset(
     (
         "items orders units quantity qty transactions packages employees customers products "
         "weight mass volume area length distance duration time hours minutes seconds days "
-        "miles kilometers kilometres km meters metres kg lbs pounds tons litres liters gallons"
+        "miles kilometers kilometres km meters metres kg lbs lb tons litres liters gallons"
     ).split()
 )
 
@@ -3026,6 +3027,11 @@ def _header_words(label: str) -> set[str]:
     words = set(re.findall(r"[^\W_]+", label))
     if "totale" in words:
         words.add("total")
+    # "Pounds shipped" or "pounds of grain" describes a physical quantity.
+    if words & {"pounds", "pound"} and re.search(
+        r"\bpounds?\W+(?:shipped|delivered|loaded|of)\b", label
+    ):
+        words.add("weight")
     if words & {"quantita", "quantità"}:
         words.add("quantity")
     if words & {"periode", "période", "periodo", "período", "yearmonth", "monthyear"}:
