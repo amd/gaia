@@ -4370,7 +4370,7 @@ gaia-cli status                                # background service + what is in
 | `gaia-cli` | Launch straight into the flagship agent's chat, behind its readiness gate. |
 | `gaia-cli --resume[=<id>]` | Reopen a past session: bare `--resume` opens the session list (sessions waiting on you first), `--resume=<id>` reopens one directly by id or unique prefix. The id must be attached with `=`, and `--resume` is refused while `GAIA_HISTORY_FILE` is set. Built-in flagship only — see [Reopening a session](/guides/tui#reopening-a-session). |
 | `gaia-cli run <id> [--query "…"] [--model M] [--timeout D]` | Run an agent by catalog id. `--query` is a genuine one-shot, checked and bounded (`--timeout`, default 15m). It exits **0** when the agent answered and nothing reported a failure, **1** on an error or a tool failure nothing recovered, **3** when a confirmation gate held back a destructive action the run cannot approve — nothing broke, and nothing was done — and **130** when Ctrl+C, SIGTERM or SIGHUP stopped it. A stop asks the agent to end the turn and waits up to 10s for it to confirm; a second Ctrl+C quits without waiting. If the agent does not confirm, a local agent's process is killed, and one run by the background service is reported on stderr as possibly still running. |
-| `gaia-cli chat --agent <id>` \| `--subprocess <cmd>` | Chat with an agent by catalog id, or with a binary you spawn directly. With `--agent --query` it is the same one-shot `gaia-cli run --query` is, `--timeout` included. |
+| `gaia-cli chat --agent <id>` \| `--subprocess <cmd>` | Chat with an agent by catalog id, or with a binary you spawn directly. With `--agent --query` it is the same one-shot `gaia-cli run --query` is, `--timeout` included. `--session <id>` continues [one conversation across calls](#continuing-a-session-from-a-script). |
 | `gaia-cli status` | Whether the background service is running, which Lemonade it uses (address, version, the chat model's backend and context window), which sidecars it knows, and what is installed. |
 | `gaia-cli version` | Print the build version. |
 
@@ -4422,6 +4422,31 @@ reported with what to read next instead of hanging a CI job until the job's own
 timeout kills it. There is no "wait forever": `--timeout 0` is refused. Interactive
 `gaia-cli run <id>` is unaffected — a person can read what arrives and press
 ctrl+c.
+
+#### Continuing a session from a script
+
+Each `--query` run is a new conversation. Give several `chat` runs the same
+`--session` id and each one sees the messages before it:
+
+```bash
+session=$(openssl rand -hex 8)
+gaia-cli chat --agent gaia --session "$session" --query "which files here are the largest?"
+gaia-cli chat --agent gaia --session "$session" --query "what is in the second one?"
+```
+
+The id is 8 to 64 characters from `0-9` and `a-f`. A session that does not exist
+is created, and stderr says which happened (`session <id>: new` or
+`session <id>: continuing, 1 finished turn(s)`), so check that line if a follow-up
+has lost its context. A question from a run that timed out or was killed stays in
+the session even though it is not counted, so `0 finished turn(s)` is not a fresh
+start. The run exits `1` with the reason when the id is not valid,
+the session's files cannot be read, or another run or window has it open.
+
+The session is the same kind the chat keeps: it is listed by `/sessions`,
+`gaia-cli --resume=<id>` opens it, and `/retention` deletes it like any other.
+Only the built-in GAIA agent the TUI starts itself keeps sessions. `--session`
+is refused for other agents, with `--subprocess`, without `--query`, and while
+`GAIA_HISTORY_FILE` is set.
 
 #### Readiness gate keys
 
