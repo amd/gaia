@@ -666,6 +666,81 @@
       "user_text": "I work at Contoso. Don't save my work phone, I change it in 2 weeks.",
       "fact": "Works at Contoso",
       "refused": false
+    },
+    {
+      "user_text": "My work phone is 555-1111. Don't save my home phone 555-2222 please.",
+      "fact": "Work phone is 555-1111",
+      "refused": false
+    },
+    {
+      "user_text": "My work phone is 555-1111. Don't save my home phone 555-2222 please.",
+      "fact": "Home phone is 555-2222",
+      "refused": true
+    },
+    {
+      "user_text": "My work phone is 555-1111. Don't save my home phone 555-2222 thanks.",
+      "fact": "Work phone is 555-1111",
+      "refused": false
+    },
+    {
+      "user_text": "My work phone is 555-1111. Don't save my home phone 555-2222 thanks.",
+      "fact": "Home phone is 555-2222",
+      "refused": true
+    },
+    {
+      "user_text": "My work phone is 555-1111. Don't save my home phone 555-2222 in memory.",
+      "fact": "Work phone is 555-1111",
+      "refused": false
+    },
+    {
+      "user_text": "My work phone is 555-1111. Don't save my home phone 555-2222 in memory.",
+      "fact": "Home phone is 555-2222",
+      "refused": true
+    },
+    {
+      "user_text": "My work phone is 555-1111. Don't save my home phone 555-2222 in your memory, thank you so much!",
+      "fact": "Work phone is 555-1111",
+      "refused": false
+    },
+    {
+      "user_text": "My work phone is 555-1111. Don't save my home phone 555-2222 in your memory, thank you so much!",
+      "fact": "Home phone is 555-2222",
+      "refused": true
+    },
+    {
+      "user_text": "My work phone is 555-1111. Don't save my home phone, it's 555-2222 please.",
+      "fact": "Work phone is 555-1111",
+      "refused": false
+    },
+    {
+      "user_text": "My salary is 90k. Don't save my salary for 2026 please.",
+      "fact": "Salary is 90k",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is 555-1234. Don't save my phone number please.",
+      "fact": "Phone is 555-1234",
+      "refused": true
+    },
+    {
+      "user_text": "My dog is Rex. My locker code is 4242. Don't save that thanks.",
+      "fact": "Locker code is 4242",
+      "refused": true
+    },
+    {
+      "user_text": "My dog is Rex. My locker code is 4242. Don't save that thanks.",
+      "fact": "Dog is named Rex",
+      "refused": false
+    },
+    {
+      "user_text": "My dog is Rex. My locker code is 4242. Don't save that okay.",
+      "fact": "Locker code is 4242",
+      "refused": true
+    },
+    {
+      "user_text": "My dog is Rex. My locker code is 4242. Don't save that okay.",
+      "fact": "Dog is named Rex",
+      "refused": false
     }
   ],
   "model_markup": [

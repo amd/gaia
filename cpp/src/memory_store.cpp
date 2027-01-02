@@ -2488,6 +2488,16 @@ const std::regex& declinePattern() {
     return decline;
 }
 
+// Python's _DECLINE_CLOSING: `text` less the words that close a decline ("please", "in memory").
+std::string withoutClosing(const std::string& text) {
+    static const std::regex closing(
+        R"((?:\W+(?:please|thanks(?:\s+(?:a\s+lot|so\s+much|very\s+much))?)"
+        R"(|thank\s+you(?:\s+(?:so|very)\s+much)?|ok|okay|though)"
+        R"(|(?:of|from|in|to)\s+(?:(?:your|my|the)\s+)?memory)\b)+\W*$)",
+        std::regex::icase);
+    return std::regex_replace(text, closing, "");
+}
+
 // Python's _RULE_PLACE: words that say where or when.
 bool saysWhereOrWhen(const std::string& text) {
     static const std::regex place(
@@ -2550,13 +2560,13 @@ std::vector<std::pair<size_t, size_t>> statingClauses(const std::string& part,
     const size_t stop =
         std::regex_search(after, m, sentenceEnd) ? end + static_cast<size_t>(m.position()) : part.size();
     const std::set<std::string> numbers = numbersIn(part.substr(start, stop - start));
-    const std::string name = part.substr(nameAt, end - nameAt);
+    const std::string name = withoutClosing(part.substr(nameAt, end - nameAt));
     const std::set<std::string> named = detailStems(std::regex_replace(name, owner, " "));
     // "my salary for 2026" ends in a date, not in the salary.
     const auto endsInValue = [](const std::string& text) {
         return std::regex_search(text, lastNumber) && !saysWhereOrWhen(text);
     };
-    const bool hasValue = endsInValue(name) || endsInValue(part.substr(nameAt, stop - nameAt));
+    const bool hasValue = endsInValue(name) || endsInValue(withoutClosing(part.substr(nameAt, stop - nameAt)));
     size_t most = 0;
     std::vector<std::pair<size_t, size_t>> found, stated;
     for (size_t i = 0; i < clauses.size(); ++i) {
@@ -2651,11 +2661,12 @@ std::vector<std::pair<size_t, size_t>> declinedSpans(const std::string& part) {
             if (std::regex_search(part.substr(sentence, at - sentence), firstPerson)) continue;
         }
         const size_t nameAt = (*d)[1].matched ? static_cast<size_t>(d->position(1)) : stop;
-        if (nameAt < end && !detailStems(part.substr(nameAt, end - nameAt)).empty()) {
+        if (nameAt < end && !detailStems(withoutClosing(part.substr(nameAt, end - nameAt))).empty()) {
             const auto stated = statingClauses(part, clauses, index, nameAt);
             spans.insert(spans.end(), stated.begin(), stated.end());
         }
-        std::string own = part.substr(start, at - start) + (stop < end ? part.substr(stop, end - stop) : "");
+        std::string own =
+            part.substr(start, at - start) + (stop < end ? withoutClosing(part.substr(stop, end - stop)) : "");
         while (detailStems(own).empty() && index > 0) {
             --index;
             start = clauses[index].first;

@@ -1208,6 +1208,13 @@ _DECLINE_LEADS = frozenset(
 _DECLINE_CLAUSE_BREAK = re.compile(
     r"[.!?]+(?=\s|$)|[;,\n]+|\b(?:and|but)\b", re.IGNORECASE
 )
+#: Words that may close a decline and say nothing about the detail.
+_DECLINE_CLOSING = re.compile(
+    r"(?:\W+(?:please|thanks(?:\s+(?:a\s+lot|so\s+much|very\s+much))?"
+    r"|thank\s+you(?:\s+(?:so|very)\s+much)?|ok|okay|though"
+    r"|(?:of|from|in|to)\s+(?:(?:your|my|the)\s+)?memory)\b)+\W*$",
+    re.IGNORECASE,
+)
 #: Stems of the request words themselves, which say nothing about the detail.
 _DECLINE_NOISE_STEMS = frozenset(
     {"reme", "memo", "save", "stor", "keep", "reco", "leav", "out", "plea", "actu"}
@@ -1263,14 +1270,14 @@ def _stating_clauses(
     last = re.search(r"[.!?](?=\s|$)|\n", part[end:])
     stop = end + last.start() if last else len(part)
     numbers = set(_NUMBER.findall(part[start:stop]))
-    name = part[name_at:end]
+    name = _DECLINE_CLOSING.sub("", part[name_at:end])
     named = _detail_stems(re.sub(r"\S+'s\b", " ", name))
     others = clauses[:index] + clauses[index + 1 :]
     found = [(s, e) for s, e in others if numbers & set(_NUMBER.findall(part[s:e]))]
     # "my salary for 2026" ends in a date, not in the salary.
     if any(
         re.search(r"[0-9]\W*$", text) and not _RULE_PLACE.search(text)
-        for text in (name, part[name_at:stop])
+        for text in (name, _DECLINE_CLOSING.sub("", part[name_at:stop]))
     ):
         return found
     stated = [_STATED.search(part, s, e) for s, e in others]
@@ -1317,9 +1324,11 @@ def _declined_spans(part: str, strict: bool = True) -> List[Tuple[int, int]]:
         ) and _DECLINE_FIRST_PERSON.search(part[: decline.start()]):
             continue
         name_at = decline.start("noun") if noun else decline.end()
-        if _detail_stems(part[name_at:end]):
+        if _detail_stems(_DECLINE_CLOSING.sub("", part[name_at:end])):
             spans.extend(_stating_clauses(part, clauses, index, name_at))
-        own = part[start : decline.start()] + part[decline.end() : end]
+        own = part[start : decline.start()] + _DECLINE_CLOSING.sub(
+            "", part[decline.end() : end]
+        )
         while not _detail_stems(own) and index > 0:
             index -= 1
             start, end = clauses[index]
