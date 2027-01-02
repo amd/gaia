@@ -4434,8 +4434,10 @@ gaia-cli chat --agent gaia --session "$session" --query "what is in the second o
 
 The id is 8 to 64 characters from `0-9` and `a-f`. A session that does not exist
 is created, and stderr says which happened (`session <id>: new` or
-`session <id>: continuing, 1 earlier turn(s)`), so check that line if a follow-up
-has lost its context. The run exits `1` with the reason when the id is not valid,
+`session <id>: continuing, 1 finished turn(s)`), so check that line if a follow-up
+has lost its context. A question from a run that timed out or was killed stays in
+the session even though it is not counted, so `0 finished turn(s)` is not a fresh
+start. The run exits `1` with the reason when the id is not valid,
 the session's files cannot be read, or another run or window has it open.
 
 The session is the same kind the chat keeps: it is listed by `/sessions`,

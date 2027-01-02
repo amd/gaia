@@ -581,11 +581,15 @@ func oneShotSession(agent catalog.Agent, id string) (file, line string, err erro
 	if err != nil {
 		return "", "", fmt.Errorf("--session: %w", err)
 	}
-	line = "session " + id + ": new"
-	if len(turns) > 0 {
-		line = fmt.Sprintf("session %s: continuing, %d earlier turn(s)", id, len(turns))
+	file = sessionstore.HistoryPath(dir, id)
+	// The model replays the .sqlite3; a turn that timed out is only there, so
+	// the .jsonl of finished turns cannot say whether the session is new.
+	if _, err := os.Stat(file); errors.Is(err, os.ErrNotExist) {
+		return file, "session " + id + ": new", nil
+	} else if err != nil {
+		return "", "", fmt.Errorf("--session: cannot read session %s: %w", id, err)
 	}
-	return sessionstore.HistoryPath(dir, id), line, nil
+	return file, fmt.Sprintf("session %s: continuing, %d finished turn(s)", id, len(turns)), nil
 }
 
 // knownIDs names the agents this build can address, for a --agent that named
