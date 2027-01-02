@@ -18,6 +18,14 @@ dependency_drift = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(dependency_drift)
 
 
+def _load_import_test_module():
+    path = REPO / "tests" / "unit" / "test_import_all_modules.py"
+    spec = importlib.util.spec_from_file_location("test_import_all_modules", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def _versions(path: Path, packages: list[dict[str, str]]) -> None:
     path.write_text(json.dumps({"packages": packages}), encoding="utf-8")
 
@@ -129,6 +137,12 @@ def test_matrix_covers_supported_platforms_and_python_floor_and_ceiling():
     matrix = job["strategy"]["matrix"]
 
     assert set(matrix["python-version"]) == {"3.10", "3.13"}
+    assert set(matrix["platform"]) == {
+        "linux-x64",
+        "windows-x64",
+        "macos-arm64",
+        "macos-x64",
+    }
     assert {row["platform"] for row in matrix["include"]} == {
         "linux-x64",
         "windows-x64",
@@ -156,6 +170,27 @@ def test_workflow_uses_fresh_prerelease_installs_and_real_smokes():
     assert "init --profile chat --plan --json" in init["run"]
     assert "actions/cache" not in text and "cache: " not in text
     assert baseline["continue-on-error"] is True
+
+    for step_id in ("baseline", "install", "imports", "init"):
+        step = next(step for step in steps if step.get("id") == step_id)
+        assert "timeout-minutes" in step
+
+    fail_step = next(
+        step for step in steps if "Fail if any canary check" in step.get("name", "")
+    )
+    assert '"baseline:$BASELINE_OUTCOME"' not in fail_step["run"]
+
+    imports_env = imports.get("env", {})
+    assert imports_env.get("GAIA_DEPENDENCY_DRIFT_CANARY") == "1"
+
+
+def test_dependency_drift_env_disables_optional_import_allowlist(monkeypatch):
+    module = _load_import_test_module()
+    failure = {"type": "ModuleNotFoundError", "missing": "mcp.server"}
+    monkeypatch.setenv("GAIA_DEPENDENCY_DRIFT_CANARY", "1")
+    assert module._is_optional_extra_missing(failure) is False
+    monkeypatch.delenv("GAIA_DEPENDENCY_DRIFT_CANARY")
+    assert module._is_optional_extra_missing(failure) is True
 
 
 def test_issues_are_only_updated_on_scheduled_main_runs():

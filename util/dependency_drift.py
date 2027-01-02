@@ -151,6 +151,7 @@ def snapshot(output: Path) -> None:
         check=True,
         capture_output=True,
         text=True,
+        timeout=120,
     )
     packages = json.loads(result.stdout)
     if not isinstance(packages, list):

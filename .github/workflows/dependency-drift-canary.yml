@@ -35,6 +35,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        platform:
+          - linux-x64
+          - windows-x64
+          - macos-arm64
+          - macos-x64
         python-version: ["3.10", "3.13"]
         include:
           - os: ubuntu-24.04
@@ -61,6 +66,7 @@ jobs:
       - name: Restore the last green dependency snapshot
         id: baseline
         continue-on-error: true
+        timeout-minutes: 5
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -95,6 +101,7 @@ jobs:
       - name: Install GAIA and its runtime extras without a cache or lock
         id: install
         if: ${{ always() && !cancelled() }}
+        timeout-minutes: 15
         run: |
           set -o pipefail
           python -m pip install --no-cache-dir --pre --upgrade \
@@ -104,8 +111,10 @@ jobs:
       - name: Import every GAIA module
         id: imports
         if: ${{ always() && !cancelled() }}
+        timeout-minutes: 10
         env:
           GAIA_MEMORY_DISABLED: "1"
+          GAIA_DEPENDENCY_DRIFT_CANARY: "1"
         run: |
           set -o pipefail
           python -m pytest tests/unit/test_import_all_modules.py -v --tb=short \
@@ -114,6 +123,7 @@ jobs:
       - name: Run the offline init plan
         id: init
         if: ${{ always() && !cancelled() }}
+        timeout-minutes: 10
         env:
           GAIA_HOME: ${{ github.workspace }}/.dependency-drift/gaia-home
           GAIA_DAEMON_HOME: ${{ github.workspace }}/.dependency-drift/daemon-home
@@ -180,7 +190,6 @@ jobs:
           set -euo pipefail
           failed=0
           for check in \
-            "baseline:$BASELINE_OUTCOME" \
             "install:$INSTALL_OUTCOME" \
             "imports:$IMPORTS_OUTCOME" \
             "init:$INIT_OUTCOME" \
