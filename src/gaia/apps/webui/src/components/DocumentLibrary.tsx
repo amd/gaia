@@ -4,7 +4,7 @@
 import { ensureSearchModel } from '../utils/ensureSearchModel';
 import { useEffect, useState, useCallback, useId, useRef } from 'react';
 import { X, Upload, Trash2, FileText, FolderOpen, Search, StopCircle, CheckCircle, AlertCircle, MessageSquarePlus, RefreshCcw, Undo2 } from 'lucide-react';
-import { useChatStore } from '../stores/chatStore';
+import { startDocumentRead, useChatStore } from '../stores/chatStore';
 import { useEscapeToClose } from '../hooks/useEscapeToClose';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { useDialogFocus } from '../hooks/useDialogFocus';
@@ -238,10 +238,11 @@ export function DocumentLibrary() {
         log.doc.info('Loading document library...');
         const timer = log.doc.time();
         setLoadError(null);
+        const read = startDocumentRead();
         api.listDocuments()
             .then((data) => {
                 const docs = data.documents || [];
-                setDocuments(docs);
+                if (!setDocuments(docs, read)) return;
                 log.doc.timed(`Loaded ${docs.length} document(s), ${data.total_chunks || 0} chunks, ${data.total_size_bytes || 0} bytes total`, timer);
             })
             .catch((err) => {
@@ -296,6 +297,7 @@ export function DocumentLibrary() {
     useEffect(() => {
         return setVisibleInterval(async () => {
             try {
+                const read = startDocumentRead();
                 const data = await api.listDocuments();
                 const freshDocs = data.documents || [];
                 // Only update if something changed (avoid unnecessary re-renders)
@@ -309,7 +311,7 @@ export function DocumentLibrary() {
                             cur.chunk_count !== d.chunk_count;
                     });
                 if (changed) {
-                    setDocuments(freshDocs);
+                    if (!setDocuments(freshDocs, read)) return;
                     log.doc.debug('Document list refreshed (server-side changes detected)');
                 }
                 setLoadError(null);
@@ -441,8 +443,9 @@ export function DocumentLibrary() {
                 }
             }
             // Refresh document list
+            const read = startDocumentRead();
             const data = await api.listDocuments();
-            setDocuments(data.documents || []);
+            setDocuments(data.documents || [], read);
             setUploadStatus('');
             // A failed add keeps the typed path, so Retry is one click.
             return !failed;
@@ -475,8 +478,9 @@ export function DocumentLibrary() {
             const settled = job.files.filter((f) => f.state === 'done' || f.state === 'failed').length;
             if (job.state === 'running' && settled !== listed) {
                 listed = settled;
+                const read = startDocumentRead();
                 api.listDocuments()
-                    .then((data) => setDocuments(data.documents || []))
+                    .then((data) => setDocuments(data.documents || [], read))
                     .catch((err) => log.doc.warn('Could not list the documents a folder added so far', err));
             }
         };
@@ -496,8 +500,9 @@ export function DocumentLibrary() {
         } else {
             setFolderNotice(describeFolderResult(t, folderName, result, recursive));
         }
+        const read = startDocumentRead();
         const data = await api.listDocuments();
-        setDocuments(data.documents || []);
+        setDocuments(data.documents || [], read);
     }, [attachIndexed, setDocuments, t]);
 
     // The jobs this dialog shows; it stops following them when it closes.
@@ -758,8 +763,9 @@ export function DocumentLibrary() {
         indexingStartTimes.current.delete(id);
         log.doc.info(`Cancelled indexing for: ${name}`);
         try {
+            const read = startDocumentRead();
             const data = await api.listDocuments();
-            setDocuments(data.documents || []);
+            setDocuments(data.documents || [], read);
         } catch (err) {
             // The periodic refresh shows the cancelled row on its next pass.
             log.doc.warn('Could not refresh the documents after cancelling', err);
@@ -787,8 +793,9 @@ export function DocumentLibrary() {
             // Refresh regardless of outcome so the updated status / last_error
             // shows even when the retry failed again.
             try {
+                const read = startDocumentRead();
                 const data = await api.listDocuments();
-                setDocuments(data.documents || []);
+                setDocuments(data.documents || [], read);
             } catch (e) {
                 log.doc.error('Failed to refresh documents after reindex', e);
             }

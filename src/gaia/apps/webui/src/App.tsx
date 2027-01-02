@@ -27,12 +27,16 @@ import { NotificationPopover } from './components/NotificationPopover';
 import { FlagshipAgentNotice } from './components/FlagshipAgentNotice';
 import { HarnessNotice } from './components/HarnessNotice';
 import { WhatsNew } from './components/WhatsNew';
+import { UnsavedNotice } from './workspace/UnsavedNotice';
+import { leaveWork, rereadFollows, useWorkStore } from './stores/workStore';
+import { collectNewChat, takeDraftProject } from './workspace/projectLink';
+import { useWorkAccess } from './workspace/useWork';
 import { BrowserPane } from './components/browser-pane/BrowserPane';
 import { ArtifactPane } from './components/artifact-pane/ArtifactPane';
 import { browserPaneApi, useBrowserPaneStore } from './stores/browserPaneStore';
-import { usePickedElementsStore } from './stores/pickedElementsStore';
+import { hasPickedElements, usePickedElementsStore } from './stores/pickedElementsStore';
 import { hasGaiaBrowserCommand } from './utils/builtinCommands';
-import { draftChoices, researchOn, restoreDraftChoices, useChatStore } from './stores/chatStore';
+import { acceptSessionRead, draftChoices, researchOn, restoreDraftChoices, startSessionRead, useChatStore } from './stores/chatStore';
 import { isResearchMessage } from './utils/research';
 import { useUiAuthStore } from './stores/uiAuthStore';
 import { useModelStore } from './stores/modelStore';
@@ -57,6 +61,7 @@ import { createStatusPoller, mayBeStarting, modelServerHealth, type StatusOutcom
 import { log, logBanner } from './utils/logger';
 import { announceMobileAccess, useMobileAccessRequests } from './utils/mobileAccessEvents';
 import { getSessionHash } from './utils/format';
+import { sameChatList } from './utils/sessionList';
 import { lastSessionTarget, readUrlTarget, rememberLastSession, resolveUrlNavTarget } from './utils/sessionNav';
 import { NEW_CHAT_DRAFT_KEY, chatDraftKey, hasUnsavedDrafts, keepDraft, moveNewChatDraft, readDraft, takeNewChatDraft, watchUnsavedDrafts } from './utils/savedDraft';
 import { editingDraft, keepInterrupted } from './utils/interruptedDrafts';
@@ -76,13 +81,14 @@ import { StartupFailed, StartupWaiting } from './components/StartupScreen';
 import { getT, useT } from './i18n/useT';
 import { MOBILE_MAX_PX } from './utils/constants';
 import { startAgentTerminal } from './terminal/terminalActions';
-import type { SetupCheck, StartCard } from './types';
+import type { Session, SetupCheck, StartCard } from './types';
 
 // Heavy, occasional screens stay out of the startup bundle and are fetched once the app is up.
 const MemoryDashboard = lazyPage(() => import('./components/MemoryDashboard').then((m) => m.MemoryDashboard));
 const UsageDashboard = lazyPage(() => import('./components/UsageDashboard').then((m) => m.UsageDashboard));
 const ScheduleManager = lazyPage(() => import('./components/ScheduleManager').then((m) => m.ScheduleManager));
 const DocumentLibrary = lazyPage(() => import('./components/DocumentLibrary').then((m) => m.DocumentLibrary));
+const MyWork = lazyPage(() => import('./workspace/MyWork').then((m) => m.MyWork));
 const FileBrowser = lazyPage(() => import('./components/FileBrowser').then((m) => m.FileBrowser));
 const MobileAccessModal = lazyPage(() => import('./components/MobileAccessModal').then((m) => m.MobileAccessModal));
 
@@ -233,6 +239,7 @@ function App() {
     const addSession = useChatStore((s) => s.addSession);
     const setMessages = useChatStore((s) => s.setMessages);
     const showDocLibrary = useChatStore((s) => s.showDocLibrary);
+    const showMyWork = useWorkStore((s) => !!s.request);
     const showFileBrowser = useChatStore((s) => s.showFileBrowser);
     const showMemoryDashboard = useChatStore((s) => s.showMemoryDashboard);
     const showUsageDashboard = useChatStore((s) => s.showUsageDashboard);
@@ -321,7 +328,7 @@ function App() {
 
     // Set once the status poller and chat list exist further down.
     const refreshStatus = useRef<() => Promise<void>>(async () => {});
-    const reloadSessions = useRef<(reconnect?: boolean) => void>(() => {});
+    const reloadSessions = useRef<(reconnect?: boolean, until?: AbortSignal) => Promise<boolean>>(async () => false);
 
     // ── First run: is GAIA set up? Same question the TUI asks. ──────────
     // Quiet: keep the current screen until the answer, so a re-check never blanks the app.
@@ -585,7 +592,8 @@ function App() {
 
     // ── Chats ───────────────────────────────────────────────────────────
     const [chatListState, setChatListState] = useState<ChatListState>('loading');
-    const sessionFingerprint = useRef('');
+    // Keep the last server snapshot separate from optimistic edits in the store.
+    const previousList = useRef<{ read: number; list: Session[] } | null>(null);
     /** The ids the server listed last time; a chat created here since is not yet among them. */
     const listedIds = useRef<Set<string>>(new Set());
     useEffect(() => {
@@ -598,28 +606,58 @@ function App() {
             pending?.abort();
             pending = null;
         };
+        const verified = (sessionsReady: boolean) => {
+            if (useWorkStore.getState().sessionsReady !== sessionsReady) useWorkStore.setState({ sessionsReady });
+            return sessionsReady;
+        };
         const failed = (err: unknown) => {
+            verified(false);
             if (shouldLogRetry(++failures)) log.system.error('Could not load chats', err);
             if (!loaded && (!isRefused(err) || setupRef.current.state === 'ready')) setChatListState('retrying');
         };
-        const load = (reconnect = false) => {
+        const load = (reconnect = false, until?: AbortSignal) => {
             if (reconnect) cancel();
-            if (pending) return;
+            if (pending) return Promise.resolve(false);
             pending = new AbortController();
             const { signal } = pending;
             timer = setTimeout(() => {
                 cancel();
                 failed(new Error('Timed out loading chats'));
             }, CHAT_LIST_TIMEOUT_MS);
-            void api.listSessions(signal)
-                .then(({ sessions: list }) => {
-                    if (signal.aborted) return;
+            const read = startSessionRead();
+            return api.listSessions(until ? AbortSignal.any([signal, until]) : signal)
+                .then(({ sessions: list, total, partial }) => {
+                    if (signal.aborted) return false;
+                    if (until?.aborted) return verified(false);
                     failures = 0;
                     const store = useChatStore.getState();
                     // Never wipe a populated list on a transient empty reply.
-                    if (loaded && !list.length && store.sessions.length) return;
+                    if (loaded && !list.length && store.sessions.length) return verified(false);
+                    const previous = acceptSessionRead(read);
+                    if (previous === null) return false;
+                    // A moving list cannot resolve a startup link, confirm
+                    // deletion or relax privacy. Apply only tighter privacy
+                    // until a complete read reconciles the whole sidebar.
+                    if (partial || list.length !== total) {
+                        if (!loaded) setChatListState('retrying');
+                        verified(false);
+                        const hidden = new Set(list.filter((s) => s.private).map((s) => s.id));
+                        if (store.sessions.some((s) => !s.private && hidden.has(s.id))) {
+                            setSessions(store.sessions.map((s) => hidden.has(s.id) ? { ...s, private: true } : s), read);
+                        }
+                        previousList.current = null;
+                        return false;
+                    }
                     if (!loaded) setChatListState('ready');
                     loaded = true;
+                    // A model refresh or a privacy toggle between polls may
+                    // have changed the store even if the server list matches.
+                    const prior = previousList.current;
+                    if (prior?.read === previous && sameChatList(prior.list, list)) {
+                        prior.read = read;
+                        return verified(true);
+                    }
+                    previousList.current = { read, list };
                     const ids = new Set(list.map((s) => s.id));
                     const openId = store.currentSessionId;
                     if (openId && listedIds.current.has(openId) && !ids.has(openId)) {
@@ -628,20 +666,19 @@ function App() {
                     // A chat created during this read keeps its privacy flag until the server lists it.
                     const local = store.sessions.filter((s) => !listedIds.current.has(s.id) && !ids.has(s.id));
                     listedIds.current = ids;
-                    // Includes the model and inference location, so a model change reaches the indicators.
-                    const fp = list
-                        .map((s) => `${s.id}|${s.updated_at}|${s.title}|${s.icon}|${s.icon_hue}|${s.icon_is_custom}|${s.inference_remote}|${s.inference_provider}|${s.inference_description}|${s.effective_model}|${s.unread}|${s.pinned}|${s.last_run_status}|${s.kind}`)
-                        .join('\n');
-                    if (fp === sessionFingerprint.current) return;
-                    sessionFingerprint.current = fp;
-                    setSessions(local.length ? [...local, ...list] : list);
+                    setSessions(local.length ? [...local, ...list] : list, read);
+                    verified(true);
                     // Another window or the TUI switched models: re-read it, or the footer and picker go stale.
                     const picked = useModelStore.getState().active?.model;
                     if (picked && list.some((s) => s.effective_model && s.effective_model !== picked)) {
                         void useModelStore.getState().refresh();
                     }
+                    return true;
                 })
-                .catch((err) => { if (!signal.aborted) failed(err); })
+                .catch((err) => {
+                    if (!signal.aborted) failed(err);
+                    return false;
+                })
                 .finally(() => {
                     if (signal.aborted) return;
                     clearTimeout(timer);
@@ -654,7 +691,7 @@ function App() {
         return () => {
             clearInterval(poll);
             cancel();
-            reloadSessions.current = () => {};
+            reloadSessions.current = async () => false;
         };
     }, [setSessions]);
 
@@ -749,6 +786,7 @@ function App() {
                 if (handleDeviceEvent(data)) return;
                 if (data.type === 'session_deleted' && data.session_id) {
                     useChatStore.getState().closeDeletedSession(data.session_id);
+                    void rereadFollows();
                     return;
                 }
                 if (data.type === 'set_active_session' && data.session_id
@@ -885,6 +923,11 @@ function App() {
             moveNewChatDraft(session.id, privateDraft || !!origin.memoryOnly, held, origin.departed);
         } else if (modeError) keepDraft(chatDraftKey(session.id), text, privateDraft);
         addSession(session);
+        if (origin?.project && !privateDraft) {
+            void collectNewChat(origin.project, session.id).then((saved) => {
+                if (!saved) setCreateError(getT()('work.notCollected'));
+            });
+        }
         if (left) {
             if (choices.researchOn && isResearchMessage(text)) store.setResearch(session.id, true);
             if (modeError) setCreateError(getT()(internetUnset ? 'newChat.internetFailed' : 'newChat.modeFailed', { error: requestErrorParam(modeError) }));
@@ -958,6 +1001,8 @@ function App() {
             setDraftText('');
             setNewChatSeed((n) => n + 1);
         }
+        // The project stays while someone rewrites the message, not for the next one.
+        if (!useWorkStore.getState().drafting && !readDraft(NEW_CHAT_DRAFT_KEY)) takeDraftProject();
         const store = useChatStore.getState();
         const outgoing = store.currentSessionId;
         // The caller may be inserting a skill into the same box.
@@ -996,7 +1041,7 @@ function App() {
     }, [leavePendingComposer, setCurrentSession, setMessages]);
 
     // ── Desktop tray: its icon follows this window; its menu acts here ──
-    const openChatFromTray = useCallback((id: string) => {
+    const openChatFromTray = useCallback((id: string) => leaveWork(() => {
         const store = useChatStore.getState();
         store.closeSettings();
         if (id !== store.currentSessionId) {
@@ -1004,7 +1049,7 @@ function App() {
             setMessages([]);
         }
         setCurrentSession(id);
-    }, [setCurrentSession, setMessages]);
+    }), [setCurrentSession, setMessages]);
     const openChatFromNotification = useCallback((id: string) => {
         const store = useChatStore.getState();
         store.setShowMemoryDashboard(false);
@@ -1013,10 +1058,23 @@ function App() {
         setShowNotificationPanel(false);
         openChatFromTray(id);
     }, [openChatFromTray]);
-    const newChatFromTray = useCallback(() => {
+    const prepareProject = useCallback((text: string, docs: string[], project?: string) => {
+        const store = useChatStore.getState();
+        const work = useWorkStore.getState();
+        if (work.held || work.drafting || hasPickedElements(null) || openingChat.current || store.pendingPrompt ||
+            readDraft(NEW_CHAT_DRAFT_KEY) || store.draftDocumentIds.length || store.unsentDrafts.length ||
+            useBrowserPaneStore.getState().draftOpen) return false;
+        newChat();
+        store.addDraftDocuments(docs);
+        useWorkStore.setState({ draftProject: project ?? null });
+        setDraftText(text);
+        setNewChatSeed((n) => n + 1);
+        return true;
+    }, [newChat]);
+    const newChatFromTray = useCallback(() => leaveWork(() => {
         useChatStore.getState().closeSettings();
         newChat();
-    }, [newChat]);
+    }), [newChat]);
     // Settings would change what setup is choosing, so it waits with New chat.
     const setupOnScreen = setup.state === 'needed' || setup.state === 'addingLocal' || setup.state === 'upgrading' || setupAgain;
     useTrayBridge({
@@ -1194,6 +1252,7 @@ function App() {
     const mainUiUp = !showStartup && setup.state !== 'needed' && setup.state !== 'backendDown';
     if (mainUiUp) mainUiShownRef.current = true;
     useEffect(() => { if (mainUiUp) void warmPages(); }, [mainUiUp]);
+    useWorkAccess(mainUiUp && !damagedFile && !signInRequired, reloadSessions);
 
     // A remount on the same screen can already belong to a newer request.
     // Release only on navigation or an explicit New chat.
@@ -1288,7 +1347,7 @@ function App() {
     ) : currentSessionId ? (
         <ChatView key={currentSessionId} sessionId={currentSessionId} />
     ) : (
-        <NewChat key={newChatSeed} onSend={startChat} onFilesAdded={keepAttachedDraft} initialText={draftText} onPrefillUsed={consumePrefill} focusRequest={newChatFocus}
+        <NewChat key={newChatSeed} onSend={startChat} onWorkChat={openChatFromNotification} onFilesAdded={keepAttachedDraft} initialText={draftText} onPrefillUsed={consumePrefill} focusRequest={newChatFocus}
             clearAttachmentsRequest={newChatAttachmentsReset} agentMissing={flagshipMissing} agentRefused={heldForAgent}
             tourRequest={tourRequested ? consumeTourRequest : undefined} />
     );
@@ -1387,6 +1446,7 @@ function App() {
                         </button>
                     </div>
                 )}
+                <UnsavedNotice />
                 {storageFull && <div className="app-notice" role="alert">{t('newChat.unsavedStorage')}</div>}
                 {browserDraft && waitingForPage && browserDraft !== currentSessionId && !createError && (
                     <div className="app-notice page-return" role="status">
@@ -1412,6 +1472,7 @@ function App() {
             {paneApi && <BrowserPane api={paneApi} />}
             {!showMemoryDashboard && !showSchedules && <ArtifactPane />}
 
+            {showMyWork && <Suspense fallback={null}><MyWork onOpen={openChatFromNotification} onPrepare={prepareProject} onDraft={newChat} /></Suspense>}
             {showSchedules && <Suspense fallback={null}><ScheduleManager /></Suspense>}
             {showDocLibrary && <Suspense fallback={null}><DocumentLibrary /></Suspense>}
             {showFileBrowser && <Suspense fallback={null}><FileBrowser onStartChat={(prompt, ids) => startChat(prompt, undefined, ids)} /></Suspense>}

@@ -7533,6 +7533,20 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
             )
             full_response = result_holder.get("answer", "") or ""
 
+        # Keep explicit library indexes visible as inputs. When recording the
+        # results, omit working copies before the per-answer limits apply.
+        recording = turn_box.get("recording")
+        if (
+            recording
+            and recording.relayed_turn_id
+            and sse_handler.turn_ledger.has_file_results()
+        ):
+            await asyncio.to_thread(
+                sse_handler.turn_ledger.finish_native_files,
+                recording.session_id,
+                recording.relayed_turn_id,
+                stopped=turn_cancelled or turn_failed or bool(idle_message),
+            )
         documents_added, library_notices = await _add_indexed_documents_to_library(
             db, request.session_id, sse_handler, listed_uploads
         )

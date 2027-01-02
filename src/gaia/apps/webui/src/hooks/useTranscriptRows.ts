@@ -39,12 +39,12 @@ export function useTranscriptRows(
     const shownRows = firstShown ? rows.slice(firstShown) : rows;
 
     const jumpToLoaded = useJumpToMessage(messagesScrollRef, isNearBottomRef);
-    const jumpToMessage = useCallback((messageId: number): boolean => {
-        if (jumpToLoaded(messageId)) return true;
+    const jumpToMessage = useCallback((messageId: number, match?: string): boolean => {
+        if (jumpToLoaded(messageId, match)) return true;
         if (allRowsRef.current) return false;
         // An older turn not drawn yet: draw the rest now, then jump.
         flushSync(() => setShownCount(Number.MAX_SAFE_INTEGER));
-        return jumpToLoaded(messageId);
+        return jumpToLoaded(messageId, match);
     }, [jumpToLoaded]);
 
     return { allRows, firstShown, shownRows, jumpToMessage };

@@ -67,6 +67,24 @@ async function show() {
 
 const editor = () => screen.getByRole('textbox', { name: 'Edit your message' }) as HTMLTextAreaElement;
 
+describe('writing a follow-up', () => {
+    it('offers an editable question in the open conversation and sends only the accepted edit', async () => {
+        server = [row(1, 'user', 'Review PR #721'), row(2, 'assistant', 'The mobile layout needs work.')];
+        useChatStore.setState({ messages: [...server] });
+        render(<ChatView sessionId={SESSION.id} />);
+        const box = await screen.findByPlaceholderText('Which changes in PR #721 need a closer look?');
+        expect(box).toHaveValue('');
+        fireEvent.keyDown(box, { key: 'Enter' });
+        fireEvent.click(screen.getByRole('button', { name: 'Use suggestion' }));
+        expect(sends).toEqual([]);
+        expect(box).toHaveValue('Which changes in PR #721 need a closer look?');
+        fireEvent.change(box, { target: { value: 'What about the mobile layout in PR #721?' } });
+        await act(async () => { fireEvent.keyDown(box, { key: 'Enter' }); });
+        await waitFor(() => expect(sends).toEqual(['What about the mobile layout in PR #721?']));
+        expect(replacedFrom()).toBeUndefined();
+    });
+});
+
 describe('editing a sent message', () => {
     it('opens the message in place and sends the edited text from that point', async () => {
         await show();

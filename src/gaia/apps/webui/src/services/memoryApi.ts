@@ -315,8 +315,8 @@ export interface MemorySettings {
     system_discovery_consent: boolean;
 }
 
-export function getMemorySettings() {
-    return apiFetch<MemorySettings>('GET', '/memory/settings');
+export function getMemorySettings(signal?: AbortSignal) {
+    return apiFetch<MemorySettings>('GET', '/memory/settings', undefined, undefined, signal);
 }
 
 /** Response from PUT /api/memory/settings — includes base settings plus

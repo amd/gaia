@@ -47,6 +47,8 @@ export interface OutputItem {
     revealable: boolean;
     /** Seen in a folder while a command ran, with no recorded write. */
     observed_only?: boolean;
+    /** Other spellings the server matched to this output in the same chat. */
+    aliases?: string[];
 }
 
 export interface SessionOutputs {

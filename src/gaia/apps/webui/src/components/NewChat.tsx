@@ -1,8 +1,9 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { BookOpen, ChevronRight, FileText, X } from 'lucide-react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { BookOpen, ChevronDown, ChevronRight, FileClock, FilePlus2, Files, FileText, FileWarning, X } from 'lucide-react';
+import { Popover } from './Popover';
 import { editInterrupted, editingDraft, forgetInterrupted, keepInterrupted, type Interrupted } from '../utils/interruptedDrafts';
 import { AgentRecovery } from './AgentRecovery';
 import { BrowserPaneToggle } from './browser-pane/BrowserPane';
@@ -16,13 +17,21 @@ import { DraftMemoryChip, PrivateChip, useDraftPrivateItem } from './PrivateChip
 import { readSkillsForResearch, researchNeedsSkills, ResearchChip, useResearchItem, useResearchMode, withResearch } from './ResearchChip';
 import { expandDesktopCommands, hasGaiaBrowserCommand } from '../utils/builtinCommands';
 import { browserPaneApi, useBrowserPaneStore } from '../stores/browserPaneStore';
-import { TryChips } from './TryChips';
+import { useHoldComposer } from '../workspace/composer';
+import { useWorkStore } from '../stores/workStore';
+import { restoreProject, takeDraftProject, useRecoveryProject } from '../workspace/projectLink';
+import { duplicateFolders, readyFile } from '../workspace/workModel';
+import { isIndexing } from '../utils/documentLibrary.core';
+import { DraftProject } from '../workspace/DraftProject';
+import { DayCards } from '../workspace/DayCards';
 import { QuickTour, type TourStop } from './QuickTour';
 import { useAttachments } from '../hooks/useAttachments';
+import { useCheckedSubmit, type FileReview } from '../hooks/useCheckedSubmit';
+import { DraftReview } from './DraftReview';
 import { useWarmUp, type WarmUpProgress } from '../hooks/useWarmUp';
 import * as api from '../services/api';
 import { mayBeStarting } from '../services/statusPoll';
-import { type DraftBrowser, draftChoices, researchOn, restoreDraftChoices, useChatStore } from '../stores/chatStore';
+import { type DraftBrowser, draftChoices, researchOn, restoreDraftChoices, startDocumentRead, useChatStore } from '../stores/chatStore';
 import { usePickedElementsStore } from '../stores/pickedElementsStore';
 import { displayModelName, useModelNames, useModelStore } from '../stores/modelStore';
 import * as messageQueue from '../utils/messageQueue';
@@ -44,6 +53,7 @@ import { visibleName } from './CalendarApproval';
 /** Ties a pending creation to the box that requested it, even after navigation. */
 export interface ChatOrigin extends DraftBrowser {
     readonly active: boolean;
+    project?: string;
     /** Submitted while the first request waits, in the order entered. */
     readonly followUps: string[];
     departed?: ReturnType<typeof takeNewChatDraft>;
@@ -58,6 +68,7 @@ interface NewChatProps {
      */
     onSend: (text: string, origin: ChatOrigin) => Promise<boolean | void>;
     onPrefillUsed?: () => void;
+    onWorkChat?: (id: string) => void;
     onFilesAdded?: () => void;
     /** Text to start the message box with, e.g. a task picked at the end of setup. */
     initialText?: string;
@@ -128,6 +139,39 @@ function attachWholeLibrary() {
         .map((d) => d.id));
 }
 
+// The library stays in the composer. Show counts and "Attach all" only on request.
+const LibraryChoice = memo(function LibraryChoice({ disabled }: { disabled: boolean }) {
+    const t = useT();
+    const documents = useChatStore((s) => s.documents);
+    const ids = useChatStore((s) => s.draftDocumentIds);
+    const openLibrary = useChatStore((s) => s.setShowDocLibrary);
+    const [open, setOpen] = useState(false);
+    const anchor = useRef<HTMLButtonElement>(null);
+    const close = useCallback(() => setOpen(false), []);
+    const held = new Set(ids);
+    const available = documents.filter((d) => d.indexing_status === 'complete' && !held.has(d.id));
+    const n = available.length;
+    if (!n) return null;
+    return <span className="day-library">
+        <button type="button" className="day-library-button" ref={anchor} title={t('work.libraryMenu')}
+            aria-expanded={open} disabled={disabled} onClick={() => setOpen(!open)}>
+            <Files size={14} />{t.bare('work.inLibrary')}<ChevronDown size={13} />
+        </button>
+        <Popover open={open && !disabled} onClose={close} anchor={anchor} label={t('work.libraryMenu')} placement="below" align="end">
+            <p className="day-library-detail">
+                {ids.length ? t.plural('newChat.docs.more', n) : t.plural('newChat.docs.library', n)}
+            </p>
+            <button type="button" className="popover-item" onClick={() => { close(); openLibrary(true); }}>
+                <Files size={15} />{t('work.libraryMenu')}
+            </button>
+            <button type="button" className="popover-item" onClick={() => { close(); attachWholeLibrary(); }}>
+                <FilePlus2 size={15} />
+                {n === 1 ? <bdi>{t('newChat.docs.attachIt')} · {available[0].filename}</bdi> : t('newChat.docs.attachAll', { n })}
+            </button>
+        </Popover>
+    </span>;
+});
+
 /** Attached documents shown before the rest fold behind "+N more". */
 export const DOCS_SHOWN = 5;
 
@@ -135,37 +179,76 @@ export const DOCS_SHOWN = 5;
  * A chat searches only the documents attached to it: show what this one will
  * get, and offer the rest of the library.
  */
-const LibraryDocuments = memo(function LibraryDocuments({ touring }: { touring: boolean }) {
+const LibraryDocuments = memo(function LibraryDocuments({ hideOffer, missing }: { hideOffer: boolean; missing: WaitingFile[] }) {
     const t = useT();
     const [expanded, setExpanded] = useState(false);
     const documents = useChatStore((s) => s.documents);
     const draftIds = useChatStore((s) => s.draftDocumentIds);
+    const library = useWorkStore(s => missing.length ? s.library : 'ready');
+    const uploadNames = useChatStore(s => missing.length ? s.draftUploadNames : null);
     const removeDraftDocument = useChatStore((s) => s.removeDraftDocument);
     const setShowDocLibrary = useChatStore((s) => s.setShowDocLibrary);
     const held = new Set(draftIds);
-    const attached = documents.filter((d) => held.has(d.id));
+    const selected = documents.filter((d) => held.has(d.id));
+    const attached = selected.filter(readyFile);
+    const labels = selected.length ? duplicateFolders(documents) : new Map<string, string>();
     // Keep selected files visible. Defer the unrelated library offer during a tour.
-    const n = touring ? 0 : documents.filter((d) => d.indexing_status === 'complete' && !held.has(d.id)).length;
-    if (!attached.length && !n) return null;
-    const hidden = attached.length - DOCS_SHOWN;
-    const shown = expanded || hidden <= 0 ? attached : attached.slice(0, DOCS_SHOWN);
+    const n = hideOffer ? 0 : documents.filter((d) => d.indexing_status === 'complete' && !held.has(d.id)).length;
+    // Names are only kept for the attached files in this mounted composer.
+    // If the library changes, keep a removable chip until the user decides.
+    const lastNames = useRef(new Map<string, string>());
+    const label = (d: Document) => {
+        const suffix = labels.get(d.id);
+        return visibleName(d.filename) + (suffix ? ' · ' + visibleName(suffix) : '');
+    };
+    useLayoutEffect(() => {
+        for (const id of lastNames.current.keys()) if (!held.has(id)) lastNames.current.delete(id);
+        for (const d of selected) lastNames.current.set(d.id, label(d));
+    });
+    if (!draftIds.length && !n) return null;
+    const hint = missing.length && library === 'ready' ? fileHint(missing) : null;
+    const hidden = draftIds.length - DOCS_SHOWN;
+    const missingShown = expanded ? missing : missing.slice(0, DOCS_SHOWN);
+    const shown = expanded || hidden <= 0 ? attached : attached.slice(0, DOCS_SHOWN - missingShown.length);
     return (
         <div className="new-chat-docs">
-            {attached.length > 0 && (
+            {hint && hint !== 'work.waitForFiles' && <p className="new-chat-error" role="alert">
+                {t(hint)}
+                {hint === 'work.fixAttachments' && <> <button type="button" className="link-btn"
+                    onClick={() => setShowDocLibrary(true)}>{t('sidebar.documents')}</button></>}
+            </p>}
+            {draftIds.length > 0 && (
                 <ul
                     id="new-chat-doc-list"
                     className={`new-chat-doc-list${expanded ? ' is-expanded' : ''}`}
                     aria-label={t('newChat.docs.forChat')}
                 >
+                    {missingShown.map(({ id, file }, i) => {
+                        const name = file ? label(file) : lastNames.current.get(id) ?? visibleName(uploadNames?.get(id) ?? '#' + (i + 1));
+                        const status = file?.indexing_status;
+                        const message = library === 'checking' ? 'work.state.checking' : isIndexing(status) ? 'docs.indexingLabel' :
+                            status === 'failed' ? 'docs.indexingFailed' : status === 'cancelled' ?
+                                'docs.cancelled' : 'work.missingAttachment';
+                        const Icon = message === 'docs.indexingLabel' || message === 'work.state.checking' ? FileClock : FileWarning;
+                        return <li key={id} className="new-chat-doc is-missing" title={name}>
+                            <Icon size={14} aria-hidden="true" />
+                            <span>{library !== 'failed' && <>{t(message)} · </>}<bdi>{name}</bdi></span>
+                            <button type="button" className="new-chat-doc-remove"
+                                onClick={() => removeDraftDocument(id)} aria-label={t('newChat.docs.dontAttach', { name })}>
+                                <X size={12} aria-hidden="true" />
+                            </button>
+                        </li>;
+                    })}
                     {shown.map((d) => (
-                        <li key={d.id} className="new-chat-doc">
+                        <li key={d.id} className="new-chat-doc" title={visibleName(d.filepath)}>
                             <FileText size={12} aria-hidden="true" />
-                            <span dir="ltr">{visibleName(d.filename)}</span>
+                            <span dir="ltr">{label(d)}</span>
                             <button
                                 type="button"
                                 className="new-chat-doc-remove"
                                 onClick={() => removeDraftDocument(d.id)}
-                                aria-label={t('newChat.docs.dontAttach', { name: visibleName(d.filename) })}
+                                aria-label={t('newChat.docs.dontAttach', { name: visibleName(d.filename) }) +
+                                    (labels.has(d.id) ? ' · ' + visibleName(labels.get(d.id)!) : '')}
                             >
                                 <X size={12} aria-hidden="true" />
                             </button>
@@ -234,6 +317,7 @@ function useDraftLibrary(check?: Interrupted) {
         if (!check && loaded.current) return;
         let active = true;
         const before = useChatStore.getState().documents;
+        const read = startDocumentRead();
         api.listDocuments()
             .then(({ documents, total }) => {
                 if (!active) return;
@@ -244,7 +328,10 @@ function useDraftLibrary(check?: Interrupted) {
                 if (!Array.isArray(documents) || (check && documents.length !== total)) {
                     throw new Error('Incomplete document list');
                 }
-                useChatStore.getState().setDocuments(documents);
+                if (!useChatStore.getState().setDocuments(documents, read)) {
+                    if (check) setAttempt(n => n + 1);
+                    return;
+                }
                 loaded.current = true;
                 if (check) {
                     const available = new Set(documents.map(d => d.id));
@@ -271,8 +358,27 @@ function useDraftLibrary(check?: Interrupted) {
     return { waiting, failed, kept, missing, retry: () => setAttempt(n => n + 1) };
 }
 
+type WaitingFile = { id: string; file?: Document };
+
+function unavailableFiles(ids: string[], documents: Document[] | null) {
+    const waiting: WaitingFile[] = [];
+    if (!ids.length) return waiting;
+    const library = new Map(documents?.map(d => [d.id, d]));
+    for (const id of ids) {
+        const file = library.get(id);
+        if (!file || !readyFile(file)) waiting.push({ id, file });
+    }
+    return waiting;
+}
+
+function fileHint(waiting: WaitingFile[]) {
+    if (waiting.some(({ file }) => file?.indexing_status === 'failed')) return 'work.fixAttachments';
+    if (waiting.some(({ file }) => !isIndexing(file?.indexing_status))) return 'work.checkAttachments';
+    return 'work.waitForFiles';
+}
+
 /** An empty chat: a greeting and the composer over the NPU backdrop. Created on the first message. */
-export function NewChat({ onSend, onPrefillUsed, onFilesAdded, initialText = '', focusRequest = 0, clearAttachmentsRequest = 0, agentMissing = false, agentRefused: heldRefused = false, tourRequest }: NewChatProps) {
+export function NewChat({ onSend, onWorkChat, onPrefillUsed, onFilesAdded, initialText = '', focusRequest = 0, clearAttachmentsRequest = 0, agentMissing = false, agentRefused: heldRefused = false, tourRequest }: NewChatProps) {
     const t = useT();
     const researchMode = useResearchMode(null);
     const starting = useChatStore(mayBeStarting);
@@ -282,7 +388,12 @@ export function NewChat({ onSend, onPrefillUsed, onFilesAdded, initialText = '',
     const remote = useModelStore((s) => !!s.active?.remote);
     const draftPrivate = useChatStore((s) => s.draftPrivate);
     const interrupted = useChatStore((s) => s.unsentDrafts[0]);
-    const hasLibraryFiles = useChatStore((s) => s.draftDocumentIds.length > 0);
+    const compactLibrary = useWorkStore((s) => s.desk?.mode === 'personal' || s.desk?.mode === 'hidden');
+    const selected = useChatStore((s) => s.draftDocumentIds);
+    const hasLibraryFiles = selected.length > 0;
+    const checking = useWorkStore(s => hasLibraryFiles ? s.library : 'ready');
+    const draftLibrary = useChatStore(s => hasLibraryFiles ? s.documents : null);
+    const missing = useMemo(() => unavailableFiles(selected, draftLibrary), [selected, draftLibrary]);
     // Always ask before restoring an earlier message and its file or browser context.
     const [text, setText] = useSavedDraft(NEW_CHAT_DRAFT_KEY, initialText, draftPrivate);
     useEffect(() => useChatStore.subscribe((now, prev) => {
@@ -298,6 +409,7 @@ export function NewChat({ onSend, onPrefillUsed, onFilesAdded, initialText = '',
     const textNowRef = useRef(text);
     textNowRef.current = text;
     const [error, setError] = useState<string | null>(null);
+    const [review, setReview] = useState<FileReview | null>(null);
     const [agentRefused, setAgentRefused] = useState(heldRefused);
     const [sending, setSending] = useState(false);
     const [start, setStart] = useState<StartScreen | null>(null);
@@ -318,10 +430,23 @@ export function NewChat({ onSend, onPrefillUsed, onFilesAdded, initialText = '',
         if (!step) inputRef.current?.focus();
     };
     const innerRef = useRef<HTMLDivElement | null>(null);
+    const moveFrom = useRef<number | undefined>(undefined);
+    const moveComposer = useCallback((next: boolean) => {
+        moveFrom.current = innerRef.current?.getBoundingClientRect().top;
+        setSending(next);
+    }, []);
     const composerRef = useRef<HTMLDivElement | null>(null);
     const attachments = useAttachments();
     const picked = usePickedElementsStore((s) => s.chips.length > 0);
     const hasLocalFiles = attachments.attachments.length > 0 || picked;
+    useHoldComposer(hasLocalFiles || sending);
+    const drafting = !!text;
+    const hasProject = useWorkStore(s => !!s.draftProject);
+    useEffect(() => {
+        useWorkStore.setState({ drafting });
+        if (draftPrivate) takeDraftProject();
+        return () => useWorkStore.setState({ drafting: false });
+    }, [drafting, draftPrivate]);
     useLayoutEffect(() => {
         if (hasLocalFiles) onFilesAdded?.();
     }, [hasLocalFiles, onFilesAdded]);
@@ -381,8 +506,12 @@ export function NewChat({ onSend, onPrefillUsed, onFilesAdded, initialText = '',
             setText('');
             return;
         }
+        // A skill lookup can have finished after a cross-window deletion.
+        const current = useChatStore.getState();
+        if (current.draftDocumentIds.length && (useWorkStore.getState().library !== 'ready' ||
+            unavailableFiles(current.draftDocumentIds, current.documents).length)) return;
         sendingRef.current = true;
-        setSending(true);
+        moveComposer(true);
         setError(null);
         setAgentRefused(false);
         const memoryOnly = isTemporaryDraft(NEW_CHAT_DRAFT_KEY);
@@ -392,6 +521,7 @@ export function NewChat({ onSend, onPrefillUsed, onFilesAdded, initialText = '',
         const choices = draftChoices();
         const origin: ChatOrigin = {
             memoryOnly,
+            project: takeDraftProject(),
             get active() { return live.current; },
             followUps: heldRef.current,
             elements: usePickedElementsStore.getState().detach(),
@@ -404,12 +534,16 @@ export function NewChat({ onSend, onPrefillUsed, onFilesAdded, initialText = '',
                 if (origin.elements) usePickedElementsStore.getState().restore(null, origin.elements);
                 if (recovery && unsent && !memoryOnly) editInterrupted(recovery);
                 if (memoryOnly && unsent) writeSavedDraft(NEW_CHAT_DRAFT_KEY, unsent, true);
+                if (origin.project && !origin.sessionId && unsent && !restoreProject(origin.project)) {
+                    setError(error => [error, t('work.lostProject')].filter(Boolean).join(' '));
+                }
                 if (unsent) setText((current) => current ? `${unsent}\n\n${current}` : unsent);
             } else {
                 // Never mix text from a departed composer into a replacement draft.
                 const item = {
                     text: unsent, privateChat: draftPrivate || memoryOnly || !!origin.departed?.memoryOnly,
                     files: attachments.uploadedFiles(), pane: origin.pane, elements: origin.elements, choices,
+                    project: !origin.sessionId && !memoryOnly && !draftPrivate ? origin.project : undefined,
                 };
                 const kept = keepInterrupted(item);
                 useChatStore.setState((s) => ({ unsentDrafts: [...s.unsentDrafts, kept] }));
@@ -433,17 +567,17 @@ export function NewChat({ onSend, onPrefillUsed, onFilesAdded, initialText = '',
                 useChatStore.getState().updateQueue(sessionId, (q) => held.reduce(add, q));
             }
         } catch (err) {
-            putBack();
             if (err instanceof FlagshipMissing) setAgentRefused(true);
             else setError(requestErrorText(err));
+            putBack();
         } finally {
             sendingRef.current = false;
-            setSending(false);
+            moveComposer(false);
         }
-    }, [attachments, onSend, t, draftPrivate]);
+    }, [attachments, onSend, t, draftPrivate, moveComposer]);
 
     const readingSkillsRef = useRef(false);
-    const submit = useCallback(async () => {
+    const submit = useCallback(async (valid?: () => boolean) => {
         // It would only fail: the box keeps the message until the agent is back.
         if (agentProblem) {
             setKeptForAgent(true);
@@ -467,7 +601,7 @@ export function NewChat({ onSend, onPrefillUsed, onFilesAdded, initialText = '',
                 readingSkillsRef.current = false;
             }
             // Edited during the wait: the box now holds the message the user means, so it stays unsent.
-            if (!live.current || textNowRef.current !== text) return;
+            if (!live.current || textNowRef.current !== text || (valid && !valid())) return;
         }
         await send(attachments.compose(withResearch(command, null)), typed);
     }, [agentProblem, attachments, send, text, t]);
@@ -475,6 +609,7 @@ export function NewChat({ onSend, onPrefillUsed, onFilesAdded, initialText = '',
     useEffect(() => {
         if (focusRequest !== seenFocus.current) {
             seenFocus.current = focusRequest;
+            setReview(null);
             setTour(null);
             inputRef.current?.focus();
         }
@@ -494,34 +629,35 @@ export function NewChat({ onSend, onPrefillUsed, onFilesAdded, initialText = '',
         el.setSelectionRange(el.value.length, el.value.length);
     }, [initialText, onPrefillUsed]);
 
-    // Sending, not typing, drops the composer to the bottom: the box never moves under the cursor.
+    // Read the two positions only when the composer moves. Routine edits
+    // should neither flush the layout here nor interrupt a send in flight.
     const docked = sending;
-    const innerTop = useRef<{ top: number; docked: boolean } | null>(null);
     useLayoutEffect(() => {
         const el = innerRef.current;
-        if (!el) return;
-        // Measure from where it sits now, not mid-way through a previous move.
+        const before = moveFrom.current;
+        moveFrom.current = undefined;
+        if (!el || before === undefined || prefersReducedMotion() || typeof el.animate !== 'function') return;
         if (typeof el.getAnimations === 'function') el.getAnimations().forEach((a) => a.cancel());
-        const top = el.getBoundingClientRect().top;
-        const before = innerTop.current;
-        innerTop.current = { top, docked };
-        if (!before || before.docked === docked || prefersReducedMotion() || typeof el.animate !== 'function') return;
+        const dy = before - el.getBoundingClientRect().top;
+        if (!dy) return;
         const easing = getComputedStyle(document.documentElement).getPropertyValue('--ease').trim();
         if (!easing) throw new Error('Motion token --ease is not set; check styles/index.css.');
         el.animate(
-            [{ transform: `translateY(${before.top - top}px)` }, { transform: 'none' }],
+            [{ transform: `translateY(${dy}px)` }, { transform: 'none' }],
             { duration: durationMs('--duration-slow'), easing },
         );
-    });
+    }, [docked]);
 
     const lastExample = useRef('');
     const fillPrompt = useCallback((prompt: string) => {
         const prev = lastExample.current;
-        const draft = (prev && text.endsWith(prev) ? text.slice(0, -prev.length) : text).trimEnd();
         lastExample.current = prompt;
-        setText(draft ? `${draft}\n\n${prompt}` : prompt);
+        setText((current) => {
+            const draft = (prev && current.endsWith(prev) ? current.slice(0, -prev.length) : current).trimEnd();
+            return draft ? `${draft}\n\n${prompt}` : prompt;
+        });
         inputRef.current?.focus();
-    }, [text, setText]);
+    }, [setText]);
 
     const downloading = download?.state === 'starting' || download?.state === 'downloading';
     const activity = sending ? 'sending' : downloading ? 'download' : starting || warming !== null ? 'loading' : 'idle';
@@ -530,18 +666,55 @@ export function NewChat({ onSend, onPrefillUsed, onFilesAdded, initialText = '',
     const research = useResearchItem(null, sending);
     const internet = useDraftInternetItem(sending);
     const privacy = useDraftPrivateItem(sending);
+    const checkingMemory = !draftPrivate && privacy.checking && privacy.lastChecked !== null;
+    // Removing a chip also forgets its old path. Reattaching that file later
+    // starts a new selection, even if the library reused the same ID.
+    useLayoutEffect(() => {
+        if (!review) return;
+        const held = new Set(selected);
+        const remaining = new Map(review.versions);
+        for (const id of remaining.keys()) if (!held.has(id)) remaining.delete(id);
+        if (!remaining.size && (draftPrivate || review.memory === privacy.lastChecked)) setReview(null);
+        else if (remaining.size !== review.versions.size) setReview({ ...review, versions: remaining });
+    }, [review, selected, draftPrivate, privacy.lastChecked]);
+    const submission = useCheckedSubmit({
+        submit, text, uploads: attachments.attachments, focusRequest,
+        checking: !sending && (checking === 'checking' || checkingMemory),
+        blocked: !sending && (missing.length > 0 || checking === 'failed'),
+        memory: draftPrivate ? null : privacy.lastChecked,
+        review: (original) => {
+            setReview(original);
+            if (original) setError(null);
+        },
+    });
+    const makePrivate = useCallback(() => {
+        setDraftPrivate(true);
+        inputRef.current?.focus();
+    }, [setDraftPrivate]);
+    const controls = useMemo(() => <>
+        <PermissionModeChip sessionId={null} disabled={sending} /><RunModeChip />
+        <DraftMemoryChip memory={privacy.memory} checking={privacy.checking} disabled={sending} />
+        {compactLibrary && !tour && <LibraryChoice disabled={sending} />}
+    </>, [compactLibrary, privacy.memory, privacy.checking, sending, tour]);
     const [reviewing, setReviewing] = useState(false);
     const library = useDraftLibrary(reviewing && interrupted?.choices.draftDocumentIds.length ? interrupted : undefined);
-    const occupied = !!text || hasLocalFiles || hasLibraryFiles;
-    const cannotRestore = occupied || library.waiting || library.failed;
-    const finishRecovery = (restore: boolean) => {
-        if (!interrupted || sending || (restore && cannotRestore)) return;
+    const check = useRecoveryProject(reviewing && !!interrupted?.project && !draftPrivate && !interrupted.privateChat);
+    const occupied = !!text || hasLocalFiles || hasLibraryFiles || hasProject;
+    const cannotRestore = occupied || library.waiting || library.failed || check.waiting;
+    const finishRecovery = (restore: boolean, withoutProject = false) => {
+        if (!interrupted || sending || (restore && (cannotRestore || (check.failed && !withoutProject)))) return;
         if ((!restore || draftPrivate) && !forgetInterrupted(interrupted)) return setError(t('newChat.unsavedStorage'));
         if (restore) {
             const choices = library.kept ? { ...interrupted.choices, draftDocumentIds: library.kept } : interrupted.choices;
             restoreDraftChoices(choices, interrupted.privateChat);
-            if (!draftPrivate) editInterrupted({ ...interrupted, choices: draftChoices() });
-            if (library.missing) setError(t('newChat.unsentMissing'));
+            const link = withoutProject || draftPrivate || interrupted.privateChat ? undefined : interrupted.project;
+            const project = restoreProject(link);
+            if (!draftPrivate) editInterrupted({ ...interrupted, choices: draftChoices(), project });
+            const warnings = [
+                library.missing && t('newChat.unsentMissing'),
+                link && !project && t('work.lostProject'),
+            ].filter(Boolean);
+            if (warnings.length) setError(warnings.join(' '));
             if (interrupted.privateChat) {
                 writeSavedDraft(NEW_CHAT_DRAFT_KEY, interrupted.text, true);
             }
@@ -591,7 +764,12 @@ export function NewChat({ onSend, onPrefillUsed, onFilesAdded, initialText = '',
                     <Composer
                         value={text}
                         onChange={setText}
-                        onSubmit={submit}
+                        onSubmitStart={submission.onSubmitStart}
+                        onSubmit={submission.onSubmit}
+                        preparing={submission.preparing}
+                        submitBlock={sending ? undefined : checking === 'failed' ? t('work.libraryFailed') :
+                            missing.length ? t(fileHint(missing)) : submission.preparing ?
+                                t(checkingMemory ? 'work.checkingMemory' : 'work.state.checking') : undefined}
                         creatingChat={sending}
                         attachments={attachments}
                         starting={starting}
@@ -609,7 +787,7 @@ export function NewChat({ onSend, onPrefillUsed, onFilesAdded, initialText = '',
                                 <PrivateChip on={draftPrivate} onOff={() => setDraftPrivate(false)} disabled={sending} />
                             </>
                         )}
-                        status={<><PermissionModeChip sessionId={null} disabled={sending} /><RunModeChip /><DraftMemoryChip memory={privacy.memory} disabled={sending} /></>}
+                        status={controls}
                     />
                 </div>
                 {interrupted && !sending && (
@@ -633,8 +811,14 @@ export function NewChat({ onSend, onPrefillUsed, onFilesAdded, initialText = '',
                                 <button type="button" className="link-btn" onClick={library.retry}>{t('agentNotice.retry')}</button>
                             </p>}
                             {library.missing && <p role="status">{t('newChat.unsentMissing')}</p>}
+                            {check.waiting && <p role="status">{t('work.checkProject')}</p>}
+                            {check.failed && <p role="alert">{t('work.checkFailed')}{' '}
+                                <button type="button" className="link-btn" onClick={check.retry}>{t('agentNotice.retry')}</button>
+                            </p>}
                             <div>
-                                <button type="button" className="link-btn" disabled={cannotRestore} onClick={() => finishRecovery(true)}>{t('newChat.restoreDraft')}</button>
+                                <button type="button" className="link-btn" disabled={cannotRestore} onClick={() => finishRecovery(true, check.failed)}>
+                                    {t(check.failed ? 'work.withoutProject' : 'newChat.restoreDraft')}
+                                </button>
                                 <button type="button" className="link-btn" onClick={() => finishRecovery(false)}>{t('newChat.discardDraft')}</button>
                             </div>
                         </>}
@@ -642,7 +826,17 @@ export function NewChat({ onSend, onPrefillUsed, onFilesAdded, initialText = '',
                 )}
                 {folder.error && <p className="new-chat-error" role="alert">{folder.error}</p>}
                 {folder.picker}
-                <LibraryDocuments touring={tour !== null} />
+                <div className="day-attachments">
+                    {!draftPrivate && <DraftProject />}
+                    {checking === 'failed' && <p className="new-chat-error" role="alert">
+                        {t('work.libraryFailed')}{' '}
+                        <button type="button" className="link-btn"
+                            onClick={() => window.dispatchEvent(new Event('gaia:check-work-files'))}>{t('agentNotice.retry')}</button>
+                    </p>}
+                    <LibraryDocuments hideOffer={tour !== null || compactLibrary} missing={missing} />
+                </div>
+                {review && <DraftReview original={review} memory={draftPrivate ? null : privacy.memory}
+                    makePrivate={makePrivate} />}
                 {warming !== null && !starting && warming.seconds >= WARM_UP_SHOWN_AFTER_S && (
                     <p className="new-chat-warmup" role="status">{warmUpLine(warming, t)}</p>
                 )}
@@ -656,7 +850,11 @@ export function NewChat({ onSend, onPrefillUsed, onFilesAdded, initialText = '',
                         inputRef.current?.focus();
                     }} />
                 ) : (
-                    <TryChips cards={start?.cards} pending={!start && !startError && !startSlow} onPick={fillPrompt} disabled={sending} />
+                    <DayCards cards={start?.cards} pending={!start && !startError && !startSlow} onPick={fillPrompt}
+                        disabled={sending} blocked={hasLocalFiles || hasLibraryFiles} personal={!draftPrivate && privacy.memory === 'on'}
+                        checkingMemory={privacy.checking}
+                        writing={hasLocalFiles || hasLibraryFiles || hasProject || !!review}
+                        onOpen={onWorkChat ?? useChatStore.getState().setCurrentSession} />
                 )}
                 {!agentProblem && startError && <AssistantUnavailable detail={startError} onRetry={() => loadStart()} />}
             </div>

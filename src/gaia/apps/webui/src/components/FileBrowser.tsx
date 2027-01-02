@@ -8,7 +8,8 @@ import {
     File, FolderOpen, ArrowUp, Brain, Upload, HardDrive,
     Table, Code, Eye
 } from 'lucide-react';
-import { useChatStore } from '../stores/chatStore';
+import { startDocumentRead, useChatStore } from '../stores/chatStore';
+import { useWorkStore } from '../stores/workStore';
 import { useEscapeToClose } from '../hooks/useEscapeToClose';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { useDialogFocus } from '../hooks/useDialogFocus';
@@ -252,13 +253,25 @@ async function indexAndAttachFiles(
         }
     } else if (!ask && docIds.length > 0) {
         // Ask commits its draft only after the refresh, when it can still send.
-        useChatStore.getState().addDraftDocuments(docIds);
+        useChatStore.getState().addDraftDocuments(docIds, added.flatMap(a => a.docs));
     }
     // The chat's document bar and the library list only documents the store knows about.
     if (docIds.length > 0 || failed > 0) {
+        const missingUpload = () => {
+            if (sessionId || ask || !docIds.length) return false;
+            const { draftDocumentIds, documents } = useChatStore.getState();
+            const pending = new Set(draftDocumentIds);
+            for (const doc of documents) pending.delete(doc.id);
+            return docIds.some(id => pending.has(id));
+        };
         try {
+            const read = startDocumentRead();
             const data = await api.listDocuments();
-            useChatStore.getState().setDocuments(data.documents || []);
+            if (!Array.isArray(data.documents) || (data.total != null && data.documents.length !== data.total)) {
+                throw new Error('Incomplete document list after indexing');
+            }
+            useChatStore.getState().setDocuments(data.documents, read);
+            if (missingUpload()) throw new Error('New attachment has not appeared in the document list');
             // The status endpoint reports progress. The library row has the reason.
             if (failedIndex?.count === failed) {
                 const row = data.documents?.find(d => d.id === failedIndex.id);
@@ -269,6 +282,14 @@ async function indexAndAttachFiles(
             }
         } catch (err) {
             log.doc.error('Could not refresh the document list after indexing', err);
+            // A receipt can be indexed before its first library read succeeds.
+            // Let the composer retry without re-uploading or losing the draft.
+            if (missingUpload()) {
+                // Supersede any in-flight read that started before this upload.
+                const retry = useWorkStore.getState().library === 'checking';
+                useWorkStore.setState({ library: 'failed' });
+                if (retry) window.dispatchEvent(new Event('gaia:check-work-files'));
+            }
         }
     }
 

@@ -276,20 +276,26 @@ export * from './connectorsApi';
 /** The backend's largest page of chats. */
 export const SESSION_PAGE_SIZE = 200;
 
-/** Every chat, newest first, fetched page by page so none past the first page go missing. */
-export async function listSessions(signal?: AbortSignal): Promise<{ sessions: Session[]; total: number }> {
+/** A moving list can omit a chat even if the final count looks right.
+ * Only a stable read can confirm deletions or document ownership. */
+export async function listSessions(signal?: AbortSignal): Promise<{ sessions: Session[]; total: number; partial?: boolean }> {
     const byId = new Map<string, Session>();
     let total = 0;
+    let partial = false;
     for (let offset = 0; ; offset += SESSION_PAGE_SIZE) {
         const page: { sessions: Session[]; total: number } = await apiFetch(
             'GET', `/sessions?limit=${SESSION_PAGE_SIZE}&offset=${offset}`, undefined, undefined, signal,
         );
+        if (offset && page.total !== total) partial = true;
         total = page.total;
-        // A chat updated between two page reads can shift into both; keep one.
-        for (const s of page.sessions) if (!byId.has(s.id)) byId.set(s.id, s);
+        for (const s of page.sessions) {
+            const previous = byId.get(s.id);
+            if (previous) partial = true;
+            if (!previous || s.private) byId.set(s.id, s);
+        }
         if (page.sessions.length < SESSION_PAGE_SIZE || offset + SESSION_PAGE_SIZE >= total) break;
     }
-    return { sessions: [...byId.values()], total };
+    return { sessions: [...byId.values()], total, partial: partial || byId.size !== total };
 }
 
 export async function createSession(data: Partial<Session> & { folders?: string[] } = {}): Promise<Session> {
@@ -747,8 +753,8 @@ export function attachToRun(
 
 // -- Documents -----------------------------------------------------------------
 
-export async function listDocuments(): Promise<{ documents: Document[]; total: number; total_size_bytes: number; total_chunks: number }> {
-    return apiFetch('GET', '/documents');
+export async function listDocuments(signal?: AbortSignal): Promise<{ documents: Document[]; total: number; total_size_bytes: number; total_chunks: number }> {
+    return apiFetch('GET', '/documents', undefined, undefined, signal);
 }
 
 export async function uploadDocumentByPath(filepath: string): Promise<Document> {

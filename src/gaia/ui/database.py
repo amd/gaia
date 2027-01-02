@@ -458,6 +458,7 @@ _CHAT_SCHEMA_OBJECTS = frozenset(
         "idx_replaced_messages_question",
         "idx_schedule_results_task",
         "idx_session_docs",
+        "idx_sessions_updated",
         "idx_unfinished_turns_owner",
         "idx_usage_turns_created",
         "messages",
@@ -844,6 +845,11 @@ class ChatDatabase:
         self._add_column("messages", "automation", "TEXT")
 
         def create_search_objects() -> None:
+            # A reverse scan follows both updated_at and SQLite's implicit
+            # rowid tie-breaker, so each page needn't sort the entire history.
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_sessions_updated ON sessions(updated_at)"
+            )
             self._conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_messages_unfolded "
                 "ON messages(id) WHERE search_text IS NULL"
@@ -1095,14 +1101,21 @@ class ChatDatabase:
             return sessions
 
     def search_sessions(
-        self, query: str, limit: int = 20, include_automated: bool = False
+        self,
+        query: str,
+        limit: int = 20,
+        include_automated: bool = False,
+        *,
+        work_only: bool = False,
     ) -> tuple[List[Dict[str, Any]], bool]:
         """Chats whose title or messages contain *query*, newest first.
 
         Matching ignores case and accents. Each result carries a snippet
         around its first hit: the earliest message, else the title. Eval and
         scheduled chats count only with *include_automated*, so they never
-        push a chat the sidebar shows past *limit*.
+        push a chat the sidebar shows past *limit*. My work uses *work_only*
+        to exclude private and non-chat sessions before counting results
+        and to return the exact message a snippet came from.
 
         Returns:
             The results, and whether more chats matched than *limit*.
@@ -1124,11 +1137,18 @@ class ChatDatabase:
                 )
             if not unfolded:
                 break
-        automated = "" if include_automated else " WHERE kind NOT IN (?, ?)"
+        conditions = ""
+        args: tuple[str, ...] = ()
+        if work_only:
+            conditions = " WHERE private = 0 AND kind = 'chat'"
+        elif not include_automated:
+            conditions = " WHERE kind NOT IN (?, ?)"
+            args = AUTOMATED_SESSION_KINDS
         with self._transaction():
             sessions = self._conn.execute(
-                f"SELECT id, title FROM sessions{automated} ORDER BY updated_at DESC, rowid DESC",
-                () if include_automated else AUTOMATED_SESSION_KINDS,
+                f"SELECT id, title FROM sessions{conditions} "
+                "ORDER BY updated_at DESC, rowid DESC",
+                args,
             ).fetchall()
             first_hit = {
                 r["session_id"]: r["first_id"]
@@ -1164,14 +1184,15 @@ class ChatDatabase:
                 field, text = "message", content[first_hit[s["id"]]]
             else:
                 field, text = "title", s["title"]
-            results.append(
-                {
-                    "session_id": s["id"],
-                    "title": s["title"],
-                    "field": field,
-                    "snippet": snippet(text, needle),
-                }
-            )
+            result = {
+                "session_id": s["id"],
+                "title": s["title"],
+                "field": field,
+                "snippet": snippet(text, needle),
+            }
+            if work_only:
+                result["message_id"] = first_hit.get(s["id"])
+            results.append(result)
         return results, truncated
 
     def set_session_pinned(self, session_id: str, pinned: bool) -> bool:
@@ -1750,6 +1771,36 @@ class ChatDatabase:
                 {"id": row["id"], "created_at": row["created_at"], "summary": summary}
             )
         return out
+
+    def reported_file_paths(
+        self, session_id: str, message_ids: List[int]
+    ) -> Dict[int, List[str]]:
+        """Only read summaries with a matching change record, never whole chats."""
+        paths = {}
+        for start in range(0, len(message_ids), 400):
+            batch = message_ids[start : start + 400]
+            marks = ",".join("?" for _ in batch)
+            with self._lock:
+                rows = self._conn.execute(
+                    "SELECT id, turn_summary FROM messages "
+                    f"WHERE session_id = ? AND id IN ({marks}) AND role = 'assistant' "
+                    "AND instr(turn_summary, '\"path\"') > 0",
+                    [session_id, *batch],
+                ).fetchall()
+            for row in rows:
+                try:
+                    summary = json.loads(row["turn_summary"])
+                    paths[row["id"]] = [
+                        f["path"]
+                        for f in summary.get("files") or ()
+                        if isinstance(f, dict) and isinstance(f.get("path"), str)
+                    ]
+                except (AttributeError, ValueError, TypeError) as exc:
+                    # An unreadable old receipt must not disable Review or Undo.
+                    logger.warning(
+                        "Unreadable file list on answer %s: %s", row["id"], exc
+                    )
+        return paths
 
     def answer_costs(
         self, session_id: Optional[str] = None, since_day: Optional[str] = None
@@ -3019,6 +3070,114 @@ class ChatDatabase:
             self._conn.execute(
                 "UPDATE sessions SET model = ? WHERE model = ?", (new, old)
             )
+
+    def compare_and_set_setting(
+        self, key: str, expected: Optional[str], value: str
+    ) -> bool:
+        """Change exactly the version read, even across separate connections."""
+        with self._transaction():
+            if expected is None:
+                result = self._conn.execute(
+                    "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
+                    (key, value),
+                )
+            else:
+                result = self._conn.execute(
+                    "UPDATE settings SET value = ? WHERE key = ? AND value = ?",
+                    (value, key, expected),
+                )
+            return result.rowcount == 1
+
+    def work_exchanges(
+        self,
+        chat: Optional[str],
+        selected: List[int],
+        before: Optional[int],
+    ) -> tuple[List[Dict[str, Any]], Optional[int]]:
+        """Return only a short preview for a user-opened picker or saved links."""
+        if chat is not None:
+            match = "m.session_id = ? AND m.id < ?"
+            params = [chat, before or 2**63 - 1]
+            limit = 20
+        elif selected:
+            match = "m.id IN (" + ",".join("?" for _ in selected) + ")"
+            params = selected
+            limit = len(selected)
+        else:
+            return [], None
+        with self._lock:
+            rows = self._conn.execute(
+                f"""
+                SELECT m.id AS message_id, m.session_id, m.created_at,
+                       substr(m.content, 1, 241) AS excerpt
+                FROM messages m JOIN sessions s ON s.id = m.session_id
+                WHERE s.private = 0 AND s.kind = 'chat' AND m.role = 'assistant'
+                  AND {match}
+                ORDER BY m.id DESC LIMIT ?
+                """,
+                (*params, limit + 1),
+            ).fetchall()
+        cursor = rows[limit - 1]["message_id"] if len(rows) > limit else None
+        return [dict(row) for row in rows[:limit]], cursor
+
+    def creation_history(
+        self,
+        before: Optional[int],
+        limit: int = 100,
+        *,
+        chats: Optional[List[str]] = None,
+        exchanges: Optional[List[int]] = None,
+    ) -> tuple[List[Dict[str, Any]], Optional[int]]:
+        """Seek by message id and limit time under the lock to one page of SQL."""
+        scope = ""
+        upper = before if before is not None else 2**63 - 1
+        params: List[Any] = []
+        if chats is not None or exchanges is not None:
+            conditions = []
+            if chats:
+                conditions.append(
+                    "m.session_id IN (" + ",".join("?" for _ in chats) + ")"
+                )
+                params.extend(chats)
+            if exchanges:
+                conditions.append("m.id IN (" + ",".join("?" for _ in exchanges) + ")")
+                params.extend(exchanges)
+            if not conditions:
+                return [], None
+            scope = " AND (" + " OR ".join(conditions) + ")"
+        with self._lock:
+            # LIMIT alone can read every summary in a database with very few
+            # file writes. Find a boundary using rowids alone. Seek from it on
+            # the next page even if there were no matches in this window.
+            boundary = self._conn.execute(
+                "SELECT id FROM messages WHERE id < ? ORDER BY id DESC LIMIT 1 OFFSET 1000",
+                (upper,),
+            ).fetchone()
+            lower = boundary[0] if boundary else 0
+            rows = self._conn.execute(
+                f"""
+                SELECT m.id, m.session_id, m.created_at, m.turn_summary, s.title
+                FROM messages m JOIN sessions s ON s.id = m.session_id
+                WHERE m.id < ? AND m.id > ? AND s.private = 0 AND s.kind = 'chat'
+                  AND m.role = 'assistant' AND instr(m.turn_summary, '"path"') > 0
+                  {scope}
+                ORDER BY m.id DESC LIMIT ?
+                """,
+                (upper, lower, *params, limit + 1),
+            ).fetchall()
+        results = []
+        for row in rows[:limit]:
+            item = dict(row)
+            try:
+                item["summary"] = json.loads(item.pop("turn_summary"))
+            except ValueError:
+                # The consumer reports how many records could not be read.
+                item["summary"] = None
+            results.append(item)
+        cursor = lower + 1 if boundary else None
+        if len(rows) > limit:
+            cursor = rows[limit - 1]["id"]
+        return results, cursor
 
     def set_setting(self, key: str, value: Optional[str]) -> None:
         """Set a setting value. Pass None to delete the key."""

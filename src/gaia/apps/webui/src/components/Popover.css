@@ -10,6 +10,7 @@
     max-width: min(360px, calc(100vw - 32px), var(--popover-span));
     max-height: min(420px, 70vh, var(--popover-room, 100vh));
     overflow-y: auto;
+    overscroll-behavior: contain;
     padding: 4px;
     background: var(--bg-card);
     border-radius: var(--radius-lg);

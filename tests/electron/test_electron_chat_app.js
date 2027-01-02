@@ -1122,10 +1122,12 @@ describe('Chat App Integration', () => {
 
   describe('ChatView enhancements', () => {
     let chatContent;
+    let dropContent;
 
     beforeAll(() => {
       const chatPath = path.join(CHAT_APP_PATH, 'src/components/ChatView.tsx');
       chatContent = fs.readFileSync(chatPath, 'utf8');
+      dropContent = fs.readFileSync(path.join(CHAT_APP_PATH, 'src/hooks/useFileDrop.ts'), 'utf8');
     });
 
     it('should prompt differently on an empty chat, a reply, and during a running reply', () => {
@@ -1160,7 +1162,8 @@ describe('Chat App Integration', () => {
         path.join(CHAT_APP_PATH, 'src/utils/chatDocuments.ts'),
         'utf8'
       );
-      expect(chatContent).toContain('addDroppedFiles(sessionId');
+      expect(chatContent).toContain('{...dropTarget}');
+      expect(dropContent).toContain('addDroppedFiles(sessionId');
       expect(chatDocuments).toContain('api.uploadDocumentBlob(file)');
     });
 
@@ -1169,8 +1172,8 @@ describe('Chat App Integration', () => {
     });
 
     it('should handle dragLeave to reset overlay', () => {
-      expect(chatContent).toContain('handleDragLeave');
-      expect(chatContent).toContain('setIsDragOver(false)');
+      expect(dropContent).toContain('onDragLeave: handleDragLeave');
+      expect(dropContent).toContain('setIsDragOver(false)');
     });
 
     it('should have ARIA labels on input and buttons', () => {

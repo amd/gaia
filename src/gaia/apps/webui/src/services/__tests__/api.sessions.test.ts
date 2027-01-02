@@ -48,8 +48,33 @@ describe('listSessions', () => {
         fetchMock
             .mockResolvedValueOnce(jsonResponse({ sessions: first, total: SESSION_PAGE_SIZE + 1 }))
             .mockResolvedValueOnce(jsonResponse({ sessions: [first[SESSION_PAGE_SIZE - 1]], total: SESSION_PAGE_SIZE + 1 }));
-        const { sessions } = await listSessions();
+        const { sessions, partial } = await listSessions();
         expect(sessions).toHaveLength(SESSION_PAGE_SIZE);
+        expect(partial).toBe(true);
+    });
+
+    it.each([true, false])('keeps privacy if duplicate pages disagree, private first = %s', async (firstPrivate) => {
+        const fetchMock = fetch as ReturnType<typeof vi.fn>;
+        const first = chats(0, SESSION_PAGE_SIZE).map(s => ({ ...s, private: firstPrivate }));
+        const copy = { ...first[SESSION_PAGE_SIZE - 1], private: !firstPrivate };
+        fetchMock
+            .mockResolvedValueOnce(jsonResponse({ sessions: first, total: SESSION_PAGE_SIZE + 1 }))
+            .mockResolvedValueOnce(jsonResponse({ sessions: [copy], total: SESSION_PAGE_SIZE + 1 }));
+        const { sessions, partial } = await listSessions();
+        expect(partial).toBe(true);
+        expect(sessions[SESSION_PAGE_SIZE - 1].private).toBe(true);
+    });
+
+    it('marks a shrinking total as partial even when the final count matches', async () => {
+        // A different chat on page one was deleted between the two reads.
+        // The former last chat moved to page one and we never received it.
+        const fetchMock = fetch as ReturnType<typeof vi.fn>;
+        fetchMock
+            .mockResolvedValueOnce(jsonResponse({ sessions: chats(0, SESSION_PAGE_SIZE), total: SESSION_PAGE_SIZE + 1 }))
+            .mockResolvedValueOnce(jsonResponse({ sessions: [], total: SESSION_PAGE_SIZE }));
+        const snapshot = await listSessions();
+        expect(snapshot.sessions).toHaveLength(snapshot.total);
+        expect(snapshot.partial).toBe(true);
     });
 
     it('sends a delete flushed on unload with fetch keepalive, and a plain delete without it', async () => {

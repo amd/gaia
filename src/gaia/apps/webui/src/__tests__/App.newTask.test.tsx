@@ -26,6 +26,7 @@ import { NEW_CHAT_DRAFT_KEY, chatDraftKey, clearSavedDraft, readDraft, readSaved
 import { interruptedDrafts, keepInterrupted } from '../utils/interruptedDrafts';
 import { requestPersonalize } from '../utils/connectorPersonalize';
 import { NEW_CHAT_RESEARCH, researchOn, restoreDraftChoices, useChatStore } from '../stores/chatStore';
+import { useWorkStore } from '../stores/workStore';
 import { useModelStore } from '../stores/modelStore';
 import type { DefaultPermissionMode, PermissionMode, Session, SetupCheck, StartCard } from '../types';
 import { AGENT_PROGRAMS } from '../test/setupApiMocks';
@@ -116,6 +117,17 @@ afterEach(() => {
     vi.clearAllMocks();
     vi.unstubAllGlobals();
 });
+
+/** A selected id must also be present in the library before a first send. */
+function indexedFiles(...ids: string[]) {
+    const documents = ids.map(id => ({
+        id, filename: id + '.txt', filepath: '/home/docs/' + id + '.txt', file_size: 21,
+        indexing_status: 'complete' as const, indexed_at: '', chunk_count: 1, last_accessed_at: null, sessions_using: 0,
+    }));
+    mocked.listDocuments.mockResolvedValue({
+        documents, total: ids.length, total_size_bytes: ids.length * 21, total_chunks: ids.length,
+    });
+}
 
 async function sendFirstMessage(text: string) {
     const box = await screen.findByLabelText('Message');
@@ -225,6 +237,7 @@ describe('a new chat', () => {
     });
 
     it('starts with the documents indexed while no chat was open, then forgets them', async () => {
+        indexedFiles('doc-lark-1');
         useChatStore.setState({ draftDocumentIds: ['doc-lark-1'] });
         render(<App />);
         await sendFirstMessage('what is the dock code?');
@@ -495,6 +508,7 @@ describe('a new chat sent several times before it opens', () => {
     it.each(['existing chat', 'New chat'])('releases the first request’s choices before going to %s', async (destination) => {
         let created!: () => void;
         const older = session({ id: 'older', agent_type: 'gaia' });
+        indexedFiles('doc-one', 'doc-two');
         const first = session({ id: 'flight', title: 'First', message_count: 0, private: true });
         mocked.createSession.mockImplementationOnce(() => new Promise((resolve) => { created = () => resolve(first); }));
         mocked.listSessions.mockResolvedValue({ sessions: [older], total: 1 });
@@ -655,6 +669,112 @@ describe('a new chat sent several times before it opens', () => {
         expect(screen.getByLabelText('Message')).toHaveValue('');
         expect(useChatStore.getState()).toMatchObject({ currentSessionId: null, draftPermissionMode: 'ask' });
         expect(mocked.uploadFile).toHaveBeenCalledOnce();
+    });
+
+    it('keeps an unsent project draft together after a visit to another chat', async () => {
+        const project = { id: 'p', name: 'Move house', updated: 1, next_step: '', notes: '', archived: false, links: [] };
+        const desk = { projects: [project], mode: 'personal' as const, revision: 0, choices: [], watches: [], dismissed: [] };
+        const older = session({ id: 'other', title: 'Other work', agent_type: 'gaia' });
+        const newer = session({ id: 'third', title: 'Third thing', agent_type: 'gaia' });
+        mocked.listSessions.mockResolvedValue({ sessions: [older, newer], total: 2 });
+        mocked.apiFetch.mockResolvedValue(desk);
+        render(<App />);
+        const box = await screen.findByLabelText('Message');
+        await waitFor(() => expect(box).toBeEnabled());
+        await userEvent.type(box, 'Book the truck');
+        act(() => useWorkStore.setState({ draftProject: 'p', desk }));
+        await userEvent.click(await screen.findByRole('button', { name: older.title }));
+        await userEvent.click(await screen.findByRole('button', { name: newer.title }));
+        await userEvent.click(screen.getByText('New chat', { selector: '.sb-nav-label' }));
+        expect(await screen.findByLabelText('Message')).toHaveValue('Book the truck');
+        expect(useWorkStore.getState().draftProject).toBe('p');
+    });
+
+    it('keeps the project while the message is rewritten, but not for the next new chat', async () => {
+        const project = { id: 'p', name: 'Move house', updated: 1, next_step: '', notes: '', archived: false, links: [] };
+        const desk = { projects: [project], mode: 'personal' as const, revision: 0, choices: [], watches: [], dismissed: [] };
+        mocked.apiFetch.mockResolvedValue(desk);
+        render(<App />);
+        const box = await screen.findByLabelText('Message');
+        await waitFor(() => expect(box).toBeEnabled());
+        await userEvent.type(box, 'Suggested words');
+        act(() => useWorkStore.setState({ draftProject: 'p', desk }));
+        await userEvent.clear(box);
+        expect(useWorkStore.getState().draftProject).toBe('p');
+        await userEvent.click(screen.getByText('New chat', { selector: '.sb-nav-label' }));
+        expect(useWorkStore.getState().draftProject).toBeNull();
+    });
+
+    it.each(['active', 'archived', 'unlink', 'retry'])('rechecks the project on return after a failed handoff (%s)', async (state) => {
+        const older = session({ id: 'other', title: 'Other work', agent_type: 'gaia' });
+        const project = { id: 'p', name: 'Move house', updated: 1, next_step: '', notes: '', archived: false, links: [] };
+        const desk = { projects: [project], mode: 'personal' as const, revision: 0, choices: [], watches: [], dismissed: [] };
+        mocked.listSessions.mockResolvedValue({ sessions: [older], total: 1 });
+        mocked.apiFetch.mockResolvedValue(desk);
+        let fail!: () => void;
+        mocked.createSession.mockImplementationOnce(() => new Promise((_, reject) => {
+            fail = () => reject(new Error('not connected'));
+        }));
+        try {
+            render(<App />);
+            const box = await screen.findByLabelText('Message');
+            await waitFor(() => expect(box).toBeEnabled());
+            await userEvent.type(box, 'Book the truck');
+            act(() => useWorkStore.setState({ draftProject: 'p', desk }));
+            await userEvent.click(screen.getByRole('button', { name: 'Send' }));
+            await waitFor(() => expect(mocked.createSession).toHaveBeenCalledOnce());
+            await userEvent.click(await screen.findByRole('button', { name: older.title }));
+            await act(async () => fail());
+            const records = interruptedDrafts();
+            const record = records.find(d => d.text === 'Book the truck');
+            expect(record?.project).toBe('p');
+            const current = state === 'archived' ? { ...desk, projects: [{ ...project, archived: true }] } : desk;
+            let reject!: () => void;
+            if (state === 'retry') mocked.apiFetch.mockImplementationOnce(() => new Promise((_, fail) => {
+                reject = () => fail(new Error('offline'));
+            }));
+            act(() => {
+                useWorkStore.setState({ desk: state === 'retry' ? null : current });
+                useChatStore.setState({ unsentDrafts: [record!] });
+            });
+            await userEvent.click(screen.getByText('New chat', { selector: '.sb-nav-label' }));
+            await userEvent.click(screen.getByRole('button', { name: /An earlier message was not sent/ }));
+            if (state === 'retry') {
+                expect(screen.getByRole('button', { name: 'Restore draft' })).toBeDisabled();
+                await act(async () => reject());
+                expect(await screen.findByRole('button', { name: 'Restore without project' })).toBeEnabled();
+                expect(interruptedDrafts().find(d => d.saved === record?.saved)?.project).toBe('p');
+                await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+                await waitFor(() => expect(screen.getByRole('button', { name: 'Restore draft' })).toBeEnabled());
+            }
+            await userEvent.click(screen.getByRole('button', { name: 'Restore draft' }));
+            expect(screen.getByLabelText('Message')).toHaveValue('Book the truck');
+            if (state === 'archived') {
+                expect(screen.getByText(/project is no longer available/i)).toBeVisible();
+            } else {
+                expect(useWorkStore.getState().draftProject).toBe('p');
+                expect(interruptedDrafts().find(d => d.saved === record?.saved)?.project).toBe('p');
+                if (state === 'unlink') await userEvent.click(screen.getByRole('button', { name: /Move house/ }));
+            }
+            if (state !== 'active' && state !== 'retry') {
+                expect(useWorkStore.getState().draftProject).toBeNull();
+                expect(interruptedDrafts().find(d => d.saved === record?.saved)?.project).toBeUndefined();
+            }
+            expect(mocked.createSession).toHaveBeenCalledOnce();
+            mocked.apiFetch.mockImplementation(async (_method, _path, body) => ({ ...(body as object), revision: 1 }));
+            await userEvent.click(screen.getByRole('button', { name: 'Send' }));
+            await waitFor(() => expect(mocked.createSession).toHaveBeenCalledTimes(2));
+            await waitFor(() => expect(useChatStore.getState().currentSessionId).toBe('sess-new-0001'));
+            const collected = () => useWorkStore.getState().desk?.projects[0].links;
+            if (state === 'active' || state === 'retry') await waitFor(() => expect(collected()).toEqual([
+                { kind: 'chat', id: 'sess-new-0001', message_id: null },
+            ]));
+            else expect(collected()).toEqual([]);
+        } finally {
+            clearSavedDraft(NEW_CHAT_DRAFT_KEY);
+            mocked.apiFetch.mockReset();
+            act(() => useWorkStore.setState(useWorkStore.getInitialState()));
+        }
     });
 
     it.each(['after returning', 'before returning'])('brings the original choices back on %s draft recovery', async (recovery) => {

@@ -8,7 +8,7 @@
  */
 
 import * as api from '../services/api';
-import { useChatStore } from '../stores/chatStore';
+import { startDocumentRead, useChatStore } from '../stores/chatStore';
 import type { Translate } from '../i18n/useT';
 import type { Document } from '../types';
 import { visibleName } from './calendarApproval.core';
@@ -64,9 +64,10 @@ export function watchIndexingDocuments(options: {
         try {
             const { documents, setDocuments } = useChatStore.getState();
             const refresh = async () => {
+                const read = startDocumentRead();
                 const data = await api.listDocuments();
                 // A newer upload, removal or retry wins over an old poll.
-                if (!stopped && useChatStore.getState().documents === documents) setDocuments(data.documents || []);
+                if (!stopped && useChatStore.getState().documents === documents) setDocuments(data.documents || [], read);
             };
             // A folder queues all its files at once. One list request covers
             // the entire queue and any individual uploads alongside it.
@@ -186,8 +187,9 @@ export async function addDroppedFiles(sessionId: string | null, files: File[]): 
         }
     }
     try {
+        const read = startDocumentRead();
         const data = await api.listDocuments();
-        useChatStore.getState().setDocuments(data.documents || []);
+        useChatStore.getState().setDocuments(data.documents || [], read);
     } catch (err) {
         log.doc.error('Could not refresh the document list after a drop', err);
     }

@@ -19,6 +19,7 @@ import { ARABIC_DOCUMENT_TEXT, DOCUMENT_PATH, DOCUMENT_TEXT, GROUP_DOCUMENTS, WR
 import { ENGINE_FAILED, NARROW_SCENES, PLAN_COLD, SETUP_SCENES, scene, withSetup } from './setup-scenes';
 import { CHAT_ICONS, type ChatIconName } from '../src/utils/chatIcons';
 import * as R from './reading-scenes';
+import { withWork } from './work-scenes';
 import { SETTINGS_GROUPS, groupOf, hasOwnPage } from '../src/components/settings/settingsGroups';
 import { stripIsolates, translateBare } from '../src/i18n/registry';
 import type { SettingsSection } from '../src/stores/chatStore';
@@ -640,6 +641,12 @@ const auditOnce = async (page: Page): Promise<string[]> => {
             if (fallback === 'monospace') problems.push(`Arabic in a monospace font: ${label(el)}`);
             if (style.letterSpacing !== 'normal' && parseFloat(style.letterSpacing) !== 0) problems.push(`Arabic letter-spaced ${style.letterSpacing}: ${label(el)}`);
             seen.add(label(el));
+        }
+
+        // Browsers give a dropdown their own font unless it is told to use the page's.
+        for (const menu of document.querySelectorAll('select')) {
+            const family = getComputedStyle(menu).fontFamily;
+            if (shown(menu) && !/mono/i.test(family) && family !== getComputedStyle(menu.parentElement!).fontFamily) problems.push(`dropdown in the browser's font (${family}): ${label(menu)}`);
         }
 
         // index.css mirrors direction arrows once, by class. A second flip points them backwards.
@@ -1736,7 +1743,12 @@ for (const locale of ['en', 'ar']) {
         const menu = page.getByRole('menu');
         await expect(menu).toBeVisible();
         await expect(menu).toHaveCSS('opacity', '1');
-        await expect(menu.getByRole('menuitem')).toHaveCount(6);
+        await expect(menu.getByRole('menuitem')).toHaveCount(8);
+        // Arabic also shows the English control name, in its own bidi isolate.
+        const actions = locale === 'ar'
+            ? [/إضافة إلى مشروع.*Add to project/, /متابعة.*Follow/]
+            : [/^Add to project$/, /^Follow$/];
+        for (const name of actions) await expect(menu.getByRole('menuitem', { name })).toBeVisible();
         const idEl = menu.locator('.sb-row-menu-id');
         await expect(idEl).toHaveAttribute('dir', 'ltr');
         await expect(idEl).toHaveCSS('direction', 'ltr');
@@ -9513,6 +9525,8 @@ for (const locale of ['ar', 'en']) {
         await expect(notice.getByRole('button', { name: locale === 'ar' ? /تشغيل خادم النماذج/ : /Start the model server/ })).toBeVisible();
         await expect(notice).not.toContainText('gaia ');
         const reply = page.locator('.msg-assistant').last();
+        // A row that hasn't scrolled into view yet reads as empty.
+        await expect.poll(() => reply.innerText()).not.toBe('');
         const replyRaw = await reply.innerText();
         const replyText = stripIsolates(replyRaw);
         if (locale === 'en') {
@@ -9555,15 +9569,18 @@ for (const locale of ['ar', 'en']) {
         const notice = page.locator('.server-down-notice');
         await expect(notice).toHaveCount(1);
         const reply = page.locator('.msg-assistant').last();
-        const replyRaw = await reply.innerText();
-        const replyText = stripIsolates(replyRaw);
-        if (locale === 'en') {
-            expect(replyText).toContain(SERVER_DOWN_TOOLS_REPLY);
-        } else {
-            expect(replyText).toContain('أُنجز قبل التوقف: 3 من استدعاءات الأدوات (read_file 2x, run_shell_command 1x)؛ وما غيّرته بقي محفوظًا.');
-            expect(replyRaw).toContain('\u2068read_file 2x, run_shell_command 1x\u2069');
-            expect(replyRaw).toContain('\u2068127.0.0.1:13305\u2069');
-        }
+        // The notice and the saved reply render separately. Assert on one visible snapshot.
+        await expect(async () => {
+            const replyRaw = await reply.innerText();
+            const replyText = stripIsolates(replyRaw);
+            if (locale === 'en') {
+                expect(replyText).toContain(SERVER_DOWN_TOOLS_REPLY);
+            } else {
+                expect(replyText).toContain('أُنجز قبل التوقف: 3 من استدعاءات الأدوات (read_file 2x, run_shell_command 1x)؛ وما غيّرته بقي محفوظًا.');
+                expect(replyRaw).toContain('\u2068read_file 2x, run_shell_command 1x\u2069');
+                expect(replyRaw).toContain('\u2068127.0.0.1:13305\u2069');
+            }
+        }).toPass({ timeout: 5000 });
         await shot(page, `server-down-tools-${locale}`);
         expect(await audit(page)).toEqual([]);
     });
@@ -14101,10 +14118,8 @@ for (const locale of ['en', 'de', 'ar'] as const) {
             await page.setViewportSize({ width: 360, height: 780 });
             await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
                 await withDocument(p);
-                await p.route('**/api/sessions?*', async (route) => {
-                    const body = await (await route.fetch().catch(() => null))?.json().catch(() => null) ?? { sessions: SESSIONS, total: SESSIONS.length };
-                    await route.fulfill({ json: { ...body, sessions: SESSIONS.map((s) => ({ ...s, private: isPrivate })) } });
-                });
+                const sessions = SESSIONS.map(s => ({ ...s, private: isPrivate }));
+                await p.route('**/api/sessions?*', json({ sessions, total: sessions.length }));
             });
             const header = page.locator('.task-header');
             await expect(header.locator('.task-header-private')).toHaveCount(1);
@@ -14195,6 +14210,32 @@ test('the Add menu and sidebar button share the corner of a new chat', async ({ 
     await shot(page, 'add-menu-new-chat-390');
 });
 
+test('a menu closes once its button scrolls out of view', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 640 });
+    await open(page, '', 'en');
+    const anchor = page.locator('.composer-add');
+    await anchor.click();
+    const menu = page.locator('.add-menu');
+    await expect(menu).toBeVisible();
+    // A long page: suggestions, an unsent draft and an error can stack up here.
+    const scroll = (by: number) => anchor.evaluate((el, by) => {
+        let p = el.parentElement;
+        while (p && !/auto|scroll/.test(getComputedStyle(p).overflowY)) p = p.parentElement;
+        if (!p!.querySelector('[data-tall]')) {
+            const tall = p!.appendChild(document.createElement('div'));
+            tall.dataset.tall = '';
+            tall.style.cssText = 'height: 1500px; flex: none';
+        }
+        p!.scrollBy(0, by);
+        return p!.scrollTop;
+    }, by);
+    expect(await scroll(5), 'the page can scroll').toBeGreaterThan(0);
+    await page.waitForTimeout(200);
+    await expect(menu).toBeVisible();
+    await scroll(1200);
+    await expect(menu).toHaveCount(0);
+});
+
 test('an open menu stays in the window when the message box grows', async ({ page }) => {
     await page.setViewportSize({ width: 760, height: 560 });
     await open(page, '', 'en');
@@ -14218,8 +14259,8 @@ for (const locale of ['en', 'ar'] as const) {
             const style = getComputedStyle(el);
             return [style.getPropertyValue('--tabs-fade-left'), style.getPropertyValue('--tabs-fade-right')].map((v) => Math.round(parseFloat(v)));
         });
-        await row.evaluate((el) => { el.scrollLeft = 0; });
-        await expect.poll(fades).toEqual(locale === 'ar' ? [32, 0] : [0, 32]);
+        // The open tab can still be bringing itself into view.
+        await expect.poll(async () => { await row.evaluate((el) => { el.scrollLeft = 0; }); return fades(); }).toEqual(locale === 'ar' ? [32, 0] : [0, 32]);
         await row.hover();
         await page.mouse.wheel(0, 5000);
         await expect.poll(fades).toEqual(locale === 'ar' ? [0, 32] : [32, 0]);
@@ -16104,5 +16145,60 @@ for (const dir of ['ltr', 'rtl'] as const) {
         await call('move', { x: 150, y: 200, label: labels[3] });
         await page.setViewportSize({ width: 300, height: 215 });
         await expect.poll(async () => (await look()).cut, 'a pane made smaller places it again').toBe(false);
+    });
+}
+
+/** Controls cut off by the panel's own edge, which the window-edge check cannot see. */
+const pastTheEdge = (page: Page) => page.locator('.work-panel').evaluate((panel) => {
+    const edge = panel.getBoundingClientRect();
+    return [...panel.querySelectorAll<HTMLElement>('.work-body :is(button, input, select)')].filter((el) => {
+        const r = el.getBoundingClientRect();
+        // A row that scrolls sideways may hold more than it shows.
+        return r.width > 0 && !el.closest('.work-task-filters, .work-tabs') && (r.left < edge.left - 1 || r.right > edge.right + 1);
+    }).map((el) => `past the panel's edge: ${el.textContent || el.getAttribute('aria-label')}`);
+});
+
+/** Where a right-pointing chevron ends up pointing: [0, 1] is down. */
+const tip = (arrow: Locator) => arrow.evaluate((el) => {
+    const { scale, rotate, transform } = getComputedStyle(el);
+    const [x, y = x] = scale === 'none' ? [1] : scale.split(' ').map(Number);
+    const m = new DOMMatrix().rotate(rotate === 'none' ? 0 : parseFloat(rotate)).scale(x, y).multiply(new DOMMatrix(transform));
+    return [Math.round(m.a) + 0, Math.round(m.b) + 0];
+});
+
+/** The app mirrors direction arrows once, by class. A second flip points them backwards. */
+const flippedTwice = (page: Page) => page.locator('.work-panel svg:is(.lucide-chevron-right, .lucide-chevron-left, .lucide-arrow-left, .lucide-arrow-right):dir(rtl)')
+    .evaluateAll((arrows) => arrows.filter((a) => {
+        const { scale, transform } = getComputedStyle(a);
+        return scale.startsWith('-1') && transform.startsWith('matrix(-1');
+    }).map((a) => `arrow mirrored twice in ${a.parentElement!.className}`));
+
+for (const [locale, width] of [['ar', 1400], ['en', 1400], ['de', 1400], ['ar', 390], ['de', 390]] as const) {
+    test(`every My work tab and a project keep names beside their rows (${locale}, ${width}px)`, async ({ page }) => {
+        await page.setViewportSize({ width, height: 800 });
+        await open(page, '', locale, async (p) => { await withWork(p); });
+        if (width < 500) await page.locator('.sidebar-toggle').click();
+        await page.locator('[data-destination="my-work"]').click();
+        const tabs = page.locator('.work-tabs button');
+        const found: string[] = [];
+        // On a phone the closed sidebar lives off screen, window edge and all.
+        const check = async (where: string) => found.push(...[...(await audit(page))
+            .filter((p) => width > 500 || !/class="sb-|^off screen/.test(p)), ...await flippedTwice(page), ...await pastTheEdge(page)].map((p) => `${where}: ${p}`));
+        for (let i = 0; i < await tabs.count(); i++) {
+            await tabs.nth(i).click();
+            await expect(page.locator('.work-page h2').first()).toBeVisible();
+            await check(`tab ${i}`);
+        }
+        await tabs.first().click();
+        await page.locator('.work-folder').first().click();
+        await expect(page.locator('.work-book')).toBeVisible();
+        await check('project');
+        await page.locator('.work-tasks [data-work-action="edit-task"]').first().click();
+        await expect(page.locator('.work-task-form')).toBeVisible();
+        const more = page.locator('.work-task-more');
+        if (!await more.evaluate((el: HTMLDetailsElement) => el.open)) await more.locator('summary').click();
+        await expect.poll(() => tip(more.locator('summary > svg'))).toEqual([0, 1]);
+        await check('task form');
+        expect(found).toEqual([]);
     });
 }

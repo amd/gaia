@@ -1,0 +1,232 @@
+/* Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+   SPDX-License-Identifier: MIT */
+
+/* Keep the same paper, type and ink as the project jacket. The thin meter
+   belongs to the task count. Its movement always follows an acknowledged edit. */
+.work-tasks { min-width: 0; }
+.work-tasks[data-project] {
+    border-block-start: 1px solid var(--border-light);
+    margin-block: 12px 22px;
+    padding-block-start: 14px;
+}
+.work-task-head, .work-task-progress, .work-task-filters, .work-task-undo, .work-task-undo button {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+.work-task-head { flex-wrap: wrap; }
+.work-task-head :is(h2, h3) { margin: 0; }
+.work-task-progress {
+    display: inline-flex;
+    font-variant-numeric: tabular-nums;
+    font-size: var(--fs-ui);
+    color: var(--text-secondary);
+    gap: 7px;
+}
+.work-task-meter {
+    display: block;
+    width: 56px;
+    height: 5px;
+    background: var(--border-light);
+    border-radius: 4px;
+    overflow: hidden;
+}
+.work-task-meter > span {
+    display: block;
+    height: 100%;
+    background: var(--status-ready);
+    border-radius: inherit;
+    transform-origin: left;
+}
+.work-task-meter:dir(rtl) > span { transform-origin: right; }
+.work-task-filters {
+    overflow-x: auto;
+    animation: fade-cut-inline both;
+    animation-timeline: scroll(self inline);
+    scrollbar-width: none;
+    margin-block: 10px 4px;
+    gap: 0 12px;
+    border-bottom: 1px solid var(--border-light);
+}
+.work-task-filters button, .work-task-undo button {
+    font-size: var(--fs-ui);
+    font-weight: var(--fw-text);
+    color: var(--text-secondary);
+    padding: 7px 4px;
+    min-height: 34px;
+    border-bottom: 2px solid transparent;
+    flex-shrink: 0;
+}
+.work-task-filters button span { font-variant-numeric: tabular-nums; margin-inline-start: 3px; }
+.work-task-filters button[aria-pressed="true"] { border-color: var(--accent); color: var(--text-primary); }
+.work-task-filters button:hover, .work-task-undo button:hover { color: var(--text-primary); }
+.work-task-row { gap: 0; }
+.work-task-row > .work-main { gap: 10px; }
+.work-task-row .work-row-text > bdi { white-space: normal; overflow-wrap: anywhere; }
+.work-task-row[data-checked] .work-row-text > bdi { color: var(--text-secondary); text-decoration: line-through; }
+.work-task-check {
+    display: grid;
+    place-items: center;
+    height: 36px;
+    width: 36px;
+    flex-shrink: 0;
+    border-radius: var(--radius-md);
+}
+.work-task-check span {
+    display: grid;
+    place-items: center;
+    width: 18px;
+    height: 18px;
+    border-radius: 6px;
+    border: 1.5px solid var(--text-secondary);
+    box-shadow: inset 0 1px 2px rgb(0 0 0 / 7%);
+}
+.work-task-check:enabled:hover { background: var(--bg-hover); }
+.work-task-check[aria-checked="true"] span {
+    background: var(--text-primary);
+    border-color: var(--text-primary);
+    color: var(--bg-primary);
+}
+.work-task-dates {
+    display: grid;
+    gap: 3px;
+    max-width: 48%;
+    text-align: end;
+    color: var(--text-secondary);
+    font-size: var(--fs-ui);
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+}
+.work-task-dates [data-overdue] { color: var(--danger); }
+.work-task-undo {
+    position: sticky;
+    bottom: 0;
+    background: var(--bg-secondary);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    font-size: var(--fs-ui);
+    padding-inline: 12px;
+    box-shadow: 0 3px 12px rgb(0 0 0 / 6%);
+}
+.work-task-undo > span {
+    white-space: nowrap;
+    overflow: hidden;
+    flex: 1;
+    text-overflow: clip;
+    animation: fade-cut-inline both;
+    animation-timeline: scroll(self inline);
+}
+.work-task-undo button { gap: 5px; color: var(--text-primary); }
+/* One line on the page, ready to write on. */
+.work-quick {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    margin-block: 12px 14px;
+    padding-block: 5px;
+    padding-inline: 12px 6px;
+    background: var(--bg-input);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    color: var(--text-secondary);
+}
+.work-quick:has(input:focus-visible) { border-color: var(--accent-solid); outline: 2px solid var(--accent-solid); outline-offset: 1px; }
+.work-quick input {
+    flex: 1;
+    min-width: 0;
+    padding: 6px 0;
+    border: 0;
+    background: transparent;
+    font: var(--fw-text) var(--fs-body)/1.5 var(--font-sans);
+    color: var(--text-primary);
+}
+.work-quick input:focus-visible { outline: none; }
+.work-quick-options { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.work-quick select {
+    field-sizing: content;
+    max-width: 170px;
+    min-height: 34px;
+    padding-block: 4px;
+    padding-inline: 9px 27px;
+    border: 0;
+    border-radius: var(--radius-md);
+    background-color: transparent;
+    font: var(--fw-text) var(--fs-ui)/1.4 var(--font-sans);
+    color: var(--text-secondary);
+    text-overflow: ellipsis;
+    cursor: pointer;
+}
+.work-quick select:hover { background-color: var(--bg-hover); color: var(--text-primary); }
+.work-quick select[data-set] { color: var(--accent); }
+.work-quick .work-primary { box-shadow: none; white-space: nowrap; flex-shrink: 0; }
+.work-panel .work-task-day {
+    margin: 0;
+    padding: 16px 8px 5px;
+    font-size: var(--fs-label);
+    font-weight: var(--fw-strong);
+    color: var(--text-secondary);
+}
+.work-task-entry:first-child .work-task-day { padding-block-start: 10px; }
+.work-panel .work-task-day[data-overdue] { color: var(--danger); }
+.work-caught-up { display: inline-flex; align-items: center; gap: 8px; }
+.work-caught-up svg { color: var(--status-ready); }
+.work-task-more { margin-block: 2px 14px; }
+.work-task-more > summary {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 34px;
+    padding-block: 5px;
+    padding-inline: 4px 9px;
+    border-radius: var(--radius-md);
+    cursor: pointer;
+    list-style: none;
+    font-size: var(--fs-ui);
+    color: var(--text-secondary);
+}
+.work-task-more > summary::-webkit-details-marker { display: none; }
+.work-task-more > summary:hover { color: var(--text-primary); background: var(--bg-hover); }
+.work-task-more[open] > summary { margin-bottom: 8px; }
+/* `transform` turns before the app mirrors the arrow, so it points down in Arabic too. */
+.work-task-more[open] > summary > svg { transform: rotate(90deg); }
+.work-task-form { max-width: 710px; margin-inline: auto; }
+.work-task-form .work-caption { margin-bottom: 12px; overflow-wrap: anywhere; }
+.work-task-form .work-hint { margin-block: 0 14px; }
+.work-task-fields {
+    display: grid;
+    gap: 0 14px;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 174px), 1fr));
+}
+.work-task-fields .work-field { min-width: 0; }
+.work-task-form :is(input, select):disabled { opacity: .7; }
+.work-task-delete { margin-inline-start: auto; }
+@container (width < 560px) {
+    .work-task-row > .work-main { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px; }
+    .work-task-row > .work-main > svg { grid-column: 2; grid-row: 1 / span 2; }
+    .work-task-dates { grid-column: 1; text-align: start; max-width: 100%; }
+    .work-task-dates:empty { display: none; }
+    .work-task-filters { column-gap: 4px; }
+    .work-task-filters button { padding-inline: 2px; }
+    .work-task-filters button span { margin-inline-start: 0; }
+    .work-task-delete { margin-inline-start: 0; }
+    .work-quick { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; row-gap: 2px; }
+    .work-quick-options { grid-row: 2; grid-column: 1 / -1; margin-inline-start: -9px; }
+    .work-quick select { flex: 0 1 auto; min-width: 0; max-width: 60cqi; }
+    .work-task-head .work-task-meter { display: none; }
+}
+@media (prefers-reduced-motion: no-preference) {
+    .work-task-meter > span { transition: transform var(--duration) var(--ease); }
+    .work-task-check span { transition: transform var(--duration-fast) var(--ease), background var(--duration-fast) var(--ease); }
+    .work-task-check[aria-checked="true"] svg { animation: task-ticked var(--duration) var(--ease-spring); }
+    .work-task-row[data-fresh] { animation: task-written var(--duration-wash) var(--ease); }
+    .work-task-more > summary > svg { transition: transform var(--duration) var(--ease); }
+    @keyframes task-ticked { from { transform: scale(.3) rotate(-18deg); } }
+    @keyframes task-written { from { background: color-mix(in srgb, var(--accent-solid) 16%, transparent); } }
+    .work-task-check:active span { transform: scale(.86); }
+    .work-task-undo { animation: task-settled var(--duration) var(--ease); }
+    @keyframes task-settled {
+        from { opacity: 0; transform: translateY(-5px); }
+        75% { transform: translateY(1px); }
+        to { opacity: 1; transform: translateY(0); }
+    }
+}

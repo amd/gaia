@@ -4,6 +4,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useChatStore } from '../../stores/chatStore';
+import { cardPositions } from '../../hooks/useCardOrder';
 import { moveStarter, TryChips } from '../TryChips';
 import type { StartCard } from '../../types';
 
@@ -20,6 +21,23 @@ const CARDS: StartCard[] = [
 const names = () => screen.getAllByRole('button').map((b) => b.textContent);
 
 describe('TryChips', () => {
+    it('keeps tasks available, folded out of the way during attachment review', () => {
+        const onPick = vi.fn();
+        const { container, rerender } = render(<TryChips cards={CARDS} compact onPick={onPick} />);
+        const toggle = screen.getByRole('button', { name: 'Show suggestions' });
+        expect(container.querySelectorAll('.day-fan svg')).toHaveLength(3);
+        expect(container.querySelector('.try-chip')).toBeNull();
+        fireEvent.click(toggle);
+        expect(toggle).toHaveAttribute('aria-expanded', 'true');
+        expect(container.querySelectorAll('.try-chip')).toHaveLength(3);
+        fireEvent.click(container.querySelector('.try-chip')!);
+        expect(onPick).toHaveBeenCalledTimes(1);
+        rerender(<TryChips cards={CARDS} onPick={onPick} />);
+        expect(screen.queryByRole('button', { name: 'Fold suggestions' })).toBeNull();
+        rerender(<TryChips cards={CARDS} compact onPick={onPick} />);
+        expect(screen.getByRole('button', { name: 'Show suggestions' })).toHaveAttribute('aria-expanded', 'false');
+    });
+
     it('uses the task to choose the print, leaving unknown tasks as text', () => {
         const { rerender } = render(<TryChips cards={CARDS} onPick={vi.fn()} />);
         const print = () => screen.getAllByRole('button')[0].querySelector('.try-print svg');
@@ -35,6 +53,40 @@ describe('TryChips', () => {
         expect(moveStarter(original, 2, 0)).toEqual([2, 0, 1]);
         expect(moveStarter(original, 0, 2)).toEqual([1, 2, 0]);
         expect(moveStarter(original, 1, 1)).toEqual(original);
+    });
+
+    it('remembers surviving cards across dismiss and Undo but lets a new result take priority', () => {
+        const placed = ['ski', 'climb', 'trip'];
+        expect(cardPositions(['trip', 'climb', 'ski'], placed)).toEqual([2, 1, 0]);
+        expect(cardPositions(['trip', 'ski'], placed)).toEqual([1, 0]);
+        expect(cardPositions(['ask', 'trip', 'ski'], placed)).toEqual([0, 2, 1]);
+        expect(cardPositions(['trip', 'climb', 'ski'], placed)).toEqual([2, 1, 0]);
+        expect(cardPositions(['one', 'two', 'three'], placed)).toEqual([0, 1, 2]);
+    });
+
+    it('cancels a drag if a newly available task replaces the card under my pointer', () => {
+        const onPick = vi.fn();
+        const { rerender } = render(<TryChips onPick={onPick} />);
+        const group = screen.getByRole('group');
+        Object.defineProperty(group, 'clientWidth', { value: 720 });
+        const chips = screen.getAllByRole('button');
+        Object.defineProperty(chips[1], 'offsetLeft', { value: 240 });
+        chips[0].setPointerCapture = vi.fn();
+        const pointer = { pointerId: 1, button: 0, isPrimary: true };
+        fireEvent.pointerDown(chips[0], { ...pointer, clientX: 20 });
+        fireEvent.pointerMove(chips[0], { ...pointer, clientX: 300 });
+        expect(chips[0]).toHaveClass('is-held');
+        expect(chips[1].style.translate).toBe('-240px');
+        rerender(<TryChips cards={CARDS} onPick={onPick} />);
+        const next = screen.getAllByRole('button');
+        expect(next.every(chip => !chip.style.translate)).toBe(true);
+        fireEvent.pointerUp(next[1], { ...pointer, clientX: 300 });
+        fireEvent.click(next[1], { detail: 1 });
+        expect(onPick).not.toHaveBeenCalled();
+        expect(names()).toEqual(['Ask about your documents', 'Research a topic', 'Recipe']);
+        fireEvent.pointerDown(next[0], pointer);
+        fireEvent.click(next[0], { detail: 1 });
+        expect(onPick).toHaveBeenCalledWith(CARDS[0].prompt);
     });
 
     it('keeps the prompt attached when moved by keyboard', () => {

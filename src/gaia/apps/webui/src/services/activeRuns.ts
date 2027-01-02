@@ -14,6 +14,7 @@ import * as api from './api';
 import { useChatStore } from '../stores/chatStore';
 import { selectPromptingSessionIds, useNotificationStore } from '../stores/notificationStore';
 import type { ActiveRuns } from '../types';
+import { turnOutcome } from '../utils/sessionList';
 import { log } from '../utils/logger';
 import { isNetworkError } from '../utils/requestErrors';
 
@@ -44,7 +45,7 @@ async function readOutcomes(running: readonly string[]): Promise<void> {
     if (ended.length === 0) return;
     const reads = Promise.all(ended.map(async (id) => {
         try {
-            updateSessionInList(id, await api.getSession(id));
+            updateSessionInList(id, turnOutcome(await api.getSession(id)));
         } catch (err) {
             log.api.warn(`Could not read how the turn in ${id} ended; the chat list's own refresh will`, err);
         }

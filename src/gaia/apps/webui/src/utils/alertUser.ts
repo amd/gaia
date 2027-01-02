@@ -4,6 +4,7 @@
 /** The ways an alert reaches the user: a banner, a chime, the taskbar. */
 
 import { useChatStore } from '../stores/chatStore';
+import { leaveWork } from '../stores/workStore';
 import { useNotificationStore, type AlertSettings } from '../stores/notificationStore';
 import { playChime } from './chatAlerts';
 import { log } from './logger';
@@ -28,7 +29,7 @@ export function showBanner(sessionId: string | null, title: string, body: string
     const n = new Notification(title, { body, tag: `gaia-${sessionId ?? 'automations'}` });
     n.onclick = () => {
         window.focus();
-        if (sessionId) useChatStore.getState().setCurrentSession(sessionId);
+        if (sessionId) leaveWork(() => useChatStore.getState().setCurrentSession(sessionId));
         else useNotificationStore.getState().setShowPanel(true);
     };
 }

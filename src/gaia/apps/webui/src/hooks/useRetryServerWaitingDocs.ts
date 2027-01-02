@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { useEffect, useRef, useState } from 'react';
-import { useChatStore } from '../stores/chatStore';
+import { startDocumentRead, useChatStore } from '../stores/chatStore';
 import * as api from '../services/api';
 import type { Document } from '../types';
 import { watchIndexingDocuments } from '../utils/chatDocuments';
@@ -59,22 +59,24 @@ export function useRetryServerWaitingDocs(): void {
     startRef.current = () => {
         const pass = async (): Promise<void> => {
             lastPassAt.current = Date.now();
+            const initial = startDocumentRead();
             const { documents } = await api.listDocuments();
             const ids = (documents || []).filter(retryable).map((d) => d.id);
             if (ids.length === 0) {
                 stuckPasses.current = 0;
                 // A stale waiting row in the store would keep the timer going for nothing.
-                if (useChatStore.getState().documents.some(retryable)) setDocuments(documents || []);
+                if (useChatStore.getState().documents.some(retryable)) setDocuments(documents || [], initial);
                 return;
             }
             log.doc.info(`Model server is back; retrying ${ids.length} document(s) that were waiting for it`);
             // One at a time: they all go through the same embedder.
             for (const id of ids) {
                 // Re-read each time: a manual Retry or a delete may have got there first.
+                const read = startDocumentRead();
                 const now = (await api.listDocuments()).documents || [];
                 const doc = now.find((d) => d.id === id);
                 if (!doc || !retryable(doc)) continue;
-                setDocuments(now.map((d) => (d.id === id ? { ...d, indexing_status: 'indexing' } : d)));
+                if (!setDocuments(now.map((d) => (d.id === id ? { ...d, indexing_status: 'indexing' } : d)), read)) continue;
                 try {
                     await api.reindexDocument(id);
                     log.doc.info(`Indexed "${doc.filename}" now the model server is back`);
@@ -88,10 +90,11 @@ export function useRetryServerWaitingDocs(): void {
                     log.doc.warn(`"${doc.filename}" still couldn't be indexed after the model server came back`, err);
                 }
             }
+            const final = startDocumentRead();
             const fresh = (await api.listDocuments()).documents || [];
             stuckPasses.current = fresh.some(retryable) ? stuckPasses.current + 1 : 0;
             lastPassAt.current = Date.now();
-            setDocuments(fresh);
+            setDocuments(fresh, final);
         };
         running.current = true;
         void (async () => {

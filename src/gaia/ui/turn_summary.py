@@ -14,10 +14,13 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
+from itertools import zip_longest
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 from urllib.parse import urlparse
 
+from gaia.agents.base import file_snapshots
 from gaia.agents.base.verification import EXECUTED_KEY
 from gaia.agents.tools.browser_tools import PRIMARY_SOURCE_MARKER
 from gaia.llm.inference_location import InferenceLocation
@@ -180,11 +183,19 @@ def _web_url(url: Any) -> bool:
     )
 
 
+def _path_key(path: str) -> str:
+    """Compare reported paths without opening any more files."""
+    return os.path.normcase(os.path.normpath(path))
+
+
 class TurnLedger:
     """Collects one turn's tool calls as the SSE handler sees them."""
 
     def __init__(self) -> None:
         self._calls: List[Dict[str, Any]] = []
+        self._temporary: set[Path] = set()
+        self._file_error = False
+        self._pending_changes: Optional[List[str]] = None
 
     def tool_started(self, tool: str) -> None:
         self._calls.append({"tool": tool, "args": {}, "done": False})
@@ -192,6 +203,20 @@ class TurnLedger:
     def tool_args(self, args: Mapping[str, Any]) -> None:
         if self._calls and not self._calls[-1]["done"]:
             self._calls[-1]["args"] = dict(args)
+
+    def skill_files(self, tool: str, paths: List[Any]) -> None:
+        """Attach the worker's confirmed writes only to that open skill call."""
+        if (
+            not self._calls
+            or self._calls[-1]["done"]
+            or self._calls[-1]["tool"] != tool
+        ):
+            return
+        self._calls[-1]["skill_files"] = [
+            path
+            for path in paths
+            if isinstance(path, str) and "\x00" not in path and os.path.isabs(path)
+        ]
 
     def tool_result(self, data: Any, success: bool) -> None:
         if not self._calls or self._calls[-1]["done"]:
@@ -314,11 +339,58 @@ class TurnLedger:
         """Unique absolute paths written by finished tool calls so far in this turn."""
         return list(dict.fromkeys(self._written()))
 
+    def has_file_results(self) -> bool:
+        """A native write or index may have named a working copy."""
+        return any(
+            call["success"]
+            and (
+                call["tool"] in WRITE_TOOLS
+                or call["tool"] in _INDEX_TOOLS
+                or call["tool"] == "generate_3d_model"
+                or call.get("skill_files")
+            )
+            for call in self._finished()
+        )
+
+    def finish_native_files(
+        self, session_id: str, turn_id: str, *, stopped: bool = False
+    ) -> None:
+        """Save only delivered results. My work can outlive Undo history."""
+        try:
+            # Stop closes the relay before the sidecar finishes saving Undo.
+            # This runs off the event loop. Only a stopped, pending write waits.
+            pending: List[str] = []
+            for delay in (0, 0.025, 0.075, 0.150):
+                if delay:
+                    time.sleep(delay)
+                try:
+                    hidden = file_snapshots.temporary_paths_for_turn(
+                        session_id, turn_id
+                    )
+                except file_snapshots.SnapshotInProgress as exc:
+                    if not stopped:
+                        raise
+                    pending = exc.paths
+                    continue
+                self._temporary = {Path(os.path.realpath(p)) for p in hidden}
+                return
+            # The tool results are already confirmed. Keep those files and the
+            # rest of the stopped answer even if working copies may be among them.
+            # Prioritize the last reports so early drafts cannot fill every slot.
+            self._pending_changes = pending
+            logger.warning(
+                "Undo still pending after the answer was cut short. Keeping reported files."
+            )
+        except (file_snapshots.SnapshotError, OSError, ValueError) as exc:
+            logger.error("Could not check this turn's file list: %s", exc)
+            self._file_error = True
+
     def _written(self) -> List[str]:
         paths: List[str] = []
         for call in self._finished():
             if not call["success"]:
                 continue
+            paths.extend(call.get("skill_files", ()))
             data = call["data"]
             if call["tool"] == "generate_3d_model":
                 # Only the saved GLB belongs in Outputs, never the input image.
@@ -413,13 +485,51 @@ class TurnLedger:
             failed[path] = str(reason or "").removeprefix("error: ").strip()
         return list(failed.items())
 
+    def _reported_after_stop(self, candidates: Dict[str, str]) -> Iterable[str]:
+        """Rank only tool-confirmed paths. A pending change is never proof of a write."""
+
+        # Undo includes command results, but keeps each path at its first
+        # change. Direct tools report re-edits. Take turns so neither list
+        # can use up all 30 slots before the other contributes.
+        def matches(paths: List[str]) -> Iterable[str]:
+            for path in reversed(paths):
+                key = _path_key(path)
+                if key in candidates:
+                    yield key
+
+        changes = matches(self._pending_changes or [])
+        writes = matches(self._written())
+        for pair in zip_longest(changes, writes):
+            for key in pair:
+                if key is not None and key in candidates:
+                    yield candidates.pop(key)
+        yield from candidates.values()
+
     def _produced(self, attached_documents: Iterable[str]) -> List[Dict[str, Any]]:
         """Things the turn made besides files: images, indexed documents,
         memories and schedules, for the session panel's Outputs (#5277)."""
         out: List[Dict[str, Any]] = []
-        # Use the inputs at turn start. The library also attaches new indexes at the end.
+        # Inputs and temporary indexes do not take up a delivered document's slot.
         seen_documents = {Path(os.path.realpath(p)) for p in attached_documents}
+        seen_documents.update(self._temporary)
         documents_left = _MAX_FILES
+        pending_index: Dict[str, str] = {}
+
+        def add_documents(paths: Iterable[Any]) -> None:
+            nonlocal documents_left
+            for path in paths:
+                if not documents_left:
+                    break
+                if not isinstance(path, str) or not path:
+                    continue
+                path = os.path.expanduser(path)
+                key = Path(os.path.realpath(path))
+                if key in seen_documents:
+                    continue
+                seen_documents.add(key)
+                documents_left -= 1
+                out.append({"kind": "document", "name": key.name, "path": path})
+
         for call in self._finished():
             tool, args, data = call["tool"], call["args"], call["data"]
             status = data.get("status") if isinstance(data, dict) else None
@@ -478,22 +588,19 @@ class TurnLedger:
                         item["copy_of"] = kept
                     out.append(item)
             elif tool in _INDEX_TOOLS and status != "in_progress":
+                if self._file_error:
+                    continue
                 indexed: Dict[str, int] = {}
                 if tool == "index_document":
                     self._collect_indexed_result(data, indexed)
                 # The native tool accepts a folder and reports each file it indexed.
-                for path in indexed or (args.get(_INDEX_TOOLS[tool]),):
-                    if not documents_left:
-                        break
-                    if not isinstance(path, str) or not path:
-                        continue
-                    path = os.path.expanduser(path)
-                    key = Path(os.path.realpath(path))
-                    if key in seen_documents:
-                        continue
-                    seen_documents.add(key)
-                    documents_left -= 1
-                    out.append({"kind": "document", "name": key.name, "path": path})
+                candidates = indexed or (args.get(_INDEX_TOOLS[tool]),)
+                if self._pending_changes is None:
+                    add_documents(candidates)
+                else:
+                    for path in candidates:
+                        if isinstance(path, str) and path:
+                            pending_index[_path_key(path)] = path
             elif tool == "remember" and isinstance(args.get("fact"), str):
                 out.append(
                     {
@@ -531,6 +638,8 @@ class TurnLedger:
                             "detail": command[:200],
                         }
                     )
+        if pending_index:
+            add_documents(self._reported_after_stop(pending_index))
         # A folder can fill the document allowance in one call. Preserve the
         # order of the other results and give them their own allowance.
         other_left = _MAX_FILES
@@ -573,11 +682,20 @@ class TurnLedger:
         documents = self._documents(display_names or {})
         files: List[Dict[str, Any]] = []
         seen = set()
-        for path in [*written_files, *self._written()]:
-            key = os.path.normcase(os.path.normpath(path))
+        # Match resolved paths as the Outputs panel does, before the summary's
+        # file limit. Otherwise intermediate copies can crowd out the result.
+        paths: Iterable[str] = [*written_files, *self._written()]
+        if self._pending_changes is not None:
+            paths = self._reported_after_stop({_path_key(path): path for path in paths})
+        for path in paths:
+            if self._file_error or len(files) == _MAX_FILES:
+                break
+            key = _path_key(path)
             if key in seen or not os.path.isfile(path):
                 continue
             seen.add(key)
+            if self._temporary and Path(os.path.realpath(path)) in self._temporary:
+                continue
             files.append(
                 {
                     "path": path,
@@ -589,12 +707,14 @@ class TurnLedger:
         out: Dict[str, Any] = {
             "pages": self._pages(),
             "documents": documents,
-            "files": files[:_MAX_FILES],
+            "files": files,
             "sites": self._sites(),
             "outputs": self._produced(attached_documents),
             "live_data": self.live_data(),
             "cost": _cost(location, usage or {}),
         }
+        if self._file_error:
+            out["error"] = "GAIA couldn’t verify which files this answer produced."
         if location is not None:
             out["model"] = {
                 "remote": location.remote,

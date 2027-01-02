@@ -358,7 +358,7 @@
     content-visibility: auto;
     contain-intrinsic-block-size: auto 320px;
 }
-.messages-column > [data-message-id]:is(:hover, :focus-within, :has(.popover)) {
+.messages-column > [data-message-id]:is(:hover, :focus-within, :has(.popover), .msg-search-hit) {
     content-visibility: visible;
 }
 

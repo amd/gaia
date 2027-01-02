@@ -116,6 +116,19 @@ describe('ChatRetentionSettings', () => {
         await waitFor(() => expect(useChatStore.getState().sessions.map((s) => s.id)).toEqual(['kept']));
     });
 
+    it('waits for the next poll to remove chats if the refresh was incomplete', async () => {
+        const open = { id: 'open', title: 'Still here' } as Session;
+        useChatStore.setState({ sessions: [open] });
+        vi.mocked(api.listSessions).mockResolvedValue({ sessions: [], total: 0, partial: true });
+        vi.mocked(api.updateChatRetention).mockResolvedValue({ days: 30, deleted: 1 });
+        const { toggle, save } = await renderLoaded();
+        fireEvent.click(toggle);
+        fireEvent.click(save);
+        await screen.findByRole('status');
+        expect(api.listSessions).toHaveBeenCalled();
+        expect(useChatStore.getState().sessions).toEqual([open]);
+    });
+
     it('unticking saves 0 and says chats are kept', async () => {
         vi.mocked(api.getChatRetention).mockResolvedValue({ days: 30 });
         vi.mocked(api.updateChatRetention).mockResolvedValue({ days: 0, deleted: 0 });

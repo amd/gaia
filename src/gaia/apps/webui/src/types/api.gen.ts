@@ -437,7 +437,21 @@ export interface ApiSchemas {
   Voice: Voice;
   WarmUpStatus: WarmUpStatus;
   WindowVisibility: WindowVisibility;
+  WorkChatFilter: WorkChatFilter;
+  WorkChatHits: WorkChatHits;
+  WorkChatMatch: WorkChatMatch;
+  WorkCreation: WorkCreation;
+  WorkCreationFilter: WorkCreationFilter;
+  WorkCreations: WorkCreations;
+  WorkDesk: WorkDesk;
+  WorkExchange: WorkExchange;
+  WorkExchangeRequest: WorkExchangeRequest;
+  WorkExchanges: WorkExchanges;
   WorkInProgress: WorkInProgress;
+  WorkLink: WorkLink;
+  WorkProject: WorkProject;
+  WorkTask: WorkTask;
+  WorkWatch: WorkWatch;
   gaia__ui__routers__setup__DownloadModelRequest: Gaia_Ui_Routers_Setup__DownloadModelRequest;
   gaia__ui__routers__system__DownloadModelRequest: Gaia_Ui_Routers_System__DownloadModelRequest;
 }
@@ -3289,6 +3303,7 @@ export interface OpenFileResponse {
  * A chat output or a file seen changing during a command.
  */
 export interface OutputItem {
+  aliases?: string[];
   change: ("edited" | "created" | "deleted") | null;
   created_at: string | null;
   detail: string | null;
@@ -4931,6 +4946,9 @@ export interface TunnelStopped {
  * One turn's file changes.
  */
 export interface TurnChanges {
+  aliases?: {
+    [k: string]: string | undefined;
+  };
   files: TurnFileChange[];
   finished_at: string | null;
   incomplete: boolean;
@@ -5136,6 +5154,130 @@ export interface VisionModelRequest {
  */
 export interface WindowVisibility {
   hidden: boolean;
+}
+export interface WorkChatFilter {
+  text: string;
+}
+export interface WorkChatHits {
+  query: string;
+  results: WorkChatMatch[];
+  truncated: boolean;
+}
+export interface WorkChatMatch {
+  field: "title" | "message";
+  message_id: number | null;
+  session_id: string;
+  snippet: SearchSnippet;
+  title: string;
+}
+export interface WorkCreation {
+  created_at: string;
+  key: string;
+  message_id: number;
+  path: string;
+  session_id: string;
+}
+export interface WorkCreationFilter {
+  before: number | null;
+  project: string | null;
+  text: string;
+}
+export interface WorkCreations {
+  before: number | null;
+  items: WorkCreation[];
+  unreadable: number;
+}
+export interface WorkDesk {
+  /**
+   * @maxItems 40
+   */
+  choices: string[];
+  /**
+   * @maxItems 200
+   */
+  dismissed: string[];
+  mode: "personal" | "examples" | "hidden";
+  /**
+   * @maxItems 500
+   */
+  projects: WorkProject[];
+  revision: number;
+  /**
+   * @maxItems 5000
+   */
+  tasks?: WorkTask[];
+  /**
+   * @maxItems 500
+   */
+  watches: WorkWatch[];
+}
+export interface WorkProject {
+  archived: boolean;
+  id: string;
+  /**
+   * @maxItems 500
+   */
+  links: WorkLink[];
+  name: string;
+  next_step: string;
+  notes: string;
+  updated: number;
+}
+export interface WorkLink {
+  id: string;
+  kind: "chat" | "document";
+  message_id: number | null;
+}
+/**
+ * An independently addressable project task. Owner is a local label.
+ *
+ * Keep this record free of private workspace state and source links. A future
+ * project member needs separate authorization, never a matching display name.
+ * Calendar days float locally. A timed deadline is one absolute instant.
+ */
+export interface WorkTask {
+  completed_at: number | null;
+  created_at: number;
+  due_at: number | null;
+  due_date: string | null;
+  id: string;
+  notes: string;
+  owner: string;
+  planned_date: string | null;
+  project_id: string;
+  status: "open" | "waiting" | "done";
+  title: string;
+  updated: number;
+}
+/**
+ * A comparison to make when the app receives its normal updates.
+ */
+export interface WorkWatch {
+  due: number | null;
+  id: string;
+  kind: "chat" | "document" | "project" | "schedule";
+  note: string;
+  paused: boolean;
+  seen: string;
+  shelved: boolean;
+}
+export interface WorkExchange {
+  created_at: string;
+  excerpt: string;
+  message_id: number;
+  session_id: string;
+}
+export interface WorkExchangeRequest {
+  before: number | null;
+  chat: string | null;
+  /**
+   * @maxItems 500
+   */
+  selected: number[];
+}
+export interface WorkExchanges {
+  before: number | null;
+  items: WorkExchange[];
 }
 /**
  * Work that quitting or unloading the model would cut short.

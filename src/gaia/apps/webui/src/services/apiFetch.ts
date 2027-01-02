@@ -59,7 +59,9 @@ export async function apiFetch<T>(
     const url = `${getApiBase()}${path}`;
     const t = log.api.time();
 
-    log.api.info(`${method} ${url}`, body !== undefined ? { body: redactSecrets(body) } : '');
+    // A workspace contains personal notes and file paths, including in validation errors.
+    const personal = path.startsWith('/my-work');
+    log.api.info(`${method} ${url}`, body !== undefined && !personal ? { body: redactSecrets(body) } : '');
 
     const baseHeaders: Record<string, string> = body !== undefined
         ? { 'Content-Type': 'application/json' }
@@ -86,7 +88,7 @@ export async function apiFetch<T>(
 
     if (!res.ok) {
         const errorText = await res.text().catch(() => '');
-        log.api.error(`${method} ${url} - HTTP ${res.status}`, { errorText });
+        log.api.error(`${method} ${url} - HTTP ${res.status}`, personal ? '' : { errorText });
         noteBackendAnswer(res.status, errorText);
         const detail = shownErrorDetail(errorText);
         // The backend's answer for an exception no route handled.
@@ -114,15 +116,15 @@ export async function apiFetch<T>(
         }
         log.api.error(`${method} ${url} -> ${res.status} (non-JSON body)`, {
             contentType,
-            preview: text.slice(0, 200),
+            preview: personal ? '' : text.slice(0, 200),
         });
         throw new Error(
             `${method} ${path}: expected JSON, got ${contentType || 'no Content-Type'} ` +
-            `(HTTP ${res.status}: ${text.slice(0, 120)})`,
+            `(HTTP ${res.status}${personal ? '' : ': ' + text.slice(0, 120)})`,
         );
     }
 
     const data = await res.json();
-    log.api.timed(`${method} ${url} -> ${res.status}`, t, data);
+    log.api.timed(`${method} ${url} -> ${res.status}`, t, personal ? undefined : data);
     return data;
 }

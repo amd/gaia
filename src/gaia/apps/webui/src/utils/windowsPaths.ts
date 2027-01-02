@@ -1,7 +1,15 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-/** Finds Windows file paths in answer text. */
+/** The summary can use the user's spelling while Undo uses Windows separators.
+ * Match the two without folding case in a POSIX path or changing a file action. */
+export function fileKey(path: string): string {
+    return /^(?:[a-z]:[\\/]|\\\\)/i.test(path) ? path.replace(/\\/g, '/').toLowerCase() : path;
+}
+
+export function sameFile(a: string, b: string): boolean {
+    return fileKey(a) === fileKey(b);
+}
 
 /** Regex to detect Windows file paths like C:\Users\... or C:/Users/... */
 // Path separators are excluded from the segment class so each `(segment sep)`

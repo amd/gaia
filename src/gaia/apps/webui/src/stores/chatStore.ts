@@ -242,6 +242,7 @@ export function restoreDraftChoices(choices: DraftChoices, privateChat: boolean)
             draftPermissionModeChosen: s.draftPermissionModeChosen || choices.draftPermissionModeChosen || mode !== s.defaultPermissionMode,
             draftFolder,
             draftDocumentIds: s.draftDocumentIds.length ? s.draftDocumentIds : choices.draftDocumentIds,
+            draftUploadNames: s.draftDocumentIds.length ? s.draftUploadNames : new Map(),
             draftInternet: s.draftInternet && choices.draftInternet,
             draftPrivate: privateChat || s.draftPrivate,
             research: choices.researchOn ? { ...s.research, [NEW_CHAT_RESEARCH]: true } : s.research,
@@ -310,7 +311,7 @@ interface ChatState {
     currentSessionId: string | null;
     /** IDs of sessions whose backend delete is in flight; polls must not resurrect them. */
     pendingDeleteIds: string[];
-    setSessions: (sessions: Session[]) => void;
+    setSessions: (sessions: Session[], read?: number) => void;
     setCurrentSession: (id: string | null) => void;
     addSession: (session: Session) => void;
     removeSession: (id: string) => void;
@@ -434,7 +435,9 @@ interface ChatState {
 
     // Documents
     documents: Document[];
-    setDocuments: (docs: Document[]) => void;
+    /** False until the library first answers. An absent file isn't a deleted one before that. */
+    documentsRead: boolean;
+    setDocuments: (docs: Document[], read?: number) => boolean;
 
     // Connection / system status
     systemStatus: SystemStatus | null;
@@ -485,6 +488,8 @@ interface ChatState {
     defaultPermissionModeKnown: boolean;
     /** Library documents picked with no chat open; the next new chat starts with them. */
     draftDocumentIds: string[];
+    /** Local names for uploads that the library hasn't confirmed yet. Never persisted in draft choices. */
+    draftUploadNames: ReadonlyMap<string, string>;
     /** The next new chat is created private, so its first message is never remembered. */
     draftPrivate: boolean;
     /** First sends refused after their composer closed. */
@@ -552,7 +557,7 @@ interface ChatState {
      */
     adoptDraftResearch: (sessionId: string, firstMessage: string) => void;
     setDraftFolder: (path: string | null) => void;
-    addDraftDocuments: (ids: string[]) => void;
+    addDraftDocuments: (ids: string[], uploaded?: { id: string; name: string }[]) => void;
     removeDraftDocument: (id: string) => void;
     clearDraftDocuments: () => void;
     setSidebarOpen: (open: boolean) => void;
@@ -599,6 +604,33 @@ function beforeRunningCall(steps: AgentStep[], step: AgentStep): AgentStep[] {
     }
     next.splice(at, 0, step);
     return next;
+}
+
+// Reads from the chat, library and composer can complete in either order.
+// A reply cannot replace a newer result or a local upload/removal. Starting
+// a read alone does not invalidate an older one if the new request fails.
+let documentRead = 0;
+let appliedRead = 0;
+export function startDocumentRead(): number {
+    return ++documentRead;
+}
+
+// A poll and both model pickers read the same list. Even an unchanged
+// poll confirms privacy, so an older reply must not restore a public row
+// and cause savePrivacy to persist messages waiting in a private chat.
+let sessionRead = 0;
+let appliedSessionRead = 0;
+export function startSessionRead(): number {
+    return ++sessionRead;
+}
+
+/** Return the revision being replaced, or null if a newer read or a
+ * local privacy change already took effect. A failed read changes nothing. */
+export function acceptSessionRead(read: number): number | null {
+    if (read < appliedSessionRead) return null;
+    const previous = appliedSessionRead;
+    appliedSessionRead = read;
+    return previous;
 }
 
 export const useChatStore = create<ChatState>((set, get) => ({
@@ -687,8 +719,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
         set({ queuesReturningToDraft });
         return saved;
     },
-    setSessions: (sessions) =>
+    setSessions: (sessions, read = startSessionRead()) =>
         set((state) => {
+            if (acceptSessionRead(read) === null) return state;
             savePrivacy(state.messageQueues, sessions);
             // Filter out any sessions that are pending backend deletion so poll
             // results don't resurrect sessions the user already deleted.
@@ -749,7 +782,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
     updateSessionInList: (id, updates) =>
         set((state) => {
             const sessions = state.sessions.map((s) => (s.id === id ? { ...s, ...updates } : s));
-            savePrivacy(state.messageQueues, sessions);
+            if (updates.private !== undefined) {
+                appliedSessionRead = startSessionRead();
+                savePrivacy(state.messageQueues, sessions);
+            }
             return { sessions };
         }),
     addPendingDelete: (id) =>
@@ -921,7 +957,19 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
     // Documents
     documents: [],
-    setDocuments: (docs) => set({ documents: docs }),
+    documentsRead: false,
+    setDocuments: (docs, read = startDocumentRead()) => {
+        if (read <= appliedRead) return false;
+        appliedRead = read;
+        const names = get().draftUploadNames;
+        if (!names.size) set({ documents: docs, documentsRead: true });
+        else {
+            const pending = new Map(names);
+            for (const doc of docs) pending.delete(doc.id);
+            set({ documents: docs, documentsRead: true, draftUploadNames: pending });
+        }
+        return true;
+    },
 
     // Connection / system status
     systemStatus: null,
@@ -962,6 +1010,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     defaultPermissionMode: 'auto',
     defaultPermissionModeKnown: false,
     draftDocumentIds: [],
+    draftUploadNames: new Map(),
     draftPrivate: false,
     unsentDrafts: interruptedDrafts(),
     draftInternet: true,
@@ -1071,7 +1120,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         delete research[NEW_CHAT_RESEARCH];
         return {
             draftPermissionMode: state.defaultPermissionMode, draftPermissionModeChosen: false,
-            draftInternet: true, draftPrivate: keepPrivate, draftFolder: null, draftDocumentIds: [], research,
+            draftInternet: true, draftPrivate: keepPrivate, draftFolder: null, draftDocumentIds: [], draftUploadNames: new Map(), research,
         };
     }),
     setDraftPrivate: (on) => set({ draftPrivate: on }),
@@ -1090,14 +1139,22 @@ export const useChatStore = create<ChatState>((set, get) => ({
         return { research };
     }),
     setDraftFolder: (path) => set({ draftFolder: path }),
-    addDraftDocuments: (ids) =>
+    addDraftDocuments: (ids, uploaded) =>
         set((state) => {
-            const toAdd = ids.filter((id) => !state.draftDocumentIds.includes(id));
-            return toAdd.length ? { draftDocumentIds: [...state.draftDocumentIds, ...toAdd] } : state;
+            const selected = new Set(state.draftDocumentIds);
+            for (const id of ids) selected.add(id);
+            if (selected.size === state.draftDocumentIds.length && !uploaded) return state;
+            const names = new Map(state.draftUploadNames);
+            for (const file of uploaded ?? []) if (selected.has(file.id)) names.set(file.id, file.name);
+            return { draftDocumentIds: [...selected], draftUploadNames: names };
         }),
     removeDraftDocument: (id) =>
-        set((state) => ({ draftDocumentIds: state.draftDocumentIds.filter((d) => d !== id) })),
-    clearDraftDocuments: () => set({ draftDocumentIds: [] }),
+        set((state) => {
+            const names = new Map(state.draftUploadNames);
+            names.delete(id);
+            return { draftDocumentIds: state.draftDocumentIds.filter((d) => d !== id), draftUploadNames: names };
+        }),
+    clearDraftDocuments: () => set({ draftDocumentIds: [], draftUploadNames: new Map() }),
     setSidebarOpen: (open) => set({ sidebarOpen: open }),
     toggleSidebarCollapsed: () =>
         set((state) => {

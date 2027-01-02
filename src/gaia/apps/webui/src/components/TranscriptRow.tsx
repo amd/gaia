@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 import { memo, useState } from 'react';
+import { BookmarkPlus } from 'lucide-react';
+import { useWorkStore } from '../stores/workStore';
 import { MessageBubble, isErrorContent, splitCutOff, turnEnding } from './MessageBubble';
 import { EarlierKeptNotice, HistoryNotice, LibraryNotices } from './ChatNotices';
 import { RetryWithMenu } from './RetryWithMenu';
@@ -16,6 +18,7 @@ import { PROVIDER_FAILURES, retryWontHelp } from '../utils/failedTurn';
 export interface TranscriptRowProps {
     message: Message;
     className?: string;
+    collectLabel?: string;
     notice?: string;
     /** This reply is to a question asked again without an answer, so the earlier answer is still above. */
     earlierKept?: boolean;
@@ -54,7 +57,7 @@ const NOT_THE_AGENTS_FAULT = new Set(['model_server_down', 'model_unavailable', 
 
 /** One message in the transcript; memoised so a streaming reply redraws only itself. */
 export const TranscriptRow = memo(function TranscriptRow({
-    message: msg, className, notice, earlierKept, busy, readOnly, unsent, isLast, comparing, comparison, laterCount, latencyMs, answeredBy,
+    message: msg, className, collectLabel, notice, earlierKept, busy, readOnly, unsent, isLast, comparing, comparison, laterCount, latencyMs, answeredBy,
     editing, editDraft, onDelete, onResend, onEditStart, onEditDraft, onEdit, onEditCancel, onRegenerate, onRetryWith,
     onTryAgain, onContinue, onKeepAnswer, onCloseComparison,
 }: TranscriptRowProps) {
@@ -97,9 +100,15 @@ export const TranscriptRow = memo(function TranscriptRow({
                 onEditCancel={onEditCancel}
                 laterCount={laterCount}
                 onRegenerate={canRetry && !unsent ? () => onRegenerate(msg) : undefined}
-                extraActions={canRetry ? (
-                    <RetryWithMenu answeredBy={model} onPick={(picked) => onRetryWith(msg, picked)} />
-                ) : undefined}
+                extraActions={<>
+                    {canRetry && <RetryWithMenu answeredBy={model} onPick={(picked) => onRetryWith(msg, picked)} />}
+                    {collectLabel && msg.role === 'assistant' && !busy && !msg.failed && msg.id > 0 && (
+                        <button type="button" className="msg-action-btn" title={collectLabel} aria-label={collectLabel}
+                            onClick={() => useWorkStore.getState().open({ add: { kind: 'chat', id: msg.session_id, message_id: msg.id } })}>
+                            <BookmarkPlus size={13} />
+                        </button>
+                    )}
+                </>}
                 onTryAgain={canTryAgain ? () => onTryAgain(msg) : undefined}
                 onContinue={canTryAgain && (stopped || cutOffAfterTools) ? onContinue : undefined}
                 latest={msg.role === 'assistant' && isLast}

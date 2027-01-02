@@ -73,6 +73,14 @@ class SnapshotNotFound(SnapshotError):
     """No saved changes exist for that turn (never recorded, or expired)."""
 
 
+class SnapshotInProgress(SnapshotError):
+    """The native recorder has started this turn but has not sealed its file list."""
+
+    def __init__(self, paths: List[str]) -> None:
+        super().__init__("The file list for this answer was not finished.")
+        self.paths = paths
+
+
 class RestoreConflict(SnapshotError):
     """A file changed after the turn, so undoing it would lose that change."""
 
@@ -651,8 +659,10 @@ def _load(session_id: str, turn_id: str, root: Optional[Path] = None) -> _Turn:
             f"No saved changes for turn {turn_id} in session {session_id}; "
             "it may have been removed by the retention limit in Settings."
         ) from e
-    except (OSError, json.JSONDecodeError) as e:
+    except (OSError, ValueError) as e:
         raise SnapshotError(f"Cannot read {path}: {e}") from e
+    if not isinstance(manifest, dict):
+        raise SnapshotError(f"Invalid undo record in {path}.")
     if manifest.get("version") != MANIFEST_VERSION:
         raise SnapshotError(
             f"{path} was written by a different GAIA version "
@@ -664,7 +674,7 @@ def _load(session_id: str, turn_id: str, root: Optional[Path] = None) -> _Turn:
             manifest["message_id"] = json.loads(link.read_text(encoding="utf-8"))[
                 "message_id"
             ]
-        except (OSError, json.JSONDecodeError, KeyError, TypeError) as e:
+        except (OSError, ValueError, KeyError, TypeError) as e:
             raise SnapshotError(f"Cannot read {link}: {e}") from e
     return _Turn(turn_dir, manifest)
 
@@ -687,6 +697,43 @@ def link_turn_message(
 def _temporary(entry: Dict[str, Any]) -> bool:
     """A leftover in GAIA's own temporary folder: undone if still there, never listed."""
     return entry.get("temporary") is True
+
+
+def _temporary_paths(turn: _Turn) -> List[str]:
+    return [f["path"] for f in turn.manifest["files"] if _temporary(f)]
+
+
+def temporary_paths_for_turn(session_id: str, turn_id: str) -> List[str]:
+    """Read just the finished native turn, before its answer gets a message id."""
+    try:
+        turn = _load(session_id, turn_id)
+    except SnapshotNotFound:
+        # Turns without recorded changes need not have a manifest.
+        return []
+    # Native marks temporary writes in the final save. An earlier manifest
+    # survives if that save failed, but does not describe the delivered files.
+    manifest = turn.manifest
+    files = manifest.get("files")
+    if (
+        manifest.get("session_id") != session_id
+        or manifest.get("turn_id") != turn_id
+        or not isinstance(files, list)
+        or any(
+            not isinstance(f, dict)
+            or not isinstance(f.get("path"), str)
+            or not f["path"]
+            or "\0" in f["path"]
+            or not isinstance(f.get("temporary", False), bool)
+            for f in files
+        )
+    ):
+        raise SnapshotError("The file list for this answer is unreadable.")
+    if "finished_at" in manifest and manifest["finished_at"] is None:
+        raise SnapshotInProgress([f["path"] for f in files])
+    finished = manifest.get("finished_at")
+    if not isinstance(finished, str) or not finished.strip():
+        raise SnapshotError("The file list has no valid completion time.")
+    return _temporary_paths(turn)
 
 
 def _change_kind(entry: Dict[str, Any]) -> str:
@@ -774,9 +821,7 @@ def list_turns(
         turn = _load(session_id, turn_dir.name, root)
         summary = _summary(turn)
         if include_temporary_paths:
-            summary["temporary_paths"] = [
-                f["path"] for f in turn.manifest["files"] if _temporary(f)
-            ]
+            summary["temporary_paths"] = _temporary_paths(turn)
         turns.append(summary)
     return turns
 

@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import os
 from pathlib import Path
-from typing import List, Literal, Optional
+from typing import Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, model_validator
@@ -27,7 +27,7 @@ from gaia.agents.tools.protected_folders import (
 from gaia.config import GaiaConfig, GaiaConfigError
 from gaia.logger import get_logger
 
-from .. import artifacts, session_git
+from .. import artifacts, session_git, session_outputs
 from ..database import ChatDatabase
 from ..dependencies import get_db, get_document_locks, require_session
 from ..models import WireModel
@@ -107,6 +107,8 @@ class TurnChanges(WireModel):
     files: List[TurnFileChange]
     untracked: List[UntrackedWork]
     incomplete: bool
+    # Summary path to recorded path, specific to this turn.
+    aliases: Dict[str, str] = Field(default_factory=dict)
 
 
 class TurnChangesList(WireModel):
@@ -345,7 +347,9 @@ async def list_changes(session_id: str, db: ChatDatabase = Depends(get_db)):
     """Every turn in the session that changed files, oldest first."""
     require_session(db, session_id)
     try:
-        turns = await asyncio.to_thread(file_snapshots.list_turns, session_id)
+        turns = await asyncio.to_thread(
+            session_outputs.changes_with_aliases, db, session_id
+        )
     except file_snapshots.SnapshotError as e:
         raise _snapshot_http_error(e) from e
     return {"turns": turns}

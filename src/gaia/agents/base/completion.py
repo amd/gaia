@@ -1266,14 +1266,16 @@ class CompletionEvidence:
         """
         if "\x00" in path or path in self._skill_writes:
             return
-        key = self.key(path)
+        # check_write has already resolved the literal path it authorized.
+        # Expanding variables as we do for prose can inspect a different file.
+        key = os.path.normcase(path)
         self._skill_writes[path] = (key, self._stamp(key))
 
     def expect_skill_read(self, path: str) -> None:
         """A skill tool was cleared to read *path*: its check of a file this
         turn wrote stands in for the model reading it back."""
         if "\x00" not in path:
-            self._skill_reads.add(self.key(path))
+            self._skill_reads.add(os.path.normcase(path))
 
     def _tool_saved(self, key: str, path: str, successful: bool) -> None:
         self.disk_tool_ran = True

@@ -89,6 +89,53 @@
     font-size: 13px;
 }
 
+/* A short receipt beneath the draft. Old and current paths stay aligned
+   even when a customer name wraps or the surrounding language is RTL. */
+.draft-review {
+    margin-top: 10px;
+    padding: 8px 13px;
+    border-inline-start: 3px solid var(--accent-solid);
+    border-radius: var(--radius-sm) var(--radius-md) var(--radius-md) var(--radius-sm);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-sm);
+    font-size: var(--fs-ui);
+    color: var(--text-primary);
+    overflow-wrap: anywhere;
+}
+.draft-check {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 26px;
+}
+.draft-check svg { color: var(--accent); flex: none; }
+.draft-check .link-btn { margin-inline-start: auto; flex: none; max-width: 40%; min-height: 30px; }
+.draft-review ul {
+    list-style: none;
+    margin: 2px 0;
+    padding: 0;
+    max-height: min(28vh, 12em);
+    overflow-y: auto;
+    font-size: var(--fs-label);
+}
+.draft-review li + li { margin-top: 5px; border-top: 1px solid var(--border-light); }
+.draft-review li > div {
+    display: grid;
+    grid-template-columns: minmax(4em, 16%) minmax(0, 1fr) auto;
+    align-items: baseline;
+    gap: 8px;
+    padding-block: 2px;
+}
+.draft-review li > div:first-child:not(:only-child), .draft-review li span { color: var(--text-secondary); }
+.draft-review li bdi { user-select: text; }
+@media (prefers-reduced-motion: no-preference) {
+    .draft-review { animation: draft-review-enter var(--duration) var(--ease); }
+    @keyframes draft-review-enter {
+        from { transform: translateY(-4px); }
+        to { transform: none; }
+    }
+}
+
 .new-chat-setup-failed {
     margin-bottom: 14px;
     padding: 10px 14px;
@@ -120,17 +167,18 @@
     animation: fadeIn var(--duration-slow) var(--ease);
 }
 
-/* The start screen arrives in reading order: greeting, then the box, then the
-   rest. Short and close by, so it reads as settling, not as a show. */
-.new-chat-inner > * {
-    /* backwards, not both: a held end state keeps a stacking context, and the
-       composer's popovers would open under the sections that follow it. */
-    animation: newChatRise var(--duration-slow) var(--ease) backwards;
+/* With reduced motion the composer and cards should appear immediately.
+   The global duration override alone would retain these entrance delays. */
+@media (prefers-reduced-motion: no-preference) {
+    .new-chat-inner > * {
+        /* Release the stacking context so the composer menus stay on top. */
+        animation: newChatRise var(--duration-slow) var(--ease) backwards;
+    }
+    .new-chat-inner > :nth-child(2) { animation-delay: var(--stagger); }
+    .new-chat-inner > :nth-child(n + 3) { animation-delay: calc(var(--stagger) * 2); }
+    /* Keep the typing target still from the first frame. */
+    .new-chat-inner > :has(> .composer-stack) { animation-name: newChatFade; }
 }
-.new-chat-inner > :nth-child(2) { animation-delay: var(--stagger); }
-.new-chat-inner > :nth-child(n + 3) { animation-delay: calc(var(--stagger) * 2); }
-/* The box only fades: someone typing the moment the screen opens must not chase it. */
-.new-chat-inner > :has(> .composer-stack) { animation-name: newChatFade; }
 
 @keyframes newChatRise {
     from { opacity: 0; transform: translateY(6px); }
@@ -309,6 +357,10 @@
     color: var(--text-secondary);
     font-size: 12.5px;
 }
+
+.new-chat-doc.is-missing { border-color: var(--accent-light); }
+.new-chat-doc.is-missing > svg { flex-shrink: 0; color: var(--accent); }
+.new-chat-doc.is-missing .new-chat-doc-remove { min-width: 24px; min-height: 24px; }
 
 .new-chat-doc span {
     overflow: hidden;

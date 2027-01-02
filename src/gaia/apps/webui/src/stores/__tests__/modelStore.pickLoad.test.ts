@@ -8,6 +8,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../../services/api');
 
 import * as api from '../../services/api';
+import type { Session } from '../../types';
+import { useChatStore } from '../chatStore';
 import { PICK_LOAD_POLL_MS, resetModelRetryForTests, syncModelAfterSettingChange, useModelStore } from '../modelStore';
 
 const mocked = vi.mocked(api);
@@ -28,6 +30,19 @@ afterEach(() => {
 });
 
 describe('picking a local model', () => {
+    it('keeps the current list during a partial refresh after a model change', async () => {
+        const original = useChatStore.getState().sessions;
+        const changed = [{ id: 'other' }] as Session[];
+        mocked.listSessions.mockResolvedValue({ sessions: changed, total: 1, partial: true });
+        mocked.selectModel.mockResolvedValue(local);
+        mocked.getWarmUp.mockResolvedValue({ state: 'ready' } as never);
+        await useModelStore.getState().select(QWEN);
+        expect(useChatStore.getState().sessions).toBe(original);
+        mocked.getActiveModel.mockResolvedValue(local);
+        await syncModelAfterSettingChange(QWEN);
+        expect(useChatStore.getState().sessions).toBe(original);
+    });
+
     it('follows its load until it is ready', async () => {
         mocked.selectModel.mockResolvedValue(local);
         mocked.getWarmUp

@@ -675,6 +675,12 @@
 .offline-notice span { flex: 1; }
 .offline-notice-error { color: var(--danger); }
 
+::highlight(gaia-found) {
+    color: var(--text-primary);
+    background-color: color-mix(in srgb, var(--accent) 25%, var(--accent-fill));
+    text-decoration: underline var(--accent) 2px;
+}
+
 .msg-jump-target {
     border-radius: var(--radius-md);
     box-shadow: 0 0 0 2px var(--accent);

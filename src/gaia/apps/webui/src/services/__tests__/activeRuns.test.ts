@@ -51,6 +51,30 @@ describe('a turn that ended', () => {
         expect(seen).toEqual([[1, 'done'], [0, 'done']]);
     });
 
+    it('keeps a queued message private if the outcome arrives after a privacy change', async () => {
+        let finish!: () => void;
+        mockedApi.getSession.mockImplementationOnce(() => new Promise(resolve => {
+            finish = () => resolve({ ...chat, private: false, last_run_status: 'done', unread: true });
+        }));
+        const read = refreshActiveRuns();
+        await advance(1);
+        const store = useChatStore.getState();
+        store.updateSessionInList(chat.id, { private: true, document_ids: ['replacement'] });
+        const writes = vi.spyOn(Storage.prototype, 'setItem');
+        try {
+            store.updateQueue(chat.id, () => [{ id: 41, text: 'hidden follow-up', state: 'queued' }]);
+            finish();
+            await read;
+            expect(writes).not.toHaveBeenCalledWith('gaia-chat-message-queues', expect.stringContaining('hidden follow-up'));
+            expect(useChatStore.getState().sessions[0]).toMatchObject({
+                private: true, document_ids: ['replacement'], last_run_status: 'done', unread: true,
+            });
+        } finally {
+            writes.mockRestore();
+            store.updateQueue(chat.id, () => []);
+        }
+    });
+
     it('still stops running when its outcome cannot be read', async () => {
         mockedApi.getSession.mockRejectedValue(new Error('gone'));
         await refreshActiveRuns();

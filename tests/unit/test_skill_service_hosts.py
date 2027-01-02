@@ -403,6 +403,7 @@ def test_an_unattended_save_counts_for_undo_but_cannot_replace_a_user_edit(servi
     checked, saved = _call(service, tool, args, attended=False)
     assert checked["changes"] is True and checked["asks"] is False
     assert saved["status"] == "success" and saved["made"] and path.is_file(), saved
+    assert "saved_files" not in saved  # Older clients don't strip private fields.
     params = _params(service, tool, args, attended=False, made=saved["made"])
     assert not service.dispatch("prepare_skill_tool", params)["asks"]
     service.dispatch("cancel_skill_tool", {})
@@ -411,6 +412,42 @@ def test_an_unattended_save_counts_for_undo_but_cannot_replace_a_user_edit(servi
     assert checked["changes"] is True and checked["asks"] is True
     service.dispatch("cancel_skill_tool", {})
     assert path.read_bytes() == b"edited by the user"
+
+
+@pytest.mark.parametrize("surface", ["agent_ui", "cli"])
+def test_only_report_a_saved_log_export_to_the_desktop(service, surface):
+    target = service.work / "errors.csv"
+    name = "log-triage/triage_logs"
+    args = {**CALLS[name], "output_path": str(target)}
+    _, exported = _call(service, name, args, report_saved_files=True, surface=surface)
+    assert exported["status"] == "success" and target.is_file()
+    if surface == "agent_ui":
+        assert exported["saved_files"] == [str(target)]
+    else:
+        assert "saved_files" not in exported
+    _, read = _call(
+        service, name, CALLS[name], made=exported["made"], report_saved_files=True
+    )
+    assert read["status"] == "success" and "saved_files" not in read
+
+
+def test_only_the_deck_this_call_actually_saved_is_reported(service, monkeypatch):
+    from pptx.presentation import Presentation
+
+    monkeypatch.setenv("GAIA_REPORT", "Spring")
+    path = service.work / "Plan $GAIA_REPORT.pptx"
+    args = {"outline": DECK, "output_path": str(path)}
+    tool = "slide-decks/build_deck"
+    _, created = _call(service, tool, args, report_saved_files=True)
+    assert path.is_file()
+    assert created["saved_files"] == [str(path)]
+    assert "saved_files" not in created["result"]
+
+    # An existing file and a successful reply naming it don't prove a write.
+    monkeypatch.setattr(Presentation, "save", lambda *_args, **_kwargs: None)
+    _, same = _call(service, tool, args, made=created["made"], report_saved_files=True)
+    assert same["status"] == "success"
+    assert "saved_files" not in same
 
 
 def _mail_tool(host, name):
@@ -850,8 +887,14 @@ def test_a_file_tool_that_fails_is_uncertain_only_once_it_may_write(
         raise OSError("disk full")
 
     monkeypatch.setattr("pptx.presentation.Presentation.save", full)
-    _, broke = _call(service, "slide-decks/build_deck", CALLS["slide-decks/build_deck"])
+    _, broke = _call(
+        service,
+        "slide-decks/build_deck",
+        CALLS["slide-decks/build_deck"],
+        report_saved_files=True,
+    )
     assert broke["status"] == "error" and broke["may_have_acted"] is True, broke
+    assert "saved_files" not in broke
 
 
 def test_an_unknown_send_is_that_calls_alone(service, mailbox, monkeypatch):

@@ -26,7 +26,7 @@ function Privacy() {
         <>
             <AddMenu groups={[[item]]} onPicked={() => {}} />
             <PrivateChip on={on} onOff={() => useChatStore.getState().setDraftPrivate(false)} />
-            <DraftMemoryChip memory={item.memory} />
+            <DraftMemoryChip memory={item.memory} checking={item.checking} />
         </>
     );
 }
@@ -69,6 +69,44 @@ describe('a private new chat', () => {
         const row = await addMenuRow('Private chat');
         await waitFor(() => expect(row).toBeDisabled());
         expect(row).toHaveAccessibleDescription(/is off in Settings/i);
+    });
+
+    it('allows Private while another window may have turned Memory back on', async () => {
+        getSettings.mockResolvedValueOnce(memory(false));
+        render(<Privacy />);
+        await screen.findByRole('button', { name: 'Remember across chats: off' });
+        let resolve!: () => void;
+        getSettings.mockImplementationOnce(() => new Promise(done => { resolve = () => done(memory(true)); }));
+        act(() => { window.dispatchEvent(new Event('focus')); });
+        expect(screen.queryByRole('button', { name: 'Remember across chats: off' })).not.toBeInTheDocument();
+        const choice = await addMenuRow('Private chat');
+        expect(choice).toBeEnabled();
+        await userEvent.click(choice);
+        await act(async () => resolve());
+        expect(useChatStore.getState().draftPrivate).toBe(true);
+    });
+
+    it('checks again after Settings and keeps the visible chip stable during focus', async () => {
+        render(<Privacy />);
+        const on = { name: 'Remember across chats: on' };
+        expect(await screen.findByRole('button', on)).toBeVisible();
+        let finish!: () => void;
+        getSettings.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(memory(true)); }));
+        reopenSettings();
+        expect(screen.queryByRole('button', on)).not.toBeInTheDocument();
+        await act(async () => finish());
+        expect(screen.getByRole('button', on)).toBeVisible();
+        let late!: () => void;
+        getSettings.mockImplementationOnce(() => new Promise(resolve => { late = () => resolve(memory(true)); }));
+        const chip = screen.getByRole('button', on);
+        act(() => { window.dispatchEvent(new Event('focus')); });
+        expect(screen.getByRole('button', { name: /Checking whether GAIA/ })).toBe(chip);
+        expect(chip).toHaveAttribute('aria-busy', 'true');
+        getSettings.mockResolvedValueOnce(memory(false));
+        act(() => { window.dispatchEvent(new Event('focus')); });
+        expect(await screen.findByRole('button', { name: 'Remember across chats: off' })).toBeVisible();
+        await act(async () => late());
+        expect(screen.queryByRole('button', on)).not.toBeInTheDocument();
     });
 
     it('picks up memory being switched off once Settings closes', async () => {

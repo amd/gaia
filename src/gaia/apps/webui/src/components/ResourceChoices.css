@@ -89,5 +89,5 @@
 .resource-choices-reset { justify-self: start; }
 
 /* In the strip's popover. */
-.popover.resource-chooser-popover { width: min(360px, calc(100vw - 32px)); }
+.popover.resource-chooser-popover { width: min(360px, calc(100vw - 32px), var(--popover-span)); }
 .resource-chooser { padding: 8px 10px 10px; }

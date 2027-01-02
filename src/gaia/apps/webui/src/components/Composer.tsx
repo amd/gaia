@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { ArrowUp, BookOpen, FileArchive, FileAudio, FileCode, FileSpreadsheet, FileText, FileVideo, Globe, Loader2, Paperclip, Presentation, RotateCw, Square, X } from 'lucide-react';
+import { ArrowRight, ArrowUp, BookOpen, FileArchive, FileAudio, FileCode, FileSpreadsheet, FileText, FileVideo, Globe, Loader2, Paperclip, Presentation, RotateCw, Square, X } from 'lucide-react';
 import type { UseAttachments } from '../hooks/useAttachments';
 import { ElementChips, useElementChipsBlock } from './browser-pane/ElementChip';
+import { getLocale } from '../i18n/registry';
+import type { NextQuery } from '../utils/nextQuery';
 import { useT } from '../i18n/useT';
 import { middleTruncate } from '../utils/format';
 import { isVideoFile } from '../utils/mediaFiles';
@@ -36,7 +38,9 @@ function attachmentIcon(attachment: Attachment) {
 interface ComposerProps {
     value: string;
     onChange: (value: string) => void;
-    onSubmit: () => void;
+    onSubmit: (event?: { detail: number }) => void;
+    /** Remember what was under the pointer if the window is returning to the foreground. */
+    onSubmitStart?: () => void;
     onStop?: () => void;
     streaming?: boolean;
     /** Stop was pressed and the run is winding down. */
@@ -49,12 +53,16 @@ interface ComposerProps {
     answering?: boolean;
     /** Blocks typing and sending, with the reason shown as the placeholder. */
     disabledReason?: string | null;
+    /** The draft can still be edited while a selected file needs attention. */
+    submitBlock?: string;
     /** GAIA is starting: typing and sending work (the message waits), and only the plus menu is off. */
     starting?: boolean;
     /** The first send owns the files until a chat opens. Text follow-ups may still queue. */
     creatingChat?: boolean;
     attachments: UseAttachments;
     placeholder?: string;
+    /** An optional, unsent follow-up for the finished answer in this chat. */
+    suggestion?: NextQuery;
     autoFocus?: boolean;
     inputRef?: RefObject<HTMLTextAreaElement | null>;
     /** A send is waiting on a check, so the message hasn't left the box yet. */
@@ -86,8 +94,8 @@ interface LargePaste {
 export { MAX_MESSAGE_CHARS };
 
 export function Composer({
-    value, onChange, onSubmit, onStop, streaming = false, stopping = false, queueWhileStreaming = false, waitingMessages = false, answering = false, disabledReason, starting = false, creatingChat = false, attachments,
-    placeholder, autoFocus, inputRef, preparing = false, addItems, addSwitches, chips, status, centredIn, onEditLast,
+    value, onChange, onSubmit, onSubmitStart, onStop, streaming = false, stopping = false, queueWhileStreaming = false, waitingMessages = false, answering = false, disabledReason, starting = false, creatingChat = false, attachments,
+    placeholder, suggestion, autoFocus, inputRef, submitBlock, preparing = false, addItems, addSwitches, chips, status, centredIn, onEditLast,
 }: ComposerProps) {
     const t = useT();
     const ownRef = useRef<HTMLTextAreaElement | null>(null);
@@ -124,7 +132,7 @@ export function Composer({
     const selectionBlock = useElementChipsBlock(streaming || starting || waitingMessages);
     const pageWaiting = !answering && (streaming || creatingChat || waitingMessages)
         && browserPaneApi() && hasGaiaBrowserCommand(sentText);
-    const chipsBlock = selectionBlock ?? (pageWaiting ? t('browserPane.block.streaming') : null);
+    const chipsBlock = submitBlock ?? selectionBlock ?? (pageWaiting ? t('browserPane.block.streaming') : null);
     // A refused file would silently vanish on send, so it must be removed first.
     const showSummary = manyErrors && !batchOpen;
     // Put failures first on the shelf without changing the order sent to GAIA.
@@ -165,14 +173,33 @@ export function Composer({
         textareaRef.current?.focus();
     };
 
-    const shownPlaceholder = disabledReason || (starting && t('composer.startingPlaceholder')) || (creatingChat && t('composer.queueNext')) || placeholder || t('composer.placeholder');
+    // A suggestion stays a placeholder until explicitly taken. Native field
+    // sizing can wrap it without a second layer over the caret or the IME.
+    const [dismissed, setDismissed] = useState<string>();
+    const offer = suggestion && dismissed !== suggestion.key && value === '' && !disabled && !chipsBlock
+        && !batchSize && !starting && !creatingChat && !waitingMessages && !streaming && !stopping
+        && !answering && !preparing && !dropReady ? suggestion : undefined;
+    const rtl = getLocale(t.locale).meta.dir === 'rtl';
+    const acceptKey = rtl ? 'ArrowLeft' : 'ArrowRight';
+    const shownPlaceholder = offer?.text || disabledReason || (starting && t('composer.startingPlaceholder')) || (creatingChat && t('composer.queueNext')) || placeholder || t('composer.placeholder');
     // The caret, or null while a range is selected: the `/` menu follows the word it is in.
     const [caret, setCaret] = useState<number | null>(null);
     const readCaret = useCallback((el: HTMLTextAreaElement) => {
-        setCaret(el.selectionStart === el.selectionEnd ? el.selectionStart : null);
+        // Only a slash can open the skill menu. Avoid a second render on every ordinary edit.
+        setCaret(el.value.includes('/') && el.selectionStart === el.selectionEnd ? el.selectionStart : null);
     }, []);
     const skillMenu = useSkillCommands(disabled ? '' : value, caret);
     const placeCaret = useRef<number | null>(null);
+    const takeSuggestion = useCallback((insert: boolean) => {
+        const box = textareaRef.current;
+        if (!offer || !box || box.value) return;
+        setDismissed(offer.key);
+        if (insert) {
+            placeCaret.current = offer.text.length;
+            onChange(offer.text);
+        }
+        box.focus({ preventScroll: true });
+    }, [offer, onChange, textareaRef]);
     const pickSkill = useCallback((name: string) => {
         const word = skillMenu.word;
         if (!word) return;
@@ -191,7 +218,7 @@ export function Composer({
     const focusBox = useCallback(() => textareaRef.current?.focus(), [textareaRef]);
 
     // The skill or built-in command that runs on send, marked in the text.
-    const hasSlash = namesASkill(value);
+    const hasSlash = value.includes('/') && namesASkill(value);
     const skills = useInstalledSkills(hasSlash);
     const allCommands = useMemo(
         () => (hasSlash ? mergeWithBuiltinCommands(skills, !!browserPaneApi(), (key) => t(key)) : null),
@@ -276,6 +303,13 @@ export function Composer({
                 return;
             }
         }
+        if (offer && (e.key === acceptKey || e.key === 'Escape') && !e.nativeEvent.isComposing
+            && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && !e.repeat) {
+            e.preventDefault();
+            e.stopPropagation();
+            takeSuggestion(e.key === acceptKey);
+            return;
+        }
         if (onEditLast && isEditLastKey(e, value)) {
             e.preventDefault();
             onEditLast();
@@ -285,7 +319,7 @@ export function Composer({
             e.preventDefault();
             if (canSend) onSubmit();
         }
-    }, [canSend, onSubmit, onEditLast, value, skillMenu, pickSkill]);
+    }, [canSend, onSubmit, onEditLast, value, skillMenu, pickSkill, offer, acceptKey, takeSuggestion]);
 
     const handleDrop = useCallback((e: React.DragEvent) => {
         if (!e.dataTransfer?.files?.length) return;
@@ -327,6 +361,7 @@ export function Composer({
             {hasContent && chipsBlock && (pageWaiting || streaming || starting || waitingMessages) && (
                 <p className="composer-page-wait" role="status">{chipsBlock}</p>
             )}
+            {preparing && submitBlock && <span className="visually-hidden" role="status">{submitBlock}</span>}
             {creatingChat && deferredFile && <p className="composer-limit-error" role="status">{t('composer.waitForFiles')}</p>}
             {largeBatch && (
                 <button type="button" className="composer-batch" aria-expanded={batchOpen}
@@ -439,6 +474,7 @@ export function Composer({
                     onKeyDown={handleKeyDown}
                     onPaste={handlePaste}
                     placeholder={shownPlaceholder}
+                    data-suggested={offer ? true : undefined}
                     rows={1}
                     disabled={disabled}
                     autoFocus={autoFocus}
@@ -449,6 +485,18 @@ export function Composer({
                     aria-activedescendant={skillMenu.open && skillMenu.matches.length > 0 ? skillOptionId(skillMenu.selected) : undefined}
                     dir={value ? 'auto' : undefined}
                 />
+                {offer && <div key={offer.key} className="composer-next">
+                    <button type="button" aria-keyshortcuts={acceptKey}
+                        aria-label={t('composer.next.insert')} title={t.hint(t('composer.next.insert'), rtl ? '←' : '→')}
+                        onClick={() => takeSuggestion(true)}>
+                        <ArrowRight size={16} aria-hidden="true" />
+                    </button>
+                    <button type="button" aria-keyshortcuts="Escape"
+                        aria-label={t('composer.next.dismiss')} title={t.hint(t('composer.next.dismiss'), 'Esc')}
+                        onClick={() => takeSuggestion(false)}>
+                        <X size={14} aria-hidden="true" />
+                    </button>
+                </div>}
             </div>
             {tipAt && commandSkill && command && (
                 <SkillTip anchor={tipAt} name={commandSkill.name} description={commandSkill.description} />
@@ -526,6 +574,7 @@ export function Composer({
                             key="main"
                             type="button"
                             className="composer-send"
+                            onPointerDown={onSubmitStart}
                             onClick={onSubmit}
                             disabled={!canSend}
                             aria-busy={preparing || creatingChat || undefined}
@@ -533,7 +582,8 @@ export function Composer({
                             title={chipsBlock ?? t.hint(t('composer.send'), 'Enter')}
                         >
                             {preparing ? <Loader2 size={15} className="spin" aria-hidden="true" /> : <ArrowUp size={16} aria-hidden="true" />}
-                            <span className="composer-send-word">{preparing || creatingChat ? t('composer.sending') : t('composer.send')}</span>
+                            <span className="composer-send-word">{preparing && submitBlock ? t('composer.checking') :
+                                preparing || creatingChat ? t('composer.sending') : t('composer.send')}</span>
                         </button>
                     )}
                 </div>

@@ -2,8 +2,67 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, it, expect, beforeEach } from 'vitest';
-import { useChatStore } from '../chatStore';
-import type { AgentStep } from '../../types';
+import { draftChoices, restoreDraftChoices, startDocumentRead, useChatStore } from '../chatStore';
+import type { AgentStep, Document } from '../../types';
+
+describe('document replies shared by the composer, chat and library', () => {
+    const older = [{ id: 'gone' } as Document];
+
+    it('retains only unconfirmed upload labels, outside the saved choices', () => {
+        const { addDraftDocuments, removeDraftDocument, clearDraftDocuments, releaseDraftChoices, setDocuments } = useChatStore.getState();
+        const names = () => [...useChatStore.getState().draftUploadNames];
+        const select = () => addDraftDocuments(['a', 'b'], [{ id: 'a', name: 'A.pdf' }, { id: 'b', name: 'B.pdf' }]);
+        setDocuments([]);
+        select();
+        expect(names()).toEqual([['a', 'A.pdf'], ['b', 'B.pdf']]);
+        expect(JSON.stringify(draftChoices())).not.toContain('A.pdf');
+        setDocuments([{ id: 'a' } as Document]);
+        expect(names()).toEqual([['b', 'B.pdf']]);
+        removeDraftDocument('b');
+        expect(names()).toEqual([]);
+        select();
+        clearDraftDocuments();
+        expect(names()).toEqual([]);
+        select();
+        releaseDraftChoices();
+        expect(names()).toEqual([]);
+        setDocuments([]);
+    });
+
+    it('keeps the newer upload and its temporary label together when merging draft choices', () => {
+        const { addDraftDocuments, clearDraftDocuments } = useChatStore.getState();
+        const older = { ...draftChoices(), draftDocumentIds: ['previous'] };
+        addDraftDocuments(['current'], [{ id: 'current', name: 'Estimate.pdf' }]);
+        restoreDraftChoices(older, false);
+        expect(draftChoices().draftDocumentIds).toEqual(['current']);
+        expect([...useChatStore.getState().draftUploadNames]).toEqual([['current', 'Estimate.pdf']]);
+        clearDraftDocuments();
+        restoreDraftChoices(older, false);
+        expect(draftChoices().draftDocumentIds).toEqual(['previous']);
+        expect(useChatStore.getState().draftUploadNames.size).toBe(0);
+        clearDraftDocuments();
+    });
+
+    it('accepts newer results in either response order', () => {
+        const { setDocuments } = useChatStore.getState();
+        for (const latestFirst of [true, false]) {
+            const first = startDocumentRead();
+            const last = startDocumentRead();
+            if (latestFirst) expect(setDocuments([], last)).toBe(true);
+            expect(setDocuments(older, first)).toBe(!latestFirst);
+            if (!latestFirst) expect(setDocuments([], last)).toBe(true);
+            expect(useChatStore.getState().documents).toEqual([]);
+        }
+    });
+
+    it('preserves a local deletion when the previous chat finishes loading', () => {
+        const { setDocuments } = useChatStore.getState();
+        const beforeDelete = startDocumentRead();
+        setDocuments([]);
+        expect(setDocuments(older, beforeDelete)).toBe(false);
+        expect(useChatStore.getState().documents).toEqual([]);
+    });
+});
 
 const step = (id: number, label: string): AgentStep => ({
     id,

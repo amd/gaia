@@ -3,8 +3,10 @@
 
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import { Copy, Hash, Pencil, Pin, PinOff, Shapes, Trash2 } from 'lucide-react';
+import { Eye, FolderPlus, Copy, Hash, Pencil, Pin, PinOff, Shapes, Trash2 } from 'lucide-react';
 import { useEscapeLayer } from '../hooks/useEscapeToClose';
+import { useWorkStore } from '../stores/workStore';
+import { isChat } from '../workspace/workModel';
 import { useT } from '../i18n/useT';
 import type { Session } from '../types';
 
@@ -13,6 +15,7 @@ const EDGE_GAP = 8;
 interface SessionRowMenuItemsProps {
     session: Session;
     variant: 'popover' | 'context';
+    closeForWork: () => void;
     onRename: () => void;
     onChangeIcon: () => void;
     onPin: () => void;
@@ -24,6 +27,7 @@ interface SessionRowMenuItemsProps {
 export function SessionRowMenuItems({
     session,
     variant,
+    closeForWork,
     onRename,
     onChangeIcon,
     onPin,
@@ -32,6 +36,7 @@ export function SessionRowMenuItems({
     onDelete,
 }: SessionRowMenuItemsProps) {
     const t = useT();
+    const enabled = useWorkStore((s) => !!s.desk && !s.unavailable);
     const iconSize = variant === 'popover' ? 15 : 14;
     const itemRole = variant === 'context' ? 'menuitem' : undefined;
 
@@ -49,6 +54,20 @@ export function SessionRowMenuItems({
                 {session.pinned ? <PinOff size={iconSize} aria-hidden="true" /> : <Pin size={iconSize} aria-hidden="true" />}
                 <span>{session.pinned ? t('row.unpin') : t('row.pin')}</span>
             </button>
+            {enabled && isChat(session) && <>
+                <button type="button" role={itemRole} className="popover-item" onClick={() => {
+                    closeForWork();
+                    useWorkStore.getState().open({ add: { kind: 'chat', id: session.id, message_id: null } });
+                }}>
+                    <FolderPlus size={iconSize} aria-hidden="true" /><span>{t('work.add')}</span>
+                </button>
+                <button type="button" role={itemRole} className="popover-item" onClick={() => {
+                    closeForWork();
+                    useWorkStore.getState().open({ watch: { kind: 'chat', id: session.id } });
+                }}>
+                    <Eye size={iconSize} aria-hidden="true" /><span>{t('work.watch')}</span>
+                </button>
+            </>}
             <div className="popover-divider" role="separator" />
             <button
                 type="button"
@@ -216,6 +235,7 @@ export function SessionContextMenu({
             <SessionRowMenuItems
                 session={session}
                 variant="context"
+                closeForWork={onClose}
                 onRename={onRename}
                 onChangeIcon={onChangeIcon}
                 onPin={onPin}

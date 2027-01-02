@@ -7,10 +7,11 @@ import { TurnAnnouncer } from './TurnAnnouncer';
 import { MessageBubble, cleanToolCallContent } from './MessageBubble';
 import { toolRowText } from './AgentActivity';
 import { agentEventToStep } from '../utils/streamSteps';
+import { nextQuery } from '../utils/nextQuery';
 import { answerLatencies } from '../utils/answerLatency';
 import { applyStatusEvent, selectToolStatus } from '../utils/statusEvents';
 import { carryMessageKeys, fromApiMessages, isEchoOfFailedTool, keepFailedReply, lastTurnMessage, keptAfterFailedResend, onlyFailureAfter, persistedQuestion, policyReceiptAnchor, resendStart, stripStreamingEnvelope } from '../utils/chatStream';
-import { useChatStore } from '../stores/chatStore';
+import { startDocumentRead, useChatStore } from '../stores/chatStore';
 import { endingMood } from '../utils/gaiaEyes';
 import { useBackendStore } from '../stores/backendStore';
 import { useModelStore } from '../stores/modelStore';
@@ -19,7 +20,6 @@ import { readsAloudWhenDone } from '../utils/autoReadAloud';
 import { useReadAloudSettings } from '../hooks/useReadAloudSettings';
 import { RecordingProgress } from './RecordingProgress';
 import { ensureModel, modelKnownReady } from '../stores/modelNeededStore';
-import { ensureSearchModel } from '../utils/ensureSearchModel';
 import { useNotificationStore, selectSessionPermissionPrompt } from '../stores/notificationStore';
 import { policyAlertNotification, showPermissionRequest, toolResultUpdates } from '../utils/toolEvents';
 import * as api from '../services/api';
@@ -27,7 +27,6 @@ import { isStarting, mayBeStarting } from '../services/statusPoll';
 import { refreshActiveRuns } from '../services/activeRuns';
 import { backendReady, claimView, dispatchNext, idleByPoll, isBusyError, markActivity, requeueRefused, type QueuedSend, type SendOutcome } from '../services/queueDispatch';
 import { log } from '../utils/logger';
-import { isMediaFile } from '../utils/mediaFiles';
 import { bugReportUrl } from './UnsupportedFeature';
 import { DISK_FULL, diskFullRef } from '../utils/diskFull.core';
 import { classifyChatError, isStreamInterrupted, mayStillFinish, MAX_STREAM_RECONNECTS, RECONNECT_DELAYS_MS, RUN_LOST_TEXT } from '../utils/streamErrors';
@@ -66,10 +65,14 @@ import { SessionDocsBar } from './SessionDocsBar';
 import { ResourceMonitor, lastAnswerPlace } from './ResourceMonitor';
 import { OfflineNotice } from './session-panel/OfflineNotice';
 import { ExportErrorBar } from './ExportErrorBar';
+import { useWorkStore } from '../stores/workStore';
+import { isChat } from '../workspace/workModel';
+import { useHoldComposer, useWorkJump } from '../workspace/composer';
 import { useSessionPanelStore } from '../stores/sessionPanelStore';
 import { useResourceMonitorStore } from '../stores/resourceMonitorStore';
 import { useLiveSpeedStore } from '../stores/liveSpeedStore';
 import { useAttachments } from '../hooks/useAttachments';
+import { useFileDrop } from '../hooks/useFileDrop';
 import { useAnswerComparison } from '../hooks/useAnswerComparison';
 import { useContextUsage } from '../hooks/useContextUsage';
 import { useSendFlight, useTranscriptRows } from '../hooks/useTranscriptRows';
@@ -80,8 +83,7 @@ import { usePolicyToast } from '../hooks/usePolicyToast';
 import { FLAGSHIP_AGENT_ID } from '../utils/newTask';
 import { isPlaceholderTitle, shownTitle } from '../utils/sessionTitle';
 import { laterTurns, lastSentMessage } from '../utils/editLast';
-import { addDroppedFiles, showAddedDocuments } from '../utils/chatDocuments';
-import { CHAT_FAILURE_TITLES } from '../utils/documentFailure';
+import { showAddedDocuments } from '../utils/chatDocuments';
 import { requestErrorParam } from '../utils/requestErrors';
 import { MAX_SESSION_TITLE_CHARS, RECONNECTING_PHASE } from '../utils/constants';
 import { scrollBehavior } from '../utils/motion';
@@ -194,10 +196,11 @@ export function ChatView({ sessionId }: ChatViewProps) {
     inputNowRef.current = input;
     const [editingTitle, setEditingTitle] = useState(false);
     const [titleDraft, setTitleDraft] = useState('');
-    const [isDragOver, setIsDragOver] = useState(false);
     const [showScrollBtn, setShowScrollBtn] = useState(false);
     // Store agent steps snapshot for completed messages
+    const canCollect = useWorkStore((s) => !!s.desk && !s.unavailable);
     const attach = useAttachments();
+    useHoldComposer(attach.attachments.length > 0);
     const { policyToast, showPolicyToast, dismissPolicyToast } = usePolicyToast();
     const [pendingReceiptScroll, setPendingReceiptScroll] = useState<string | null>(null);
     const { exportChat, exportError, clearExportError } = useChatExport(sessionId, session?.title);
@@ -384,12 +387,16 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     carryMessageKeys(shown, msgs, messageKeysRef.current);
                     setMessages(keepFailedReply(shown, msgs));
                     lastMsgCountRef.current = msgs.length;
+                    // The opening read may have failed. A recovered transcript
+                    // can now reveal a requested turn, including a missing one.
+                    setHistoryLoaded(true);
                 }
                 if (isInitial) setHistoryLoaded(true);
             } catch (err) {
                 if (cancelled) return;
                 if (isInitial) {
                     log.chat.error(`Failed to load messages for session=${sessionId}`, err);
+                    lastMsgCountRef.current = -1;
                     setMessages([]);
                 }
             } finally {
@@ -410,9 +417,16 @@ export function ChatView({ sessionId }: ChatViewProps) {
 
     // Load indexed documents on mount (so context bar is always up to date)
     useEffect(() => {
-        api.listDocuments()
-            .then((data) => setDocuments(data.documents || []))
-            .catch((err) => log.doc.error('Could not load the document list', err));
+        const controller = new AbortController();
+        const read = startDocumentRead();
+        api.listDocuments(controller.signal)
+            .then((data) => {
+                if (!controller.signal.aborted) setDocuments(data.documents || [], read);
+            })
+            .catch((err) => {
+                if (!controller.signal.aborted) log.doc.error('Could not load the document list', err);
+            });
+        return () => controller.abort();
     }, [setDocuments]);
 
     const mountedRef = useRef(true);
@@ -429,6 +443,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
         isPrivate: session?.private, consumeOpening,
     });
     const { allRows, firstShown, shownRows, jumpToMessage } = useTranscriptRows(rows, messagesScrollRef, isNearBottomRef);
+    useWorkJump(sessionId, historyLoaded, jumpToMessage, setActionError);
 
     // Auto-scroll (throttled) — scrolls at most once per 100ms while
     // streaming, and also schedules a trailing scroll so the final chunk
@@ -1898,42 +1913,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
         </>
     ), [sessionId, retiredAgent, contextUsage, busy, showContextUsage, revealPanelSection]);
 
-    // Drag & drop: see addDroppedFiles.
-    const handleDrop = useCallback(async (e: React.DragEvent) => {
-        e.preventDefault();
-        e.stopPropagation();
-        setIsDragOver(false);
-        if (e.dataTransfer.files.length === 0) return;
-
-        const dropped = Array.from(e.dataTransfer.files);
-        // Recordings and photos ride with the message, as on the message box; the rest are indexed.
-        const isAttachment = (file: File) => isMediaFile(file.name) || file.type.startsWith('image/');
-        const attachments = dropped.filter(isAttachment);
-        if (attachments.length > 0) attach.addFiles(attachments);
-        const documents = dropped.filter((file) => !isAttachment(file));
-        if (documents.length === 0) return;
-
-        if (!(await ensureSearchModel())) return;
-        setActionError(null);
-        const failures = await addDroppedFiles(sessionId, documents);
-        if (failures.length > 0) {
-            setActionError(failures.map(({ name, stage, error }) => (stage === 'attach' || stage === 'upload'
-                ? t(
-                    stage === 'attach' ? 'chat.dropAttachFailed' : 'chat.dropUploadFailed',
-                    { name, error: requestErrorParam(error) },
-                )
-                : t(CHAT_FAILURE_TITLES[stage], { name }))).join(' '));
-        }
-    }, [sessionId, attach, t]);
-
-    const handleDragOver = (e: React.DragEvent) => {
-        // Dragged text is not a drop target for files.
-        if (!e.dataTransfer?.types?.includes('Files')) return;
-        e.preventDefault();
-        e.stopPropagation();
-        setIsDragOver(true);
-    };
-    const handleDragLeave = (e: React.DragEvent) => { e.preventDefault(); e.stopPropagation(); setIsDragOver(false); };
+    const { isDragOver, dropTarget } = useFileDrop(sessionId, attach.addFiles, setActionError);
 
     // Stale connector-reply cue (#2119): when the newest reply was a connector
     // auth-required error, offer to re-run once the account is connected.
@@ -1946,6 +1926,13 @@ export function ChatView({ sessionId }: ChatViewProps) {
         // A card speaks for itself: the reply's wording is read only without one.
         && (hasConnectCard(lastMessage) ? lastConnectProviders.length > 0 : isAuthRequiredMessage(lastMessage.content));
 
+    const pickedElement = usePickedElementsStore((s) => s.chips.length > 0);
+    const canSuggest = gaiaReady && sessionKnown && !busy && !runningHere && !pendingPrompt && !modelSwitching
+        && !isLoadingMessages && !hasLiveQuestion && !hasOpenPrompt && !awaitingUser && !lastIsConnectorError
+        && !pickedElement && !deletedMessage && !researchMode && !retiredAgent && session.kind !== 'scheduled';
+    const suggestion = useMemo(() => canSuggest ? nextQuery(messages, sessionId, t) : undefined,
+        [canSuggest, messages, sessionId, t]);
+
     const latencyByMsgId = useMemo(() => answerLatencies(messages), [messages]);
 
     const composerBlocked = retiredAgent
@@ -1956,11 +1943,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
         <main
             className={`task-view ${isDragOver ? 'drag-active' : ''}`}
             style={{ '--session-panel-w': `${panelWidth}px` } as CSSProperties}
-            onDrop={handleDrop}
-            // The composer handles its own drops and stops them, so clear the overlay on the way down.
-            onDropCapture={() => setIsDragOver(false)}
-            onDragOver={handleDragOver}
-            onDragLeave={handleDragLeave}
+            {...dropTarget}
             aria-label={shownTitle(t, session) || t('chat.label')}
         >
             <TurnAnnouncer busy={busy} />
@@ -2074,6 +2057,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                             <TranscriptRow
                                 key={openingKey(msg) ?? rowKey}
                                 message={msg}
+                                collectLabel={canCollect && session && isChat(session) && !temporaryRepliesRef.current.has(msg) ? t('work.saveExchange') : undefined}
                                 className={deletingMsgId === msg.id ? 'msg-deleting' : settledIdsRef.current.has(rowKey) ? 'msg-settled' : undefined}
                                 earlierKept={msg.role === 'assistant' && messages[idx - 1]?.retryOf != null}
                                 notice={msg.role === 'assistant' ? msg.historyNotice ?? historyNotices.get(msg.id) : undefined}
@@ -2211,6 +2195,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     />
                     <Composer
                         value={input}
+                        suggestion={suggestion}
                         onChange={setInput}
                         onSubmit={answeringId ? answerFromComposer : () => sendMessage()}
                         answering={!!answeringId}

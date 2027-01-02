@@ -16,7 +16,7 @@ from gaia.agents.base.call_risk import (
     NEW_FILES_ARG,
     RISK_NOTE_ARG,
 )
-from gaia.agents.base.surfaces import in_app
+from gaia.agents.base.surfaces import AGENT_UI, in_app
 from gaia.agents.base.tool_grants import (
     BROWSER_PANE_SKILL,
     DEV_SERVER_TOOL,
@@ -42,7 +42,7 @@ from gaia.connectors.context import _agent_context
 from gaia.native_service import json_value, run_service, serve_requests
 from gaia.security import PathValidator
 from gaia.skills.manager import SkillManager
-from gaia.skills.saves import saves_unasked
+from gaia.skills.saves import SavesFiles, saves_unasked
 
 _OPERATIONS = {
     "search_skill_hub": {"query"},
@@ -181,6 +181,7 @@ class _SkillHost(EmailToolsMixin, BrowserUseToolsMixin):
         )
         self._email_uncertain_by_call = set(params.get("uncertain", ()))
         self._skill_files_made = dict(params.get("made", {}))
+        self._completion_evidence = None
         self._tool_overrides = {}
         self.tools = {}
 
@@ -194,6 +195,15 @@ class _SkillHost(EmailToolsMixin, BrowserUseToolsMixin):
 
     def confirmation_hooks(self):
         return self.CONFIRMATION_HOOKS
+
+    def track_saves(self, scratch):
+        """check_write records the resolved target and its state before any write."""
+        from gaia.agents.base.completion import CompletionEvidence
+
+        self._completion_evidence = CompletionEvidence(
+            "", os.getcwd(), scratch=scratch, validator=self.path_validator
+        )
+        return self._completion_evidence
 
     def _tool_requires_confirmation(self, name, args=None):
         entry = self.tools.get(name) or {}
@@ -397,6 +407,14 @@ class _SkillCall:
                 )
         self._host.browser_call_failed = False
         self._host.browser_call_refused = False
+        evidence = None
+        if (
+            "starter" in self._params
+            and self._params.get("surface") == AGENT_UI
+            and self._params.get("report_saved_files") is True
+            and isinstance(self._entry.get("preflight"), SavesFiles)
+        ):
+            evidence = self._host.track_saves(self._scratch.name)
         with watch_changes() as changed:
             result = self._call.wrap(self._entry["function"])(**self._kwargs)
         # Judge the result the caller will see. The tool has already run.
@@ -404,7 +422,26 @@ class _SkillCall:
         failed = self._host.browser_call_failed or tool_result_failed(
             result, FAILED_STATUSES
         )
-        return self._reply(result, failed=failed, changed=changed)
+        reply = self._reply(result, failed=failed, changed=changed)
+        if (
+            evidence is not None
+            and not failed
+            and reply.get("acted") is not False
+            and not reply.get("may_have_acted")
+        ):
+            # Never let tool arguments, a returned path or the chat's earlier
+            # saves nominate a file. Check only this call's authorized writes.
+            evidence.record("run_skill_tool", {}, {}, successful=True)
+            confirmed = {path for path, sure in changed if sure}
+            saved = [
+                evidence.written_as[key]
+                for key in evidence.written_files()
+                if key not in evidence.uninspectable
+                and evidence.written_as[key] in confirmed
+            ]
+            if saved:
+                reply["saved_files"] = saved
+        return reply
 
     def _write_outcome(self, parsed, changed, *, failed):
         """What a changing call did, when it wasn't plainly what it was asked for."""

@@ -12,6 +12,7 @@ export type Interrupted = DraftBrowser & {
     privateChat: boolean;
     files: UploadedAttachment[];
     choices: DraftChoices;
+    project?: string;
     saved?: string;
 };
 
@@ -20,7 +21,7 @@ export function keepInterrupted(item: Interrupted): Interrupted {
     if (item.privateChat || item.files.length || item.elements || item.pane || !item.text) return item;
     try {
         const key = PREFIX + crypto.randomUUID();
-        localStorage.setItem(key, JSON.stringify({ text: item.text, choices: item.choices, at: Date.now() }));
+        localStorage.setItem(key, JSON.stringify({ text: item.text, choices: item.choices, project: item.project, at: Date.now() }));
         window.gaiaWindow?.draftsChanged?.();
         return { ...item, saved: key };
     } catch (err) {
@@ -53,7 +54,7 @@ export function interruptedDrafts(): Interrupted[] {
         try {
             const value = localStorage.getItem(saved);
             if (!value) continue;
-            const { text, choices, at } = JSON.parse(value);
+            const { text, choices, project, at } = JSON.parse(value);
             if (!text || typeof text !== 'string' || !validChoices(choices) || !Number.isFinite(at)) {
                 throw new Error('Unreadable draft');
             }
@@ -61,6 +62,7 @@ export function interruptedDrafts(): Interrupted[] {
             const { draftFolder, draftInternet, draftPermissionMode, draftPermissionModeChosen, draftDocumentIds, researchOn } = choices;
             results.push({ at, item: {
                 text, privateChat: false, files: [], saved,
+                ...(typeof project === 'string' && project.length <= 128 && project && { project }),
                 choices: { draftFolder, draftInternet, draftPermissionMode, draftPermissionModeChosen, draftDocumentIds, researchOn },
             } });
         } catch (err) {
@@ -90,7 +92,7 @@ export function updateEditing(text: string, choices = editing?.choices): boolean
     }
     editing = { ...editing, text, choices };
     try {
-        localStorage.setItem(editing.saved!, JSON.stringify({ text, choices, at: Date.now() }));
+        localStorage.setItem(editing.saved!, JSON.stringify({ text, choices, project: editing.project, at: Date.now() }));
         window.gaiaWindow?.draftsChanged?.();
         return true;
     } catch (err) {

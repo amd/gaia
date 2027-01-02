@@ -149,6 +149,28 @@ describe('chat alerts', () => {
         ));
     });
 
+    it('reports the outcome without reverting a newer privacy choice', async () => {
+        let finish!: () => void;
+        mockedApi.getSession.mockImplementationOnce(() => new Promise(resolve => {
+            finish = () => resolve(chat('b', { last_run_status: 'failed', private: false }));
+        }));
+        useChatStore.setState({ runningSessionIds: ['b'] });
+        render(<Harness />);
+        act(() => useChatStore.setState({ runningSessionIds: [] }));
+        act(() => useChatStore.getState().updateSessionInList('b', { private: true }));
+        const writes = vi.spyOn(Storage.prototype, 'setItem');
+        try {
+            act(() => useChatStore.getState().updateQueue('b', () => [{ id: 3, text: 'private note', state: 'queued' }]));
+            await act(async () => finish());
+            expect(writes).not.toHaveBeenCalledWith('gaia-chat-message-queues', expect.stringContaining('private note'));
+            expect(useChatStore.getState().sessions[1]).toMatchObject({ private: true, last_run_status: 'failed' });
+            expect(electron.api.notification.show).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'b' }));
+        } finally {
+            writes.mockRestore();
+            act(() => useChatStore.getState().updateQueue('b', () => []));
+        }
+    });
+
     it('badge mode counts without a banner', () => {
         useAlertSettings.getState().setMode('question', 'badge');
         useChatStore.setState({ runningSessionIds: ['b'] });

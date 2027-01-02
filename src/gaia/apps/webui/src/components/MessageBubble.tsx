@@ -793,32 +793,31 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                         && isAuthRequiredMessage(cleanedContent) && (
                         <EmailConnectCta content={cleanedContent} />
                     )}
-                    {message.role === 'assistant' && !isStreaming && (message.stats || latencyMs != null || message.created_at) && (
-                        <div className="msg-stats" aria-label={t('msg.about')}>
-                            {message.created_at && (
-                                <span className="msg-stats-ts" title={formatFullTimestamp(message.created_at, t)}>
-                                    {formatShortTimestamp(message.created_at, t)}
-                                </span>
+                    {message.role === 'assistant' && !isStreaming && (
+                        <TurnChanges key={message.session_id + ':' + message.id}
+                            sessionId={message.session_id} messageId={message.id} files={writtenFiles}>
+                            {(message.stats || latencyMs != null || message.created_at) && (
+                                <div className="msg-stats" aria-label={t('msg.about')}>
+                                    {message.created_at && (
+                                        <span className="msg-stats-ts" title={formatFullTimestamp(message.created_at, t)}>
+                                            {formatShortTimestamp(message.created_at, t)}
+                                        </span>
+                                    )}
+                                    {message.stats?.retried && message.stats.model && (
+                                        <span title={t('msg.retriedWithTitle', { model: message.stats.model })}>{displayModelName(message.stats.model)}</span>
+                                    )}
+                                    {!message.stats?.retried && message.stats?.route?.model && (
+                                        <span className="msg-stats-route" title={t('msg.route', { reason: message.stats.route.reason ?? '' })}>
+                                            {displayModelName(message.stats.route.model)}
+                                        </span>
+                                    )}
+                                    <AnswerStats latencyMs={latencyMs} stats={message.stats} ended={turnEnding(message.content, stopState, isError || Boolean(endedBy))} />
+                                </div>
                             )}
-                            {message.stats?.retried && message.stats.model && (
-                                <span title={t('msg.retriedWithTitle', { model: message.stats.model })}>{displayModelName(message.stats.model)}</span>
+                            {message.stats?.route?.degraded && message.stats.route.notice && (
+                                <div className="msg-route-notice" role="status">{message.stats.route.notice}</div>
                             )}
-                            {!message.stats?.retried && message.stats?.route?.model && (
-                                <span className="msg-stats-route" title={t('msg.route', { reason: message.stats.route.reason ?? '' })}>
-                                    {displayModelName(message.stats.route.model)}
-                                </span>
-                            )}
-                            <AnswerStats latencyMs={latencyMs} stats={message.stats} ended={turnEnding(message.content, stopState, isError || Boolean(endedBy))} />
-                        </div>
-                    )}
-                    {message.role === 'assistant' && !isStreaming && message.stats?.route?.degraded && message.stats.route.notice && (
-                        <div className="msg-route-notice" role="status">{message.stats.route.notice}</div>
-                    )}
-                    {message.role === 'assistant' && !isStreaming && message.id > 0 && message.session_id && (
-                        <TurnChanges
-                            sessionId={message.session_id}
-                            messageId={message.id}
-                        />
+                        </TurnChanges>
                     )}
                     {message.role === 'assistant' && <ReadAloudNote messageId={readAloudId} />}
                     {message.role === 'assistant' && <ReadAloudError messageId={readAloudId} />}

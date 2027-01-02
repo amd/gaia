@@ -36,6 +36,8 @@ export interface TurnChanges {
     files: TurnFileChange[];
     untracked: UntrackedWork[];
     incomplete: boolean;
+    /** A server-matched spelling of a path from this answer only. */
+    aliases?: Record<string, string>;
 }
 
 export interface FileDiff {

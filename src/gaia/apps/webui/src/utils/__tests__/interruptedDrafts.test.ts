@@ -4,8 +4,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { editInterrupted, forgetInterrupted, interruptedDrafts, keepInterrupted, updateEditing, type Interrupted } from '../interruptedDrafts';
 import {
-    chatDraftKey, clearSavedDraft, draftKeys, hasUnsavedDrafts, keepDraft, moveNewChatDraft,
-    NEW_CHAT_DRAFT_KEY, readDraft, takeNewChatDraft, updateDraftChoices, watchUnsavedDrafts,
+    chatDraftKey, clearSavedDraft, draftEditTimes, draftKeys, hasUnsavedDrafts, keepDraft, markDraftEdited, moveNewChatDraft,
+    NEW_CHAT_DRAFT_KEY, readDraft, sessionDraftKeys, takeNewChatDraft, updateDraftChoices, watchDraftKeys, watchUnsavedDrafts,
 } from '../savedDraft';
 
 const message: Interrupted = {
@@ -21,6 +21,94 @@ afterEach(() => {
     clearSavedDraft(NEW_CHAT_DRAFT_KEY);
     clearSavedDraft(chatDraftKey('first'));
     localStorage.clear();
+});
+
+describe('drafts used to rank previous chats', () => {
+    it('keeps the session snapshot stable across new-chat edits and tracks moving the draft', () => {
+        const key = chatDraftKey('first');
+        const before = sessionDraftKeys();
+        keepDraft(NEW_CHAT_DRAFT_KEY, 'A new request');
+        expect(draftKeys().has(NEW_CHAT_DRAFT_KEY)).toBe(true);
+        expect(sessionDraftKeys()).toBe(before);
+        expect(before.has(NEW_CHAT_DRAFT_KEY)).toBe(false);
+        keepDraft(key, 'Follow up');
+        const withChat = sessionDraftKeys();
+        expect(withChat).not.toBe(before);
+        expect(withChat.has(key)).toBe(true);
+        clearSavedDraft(NEW_CHAT_DRAFT_KEY);
+        expect(sessionDraftKeys()).toBe(withChat);
+        clearSavedDraft(key);
+        expect(sessionDraftKeys().has(key)).toBe(false);
+    });
+
+    it('shares edit times across home and My work until an edit here or in another window', () => {
+        const key = chatDraftKey('first');
+        const marker = 'gaia:draft-edited:' + key;
+        const stop = watchDraftKeys(vi.fn());
+        try {
+            keepDraft(key, 'Follow up');
+            const read = () => draftEditTimes(sessionDraftKeys()).get(key);
+            expect(read()).toBeUndefined();
+            markDraftEdited(key);
+            const get = vi.spyOn(Storage.prototype, 'getItem');
+            const at = read();
+            expect(at).toBeGreaterThan(0);
+            get.mockClear();
+            keepDraft(NEW_CHAT_DRAFT_KEY, 'Another thought');
+            expect(read()).toBe(at);
+            expect(get).not.toHaveBeenCalledWith(marker);
+            const next = String(Number(at) + 60000);
+            localStorage.setItem(marker, next);
+            window.dispatchEvent(new StorageEvent('storage', { key: marker, oldValue: String(at), newValue: next }));
+            expect(read()).toBe(Number(next));
+            clearSavedDraft(key);
+            expect(read()).toBeUndefined();
+        } finally {
+            stop();
+        }
+    });
+
+    it('drops a visible edit time when the draft becomes private without changing its key', () => {
+        const key = chatDraftKey('first');
+        const changed = vi.fn();
+        const stop = watchDraftKeys(changed);
+        try {
+            keepDraft(key, 'Follow up');
+            markDraftEdited(key);
+            const before = sessionDraftKeys();
+            expect(draftEditTimes(before).has(key)).toBe(true);
+            changed.mockClear();
+            keepDraft(key, 'Follow up', true);
+            expect(changed).toHaveBeenCalledOnce();
+            expect(sessionDraftKeys()).not.toBe(before);
+            expect(draftEditTimes(sessionDraftKeys()).has(key)).toBe(false);
+            keepDraft(key, 'Private revision', true);
+            expect(changed).toHaveBeenCalledOnce();
+        } finally {
+            stop();
+        }
+    });
+
+    it('notices draft creation and removal in another window without repeating a search per edit', () => {
+        const key = chatDraftKey('first');
+        const storage = 'gaia:draft:' + key;
+        const stop = watchDraftKeys(vi.fn());
+        try {
+            expect(sessionDraftKeys().has(key)).toBe(false);
+            localStorage.setItem(storage, 'F');
+            window.dispatchEvent(new StorageEvent('storage', { key: storage, newValue: 'F' }));
+            const snapshot = sessionDraftKeys();
+            expect(snapshot.has(key)).toBe(true);
+            localStorage.setItem(storage, 'Follow up');
+            window.dispatchEvent(new StorageEvent('storage', { key: storage, oldValue: 'F', newValue: 'Follow up' }));
+            expect(sessionDraftKeys()).toBe(snapshot);
+            localStorage.removeItem(storage);
+            window.dispatchEvent(new StorageEvent('storage', { key: storage, oldValue: 'Follow up' }));
+            expect(sessionDraftKeys().has(key)).toBe(false);
+        } finally {
+            stop();
+        }
+    });
 });
 
 describe('telling the desktop app to write a draft to disk', () => {

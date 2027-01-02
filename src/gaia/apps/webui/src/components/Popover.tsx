@@ -45,6 +45,8 @@ export function Popover({ open, onClose, anchor, label, placement = 'above', ali
     const [side, setSide] = useState(placement);
     const [room, setRoom] = useState<number | null>(null);
     const [shift, setShift] = useState(0);
+    const leave = useRef(onClose);
+    useEffect(() => { leave.current = onClose; });
 
     // Flip when the preferred side can't hold the menu, and cap it to the room it has.
     useLayoutEffect(() => {
@@ -102,10 +104,23 @@ export function Popover({ open, onClose, anchor, label, placement = 'above', ali
         }
         window.addEventListener('resize', place);
         // A growing message box or an arriving notice moves the anchor without resizing anything above.
+        const start = anchor.current?.getBoundingClientRect();
+        let seen = !!start && start.bottom > 0 && start.top < window.innerHeight;
         let frame = 0;
         const follow = () => {
             const box = anchor.current?.getBoundingClientRect();
-            if (box && (box.left !== placedAt?.left || box.top !== placedAt?.top)) place();
+            if (box && (box.left !== placedAt?.left || box.top !== placedAt?.top)) {
+                place();
+                // Its button has scrolled away, and the menu would follow it out of sight.
+                const clip = clippingBox(el);
+                const out = box.height > 0 && (box.bottom <= Math.max(0, clip?.top ?? 0)
+                    || box.top >= Math.min(window.innerHeight, clip?.bottom ?? window.innerHeight));
+                if (out && seen) {
+                    if (el.contains(document.activeElement)) anchor.current?.focus({ preventScroll: true });
+                    return leave.current();
+                }
+                seen ||= !out;
+            }
             frame = requestAnimationFrame(follow);
         };
         frame = requestAnimationFrame(follow);

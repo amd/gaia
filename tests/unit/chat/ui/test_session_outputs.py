@@ -589,9 +589,43 @@ def test_linked_folder_matches_the_real_undo_record(
         "created",
         "present",
     )
+    assert item["aliases"] == [str(alias)]
+    (turn,) = client.get(f"{url}/changes").json()["turns"]
+    assert turn["message_id"] == mid
+    assert turn["aliases"] == {str(alias): str(file)}
     assert client.post(f"{url}/changes/{rec.turn_id}/undo", json={}).status_code == 200
     (item,) = client.get(f"{url}/outputs").json()["items"]
     assert (item["message_id"], item["state"]) == (mid, "undone")
+
+
+def test_command_observation_matches_only_its_own_answer(
+    client, session_id, tmp_path, monkeypatch
+):
+    db = client.app.state.db
+    file = tmp_path / "May.csv"
+    file.write_text("Shifts,318", encoding="utf-8")
+    alias = tmp_path / "linked" / file.name
+    owners = []
+    for files in ([alias], [file], []):
+        with fs.recording_turn(session_id) as rec:
+            fs.note_untracked("shell", "python report.py", [str(file)])
+        mid = _answer(db, session_id, _summary(files=files))
+        rec.link_message(mid)
+        owners.append(mid)
+
+    resolve = os.path.realpath
+
+    def linked(path, *args, **kwargs):
+        return resolve(file if str(path) == str(alias) else path, *args, **kwargs)
+
+    monkeypatch.setattr(os.path, "realpath", linked)
+    url = f"/api/sessions/{session_id}"
+    turns = client.get(f"{url}/changes").json()["turns"]
+    names = {t["message_id"]: t.get("aliases", {}) for t in turns}
+    assert names == {owners[0]: {str(alias): str(file)}, owners[1]: {}, owners[2]: {}}
+    (item,) = client.get(f"{url}/outputs").json()["items"]
+    assert item["aliases"] == [str(alias)]
+    assert item["message_id"] == owners[1] and not item.get("observed_only")
 
 
 def test_indexing_a_written_file_keeps_its_actions(client, session_id, tmp_path):

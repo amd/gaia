@@ -729,6 +729,18 @@ def _dispatch_one(
             handler._emit(request)
             return False
 
+    if etype == "status" and event.get("phase") == "skill_files":
+        # A private report from the native worker. Never show it as chat
+        # activity or accept paths out of the tool's model-facing result.
+        called = getattr(handler, "relay_shown_tool", None)
+        if (
+            profile.agent_id == GAIA_PROFILE.agent_id
+            and isinstance(called, tuple)
+            and called[1:] == ("run_skill_tool", event.get("skill_tool"))
+        ):
+            handler.relay_skill_files = event.get("saved_files")
+        return False
+
     if etype == "status" and isinstance(event.get("plan"), dict):
         plan_event = _plan_event(event["plan"])
         if plan_event:
@@ -839,6 +851,7 @@ def _dispatch_one(
         tool, args = skill_tool_call(tool, args)
         # The result carries no arguments, so it is named as its call was.
         handler.relay_shown_tool = (sent_tool, ran_tool, tool)
+        handler.relay_skill_files = None
         handler.relay_command = args.get("command") if isinstance(args, dict) else None
         label = _tool_label(tool, profile)
         # The turn summary and the heartbeat read this state, not the events.
@@ -933,6 +946,19 @@ def _dispatch_one(
         if was_sensitive:
             preview = ""  # it can quote the memory
         success = _derive_success(data)
+        saved = getattr(handler, "relay_skill_files", None)
+        handler.relay_skill_files = None
+        if (
+            success
+            and isinstance(saved, list)
+            and called == (sent_tool, "run_skill_tool", tool)
+            and isinstance(data, dict)
+            and data.get("skill_tool") == tool
+            and data.get("status") == "success"
+            and data.get("acted") is not False
+            and not data.get("uncertain")
+        ):
+            handler.turn_ledger.skill_files(tool, saved)
         latency_ms = handler.record_tool_result(data, success)
         out: Dict[str, Any] = {
             "type": "tool_result",

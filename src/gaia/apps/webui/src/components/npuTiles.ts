@@ -251,8 +251,14 @@ export class TileField {
                     if (k > 0) target = Math.max(target, k * w.strength * grain);
                 }
                 for (const q of this.ripples) {
-                    const dx = x - q.x, dy = y - q.y, d = Math.hypot(dx, dy) || 1;
-                    if (Math.abs(d - q.r) > RIPPLE_BAND + 0.11 * q.r) continue;
+                    // The two sine terms stretch the ring by at most 11%.
+                    // Reject distant dots before measuring each overlapping keystroke.
+                    const dx = x - q.x, dy = y - q.y;
+                    const band = RIPPLE_BAND + 0.11 * q.r;
+                    const outer = q.r + band;
+                    if (dx * dx + dy * dy > outer * outer) continue;
+                    const d = Math.hypot(dx, dy) || 1;
+                    if (Math.abs(d - q.r) > band) continue;
                     const a = Math.atan2(dy, dx);
                     const ring = q.r * (1 + 0.07 * Math.sin(5 * a + q.phase) + 0.04 * Math.sin(9 * a - q.phase * 2));
                     const k = 1 - Math.abs(d - ring) / RIPPLE_BAND;

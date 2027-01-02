@@ -1,7 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useCallback, useState } from 'react';
+import { useCallback, useState, type ReactNode } from 'react';
 import { AlertTriangle, FileDiff as FileDiffIcon, Info, Undo2 } from 'lucide-react';
 import * as api from '../services/api';
 import { useTurnChanges } from '../hooks/useTurnChanges';
@@ -10,6 +10,7 @@ import { useT } from '../i18n/useT';
 import { keptCopiesNote } from '../utils/keptCopies';
 import { announceUndo } from '../utils/undoEvents';
 import { groupUntracked, untrackedChip, untrackedWarning } from '../utils/untrackedWork';
+import { SavedFiles } from '../workspace/SavedFiles';
 import { ChangesReview } from './ChangesReview';
 import { QuietNote } from './QuietNote';
 import { UndoVersions } from './UndoVersions';
@@ -22,12 +23,28 @@ type Phase = 'idle' | 'confirm' | 'working' | 'conflict' | 'done';
 interface TurnChangesProps {
     sessionId: string;
     messageId: number;
+    files?: readonly string[];
+    children?: ReactNode;
 }
 
-/** "Undo this turn" and "Review changes" under an answer whose turn changed files. */
-export function TurnChanges({ sessionId, messageId }: TurnChangesProps) {
+/** File cards above the answer stats and Undo below share one change listing. */
+export function TurnChanges({ sessionId, messageId, files, children }: TurnChangesProps) {
+    const changes = useTurnChanges(sessionId, sessionId ? messageId : 0);
+    const turn = changes.turn?.message_id === messageId ? changes.turn : null;
+    return <>
+        {files && (files.length > 0 || turn) && (
+            <SavedFiles session={sessionId} files={files} turn={turn} />
+        )}
+        {children}
+        {messageId > 0 && sessionId && <ChangeActions sessionId={sessionId} changes={changes} />}
+    </>;
+}
+
+function ChangeActions({ sessionId, changes }: {
+    sessionId: string; changes: ReturnType<typeof useTurnChanges>;
+}) {
     const t = useT();
-    const { turn, error: loadError, refresh } = useTurnChanges(sessionId, messageId);
+    const { turn, error: loadError, refresh } = changes;
     // Older sessions may have no snapshot, even when a file was written.
     const unrecorded = !turn || (turn.files.length === 0 && !turn.incomplete);
     const [phase, setPhase] = useState<Phase>('idle');

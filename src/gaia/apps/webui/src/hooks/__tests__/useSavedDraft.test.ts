@@ -4,7 +4,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
 import { useChatDraft, useSavedDraft } from '../useSavedDraft';
-import { chatDraftKey, clearSavedDraft } from '../../utils/savedDraft';
+import { chatDraftKey, clearSavedDraft, draftEditTimes } from '../../utils/savedDraft';
 
 afterEach(() => localStorage.clear());
 
@@ -16,6 +16,40 @@ describe('useSavedDraft', () => {
 
         const again = renderHook(() => useSavedDraft('chat:a'));
         expect(again.result.current[0]).toBe('half a question');
+    });
+
+    it('records a recent chat edit once, never on restore or after going private', () => {
+        const key = chatDraftKey('a');
+        const edits = () => draftEditTimes(new Set([key])).get(key);
+        localStorage.setItem('gaia:draft:' + key, 'stored');
+        const first = renderHook(() => useSavedDraft(key));
+        expect(edits()).toBeUndefined();
+        const time = vi.spyOn(Date, 'now');
+        try {
+            const at = 1790000000000;
+            time.mockReturnValue(at);
+            act(() => first.result.current[1]('today'));
+            expect(edits()).toBe(at);
+            time.mockReturnValue(at + 1000);
+            act(() => first.result.current[1]('today!'));
+            expect(edits()).toBe(at);
+            first.unmount();
+            time.mockReturnValue(at + 86400000);
+            const second = renderHook(({ secret }) => useSavedDraft(key, '', secret), { initialProps: { secret: false } });
+            expect(edits()).toBe(at);
+            act(() => second.result.current[1]('new'));
+            expect(edits()).toBe(at + 86400000);
+            second.rerender({ secret: true });
+            expect(edits()).toBeUndefined();
+            second.rerender({ secret: false });
+            act(() => second.result.current[1]('still private'));
+            expect(edits()).toBeUndefined();
+            act(() => second.result.current[1](''));
+            act(() => second.result.current[1]('public again'));
+            expect(edits()).toBe(at + 86400000);
+            act(() => second.result.current[1](''));
+            expect(edits()).toBeUndefined();
+        } finally { time.mockRestore(); }
     });
 
     it('forgets the draft once it is cleared (sent)', () => {

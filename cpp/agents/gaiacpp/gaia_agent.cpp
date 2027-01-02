@@ -1609,7 +1609,9 @@ void GaiaAgent::registerTools() {
                         {"pane_file", browserPane_ ? json(browserPaneFile()) : json(nullptr)},
                         {"sites", browserPane_ ? browserPane_->allowedOrigins() : std::vector<std::string>{}},
                         {"read_sites", browserPane_ ? browserPane_->readOnlyOrigins() : std::vector<std::string>{}}};
-        }, [this] { return isCancelled(); });
+        }, [this] { return isCancelled(); }, [this](const json& files) {
+            console().printStructuredProgress("skill_files", "", files);
+        });
     }
     registerDataTool(toolRegistry(), ws);
     std::function<std::string()> savedTables;

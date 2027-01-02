@@ -11548,6 +11548,13 @@
     "additionalProperties": true,
     "description": "A chat output or a file seen changing during a command.",
     "properties": {
+      "aliases": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Aliases",
+        "type": "array"
+      },
       "change": {
         "anyOf": [
           {
@@ -19983,6 +19990,13 @@
     "additionalProperties": true,
     "description": "One turn's file changes.",
     "properties": {
+      "aliases": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "title": "Aliases",
+        "type": "object"
+      },
       "files": {
         "items": {
           "$ref": "#/components/schemas/TurnFileChange"
@@ -21504,6 +21518,376 @@
     "title": "WindowVisibility",
     "type": "object"
   },
+  "WorkChatFilter": {
+    "additionalProperties": false,
+    "properties": {
+      "text": {
+        "maxLength": 240,
+        "minLength": 1,
+        "title": "Text",
+        "type": "string"
+      }
+    },
+    "required": [
+      "text"
+    ],
+    "title": "WorkChatFilter",
+    "type": "object"
+  },
+  "WorkChatHits": {
+    "additionalProperties": false,
+    "properties": {
+      "query": {
+        "title": "Query",
+        "type": "string"
+      },
+      "results": {
+        "items": {
+          "$ref": "#/components/schemas/WorkChatMatch"
+        },
+        "title": "Results",
+        "type": "array"
+      },
+      "truncated": {
+        "title": "Truncated",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "query",
+      "results",
+      "truncated"
+    ],
+    "title": "WorkChatHits",
+    "type": "object"
+  },
+  "WorkChatMatch": {
+    "properties": {
+      "field": {
+        "enum": [
+          "title",
+          "message"
+        ],
+        "title": "Field",
+        "type": "string"
+      },
+      "message_id": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Message Id"
+      },
+      "session_id": {
+        "title": "Session Id",
+        "type": "string"
+      },
+      "snippet": {
+        "$ref": "#/components/schemas/SearchSnippet"
+      },
+      "title": {
+        "title": "Title",
+        "type": "string"
+      }
+    },
+    "required": [
+      "session_id",
+      "title",
+      "field",
+      "snippet",
+      "message_id"
+    ],
+    "title": "WorkChatMatch",
+    "type": "object"
+  },
+  "WorkCreation": {
+    "additionalProperties": false,
+    "properties": {
+      "created_at": {
+        "title": "Created At",
+        "type": "string"
+      },
+      "key": {
+        "title": "Key",
+        "type": "string"
+      },
+      "message_id": {
+        "title": "Message Id",
+        "type": "integer"
+      },
+      "path": {
+        "title": "Path",
+        "type": "string"
+      },
+      "session_id": {
+        "title": "Session Id",
+        "type": "string"
+      }
+    },
+    "required": [
+      "session_id",
+      "message_id",
+      "created_at",
+      "path",
+      "key"
+    ],
+    "title": "WorkCreation",
+    "type": "object"
+  },
+  "WorkCreationFilter": {
+    "additionalProperties": false,
+    "properties": {
+      "before": {
+        "anyOf": [
+          {
+            "exclusiveMinimum": 0.0,
+            "maximum": 9.223372036854776e+18,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Before"
+      },
+      "project": {
+        "anyOf": [
+          {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Project"
+      },
+      "text": {
+        "maxLength": 240,
+        "title": "Text",
+        "type": "string"
+      }
+    },
+    "required": [
+      "text",
+      "project",
+      "before"
+    ],
+    "title": "WorkCreationFilter",
+    "type": "object"
+  },
+  "WorkCreations": {
+    "additionalProperties": false,
+    "properties": {
+      "before": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Before"
+      },
+      "items": {
+        "items": {
+          "$ref": "#/components/schemas/WorkCreation"
+        },
+        "title": "Items",
+        "type": "array"
+      },
+      "unreadable": {
+        "title": "Unreadable",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "items",
+      "before",
+      "unreadable"
+    ],
+    "title": "WorkCreations",
+    "type": "object"
+  },
+  "WorkDesk": {
+    "additionalProperties": false,
+    "properties": {
+      "choices": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 40,
+        "title": "Choices",
+        "type": "array"
+      },
+      "dismissed": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 200,
+        "title": "Dismissed",
+        "type": "array"
+      },
+      "mode": {
+        "enum": [
+          "personal",
+          "examples",
+          "hidden"
+        ],
+        "title": "Mode",
+        "type": "string"
+      },
+      "projects": {
+        "items": {
+          "$ref": "#/components/schemas/WorkProject"
+        },
+        "maxItems": 500,
+        "title": "Projects",
+        "type": "array"
+      },
+      "revision": {
+        "minimum": 0.0,
+        "title": "Revision",
+        "type": "integer"
+      },
+      "tasks": {
+        "items": {
+          "$ref": "#/components/schemas/WorkTask"
+        },
+        "maxItems": 5000,
+        "title": "Tasks",
+        "type": "array"
+      },
+      "watches": {
+        "items": {
+          "$ref": "#/components/schemas/WorkWatch"
+        },
+        "maxItems": 500,
+        "title": "Watches",
+        "type": "array"
+      }
+    },
+    "required": [
+      "revision",
+      "mode",
+      "projects",
+      "watches",
+      "dismissed",
+      "choices"
+    ],
+    "title": "WorkDesk",
+    "type": "object"
+  },
+  "WorkExchange": {
+    "additionalProperties": false,
+    "properties": {
+      "created_at": {
+        "title": "Created At",
+        "type": "string"
+      },
+      "excerpt": {
+        "title": "Excerpt",
+        "type": "string"
+      },
+      "message_id": {
+        "title": "Message Id",
+        "type": "integer"
+      },
+      "session_id": {
+        "title": "Session Id",
+        "type": "string"
+      }
+    },
+    "required": [
+      "session_id",
+      "message_id",
+      "created_at",
+      "excerpt"
+    ],
+    "title": "WorkExchange",
+    "type": "object"
+  },
+  "WorkExchangeRequest": {
+    "additionalProperties": false,
+    "properties": {
+      "before": {
+        "anyOf": [
+          {
+            "exclusiveMinimum": 0.0,
+            "maximum": 9.223372036854776e+18,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Before"
+      },
+      "chat": {
+        "anyOf": [
+          {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Chat"
+      },
+      "selected": {
+        "items": {
+          "type": "integer"
+        },
+        "maxItems": 500,
+        "title": "Selected",
+        "type": "array"
+      }
+    },
+    "required": [
+      "chat",
+      "selected",
+      "before"
+    ],
+    "title": "WorkExchangeRequest",
+    "type": "object"
+  },
+  "WorkExchanges": {
+    "additionalProperties": false,
+    "properties": {
+      "before": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Before"
+      },
+      "items": {
+        "items": {
+          "$ref": "#/components/schemas/WorkExchange"
+        },
+        "title": "Items",
+        "type": "array"
+      }
+    },
+    "required": [
+      "items",
+      "before"
+    ],
+    "title": "WorkExchanges",
+    "type": "object"
+  },
   "WorkInProgress": {
     "description": "Work that quitting or unloading the model would cut short.",
     "properties": {
@@ -21532,6 +21916,288 @@
       "indexing"
     ],
     "title": "WorkInProgress",
+    "type": "object"
+  },
+  "WorkLink": {
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "maxLength": 256,
+        "minLength": 1,
+        "title": "Id",
+        "type": "string"
+      },
+      "kind": {
+        "enum": [
+          "chat",
+          "document"
+        ],
+        "title": "Kind",
+        "type": "string"
+      },
+      "message_id": {
+        "anyOf": [
+          {
+            "exclusiveMinimum": 0.0,
+            "maximum": 9.223372036854776e+18,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Message Id"
+      }
+    },
+    "required": [
+      "kind",
+      "id",
+      "message_id"
+    ],
+    "title": "WorkLink",
+    "type": "object"
+  },
+  "WorkProject": {
+    "additionalProperties": false,
+    "properties": {
+      "archived": {
+        "title": "Archived",
+        "type": "boolean"
+      },
+      "id": {
+        "maxLength": 128,
+        "minLength": 1,
+        "title": "Id",
+        "type": "string"
+      },
+      "links": {
+        "items": {
+          "$ref": "#/components/schemas/WorkLink"
+        },
+        "maxItems": 500,
+        "title": "Links",
+        "type": "array"
+      },
+      "name": {
+        "maxLength": 120,
+        "minLength": 1,
+        "pattern": "\\S",
+        "title": "Name",
+        "type": "string"
+      },
+      "next_step": {
+        "maxLength": 500,
+        "title": "Next Step",
+        "type": "string"
+      },
+      "notes": {
+        "maxLength": 8000,
+        "title": "Notes",
+        "type": "string"
+      },
+      "updated": {
+        "minimum": 0.0,
+        "title": "Updated",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "id",
+      "name",
+      "notes",
+      "next_step",
+      "updated",
+      "archived",
+      "links"
+    ],
+    "title": "WorkProject",
+    "type": "object"
+  },
+  "WorkTask": {
+    "additionalProperties": false,
+    "description": "An independently addressable project task. Owner is a local label.\n\nKeep this record free of private workspace state and source links. A future\nproject member needs separate authorization, never a matching display name.\nCalendar days float locally. A timed deadline is one absolute instant.",
+    "properties": {
+      "completed_at": {
+        "anyOf": [
+          {
+            "maximum": 253402300799999.0,
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Completed At"
+      },
+      "created_at": {
+        "maximum": 253402300799999.0,
+        "minimum": 0.0,
+        "title": "Created At",
+        "type": "integer"
+      },
+      "due_at": {
+        "anyOf": [
+          {
+            "maximum": 253402300799999.0,
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Due At"
+      },
+      "due_date": {
+        "anyOf": [
+          {
+            "maxLength": 10,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Due Date"
+      },
+      "id": {
+        "maxLength": 96,
+        "minLength": 1,
+        "pattern": "\\S",
+        "title": "Id",
+        "type": "string"
+      },
+      "notes": {
+        "maxLength": 2000,
+        "title": "Notes",
+        "type": "string"
+      },
+      "owner": {
+        "maxLength": 100,
+        "title": "Owner",
+        "type": "string"
+      },
+      "planned_date": {
+        "anyOf": [
+          {
+            "maxLength": 10,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Planned Date"
+      },
+      "project_id": {
+        "maxLength": 128,
+        "minLength": 1,
+        "title": "Project Id",
+        "type": "string"
+      },
+      "status": {
+        "enum": [
+          "open",
+          "waiting",
+          "done"
+        ],
+        "title": "Status",
+        "type": "string"
+      },
+      "title": {
+        "maxLength": 240,
+        "minLength": 1,
+        "pattern": "\\S",
+        "title": "Title",
+        "type": "string"
+      },
+      "updated": {
+        "maximum": 253402300799999.0,
+        "minimum": 0.0,
+        "title": "Updated",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "id",
+      "project_id",
+      "title",
+      "owner",
+      "notes",
+      "status",
+      "planned_date",
+      "due_date",
+      "due_at",
+      "created_at",
+      "updated",
+      "completed_at"
+    ],
+    "title": "WorkTask",
+    "type": "object"
+  },
+  "WorkWatch": {
+    "additionalProperties": false,
+    "description": "A comparison to make when the app receives its normal updates.",
+    "properties": {
+      "due": {
+        "anyOf": [
+          {
+            "exclusiveMinimum": 0.0,
+            "maximum": 8640000000000000.0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Due"
+      },
+      "id": {
+        "maxLength": 256,
+        "minLength": 1,
+        "title": "Id",
+        "type": "string"
+      },
+      "kind": {
+        "enum": [
+          "chat",
+          "document",
+          "project",
+          "schedule"
+        ],
+        "title": "Kind",
+        "type": "string"
+      },
+      "note": {
+        "maxLength": 300,
+        "title": "Note",
+        "type": "string"
+      },
+      "paused": {
+        "title": "Paused",
+        "type": "boolean"
+      },
+      "seen": {
+        "maxLength": 64000,
+        "title": "Seen",
+        "type": "string"
+      },
+      "shelved": {
+        "title": "Shelved",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "kind",
+      "id",
+      "note",
+      "seen",
+      "due",
+      "paused",
+      "shelved"
+    ],
+    "title": "WorkWatch",
     "type": "object"
   },
   "gaia__ui__routers__setup__DownloadModelRequest": {

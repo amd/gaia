@@ -3,10 +3,13 @@
 
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react';
 import {
-    BarChart3, Bell, Brain, Check, ChevronDown, Clock, EyeOff, FileText, LayoutGrid, MessageSquareText, MoreHorizontal, PanelLeft,
+    BarChart3, Bell, Brain, Check, ChevronDown, Clock, EyeOff, FileText, FolderOpen, LayoutGrid, MessageSquareText, MoreHorizontal, PanelLeft,
     Pencil, Pin, PinOff, Plug, Search, Settings, Smartphone, Sparkles, SquarePen, TabletSmartphone, Trash2, Undo2, X,
 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
+import { useWorkStore } from '../stores/workStore';
+import { useSources, useWorkTime } from '../workspace/useWork';
+import { readyFollowUps } from '../workspace/workModel';
 import { useChatStore } from '../stores/chatStore';
 import { useFeedbackStore } from '../stores/feedbackStore';
 import { canSendFeedback } from '../services/feedbackApi';
@@ -24,7 +27,7 @@ import {
 } from '../utils/sessionGrouping';
 import { formatShortcut } from '../utils/platform';
 import { cleanupAbandonedDraft } from '../utils/sessionCleanup';
-import { NEW_CHAT_DRAFT_KEY, chatDraftKey, draftKeys, watchDraftKeys } from '../utils/savedDraft';
+import { NEW_CHAT_DRAFT_KEY, chatDraftKey, draftKeys, sessionDraftKeys, watchDraftKeys } from '../utils/savedDraft';
 import { CHAT_DELETE_UNDO_MS } from '../utils/undo';
 import { APP_NAME, MAX_SESSION_TITLE_CHARS, MOBILE_MAX_PX } from '../utils/constants';
 import { requestErrorParam, requestErrorText } from '../utils/requestErrors';
@@ -327,6 +330,7 @@ const SessionRow = memo(function SessionRow({ session, active, hasDraft, phone, 
                         <SessionRowMenuItems
                             session={session}
                             variant="popover"
+                            closeForWork={closeMenu}
                             onRename={() => { closeMenu(); startEdit(); }}
                             onChangeIcon={() => { closeMenu(); onChangeIcon(session.id, moreRef.current); }}
                             onPin={() => { closeMenu(); onPin(session.id, !session.pinned, true); }}
@@ -375,13 +379,26 @@ const SessionRow = memo(function SessionRow({ session, active, hasDraft, phone, 
     );
 });
 
+function FollowUpShortcut({ onOpen }: { onOpen: () => void }) {
+    const t = useT();
+    const desk = useWorkStore(s => s.desk);
+    const index = useSources();
+    const now = useWorkTime(desk);
+    const count = useMemo(() => desk && readyFollowUps(desk, index, now), [desk, index, now]);
+    if (!count) return null;
+    const label = t('work.readyReviews', { count });
+    return <button type="button" className="sb-follow" aria-label={label} title={label}
+        onClick={onOpen}>
+        <span key={count} aria-hidden="true">{count}</span>
+    </button>;
+}
+
 export function Sidebar({ chatListState = 'ready', onNewChat, onMobileAccess, tunnelActive }: SidebarProps) {
     // Shown whenever paired devices can reach this PC, so the open port is never a secret.
     const devicesListening = useDeviceStore((s) => s.available === true && s.status?.listening === true);
     const t = useT();
     const sessions = useChatStore((s) => s.sessions);
     const currentSessionId = useChatStore((s) => s.currentSessionId);
-    const drafts = useSyncExternalStore(watchDraftKeys, draftKeys);
     const interrupted = useChatStore((s) => s.unsentDrafts.length > 0);
     const runningSessionIds = useChatStore((s) => s.runningSessionIds);
     const queuedSessionIds = useChatStore((s) => s.queuedSessionIds);
@@ -570,9 +587,11 @@ export function Sidebar({ chatListState = 'ready', onNewChat, onMobileAccess, tu
     }, [updateSessionInList]);
 
     // A reply that lands while you're looking at the chat is already read.
+    const working = useWorkStore((s) => !!s.request);
+    const covered = showMemory || showUsage || working;
     const currentUnread = sessions.find((s) => s.id === currentSessionId)?.unread;
     useEffect(() => {
-        if (!currentSessionId || !currentUnread) return;
+        if (!currentSessionId || !currentUnread || covered) return;
         if (document.hasFocus()) {
             markRead(currentSessionId);
             return;
@@ -580,7 +599,7 @@ export function Sidebar({ chatListState = 'ready', onNewChat, onMobileAccess, tu
         const onFocus = () => markRead(currentSessionId);
         window.addEventListener('focus', onFocus, { once: true });
         return () => window.removeEventListener('focus', onFocus);
-    }, [currentSessionId, currentUnread, markRead]);
+    }, [currentSessionId, currentUnread, covered, markRead]);
 
     // Keep the last moved or restored row visible after its focus effect clears.
     const [revealedId, setRevealedId] = useState<string | null>(null);
@@ -804,7 +823,14 @@ export function Sidebar({ chatListState = 'ready', onNewChat, onMobileAccess, tu
 
     const readingDocs = useChatStore((s) => s.documents.some((d) => isIndexing(d.indexing_status)));
 
+    const watching = useWorkStore(s => s.sessionsReady && !s.problem && !!s.desk?.watches.length);
+    const privateDraft = useChatStore(s => s.draftPrivate);
+    const followUps = watching && !privateDraft && !sessions.find(s => s.id === currentSessionId)?.private;
+    const workOpen = useWorkStore((s) => !!s.request);
+    const workAvailable = useWorkStore((s) => !s.unavailable);
     const everyday = [
+        ...(workAvailable ? [{ key: 'my-work', hue: 'teal', label: t('work.title'), icon: FolderOpen, on: workOpen,
+            onClick: () => { useWorkStore.getState().open(); closeOnMobile(); } }] : []),
         { key: 'documents', hue: 'coral', label: t('sidebar.documents'), icon: FileText, atWork: readingDocs ? t('docs.indexingLabel') : undefined, on: showDocuments, onClick: () => { setShowDocLibrary(true); closeOnMobile(); } },
         { key: 'memory', hue: 'violet', label: t('sidebar.memory'), icon: Brain, on: showMemory, onClick: () => { setShowMemoryDashboard(true); closeOnMobile(); } },
     ];
@@ -817,7 +843,9 @@ export function Sidebar({ chatListState = 'ready', onNewChat, onMobileAccess, tu
     // A selected destination stays visible when its neighbours are folded away.
     const visibleTools = tools.filter((item) => isCollapsed || showTools || item.on);
     const inChat = !everyday.some((item) => item.on) && !tools.some((item) => item.on);
-    const newChatDraft = (!!currentSessionId || !inChat) && (interrupted || drafts.has(NEW_CHAT_DRAFT_KEY));
+    const showNewDraft = !!currentSessionId || !inChat;
+    const drafts = useSyncExternalStore(watchDraftKeys, showNewDraft ? draftKeys : sessionDraftKeys);
+    const newChatDraft = showNewDraft && (interrupted || drafts.has(NEW_CHAT_DRAFT_KEY));
     const navItem = ({ key, hue, label, icon: Icon, atWork, on, onClick }: typeof everyday[number]) => (
         <button
             key={key}
@@ -887,6 +915,7 @@ export function Sidebar({ chatListState = 'ready', onNewChat, onMobileAccess, tu
                         <input
                             ref={searchRef}
                             type="search"
+                            maxLength={200}
                             value={query}
                             onChange={(e) => {
                                 setQuery(e.target.value);
@@ -916,7 +945,15 @@ export function Sidebar({ chatListState = 'ready', onNewChat, onMobileAccess, tu
                     {!isCollapsed && <span className="sb-nav-label">{t('sidebar.newChat')}</span>}
                     {!isCollapsed && newChatDraft && <span className="sb-draft" title={t('row.draft')} aria-hidden="true">{t.bare('row.draft')}</span>}
                 </button>
-                {everyday.map(navItem)}
+                {everyday.map(item => item.key !== 'my-work' ? navItem(item) : (
+                    <div key={item.key} className="sb-work-entry">
+                        {navItem(item)}
+                        {followUps && <FollowUpShortcut onOpen={() => {
+                            useWorkStore.getState().open({ tab: 'watching' });
+                            closeOnMobile();
+                        }} />}
+                    </div>
+                ))}
                 {!isCollapsed && (
                     <button type="button" className="sb-nav-item sb-tools-toggle" aria-expanded={showTools} onClick={(event) => toggleTools(event.currentTarget)}>
                         <LayoutGrid size={18} aria-hidden="true" />

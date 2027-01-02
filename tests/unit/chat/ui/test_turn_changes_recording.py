@@ -9,6 +9,7 @@ message and undoes cleanly.
 """
 
 import asyncio
+import json
 import types
 
 import pytest
@@ -91,7 +92,16 @@ def test_non_streaming_turn_hands_back_its_recording(setup):
 # ── a turn relayed to the agent's sidecar ──────────────────────────────────
 
 
-def _relay_to_a_sidecar_that_edits(monkeypatch, api_version, created, deleted):
+def _relay_to_a_sidecar_that_edits(
+    monkeypatch,
+    api_version,
+    created,
+    deleted,
+    drafts=(),
+    index_only=False,
+    stop=None,
+    lose=None,
+):
     """Relay the chat to a stand-in sidecar that creates one file and deletes
     another, recording them the way the real one does: on its own thread,
     under the turn id the request carries."""
@@ -119,15 +129,84 @@ def _relay_to_a_sidecar_that_edits(monkeypatch, api_version, created, deleted):
                 created.write_bytes(b"new")
                 deleted.unlink()
                 return
-            with fs.recording_turn(session_id, changes_turn_id):
+            with fs.recording_turn(session_id, changes_turn_id) as recorder:
+                for draft in drafts:
+                    fs.before_change(draft, "write_file")
+                    draft.write_bytes(b"working copy")
                 fs.before_change(created, "write_file")
                 created.write_bytes(b"new")
                 fs.before_change(deleted, "delete_file")
                 deleted.unlink()
+            if drafts:
+                # Native file writes arrive before the recorder identifies which
+                # ones were just steps on the way to the finished document.
+                paths = (*drafts, created)
+                for path in () if index_only else paths:
+                    args = {"path": str(path), "content": "new"}
+                    relay._dispatch_one(
+                        handler,
+                        {"type": "tool_call", "tool": "file_write", "args": args},
+                    )
+                    relay._dispatch_one(
+                        handler,
+                        {
+                            "type": "tool_result",
+                            "tool": "file_write",
+                            "data": {
+                                "success": True,
+                                "path": str(path),
+                                "bytes_written": 3,
+                            },
+                        },
+                    )
+                # Both a file tool and a command may leave an indexed draft.
+                indexed = [{"file": str(p), "chunks": 1} for p in paths]
+                if index_only:
+                    # Folder traversal order need not match the order of writes.
+                    indexed.reverse()
+                relay._dispatch_one(
+                    handler,
+                    {
+                        "type": "tool_call",
+                        "tool": "index_document",
+                        "args": {"path": str(created.parent)},
+                    },
+                )
+                relay._dispatch_one(
+                    handler,
+                    {
+                        "type": "tool_result",
+                        "tool": "index_document",
+                        "data": {"status": "success", "indexed": indexed},
+                    },
+                )
+                path = recorder.dir / "manifest.json"
+                manifest = json.loads(path.read_text("utf-8"))
+                temporary = {str(d.resolve()) for d in drafts}
+                for entry in manifest["files"]:
+                    if entry["path"] in temporary:
+                        entry["temporary"] = True
+                path.write_text(json.dumps(manifest), "utf-8")
 
         worker = threading.Thread(target=run)
         worker.start()
         worker.join()
+        if stop is not None:
+            # The agent has acknowledged the writes. Stop closes the relay
+            # before the native recorder has necessarily finished its save.
+            stop(
+                handler,
+                fs.snapshots_root() / session_id / changes_turn_id / "manifest.json",
+            )
+            handler.cancelled.set()
+            handler._emit({"type": "status", "message": "Cancelled."})
+            return
+        if lose is not None:
+            lose(
+                handler,
+                fs.snapshots_root() / session_id / changes_turn_id / "manifest.json",
+            )
+            return
         relay._dispatch_one(handler, {"type": "final", "answer": "done"})
 
     monkeypatch.setattr(relay, "relay_query", sidecar)
@@ -184,6 +263,151 @@ def test_a_relayed_turns_changes_are_listed_under_its_answer(relayed, monkeypatc
 
     fs.restore_turn(session["id"], turn["turn_id"])
     assert not created.exists() and deleted.read_bytes() == b"old"
+
+
+@pytest.mark.parametrize("index_only", [False, True])
+def test_my_work_keeps_the_report_after_many_temporary_writes(
+    relayed, monkeypatch, index_only
+):
+    from gaia.ui.routers.my_work import creations
+
+    db, session, created, deleted = relayed
+    drafts = [created.with_name(f"draft-{i}.md") for i in range(31)]
+    _relay_to_a_sidecar_that_edits(
+        monkeypatch, "2.19", created, deleted, drafts, index_only
+    )
+    answer = _run_relayed_turn(db, session)
+
+    # The workspace can outlive Undo. It must not scan every past chat on open.
+    def no_scan(*args, **kwargs):
+        pytest.fail("Browsing creations must not scan Undo history")
+
+    monkeypatch.setattr(fs, "list_turns", no_scan)
+    summary = answer["turn_summary"]
+    assert [f["path"] for f in summary["files"]] == (
+        [] if index_only else [str(created)]
+    )
+    assert [f["path"] for f in summary["outputs"]] == [str(created)]
+    history = creations(before=None, db=db)
+    assert [item.path for item in history.items] == [str(created)]
+    assert history.items[0].message_id == answer["id"]
+
+
+@pytest.mark.parametrize(
+    "finishes,count,index_only",
+    [(True, 1, False), (False, 1, False), (False, 31, False), (False, 31, True)],
+)
+def test_stop_after_a_write_keeps_the_report_in_creations(
+    relayed, monkeypatch, finishes, count, index_only
+):
+    from gaia.ui.routers.my_work import creations
+
+    db, session, created, deleted = relayed
+    drafts = [created.with_name(f"scratch-{i}.md") for i in range(count)]
+    reads = []
+
+    def stop(handler, path):
+        handler.turn_ledger.tool_started("fetch_page")
+        handler.turn_ledger.tool_args({"url": "https://example.org/sales"})
+        handler.turn_ledger.tool_result({"title": "Sales figures"}, True)
+        if finishes:
+            handler._emit({"type": "chunk", "content": "I saved the report."})
+        final = path.read_bytes()
+        pending = json.loads(final)
+        pending["finished_at"] = None
+        for item in pending["files"]:
+            item.pop("temporary", None)
+        path.write_text(json.dumps(pending), "utf-8")
+        read = fs.temporary_paths_for_turn
+
+        def read_then_finish(*args):
+            reads.append(args)
+            try:
+                return read(*args)
+            finally:
+                # Finish between reads, independently of machine speed.
+                if finishes and len(reads) == 1:
+                    path.write_bytes(final)
+
+        monkeypatch.setattr(fs, "temporary_paths_for_turn", read_then_finish)
+
+    _relay_to_a_sidecar_that_edits(
+        monkeypatch, "2.19", created, deleted, drafts, index_only, stop=stop
+    )
+    answer = _run_relayed_turn(db, session)
+    assert answer["stopped"]
+    assert answer["content"] == ("I saved the report." if finishes else "Cancelled.")
+    summary = answer["turn_summary"]
+    assert "error" not in summary
+    assert "model" in summary and "cost" in summary
+    assert [p["title"] for p in summary["pages"]] == ["Sales figures"]
+    assert 1 < len(reads) <= 5
+    expected = [str(created)]
+    if not finishes:
+        expected.extend(str(p) for p in reversed(drafts[-29:]))
+    assert [item["path"] for item in summary["files"]] == (
+        [] if index_only else expected
+    )
+    assert [item["path"] for item in summary["outputs"]] == expected
+    history = creations(before=None, db=db)
+    assert [item.path for item in history.items] == expected
+    assert all(item.message_id == answer["id"] for item in history.items)
+
+
+@pytest.mark.parametrize("ending", ["agent lost", "no progress"])
+def test_a_turn_that_breaks_after_a_write_keeps_the_report_in_creations(
+    relayed, monkeypatch, ending
+):
+    from gaia.ui.routers.my_work import creations
+
+    db, session, created, deleted = relayed
+    draft = created.with_name("scratch.md")
+    if ending == "no progress":
+        monkeypatch.setattr(helpers, "_STREAM_TIMEOUT_SECONDS", 1)
+
+    def lose(handler, path):
+        # The recorder died with the agent, so its list is never marked finished.
+        pending = json.loads(path.read_bytes())
+        pending["finished_at"] = None
+        for item in pending["files"]:
+            item.pop("temporary", None)
+        path.write_text(json.dumps(pending), "utf-8")
+        if ending == "no progress":
+            assert handler.cancelled.wait(20)
+            return
+        handler._emit(
+            {"type": "agent_error", "content": "The agent quit.", "fatal": True}
+        )
+
+    _relay_to_a_sidecar_that_edits(
+        monkeypatch, "2.19", created, deleted, [draft], lose=lose
+    )
+    answer = _run_relayed_turn(db, session)
+    summary = answer["turn_summary"]
+    assert "error" not in summary
+    assert "model" in summary and "cost" in summary
+    history = creations(before=None, db=db)
+    assert [item.path for item in history.items] == [str(created), str(draft)]
+    assert history.items[0].message_id == answer["id"]
+
+
+def test_unreadable_file_record_warns_without_losing_the_answer(relayed, monkeypatch):
+    db, session, created, deleted = relayed
+    draft = created.with_name("scratch.md")
+    _relay_to_a_sidecar_that_edits(monkeypatch, "2.19", created, deleted, [draft])
+
+    def unreadable(session_id, turn_id):
+        raise fs.SnapshotError("Cannot read the saved file list")
+
+    monkeypatch.setattr(fs, "temporary_paths_for_turn", unreadable)
+    answer = _run_relayed_turn(db, session)
+    assert answer["content"] == "done"
+    summary = answer["turn_summary"]
+    assert "verify which files" in summary["error"]
+    assert summary["files"] == []
+    assert summary["outputs"] == []
+    assert "cost" in summary
+    assert db.creation_history(None)[0] == []
 
 
 def test_an_older_sidecar_is_not_asked_to_record(relayed, monkeypatch):
