@@ -56,6 +56,8 @@ def strip_markdown_links(
     text: str,
     *,
     target_allows_whitespace: bool = True,
+    drop_images: bool = False,
+    allow_empty_link: bool = True,
     on_link: Optional[Callable[[str, str], None]] = None,
 ) -> str:
     """Replace ``[label](target)`` and ``![alt](target)`` with their label.
@@ -64,7 +66,8 @@ def strip_markdown_links(
     unclosed outer bracket like ``[a [b](u)`` resolves to its inner ``[b](u)``.
     A target may still contain ``[``, as an IPv6 URL does. Pass
     ``target_allows_whitespace=False`` for callers that only accept a
-    single-token target, such as chat search.
+    single-token target, such as chat search. *drop_images* removes an image
+    with its alt text, and ``allow_empty_link=False`` leaves ``[](target)`` as is.
 
     *on_link*, when given, is called with each link's label and target as the
     link is found, so a caller that needs the target does not have to scan the
@@ -86,11 +89,15 @@ def strip_markdown_links(
             i += 1
             continue
 
+        # Only a literal ``!`` immediately before ``[`` in the source text
+        # marks an image; a ``!`` emitted as the previous link's label stays.
+        image = i > 0 and text[i - 1] == "!"
         close_bracket = matches[i]
         if (
             close_bracket < 0
             or close_bracket + 1 >= length
             or text[close_bracket + 1] != "("
+            or (close_bracket == i + 1 and not image and not allow_empty_link)
         ):
             out.append(text[i])
             i += 1
@@ -110,14 +117,13 @@ def strip_markdown_links(
                 i += 1
                 continue
 
-        # Only a literal ``!`` immediately before ``[`` in the source text
-        # marks an image; a ``!`` emitted as the previous link's label stays.
-        if i > 0 and text[i - 1] == "!":
+        if image:
             out.pop()
         label = text[i + 1 : close_bracket]
         if on_link is not None:
             on_link(label, text[target_start:close_paren])
-        out.append(label)
+        if not (image and drop_images):
+            out.append(label)
         i = close_paren + 1
 
     return "".join(out)

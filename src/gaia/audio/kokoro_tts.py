@@ -7,6 +7,7 @@ chunking and live playback through the speakers.
 """
 
 import queue
+import re
 import threading
 import time
 
@@ -132,10 +133,11 @@ class KokoroTTS:
             return True
 
         # Sentence-sized requests keep the first audio close to the first text.
+        # The dot in 5.5 or setup.py doesn't end a sentence.
         current_chunk = []
         current_length = 0
         wanted = True
-        for sentence in text.split("."):
+        for sentence in re.split(r"\.(?=\s|$)", text):
             sentence = sentence.strip()
             if not sentence:
                 continue
@@ -318,7 +320,8 @@ class KokoroTTS:
                     buffer += chunk
 
                     # Find complete sentences for immediate processing
-                    sentences = buffer.split(".")
+                    # The dot in 5.5 doesn't end one, and the rest may come next.
+                    sentences = re.split(r"\.(?=\s)", buffer)
                     if len(sentences) > 1:
                         # Process complete sentences immediately
                         text_to_process = ".".join(sentences[:-1]) + "."

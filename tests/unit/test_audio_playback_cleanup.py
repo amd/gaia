@@ -65,6 +65,20 @@ def test_streaming_waits_for_playback_and_closes_stream():
     stream.close.assert_called_once()
 
 
+def test_streaming_keeps_a_number_whole_across_chunks():
+    tts, _ = _tts_and_text()
+    spoken = []
+    tts.generate_speech = lambda text, **_kwargs: spoken.append(text)
+    text_queue = queue.Queue()
+    for chunk in ("It takes 5.", "5 GB. Run it", "__END__"):
+        text_queue.put(chunk)
+
+    with patch("gaia.audio.kokoro_tts.sd"):
+        tts.generate_speech_streaming(text_queue)
+
+    assert spoken == ["It takes 5.5 GB.", "Run it"]
+
+
 def test_stalled_device_times_out_instead_of_hanging():
     tts, text_queue = _tts_and_text()
     tts.PLAYBACK_TIMEOUT_SLACK = 0.05
