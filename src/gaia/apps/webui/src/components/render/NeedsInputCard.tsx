@@ -209,8 +209,8 @@ export function NeedsInputCard({ data, ownField = false, onDraft }: { data: unkn
         );
     }
 
-    return (
-        <div className="render-needs-input render-needs-input--live">
+    const asked = (
+        <>
             <div className="render-needs-input__header">
                 <span className="render-needs-input__badge">{t('question.badge')}</span>
                 {data.sensitive && (
@@ -234,6 +234,10 @@ export function NeedsInputCard({ data, ownField = false, onDraft }: { data: unkn
                     ))}
                 </div>
             )}
+        </>
+    );
+    const answerRow = (
+        <>
             {data.allow_free_text && (data.sensitive || ownField) && (
                 <form
                     className="render-needs-input__free-text"
@@ -282,6 +286,20 @@ export function NeedsInputCard({ data, ownField = false, onDraft }: { data: unkn
             )}
             {state.status === 'error' && (
                 <p className="render-needs-input__error">{state.message}</p>
+            )}
+        </>
+    );
+
+    return (
+        <div className={`render-needs-input render-needs-input--live${ownField ? ' render-needs-input--pinned' : ''}`}>
+            {ownField ? (
+                // The choices scroll; the answer row stays at the card's foot.
+                <>
+                    <div className="render-needs-input__scroll">{asked}</div>
+                    <div className="render-needs-input__foot">{answerRow}</div>
+                </>
+            ) : (
+                <>{asked}{answerRow}</>
             )}
         </div>
     );

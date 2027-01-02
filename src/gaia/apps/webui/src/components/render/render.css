@@ -789,3 +789,21 @@
         transform: translateY(1px);
     }
 }
+
+/* On the voice screen the answer row is pinned and what is above it scrolls, fading where cut. */
+.render-needs-input--pinned {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+}
+.render-needs-input__scroll {
+    min-height: 0;
+    overflow-y: auto;
+    /* Room for the fade, so the last choice reads clearly at the end of the scroll. */
+    padding-block-end: 1.4em;
+    animation: fade-cut-block both;
+    animation-timeline: scroll(self);
+}
+.render-needs-input__foot {
+    flex-shrink: 0;
+}

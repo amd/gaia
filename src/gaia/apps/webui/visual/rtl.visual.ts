@@ -11082,6 +11082,28 @@ for (const [locale, width, height] of [['en', 1280, 800], ['ar', 1280, 800], ['e
     });
 }
 
+for (const [width, height] of [[390, 844], [1280, 600], [320, 568]] as const) {
+    test(`voice mode keeps Send in view under a long question (en, ${width}x${height})`, async ({ page }) => {
+        await page.setViewportSize({ width, height });
+        await openVoiceQuestion(page, 'en', questionStream('en'));
+        const card = page.locator('.voice-screen .render-needs-input');
+        const send = card.locator('.render-needs-input__free-text-submit');
+        await expect(send).toBeInViewport({ ratio: 1 });
+        await expect(card.locator('.render-needs-input__foot')).toBeInViewport({ ratio: 1 });
+        // Only the scroll area may cut anything, and it fades where it does.
+        const cut = await page.locator('.voice-screen .vs-prompt').evaluate((prompt) => {
+            const scroll = prompt.querySelector('.render-needs-input__scroll')!;
+            return {
+                prompt: prompt.scrollHeight - prompt.clientHeight,
+                unfaded: scroll.scrollHeight > scroll.clientHeight + 1 && getComputedStyle(scroll).maskImage === 'none',
+            };
+        });
+        expect(cut.prompt).toBeLessThanOrEqual(1);
+        expect(cut.unfaded).toBe(false);
+        await shot(page, `voice-question-pinned-${width}x${height}`);
+    });
+}
+
 test('voice mode sends what was said during a turn once that turn ends (en)', async ({ page }) => {
     const FIRST = 'Please read the garden list file in my documents folder.';
     const HELD = 'What should I do first?';

@@ -111,6 +111,7 @@
     width: auto;
     max-width: 100%;
     aspect-ratio: 1;
+    transition: flex-basis var(--duration-slow) var(--ease);
 }
 
 /* The state word; while a state is live a highlight in its colour sweeps across it:
@@ -167,13 +168,61 @@
     text-align: start;
 }
 
-/* A long question scrolls here rather than pushing into the state word. */
+/* With a question open, the orb and the last words make room for its card. */
+.voice-screen .vs-main:has(.render-needs-input) {
+    grid-template-rows: auto minmax(90px, 1fr) minmax(0, auto) auto;
+}
+
+.voice-screen.is-phone .vs-main:has(.render-needs-input) {
+    grid-template-rows: auto minmax(90px, 1fr) minmax(0, auto) auto auto;
+}
+
+.vs-main:has(.render-needs-input) .vs-lower {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+}
+
 .vs-prompt:has(.render-needs-input) {
-    display: grid;
-    grid-auto-rows: max-content;
+    display: flex;
+    flex-direction: column;
     gap: 10px;
-    max-height: 38vh;
+    min-height: 0;
     overflow-y: auto;
+}
+
+/* A permission card beside it keeps its full height, and the two scroll together. */
+.vs-prompt:has(.render-needs-input) > * {
+    flex-shrink: 0;
+}
+
+.vs-prompt > .render-needs-input {
+    max-height: 100%;
+}
+
+.vs-prompt:has(.render-needs-input):not(:has(.perm-card)) > .render-needs-input {
+    flex-shrink: 1;
+}
+
+.voice-screen .vs-main:has(.render-needs-input) .vs-viz {
+    flex-basis: 56px;
+}
+
+.voice-screen .vs-main:has(.render-needs-input) .vs-caps {
+    flex-shrink: 0;
+    gap: 0;
+    min-height: 0;
+}
+
+.voice-screen .vs-main:has(.render-needs-input) .vs-you {
+    max-height: 0;
+    min-height: 0;
+    overflow: hidden;
+    opacity: 0;
+}
+
+.voice-screen .vs-main:has(.render-needs-input) .vs-said:empty {
+    min-height: 0;
 }
 
 .vs-note {
@@ -198,6 +247,7 @@
     min-height: 21px;
     color: var(--text-muted);
     font-size: var(--fs-body);
+    transition: opacity var(--duration) var(--ease);
 }
 
 .vs-you.is-partial {
@@ -702,6 +752,20 @@
 
     .vs-spin {
         animation: none;
+    }
+
+    /* The orb changes size at once and fades in; the last words cross-fade. */
+    .vs-viz,
+    .vs-you {
+        transition-property: opacity;
+    }
+
+    .voice-screen .vs-main:has(.render-needs-input) .vs-viz {
+        animation: vs-appear var(--duration) var(--ease);
+    }
+
+    @keyframes vs-appear {
+        from { opacity: 0; }
     }
 }
 

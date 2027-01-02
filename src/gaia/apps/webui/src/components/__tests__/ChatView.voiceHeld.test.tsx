@@ -313,3 +313,15 @@ describe('voice mode: an answer left half-typed on the card', () => {
         expect(box().value).toBe('');
     });
 });
+
+describe('voice mode: the question card layout', () => {
+    it('pins the answer row below what scrolls, on the voice screen only', async () => {
+        useChatStore.setState({ liveQuestions: {}, questionAnswers: {} });
+        await askDuringVoiceTurn();
+        const field = voice().getByRole('textbox', { name: 'Answer GAIA\'s question' });
+        expect(field.closest('.render-needs-input__foot')).not.toBeNull();
+        expect(voice().getByRole('button', { name: 'Garden list' }).closest('.render-needs-input__scroll')).not.toBeNull();
+        act(() => closeVoice());
+        expect(document.querySelector('.render-needs-input__scroll')).toBeNull();
+    });
+});
