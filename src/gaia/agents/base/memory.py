@@ -1139,15 +1139,58 @@ _DECLINE_END = (
     r"(?:\s+(?:of|from|in|to)\s+(?:(?:your|my|the)\s+)?memory)?"
     r"(?=\W*$|\s*[.!?,;:)\n]|\s+(?:and|but|please|thanks|thank|ok|okay|though)\b)"
 )
+#: A noun phrase that names a personal detail.
+_DECLINE_NOUN = (
+    r"(?:(?:any\s+of\s+)?my\s+(?=\w)|(?:that|this|these|those)\s+"
+    r"(?:(?!(?:as|at|because|for|if|in|into|is|on|to|under|until|when|with)\b)"
+    r"[\w'-]+\s+){0,2}?"
+    r"(?:(?:phone|numbers?|address(?:es)?|birthday|salary|ssn|password|passcode|pin)\b"
+    r"|(?:access|alarm|booking|confirmation|door|entry|gate|locker|security|zip)"
+    r"\s+codes?\b))"
+)
 #: The user telling the agent not to keep something: "leave it out",
-#: "don't save that", "do not remember my address". The object must be a
-#: pronoun, except after remember/memorize, so "don't save the file" is file work.
+#: "don't save that", "never save my phone number". Except after
+#: remember/memorize, the object must be a pronoun, "my ..." or a named detail
+#: ("that confirmation number"), so "don't save the file" is file work.
 _DECLINE = re.compile(
     r"\b(?:"
     rf"(?:leave|keep)\s+{_DECLINED_OBJECT}\s+out{_DECLINE_END}"
-    r"|(?:don'?t|do\s+not|no\s+need\s+to)\s+(?:please\s+)?(?:ever\s+)?(?:"
+    r"|(?:don'?t|do\s+not|no\s+need\s+to|never)\s+(?:please\s+)?(?:ever\s+)?(?:"
     rf"(?:save|store|keep|record|log)\s+(?:any\s+of\s+)?{_DECLINED_OBJECT}{_DECLINE_END}"
+    rf"|(?:save|store|keep|record|log)\s+(?P<noun>{_DECLINE_NOUN})"
     rf"|(?:remember|memori[sz]e)\s+(?:{_DECLINED_OBJECT}|my|the|any)\b))",
+    re.IGNORECASE,
+)
+#: Words in a "don't save my ..." clause that make it file work.
+_DECLINE_FILE_WORK = re.compile(
+    r"\b(?:files?|filenames?|folders?|director(?:y|ies)|changes?|edits?|drafts?"
+    r"|documents?|docs?|cop(?:y|ies)|backups?|spreadsheets?|reports?|scripts?|essays?"
+    r"|slides?|presentations?|images?|photos?|pictures?|screenshots?|videos?"
+    r"|recordings?|screen|projects?|branch(?:es)?|repo(?:s|sitory)?|commits?|logs?"
+    r"|outputs?|tabs?|windows?|settings|progress|downloads?|csv|pdf"
+    r"|my\s+(?:code|work)(?=\W*$|\s+(?:as|before|for|in|on|to|until|yet)\b)"
+    r"|(?:source|python)\s+code)\b"
+    r"|\s[\w-]+\.(?:csv|docx?|html|js|json|md|pdf|py|ts|txt|xlsx?|ya?ml)\b",
+    re.IGNORECASE,
+)
+#: "I work late and never keep my phone on" is a habit, not an instruction.
+#: A number in it ("my phone 555-1234") is a detail to leave out, so not a habit.
+_DECLINE_HABIT = re.compile(
+    r"(?:never\b.*\b(?:remember|memori[sz]e)|.*\bkeep)\s+(?:any\s+of\s+)?my\b\D*$",
+    re.IGNORECASE,
+)
+_DECLINE_FIRST_PERSON = re.compile(r"\b(?:i|we)\b[^.!?\n]*$", re.IGNORECASE)
+#: A whole number, so "555-1111" and "555-2222" share nothing.
+_NUMBER = re.compile(r"[0-9][0-9-]*")
+#: Where a clause starts to state a detail of the user's: "my phone is", "I have
+#: asthma". "I work at Contoso" is not one.
+_STATED = re.compile(r"\b(?:my|i\s+(?:have|take|am)|i'(?:ve|m))\b", re.IGNORECASE)
+#: A fact phrased as a rule: "Never store insulin in the freezer".
+_RULE_WORD = re.compile(r"\b(?:never|not|don'?t)\b", re.IGNORECASE)
+#: Such a rule says where or when; "my asthma diagnosis" alone is a detail.
+_RULE_PLACE = re.compile(
+    r"\b(?:in|on|off|at|near|next|outside|under|by|with|without|after|before|for"
+    r"|until|over)\b",
     re.IGNORECASE,
 )
 #: A word before the phrase that makes it a statement, not an instruction:
@@ -1169,6 +1212,11 @@ _DECLINE_CLAUSE_BREAK = re.compile(
 _DECLINE_NOISE_STEMS = frozenset(
     {"reme", "memo", "save", "stor", "keep", "reco", "leav", "out", "plea", "actu"}
 )
+#: Stems that may belong to the request or to the detail ("I keep a log"), so they
+#: count only when the decline names nothing else.
+_DECLINE_WEAK_STEMS = frozenset(
+    "neve don' dont log ever need thos thes exac anyw".split()
+)
 
 
 def _detail_stems(text: str) -> set:
@@ -1176,11 +1224,71 @@ def _detail_stems(text: str) -> set:
     return content_stems(text) - _DECLINE_NOISE_STEMS
 
 
+def _restates_rule(content: str, clause: str) -> bool:
+    """Whether *content* only repeats the "never ... my ..." of *clause*.
+
+    "Never store insulin in the freezer" is a rule the user may want kept: *clause*
+    says store or keep, and where or when other than in memory. *content* may hold
+    no number and, after its "never", only words the decline names.
+    """
+    content = _normalised(content)
+    said = _RULE_WORD.search(content)
+    decline = _DECLINE.search(clause)
+    if not said or not decline or re.search(r"\d", content):
+        return False
+    if not re.search(r"store|keep", decline.group(), re.IGNORECASE):
+        return False
+    name_at = decline.start("noun") if decline.group("noun") else decline.end()
+    named = clause[name_at:]
+    if not _RULE_PLACE.search(named) or "memory" in named.lower():
+        return False
+    rule = _detail_stems(content[said.end() :])
+    return (
+        bool(rule)
+        and rule <= _detail_stems(named)
+        and _detail_stems(content[: said.start()]) <= _detail_stems(clause)
+    )
+
+
+def _stating_clauses(
+    part: str, clauses: List[Tuple[int, int]], index: int, name_at: int
+) -> List[Tuple[int, int]]:
+    """The other *clauses* that state the detail named at *name_at* in clause *index*.
+
+    Those sharing a number with the rest of its sentence and, unless that states the
+    value ("my home phone 555-2222"), those whose "my ..." or "I have ..." shares the
+    most words with the name, leaving out whose it is ("my sister's phone").
+    """
+    start, end = clauses[index]
+    last = re.search(r"[.!?](?=\s|$)|\n", part[end:])
+    stop = end + last.start() if last else len(part)
+    numbers = set(_NUMBER.findall(part[start:stop]))
+    name = part[name_at:end]
+    named = _detail_stems(re.sub(r"\S+'s\b", " ", name))
+    others = clauses[:index] + clauses[index + 1 :]
+    found = [(s, e) for s, e in others if numbers & set(_NUMBER.findall(part[s:e]))]
+    # "my salary for 2026" ends in a date, not in the salary.
+    if any(
+        re.search(r"[0-9]\W*$", text) and not _RULE_PLACE.search(text)
+        for text in (name, part[name_at:stop])
+    ):
+        return found
+    stated = [_STATED.search(part, s, e) for s, e in others]
+    shared = [
+        len(named & _detail_stems(part[m.end() : e])) if m else 0
+        for m, (_, e) in zip(stated, others)
+    ]
+    most = max(shared, default=0)
+    return found + [c for c, n in zip(others, shared) if most and n == most]
+
+
 def _declined_spans(part: str, strict: bool = True) -> List[Tuple[int, int]]:
     """Where in *part* sits a detail the user said to leave out of memory.
 
     One (start, end) per decline: its own clause, or, when that clause holds
     nothing but the decline ("…555-1234, but don't keep it"), the clause before.
+    A decline that names its detail ("don't save my phone number") also takes the
+    other clauses that state it ("My phone is 555-1234").
     *strict* also drops a phrase after a word that may be its subject, for the
     checks that refuse a save; the looser read only stops asking for one.
     """
@@ -1201,6 +1309,16 @@ def _declined_spans(part: str, strict: bool = True) -> List[Tuple[int, int]]:
             continue
         index = next(i for i, (s, e) in enumerate(clauses) if s <= decline.start() <= e)
         start, end = clauses[index]
+        noun = decline.group("noun") or ""
+        if noun and _DECLINE_FILE_WORK.search(part[decline.start("noun") : end]):
+            continue
+        if _DECLINE_HABIT.match(
+            part[decline.start() : end]
+        ) and _DECLINE_FIRST_PERSON.search(part[: decline.start()]):
+            continue
+        name_at = decline.start("noun") if noun else decline.end()
+        if _detail_stems(part[name_at:end]):
+            spans.extend(_stating_clauses(part, clauses, index, name_at))
         own = part[start : decline.start()] + part[decline.end() : end]
         while not _detail_stems(own) and index > 0:
             index -= 1
@@ -1227,6 +1345,8 @@ def _user_declined(content: str, user_text: str) -> bool:
         return False
     for part in _own_words(_normalised(user_text or "")):
         spans = _declined_spans(part)
+        if any(_restates_rule(content, part[s:e]) for s, e in spans):
+            continue
         kept_stems = _detail_stems(
             "".join(
                 " " if any(s <= i < e for s, e in spans) else ch
@@ -1235,8 +1355,9 @@ def _user_declined(content: str, user_text: str) -> bool:
         )
         for start, end in spans:
             declined = _detail_stems(part[start:end])
+            strong = declined - _DECLINE_WEAK_STEMS
             # A word the kept facts share ("phone") can't tell the declined one apart.
-            if stems & (declined - kept_stems or declined):
+            if stems & (strong - kept_stems or strong or declined):
                 return True
     return False
 

@@ -2465,22 +2465,142 @@ std::set<std::string> detailStems(const std::string& text) {
     return stems;
 }
 
-// Python's _declined_spans: where in `part` sits a detail the user said to leave out of memory.
-// One range per decline: its own clause, or the clause before when its own holds nothing else.
-std::vector<std::pair<size_t, size_t>> declinedSpans(const std::string& part) {
-    static const std::regex clauseBreak(R"([.!?]+(?=\s|$)|[;,\n]+|\b(?:and|but)\b)", std::regex::icase);
-    // The object is a pronoun, except after remember/memorize, so "don't save the file" is file work.
+// Python's _DECLINE. Except after remember/memorize, the object is a pronoun, "my ..." or a named
+// detail, so "don't save the file" is file work. Group 1 is set for the last two.
+const std::regex& declinePattern() {
     static const std::regex decline = [] {
         const std::string object = R"((?:it|that|this|them|those|these|that\s+one))";
         const std::string finish =
             R"((?:\s+(?:of|from|in|to)\s+(?:(?:your|my|the)\s+)?memory)?)"
             R"((?=\W*$|\s*[.!?,;:)\n]|\s+(?:and|but|please|thanks|thank|ok|okay|though)\b))";
+        const std::string noun =
+            R"((?:(?:any\s+of\s+)?my\s+(?=\w)|(?:that|this|these|those)\s+)"
+            R"((?:(?!(?:as|at|because|for|if|in|into|is|on|to|under|until|when|with)\b)[\w'-]+\s+){0,2}?)"
+            R"((?:(?:phone|numbers?|address(?:es)?|birthday|salary|ssn|password|passcode|pin)\b)"
+            R"(|(?:access|alarm|booking|confirmation|door|entry|gate|locker|security|zip)\s+codes?\b)))";
         return std::regex(R"(\b(?:(?:leave|keep)\s+)" + object + R"(\s+out)" + finish +
-                              R"(|(?:don'?t|do\s+not|no\s+need\s+to)\s+(?:please\s+)?(?:ever\s+)?(?:)"
+                              R"(|(?:don'?t|do\s+not|no\s+need\s+to|never)\s+(?:please\s+)?(?:ever\s+)?(?:)"
                               R"((?:save|store|keep|record|log)\s+(?:any\s+of\s+)?)" + object + finish +
+                              R"(|(?:save|store|keep|record|log)\s+()" + noun + R"())" +
                               R"(|(?:remember|memori[sz]e)\s+(?:)" + object + R"(|my|the|any)\b)))",
                           std::regex::icase);
     }();
+    return decline;
+}
+
+// Python's _RULE_PLACE: words that say where or when.
+bool saysWhereOrWhen(const std::string& text) {
+    static const std::regex place(
+        R"(\b(?:in|on|off|at|near|next|outside|under|by|with|without|after|before|for|until|over)\b)",
+        std::regex::icase);
+    return std::regex_search(text, place);
+}
+
+// Python's _restates_rule: `fact` only repeats the "never ... my ..." of `clause`, as in "Never
+// store insulin in the freezer". The clause says store or keep, and where or when other than in
+// memory. The fact holds no number and, after its "never", only words the decline names.
+bool restatesRule(const std::string& fact, const std::string& clause) {
+    static const std::regex ruleWord(R"(\b(?:never|not|don'?t)\b)", std::regex::icase);
+    const std::string content = straightApostrophes(fact);
+    std::smatch said, decline;
+    if (content.find_first_of("0123456789") != std::string::npos) return false;
+    if (!std::regex_search(content, said, ruleWord)) return false;
+    if (!std::regex_search(clause, decline, declinePattern())) return false;
+    const std::string verb = gaia::detail::lowerAscii(decline.str());
+    if (verb.find("store") == std::string::npos && verb.find("keep") == std::string::npos) return false;
+    const auto within = [](const std::set<std::string>& words, const std::set<std::string>& all) {
+        return std::includes(all.begin(), all.end(), words.begin(), words.end());
+    };
+    const size_t nameAt = static_cast<size_t>(
+        decline[1].matched ? decline.position(1) : decline.position() + decline.length());
+    const std::string named = clause.substr(nameAt);
+    if (!saysWhereOrWhen(named)) return false;
+    if (gaia::detail::lowerAscii(named).find("memory") != std::string::npos) return false;
+    const std::set<std::string> rule = detailStems(said.suffix().str());
+    return !rule.empty() && within(rule, detailStems(named)) &&
+           within(detailStems(said.prefix().str()), detailStems(clause));
+}
+
+// Python's _NUMBER: whole numbers, so "555-1111" and "555-2222" share nothing.
+std::set<std::string> numbersIn(const std::string& text) {
+    static const char* const kDigits = "0123456789";
+    std::set<std::string> found;
+    for (size_t from = 0; (from = text.find_first_of(kDigits, from)) != std::string::npos;) {
+        const size_t to = (std::min)(text.find_first_not_of("0123456789-", from), text.size());
+        found.insert(text.substr(from, to - from));
+        from = to;
+    }
+    return found;
+}
+
+// Python's _stating_clauses: the other clauses that state the detail named at `nameAt` in clause
+// `index`. Those sharing a number with the rest of its sentence and, unless that states the value
+// ("my home phone 555-2222"), those whose "my ..." or "I have ..." shares the most words with the
+// name, leaving out whose it is ("my sister's phone").
+std::vector<std::pair<size_t, size_t>> statingClauses(const std::string& part,
+                                                      const std::vector<std::pair<size_t, size_t>>& clauses,
+                                                      size_t index, size_t nameAt) {
+    static const std::regex sentenceEnd(R"([.!?](?=\s|$)|\n)");
+    static const std::regex owner(R"(\S+'s\b)");
+    static const std::regex says(R"(\b(?:my|i\s+(?:have|take|am)|i'(?:ve|m))\b)", std::regex::icase);
+    static const std::regex lastNumber(R"([0-9]\W*$)");
+    const size_t start = clauses[index].first, end = clauses[index].second;
+    const std::string after = part.substr(end);
+    std::smatch m;
+    const size_t stop =
+        std::regex_search(after, m, sentenceEnd) ? end + static_cast<size_t>(m.position()) : part.size();
+    const std::set<std::string> numbers = numbersIn(part.substr(start, stop - start));
+    const std::string name = part.substr(nameAt, end - nameAt);
+    const std::set<std::string> named = detailStems(std::regex_replace(name, owner, " "));
+    // "my salary for 2026" ends in a date, not in the salary.
+    const auto endsInValue = [](const std::string& text) {
+        return std::regex_search(text, lastNumber) && !saysWhereOrWhen(text);
+    };
+    const bool hasValue = endsInValue(name) || endsInValue(part.substr(nameAt, stop - nameAt));
+    size_t most = 0;
+    std::vector<std::pair<size_t, size_t>> found, stated;
+    for (size_t i = 0; i < clauses.size(); ++i) {
+        if (i == index) continue;
+        const std::string clause = part.substr(clauses[i].first, clauses[i].second - clauses[i].first);
+        const std::set<std::string> held = numbersIn(clause);
+        if (std::any_of(held.begin(), held.end(), [&](const std::string& n) { return numbers.count(n) > 0; })) {
+            found.push_back(clauses[i]);
+        }
+        if (hasValue || !std::regex_search(clause, m, says)) continue;
+        size_t shared = 0;
+        for (const auto& w : detailStems(m.suffix().str())) shared += named.count(w);
+        if (shared > most) {
+            most = shared;
+            stated.clear();
+        }
+        if (shared && shared == most) stated.push_back(clauses[i]);
+    }
+    found.insert(found.end(), stated.begin(), stated.end());
+    return found;
+}
+
+// Python's _declined_spans: where in `part` sits a detail the user said to leave out of memory.
+// One range per decline: its own clause, or the clause before when its own holds nothing else.
+// A decline that names its detail ("don't save my phone number") also takes the other clauses
+// that state it ("My phone is 555-1234").
+std::vector<std::pair<size_t, size_t>> declinedSpans(const std::string& part) {
+    static const std::regex clauseBreak(R"([.!?]+(?=\s|$)|[;,\n]+|\b(?:and|but)\b)", std::regex::icase);
+    // Python's _DECLINE_FILE_WORK: words in a "don't save my ..." clause that make it file work.
+    static const std::regex fileWork(
+        R"(\b(?:files?|filenames?|folders?|director(?:y|ies)|changes?|edits?|drafts?)"
+        R"(|documents?|docs?|cop(?:y|ies)|backups?|spreadsheets?|reports?|scripts?|essays?)"
+        R"(|slides?|presentations?|images?|photos?|pictures?|screenshots?|videos?)"
+        R"(|recordings?|screen|projects?|branch(?:es)?|repo(?:s|sitory)?|commits?|logs?)"
+        R"(|outputs?|tabs?|windows?|settings|progress|downloads?|csv|pdf)"
+        R"(|my\s+(?:code|work)(?=\W*$|\s+(?:as|before|for|in|on|to|until|yet)\b))"
+        R"(|(?:source|python)\s+code)\b)"
+        R"(|\s[\w-]+\.(?:csv|docx?|html|js|json|md|pdf|py|ts|txt|xlsx?|ya?ml)\b)",
+        std::regex::icase);
+    // "I work late and never keep my phone on" is a habit, not an instruction.
+    // A number in it ("my phone 555-1234") is a detail to leave out, so not a habit.
+    static const std::regex habit(
+        R"(^(?:never\b.*\b(?:remember|memori[sz]e)|.*\bkeep)\s+(?:any\s+of\s+)?my\b\D*$)", std::regex::icase);
+    static const std::regex firstPerson(R"(\b(?:i|we)\b)", std::regex::icase);
     // A word before the phrase that makes it a statement: "I don't save it", "you can leave it out".
     static const std::set<std::string> subjects = {"i", "you", "we", "they", "he", "she", "it", "who", "which",
                                                    "to", "will", "would", "could", "can", "should", "might",
@@ -2496,7 +2616,7 @@ std::vector<std::pair<size_t, size_t>> declinedSpans(const std::string& part) {
     clauses.emplace_back(from, part.size());
 
     std::vector<std::pair<size_t, size_t>> spans;
-    for (auto d = std::sregex_iterator(part.begin(), part.end(), decline); d != std::sregex_iterator(); ++d) {
+    for (auto d = std::sregex_iterator(part.begin(), part.end(), declinePattern()); d != std::sregex_iterator(); ++d) {
         const size_t at = static_cast<size_t>(d->position()), stop = at + static_cast<size_t>(d->length());
         size_t wordEnd = at;
         while (wordEnd > 0 && std::isspace(static_cast<unsigned char>(part[wordEnd - 1]))) --wordEnd;
@@ -2521,6 +2641,20 @@ std::vector<std::pair<size_t, size_t>> declinedSpans(const std::string& part) {
         while (index < clauses.size() && !(clauses[index].first <= at && at <= clauses[index].second)) ++index;
         if (index == clauses.size()) continue;
         size_t start = clauses[index].first, end = clauses[index].second;
+        if ((*d)[1].matched) {
+            const size_t object = static_cast<size_t>(d->position(1));
+            if (std::regex_search(part.substr(object, end - object), fileWork)) continue;
+        }
+        if (std::regex_search(part.substr(at, end - at), habit)) {
+            const size_t stopMark = at ? part.find_last_of(".!?\n", at - 1) : std::string::npos;
+            const size_t sentence = stopMark == std::string::npos ? 0 : stopMark + 1;
+            if (std::regex_search(part.substr(sentence, at - sentence), firstPerson)) continue;
+        }
+        const size_t nameAt = (*d)[1].matched ? static_cast<size_t>(d->position(1)) : stop;
+        if (nameAt < end && !detailStems(part.substr(nameAt, end - nameAt)).empty()) {
+            const auto stated = statingClauses(part, clauses, index, nameAt);
+            spans.insert(spans.end(), stated.begin(), stated.end());
+        }
         std::string own = part.substr(start, at - start) + (stop < end ? part.substr(stop, end - stop) : "");
         while (detailStems(own).empty() && index > 0) {
             --index;
@@ -2647,10 +2781,18 @@ bool MemoryStore::asksForSensitive(const std::string& userText) {
 }
 
 bool MemoryStore::userDeclined(const std::string& fact, const std::string& userText) {
+    // Python's _DECLINE_WEAK_STEMS: request words that may also be the detail ("I keep a log").
+    static const std::set<std::string> weak = {"neve", "don'", "dont", "log",  "ever",
+                                               "need", "thos", "thes", "exac", "anyw"};
     const std::set<std::string> stems = detailStems(fact);
     if (stems.empty()) return false;
     for (const std::string& part : ownWords(straightApostrophes(userText))) {
         const auto spans = declinedSpans(part);
+        if (std::any_of(spans.begin(), spans.end(), [&](const auto& s) {
+                return restatesRule(fact, part.substr(s.first, s.second - s.first));
+            })) {
+            continue;
+        }
         std::string kept = part;
         for (const auto& [s, e] : spans) std::fill(kept.begin() + static_cast<std::ptrdiff_t>(s),
                                                    kept.begin() + static_cast<std::ptrdiff_t>(e), ' ');
@@ -2658,11 +2800,13 @@ bool MemoryStore::userDeclined(const std::string& fact, const std::string& userT
         for (const auto& [s, e] : spans) {
             const std::set<std::string> declined = detailStems(part.substr(s, e - s));
             // A word the kept facts share ("phone") can't tell the declined one apart.
-            std::set<std::string> telling;
+            std::set<std::string> strong, telling;
             for (const auto& w : declined) {
+                if (weak.count(w)) continue;
+                strong.insert(w);
                 if (!keptStems.count(w)) telling.insert(w);
             }
-            for (const auto& w : telling.empty() ? declined : telling) {
+            for (const auto& w : !telling.empty() ? telling : !strong.empty() ? strong : declined) {
                 if (stems.count(w)) return true;
             }
         }
