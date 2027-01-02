@@ -2984,6 +2984,25 @@ def _rows_for_model(
 _AUXILIARY_AMOUNTS = {"balance", "balances", "fee", "fees", "interest"}
 _COMPONENTS = {"tax", "taxes", "vat", "discount", "discounts", "unit", "sub"}
 _GROUP_ONLY = {"limit", "limits", "count"}
+_CURRENCY_CODES = ("usd", "eur", "gbp", "jpy", "cad", "aud", "inr", "cny", "chf")
+_CURRENCY_UNITS = {*_CURRENCY_CODES, "pounds", "sterling"}
+_VALUE_TERMS = {"value", "sales", "revenue"}
+_PAYMENT_TERMS = {
+    "debit",
+    "credit",
+    "price",
+    "cost",
+    "payment",
+    "charge",
+    "withdrawal",
+    "deposit",
+    "net",
+    "gross",
+    "amount",
+    "total",
+    "costo",
+    "coste",
+}
 # Some exports put totals for physical quantities beside a line's cost.
 # "Total (Pounds)" can be money. "Weight", "mass" or "lbs" specify weight.
 _QUANTITY_TOTALS = frozenset(
@@ -3009,7 +3028,8 @@ def _header_words(label: str) -> set[str]:
         r"posting|posted|booking|order|trade|purchase|settlement|effective|"
         r"sales?|net|gross|total|debit|credit|unit|grand|sub|amount|tax|vat|discount|"
         r"trans|due|open|unpaid|outstanding|remaining|line|list|ship|shipping|delivery|issue|value|start|end)"
-        r"(dates?|time|amounts?|price|id|number|code|type|method|total|cost|paid|due|tax|vat|discount|"
+        r"(dates?|time|amounts?|price|id|number|code|type|method|ref(?:erence)?|key|"
+        r"total|cost|paid|due|tax|vat|discount|"
         r"hours|items|orders|units|quantity|qty|transactions|sales|miles|pay)\b",
         r"\1 \2",
         label.replace("_", " ").casefold(),
@@ -3017,7 +3037,7 @@ def _header_words(label: str) -> set[str]:
     # Limit currency suffixes to whole headings. A substring such as
     # "cost" in "costume" or "net" in "internet" is not a payment.
     label = re.sub(
-        r"\b(amount|total|price|cost)(usd|eur|gbp|jpy|cad|aud|inr|cny|chf)\b",
+        r"\b(amount|total|price|cost)(" + "|".join(_CURRENCY_CODES) + r")\b",
         r"\1 \2",
         label,
     )
@@ -3040,7 +3060,7 @@ def _header_words(label: str) -> set[str]:
         words & {"total", "totals"}
         and words & _QUANTITY_TOTALS
         and not _has_measure(
-            words, {"price", "amount", "cost", "value", "sales", "revenue", "charge"}
+            words, _VALUE_TERMS | {"price", "amount", "cost", "charge", "payment"}
         )
     ):
         words.add("count")
@@ -3114,24 +3134,10 @@ def _ledger_columns(
         "description",
         "name",
     }
-    money = {
-        "debit",
-        "credit",
-        "price",
-        "cost",
-        "payment",
-        "charge",
-        "withdrawal",
-        "deposit",
-        "net",
-        "gross",
-        "amount",
-        "total",
-        "costo",
-        "coste",
-    }
+    date_terms = ("date", "time", "posted", "period", "month", "year", "quarter")
     for col in columns:
         words = _header_words(col)
+        name = col.casefold()
         label = words & metadata
         if col.rstrip().endswith("#"):
             continue
@@ -3153,17 +3159,24 @@ def _ledger_columns(
         # Keep file order among payment columns. A later Total or Amount
         # need not describe this payment. Retain component columns in case
         # they are the only amounts in the file.
+        # A payment month is a date. A payment per month is an amount.
+        # Keep dates and reporting periods in file order when both exist.
         if words & {"period", "month", "year", "quarter", "time"} and not (
             words & {"total", "totals", "amount", "amounts", "price", "cost", "value"}
+            or ("per" in words and _has_measure(words, _PAYMENT_TERMS))
         ):
-            dates[col] = 2
+            dates[col] = 2 if "time" in words else 1
         elif _outstanding_amount(words):
             # On an invoice the amount due can be the actual payment.
             # A previous balance still outranks tax when it is all we have.
             amounts[col] = 1 if "due" in words else 3
         elif _auxiliary_amount(words):
-            amounts[col] = 5
-        elif _has_measure(words, money):
+            # A course fee can be the purchase. Prefer it to just the tax
+            # or discount, but keep it separate from debits and credits.
+            amounts[col] = (
+                3 if words & {"fee", "fees"} and not _component_amount(words) else 5
+            )
+        elif _has_measure(words, _PAYMENT_TERMS):
             amounts[col] = 4 if _component_amount(words) else 1
         elif "posted" in words:
             dates[col] = 2
@@ -3174,14 +3187,17 @@ def _ledger_columns(
             amounts[col] = 4 if _component_amount(words) else 2
         elif words and words <= {"transaction", "effective", "settlement", "booking"}:
             dates[col] = 4
-        elif any(
-            w.endswith(("date", "dates"))
-            and w.removesuffix("s")
-            not in {"candidate", "update", "mandate", "validate"}
-            for w in words
+        elif (
+            not words
+            & {"candidate", "candidates", "update", "updates", "mandate", "validate"}
+            and any(term in name for term in date_terms)
+            and (
+                name.endswith(date_terms)
+                or not any(term in name for term in _PAYMENT_TERMS)
+            )
         ):
-            # Exports also use unseparated names such as txndate. Prefer
-            # any explicit date or time column over this weaker match.
+            # Joined headings such as fiscalyear count as weak dates.
+            # Keep monthlycost eligible as an amount and paymentmonth as a date.
             dates[col] = 5
         if col not in dates:
             measures[col] = words
@@ -3191,13 +3207,43 @@ def _ledger_columns(
     # not a line amount. Otherwise keep the original payment order.
     has_quantity = any(w & {"qty", "quantity", "units"} for w in measures.values())
     per_item = {"price", "cost", "coste", "costo"} if has_quantity else {"price"}
-    if any(
-        rank == 1
-        and _has_measure(measures[c], {"amount", "total"})
-        and not _outstanding_amount(measures[c])
-        and (has_quantity or c.casefold() in {"amount", "total"})
-        for c, rank in amounts.items()
-    ):
+
+    def line_amount(col: str) -> bool:
+        words = measures[col]
+        if _outstanding_amount(words) or not _has_measure(words, {"amount", "total"}):
+            return False
+        if col.casefold() in {"amount", "total"}:
+            return True
+        if not has_quantity:
+            return False
+        # "Budget Amount" or "Total Budget" is a separate figure. Require
+        # evidence of a line total or a payment before demoting a unit cost.
+        if words & {"line", "transaction", "grand", "order", "totale"}:
+            return True
+        # A second money term (for example "Total Package Amounts")
+        # also identifies the total rather than the unit price.
+        if _has_measure(
+            words, (_PAYMENT_TERMS | _VALUE_TERMS) - {"amount", "total"}
+        ) or (_has_measure(words, {"total"}) and _has_measure(words, {"amount"})):
+            return True
+        # Accept "Amount in EUR" and named currencies, but leave
+        # "Amount in kg" and "Budget Amount in EUR" in file order.
+        label = " ".join(col.casefold().split())
+        unit = re.fullmatch(r"(?:amounts?|totals?) in (.+)", label)
+        if unit and unit[1] in _CURRENCY_UNITS | {
+            "british pounds",
+            "pounds sterling",
+            "dollars",
+            "us dollars",
+            "euros",
+            "yen",
+            "rupees",
+        }:
+            return True
+        qualifiers = words - {"amount", "amounts", "total", "totals"}
+        return qualifiers <= _CURRENCY_UNITS or bool(words & {"tax", "taxes", "vat"})
+
+    if any(rank == 1 and line_amount(c) for c, rank in amounts.items()):
         for c, rank in amounts.items():
             if (
                 rank == 1
@@ -3421,11 +3467,18 @@ def analyze_tabular_file(
         column_types[col] = _infer_column_type(col_values, col in decimal_comma)
     result["column_types"] = column_types
     if not amount_cols:
-        amount_cols = [
+        numeric = [
             c
             for c in measures
             if column_types[c] == "numeric" and not measures[c] & _GROUP_ONLY
         ]
+        # Before choosing an arbitrary numeric column, try the original
+        # substring match on joined headings such as retailprice. This
+        # runs after identifiers, dates and counts have been excluded.
+        terms = _PAYMENT_TERMS | _AUXILIARY_AMOUNTS
+        amount_cols = [
+            c for c in numeric if any(t in c.casefold() for t in terms)
+        ] or numeric
     decimal_note = _decimal_note(
         {c: decimal_styles[c] for c in focus_columns if column_types[c] == "numeric"}
     )

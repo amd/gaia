@@ -484,6 +484,10 @@ def test_english_columns_win_over_german_names(header, extra):
         ("Last Updated", "2026-01-30", "Date", "Amount"),
         ("Candidate", "Sky", "Posting Date", "Payment"),
         ("Runtime Hours", "4", "Expense Date", "Cost"),
+        ("Time", "14:30", "Booking Date", "Cost"),
+        ("paymentref", "122", "Date", "Rent"),
+        ("paymentreference", "122", "Date", "Rent"),
+        ("amountkey", "122", "Date", "Rent"),
         ("Internet Plan", "12", "Date", "Amount"),
         ("Payment Method", "card", "Date", "Amount"),
         ("Amount Code", "1220", "Date", "Amount"),
@@ -978,7 +982,120 @@ def test_ledger_preserves_qualified_and_joined_amounts(other, payment):
     assert result["trends_analysis"]["monthly"][0]["total"] == 30
 
 
-@pytest.mark.parametrize("date", ["Reference Date", "Status Date", "REF_DATE"])
+@pytest.mark.parametrize("fee_first", [False, True])
+def test_ledger_ranks_fees_above_tax_in_both_orders(fee_first):
+    headings, a, b = (
+        ("Course Fee;Tax Amount", "100;2", "10;15")
+        if fee_first
+        else ("Tax Amount;Course Fee", "2;100", "15;10")
+    )
+    result = _analyze_text(
+        f"Date;Shop;{headings}\n2026-02-01;A;{a}\n2026-02-02;B;{b}\n",
+        analysis_type="full",
+        group_by="Shop",
+    )
+    assert result["spending_analysis"]["primary_amount_column"] == "Course Fee"
+    assert result["spending_analysis"]["net"] == 110
+    assert result["trends_analysis"]["monthly"][0]["total"] == 110
+    assert result["top_1"]["Shop"] == "A"
+
+
+@pytest.mark.parametrize(
+    "first,second",
+    [
+        ("Month", "Export Date"),
+        ("Period", "Created Date"),
+        ("Year", "Report Date"),
+        ("Created Date", "Period"),
+        ("Export Date", "Month"),
+    ],
+)
+def test_ledger_preserves_date_and_period_order(first, second):
+    result = _analyze_text(
+        f"{first};{second};Amount\n"
+        "2026-02-10;2026-04-01;100\n2026-03-20;2026-02-01;7\n",
+        analysis_type="full",
+        date_range="2026-02",
+    )
+    assert result["date_column"] == first
+    assert result["spending_analysis"]["net"] == 100
+    assert result["trends_analysis"]["monthly"][0]["total"] == 100
+
+
+@pytest.mark.parametrize(
+    "payment",
+    [
+        "retailprice",
+        "laborcost",
+        "totalrevenue",
+        "Total Payment Volume",
+        "Payment per Month",
+        "Payment per Period",
+        "Monthly Payment",
+        "monthlypayment",
+        "monthlycost",
+        "servicecharge",
+    ],
+)
+def test_ledger_recognizes_joined_and_qualified_payments(payment):
+    result = _analyze_text(
+        f"Date;Shop;Payment ID;Guests;{payment}\n"
+        "2026-02-01;A;100;2;100\n2026-02-02;B;900;15;10\n",
+        analysis_type="full",
+        group_by="Shop",
+        date_range="2026-02",
+    )
+    assert result["group_by_sort_column"] == payment
+    assert result["top_1"]["Shop"] == "A"
+    assert result["spending_analysis"]["net"] == 110
+    assert result["trends_analysis"]["monthly"][0]["total"] == 110
+
+
+@pytest.mark.parametrize(
+    "payment,other",
+    [
+        ("Cost", "Budget Amount"),
+        ("Cost", "Total Budget"),
+        ("Cost", "Budget Amount in EUR"),
+        ("Cost", "Amount in Budget"),
+        ("Cost", "Total in Stock"),
+        ("Cost", "Amount in kg"),
+        ("Cost", "Total in Pounds Shipped"),
+        ("Cost", "Amount Budget"),
+        ("Cost", "Planned Amount"),
+        ("Price", "Forecast Amount"),
+        ("Course Fee", "Tax Amount"),
+        ("Course Fee", "Discount Amount"),
+    ],
+)
+def test_ledger_keeps_actual_spending_ahead_of_estimates_and_components(payment, other):
+    result = _analyze_text(
+        f"Date;Shop;Units;{payment};{other}\n"
+        "2026-02-01;A;10;100;2\n2026-02-02;B;1;10;15\n",
+        analysis_type="full",
+        group_by="Shop",
+    )
+    assert result["group_by_sort_column"] == payment
+    assert result["top_1"]["Shop"] == "A"
+    assert result["spending_analysis"]["net"] == 110
+    assert result["trends_analysis"]["monthly"][0]["total"] == 110
+
+
+@pytest.mark.parametrize(
+    "date",
+    [
+        "Reference Date",
+        "Status Date",
+        "REF_DATE",
+        "dateadded",
+        "datepaid",
+        "Date1",
+        "Months",
+        "fiscalyear",
+        "statementmonth",
+        "MonTH",
+    ],
+)
 def test_ledger_date_qualifier_is_not_an_identifier(date):
     result = _analyze_text(
         f"Date ID;{date};Payment No;Payment\n"
@@ -1103,6 +1220,12 @@ def test_ledger_split_uses_exact_amount_even_with_qualified_amounts(other, first
         ("Quantity", "Line Total"),
         ("Units", "Total incl. VAT"),
         ("Qty", "Transaction Amount"),
+        ("Qty", "Grand Total"),
+        ("Qty", "Total Sales"),
+        ("Units", "Total Revenue"),
+        ("Qty", "Total Value"),
+        ("Quantity", "Sales Amount"),
+        ("Qty", "Order Total"),
         ("Qty", "Amount (USD)"),
         ("Qty", "Total Amount"),
         ("Qty", "linetotal"),
@@ -1112,6 +1235,9 @@ def test_ledger_split_uses_exact_amount_even_with_qualified_amounts(other, first
         ("Qty", "Total Weight Charges"),
         ("Qty", "Total (Pounds)"),
         ("Quantity", "Total Pounds Sterling"),
+        ("Qty", "Total in British Pounds"),
+        ("Qty", "Amount in EUR"),
+        ("Units", "Total in US Dollars"),
         ("Qty", "Total Shipped Cost (Pounds)"),
         ("Qty", "Total Volume Costs"),
         ("Units", "Total Distance Prices"),
