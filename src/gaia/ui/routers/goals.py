@@ -9,7 +9,7 @@ import threading
 import time
 from typing import Callable, Dict, List, Optional, get_args
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, field_validator
 
@@ -24,7 +24,7 @@ from gaia.agents.base.goal_store import (
 )
 from gaia.ui.models import WireModel
 
-from ..security import audit_approval
+from ..security import audit_approval, open_to_devices
 
 logger = logging.getLogger(__name__)
 
@@ -358,7 +358,10 @@ def get_pending_approval():
 
 
 @router.get(
-    "/api/goals", response_model=GoalListResponse, response_model_exclude_unset=True
+    "/api/goals",
+    response_model=GoalListResponse,
+    response_model_exclude_unset=True,
+    dependencies=[Depends(open_to_devices)],
 )
 def list_goals(
     status: Optional[str] = None,
@@ -396,6 +399,7 @@ def create_goal(body: GoalCreate):
     "/api/goals/{goal_id}",
     response_model=GoalResponse,
     response_model_exclude_unset=True,
+    dependencies=[Depends(open_to_devices)],
 )
 def get_goal(goal_id: str):
     """Get a single goal with its tasks."""

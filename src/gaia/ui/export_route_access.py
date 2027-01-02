@@ -5,9 +5,10 @@
 A paired phone reaches the device listener, which refuses some routes. The app
 reads the committed ``routeAccess.gen.ts`` to show "change this on your PC"
 instead of a control that can only fail. Classes come from each route's guard
-dependencies (``gaia.ui.security``), and a route with none is ``remote`` only
-when ``gaia.ui.devices.routes.DEVICE_ROUTES`` lists it; the listener refuses
-every other one. A check made inside a handler is not seen.
+dependencies (``gaia.ui.security``): ``remote`` for a route opened with
+``open_to_devices``, and ``not_on_listener`` for a route with neither a guard
+nor that opening, which the listener refuses. A check made inside a handler is
+not seen.
 
 Usage::
 
@@ -25,7 +26,7 @@ import sys
 from pathlib import Path
 from typing import Dict
 
-from gaia.ui.devices.routes import DEVICE_ROUTES, iter_api_routes
+from gaia.ui.devices.routes import iter_api_routes
 
 ARTIFACT_PATH = (
     Path(__file__).resolve().parents[1]
@@ -42,12 +43,16 @@ REGENERATE_HINT = "python -m gaia.ui.export_route_access"
 def _guard_classes():
     from gaia.ui import security
 
-    # In precedence order: a route with two guards takes the first one's class.
+    # In precedence order: a route with two guards takes the first one's class,
+    # and a refusing guard wins, as it does on the device listener.
     return (
         (security.require_local_pc, "pc"),
         (security.refuse_on_device_listener, "not_on_listener"),
+        (security.require_pc_or_allowed_device, "pc_or_device"),
         (security.require_device_listener, "pair"),
+        (security.require_allowed_device, "device"),
         (security.require_device, "device_self"),
+        (security.open_to_devices, "remote"),
     )
 
 
@@ -62,15 +67,11 @@ def build_access() -> Dict[str, str]:
         if not route.path.startswith(("/api/", "/v1/")):
             continue
         calls = {d.call for d in route.dependant.dependencies}
-        guarded = next((name for guard, name in guards if guard in calls), None)
+        cls = next(
+            (name for guard, name in guards if guard in calls), "not_on_listener"
+        )
         for method in route.methods:
-            key = f"{method} {route.path}"
-            if guarded is not None:
-                access[key] = guarded
-            elif key in DEVICE_ROUTES:
-                access[key] = "remote"
-            else:
-                access[key] = "not_on_listener"
+            access[f"{method} {route.path}"] = cls
     return dict(sorted(access.items()))
 
 
@@ -83,9 +84,7 @@ def render(access: Dict[str, str]) -> str:
         f"// Regenerate from the repo root: {REGENERATE_HINT}",
         "",
         "export type RouteAccessClass = "
-        + " | ".join(
-            f"'{c}'" for c in sorted({n for _, n in _guard_classes()} | {"remote"})
-        )
+        + " | ".join(f"'{c}'" for c in sorted({n for _, n in _guard_classes()}))
         + ";",
         "",
         "export const ROUTE_ACCESS: Readonly<Record<string, RouteAccessClass>> = {",

@@ -228,6 +228,9 @@ DEVICE_SCOPE_KEY = "gaia.device"
 #: Set by device auth once it has checked a listener request, so the main
 #: app's own auth can refuse one that skipped it.
 DEVICE_AUTH_SCOPE_KEY = "gaia.device_auth"
+#: Set by device auth to how the device reached the listener: ``home``, or
+#: the kind of the away route that carried it.
+ROUTE_SCOPE_KEY = "gaia.route"
 
 PRINCIPAL_PC = "pc"
 PRINCIPAL_TUNNEL = "tunnel"
@@ -318,10 +321,32 @@ def require_local_pc(request: Request) -> None:
         )
 
 
+def require_pc_or_allowed_device(request: Request) -> None:
+    """The PC, or a paired device the PC allowed; never the tunnel or a pending device."""
+    if not from_local_pc(request) and allowed_device(request) is None:
+        raise HTTPException(
+            status_code=403,
+            detail="Do this on the PC running GAIA or on a paired device the PC "
+            "allowed. It isn't allowed over mobile access or from another computer.",
+        )
+
+
 def require_device_listener(request: Request) -> None:
     """A route that exists only on the device listener: a 404 anywhere else."""
     if not on_device_listener(request):
         raise HTTPException(status_code=404, detail="Not Found")
+
+
+def require_allowed_device(request: Request) -> str:
+    """A paired device the PC allowed, acting on itself; its id."""
+    device = allowed_device(request)
+    if device is None:
+        raise HTTPException(
+            status_code=403,
+            detail="Only a paired device the PC allowed can do this, with its own "
+            "token.",
+        )
+    return device.device_id
 
 
 def require_device(request: Request) -> str:
@@ -346,6 +371,35 @@ def refuse_on_device_listener(request: Request) -> None:
             detail="Do this on the PC running GAIA. It isn't allowed from a "
             "paired device.",
         )
+
+
+def open_to_devices() -> None:
+    """Opens a route to allowed paired devices; it checks nothing itself.
+
+    The device listener refuses a route unless it carries this or a guard in
+    :data:`DEVICE_OPENING_GUARDS`, so a route nobody opened stays on the PC.
+    """
+
+
+#: Guards that let a paired device in. With :func:`open_to_devices`, the only
+#: dependencies that open a route on the device listener.
+DEVICE_OPENING_GUARDS = (
+    require_pc_or_allowed_device,
+    require_allowed_device,
+    require_device,
+)
+
+#: Guards that refuse a paired device; one of them wins over any opening.
+DEVICE_REFUSING_GUARDS = (require_local_pc, refuse_on_device_listener)
+
+
+def opens_to_devices(calls) -> bool:
+    """Whether a route with dependency callables *calls* lets a paired device in."""
+    if any(guard in calls for guard in DEVICE_REFUSING_GUARDS):
+        return False
+    return open_to_devices in calls or any(
+        guard in calls for guard in DEVICE_OPENING_GUARDS
+    )
 
 
 def audit_approval(request: Request, what: str) -> None:

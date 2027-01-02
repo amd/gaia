@@ -120,7 +120,7 @@ describe('ChatScreen', () => {
             Object.assign(client, { [read]: serverError });
             await act(async () => void (await queryClient.invalidateQueries()));
             expect(await screen.findByText(t('mobileApp.chat.refreshFailed'))).toBeTruthy();
-            expect(screen.getByText(/disk is full/)).toBeTruthy();
+            expect(screen.getByText(t('mobileApp.error.httpNoDetail'))).toBeTruthy();
             expect(screen.getByText('Remember the milk')).toBeTruthy();
 
             Object.assign(client, { [read]: works });
@@ -141,7 +141,7 @@ describe('ChatScreen', () => {
             const client = createFakeClient({ sessions: [SESSION], messages: { [CHAT]: [] } });
             Object.assign(client, { getMessages: serverError });
             await mount(client);
-            expect(await screen.findByText(/disk is full/)).toBeTruthy();
+            expect(await screen.findByText(t('mobileApp.error.httpNoDetail'))).toBeTruthy();
             expect(screen.queryByText(t('mobileApp.chat.refreshFailed'))).toBeNull();
         });
     });

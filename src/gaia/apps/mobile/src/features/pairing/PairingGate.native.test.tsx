@@ -9,7 +9,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import type { SystemStatus } from '@/api/client.types';
 import { STATUS_IDLE_POLL_MS } from '@/api/constants';
-import { GaiaNetworkError, GaiaPinMismatchError } from '@/api/errors';
+import { GaiaApiError, GaiaNetworkError, GaiaPinMismatchError } from '@/api/errors';
 import { createFakeClient } from '@/api/fake';
 import { GaiaClientProvider } from '@/data';
 import { shouldRetryQuery } from '@/data/queryRetry';
@@ -19,21 +19,23 @@ import { Text, UIProvider } from '@/ui';
 
 import { PairingGate } from './PairingGate';
 import { setPairingService } from './registry';
-import type { PairedPc, PairingService } from './service';
+import type { PairedPc, PairingService, PcRecheck } from './service';
 
 const describeNative = Platform.OS === 'web' ? describe.skip : describe;
 const t = translator('en');
 const healthy = { lemonade_running: true, context_size_sufficient: true, init_state: 'ready', download_progress: null } as unknown as SystemStatus;
 const office: PairedPc = { id: 'office', name: 'Office PC', connection: { baseUrl: 'https://192.168.1.20:4243', pcId: 'office', pinned: true } };
-const home: PairedPc = { id: 'home', name: 'Home PC', connection: { baseUrl: 'https://192.168.1.30:4243', pcId: 'home', pinned: true } };
 
-type Answer = 'ok' | 'changed' | 'off';
+type Answer = 'ok' | 'changed' | 'off' | 'erroring';
 let answer: Answer;
 let pcs: PairedPc[];
+let recheckAnswer: PcRecheck;
+let failedReads = 0;
+const recheck = jest.fn(async () => recheckAnswer);
 const forget = jest.fn(async (id: string) => {
     pcs = pcs.filter((p) => p.id !== id);
-    if (pcs[0]) useConnectionStore.getState().setConnection(pcs[0].connection);
-    else useConnectionStore.getState().clearConnection();
+    // As the app's service: no other PC is picked for the person.
+    if (useConnectionStore.getState().connection?.pcId === id) useConnectionStore.getState().clearConnection();
 });
 
 async function advance(ms: number) {
@@ -48,6 +50,8 @@ function Client({ children }: { children: ReactNode }) {
         const fake = createFakeClient({ status: healthy });
         fake.getSystemStatus = async () => {
             if (answer === 'ok') return healthy;
+            if (answer === 'off') failedReads += 1;
+            if (answer === 'erroring') throw new GaiaApiError(503, 'Starting up');
             throw answer === 'changed' ? new GaiaPinMismatchError() : new GaiaNetworkError('https://pc', new Error('Connection refused'));
         };
         return fake;
@@ -57,7 +61,7 @@ function Client({ children }: { children: ReactNode }) {
 
 async function open(first: Answer) {
     answer = first;
-    setPairingService({ list: async () => pcs, status: async () => ({ state: 'none' }), forget } as unknown as PairingService);
+    setPairingService({ list: async () => pcs, status: async () => ({ state: 'none' }), forget, recheck } as unknown as PairingService);
     useConnectionStore.setState({ connection: office.connection, restored: true });
     await render(
         <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: shouldRetryQuery } } })}>
@@ -84,7 +88,9 @@ describeNative('PairingGate with a PC connected', () => {
     afterAll(() => jest.useRealTimers());
     beforeEach(() => {
         pcs = [office];
+        recheckAnswer = { state: 'unreachable' };
         forget.mockClear();
+        recheck.mockClear();
     });
     afterEach(async () => {
         await act(async () => useConnectionStore.setState({ connection: null }));
@@ -114,29 +120,156 @@ describeNative('PairingGate with a PC connected', () => {
         expect({ app: appShown(), changed: changedShown() }).toEqual({ app: true, changed: false });
     });
 
-    it('forgets the PC and starts pairing when the person taps Pair again', async () => {
-        await open('changed');
+    const pairAgain = async () => {
         await act(async () => void fireEvent.press(screen.getByRole('button', { name: t('mobileApp.pairing.pinMismatch.action') })));
         await advance(1_000);
-        expect(forget).toHaveBeenCalledWith('office');
+    };
+
+    it('asks the PC first, and starts pairing when it no longer knows this phone', async () => {
+        await open('changed');
+        recheckAnswer = { state: 'unknown' };
+        await pairAgain();
+        expect(recheck).toHaveBeenCalledWith('office', expect.anything());
+        expect(forget).not.toHaveBeenCalled();
         expect(useConnectionStore.getState().connection).toBeNull();
         expect({ app: appShown(), changed: changedShown() }).toEqual({ app: false, changed: false });
     });
 
-    it("doesn't blame the next PC for the last one's certificate while it is still being reached", async () => {
-        pcs = [office, home];
+    it('changes nothing and says so when the PC gives no answer', async () => {
         await open('changed');
-        answer = 'off';
-        await act(async () => void fireEvent.press(screen.getByRole('button', { name: t('mobileApp.pairing.pinMismatch.action') })));
-        expect(useConnectionStore.getState().connection?.pcId).toBe('home');
-        expect({ app: appShown(), changed: changedShown() }).toEqual({ app: true, changed: false });
+        await pairAgain();
+        expect(screen.getByText(t('mobileApp.pairing.again.unreachable', { pc: office.name }))).toBeTruthy();
+        expect(useConnectionStore.getState().connection?.pcId).toBe('office');
+        expect(forget).not.toHaveBeenCalled();
     });
 
-    it('says why when the PC could not be forgotten', async () => {
+    it('says when a different device answered at the PC\'s address, and forgets nothing', async () => {
         await open('changed');
-        forget.mockRejectedValueOnce(new Error('The Keychain is locked.'));
-        await act(async () => void fireEvent.press(screen.getByRole('button', { name: t('mobileApp.pairing.pinMismatch.action') })));
+        recheckAnswer = { state: 'otherDevice' };
+        await pairAgain();
+        expect(screen.getByText(t('mobileApp.pairing.again.otherDevice.title', { pc: office.name }))).toBeTruthy();
+        expect(useConnectionStore.getState().connection?.pcId).toBe('office');
+        expect(forget).not.toHaveBeenCalled();
+    });
+
+    const den: PairedPc = { id: 'den', name: 'Den PC', connection: { baseUrl: 'https://192.168.1.30:4243', pcId: 'den', pinned: true } };
+    const press = async (testID: string) => {
+        // A sheet that is closing still hides the screen behind it from the accessibility tree.
+        await act(async () => void fireEvent.press(screen.getByTestId(testID, { includeHiddenElements: true })));
         await advance(1_000);
-        expect(screen.getByText(/Keychain is locked/)).toBeTruthy();
+    };
+    const reset = async () => {
+        pcs = [office, den];
+        await open('changed');
+        recheckAnswer = { state: 'otherDevice' };
+        await pairAgain();
+    };
+    const welcomeShown = () => screen.queryByText(t('mobileApp.pairing.welcome.title')) !== null;
+
+    it('goes from a reset PC to the pairing screen once Forget is confirmed, leaving other PCs', async () => {
+        await reset();
+        await press('pair-again-forget');
+        expect(screen.getByText(t('mobileApp.pairing.again.forgetConfirmTitle', { pc: office.name }))).toBeTruthy();
+        expect(forget).not.toHaveBeenCalled();
+        await press('pair-again-forget-confirm');
+        expect(forget.mock.calls).toEqual([['office']]);
+        expect(useConnectionStore.getState().connection).toBeNull();
+        expect(welcomeShown()).toBe(true);
+        expect(pcs).toEqual([den]);
+    });
+
+    it('keeps everything when the confirmation is canceled', async () => {
+        await reset();
+        await press('pair-again-forget');
+        await press('pair-again-forget-cancel');
+        expect(forget).not.toHaveBeenCalled();
+        expect(useConnectionStore.getState().connection?.pcId).toBe('office');
+        expect(pcs).toEqual([office, den]);
+    });
+
+    it('says why forgetting failed, and can try again', async () => {
+        forget.mockRejectedValueOnce(new Error('The phone could not save the change.'));
+        await reset();
+        await press('pair-again-forget');
+        await press('pair-again-forget-confirm');
+        expect(screen.getByText(/The phone could not save the change\./)).toBeTruthy();
+        expect(useConnectionStore.getState().connection?.pcId).toBe('office');
+        await press('pair-again-forget');
+        await press('pair-again-forget-confirm');
+        expect(welcomeShown()).toBe(true);
+    });
+
+    it('asks over the old pin again on Try again, and forgets nothing when the PC still knows this phone', async () => {
+        await reset();
+        recheckAnswer = { state: 'known' };
+        answer = 'ok';
+        await press('pair-again');
+        expect(recheck).toHaveBeenCalledTimes(2);
+        expect(appShown()).toBe(true);
+        expect(forget).not.toHaveBeenCalled();
+    });
+
+    it('offers no Forget for a PC that can\'t be reached', async () => {
+        await open('changed');
+        await pairAgain();
+        expect(screen.queryByTestId('pair-again-forget')).toBeNull();
+    });
+
+    const forgetOffered = () => screen.queryByTestId('pair-again-forget', { includeHiddenElements: true }) !== null;
+    const poll = async (next: Answer) => {
+        answer = next;
+        await advance(STATUS_IDLE_POLL_MS + 5_000);
+    };
+
+    it('starts over when the same PC changes its certificate again after the app returned', async () => {
+        await reset();
+        await poll('ok');
+        expect(appShown()).toBe(true);
+        await poll('changed');
+        expect({ changed: changedShown(), forget: forgetOffered() }).toEqual({ changed: true, forget: false });
+    });
+
+    it('never offers to forget one PC for another PC\'s changed certificate', async () => {
+        await reset();
+        await poll('ok');
+        await act(async () => useConnectionStore.getState().setConnection(den.connection));
+        await poll('changed');
+        expect({ changed: changedShown(), forget: forgetOffered() }).toEqual({ changed: true, forget: false });
+    });
+
+    it('keeps a running check while the status is read again, however it fails', async () => {
+        let reply: (value: PcRecheck) => void = () => undefined;
+        recheck.mockImplementationOnce(() => new Promise<PcRecheck>((resolve) => (reply = resolve)));
+        await open('changed');
+        await pairAgain();
+        await act(async () => useConnectionStore.getState().setConnection({ ...office.connection }));
+        failedReads = 0;
+        answer = 'off';
+        // Long enough for the read and both retries to fail, inside the check's deadline.
+        await advance(8_000);
+        expect(failedReads).toBeGreaterThanOrEqual(3);
+        expect(screen.getByText(t('mobileApp.pairing.again.busy'))).toBeTruthy();
+        await act(async () => reply({ state: 'otherDevice' }));
+        await advance(1_000);
+        expect(forgetOffered()).toBe(true);
+    });
+
+    it('keeps an open confirmation while the status is read again, however it fails', async () => {
+        await reset();
+        await press('pair-again-forget');
+        failedReads = 0;
+        for (const next of ['changed', 'off'] as const) {
+            await poll(next);
+            expect(screen.getByTestId('pair-again-forget-confirm')).toBeTruthy();
+        }
+        expect(failedReads).toBeGreaterThanOrEqual(3);
+        await press('pair-again-forget-confirm');
+        expect(forget.mock.calls).toEqual([['office']]);
+    });
+
+    it('closes the screen once the PC answers over HTTP, even with an error', async () => {
+        await reset();
+        await poll('erroring');
+        expect({ app: appShown(), forget: forgetOffered() }).toEqual({ app: true, forget: false });
     });
 });

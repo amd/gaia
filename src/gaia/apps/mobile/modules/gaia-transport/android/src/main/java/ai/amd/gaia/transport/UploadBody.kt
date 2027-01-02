@@ -13,9 +13,15 @@ import java.io.FileFilter
 import java.io.FileOutputStream
 import java.io.IOException
 import java.util.UUID
+import okhttp3.MediaType
+import okhttp3.RequestBody
+import okio.Buffer
+import okio.BufferedSink
+import okio.source
 
 private const val COPY_CHUNK_BYTES = 256 * 1024
 private const val TEMPORARY_PREFIX = "gaia-upload-"
+private const val PROGRESS_NANOS = 100_000_000L
 
 /** A piece of a request body from JavaScript: text sent as UTF-8, or a file on this device sent from disk. */
 @OptimizedRecord
@@ -111,3 +117,44 @@ internal fun sendableFile(path: String, roots: UploadRoots): File {
 }
 
 private fun File.isUnder(root: File): Boolean = path.startsWith(root.path + File.separator)
+
+/** Streams `file` as the body, reporting bytes sent of its total at most every 100 ms, and once when all is sent. */
+internal class ProgressFileBody(
+  private val file: File,
+  private var onProgress: ((Long, Long) -> Unit)?,
+) : RequestBody() {
+  private var lastProgressAt: Long? = null
+
+  override fun contentType(): MediaType? = null
+
+  override fun contentLength(): Long = file.length()
+
+  override fun isOneShot(): Boolean = true
+
+  override fun writeTo(sink: BufferedSink) {
+    val total = contentLength()
+    var sent = 0L
+    file.source().use { source ->
+      val buffer = Buffer()
+      while (true) {
+        val count = source.read(buffer, COPY_CHUNK_BYTES.toLong())
+        if (count == -1L) break
+        sink.write(buffer, count)
+        sent += count
+        report(sent, total)
+      }
+    }
+  }
+
+  private fun report(sent: Long, total: Long) {
+    val onProgress = onProgress ?: return
+    if (total <= 0) return
+    val now = System.nanoTime()
+    val finished = sent >= total
+    val last = lastProgressAt
+    if (!finished && last != null && now - last < PROGRESS_NANOS) return
+    lastProgressAt = now
+    if (finished) this.onProgress = null
+    onProgress(sent, total)
+  }
+}
