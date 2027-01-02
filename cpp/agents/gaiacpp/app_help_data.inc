@@ -1427,18 +1427,22 @@ constexpr SectionEntry kSections[] = {
          "  question card is on the voice screen; pick or type your answer there.\n"
          "  If a minute passes, GAIA reminds you once that she is still waiting, unless you\n"
          "  are talking or typing, or her wait is nearly over.\n"
+         "  A permission card is always shown on its own. A question waits behind it,\n"
+         "  with a line under the card saying how long it has left, and comes back with\n"
+         "  what you had typed once you allow or deny. If its time ran out meanwhile,\n"
+         "  the screen says so.\n"
          "- **Mute and settings.** The microphone button at the top of the voice screen\n"
-         "  mutes you; GAIA keeps talking and working. The button beside it opens\n"
-         "  volume, voice, speed and the wake word; a new voice or speed is used from\n"
-         "  her next reply.\n"
-         "- **Pictures** a tool makes appear under that step in **What GAIA did**.\n"
-         "- **The first time**, voice mode offers to download the speech models it needs,\n"
-         "  with their size. Nothing downloads until you click **Download**.",
+         "  mutes you; GAIA keeps talking and working. The button beside it opens",
      "",
      "settings.voice"},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 Dictation and voice mode",
-     "- **Spoken replies are English-only for now.** In another language, dictation\n"
+     "  volume, voice, speed and the wake word; a new voice or speed is used from\n"
+         "  her next reply.\n"
+         "- **Pictures** a tool makes appear under that step in **What GAIA did**.\n"
+         "- **The first time**, voice mode offers to download the speech models it needs,\n"
+         "  with their size. Nothing downloads until you click **Download**.\n"
+         "- **Spoken replies are English-only for now.** In another language, dictation\n"
          "  works and voice mode shows GAIA's short answer as a caption instead.\n"
          "- **If voice mode says it needs a newer agent,** update GAIA. Dictation works\n"
          "  either way.\n"
