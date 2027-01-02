@@ -41,6 +41,8 @@ DECLINES = [
     "Don't save my phone number 555-1234.",
     "Never remember my phone number, it's 555-1234",
     "My phone is 555-1234. Never save that.",
+    "My phone number is 555-1234. Don't save my phone number.",
+    "My phone number is 555-1234, never save my phone number",
 ]
 
 REQUESTS = [
@@ -52,6 +54,8 @@ REQUESTS = [
     "Don't save the file yet, remember my name is Sam",
     "Leave it out. Remember I'm vegetarian.",
     "Remember my email is sam@example.com",
+    "Remember: never store my insulin in the freezer",
+    "Remember my house rule: never keep my dog off the leash",
 ]
 
 

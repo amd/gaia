@@ -1180,6 +1180,13 @@ _DECLINE_HABIT = re.compile(
     re.IGNORECASE,
 )
 _DECLINE_FIRST_PERSON = re.compile(r"\b(?:i|we)\b[^.!?\n]*$", re.IGNORECASE)
+_DECLINE_REMEMBER = re.compile(r"\b(?:remember|memori[sz]e)\b", re.IGNORECASE)
+#: What makes "remember ...:" state a fact or hold back, not introduce one:
+#: "Remember my name is Sam: don't save my name".
+_DECLINE_NOT_LABEL = re.compile(
+    r"\d|\b(?:is|are|was|were)\s+\w|\b(?:can'?t|cannot|don'?t|never|not)\b",
+    re.IGNORECASE,
+)
 #: A word before the phrase that makes it a statement, not an instruction:
 #: "I don't save it", "told her to leave it out", "you can leave it out".
 _DECLINE_SUBJECT = frozenset(
@@ -1197,13 +1204,26 @@ _DECLINE_CLAUSE_BREAK = re.compile(
 )
 #: Stems of the request words themselves, which say nothing about the detail.
 _DECLINE_NOISE_STEMS = frozenset(
-    {"reme", "memo", "save", "stor", "keep", "reco", "leav", "out", "plea", "actu"}
+    "reme memo save stor keep reco leav out plea actu neve don' dont log ever need "
+    "thos thes".split()
 )
 
 
 def _detail_stems(text: str) -> set:
     """Content stems of *text*, less the words of a memory request or decline."""
     return content_stems(text) - _DECLINE_NOISE_STEMS
+
+
+def _is_remembered_rule(before: str) -> bool:
+    """Whether *before* ends in "remember ...:", so what follows is the fact to
+    save ("Remember: never store my insulin in the freezer"), not a decline."""
+    before = before.rstrip(" \t\r\n*-")
+    if not before.endswith(":"):
+        return False
+    label = re.split(r"[.!?;:\n]", before[:-1])[-1]
+    if _DECLINE_NOT_LABEL.search(label):
+        return False
+    return _DECLINE_REMEMBER.search(label) is not None
 
 
 def _declined_spans(part: str, strict: bool = True) -> List[Tuple[int, int]]:
@@ -1231,8 +1251,11 @@ def _declined_spans(part: str, strict: bool = True) -> List[Tuple[int, int]]:
             continue
         index = next(i for i, (s, e) in enumerate(clauses) if s <= decline.start() <= e)
         start, end = clauses[index]
-        if decline.group("noun") and _DECLINE_FILE_WORK.search(
-            part[decline.start("noun") : end]
+        noun = decline.group("noun") or ""
+        if noun and _DECLINE_FILE_WORK.search(part[decline.start("noun") : end]):
+            continue
+        if noun.lower().startswith(("my", "any")) and _is_remembered_rule(
+            part[: decline.start()]
         ):
             continue
         if _DECLINE_HABIT.match(

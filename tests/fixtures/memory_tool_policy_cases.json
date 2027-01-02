@@ -436,6 +436,71 @@
       "user_text": "I'm vegan but don't keep my phone number 555-1234",
       "fact": "Phone number is 555-1234",
       "refused": true
+    },
+    {
+      "user_text": "My salary is 90k, don't save my salary",
+      "fact": "Salary is 90k",
+      "refused": true
+    },
+    {
+      "user_text": "My salary is 90k, dont save my salary",
+      "fact": "Salary is 90k",
+      "refused": true
+    },
+    {
+      "user_text": "My name is Sam. Never save my name.",
+      "fact": "The user's name is Sam",
+      "refused": true
+    },
+    {
+      "user_text": "My phone number is 555-1234. Don't save my phone number.",
+      "fact": "Phone number is 555-1234",
+      "refused": true
+    },
+    {
+      "user_text": "My phone number is 555-1234. Never save my number.",
+      "fact": "Phone number is 555-1234",
+      "refused": true
+    },
+    {
+      "user_text": "My email is sam@example.com. Never log my email.",
+      "fact": "Email is sam@example.com",
+      "refused": true
+    },
+    {
+      "user_text": "My name is Sam and my salary is 90k, don't save my salary",
+      "fact": "The user's name is Sam",
+      "refused": false
+    },
+    {
+      "user_text": "Remember: never store my insulin in the freezer",
+      "fact": "Never store insulin in the freezer",
+      "refused": false
+    },
+    {
+      "user_text": "Remember my house rule: never keep my dog off the leash",
+      "fact": "House rule: never keep the dog off the leash",
+      "refused": false
+    },
+    {
+      "user_text": "Remember, don't save my salary, it's 90k",
+      "fact": "Salary is 90k",
+      "refused": true
+    },
+    {
+      "user_text": "Remember my name is Sam: don't save my name",
+      "fact": "The user's name is Sam",
+      "refused": true
+    },
+    {
+      "user_text": "Remember: my phone is 555-1234, don't save my phone",
+      "fact": "Phone is 555-1234",
+      "refused": true
+    },
+    {
+      "user_text": "I live at 12 Elm Street, never log my address",
+      "fact": "Address is 12 Elm Street",
+      "refused": true
     }
   ],
   "model_markup": [

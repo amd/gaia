@@ -2435,10 +2435,26 @@ std::vector<std::string> ownWords(const std::string& text) {
 // Python's _detail_stems: content stems less the words of a memory request or decline.
 std::set<std::string> detailStems(const std::string& text) {
     std::set<std::string> stems = contentStems(text);
-    for (const char* noise : {"reme", "memo", "save", "stor", "keep", "reco", "leav", "out", "plea", "actu"}) {
+    for (const char* noise : {"reme", "memo", "save", "stor", "keep", "reco", "leav", "out", "plea", "actu",
+                              "neve", "don'", "dont", "log", "ever", "need", "thos", "thes"}) {
         stems.erase(noise);
     }
     return stems;
+}
+
+// Python's _is_remembered_rule: `before` ends in "remember ...:", so what follows is the fact to
+// save ("Remember: never store my insulin in the freezer"), not a decline.
+bool isRememberedRule(const std::string& before) {
+    static const std::regex remember(R"(\b(?:remember|memori[sz]e)\b)", std::regex::icase);
+    // "Remember my name is Sam: don't save my name" states a fact, so it introduces none.
+    static const std::regex notLabel(
+        R"(\d|\b(?:is|are|was|were)\s+\w|\b(?:can'?t|cannot|don'?t|never|not)\b)", std::regex::icase);
+    const size_t colon = before.find_last_not_of(" \t\r\n*-");
+    if (colon == std::string::npos || before[colon] != ':') return false;
+    const size_t stopMark = colon ? before.find_last_of(".!?;:\n", colon - 1) : std::string::npos;
+    const size_t from = stopMark == std::string::npos ? 0 : stopMark + 1;
+    const std::string label = before.substr(from, colon - from);
+    return std::regex_search(label, remember) && !std::regex_search(label, notLabel);
 }
 
 // Python's _declined_spans: where in `part` sits a detail the user said to leave out of memory.
@@ -2523,6 +2539,10 @@ std::vector<std::pair<size_t, size_t>> declinedSpans(const std::string& part) {
         if ((*d)[1].matched) {
             const size_t object = static_cast<size_t>(d->position(1));
             if (std::regex_search(part.substr(object, end - object), fileWork)) continue;
+            const std::string noun = gaia::detail::lowerAscii((*d)[1].str());
+            if ((noun.rfind("my", 0) == 0 || noun.rfind("any", 0) == 0) && isRememberedRule(part.substr(0, at))) {
+                continue;
+            }
         }
         if (std::regex_search(part.substr(at, end - at), habit)) {
             const size_t stopMark = at ? part.find_last_of(".!?\n", at - 1) : std::string::npos;
