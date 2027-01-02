@@ -168,6 +168,9 @@ FILE_TOO_BIG_REPLY = (
 DOWNLOAD_FAILED_REPLY = (
     "I couldn't download that from Telegram, so I didn't answer. Please send it again."
 )
+PHOTO_NOT_READ_REPLY = "I couldn't read that photo, so I didn't answer. "
+#: Used when the cause isn't one GAIA can put into words for a chat.
+PHOTO_NOT_READ_HINT = "Check that GAIA works on your PC, then send it again."
 
 
 class EditOutcome(Enum):
@@ -463,7 +466,11 @@ class TelegramAdapter:
                         excerpt[:400] + "..." if len(excerpt) > 400 else excerpt
                     )
             else:
-                media_note = "[photo uploaded - VLM failed]"
+                await update.message.reply_text(
+                    PHOTO_NOT_READ_REPLY
+                    + (vlm_result.get("reason") or PHOTO_NOT_READ_HINT)
+                )
+                return
         elif update.message.document:
             file_name = update.message.document.file_name
             tmp_path = await self._download(
