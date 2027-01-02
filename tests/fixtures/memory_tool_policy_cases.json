@@ -1121,6 +1121,86 @@
       "user_text": "My work phone is 555-2024. My direct line is 5552024. My car is a 2024 Honda. Don't save my phone ending in 2024.",
       "fact": "Direct line is 5552024",
       "refused": true
+    },
+    {
+      "user_text": "My phone is 555-222-3333. My WhatsApp is +1 555-222-3333. Don't save my phone 555-222-3333.",
+      "fact": "WhatsApp is +1 555-222-3333",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is 555-222-3333. My WhatsApp is +1 555-222-3333. Don't save my phone 555-222-3333.",
+      "fact": "Mobile is 15552223333",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is 1-555-222-3333. My fax is 555-222-3333. Don't save my phone ending in 3333.",
+      "fact": "Fax is 555-222-3333",
+      "refused": true
+    },
+    {
+      "user_text": "My cell phone is 06 12 34 56 78. My home phone is +33 6 12 34 56 78. Don't save my phone 06 12 34 56 78.",
+      "fact": "Home phone is +33 6 12 34 56 78",
+      "refused": true
+    },
+    {
+      "user_text": "My work phone is +33 6 12 34 56 78. My cell phone is 06 12 34 56 78. Don't save my phone ending in 5678.",
+      "fact": "Direct line is 0612345678",
+      "refused": true
+    },
+    {
+      "user_text": "My annual salary is 90k. Don't save my current salary, which is 90000.",
+      "fact": "Annual salary is 90k",
+      "refused": true
+    },
+    {
+      "user_text": "My work badge is 123 456. Don't save my employee badge, the number is 123456.",
+      "fact": "Work badge is 123 456",
+      "refused": true
+    },
+    {
+      "user_text": "My work badge is 123 456. Don't save my employee badge, its number is 123456.",
+      "fact": "Work badge is 123 456",
+      "refused": true
+    },
+    {
+      "user_text": "My work phone is 555-222-3333. My home phone is 555-888-7777. Don't save my phone +1 555-222-3333.",
+      "fact": "Work phone is 555-222-3333",
+      "refused": true
+    },
+    {
+      "user_text": "My work phone is 555-222-3333. My home phone is 555-888-7777. Don't save my phone +1 555-222-3333.",
+      "fact": "Home phone is 555-888-7777",
+      "refused": false
+    },
+    {
+      "user_text": "My work phone is 555-1111. Don't save my home phone, which is 555-2222 please.",
+      "fact": "Contact number is 15552222",
+      "refused": true
+    },
+    {
+      "user_text": "My work phone is 555-222-3333. My home phone is 555-222-3334. Don't save my phone 555-222-3333.",
+      "fact": "Home phone is 555-222-3334",
+      "refused": false
+    },
+    {
+      "user_text": "My office phone is 06 12 34 56 79. My cell phone is 06 12 34 56 78. Don't save my phone +33 6 12 34 56 78.",
+      "fact": "Office phone is 06 12 34 56 79",
+      "refused": false
+    },
+    {
+      "user_text": "My annual salary is 90k. My bonus is 500. Don't save my current salary, which is 90000.",
+      "fact": "My bonus is 500",
+      "refused": false
+    },
+    {
+      "user_text": "My work badge is 123 456. My bike is red. Don't save my employee badge, the number is 123456.",
+      "fact": "My bike is red",
+      "refused": false
+    },
+    {
+      "user_text": "My office phone is 06 12 34 56 79. My cell phone is 06 12 34 56 78. Don't save my phone +33 6 12 34 56 78.",
+      "fact": "Cell phone is 06 12 34 56 78",
+      "refused": true
     }
   ],
   "model_markup": [

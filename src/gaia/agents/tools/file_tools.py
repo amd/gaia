@@ -2740,7 +2740,9 @@ _GROUPED_INTEGER = r"\d{1,3}(?:(?:\.|[^\S\r\n\v\f\x1c-\x1e\x85\u2028\u2029])\d{3
 _OCTET = r"(?:[01]?\d?\d|2[0-4]\d|25[0-5])"
 _ADDRESS_RE = re.compile(rf"(?:{_OCTET}\.){{3}}{_OCTET}")
 _ADDRESS_HEADER_RE = re.compile(
-    r"(?:^|[\s_.-])(?:ip(?:v4)?(?:address)?|address)$", re.I
+    r"(?:^|[\s_.-])(?:address|host|subnet|"
+    r"(?:client|server|source|destination|src|dst|local|remote|host)?ip(?:v4)?(?:address)?)$",
+    re.I,
 )
 # An amount like 1.200.000.000 has a nonzero leading group and ends in
 # three zeros. Keep padded addresses such as 0.000.000.000 out of sums.

@@ -1200,60 +1200,75 @@ struct NumericDate {
 
 // A malformed clock must not establish a date order for the other rows.
 // Read only the local time and offset ranges. Never shift the day to UTC.
-bool validTimeSuffix(const std::string& value, size_t at) {
+bool validTimeSuffix(std::string_view value, size_t at) {
     if (at == value.size()) return true;
-    const auto take = [&](char ch) {
-        if (at == value.size() || value[at] != ch) return false;
-        ++at;
+    // A named zone can follow the offset, e.g. +01:00[Europe/Berlin].
+    if (value.back() == ']') {
+        const auto open = value.rfind('[');
+        if (open == std::string_view::npos || open <= at || open + 2 >= value.size()) return false;
+        const auto zone = value.substr(open + 1, value.size() - open - 2);
+        if (zone.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_./+-") !=
+            std::string_view::npos) return false;
+        value = value.substr(0, open);
+    }
+    const auto take = [&](std::string_view token) {
+        if (value.compare(at, token.size(), token) != 0) return false;
+        at += token.size();
         return true;
     };
+    const auto space = [&] { return take(" ") || take("\xC2\xA0") || take("\xE2\x80\xAF"); };
     const auto digit = [&] { return at < value.size() && value[at] >= '0' && value[at] <= '9'; };
     const auto pair = [&] {
         if (!digit()) return -1;
         const int tens = value[at++] - '0';
         return digit() ? tens * 10 + value[at++] - '0' : -1;
     };
-    if (!take(' ') && !take('T') && !take('t') && !take(',')) return false;
-    while (take(' ')) {}
+    if (!space() && !take("T") && !take("t") && !take(",")) return false;
+    while (space()) {}
     if (!digit()) return false;
     int hour = value[at++] - '0';
     if (digit()) hour = hour * 10 + value[at++] - '0';
-    if (hour > 23 || !take(':')) return false;
+    const bool dotted = take(".");
+    if (hour > 24 || (!dotted && !take(":") && !take("h") && !take("H"))) return false;
     const int minute = pair();
-    if (minute < 0 || minute > 59) return false;
-    if (take(':')) {
+    // 24:00 denotes the end of the written day. No smaller unit may be nonzero.
+    if (minute < 0 || minute > 59 || (hour == 24 && minute)) return false;
+    if (take(":") || (dotted && take("."))) {
         const int second = pair();
-        if (second < 0 || second > 59) return false;
-        if (take('.') || take(',')) {
+        if (second < 0 || second > 59 || (hour == 24 && second)) return false;
+        if (take(".") || take(",")) {
             if (!digit()) return false;
-            while (digit()) ++at;
+            while (digit()) {
+                if (hour == 24 && value[at] != '0') return false;
+                ++at;
+            }
         }
     }
-    while (take(' ')) {}
+    while (space()) {}
     if (at == value.size()) return true;
     // Local clocks may end in "Uhr", "a.m." or "p.m." before a zone.
-    const auto marker = detail::lowerAscii(value.substr(at, 3));
+    const auto marker = detail::lowerAscii(std::string(value.substr(at, 3)));
     if (marker == "uhr") {
         at += 3;
     } else if (marker == "a.m" || marker == "p.m" || marker.substr(0, 2) == "am" || marker.substr(0, 2) == "pm") {
         if (hour < 1 || hour > 12) return false;
         at += marker[1] == '.' ? 3 : 2;
-        take('.');
+        take(".");
     }
-    while (take(' ')) {}
+    while (space()) {}
     if (at == value.size()) return true;
-    if (!take('+') && !take('-')) {
+    if (!take("+") && !take("-")) {
         // A local zone abbreviation such as CET or CEST doesn't change the date.
         if (at + 1 == value.size()) return value[at] == 'Z' || value[at] == 'z';
         if (value.size() - at < 3 || value.size() - at > 5) return false;
-        const auto zone = detail::lowerAscii(value.substr(at));
+        const auto zone = detail::lowerAscii(std::string(value.substr(at)));
         return zone == "utc" || zone == "gmt" ||
                std::all_of(value.begin() + at, value.end(), [](char c) { return c >= 'A' && c <= 'Z'; });
     }
     const int offset = pair();
     if (offset < 0 || offset > 23) return false;
     if (at == value.size()) return true;
-    take(':');
+    take(":");
     const int minutes = pair();
     return minutes >= 0 && minutes < 60 && at == value.size();
 }
@@ -1299,6 +1314,18 @@ DateOrder dateOrder(const std::vector<std::vector<std::string>>& data, size_t c)
     }
     if (monthProven) return dayProven ? DateOrder::Mixed : DateOrder::MonthFirst;
     return order;
+}
+
+// Joined headings such as ClientIP must not hide a charge labelled Tip.
+bool addressColumn(std::string_view name) {
+    name.remove_prefix(name.find_last_of(" \t\r\n_.-") + 1);
+    if (name == "address" || name == "host" || name == "subnet") return true;
+    if (detail::endsWith(name, "address")) name.remove_suffix(7);
+    if (detail::endsWith(name, "ipv4")) name.remove_suffix(4);
+    else if (detail::endsWith(name, "ip")) name.remove_suffix(2);
+    else return false;
+    return name.empty() || name == "client" || name == "server" || name == "source" || name == "destination" ||
+           name == "src" || name == "dst" || name == "local" || name == "remote" || name == "host";
 }
 
 std::string dateNote(DateOrder order) {
@@ -1358,9 +1385,7 @@ static std::string tableSummary(const std::vector<std::string>& names,
         // The same dotted value can be a round amount or a padded network address.
         const auto header = gaia::detail::trimAllSpace(names[c]);
         const auto name = gaia::detail::lowerAscii(header);
-        const auto tail = name.substr(name.find_last_of(" \t\r\n_.-") + 1);
-        const bool address = tail == "ip" || tail == "ipv4" || tail == "address" ||
-                             tail == "ipaddress" || tail == "ipv4address";
+        const bool address = addressColumn(name);
         Column& col = cols[c];
         col.style = decimalStyle(data, c, footer);
         col.decimalComma = col.style == DecimalStyle::Comma || col.style == DecimalStyle::MostlyComma;

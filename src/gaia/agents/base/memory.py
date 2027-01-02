@@ -1189,8 +1189,14 @@ _VALUE_WORD = r"(?!(?:i|we|my|or|and|of)\b)[^\s:(),]{1,40}"
 _STATES_VALUE = re.compile(
     r"\s*(?:(?:my|that|this|these|those)\s+)?"
     rf"{_VALUE_WORD}(?:[\s:]+{_VALUE_WORD}){{0,2}}"
-    r"(?:\W+(?:(?:it|that)(?:'s|\s+is)|which\s+is|(?:the|its)\s+number\s+is))?"
-    r"[\s:,(+#$-]+(?:[0-9][() .-]*){3,}\W*",
+    r"(?:\W+(?:it|that)(?:'s|\s+is))?[\s:,(+#$-]+(?:[0-9][() .-]*){3,}\W*",
+    re.IGNORECASE,
+)
+#: Only a phone label can introduce a value this way. A salary or badge
+#: may have been written differently in the statement and the decline.
+_PHONE_LINK = re.compile(
+    r"\b(phone|mobile|cell)(?:\s+number)?\W+"
+    r"(?:which\s+is|(?:the|its)\s+number\s+is)\b",
     re.IGNORECASE,
 )
 #: Where a clause starts to state a detail of the user's: "my phone is", "I have
@@ -1284,6 +1290,17 @@ def _phone_numbers(text: str, *, labeled: bool = False) -> set:
     }
 
 
+def _same_phone(one: str, other: str) -> bool:
+    """Match a local number with an international form, never just a year."""
+    if one == other:
+        return True
+    short, long = sorted((one, other), key=len)
+    if len(short) < 7 or len(short) == len(long):
+        return False
+    # A national prefix (06 in France) can lose its zero after a country code.
+    return short in long or (short.startswith("0") and long.endswith(short[1:]))
+
+
 def _same_number(one: str, other: str) -> bool:
     """Whether two numbers match, or one is a part of the other ("ending 1234")."""
     short, long = sorted((one.replace("-", ""), other.replace("-", "")), key=len)
@@ -1324,10 +1341,18 @@ def _stating_clauses(
             for s, e in others
             if _STATED.search(part, s, e)
             for n in _phone_numbers(part[s:e], labeled=True)
-            if n == digits or (phone[1] and n.endswith(digits))
+            if (n.endswith(digits) if phone[1] else _same_phone(n, digits))
         }
         if len(digits) >= 4 and phones:
-            return [(s, e) for s, e in others if phones & _phone_numbers(part[s:e])]
+            return [
+                (s, e)
+                for s, e in others
+                if any(
+                    _same_phone(n, stated)
+                    for n in _phone_numbers(part[s:e])
+                    for stated in phones
+                )
+            ]
     found = [
         (s, e)
         for s, e in others
@@ -1335,7 +1360,8 @@ def _stating_clauses(
     ]
     # "my salary for 2026" ends in a date, not in the salary.
     if any(
-        _STATES_VALUE.fullmatch(text) and not _RULE_PLACE.search(text)
+        _STATES_VALUE.fullmatch(_PHONE_LINK.sub(r"\1", text))
+        and not _RULE_PLACE.search(text)
         for text in (name, _DECLINE_CLOSING.sub("", part[name_at:stop]))
     ):
         name_words = {w for w in named if not re.search(r"[0-9]", w)}
@@ -1445,7 +1471,11 @@ def _user_declined(content: str, user_text: str) -> bool:
             phone = clause
             if part[end : end + 1] == "," and end + 1 in ends:
                 phone = part[start : ends[end + 1]]
-            if _phone_numbers(phone, labeled=True) & saved_numbers:
+            if any(
+                _same_phone(n, saved)
+                for n in _phone_numbers(phone, labeled=True)
+                for saved in saved_numbers
+            ):
                 return True
             declined = _detail_stems(clause)
             strong = declined - _DECLINE_WEAK_STEMS

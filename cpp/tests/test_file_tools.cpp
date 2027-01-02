@@ -508,7 +508,9 @@ TEST_F(FileToolsTest, FileRead_AGermanCsvIsTotalledByMonth) {
     for (const std::string bad : {" 29:90", " 25:00", "T11:12:60Z", " 01:23+24:00", " 00:13 PM",
                                   " 11:29:10+01:70", " 23:60", "T09:20:07.", "T13:10+02:", "T09:30-",
                                   " 13:30 PM UTC", " 00:30 AM -0500", " 10:15 junk",
-                                  " 29:90 Uhr", " 13:00 a.m.", " 00:13 p.m.", " 12:60 P.M."}) {
+                                  " 29:90 Uhr", " 13:00 a.m.", " 00:13 p.m.", " 12:60 P.M.",
+                                  " 24:01", "T24:00:01", "T24:00:00.01Z", " 24:00 PM", " 10.60", " 25h00",
+                                  " 13:00\xE2\x80\xAFPM", "T10:15+01:60[UTC]", "T10:15+01:00[]"}) {
         for (const std::string prefix : {"13/02/2026", "2026-02-13"}) {
             const auto date = prefix + bad;
             const auto result = summarize("Date;Amount\n01/02/2026;1\n" + date + ";2\n2026-03-17;4\n");
@@ -518,14 +520,18 @@ TEST_F(FileToolsTest, FileRead_AGermanCsvIsTotalledByMonth) {
     }
     for (const std::string tail : {" 1:30 PM", "T00:00:00.123Z", ", 10:15", " 01:23+01:30", " 12:00 am",
                                    " 1:30 PM UTC", " 1:30 PM -0500", " 10:15 CET", " 10:15 CEST",
-                                   " 10:15 Uhr", " 1:30 p.m.", " 12:00 a.m.", " 9:30 A.M. UTC"}) {
+                                   " 10:15 Uhr", " 1:30 p.m.", " 12:00 a.m.", " 9:30 A.M. UTC",
+                                   " 10.15", " 14h30", " 24:00", "T24:00:00.000Z", " 1:30\xC2\xA0PM",
+                                   " 1:30\xE2\x80\xAFPM", "T10:15+01:00[Europe/Berlin]"}) {
         const auto result = summarize("Date;Amount\n01/02/2026;1\n13/02/2026" + tail + ";2\n2026-03-17;4\n");
         EXPECT_NE(result.find("Amount by Date: 2026-02 3 (42.9%)"), std::string::npos) << tail << result;
     }
 
     // A time zone after an ISO date doesn't matter, in every cell or only one.
     for (const std::string zoned : {"2026-02-01 10:00:00+00", "2026-02-01 10:00:00 UTC", "2026-02-01 10:00:00 -0500",
-                                    "2026-02-01 10:00 Uhr", "2026-02-01 1:30 p.m."}) {
+                                    "2026-02-01 10:00 Uhr", "2026-02-01 1:30 p.m.", "2026-02-01 10.15",
+                                    "2026-02-01 14h30", "2026-02-28T24:00", "2026-02-01 1:30\xE2\x80\xAFPM",
+                                    "2026-02-01T00:15+01:00[Europe/Berlin]"}) {
         for (const std::string& other : {zoned, std::string("2026-02-03"), std::string("13.02.2026")}) {
             const std::string summary = summarize("Date;Amount\n" + other + ";1\n" + zoned + ";2\n2026-03-05;4\n");
             EXPECT_NE(summary.find("Amount by Date: 2026-02 3 (42.9%), 2026-03 4 (57.1%)"), std::string::npos)
@@ -572,11 +578,13 @@ TEST_F(FileToolsTest, FileRead_AGermanCsvIsTotalledByMonth) {
     EXPECT_NE(grouped.find("Amount: total 1235802.00 over 4 rows"), std::string::npos) << grouped;
     const auto large = summarize("Item;Amount\nA;123.256.100.200\nB;1.000.000.256\n");
     EXPECT_NE(large.find("Amount: total 124256100456 over 2 rows"), std::string::npos) << large;
-    for (const std::string header : {"IP Address", "Address", "IP", "source_ipv4", "IPv4Address"}) {
-        const auto hosts = summarize("Host;" + header + ";Amount\na;192.168.100.000;1.200.000.000\n"
-                                    "b;192.168.101.000;1.000.000.000\n");
+    for (const std::string header : {"IP Address", "Address", "IP", "source_ipv4", "IPv4Address",
+                                     "Host", "Subnet", "ClientIP", "serverIPv4", "remoteip"}) {
+        const auto hosts = summarize("Item;" + header + ";Amount;Tip\na;192.168.100.000;1.200.000.000;3\n"
+                                     "b;192.168.101.000;1.000.000.000;2\n");
         EXPECT_EQ(hosts.find(header + ": total"), std::string::npos) << hosts;
         EXPECT_NE(hosts.find("Amount: total 2200000000 over 2 rows"), std::string::npos) << hosts;
+        EXPECT_NE(hosts.find("Tip: total 5 over 2 rows"), std::string::npos) << hosts;
     }
     // A line break inside a cell never groups thousands.
     const std::string split = summarize("Item;Amount\nA;12,50\nB;\"1\n234\"\nC;20\nD;10\nE;5\n");
