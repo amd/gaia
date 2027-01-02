@@ -194,7 +194,7 @@ func TestLogoReadsOnEveryTerminal(t *testing.T) {
 // hueFamily is the semantic colour family a token belongs to. Luminance-only
 // floors cannot see a value that clears its contrast target but rounds into a
 // DIFFERENT family once a 256-colour terminal degrades it — a Success green
-// landing on the teal between green and Info's blue, a copper landing on
+// landing on the teal between green and Info's blue, a brass landing on
 // Warning's amber. hueFamily and TestEveryValueStaysInItsHueFamily below exist
 // to catch exactly that.
 type hueFamily int
@@ -202,7 +202,7 @@ type hueFamily int
 const (
 	hueNeutral hueFamily = iota // greys: hue is meaningless, only chroma matters
 	hueRed
-	hueCopper
+	hueBrass
 	hueAmber
 	hueGreen
 	hueCyan
@@ -211,27 +211,28 @@ const (
 )
 
 func (f hueFamily) String() string {
-	return [...]string{"neutral", "red", "copper", "amber", "green", "cyan", "blue", "magenta"}[f]
+	return [...]string{"neutral", "red", "brass", "amber", "green", "cyan", "blue", "magenta"}[f]
 }
 
 // hueArcs are [min,max] in degrees, sized from the actual hue of every value
 // in the palette (both truecolor and ANSI-256-degraded) plus margin on both
 // sides so a legitimate shade never sits at the edge. hueRed wraps past 360.
 //
-// Copper is the crowded one: it is the brand accent AND it sits between two
-// colours that already carry meaning. Measured, the three families are
+// Brass and amber are neighbors because the brand and warning meanings are
+// separate even when their hues are close. The exact ANSI-256 entries must
+// still differ. Measured, the three families are
 //
 //	red     every value lands on exactly 0.0 (#AF0000, #FFAFAF)
-//	copper  14.0 … 24.6 (#8A4530, #9A4930; degraded #FFAF87, #D7875F at 20.0)
-//	amber   30.0 … 45.0 (degraded #FFAF5F, #875F00, #FFD75F)
+//	brass   30.0 to 38.1 (degraded #D7AF87, truecolor #D9B77C)
+//	amber   30.0 to 45.0 (degraded #FFAF5F, #875F00, #FFD75F)
 //
-// so the arcs below leave copper 2° clear of red's ceiling and 3.4° clear of
-// amber's floor, and no two arcs overlap. Red's arc was ±12 around a family
-// whose every member measures 0.0; trimming it to ±10 is what makes room under
-// copper, and still leaves red five times the margin copper gets.
+// so the brass and amber arcs overlap, but their 256-colour entries remain
+// distinct, which TestBrassDoesNotDegradeIntoAnotherRole enforces. Red's arc
+// was ±12 around a family whose every member measures 0.0; trimming it to ±10
+// still leaves red ample room under brass.
 var hueArcs = map[hueFamily][2]float64{
 	hueRed:     {350, 370},
-	hueCopper:  {12, 26},
+	hueBrass:   {26, 40},
 	hueAmber:   {28, 55},
 	hueGreen:   {65, 168},
 	hueCyan:    {173, 197},
@@ -256,17 +257,18 @@ const neutralChromaMax = 0.16
 // neutralHueSlack is how far outside its family's arc a FADED value may sit —
 // low chroma buys tolerance, not immunity.
 //
-// Chroma alone cannot do this job. #875F5F (Accent.Light degraded — a warm
-// grey, 12.0° from copper's arc) and #5F875F (a sage green, 94.0° from it) both
+// Chroma alone cannot do this job. #875F5F (Accent.Light degraded: a warm
+// grey, 26.0° from brass's arc) and #5F875F (a sage green, 80.0° from it) both
 // measure chroma 0.157, so a ceiling that admits the first admits the second,
 // and a green motif installs cleanly into the palette whose one hard rule is
 // that the motif is not green. Hue distance separates them; chroma does not.
 //
 // 30° is picked from the measured palette: the widest distance any legitimate
-// low-chroma value sits from its own arc is 12.0° (every copper that fades —
-// Accent, AccentBright, AccentFillBG), and the nearest
-// proven leak is the sage green at 94.0°, with a blue-violet accent at 132.0°.
-// That leaves 18° of headroom above the real values and 64° below the first
+// low-chroma value sits from its own arc is 26.0° (the fading light brass
+// values #875F5F for Accent, AccentBright, and AccentFillBG, while
+// AccentBright.Dark degrades to #D7D7AF at 20.0°), and the nearest
+// proven leak is the sage green at 80.0°, with a blue-violet accent at 146.0°.
+// That leaves 4° of headroom above the real values and 50° below the first
 // false pass.
 const neutralHueSlack = 30
 
@@ -276,11 +278,11 @@ const neutralHueSlack = 30
 // discipline TestEveryTokenHasAFloor already applies to contrast.
 var family = map[string]hueFamily{
 	"Text": hueNeutral, "Dim": hueNeutral, "Faint": hueNeutral,
-	"Accent": hueCopper, "AccentBright": hueCopper, "Success": hueGreen,
+	"Accent": hueBrass, "AccentBright": hueBrass, "Success": hueGreen,
 	"Warning": hueAmber, "Danger": hueRed, "Info": hueBlue, "Highlight": hueMagenta,
-	"Selected":     hueCopper,
+	"Selected":     hueBrass,
 	"Divider":      hueNeutral,
-	"AccentFillBG": hueCopper, "WarnFillBG": hueAmber, "DangerFillBG": hueRed, "InfoFillBG": hueBlue,
+	"AccentFillBG": hueBrass, "WarnFillBG": hueAmber, "DangerFillBG": hueRed, "InfoFillBG": hueBlue,
 	"SurfaceBG": hueNeutral, "OnSurface": hueNeutral, "OnFill": hueNeutral,
 }
 
@@ -341,7 +343,7 @@ func hueArcDistance(hue float64, arc [2]float64) float64 {
 //
 // The middle tier is the load-bearing one. Treating low chroma as an unqualified
 // pass, which is what this did before, makes every hue assertion in the file
-// vacuous for any washed-out value: a sage green in the copper motif measures
+// vacuous for any washed-out value: a sage green in the brass motif measures
 // chroma 0.157 and sails straight through.
 func inFamily(hex string, f hueFamily) (ok bool, hue, chroma float64) {
 	hue, chroma = hueChroma(hex)
@@ -361,7 +363,7 @@ func inFamily(hex string, f hueFamily) (ok bool, hue, chroma float64) {
 // TestFadedColoursKeepTheirHue pins the rule the palette test depends on but
 // cannot state: how much a value is allowed to drift once it fades. Every hex
 // here is a real 256-colour cube entry, and the first two are the whole
-// argument — identical chroma, 94° apart, and only one of them is a copper.
+// argument: identical chroma, 94° apart, and only one of them is faded brass.
 func TestFadedColoursKeepTheirHue(t *testing.T) {
 	for _, c := range []struct {
 		hex  string
@@ -369,16 +371,17 @@ func TestFadedColoursKeepTheirHue(t *testing.T) {
 		want bool
 		why  string
 	}{
-		{"#875F5F", hueCopper, true, "faded copper, 12° out: inside the slack"},
-		{"#5F875F", hueCopper, false, "faded sage green, 94° out: same chroma, wrong colour"},
-		{"#5F5F87", hueCopper, false, "faded blue-violet, 132° out"},
-		{"#5F5F5F", hueCopper, true, "chroma 0: no hue exists to be wrong about"},
-		{"#D7875F", hueCopper, true, "saturated copper, inside the arc"},
-		{"#AF0000", hueCopper, false, "saturated and 12° out: slack is for faded values only"},
+		{"#875F5F", hueBrass, true, "faded brass, 26° out: inside the slack"},
+		{"#5F875F", hueBrass, false, "faded sage green, 80° out: same chroma, wrong colour"},
+		{"#5F5F87", hueBrass, false, "faded blue-violet, 146° out"},
+		{"#5F5F5F", hueBrass, true, "chroma 0: no hue exists to be wrong about"},
+		{"#D7AF87", hueBrass, true, "saturated brass, inside the arc"},
+		{"#D7875F", hueBrass, false, "old copper 256-colour value, 20° is outside brass"},
+		{"#AF0000", hueBrass, false, "saturated and 26° out: slack is for faded values only"},
 		{"#AF0000", hueRed, true, "hue 0 matches red's 350–370 arc across the wrap"},
 		{"#FFAFAF", hueRed, true, "the other end of red, also across the wrap"},
 		{"#875F5F", hueNeutral, true, "faded enough to pass as grey"},
-		{"#D7875F", hueNeutral, false, "too much colour left to be a neutral"},
+		{"#D7AF87", hueNeutral, false, "too much colour left to be a neutral"},
 	} {
 		if got, hue, chroma := inFamily(c.hex, c.f); got != c.want {
 			t.Errorf("inFamily(%s, %s) = %v, want %v — %s (hue %.1f, chroma %.3f)",
@@ -406,7 +409,7 @@ var sharedFamily = map[hueFamily]struct {
 		why: "Greys are the absence of a role, not a role. Rule 4 is about not " +
 			"making two MEANINGS look alike, and none of these means anything by hue.",
 	},
-	hueCopper: {
+	hueBrass: {
 		members: []string{"Accent", "AccentBright", "Selected", "AccentFillBG"},
 		why: "One brand hue, deliberately: the accent, its emphasis, the row you are " +
 			"on and the surface it fills are all the same idea, and the " +
@@ -796,6 +799,40 @@ func TestPaletteSurvivesANSI256Degradation(t *testing.T) {
 			if got < tk.role.floor() {
 				t.Errorf("%s on %s: %s degrades to %s and drops to %.2f:1, floor %.1f:1",
 					tk.name, bg.name, hex, degradeTo256(hex), got, tk.role.floor())
+			}
+		}
+	}
+}
+
+func TestBrassDoesNotDegradeIntoAnotherRole(t *testing.T) {
+	brandRoles := map[string]bool{
+		"Accent": true, "AccentBright": true, "AccentFillBG": true, "Selected": true,
+	}
+
+	for _, mode := range []struct {
+		name string
+		dark bool
+	}{{"light", false}, {"dark", true}} {
+		degraded := func(color lipgloss.AdaptiveColor) string {
+			hex := color.Light
+			if mode.dark {
+				hex = color.Dark
+			}
+			return degradeTo256(hex)
+		}
+
+		for _, brand := range tokens {
+			if !brandRoles[brand.name] {
+				continue
+			}
+			for _, other := range tokens {
+				if brandRoles[other.name] {
+					continue
+				}
+				if got, want := degraded(brand.color), degraded(other.color); got == want {
+					t.Errorf("%s and %s both degrade to %s in %s mode",
+						brand.name, other.name, got, mode.name)
+				}
 			}
 		}
 	}

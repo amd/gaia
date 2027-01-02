@@ -8,16 +8,16 @@
 //
 // The brand hues — accent and neutrals — come from the GAIA design
 // language (docs/spec/gaia-design-language.mdx): graphite and ivory neutrals
-// with a copper accent, the same literals the website and the Agent UI use, so
-// the three surfaces read as one product. Status hues do NOT follow the brand:
+// with a brass accent, the same literals the Agent UI uses, so the terminal
+// and desktop surfaces share an accent. Status hues do NOT follow the brand:
 // Success stays green, Warning amber, Danger red, Info blue, because a terminal
-// that paints a failed check in copper is a worse terminal.
+// that paints a failed check in brass is a worse terminal.
 //
 // Status hues keep the One Half Light / One Half Dark shape — a theme that
 // ships with Windows Terminal, GNOME Terminal and macOS Terminal — darkened on
 // the light side because that theme, like nearly every terminal theme, sits
 // below WCAG AA for body text on a white background. contrast_test.go holds
-// every token to a measured floor against ten real terminal backgrounds.
+// every token to a measured floor against eleven real terminal backgrounds.
 //
 // The guarantee covers truecolor and 256-colour terminals — the latter matters
 // because macOS Terminal is 256-colour only, so lipgloss down-converts, and the
@@ -72,17 +72,12 @@ var (
 	Text = lipgloss.AdaptiveColor{Light: "#242129", Dark: "#F0EDE7"}
 	// Dim is secondary copy: hints, descriptions, key names, detail lines.
 	Dim = lipgloss.AdaptiveColor{Light: "#645D6A", Dark: "#AAA5B0"}
-	// Accent is the GAIA copper: borders, brand marks, commands to run. Light
-	// is NOT a darkened #EBA474: among 256-colour entries dark enough for body
-	// text on white, the only saturated warm one is #875F00 — already Warning
-	// and Selected. #9A4930 is the most saturated light copper that rounds to
-	// #875F5F, a warm near-neutral, instead of onto that shared cell.
-	Accent = lipgloss.AdaptiveColor{Light: "#9A4930", Dark: "#EBA474"}
-	// AccentBright is the emphasised copper: titles, the selected row. Both
-	// values collapse onto Accent's degraded cell on a 256-colour terminal;
-	// that is fine, the two never sit adjacent and never distinguish one state
-	// from another.
-	AccentBright = lipgloss.AdaptiveColor{Light: "#8A4530", Dark: "#F7B189"}
+	// Accent is the GAIA brass: borders, brand marks, commands to run. Light
+	// degrades to a warm near-neutral on 256-colour terminals, not Warning's
+	// amber; the dark value keeps its brass hue at that depth.
+	Accent = lipgloss.AdaptiveColor{Light: "#755C40", Dark: "#D9B77C"}
+	// AccentBright is the emphasised brass: titles and selected rows.
+	AccentBright = lipgloss.AdaptiveColor{Light: "#745A3E", Dark: "#E7D1AB"}
 	// Success means a check passed, a connection is live. Light's B channel is
 	// kept low (0x2D) so a 256-colour terminal rounds it to the cube's one true
 	// green, #005F00 — a higher B rounds to the teal at #005F5F, which reads as
@@ -123,8 +118,8 @@ var Divider = lipgloss.AdaptiveColor{Light: "#AFAFAF", Dark: "#5A5A5A"}
 // these do not vary by mode. Solid, saturated, white text: the one combination
 // that reads the same on every terminal.
 var (
-	// Burnished copper, the same literal the website and Agent UI fill with.
-	AccentFillBG = lipgloss.AdaptiveColor{Light: "#9A4930", Dark: "#9A4930"}
+	// Burnished brass for a filled primary action.
+	AccentFillBG = lipgloss.AdaptiveColor{Light: "#755C40", Dark: "#755C40"}
 	WarnFillBG   = lipgloss.AdaptiveColor{Light: "#8A5300", Dark: "#8A5300"}
 	DangerFillBG = lipgloss.AdaptiveColor{Light: "#B32020", Dark: "#B32020"}
 	InfoFillBG   = lipgloss.AdaptiveColor{Light: "#0A5FA8", Dark: "#0A5FA8"}
@@ -133,9 +128,9 @@ var (
 
 // Selected marks the row you are ON in a list — a palette, a menu, a set of
 // answers. It IS AccentBright: components/question.go already paints its
-// selected answer with AccentBright directly, so a separate gold only made two
+// selected answer with AccentBright directly, so a separate hue only made two
 // lists disagree about the same job, and cost the palette a second hue family
-// for one token. Rows around it are Text/Dim, so the copper still reads as the
+// for one token. Rows around it are Text/Dim, so the brass still reads as the
 // mark, and the caret carries it where colour cannot.
 var Selected = AccentBright
 

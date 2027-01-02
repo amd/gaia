@@ -21,7 +21,7 @@ DEFAULT = (
         muted="#5C5A57",
         tint="#5D5743",
         solid="#B08D57",
-        atext="#7A5A22",
+        atext="#755C40",
     ),
     dict(
         bg="#20201E",

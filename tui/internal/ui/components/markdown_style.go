@@ -136,8 +136,8 @@ type palette struct {
 //
 // An answer is the largest thing on the screen, so it is also the loudest place
 // an off-palette colour can hide: this table used to paint headings bright
-// cyan, emphasis warm sand and inline code amber — three hues the product does
-// not otherwise own, inside a copper-and-graphite UI. Every prose colour is now
+// cyan, emphasis warm sand and inline code amber: three hues the product does
+// not otherwise own, inside a brass-and-graphite UI. Every prose colour is now
 // a role, and the only mode-reach in the TUI lives here (literals_test.go
 // exempts this function by name and says why).
 func gaiaPalette(dark bool) palette {
@@ -155,7 +155,7 @@ func gaiaPalette(dark bool) palette {
 		body:    pick(theme.Text),
 		heading: pick(theme.AccentBright),
 		// Bold and italic stay neutral. A model bolds half a dozen phrases per
-		// answer, so painting them copper turns running prose into the speckle
+		// answer, so painting them brass turns running prose into the speckle
 		// the palette reserves for the prompt and the one primary action; the
 		// SGR attribute is the signal, the colour would only be decoration.
 		strong: pick(theme.Text),

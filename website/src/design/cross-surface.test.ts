@@ -9,9 +9,8 @@
 //
 // This reads the other two surfaces' token files from the repo and compares the
 // literals directly, because "same assistant" is a claim about equality, not
-// about contrast. The website's accent is a brighter brass than the
-// app's — see "The website" in docs/spec/gaia-design-language.mdx — so only its status hues are
-// paired here.
+// about contrast. The website keeps one dark-mode accent, while the TUI and
+// Agent UI share a two-mode accent that is paired separately below.
 
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, relative, resolve, sep } from 'node:path';
@@ -45,7 +44,8 @@ const WEBSITE_SRC = resolve(fileURLToPath(new URL('../', import.meta.url)));
  * code panel. A green "ok" means the same thing in the browser and in the app,
  * so it is the same green. The syntax-only colours (purple, cyan) and the info
  * blue have no Agent UI counterpart by design (the app has no terminal pane to
- * paint info lines in), and the accent differs on purpose (the site's brass sits on black).
+ * paint info lines in). The website's single dark-mode accent is not part of
+ * this three-surface status pairing.
  */
 const SHARED: Record<string, string> = {
   '--g-code-green': '--code-success',
@@ -90,9 +90,6 @@ function readGoTokens(source: string): Map<string, string[]> {
   return out;
 }
 
-/** TUI tokens whose literals are pinned below. */
-const TUI_ACCENT = ['Accent', 'AccentFillBG'];
-
 const website = readFileSync(WEBSITE_TOKENS, 'utf8');
 const agentUi = readFileSync(AGENT_UI_TOKENS, 'utf8');
 const tui = readGoTokens(readFileSync(TUI_THEME, 'utf8'));
@@ -114,21 +111,32 @@ describe('status hues are one set of literals across both surfaces', () => {
   });
 });
 
-// The Agent UI moved to brass; the TUI keeps copper until a brass exists that
-// survives 256-colour rounding (the light brass lands on the TUI's warning
-// entry). See "The Agent UI's palette" in
-// docs/spec/gaia-design-language.mdx. Until then the accents are deliberately
-// unequal, so this pins the TUI's copper on its own: a retune there must be a
-// decision, not a drift.
-describe('the TUI keeps its copper', () => {
+// The TUI and Agent UI share the brass accent. Its light value is tuned for
+// ANSI-256 terminals, where the Agent UI's original light brass lands on
+// Warning. See "The Agent UI's palette" in docs/spec/gaia-design-language.mdx.
+const TUI_ACCENT: Array<[string, string]> = [['Accent', '--accent']];
+
+describe('the TUI and Agent UI share their brass accent', () => {
   it('can still parse theme.go', () => {
-    // A rename or a reshaped declaration must fail here, not skip the pin.
-    expect([...tui.keys()]).toEqual(expect.arrayContaining(TUI_ACCENT));
+    // A rename or a reshaped declaration must fail here, not skip the pair.
+    expect([...tui.keys()]).toEqual(
+      expect.arrayContaining(TUI_ACCENT.map(([goToken]) => goToken)),
+    );
   });
 
-  it('is still burnished copper and its dark counterpart', () => {
-    expect(tui.get('Accent')).toEqual(['#9a4930', '#eba474']);
-    expect(tui.get('AccentFillBG')).toEqual(['#9a4930', '#9a4930']);
+  it.each(TUI_ACCENT)('%s equals %s', (goToken, appToken) => {
+    const tuiValues = tui.get(goToken);
+    const appValues = readValues(agentUi, appToken);
+
+    expect(tuiValues, `${goToken} is not a two-mode color`).toHaveLength(2);
+    expect(appValues, `${appToken} is declared nowhere in index.css`).toHaveLength(2);
+    expect(tuiValues).toEqual(appValues);
+  });
+
+  it('pins AccentFillBG to the light --accent in both modes', () => {
+    const appValues = readValues(agentUi, '--accent');
+    expect(appValues).toHaveLength(2);
+    expect(tui.get('AccentFillBG')).toEqual([appValues[0], appValues[0]]);
   });
 });
 
