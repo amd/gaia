@@ -1758,6 +1758,41 @@ def test_an_unsettled_decimal_style_is_reported(cells, said):
     assert note is None if said is None else said in note
 
 
+@pytest.mark.parametrize(
+    "cell",
+    [
+        "192.168.100.200",
+        "001.002.003.004",
+        "255.255.255.255",
+        "0.000.000.000",
+        "--90",
+        "--1.234,50",
+        "-+90",
+        "- -90",
+        "+-90",
+    ],
+)
+def test_address_and_repeated_signs_do_not_inflate_a_decimal_comma_total(cell):
+    result = _analyze_text(f"Item;Amount\nA;12,50\nB;5,00\nC;0,50\nD;2,00\nE;{cell}\n")
+    summary = result["summary"]["Amount"]
+    assert summary["count"] == 4
+    assert summary["sum"] == 20
+
+
+def test_invalid_signs_cannot_change_the_decimal_style_of_other_cells():
+    cells = ["1.234", "42", "15", "10", "--90,50"]
+    assert file_tools._decimal_style(cells) == "unclear"
+    assert file_tools._read_number(cells[-1]) is None
+
+
+def test_large_grouped_amounts_can_resemble_addresses():
+    result = _analyze_text(
+        "Item;Amount\nA;123.256.257.123\nB;123.456.789.123\nC;192.168.100.200,05\n"
+    )
+    assert result["summary"]["Amount"]["sum"] == 438881146446.05
+    assert file_tools._read_number("123.256.257.123") == 123256257123
+
+
 def test_ip_addresses_are_not_amounts():
     result = _analyze_text("Host;Address\na;192.168.100.200\nb;192.168.100.201\n")
     assert result["column_types"]["Address"] == "text"

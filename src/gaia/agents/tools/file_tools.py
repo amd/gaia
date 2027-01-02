@@ -2736,11 +2736,13 @@ def _per_group_totals(
 
 # Allow dots and horizontal spaces, excluding the line breaks recognized by splitlines().
 _GROUPED_INTEGER = r"\d{1,3}(?:(?:\.|[^\S\r\n\v\f\x1c-\x1e\x85\u2028\u2029])\d{3})+"
+# Apply the address check before both style inference and value conversion.
+_OCTET = r"(?:[01]?\d?\d|2[0-4]\d|25[0-5])"
+_ADDRESS_RE = re.compile(rf"(?:{_OCTET}\.){{3}}{_OCTET}")
 #: Only a decimal comma explains these: "12,50", "1.234,50", "1.234.567".
-#: Four groups of up to 255 are an IP address, not thousands.
 _COMMA_DECIMAL_RE = re.compile(
     rf"{_GROUPED_INTEGER},\d+"
-    r"|(?!(?:[0-2]?\d?\d\.){3}[0-2]?\d?\d$)\d{1,3}(?:\.\d{3}){2,}"
+    r"|\d{1,3}(?:\.\d{3}){2,}"
     r"|0+,\d+|\d*,\d{1,2}|\d*,\d{4,}|\d{4,},\d+"
 )
 #: Decimal points with Western or Indian grouping, e.g. "1,234,567" or "12,34,567".
@@ -2766,8 +2768,15 @@ def _without_currency(val) -> str:
     return str(val).replace("$", "").replace("£", "").replace("€", "").strip()
 
 
-def _unsigned(text: str) -> str:
-    return text.strip("()+- ")
+def _amount_digits(text: str) -> Optional[str]:
+    """Remove accounting parentheses and one sign before checking separators."""
+    if text.startswith("(") and text.endswith(")"):
+        text = text[1:-1].strip()
+    if text.startswith(("+", "-")):
+        text = text[1:].lstrip()
+    if text.startswith(("+", "-")) or _ADDRESS_RE.fullmatch(text):
+        return None
+    return text
 
 
 def _decimal_style(values: list) -> Optional[str]:
@@ -2785,7 +2794,9 @@ def _decimal_style(values: list) -> Optional[str]:
     for val in values:
         if not isinstance(val, str) or not ("," in val or "." in val):
             continue
-        digits = _unsigned(_without_currency(val))
+        digits = _amount_digits(_without_currency(val))
+        if digits is None:
+            continue
         if _COMMA_DECIMAL_RE.fullmatch(digits):
             comma += 1
             if not _WEAK_COMMA_DECIMAL_RE.fullmatch(digits):
@@ -2845,7 +2856,9 @@ def _plain_number(val, decimal_comma: bool) -> str:
     text = _without_currency(val)
     if not isinstance(val, str):
         return text
-    digits = _unsigned(text)
+    digits = _amount_digits(text)
+    if digits is None:
+        return ""
     if _POINT_DECIMAL_RE.fullmatch(digits):
         return text.replace(",", "")
     if decimal_comma or _COMMA_DECIMAL_RE.fullmatch(digits):
