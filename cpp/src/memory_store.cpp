@@ -28,6 +28,7 @@
 #include "gaia/visible_text.h"
 #include "gaia/security.h"
 #include "path_utils.h"
+#include "provider_words.h"
 #include "search_fold.h"
 #include "text_regex.h"
 #include "text_util.h"
@@ -1790,7 +1791,7 @@ public:
                 bank price cost cash credit balance market stock share sale rate charge
                 page book chapter paper post message report list file block line column
                 key link map table chart graph code case sound power view state space
-            )");
+            )" + detail::kProviderWords);
             std::set<std::string> vocabulary;
             for (std::string w; words >> w;) vocabulary.insert(w);
             return vocabulary;
@@ -1817,10 +1818,25 @@ public:
             return suffix.find("-report") == 0 || suffix.find("_report") == 0 ||
                    suffix.find("—report") == 0 || text[end] == ':';
         };
+        // A file or a quoted path may start a new request. In "your
+        // email will arrive" and "email will be sent", email is a noun.
+        const auto requestsEmail = [&](size_t start, size_t end, std::string_view previous) {
+            const auto left = start ? text.find_last_not_of(" \t", start - 1) : std::string::npos;
+            const bool initial = left == std::string::npos ||
+                (text[left] == '.' && left + 1 < start) ||
+                std::string_view("\n\r,;:!?\"'[").find(text[left]) != std::string_view::npos;
+            if (!initial && previous != "please" && previous != "to" && previous != "you" &&
+                previous != "and" && previous != "then") return false;
+            static const std::regex passive(R"(^[ \t]+will[ \t]+(?:be|arrive|follow|come)\b)");
+            return !std::regex_search(text.cbegin() + end, text.cend(), passive);
+        };
         bool title = false, firstName = false, afterName = false;
+        bool correspondence = false, sender = false, scheduling = false;
+        std::string_view previous;
         const auto match = [&](size_t start, size_t end) {
             if (end - start > 64) {
-                title = firstName = afterName = false;
+                title = firstName = afterName = correspondence = sender = scheduling = false;
+                previous = {};
                 recent.clear();
                 return false;
             }
@@ -1828,13 +1844,34 @@ public:
             const auto word = std::hash<std::string>{}(token);
             const bool named = isName(word);
             const bool link = token == "is" || token == "was" || token == "named" || token == "called";
+            // A note or invoice filed under a person's name can refer to
+            // them even in lowercase. Keep ordinary phrases like "mark
+            // the invoice paid" and filenames like "cook-book" available.
+            const bool joined = start && (text[start - 1] == '-' || text[start - 1] == '_');
+            const bool fileLabel = token == "notes" || token == "invoice";
+            if (joined && ((afterName && fileLabel) || (named && previous == "notes"))) return true;
+            if (named && end < text.size() && text[end] == '@') return true;
+            // "A message from cook" names a sender, but "a note from
+            // page 3" cites a page. Check the next character in the latter.
+            if (named && sender) {
+                const auto next = text.find_first_not_of(" \t", end);
+                if (token != "page" || next == std::string::npos ||
+                    !std::isdigit(static_cast<unsigned char>(text[next]))) return true;
+            }
+            sender = correspondence && token == "from";
             if (named && (!ordinary.count(token) || title || (firstName && word == provider.names.back()) ||
                           namedEntry(start, end) || text.compare(end, 2, "'s") == 0 ||
                           text.compare(end, 4, "’s") == 0)) return true;
             // "price is my therapist" and "price called" identify the
             // person even without a title or capitalization.
             if (afterName && (roles.count(token) || token == "doctor" || token == "joined" ||
-                              token == "called" || token == "emailed" || token == "wrote")) return true;
+                              token == "called" || token == "emailed" || token == "wrote" ||
+                              token == "rescheduled")) return true;
+            if (scheduling && (token == "appointment" || token == "meeting" || token == "visit" ||
+                               token == "session" || token == "call" || token == "consultation")) return true;
+            scheduling = (afterName && (token == "moved" || token == "confirmed")) ||
+                         (scheduling && (token == "the" || token == "my" || token == "our" ||
+                                         token == "a" || token == "an"));
             afterName = named || (afterName && (link || token == "my" || token == "our" || token == "the"));
             // A lowercased contact record or filename can identify the person
             // by role or by a name field, even without a doctor's title.
@@ -1842,7 +1879,11 @@ public:
                     token == "name" || token == "surname" || token == "lastname" ||
                     token == "provider" || token == "contact" || token == "call" || token == "ask" ||
                     token == "appointment" || token == "consultation" || token == "session" ||
+                    token == "emailing" || (token == "email" && requestsEmail(start, end, previous)) ||
                     (title && (link || token == "with" || token == "at"));
+            correspondence = token == "update" || token == "message" || token == "email" ||
+                             token == "letter" || token == "reply" || token == "note";
+            previous = std::string_view(text).substr(start, end - start);
             firstName = provider.names.size() == 2 && word == provider.names.front();
             if (provider.clinic.empty()) return false;
             if (recent.size() == provider.clinic.size()) recent.erase(recent.begin());

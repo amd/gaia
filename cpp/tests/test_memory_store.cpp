@@ -3707,8 +3707,11 @@ TEST(ForgottenTurns, ADeletedProviderKeepsUnrelatedWordsInFolderNotesAndFileCont
                 for (const auto& word : keep) check(word, false);
                 for (const auto& word : hide) check(word, true);
             };
-            exercise("Will Jones", false, {"we will ship on Friday"}, {"dr-will", "will jones", "jones-notes"});
-            exercise("He", true, {"he reviewed the report"}, {"dr-he", "doctor he"});
+            exercise("Will Jones", false, {"we will ship on Friday", "your email will arrive tomorrow",
+                                           "email will be sent tomorrow"},
+                     {"dr-will", "will jones", "jones-notes", "please email will about the meeting"});
+            exercise("He", true, {"he reviewed the report", "the email he sent yesterday"},
+                     {"dr-he", "doctor he"});
             exercise("Smith", false, {"smithsonian"}, {"smith-notes.txt", "please ask smith for the details"});
             exercise("Miller", true, {"millerstown"}, {"miller-notes", "miller moved the meeting"});
             exercise("Okafor", false, {"preokaforpart", "okaford", "okaforest"},
@@ -3719,6 +3722,38 @@ TEST(ForgottenTurns, ADeletedProviderKeepsUnrelatedWordsInFolderNotesAndFileCont
             exercise("Wu", true, {"wunderbar", "wuxi"},
                      {"wu-notes", "notes_wu", "please ask wu for the details"});
             exercise("Parks", false, {"park-map", "parkside"}, {"parks-notes", "ask parks"});
+            exercise("Claude", false, {"include all contributors"},
+                     {"claude-confirmation", "claude confirmed the visit"});
+            exercise("Cook", false,
+                     {"cook the rice for ten minutes", "cook-book", "we cook together",
+                      "do not overcook"},
+                     {"Cook", "dr-cook", "cook-notes.txt", "cook's office",
+                      "an update from cook about the report", "cook moved the meeting",
+                      "cook@example.com", "please email cook about my visit", "cook moved my appointment",
+                      "please contact cook about the results", "cook moved an appointment",
+                      "notes_cook", "notes-cook.txt", "cook confirmed the visit",
+                      "email cook about my visit", "can you email cook about my visit",
+                      "done. email cook about my visit"});
+            exercise("Best", true,
+                     {"the best option", "best-practices", "our best year", "best practice"},
+                     {"Dr. Best", "doctor best", "last_name=best", "best called the office"});
+            exercise("Mark Lee", false,
+                     {"mark each item done", "mark the invoice paid", "mark-all"},
+                     {"mark lee", "dr-mark", "mark_invoice.pdf", "mark moved the meeting",
+                      "ask mark about the report", "lee-notes", "mark@clinic.example",
+                      "emailing mark about the visit"});
+            exercise("Bell", true,
+                     {"ring the bell twice", "door-bell system", "ring a bell tonight"},
+                     {"Dr. Bell", "dr-bell", "bell's clinic", "an update from bell"});
+            exercise("Grant", false,
+                     {"grant access to everyone", "grant approval", "research grant details"},
+                     {"doctor grant", "Dr. Grant", "grant joined us"});
+            exercise("Rice", true,
+                     {"cook the rice for ten minutes", "rice cooker", "wild rice recipe"},
+                     {"dr. rice", "ask rice", "rice wrote to us"});
+            exercise("Bill Price", false,
+                     {"bill the customer", "the bill was paid", "bill of materials"},
+                     {"Dr. Bill", "bill price", "please ask bill for the details"});
             exercise("Stone", false, {"stone wall", "stone-floor"}, {"Dr. Stone", "dr-stone"});
             exercise("Bank", true, {"bank statement", "bank-account"}, {"Dr. Bank", "dr-bank"});
             exercise("Young", false, {"the young team", "young-report", "a young scientist"},
@@ -3728,14 +3763,16 @@ TEST(ForgottenTurns, ADeletedProviderKeepsUnrelatedWordsInFolderNotesAndFileCont
             exercise("Young", true, {"the young team", "young-report"},
                      {"Young", "DR. YOUNG", "dr. young", "doctor young"});
             exercise("Price", false, {"the price went up", "price-list", "sale-price.txt",
-                                      "price went up", "see price list",
+                                      "price went up", "see price list", "invoice-price.csv", "invoice_price.csv",
+                                      "the price moved the market", "price moved higher",
                                       R"({"price":42})"},
                      {"Price", "price", "dr-price", "last_name=price", "price is my " + role,
                       "price, " + role, "contact price", "ask price", "price called the office.",
                       "my " + role + " was price", "price was my " + role,
                       "appointment with price tomorrow"});
             exercise("Park", true, {"meet in the park tomorrow", "park-map"}, {"park", "dr-park"});
-            exercise("Page", false, {"turn to page 3", "See page 3 for details", "page_count"},
+            exercise("Page", false, {"turn to page 3", "See page 3 for details", "page_count",
+                                      "a note from page 3"},
                      {"page", "dr. page"});
             exercise("Wood", true, {"wood flooring", "wood-samples"}, {"wood", "doctor wood"});
             exercise("Hill", false, {"the hill was steep", "hill-walk"}, {"hill", "dr-hill"});
