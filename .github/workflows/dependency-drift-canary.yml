@@ -1,0 +1,265 @@
+# Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+#
+# Checks fresh GAIA installs against prerelease dependencies across the supported
+# operating systems and Python bounds. It only files issues from a scheduled run
+# on main; manual runs are diagnostic probes.
+
+name: Dependency Drift Canary
+
+on:
+  schedule:
+    - cron: "41 8 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dependency-drift-canary-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  canary:
+    name: ${{ matrix.platform }} Python ${{ matrix.python-version }}
+    if: github.repository == 'amd/gaia'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    permissions:
+      actions: read
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.13"]
+        include:
+          - os: ubuntu-24.04
+            platform: linux-x64
+          - os: windows-latest
+            platform: windows-x64
+          - os: macos-15
+            platform: macos-arm64
+          - os: macos-15-intel
+            platform: macos-x64
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Prepare fresh runner state
+        run: |
+          set -euo pipefail
+          mkdir -p .dependency-drift/previous
+          printf '%s\n' "No baseline restore attempted." > .dependency-drift/baseline-status.txt
+
+      - name: Restore the last green dependency snapshot
+        id: baseline
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo "status=restore-failed" >> "$GITHUB_OUTPUT"
+          workflow_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows" --paginate \
+            --jq '.workflows[] | select(.path == ".github/workflows/dependency-drift-canary.yml") | .id' \
+            | tail -n 1)
+          if [ -z "$workflow_id" ]; then
+            echo "status=first-run" >> "$GITHUB_OUTPUT"
+            echo "No previous workflow exists yet." > .dependency-drift/baseline-status.txt
+            exit 0
+          fi
+
+          run_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow_id/runs?branch=main&status=success&per_page=1" \
+            --jq '.workflow_runs[0].id // empty')
+          if [ -z "$run_id" ]; then
+            echo "status=first-run" >> "$GITHUB_OUTPUT"
+            echo "No fully green canary run exists yet." > .dependency-drift/baseline-status.txt
+            exit 0
+          fi
+
+          artifact="dependency-drift-${{ matrix.platform }}-py${{ matrix.python-version }}"
+          printf 'Restoring %s from run %s.\n' "$artifact" "$run_id" \
+            > .dependency-drift/baseline-status.txt
+          gh run download "$run_id" --repo "$GITHUB_REPOSITORY" \
+            --name "$artifact" --dir .dependency-drift/previous
+          echo "status=restored" >> "$GITHUB_OUTPUT"
+          printf 'Restored %s from run %s.\n' "$artifact" "$run_id" \
+            > .dependency-drift/baseline-status.txt
+
+      - name: Install GAIA and its runtime extras without a cache or lock
+        id: install
+        if: ${{ always() && !cancelled() }}
+        run: |
+          set -o pipefail
+          python -m pip install --no-cache-dir --pre --upgrade \
+            -e ".[rag,ui,mcp]" pytest pytest-asyncio pytest-timeout \
+            2>&1 | tee .dependency-drift/install.log
+
+      - name: Import every GAIA module
+        id: imports
+        if: ${{ always() && !cancelled() }}
+        env:
+          GAIA_MEMORY_DISABLED: "1"
+        run: |
+          set -o pipefail
+          python -m pytest tests/unit/test_import_all_modules.py -v --tb=short \
+            2>&1 | tee .dependency-drift/imports.log
+
+      - name: Run the offline init plan
+        id: init
+        if: ${{ always() && !cancelled() }}
+        env:
+          GAIA_HOME: ${{ github.workspace }}/.dependency-drift/gaia-home
+          GAIA_DAEMON_HOME: ${{ github.workspace }}/.dependency-drift/daemon-home
+          LEMONADE_BASE_URL: ""
+        run: |
+          set -euo pipefail
+          python -m gaia.cli init --profile chat --plan --json \
+            > .dependency-drift/init-plan.json \
+            2> .dependency-drift/init.log
+          python -c 'import json, pathlib; plan=json.loads(pathlib.Path(".dependency-drift/init-plan.json").read_text()); assert plan["profile"] == "chat", plan; assert plan["lemonade"]["reachable"] is False, plan["lemonade"]'
+
+      - name: Capture resolved dependencies
+        id: snapshot
+        if: always()
+        run: python util/dependency_drift.py snapshot --output .dependency-drift/versions.json
+
+      - name: Write the runner diagnosis
+        id: diagnosis
+        if: always()
+        env:
+          BASELINE_STATUS: ${{ steps.baseline.outputs.status || 'restore-failed' }}
+          INSTALL_OUTCOME: ${{ steps.install.outcome || 'skipped' }}
+          IMPORTS_OUTCOME: ${{ steps.imports.outcome || 'skipped' }}
+          INIT_OUTCOME: ${{ steps.init.outcome || 'skipped' }}
+        run: |
+          python util/dependency_drift.py report \
+            --platform "${{ matrix.platform }}" \
+            --python-version "${{ matrix.python-version }}" \
+            --baseline-status "$BASELINE_STATUS" \
+            --previous .dependency-drift/previous/versions.json \
+            --current .dependency-drift/versions.json \
+            --install-outcome "$INSTALL_OUTCOME" \
+            --imports-outcome "$IMPORTS_OUTCOME" \
+            --init-outcome "$INIT_OUTCOME" \
+            --output .dependency-drift/report.md
+
+      - uses: actions/upload-artifact@v7
+        id: upload_artifact
+        if: always()
+        with:
+          name: dependency-drift-${{ matrix.platform }}-py${{ matrix.python-version }}
+          path: |
+            .dependency-drift/baseline-status.txt
+            .dependency-drift/versions.json
+            .dependency-drift/report.md
+            .dependency-drift/install.log
+            .dependency-drift/imports.log
+            .dependency-drift/init-plan.json
+            .dependency-drift/init.log
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Fail if any canary check or diagnosis failed
+        if: always()
+        env:
+          BASELINE_OUTCOME: ${{ steps.baseline.outcome || 'failure' }}
+          INSTALL_OUTCOME: ${{ steps.install.outcome || 'skipped' }}
+          IMPORTS_OUTCOME: ${{ steps.imports.outcome || 'skipped' }}
+          INIT_OUTCOME: ${{ steps.init.outcome || 'skipped' }}
+          SNAPSHOT_OUTCOME: ${{ steps.snapshot.outcome || 'failure' }}
+          DIAGNOSIS_OUTCOME: ${{ steps.diagnosis.outcome || 'failure' }}
+          ARTIFACT_OUTCOME: ${{ steps.upload_artifact.outcome || 'failure' }}
+        run: |
+          set -euo pipefail
+          failed=0
+          for check in \
+            "baseline:$BASELINE_OUTCOME" \
+            "install:$INSTALL_OUTCOME" \
+            "imports:$IMPORTS_OUTCOME" \
+            "init:$INIT_OUTCOME" \
+            "snapshot:$SNAPSHOT_OUTCOME" \
+            "diagnosis:$DIAGNOSIS_OUTCOME" \
+            "artifact:$ARTIFACT_OUTCOME"; do
+            name=${check%%:*}
+            result=${check#*:}
+            if [ "$result" != "success" ]; then
+              echo "::error::$name failed or did not run (outcome: $result)"
+              failed=1
+            fi
+          done
+          exit "$failed"
+
+  report:
+    name: Report the scheduled result
+    needs: canary
+    if: >-
+      always() &&
+      github.event_name == 'schedule' &&
+      github.repository == 'amd/gaia' &&
+      github.ref == 'refs/heads/main' &&
+      needs.canary.result != 'cancelled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions/auto-issue
+            util/dependency_drift.py
+
+      - name: Download available runner diagnoses
+        if: needs.canary.result != 'success'
+        id: diagnoses
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          pattern: dependency-drift-*
+          path: .dependency-drift-results
+
+      - name: Build the issue body
+        if: needs.canary.result != 'success'
+        env:
+          CANARY_RESULT: ${{ needs.canary.result }}
+          COMMIT: ${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python util/dependency_drift.py summarize \
+            --reports-root .dependency-drift-results \
+            --commit "$COMMIT" \
+            --run-url "$RUN_URL" \
+            --workflow-result "$CANARY_RESULT" \
+            --output dependency-drift-issue.md
+
+      - name: File or update the dependency drift issue
+        if: needs.canary.result != 'success'
+        uses: ./.github/actions/auto-issue
+        with:
+          mode: report
+          key: dependency-drift-canary
+          title: "Dependency drift canary failed"
+          update: edit
+          labels: |
+            dependencies
+            devops
+            ci
+          assignees: kovtcharov-amd
+          body-file: dependency-drift-issue.md
+
+      - name: Close the issue after a green canary
+        if: needs.canary.result == 'success'
+        uses: ./.github/actions/auto-issue
+        with:
+          mode: resolve
+          key: dependency-drift-canary
