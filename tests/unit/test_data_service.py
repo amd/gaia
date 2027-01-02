@@ -352,3 +352,137 @@ def test_an_unnamed_column_with_a_value_is_kept(tmp_path, ext):
     result = _table(tmp_path, ext, rows)
     assert result["columns"] == ["Item", "(2)"]
     assert [row["(2)"] for row in result["sample_rows"]] == ["", "blue"]
+
+
+def _analyze_text(text, **options):
+    return analyze("analyze_data_file", _params("ledger.csv", text.encode(), **options))
+
+
+@pytest.mark.parametrize(
+    "cells,total",
+    [
+        (["1.234,50", "89,90", "2.500,00"], 3824.4),
+        (["12,50", "1.234"], 1246.5),
+        (["1.234.567,50", "1.000.000"], 2234567.5),
+        (["1 234,50", "1\u00a0000,25", "1\u202f000"], 3234.75),
+        (["€ 1.234,50", "-89,90 €", "(1.000,00)"], 144.6),
+        (["0,125", "0,250"], 0.38),
+        # Decimal points, as before.
+        (["1,234.50", "89.90", "2,500.00"], 3824.4),
+        (["45,000", "1,234"], 46234),
+        (["1,234,567", "45,000"], 1279567),
+        (["12,34,567", "500"], 1235067),
+        # Each cell says which style it uses.
+        (["1.234,50", "1,234.50"], 2469),
+        # Comma thousands stay thousands beside a lone "12,5".
+        (["45,000", "30,000", "12,5"], 75012.5),
+        (["1,234", "500", "89,90"], 1823.9),
+        (["45,000", "12,3456"], 45012.35),
+        # A cell that proves the decimal comma settles "45,000".
+        (["45,000", "12,5", "1.234,50"], 1292),
+        (["45,000", "12,5", "0,500"], 58),
+        (["89,90", "12,50"], 102.4),
+    ],
+)
+def test_amounts_are_read_in_their_columns_decimal_style(cells, total):
+    text = "Item;Betrag\n" + "".join(f"Row {i};{c}\n" for i, c in enumerate(cells))
+    summary = _analyze_text(text)["summary"]["Betrag"]
+    assert summary["sum"] == total
+    assert summary["count"] == len(cells)
+
+
+def test_a_decimal_comma_reaches_every_total():
+    result = _analyze_text(
+        "Date;Category;Amount;Debit;Credit\n"
+        "01.02.2026;Rent;-1.234,50;1.234,50;\n"
+        "03.02.2026;Power;-89,90;89,90;\n"
+        "10.02.2026;Pay;2.500,00;;2.500,00\n",
+        analysis_type="full",
+    )
+    totals = result["per_group_totals"]["Category"]
+    assert [totals[k]["Amount"] for k in ("Rent", "Power", "Pay")] == [
+        -1234.5,
+        -89.9,
+        2500,
+    ]
+    spending = result["spending_analysis"]
+    assert spending["total_spending"] == 1324.4
+    assert spending["total_debits"] == 1324.4
+    assert spending["total_credits"] == 2500
+    assert spending["spending_by_category"][0] == {"category": "Rent", "total": 1234.5}
+    assert spending["monthly_breakdown"] == [
+        {"month": "2026-02", "net": 1175.6, "spending": 1324.4, "income": 2500}
+    ]
+    monthly = result["trends_analysis"]["monthly"]
+    assert [(m["period"], m["total"]) for m in monthly] == [("2026-02", 1175.6)]
+    assert "decimal comma" in result["decimal_note"]
+
+
+def test_group_by_reads_a_decimal_comma():
+    result = _analyze_text(
+        "Shop;Amount\nA;89,90\nB;1.234,50\nA;0,10\n", group_by="Shop"
+    )
+    assert [(g["Shop"], g["Amount_total"]) for g in result["group_by_results"]] == [
+        ("B", 1234.5),
+        ("A", 90),
+    ]
+
+
+def test_a_comma_list_leaves_another_columns_amounts_alone():
+    result = _analyze_text("Sizes;Amount\n1,3;45,000\n2,4;30,000\n")
+    assert result["summary"]["Amount"]["sum"] == 75000
+
+
+def test_a_date_range_keeps_the_columns_decimal_style():
+    result = _analyze_text(
+        "Date;Amount\n10.02.2026;1.234\n11.03.2026;89,90\n", date_range="2026-02"
+    )
+    assert result["summary"]["Amount"]["sum"] == 1234
+
+
+@pytest.mark.parametrize(
+    "cells,said",
+    [
+        (["1.234", "2.500"], "'1.234' is 1.234"),
+        (["1.234,50", "12.5"], "mixed decimal commas"),
+        (["45,000", "12,5"], "Tell the user to check them"),
+        (["89,90", "12,5"], "read with a decimal comma"),
+        (["1,234.50", "12.5"], None),
+        (["45,000", "30,000"], None),
+    ],
+)
+def test_an_unsettled_decimal_style_is_reported(cells, said):
+    note = _analyze_text("Item;Amount\nA;{}\nB;{}\n".format(*cells)).get("decimal_note")
+    assert note is None if said is None else said in note
+
+
+def test_ip_addresses_are_not_amounts():
+    result = _analyze_text("Host;Address\na;192.168.100.200\nb;192.168.100.201\n")
+    assert result["column_types"]["Address"] == "text"
+
+
+@pytest.mark.parametrize(
+    "dates,months",
+    [
+        (["01.02.2026", "10.02.2026"], ["2026-02"]),
+        (["01/02/2026", "13/02/2026"], ["2026-02"]),
+        (["01/02/2026", "01/13/2026"], ["2026-01"]),
+        (["01.02.2026", "01.13.2026"], ["2026-01"]),
+        (["01/02/2026", "01/03/2026"], ["2026-01"]),
+        (["2026-02-01", "13.02.2026"], ["2026-02"]),
+        (["99-02-01", "99-02-03"], ["1999-02"]),
+        (["99.02.01", "99.02.03"], ["1999-02"]),
+        (["99-02-01", "02-03-99"], ["1999-02"]),
+        (["2026-02-01 10:00", "13.02.2026 10:00"], ["2026-02"]),
+    ],
+)
+def test_numeric_dates_follow_their_columns_order(dates, months):
+    text = "Date;Amount\n" + "".join(f"{d};5\n" for d in dates)
+    monthly = _analyze_text(text, analysis_type="trends")["trends_analysis"]["monthly"]
+    assert [m["period"] for m in monthly] == months
+
+
+def test_workbook_numbers_keep_their_value_in_a_decimal_comma_column():
+    cells = [1.234, "1.234,50", 1000]
+    assert file_tools._decimal_style(cells) == "comma"
+    assert [file_tools._read_number(c, True) for c in cells] == [1.234, 1234.5, 1000]

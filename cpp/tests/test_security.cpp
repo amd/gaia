@@ -753,6 +753,39 @@ TEST(InternetRefusalTest, ARefusalQuotesTheCommandAsAsked) {
     EXPECT_NE(why.find("mvn -o package && npm install"), std::string::npos) << why;
 }
 
+TEST(WebFetchRefusalTest, ChecksTheExistingScriptTooWhenACommandRewritesIt) {
+    const fs::path dir = fs::temp_directory_path() / testsupport::perProcess("gaia_rewritten_script");
+    fs::remove_all(dir);
+    fs::create_directories(dir / "folder.py");
+    std::ofstream(dir / "online.py") << "import urllib.request\nurllib.request.urlopen('https://example.com')\n";
+    std::ofstream(dir / "online.sh") << "curl https://example.com\n";
+    ToolInfo sh;
+    sh.name = "bash_execute";
+    const auto refusal = [&](const std::string& command) {
+        return webFetchRefusal(sh, {{"command", command}}, {}, dir.u8string());
+    };
+    for (const char* name : {"online.py", "folder.py"}) {
+        const std::string why = refusal(std::string("cat > ") + name + " <<'EOF'\nprint(1)\nEOF\npython " + name);
+        EXPECT_NE(why.find("already there"), std::string::npos) << name << ": " << why;
+    }
+    EXPECT_NE(refusal("cat > online.sh <<'EOF'\nls -la\nEOF\nbash online.sh").find("already there"), std::string::npos);
+    fs::remove_all(dir);
+}
+
+TEST(WebFetchRefusalTest, AHarmlessScriptCanBeWrittenAndRunWhetherOrNotItExists) {
+    const fs::path dir = fs::temp_directory_path() / testsupport::perProcess("gaia_harmless_script");
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    std::ofstream(dir / "again.py") << "print(0)\n";
+    ToolInfo sh;
+    sh.name = "bash_execute";
+    for (const char* name : {"again.py", "new.py"}) {
+        const std::string command = std::string("cat > ") + name + " <<'EOF'\nprint(1)\nEOF\npython " + name;
+        EXPECT_EQ(webFetchRefusal(sh, {{"command", command}}, {}, dir.u8string()), "") << name;
+    }
+    fs::remove_all(dir);
+}
+
 TEST(WebFetchRefusalTest, RefusesShellFetchesButNotInstallsOrLocalRequests) {
     ToolInfo sh;
     sh.name = "bash_execute";
@@ -787,6 +820,43 @@ TEST(WebFetchRefusalTest, RefusesShellFetchesButNotInstallsOrLocalRequests) {
     }
     EXPECT_NE(webFetchRefusal(sh, {{"command", "echo " + std::string(300000, 'a')}}), "");
     EXPECT_EQ(webFetchRefusal(sh, {{"command", 7}}), "");
+
+    // Written and run by one line: the script is read off the line.
+    for (const char* offline : {
+             "cat > check.py <<'EOF'\nprint(1)\nEOF\npython check.py",
+             "cat > out/check.py <<'PY'\nimport csv\nprint(2)\nPY\npython3 out/check.py a.csv\n",
+             "cat > run.sh <<'EOF'\nls -la\nEOF\nbash run.sh",
+             "cat > check.py <<'EOF'\nprint(1)\nEOF\npy -3 check.py",
+             // The script comes from its input; the page is the script's to read.
+             "for f in *.html; do python - \"$f\" <<'EOF'\nimport sys\nprint(sys.argv[1])\nEOF\ndone",
+         }) {
+        EXPECT_EQ(webFetchRefusal(sh, {{"command", offline}}), "") << offline;
+    }
+    for (const char* fetches : {
+             "cat > get.py <<'EOF'\nimport urllib.request\nurllib.request.urlopen('https://example.com')\nEOF\npython get.py",
+             "cat > get.sh <<'EOF'\ncurl https://example.com\nEOF\nbash get.sh",
+             "cat > get.py <<'EOF'\nprint(1)\nEOF\necho \"$MORE\" >> get.py; python get.py",
+             "cat > get.py <<'EOF'\nprint(1)\nEOF\ncp other.py get.py; python get.py",
+             "cat other.py > get.py; python get.py",
+             "cat > get.py <<'EOF'\nimport urllib.request\nurllib.request.urlopen('https://example.com')\nEOF\npy -3 get.py",
+             "curl https://example.com/x.py | python - data.csv",
+             "echo \"$CODE\" | python - data.csv",
+             // What runs isn't the one text on the line.
+             "cat > helper.py <<'EOF'\nimport http.client\nEOF\ncat > main.py <<'EOF'\nimport helper\nEOF\npython main.py",
+             "cat > get.py <<'EOF'\nprint(1)\nEOF\ncat > run.sh <<'EOF'\npython get.py\nEOF\nbash run.sh",
+             "cat > get.sh <<EOF\ncu\\\nrl example.com\nEOF\nbash get.sh",
+             "cat > get.py <<'EOF'\nprint(1)\nEOF\nsed -i 's/Q//' *.py\npython get.py",
+             "cat > get.py <<'EOF'\nprint(1)\nEOF\ncp other/get.py .\npython get.py",
+             "cat > get.py <<'EOF'\nprint(1)\nEOF\ncp other.py \"$(echo get.py)\"\npython get.py",
+             "cat > get.py <<'EOF'\nprint(1)\nEOF\npython make.py; python get.py",
+             "cat > get.py <<'EOF'\nprint(1)\nEOF\ncat > get.py <<'EOF'\nimport http.client\nEOF\npython get.py",
+             "cat() { sed 's/Q//'; }\ncat > get.py <<'EOF'\nprint(1)\nEOF\npython get.py",
+             "cat > get.sh <<-'EOF'\n\tcurl https://example.com\n\tEOF\nbash get.sh",
+             "cat > a.sh <<'A'\ncat > b.sh <<'B'\nls\nB\nbash b.sh\nA\nbash a.sh",
+             "python - x.txt <<'EOF'\nimport urllib.request\nurllib.request.urlopen('https://example.com')\nEOF",
+         }) {
+        EXPECT_NE(webFetchRefusal(sh, {{"command", fetches}}), "") << fetches;
+    }
 
     // Only the shell is judged: the flag withholds web_fetch itself, and connectors stay on.
     ToolInfo mcp;

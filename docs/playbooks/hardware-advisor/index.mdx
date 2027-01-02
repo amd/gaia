@@ -96,7 +96,7 @@ Get a working agent running to understand the basic flow.
         cd my-hardware-advisor
         uv venv .venv
         source .venv/bin/activate  # On Windows: .\.venv\Scripts\Activate.ps1
-        uv pip install amd-gaia
+        uv pip install "amd-gaia[api]"
         ```
 
         <Info>
@@ -112,7 +112,7 @@ Get a working agent running to understand the basic flow.
         cd gaia
         uv venv .venv
         source .venv/bin/activate  # On Windows: .\.venv\Scripts\Activate.ps1
-        uv pip install -e ".[dev]"
+        uv pip install -e ".[dev,api]"
         ```
 
         <Info>
@@ -124,7 +124,7 @@ Get a working agent running to understand the basic flow.
 
   <Step title="Install the model backend">
     ```bash
-    gaia init
+    gaia init --profile minimal --skip-webui-build
     ```
 
     <Info>
@@ -515,7 +515,8 @@ def _register_tools(self):
             gpu_available = gpu_name != "Not detected"
             gpu_memory_mb = gpu_info.get("memory_mb", 0)
             memory_source = "detected" if gpu_memory_mb > 0 else None
-            # Lemonade lists every GPU with its own memory; lspci gives no memory.
+            # Lemonade lists every GPU with its own memory. lspci gives no memory,
+            # and Windows' AdapterRAM leaves out what an iGPU shares and stops at 4 GB.
             gpu_error = None
             try:
                 gpus = reported_gpus(info)
@@ -525,8 +526,8 @@ def _register_tools(self):
                 capacity = capacity_from_system_info(info)
             except ModelFitError as e:
                 capacity, gpu_error = None, gpu_error or str(e)
-            if gpu_memory_mb <= 0 and capacity is not None and capacity.gpu_name:
-                # Name the GPU Lemonade measured: lspci's first GPU may be another one.
+            if capacity is not None and capacity.gpu_name:
+                # Name the GPU Lemonade measured: the first one the OS lists may be another.
                 gpu_name = capacity.gpu_name
                 gpu_available = True
                 gpu_memory_mb = int(round(capacity.memory_gb * 1024))

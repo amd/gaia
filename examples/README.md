@@ -7,7 +7,10 @@ SPDX-License-Identifier: MIT
 
 Small, runnable agents built on the GAIA SDK (`src/gaia`). Each file is one agent you
 can read top to bottom and run with `python examples/<file>.py` once GAIA is installed
-(`uv pip install -e ".[dev]"`) and a model server is running (`gaia init`).
+(`uv pip install -e ".[dev,api]"`) and a model server is running
+(`gaia init --profile minimal --skip-webui-build`).
+`rag_doc_agent.py` also needs the `[rag]` extra and the embedding model
+(add `--download-model user.embeddinggemma-300m-GGUF` to that command).
 
 The flagship GAIA agent’s engine lives in [`cpp/agents/gaiacpp/`](../cpp/agents/gaiacpp/).
 To call it from Python, see [The GAIA engine and its Python client](../docs/reference/harnesses.mdx).

@@ -587,6 +587,48 @@ TEST(ShellConfinementWindows, DivisionInInlineCodeIsNotADrive) {
     fs::remove_all(base, ec);
 }
 
+// Slashes that divide, close a tag or belong to a web address name no folder, in a script piped to
+// an interpreter as in one given inline; both the word scan and the shell's own reading must agree.
+TEST(ShellConfinementWindows, SlashesInPipedCodeAreNotFolders) {
+    const fs::path base = freshBase("gaia-win-piped-code");
+    const fs::path ws = base / "ws";
+    fs::create_directories(ws);
+    fs::create_directories(base / "outside");
+    gaia::Workspace workspace({ws.u8string()});
+    const auto piped = [](const std::string& code) { return "python - <<'EOF'\n" + code + "\nEOF"; };
+    const auto refusal = [&](const std::string& command) {
+        const auto judged = gaia::judgeShellCommand(command, ws.u8string(), {}, &workspace);
+        return judged.outsideWord + workspace.judgeCommand(command, true, ws.u8string()).refusal;
+    };
+    for (const char* harmless : {
+             "k = 9\nfor i in range((k % 4) // 2, 8):\n    print(i // 2)",
+             "b = b'abc'\nprint(b.count(b'a') > len(b)//4)",
+             "x = '<c:valAx></c:valAx>'\nprint(x.find('</c:valAx>') + 5, '</b>')",
+             "import re\nprint(re.sub(r'(?is)<(script|style)[^>]*>.*?</\\1>', '', 'a'))",
+             "ns = '{http://schemas.openxmlformats.org/drawingml/2006/main}'\nprint(ns + 'tblPr')",
+             "print('.//{http://schemas.openxmlformats.org/drawingml/2006/main}tc')",
+             "print('see https://example.com/a/b')",
+         }) {
+        EXPECT_EQ(refusal(piped(harmless)), "") << harmless;
+    }
+    const std::string real = forwardSlashes(fs::canonical(base / "outside").u8string());
+    const std::string out = "/" + std::string(1, static_cast<char>(std::tolower(static_cast<unsigned char>(real[0])))) +
+                            real.substr(2);
+    for (const std::string& reaches : {"print(open('" + real + "/a').read())", "print(open('" + out + "/a').read())",
+                                       std::string("print(open('//server/share/a').read())"),
+                                       std::string("import os\nos.system('ls //server/share')"),
+                                       std::string("import os\nos.listdir('//')"),
+                                       std::string("import os\nos.system('ls -R // x')"),
+                                       std::string("import os\nos.system('cp -r // out')"),
+                                       std::string("import os\nos.system('''\nls -R // x\n''')"),
+                                       std::string("import urllib.request as u\nu.urlopen('file://server/share/a')"),
+                                       "import os\nos.system('cat <" + out + "/a')"}) {
+        EXPECT_NE(refusal(piped(reaches)), "") << reaches;
+    }
+    std::error_code ec;
+    fs::remove_all(base, ec);
+}
+
 // certutil -hashfile stays refused, and the hint names sha256sum as a Git Bash command, true
 // whether the shell is Git Bash or cmd.exe (#9998 review). The guard text is platform
 // independent; this pins it under the Windows judge paths.

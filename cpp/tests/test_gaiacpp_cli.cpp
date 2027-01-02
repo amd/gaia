@@ -1821,7 +1821,8 @@ TEST_F(GaiacppCli, HeadlessRunsKeepTheirFullChecking) {
     ASSERT_EQ(run(mock, "").exitCode, 0);
     const std::string system = sentPrompt(mock.receivedBodies().at(0)).system;
     EXPECT_NE(system.find("5. Verify. After a change, re-read the file, run the test or the program, and look at the "
-                          "output.\n6. Keep going"), std::string::npos);
+                          "output.\n"), std::string::npos);
+    EXPECT_NE(system.find("6. Keep going"), std::string::npos);
     EXPECT_NE(system.find("it is where the user asked, it opens (load a workbook, deck or document with its library; "
                           "parse a CSV or JSON), and it holds what was asked. Make or fix"), std::string::npos);
     EXPECT_NE(system.find("1. Look before you answer. If the request names files or a folder, list and read them first. "
@@ -1842,14 +1843,14 @@ TEST_F(GaiacppCli, AppendSystemPromptGoesLastAndLeavesTheAgentsOwnPromptAndTools
     const SentPrompt before = sentPrompt(bodies[0]);
     const SentPrompt after = sentPrompt(bodies[1]);
 
-    EXPECT_EQ(before.system.find("Instructions for this run"), std::string::npos) << "the stock prompt changed";
+    EXPECT_EQ(before.system.find("More instructions for this run"), std::string::npos) << "the stock prompt changed";
     EXPECT_EQ(after.tools, before.tools) << "the tool schemas changed";
     ASSERT_FALSE(before.system.empty());
     // Everything the agent says itself comes first, unchanged, so a cached prefix still matches.
     const std::string stock = before.system.substr(0, before.system.size() - 1);
     EXPECT_EQ(after.system.compare(0, stock.size(), stock), 0) << after.system;
     const std::string tail = after.system.substr(stock.size());
-    EXPECT_NE(tail.find("## Instructions for this run"), std::string::npos) << tail;
+    EXPECT_NE(tail.find("## More instructions for this run"), std::string::npos) << tail;
     EXPECT_EQ(tail.substr(tail.size() - std::string("Reply in one word.\n\n").size()), "Reply in one word.\n\n") << tail;
     EXPECT_NE(after.user.find("hi"), std::string::npos) << after.user;
     EXPECT_EQ(after.user.find("Reply in one word."), std::string::npos) << "the instructions leaked into the task";

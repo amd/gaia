@@ -2279,7 +2279,31 @@ bool MemoryStore::asksToStore(const std::string& userText) {
             text.replace(at, 3, "'");
         }
     }
-    return std::regex_search(text, opening, std::regex_constants::match_continuous) || std::regex_search(text, later);
+    // A full path can put its file name out of the lookahead's reach, and a dot in a folder name ends it early.
+    static const std::regex named(R"(\.[a-z0-9]{2,5}$)", std::regex::icase);
+    static const std::regex target("as|at|in|into|to|under", std::regex::icase);
+    std::string plain, before;
+    for (size_t at = 0; at < text.size();) {
+        const size_t end = (std::min)(text.find_first_of(" \t\r\n", at), text.size());
+        const std::string word = text.substr(at, end - at);
+        const size_t first = (std::min)(word.find_first_not_of("\"'`("), word.size());
+        const auto letter = [&](size_t i) { return i < word.size() && std::isalpha(static_cast<unsigned char>(word[i])); };
+        const bool rooted = first < word.size() && std::string("/\\~.").find(word[first]) != std::string::npos;
+        const bool drive = letter(first) && first + 2 < word.size() && word[first + 1] == ':' &&
+                           (word[first + 2] == '/' || word[first + 2] == '\\');
+        const auto slashes = std::count_if(word.begin(), word.end(), [](char c) { return c == '/' || c == '\\'; });
+        // The punctuation after a path still ends the clause: "Read /a/b.pdf. Remember the code."
+        const size_t last = word.find_last_not_of(".,;:!?\"'`)");
+        const size_t stop = last == std::string::npos ? 0 : last + 1;
+        const bool path = drive || (rooted && slashes >= 2);
+        // A folder that is itself the thing to remember ("save C:/work to memory") is not file work.
+        const bool file = std::regex_search(word.substr(0, stop), named) || std::regex_match(before, target);
+        plain += path ? (file ? "file" : "path") + word.substr(stop) : word;
+        before = word;
+        if (end < text.size()) plain += text[end];
+        at = end + 1;
+    }
+    return std::regex_search(plain, opening, std::regex_constants::match_continuous) || std::regex_search(plain, later);
 }
 
 namespace {
