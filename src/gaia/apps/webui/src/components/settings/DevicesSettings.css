@@ -32,6 +32,37 @@
     gap: 10px;
 }
 
+.devices-waiting {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+}
+
+.devices-waiting .settings-note {
+    color: var(--text-primary);
+    font-weight: var(--fw-title);
+}
+
+.devices-route-waiting {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    margin: 8px 0 0;
+    color: var(--accent-yellow);
+    font-size: 13px;
+}
+
+/* The English gloss stays the hint's gray, so the amber reads as the one status. */
+.devices-route-waiting .i18n-gloss.i18n-gloss {
+    color: var(--text-secondary);
+}
+
+/* Centered on the first line of text, at the start edge. */
+.devices-route-waiting-icon {
+    flex: none;
+    margin-block-start: 0.2em;
+}
+
 .devices-row-icon {
     flex: none;
     color: var(--text-secondary);
@@ -101,4 +132,31 @@
 @keyframes devices-row-in {
     from { opacity: 0; transform: translateY(-4px); }
     to { opacity: 1; transform: none; }
+}
+
+.devices-row {
+    flex-wrap: wrap;
+}
+
+.devices-changes {
+    flex: 1 1 100%;
+    min-width: 0;
+}
+
+.devices-change-list {
+    gap: 8px;
+}
+
+.devices-change {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-size: 13px;
+    color: var(--text-primary);
+    overflow-wrap: anywhere;
+}
+
+.devices-change-kind {
+    font-family: var(--font-mono);
+    font-size: 12px;
 }
