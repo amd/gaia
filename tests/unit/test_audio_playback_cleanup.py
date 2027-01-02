@@ -10,14 +10,14 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import pytest
 
-from gaia.audio.kokoro_tts import KokoroTTS
+from gaia.audio.kokoro_tts import TTS_SAMPLE_RATE, KokoroTTS
 
 
 def _tts_and_text():
     tts = KokoroTTS.__new__(KokoroTTS)
     tts.preprocess_text = lambda text: text
 
-    def generate(_text, stream_callback):
+    def generate(_text, stream_callback, *, interrupt_event=None):
         stream_callback(np.ones(24, dtype=np.float32))
 
     tts.generate_speech = generate
@@ -83,6 +83,84 @@ def test_stalled_device_times_out_instead_of_hanging():
         assert closed.wait(2)
 
 
+@pytest.mark.parametrize("stop_after", [1, 2, None])
+def test_long_audio_stops_between_blocks_without_losing_the_tail(stop_after):
+    interrupt = threading.Event()
+    text = queue.Queue()
+    text.put("Hello.")
+    text.put("__END__")
+    tts = KokoroTTS(client=MagicMock())
+    block = TTS_SAMPLE_RATE // 10
+    samples = np.linspace(-1, 1, 3 * block + 7, dtype=np.float32)
+    tts.client.synthesize.return_value = (samples, TTS_SAMPLE_RATE)
+    written = []
+    status = []
+
+    def write(audio):
+        written.append(audio.copy())
+        if len(written) == stop_after:
+            interrupt.set()
+
+    with patch("gaia.audio.kokoro_tts.sd") as sd:
+        stream = sd.OutputStream.return_value
+        stream.write.side_effect = write
+        tts.generate_speech_streaming(
+            text, status_callback=status.append, interrupt_event=interrupt
+        )
+
+    # Without an interrupt even the last partial block must reach the speaker.
+    expected = samples if stop_after is None else samples[: stop_after * block]
+    np.testing.assert_array_equal(np.concatenate(written), expected)
+    assert status == [True, False]
+    stream.stop.assert_called_once()
+    stream.close.assert_called_once()
+
+
+@pytest.mark.parametrize("ending", [".", ""])
+def test_interrupt_during_synthesis_prevents_later_requests(ending):
+    interrupt = threading.Event()
+    text = queue.Queue()
+    text.put("One two. Three four. Five six" + ending)
+    text.put("__END__")
+    tts = KokoroTTS(client=MagicMock())
+    tts.chunk_size = 2
+
+    def synthesize(sentence, voice):
+        interrupt.set()
+        return np.ones(24, dtype=np.float32), TTS_SAMPLE_RATE
+
+    tts.client.synthesize.side_effect = synthesize
+    with patch("gaia.audio.kokoro_tts.sd") as sd:
+        stream = sd.OutputStream.return_value
+        tts.generate_speech_streaming(text, interrupt_event=interrupt)
+
+    tts.client.synthesize.assert_called_once_with("One two.", voice=tts.voice_name)
+    stream.write.assert_not_called()
+    stream.close.assert_called_once()
+
+
+def test_interrupt_while_waiting_discards_the_unfinished_sentence():
+    interrupt = threading.Event()
+    text = MagicMock()
+
+    def get(timeout):
+        if text.get.call_count == 1:
+            return "Not finished"
+        interrupt.set()
+        return "__END__"
+
+    text.get.side_effect = get
+    tts = KokoroTTS(client=MagicMock())
+    tts.generate_speech = MagicMock()
+    with patch("gaia.audio.kokoro_tts.sd") as sd:
+        stream = sd.OutputStream.return_value
+        tts.generate_speech_streaming(text, interrupt_event=interrupt)
+
+    tts.generate_speech.assert_not_called()
+    stream.write.assert_not_called()
+    stream.close.assert_called_once()
+
+
 def test_interrupt_before_consumption_abandons_and_closes_the_stream():
     tts, text_queue = _tts_and_text()
     tts.generate_speech = MagicMock()
@@ -110,7 +188,8 @@ def test_interrupt_mid_stream_stops_synthesis_and_closes_the_stream():
     interrupt = threading.Event()
     synthesized = []
 
-    def generate(text, stream_callback):
+    def generate(text, stream_callback, *, interrupt_event=None):
+        assert interrupt_event is interrupt
         synthesized.append(text)
         # Set before enqueueing, so playback deterministically sees the
         # interrupt instead of racing to write this chunk first.

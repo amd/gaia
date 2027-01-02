@@ -101,8 +101,12 @@ class KokoroTTS:
 
         return " ".join(processed_lines)  # Join with spaces instead of newlines
 
-    def generate_speech(self, text: str, stream_callback=None) -> tuple:
+    def generate_speech(
+        self, text: str, stream_callback=None, *, interrupt_event=None
+    ) -> tuple:
         """Speak *text* through Lemonade, chunked by sentence for early playback.
+
+        An interrupt stops further requests after any in-flight synthesis returns.
 
         Returns:
             ``(audio, stats)`` — float32 samples at ``TTS_SAMPLE_RATE`` and
@@ -113,6 +117,8 @@ class KokoroTTS:
         audio_chunks = []
 
         def speak(chunk_text):
+            if interrupt_event is not None and interrupt_event.is_set():
+                return
             audio, rate = self.client.synthesize(chunk_text, voice=self.voice_name)
             if rate != TTS_SAMPLE_RATE:
                 raise LemonadeTTSError(
@@ -190,6 +196,7 @@ class KokoroTTS:
         audio_duration = 0.0
         playback_errors = []
         stop_playback = threading.Event()
+        block_size = TTS_SAMPLE_RATE // 10  # 100 ms
 
         def enqueue_audio(audio):
             nonlocal audio_duration
@@ -211,7 +218,7 @@ class KokoroTTS:
                 samplerate=TTS_SAMPLE_RATE,
                 channels=1,
                 dtype=np.float32,
-                blocksize=TTS_SAMPLE_RATE // 10,  # 100ms buffer
+                blocksize=block_size,
                 latency="low",
             )
             stream.start()
@@ -249,7 +256,15 @@ class KokoroTTS:
                     if status_callback:
                         status_callback(True)
                     try:
-                        stream.write(np.array(audio_chunk, dtype=np.float32))
+                        # A blocking write waits for every sample it is given,
+                        # even if the device uses a much smaller buffer.
+                        samples = np.ascontiguousarray(audio_chunk, dtype=np.float32)
+                        for start in range(0, len(samples), block_size):
+                            if stop_playback.is_set() or (
+                                interrupt_event and interrupt_event.is_set()
+                            ):
+                                break
+                            stream.write(samples[start : start + block_size])
                     except Exception as e:
                         playback_errors.append(e)
                         playing = False
@@ -280,15 +295,17 @@ class KokoroTTS:
                         break
                     chunk = text_queue.get(timeout=0.1)
 
-                    if chunk == "__END__" or (
-                        interrupt_event and interrupt_event.is_set()
-                    ):
+                    if interrupt_event and interrupt_event.is_set():
+                        break
+                    if chunk == "__END__":
                         if buffer.strip():
                             # Process final buffer
                             processed_text = self.preprocess_text(buffer.strip())
                             if processed_text:  # Only process if there's actual text
                                 self.generate_speech(
-                                    processed_text, stream_callback=enqueue_audio
+                                    processed_text,
+                                    stream_callback=enqueue_audio,
+                                    interrupt_event=interrupt_event,
                                 )
                         break
 
@@ -305,7 +322,9 @@ class KokoroTTS:
                             processed_text = self.preprocess_text(text_to_process)
                             if processed_text:  # Double check after preprocessing
                                 self.generate_speech(
-                                    processed_text, stream_callback=enqueue_audio
+                                    processed_text,
+                                    stream_callback=enqueue_audio,
+                                    interrupt_event=interrupt_event,
                                 )
                         buffer = sentences[-1]
 
