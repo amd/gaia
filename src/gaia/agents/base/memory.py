@@ -1137,7 +1137,8 @@ _DECLINED_OBJECT = r"(?:it|that|this|them|those|these|that\s+one)"
 #: Where a decline must end, so "leave it out of the recipe" is not one.
 _DECLINE_END = (
     r"(?:\s+(?:of|from|in|to)\s+(?:(?:your|my|the)\s+)?memory)?"
-    r"(?=\W*$|\s*[.!?,;:)\n]|\s+(?:and|but|please|thanks|thank|ok|okay|though)\b)"
+    r"(?=\W*$|\s*[.!?,;:)\n]|\s+(?:and|but|please|thanks|thank|ok|okay|though"
+    r"|for\s+now|if\s+you\s+can)\b)"
 )
 #: A noun phrase that names a personal detail.
 _DECLINE_NOUN = (
@@ -1188,7 +1189,8 @@ _VALUE_WORD = r"(?!(?:i|we|my|or|and|of)\b)[^\s:(),]{1,40}"
 _STATES_VALUE = re.compile(
     r"\s*(?:(?:my|that|this|these|those)\s+)?"
     rf"{_VALUE_WORD}(?:[\s:]+{_VALUE_WORD}){{0,2}}"
-    r"(?:\W+(?:it|that)(?:'s|\s+is))?[\s:,(+#$-]+(?:[0-9][() .-]*){3,}\W*",
+    r"(?:\W+(?:(?:it|that)(?:'s|\s+is)|which\s+is|(?:the|its)\s+number\s+is))?"
+    r"[\s:,(+#$-]+(?:[0-9][() .-]*){3,}\W*",
     re.IGNORECASE,
 )
 #: Where a clause starts to state a detail of the user's: "my phone is", "I have
@@ -1220,7 +1222,7 @@ _DECLINE_CLAUSE_BREAK = re.compile(
 #: Words that may close a decline and say nothing about the detail.
 _DECLINE_CLOSING = re.compile(
     r"(?:\W+(?:please|thanks(?:\s+(?:a\s+lot|so\s+much|very\s+much))?"
-    r"|thank\s+you(?:\s+(?:so|very)\s+much)?|ok|okay|though"
+    r"|thank\s+you(?:\s+(?:so|very)\s+much)?|ok|okay|though|for\s+now|if\s+you\s+can"
     r"|(?:of|from|in|to)\s+(?:(?:your|my|the)\s+)?memory)\b)+\W*$",
     re.IGNORECASE,
 )
@@ -1266,6 +1268,22 @@ def _restates_rule(content: str, clause: str) -> bool:
     )
 
 
+def _phone_numbers(text: str, *, labeled: bool = False) -> set:
+    """Join groups of digits in a phone value, never across words."""
+    value = r"([0-9][0-9() .-]*)"
+    if labeled:
+        value = (
+            r"\b(?:phone|mobile|cell)(?:\s+number)?(?:\s*,\s*|[\s:]+)"
+            r"(?:(?:is|which\s+is|(?:it|that)(?:'s|\s+is)|(?:the|its)\s+number\s+is)\s+)?"
+            r"[+( ]*" + value
+        )
+    return {
+        digits
+        for number in re.findall(value, text, re.I)
+        if len(digits := re.sub("[^0-9]", "", number)) >= 4
+    }
+
+
 def _same_number(one: str, other: str) -> bool:
     """Whether two numbers match, or one is a part of the other ("ending 1234")."""
     short, long = sorted((one.replace("-", ""), other.replace("-", "")), key=len)
@@ -1289,6 +1307,27 @@ def _stating_clauses(
     name = _DECLINE_CLOSING.sub("", part[name_at:end])
     named = _detail_stems(re.sub(r"\S+'s\b", " ", name))
     others = clauses[:index] + clauses[index + 1 :]
+    # A specific phone or its last digits can distinguish two statements
+    # with the same label. Never narrow a decline using an unrelated number.
+    phone = re.fullmatch(
+        r"\s*(?:my\s+)?phone(?:\s+number)?\s+"
+        r"(ending(?:\s+(?:in|with))?\s+)?([+(0-9][0-9() .-]*)",
+        name,
+        re.I,
+    )
+    if phone:
+        digits = re.sub("[^0-9]", "", phone[2])
+        # Resolve a suffix against stated phones before finding repetitions.
+        # An unrelated year matching the last four digits is a different fact.
+        phones = {
+            n
+            for s, e in others
+            if _STATED.search(part, s, e)
+            for n in _phone_numbers(part[s:e], labeled=True)
+            if n == digits or (phone[1] and n.endswith(digits))
+        }
+        if len(digits) >= 4 and phones:
+            return [(s, e) for s, e in others if phones & _phone_numbers(part[s:e])]
     found = [
         (s, e)
         for s, e in others
@@ -1395,8 +1434,20 @@ def _user_declined(content: str, user_text: str) -> bool:
                 for i, ch in enumerate(part)
             )
         )
+        if not spans:
+            continue
+        saved_numbers = _phone_numbers(content)
+        ends = dict(spans)
         for start, end in spans:
-            declined = _detail_stems(part[start:end])
+            clause = part[start:end]
+            # "My phone, which is 555-2222" spans two clauses. Keep the
+            # label when comparing digits, only if both were declined.
+            phone = clause
+            if part[end : end + 1] == "," and end + 1 in ends:
+                phone = part[start : ends[end + 1]]
+            if _phone_numbers(phone, labeled=True) & saved_numbers:
+                return True
+            declined = _detail_stems(clause)
             strong = declined - _DECLINE_WEAK_STEMS
             # A word the kept facts share ("phone") can't tell the declined one apart.
             if stems & (strong - kept_stems or strong or declined):
