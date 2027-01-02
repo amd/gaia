@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from gaia.llm.lemonade_client import LemonadeClient, LemonadeClientError
+from gaia.llm.lemonade_client import LemonadeClient
 from gaia.sd import SDToolsMixin
 
 
@@ -183,10 +183,7 @@ class TestLemonadeClientSDMethods:
         client = LemonadeClient(verbose=False)
 
         # First ensure model is loaded
-        try:
-            client.load_model("SD-Turbo", auto_download=True, prompt=False, timeout=300)
-        except LemonadeClientError:
-            pass  # Model might already be loaded
+        client.load_model("SD-Turbo", auto_download=True, prompt=False, timeout=300)
 
         # Generate image
         response = client.generate_image(

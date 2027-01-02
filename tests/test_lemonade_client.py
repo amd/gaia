@@ -568,47 +568,40 @@ class TestLemonadeClientIntegration(_LiveLemonadeTestCase):
         input_text = "Count from 1 to 3."
         print(f"Sending responses request with input: {input_text}")
 
-        try:
-            response = self.client.responses(
-                model=TEST_MODEL,
-                input=input_text,
-                temperature=0.0,
-                max_output_tokens=256,
-                chat_template_kwargs=NO_THINKING,
-            )
+        response = self.client.responses(
+            model=TEST_MODEL,
+            input=input_text,
+            temperature=0.0,
+            max_output_tokens=256,
+            chat_template_kwargs=NO_THINKING,
+        )
 
-            print(f"Responses endpoint response: {response}")
+        print(f"Responses endpoint response: {response}")
 
-            # Verify response structure
-            self.assertIn("object", response)
-            self.assertEqual(response["object"], "response")
-            self.assertIn("output", response)
-            self.assertIsInstance(response["output"], list)
+        # Verify response structure
+        self.assertIn("object", response)
+        self.assertEqual(response["object"], "response")
+        self.assertIn("output", response)
+        self.assertIsInstance(response["output"], list)
 
-            # Check content structure
-            if len(response["output"]) > 0:
-                content = response["output"][0].get("content", [])
-                if len(content) > 0:
-                    text = content[0].get("text", "")
-                    print(f"Response text: {text}")
+        # Check content structure
+        if len(response["output"]) > 0:
+            content = response["output"][0].get("content", [])
+            if len(content) > 0:
+                text = content[0].get("text", "")
+                print(f"Response text: {text}")
 
-                    # Verify content includes at least some numbers - be flexible about partial responses
-                    self.assertIn("1", text, "Response should include '1'")
-                    self.assertIn("2", text, "Response should include '2'")
+                # Verify content includes at least some numbers - be flexible about partial responses
+                self.assertIn("1", text, "Response should include '1'")
+                self.assertIn("2", text, "Response should include '2'")
 
-                    # Only check for 3 if it's actually in the response (don't fail if cut off)
-                    if "3" in text:
-                        print("✅ Complete response with all numbers 1, 2, 3")
-                    else:
-                        print("⚠️  Response was truncated but includes 1 and 2")
+                # Only check for 3 if it's actually in the response (don't fail if cut off)
+                if "3" in text:
+                    print("✅ Complete response with all numbers 1, 2, 3")
+                else:
+                    print("⚠️  Response was truncated but includes 1 and 2")
 
-            print("✅ Responses endpoint test passed")
-
-        except LemonadeClientError as e:
-            error_str = str(e)
-            print(f"❌ Error during responses request: {error_str}")
-            # Don't fail - responses endpoint might not be fully implemented yet
-            print("⚠️  Responses endpoint might not be fully implemented yet")
+        print("✅ Responses endpoint test passed")
 
     def test_integration_api_key_no_key_health_check(self):
         """Integration: health check works without an API key (backward compat)."""

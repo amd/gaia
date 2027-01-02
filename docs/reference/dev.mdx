@@ -303,6 +303,7 @@ python util/lint.py --imports     # custom import-cycle check
 python util/lint.py --workflow-triggers # reject on.pull_request.branches filters
 python util/lint.py --workflow-ancestor-skip # reject job if: conditions an upstream skip silently skips
 python util/lint.py --test-lanes  # reject test files that no CI lane runs
+python util/lint.py --mocked-contracts # reject mocked payload pins and integration tests that can't fail
 python util/lint.py --ci-paths    # reject CI lanes whose paths: filter misses a file they depend on
 python util/lint.py --tool-descriptions # hold tool docstrings to the schema budget
 python util/lint.py --doc-versions # verify versions in docs match src/gaia/version.py
@@ -352,6 +353,13 @@ lanes that install hub wheels run `util/check_module_skips.py` right after their
 install step. It fails on such a skip unless the file is listed
 under `module_skips:` in the same allowlist, with `runs_in` naming the lane that
 installs the package. That lane must name the file and run the check too.
+</Note>
+
+<Note>
+`--mocked-contracts` fails on two patterns: `assert_called*_with()` given a dict
+literal, and a test in `tests/integration/` or an `*Integration*` class that drops
+a broad `except` (`LemonadeClientError` counts) or only asserts under `if "field" in response:`. Existing sites
+are counted per file in `util/mocked_contract_allowlist.yml`.
 </Note>
 
 <Note>
