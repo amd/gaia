@@ -2093,16 +2093,23 @@ bool matchesFileGroup(FileGroup group, const std::string& relativePath) {
 // A single output redirect can preserve an existing log. Use the shell's
 // parsed operator and destination. A second command or output is a different request.
 bool appendsToLog(const ShellJudgement& judged) {
-    if (judged.compound || judged.unlisted || !judged.opaque.empty() || judged.commands.size() != 1 ||
+    if (judged.compound || judged.unlisted || judged.commands.size() != 1 ||
         judged.writes.paths.size() != 1 || !judged.writes.into.empty() || !judged.writes.made.empty()) return false;
     const auto& part = judged.commands.front();
     if (!part.appendRedirect || part.expands || part.braces || part.words.empty()) return false;
     const auto& words = part.words;
-    if (words[0] == "echo" || words[0] == "printf") return true;
+    if (words[0] == "echo" || words[0] == "printf") return judged.opaque.empty();
+    // Test code has unknown effects. We can still identify the destination
+    // of its output. This leaves the shell judgement and approval intact.
     const size_t runner = words.size() >= 3 && (words[0] == "python" || words[0] == "python3") &&
                           words[1] == "-m" ? 2 : 0;
-    return words[runner] == "pytest" &&
-           (words.size() == runner + 1 || (words.size() == runner + 2 && words.back() == "-q"));
+    if (words[runner] != "pytest") return false;
+    // Allow test selectors and verbosity switches. Options that produce
+    // files of their own need a separate check of those destinations.
+    return std::all_of(words.begin() + runner + 1, words.end(), [](const std::string& arg) {
+        return arg == "-q" || arg == "-v" || arg == "-vv" || arg == "--quiet" || arg == "--verbose" ||
+               (!arg.empty() && arg.front() != '-' && arg.front() != '@');
+    });
 }
 
 // "Append to log.md. Don't overwrite log.md." limits the operation.
@@ -2112,10 +2119,11 @@ static LimitedEdit limitedEdit(const std::string& text, size_t at, const std::st
     static const std::regex preserve(
         R"(\b(?:not|don'?t|never|avoid|without|mustn't|shouldn't)(?:\*\*)?\s+(?:overwrit|rewrit)(?:e|ing)\s+)"
         R"((?:(?:the|my|our)\s+)?(?:file\s+)?(?:\*\*)?$)", std::regex::icase);
-    if (!at || !std::regex_search(opening, preserve)) return LimitedEdit::None;
-    const auto end = text.find_last_not_of(" \t\r\n.,;:!", at - 1);
-    if (end == std::string::npos) return LimitedEdit::None;
-    const std::string prior = sentenceBefore(text, end + 1);
+    if (!std::regex_search(opening, preserve)) return LimitedEdit::None;
+    // The change may follow the restriction. Only the shorthand for a
+    // preceding sentence needs a nonempty prefix.
+    const auto end = at ? text.find_last_not_of(" \t\r\n.,;:!", at - 1) : std::string::npos;
+    const std::string prior = end == std::string::npos ? "" : sentenceBefore(text, end + 1);
     static const std::regex requested(
         std::string(R"(\s*(?:please\s+)?(?:(append|add)\s+(?:[^.;!?\n]{1,80}\s+)?to|)") +
         R"(edit|update|modify|patch|fix(?:\s+(?:the\s+)?(?:bug|typo)\s+in)?)\s+(?:the\s+)?(?:file\s+)?)" +
@@ -2126,6 +2134,7 @@ static LimitedEdit limitedEdit(const std::string& text, size_t at, const std::st
     const bool direct = std::regex_match(prior, m, requested) &&
                         pathNamed(m[2].matched ? m[2].str() : m[3].str(), false) == path;
     if ((!direct && intent == LimitedEdit::None) || redirectsEdit(text, path, inferCopies)) return LimitedEdit::None;
+    if (intent == LimitedEdit::Append) return intent;
     if (direct && m[1].matched) {
         return detail::lowerAscii(m[1].str()) == "add" ? LimitedEdit::Insert : LimitedEdit::Append;
     }
@@ -2207,7 +2216,8 @@ std::vector<OffLimits> offLimitsPaths(const std::string& request, bool inferCopi
     // doesn't ask for it. Only a direct instruction can qualify a ban.
     static const std::regex directive = detail::longTextRegex(
         opens + R"((?:(?:can|could|would)\s+you\s+(?:please\s+)?|)"
-                R"(i\s+(?:need|want|would\s+like)\s+you\s+to\s+)?$)", std::regex::icase);
+                R"(you\s+should\s+|i\s+need\s+to\s+|)"
+                R"((?:i\s+(?:need|want|would\s+like)|i'd\s+like)\s+you\s+to\s+)?$)", std::regex::icase);
     std::map<std::string, LimitedEdit> intents;
     const auto requestChange = [&](size_t at, const std::string& path) {
         requested.push_back(path);
@@ -2215,7 +2225,9 @@ std::vector<OffLimits> offLimitsPaths(const std::string& request, bool inferCopi
         const auto verb = detail::lowerAscii(text.substr(at, 6));
         const auto how = verb == "append" ? LimitedEdit::Append :
                          verb.compare(0, 3, "add") == 0 ? LimitedEdit::Insert : LimitedEdit::Partial;
-        intents.emplace(path, how);
+        // A specific request to append constrains an earlier "save".
+        auto found = intents.emplace(path, how).first;
+        if (how == LimitedEdit::Append) found->second = how;
     };
     const auto outputs = outputsNamed(text, bans);
     for (const auto& output : outputs) requestChange(output.at, output.path);
@@ -2226,6 +2238,18 @@ std::vector<OffLimits> offLimitsPaths(const std::string& request, bool inferCopi
         for (const auto& name : objectsNamed(rest)) {
             if (auto path = pathNamed(name, false); !path.empty()) requestChange(static_cast<size_t>(i->position()), path);
         }
+    }
+
+    // "Save to log.md. Append to it." narrows the preceding destination
+    // regardless of where the restriction appears. A named append to a
+    // different file already has its own intent. Never grant a new edit.
+    static const std::regex appendInstead = detail::longTextRegex(
+        R"([,;.!?\n]\s*(?:please\s+)?append(?:\s+(?:[^,;.!?\n]{1,80}\s+)?(?:to\s+it|there))?)"
+        R"((?:\s+(?:instead|only))?(?=\s*(?:[,;.!?]|\n|$)))", std::regex::icase);
+    std::set<std::string> appendOnly;
+    for (std::sregex_iterator i(text.begin(), text.end(), appendInstead), end; i != end; ++i) {
+        const auto paths = pathsNamedIn(clauseBefore(text, static_cast<size_t>(i->position())));
+        if (!paths.empty()) appendOnly.insert(paths.back());
     }
 
     // Only an approval about editing applies here. For "when I approve",
@@ -2478,14 +2502,11 @@ std::vector<OffLimits> offLimitsPaths(const std::string& request, bool inferCopi
                 for (const auto& path : named) out.push_back({path, exceptions, /*ask=*/true});
             }
         }
-        // "Save to log.md. Don't overwrite log.md, append to it."
-        static const std::regex appendInstead(R"([,;]\s*(?:please\s+)?append\b)", std::regex::icase);
-        const bool appendHere = std::regex_search(sentence, appendInstead);
         for (auto& path : named) {
             const auto found = intents.find(path);
-            const auto intent = found == intents.end() ? LimitedEdit::None :
-                                appendHere ? LimitedEdit::Append : found->second;
-            const auto edit = limitedEdit(text, at, opening, path, inferCopies, intent);
+            const auto intent = found == intents.end() ? LimitedEdit::None : found->second;
+            auto edit = limitedEdit(text, at, opening, path, inferCopies, intent);
+            if (edit != LimitedEdit::None && appendOnly.count(path)) edit = LimitedEdit::Append;
             out.push_back({std::move(path), allowed, false, FileGroup::Named, edit});
         }
     }

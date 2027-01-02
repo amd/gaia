@@ -12265,6 +12265,12 @@ std::string textState(std::string content) {
     return " text " + FileStateTracker::hashContent(content);
 }
 
+// A failed read cannot show that creating the requested log is safe.
+bool absentLog(const fs::path& path) {
+    std::error_code ec;
+    return fs::symlink_status(path, ec).type() == fs::file_type::not_found;
+}
+
 // What a file holds, so one put back as it was reads as unchanged. "" when there is no file.
 std::string fileState(const fs::path& path, const json* change = nullptr,
                       task_checks::LimitedEdit* edit = nullptr, std::optional<std::string>* bytes = nullptr) {
@@ -12416,9 +12422,17 @@ void GaiaAgent::noteOffLimits(const std::string& request, const std::vector<std:
         const fs::path root = fs::u8path(place.root);
         if (outsideShare(place.root)) {
             // Matched as written, so nothing there is looked up or recorded.
-        } else if (!fs::exists(root, ec) && !fs::u8path(ban.path).is_absolute()) {
-            place.anywhere = true;
-            place.root = pathTail(ban.path);
+        } else if (!fs::exists(root, ec)) {
+            // An explicit append may create its exact target. Record its
+            // initial absence before reducing a relative ban to its tail.
+            if (place.edit == task_checks::LimitedEdit::Append && !place.ask &&
+                (!workspace_ || workspace_->checkPath(place.root).empty()) &&
+                absentLog(root))
+                before.emplace(place.root, "");
+            if (!fs::u8path(ban.path).is_absolute()) {
+                place.anywhere = true;
+                place.root = pathTail(ban.path);
+            }
         } else if (!place.ask && (!workspace_ || workspace_->checkPath(place.root).empty())) {
             if (fs::is_regular_file(root, ec)) before.emplace(place.root, fileState(root));
             fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
@@ -12515,6 +12529,9 @@ std::string GaiaAgent::offLimitsPlace(const std::string& path, bool ask, task_ch
     for (const auto& place : turnOffLimits_) {
         if (place.ask != ask || !place.holds(full, here)) continue;
         if (state && place.edit != LimitedEdit::None && place.editTarget == comparablePath(full)) {
+            // Only an explicit append may create a missing file. An
+            // edit to fix a typo needs an existing file, even if empty.
+            if (state->empty() && place.edit != LimitedEdit::Append) return place.named;
             // Only an uninterrupted sequence of permitted edits can account for the final contents.
             if (edit == LimitedEdit::None) {
                 if (!place.afterEdit.empty() && *state == place.afterEdit) continue;
@@ -12556,6 +12573,8 @@ std::string GaiaAgent::offLimitsRefusal(const std::string& tool, const json& arg
             if (tracked && !outsideShare(full) && (!workspace_ || workspace_->checkPath(full).empty())) {
                 std::optional<std::string> prefix;
                 state = fileState(fs::u8path(full), nullptr, nullptr, &prefix);
+                if (state.empty() && absentLog(fs::u8path(full)))
+                    prefix.emplace();
                 if (prefix && offLimitsPlace(full, false, LimitedEdit::Append, &state).empty()) {
                     edit = LimitedEdit::Append;
                     targets.front() = full;
@@ -12572,8 +12591,10 @@ std::string GaiaAgent::offLimitsRefusal(const std::string& tool, const json& arg
         const std::string full = resolvedPath(path, fs::u8path(workingFolder()), outsideShare);
         if (tool != "download_file" && !outsideShare(full)) {
             state = fileState(fs::u8path(full), tool == "file_edit" ? &args : nullptr, &edit);
-            if (tool == "file_write" && args.contains("append") && args["append"] == true)
-                edit = LimitedEdit::Append;
+            if (tool == "file_write") {
+                if (state.empty() ? absentLog(fs::u8path(full)) : args.contains("append") && args["append"] == true)
+                    edit = LimitedEdit::Append;
+            }
             std::lock_guard<std::mutex> lock(turnListingMu_);
             const auto before = turnFilesBefore_.emplace(full, state).first;
             // Putting back what the file held is the one write that keeps the user's word.
