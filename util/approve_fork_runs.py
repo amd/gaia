@@ -1,11 +1,11 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
 
-"""Approve the stalled CI runs of a fork PR -- only for a commit you have reviewed.
+"""Approve the stalled CI runs of a fork or bot PR -- only for a commit you reviewed.
 
-A first-time contributor's workflows wait in `action_required` until a maintainer
-approves them, and an approved run executes the PR's code on our runners. So the
-approval is tied to the exact commit you read: pass `--reviewed N@<sha>` (the
+A first-time contributor's workflows, and those of a PR our own bot opened with
+`GITHUB_TOKEN`, wait in `action_required` until a maintainer approves them, and an
+approved run executes the PR's code on our runners. So the approval is tied to the exact commit you read: pass `--reviewed N@<sha>` (the
 head SHA you reviewed, 7+ hex chars). A contributor who pushes again after your
 review gets new runs for a new SHA, which this tool will not approve.
 
@@ -98,6 +98,7 @@ def plan_for(gh, repo, number, sha_prefix, stalled, team):
         "sha": head,
         "author": (author or {}).get("login", "ghost"),
         "third_party": ts.is_third_party(author, team),
+        "bot": author is not None and ts.is_bot(author["login"]),
         "files": names,
         "risky": risky_files(names),
         "runs": stalled.get(head, []),
@@ -140,7 +141,7 @@ def main():
             failures += 1
             continue
         label = f"#{number} @{plan['sha'][:10]} ({plan['author']}, {len(plan['files'])} files)"
-        if not plan["third_party"]:
+        if not plan["third_party"] and not plan["bot"]:
             print(
                 f"SKIP {label}: author is a maintainer; runs need no outside approval"
             )

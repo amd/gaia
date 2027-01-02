@@ -395,6 +395,7 @@ def assess_pr(pr, team, stalled=(), required=REQUIRED_CHECKS):
         "title": pr["title"],
         "author": author,
         "third_party": is_third_party(pr["author"], team),
+        "bot": pr["author"] is not None and is_bot(author),
         "kind": classify_kind(pr["title"], labels),
         "fork": fork,
         "lines": size,
@@ -457,14 +458,29 @@ def issue_rank(row):
 
 
 def render(prs, issues):
-    out = ["## Third-party PRs (bug fixes first)", ""]
+    out = ["## CI runs awaiting your approval", ""]
+    out += _approval_list(prs) or ["_none_"]
+    out += ["", "## Third-party PRs (bug fixes first)", ""]
     third = [p for p in prs if p["third_party"]]
     out += _pr_table(third) or ["_none open_"]
+    out += ["", "## Bot PRs (bug fixes first)", ""]
+    out += _pr_table([p for p in prs if p["bot"]]) or ["_none open_"]
     out += ["", "## Maintainer PRs (bug fixes first)", ""]
-    out += _pr_table([p for p in prs if not p["third_party"]]) or ["_none open_"]
+    team = [p for p in prs if not p["third_party"] and not p["bot"]]
+    out += _pr_table(team) or ["_none open_"]
     out += ["", "## Third-party issues (unanswered first)", ""]
     out += _issue_table(issues) or ["_none open_"]
     return "\n".join(out)
+
+
+def _approval_list(rows):
+    """One line per open PR with held runs, with the argument that approves them."""
+    return [
+        f"- #{r['number']} ({r['author']}): {len(r['stalled_runs'])} run(s), "
+        f"`--reviewed {r['number']}@{r['head_sha'][:9]}`"
+        for r in rows
+        if r["stalled_runs"]
+    ]
 
 
 def _pr_table(rows):

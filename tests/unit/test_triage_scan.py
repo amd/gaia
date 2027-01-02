@@ -480,3 +480,29 @@ def test_not_approved_is_not_an_approval():
     c = {**BOT_APPROVE, "body": "**Verdict: Not approved**"}
     row = ts.assess_pr(make_pr(comments={"totalCount": 1, "nodes": [c]}), TEAM)
     assert not row["ready"]
+
+
+def _section(text, title):
+    return text.split(f"## {title}")[1].split("\n## ")[0]
+
+
+def test_bot_prs_get_their_own_section_not_the_maintainers():
+    bot = ts.assess_pr(make_pr(number=7, author={"login": "github-actions"}), TEAM)
+    mine = ts.assess_pr(make_pr(number=8, author={"login": "kovtcharov"}), TEAM)
+    out = ts.render([bot, mine], [])
+    assert "#7 " in _section(out, "Bot PRs") and "#8 " not in _section(out, "Bot PRs")
+    team = _section(out, "Maintainer PRs")
+    assert "#8 " in team and "#7 " not in team
+
+
+def test_held_runs_are_listed_with_the_commit_to_approve():
+    bot = make_pr(number=7, author={"login": "claude"}, headRefOid="865b04209ff")
+    rows = [ts.assess_pr(bot, TEAM, [11, 12]), ts.assess_pr(make_pr(), TEAM)]
+    out = ts.render(rows, [])
+    held = _section(out, "CI runs awaiting your approval")
+    assert "#7 (claude): 2 run(s), `--reviewed 7@865b04209`" in held
+    assert "#1 " not in held
+
+
+def test_deleted_account_is_not_a_bot():
+    assert not ts.assess_pr(make_pr(author=None), TEAM)["bot"]
