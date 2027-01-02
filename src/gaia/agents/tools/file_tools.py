@@ -2763,28 +2763,32 @@ def _unsigned(text: str) -> str:
 
 
 def _decimal_style(values: list) -> Optional[str]:
-    """How a column writes decimals: "comma", "point", "mixed" or "unclear".
+    """How a column writes decimals, or None when no cell depends on it.
 
-    "unclear" means "1.234" and nothing that settles it. None means no cell
-    depends on the style. Workbook numbers are not text, so they say nothing.
+    "comma" and "point" hold for the whole column. In a mixed column each cell
+    that proves a style keeps it, and the majority decides the ones that fit
+    both: "mostly comma", or "mixed" (a decimal point, also in a tie).
+    "unclear" means "1.234" and nothing that settles it. Workbook numbers are
+    not text, so they say nothing.
     """
-    comma = proven_comma = point = thousands = either = False
+    comma = point = thousands = 0
+    proven_comma = either = False
     for val in values:
         if not isinstance(val, str) or not ("," in val or "." in val):
             continue
         digits = _unsigned(_without_currency(val))
         if _COMMA_DECIMAL_RE.fullmatch(digits):
-            comma = True
+            comma += 1
             if not _WEAK_COMMA_DECIMAL_RE.fullmatch(digits):
                 proven_comma = True
         elif _POINT_DECIMAL_RE.fullmatch(digits):
-            point = True
+            point += 1
         elif _COMMA_THOUSANDS_RE.fullmatch(digits):
-            thousands = True
+            thousands += 1
         elif _EITHER_DECIMAL_RE.fullmatch(digits):
             either = True
     if comma and (point or (thousands and not proven_comma)):
-        return "mixed"
+        return "mostly comma" if comma > point + thousands else "mixed"
     if comma:
         return "comma"
     if point:
@@ -2802,6 +2806,12 @@ def _decimal_note(styles: Dict[str, Optional[str]]) -> Optional[str]:
             "mixed decimal commas and decimal points. Each cell was read by its own "
             "style, and ones that fit both ('1.234', '1,234') with a decimal point. "
             "Tell the user to check them",
+        ),
+        (
+            "mostly comma",
+            "mixed decimal commas and decimal points, mostly commas. Each cell was "
+            "read by its own style, and ones that fit both ('1.234', '1,234') with a "
+            "decimal comma. Tell the user to check them",
         ),
         (
             "unclear",
@@ -3032,7 +3042,11 @@ def analyze_tabular_file(
     decimal_styles = {
         col: _decimal_style([row.get(col) for row in rows]) for col in all_columns
     }
-    decimal_comma = {col for col, style in decimal_styles.items() if style == "comma"}
+    decimal_comma = {
+        col
+        for col, style in decimal_styles.items()
+        if style in ("comma", "mostly comma")
+    }
     all_rows = rows
 
     def _number(row: Dict[str, Any], col: str) -> Optional[float]:
