@@ -13,9 +13,10 @@ never sent and never quietly dropped.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Optional, Tuple
 
-from gaia.llm.per_model_config import per_model_value, set_per_model_value
+from gaia.llm.per_model_config import per_model_value
 
 
 class ThinkingChoiceError(ValueError):
@@ -30,18 +31,22 @@ def thinking_levels(model_id: Optional[str]) -> Tuple[str, ...]:
     return tuple(req.thinking_levels) if req is not None else ()
 
 
-def stored_thinking_level(model_id: Optional[str]) -> Optional[str]:
+def stored_thinking_level(
+    model_id: Optional[str], *, path: Optional[Path] = None
+) -> Optional[str]:
     """What ``config.json`` holds for *model_id*, whether or not the model takes it."""
-    return per_model_value("thinking_levels", model_id)
+    return per_model_value("thinking_levels", model_id, path=path)
 
 
-def saved_thinking_level(model_id: Optional[str]) -> Optional[str]:
+def saved_thinking_level(
+    model_id: Optional[str], *, path: Optional[Path] = None
+) -> Optional[str]:
     """The level the user chose for *model_id*, or None for the model's default.
 
     Raises:
         ThinkingChoiceError: the saved level is not one the model lists.
     """
-    level = stored_thinking_level(model_id)
+    level = stored_thinking_level(model_id, path=path)
     if level is None:
         return None
     offered = thinking_levels(model_id)
@@ -54,8 +59,15 @@ def saved_thinking_level(model_id: Optional[str]) -> Optional[str]:
     return level
 
 
-def save_thinking_level(model_id: str, level: Optional[str]) -> None:
-    """Remember *level* for *model_id*; None returns it to the model's default."""
+def save_thinking_level(
+    model_id: str, level: Optional[str], *, path: Optional[Path] = None
+) -> None:
+    """Remember *level* for *model_id*; None returns it to the model's default.
+
+    Also clears any thinking switch or native reasoning level saved for the
+    same model under ``chat_sampling`` so chat never sees conflicting choices,
+    while keeping its sampling overrides.
+    """
     if level is not None:
         offered = thinking_levels(model_id)
         if not offered:
@@ -69,4 +81,6 @@ def save_thinking_level(model_id: str, level: Optional[str]) -> None:
                 f"Choose one of: {', '.join(offered)}."
             )
 
-    set_per_model_value("thinking_levels", model_id, level)
+    from gaia.llm.chat_sampling import save_chat_choice
+
+    save_chat_choice(model_id, sampling=None, level=level, native=False, path=path)

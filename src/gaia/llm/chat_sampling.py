@@ -5,6 +5,7 @@
 import math
 import re
 import sys
+from pathlib import Path
 from typing import Any, Dict, Optional
 
 # The five controls in Lemonade App's Chat sampling panel.
@@ -80,6 +81,7 @@ def save_chat_choice(
     level: Optional[str],
     native: bool,
     reset: bool = False,
+    path: Optional[Path] = None,
 ) -> None:
     """Change one group without overwriting concurrent edits to the other.
 
@@ -122,4 +124,7 @@ def save_chat_choice(
         if saved:
             doc.setdefault("chat_sampling", {})[model] = saved
 
-    GaiaConfig.edit_doc(update)
+    if path is None:
+        GaiaConfig.edit_doc(update)
+    else:
+        GaiaConfig.edit_doc(update, path)

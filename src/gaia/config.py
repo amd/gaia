@@ -1285,7 +1285,21 @@ class GaiaConfig:
         return config._snapshot()
 
     def get(self, key: str) -> Any:
-        """Return the value of a config field, raising on an unknown key."""
+        """Return the value of a config field (or dotted per-model entry)."""
+        if "." in key:
+            root, model_id = key.split(".", 1)
+            if root in ("context_sizes", "thinking_levels"):
+                model_id = model_id.strip()
+                if not model_id or model_id.lower() == "user.":
+                    raise GaiaConfigError(
+                        f"Missing model id in '{key}'. Use '{root}.<model>'."
+                    )
+                from gaia.llm.lemonade_client import _model_ids_match
+
+                for name, value in getattr(self, root).items():
+                    if _model_ids_match(name, model_id):
+                        return value
+                return None
         if key not in self.field_names():
             raise GaiaConfigError(
                 f"Unknown config key '{key}'. "
@@ -1391,8 +1405,10 @@ class GaiaConfig:
             return
         if key == "context_sizes":
             raise GaiaConfigError(
-                "context_sizes is set per model: choose a context size in the "
-                "Agent UI under Settings › Models, or edit config.json by hand."
+                "context_sizes is set per model: run "
+                "`gaia config set context_sizes.<model> <tokens|auto>`, choose a "
+                "context size in the Agent UI under Settings › Models, or edit "
+                "config.json by hand."
             )
         if key == "chat_sampling":
             raise GaiaConfigError(
@@ -1400,8 +1416,10 @@ class GaiaConfig:
             )
         if key == "thinking_levels":
             raise GaiaConfigError(
-                "thinking_levels is set per model: choose a thinking level in the "
-                "Agent UI under Settings › Models, or edit config.json by hand."
+                "thinking_levels is set per model: run "
+                "`gaia config set thinking_levels.<model> <level|auto>`, choose a "
+                "thinking level in the Agent UI under Settings › Models, or edit "
+                "config.json by hand."
             )
         setattr(self, key, self._coerce(key, value))
 

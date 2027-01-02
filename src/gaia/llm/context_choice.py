@@ -19,6 +19,7 @@ local model below its floor, and a size chosen for one model wins over it.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from gaia.llm.per_model_config import per_model_value, set_per_model_value
@@ -103,7 +104,7 @@ def describe_cap(cap: int) -> List[str]:
 
 
 def _k(tokens: int) -> str:
-    return f"{tokens // 1024}K"
+    return f"{tokens // 1024}K" if tokens % 1024 == 0 else str(tokens)
 
 
 def _steps(floor: int, top: int) -> list:
@@ -184,9 +185,11 @@ def context_range(
     }
 
 
-def saved_context_size(model_id: Optional[str]) -> Optional[int]:
+def saved_context_size(
+    model_id: Optional[str], *, path: Optional[Path] = None
+) -> Optional[int]:
     """The size the user chose for *model_id*, or None for automatic."""
-    return per_model_value("context_sizes", model_id)
+    return per_model_value("context_sizes", model_id, path=path)
 
 
 def check_saved_size(model_id: str, tokens: int, capacity) -> None:
@@ -215,7 +218,12 @@ def check_saved_size(model_id: str, tokens: int, capacity) -> None:
 
 
 def save_context_size(
-    model_id: str, tokens: Optional[int], capacity, trained_max: Optional[int] = None
+    model_id: str,
+    tokens: Optional[int],
+    capacity,
+    trained_max: Optional[int] = None,
+    *,
+    path: Optional[Path] = None,
 ) -> None:
     """Remember *tokens* for *model_id*; None returns it to automatic."""
     if tokens is not None:
@@ -233,4 +241,4 @@ def save_context_size(
                 f"Choose one of: {choices}."
             )
 
-    set_per_model_value("context_sizes", model_id, tokens)
+    set_per_model_value("context_sizes", model_id, tokens, path=path)
