@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { AlertTriangle, Download, Layers, Loader2, WifiOff, X } from 'lucide-react';
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, type ReactNode } from 'react';
 import { useChatStore } from '../stores/chatStore';
 import { useBackendStore } from '../stores/backendStore';
 import type { BackendLifecycle } from '../types/agent';
@@ -14,6 +14,7 @@ import { useModelActions } from '../hooks/useModelActions';
 import { isStarting, modelServerHealth } from '../services/statusPoll';
 import { displayModelName, useModelNames, useModelStore } from '../stores/modelStore';
 import { ltrIn } from './setup/format';
+import { Presence } from './motion';
 import './ConnectionBanner.css';
 
 /**
@@ -90,13 +91,23 @@ function BackendRestartBanner({ lifecycle }: { lifecycle: BackendLifecycle }) {
     );
 }
 
-export function ConnectionBanner({ onRetry, backendSlow = false, backendError = null }: {
+interface ConnectionBannerProps {
     onRetry?: () => void | Promise<void>;
     /** Status requests keep timing out: the backend is busy, not gone. */
     backendSlow?: boolean;
     /** The backend answered the status request with this HTTP error. */
     backendError?: string | null;
-}) {
+}
+
+/** Slides open and shut with whichever banner the state calls for, or none. */
+export function ConnectionBanner(props: ConnectionBannerProps) {
+    const banner = useConnectionBanner(props);
+    // The parent animates the first appearance, so this one only animates later changes.
+    return <Presence show={banner !== null} kind="height" appear={false}>{banner}</Presence>;
+}
+
+/** The banner the connection state calls for, or null. */
+function useConnectionBanner({ onRetry, backendSlow = false, backendError = null }: ConnectionBannerProps): ReactNode {
     const t = useT();
     const { backendConnected, systemStatus, currentSessionId, messages } = useChatStore();
     // A message that got no start in time says GAIA is stuck before the status check can.

@@ -47,6 +47,7 @@ import { ChangePreview, fileChange } from './PermissionChangePreview';
 import { FilesApproval, FilesCover, PathList } from './PermissionFiles';
 import { askedFiles, askedFilesText, askedPaths } from '../utils/permissionFiles.core';
 import { isForwardedNote, riskNoteText } from './riskNote';
+import { Presence } from './motion';
 import './PermissionPrompt.css';
 
 /** Auto's fixed reasons, shown in the user's language; the model's own is shown as written. */
@@ -739,14 +740,16 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                     {showArgs && <pre dir="ltr" className="perm-card-pre"><IsolatedRuns text={visibleText(argsText(detailArgs), true)} /></pre>}
                 </div>
             )}
-            {suggestAlways && !chatOnlyAnswer && !expired && (
+            <Presence show={suggestAlways && !chatOnlyAnswer && !expired} kind="height">
                 <p className="perm-card-hint">
                     <MarkedText
                         text={t.compose((say) => `${say(pluralKey('prompt.repeated', repeats), { n: repeats })} ${say(scopeEverywhere ? 'prompt.alwaysHintEverywhere' : 'prompt.alwaysHint', { scope: alwaysHintScope })}`)}
                     />
                 </p>
-            )}
-            {codeOnly && !expired && <p className="perm-card-hint" data-testid="perm-code-reach">{t('prompt.always.codeReach')}</p>}
+            </Presence>
+            <Presence show={codeOnly && !expired} kind="height">
+                <p className="perm-card-hint" data-testid="perm-code-reach">{t('prompt.always.codeReach')}</p>
+            </Presence>
             {scope && !chatOnlyAnswer && !codeOnly && !expired && everywhereBox}
             {changesFolder && !expired && (
                 <div className="perm-card-more">
@@ -798,7 +801,9 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                     </button>
                 </div>
             )}
-            {error && <p className="perm-card-error" role="alert">{error}</p>}
+            <Presence show={!!error} kind="height">
+                {error ? <p className="perm-card-error" role="alert">{error}</p> : null}
+            </Presence>
         </section>
     );
 }

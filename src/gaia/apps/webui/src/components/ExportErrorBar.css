@@ -14,4 +14,4 @@
 }
 
 .export-error-bar span { flex: 1; }
-.export-error-bar button { flex-shrink: 0; }
+.export-error-bar button { flex-shrink: 0; align-self: flex-start; margin-block-start: calc((1lh - 28px) / 2); }

@@ -85,6 +85,7 @@ import { CHAT_FAILURE_TITLES } from '../utils/documentFailure';
 import { requestErrorParam } from '../utils/requestErrors';
 import { MAX_SESSION_TITLE_CHARS, RECONNECTING_PHASE } from '../utils/constants';
 import { scrollBehavior } from '../utils/motion';
+import { Presence } from './motion';
 import { setVisibleInterval } from '../utils/visibleInterval';
 import { useChatDraft } from '../hooks/useSavedDraft';
 import { followSlideEvent, leaveSlideDraft, settleSlideDraft } from '../stores/slideDraftStore';
@@ -2105,7 +2106,9 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     })}
 
                     {isStreaming && liveHistoryNotice && <HistoryNotice text={liveHistoryNotice} />}
-                    {isStreaming && <RecordingProgress />}
+                    <Presence show={isStreaming} kind="height">
+                        <RecordingProgress />
+                    </Presence>
                     {/* Gone the moment the finished answer is in the list, which takes its place as it stands. */}
                     {initializing && pendingPrompt?.browser && !isStreaming ? (
                         <p className="queued-message-state" role="status">{t('queue.starting')}</p>
@@ -2192,9 +2195,11 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     )}
                     <ExportErrorBar message={exportError} onDismiss={clearExportError} dismissLabel={t('chat.dismissExportError')} />
                     <ExportErrorBar message={actionError} onDismiss={() => setActionError(null)} dismissLabel={t('chat.dismissError')} />
-                    {lastIsConnectorError && lastMessage && (
-                        <ConnectorRetryBanner key={lastMessage.id} content={lastMessage.content} providers={lastConnectProviders} accounts={lastConnectAccounts} onRetry={handleRetryLast} />
-                    )}
+                    <Presence show={!!(lastIsConnectorError && lastMessage)} kind="height">
+                        {lastMessage ? (
+                            <ConnectorRetryBanner key={lastMessage.id} content={lastMessage.content} providers={lastConnectProviders} accounts={lastConnectAccounts} onRetry={handleRetryLast} />
+                        ) : null}
+                    </Presence>
                     <PermissionPrompt sessionId={sessionId} />
                     <ContextWarning usage={contextUsage} sessionId={sessionId} />
                     <OfflineNotice sessionId={sessionId} />

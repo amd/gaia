@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { X } from 'lucide-react';
+import { Presence } from './motion';
 import './ExportErrorBar.css';
 
 /** Why the last Export (or another chat action) failed, shown above the composer until dismissed. */
@@ -10,13 +11,14 @@ export function ExportErrorBar({ message, onDismiss, dismissLabel }: {
     onDismiss: () => void;
     dismissLabel: string;
 }) {
-    if (!message) return null;
     return (
-        <div className="export-error-bar" role="alert">
-            <span>{message}</span>
-            <button type="button" className="btn-icon-sm" onClick={onDismiss} aria-label={dismissLabel}>
-                <X size={13} />
-            </button>
-        </div>
+        <Presence show={!!message} kind="height">
+            <div className="export-error-bar" role="alert">
+                <span>{message}</span>
+                <button type="button" className="btn-icon-sm" onClick={onDismiss} aria-label={dismissLabel}>
+                    <X size={13} />
+                </button>
+            </div>
+        </Presence>
     );
 }
