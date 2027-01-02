@@ -79,7 +79,6 @@ ALLOWED = {
     ("llm/lemonade_client.py", "stop it with `gaia kill`"): "#6703",
     ("llm/lemonade_client.py", "Stop it with `gaia kill`"): "#6703",
     ("llm/lemonade_client.py", "(run `gaia init`) and retry"): "#6703",
-    ("llm/lemonade_client.py", "Lemonade Server with: gaia init"): "#6703",
     ("llm/lemonade_client.py", "without `--profile npu`"): "#6703",
     ("llm/lemonade_client.py", "`gaia config set default_device gpu`"): "#6703",
     ("llm/lemonade_client.py", "`gaia config set default_model"): "#6703",
