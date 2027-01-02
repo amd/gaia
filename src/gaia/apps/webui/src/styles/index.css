@@ -60,7 +60,7 @@
      * links, focus, an on switch, a chosen option. Status keeps its own
      * hues, and nothing decorative is brass. The light value is the
      * deeper brass that reads as text; the raw brass is --accent-solid. */
-    --accent: #7A5A22;
+    --accent: #755C40;
     --accent-light: #B59B71;         /* chrome only: borders, hover emphasis */
     --accent-dim: rgba(165, 133, 82, 0.16);
     --accent-dim2: rgba(165, 133, 82, 0.08);
@@ -75,7 +75,7 @@
     /* The brass wash: a chosen option or a pressed toggle, carrying brass
      * text, judged against itself. */
     --accent-fill: #F2EEE7;
-    --accent-fill-text: #7A5A22;
+    --accent-fill-text: #755C40;
     --accent-fill-hover: #EBE4D9;
 
     /* The one action a screen is asking for: the accent as a fill, carrying
