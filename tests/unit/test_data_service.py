@@ -1070,6 +1070,155 @@ def test_ledger_split_uses_exact_amount_even_with_qualified_amounts(other, first
     assert result["trends_analysis"]["monthly"][0]["total"] == -100
 
 
+@pytest.mark.parametrize(
+    "quantity, total",
+    [
+        ("Qty", "Total"),
+        ("Qty", "Amount"),
+        ("Quantity", "Line Total"),
+        ("Units", "Total incl. VAT"),
+        ("Qty", "Transaction Amount"),
+        ("Qty", "Amount (USD)"),
+        ("Qty", "Total Amount"),
+    ],
+)
+def test_ledger_ranks_shops_by_sales_instead_of_price(quantity, total):
+    result = _analyze_text(
+        f"Date;Shop;{quantity};Price;{total}\n"
+        "2026-02-01;A;10;10;100\n2026-02-02;B;1;50;50\n",
+        analysis_type="full",
+        group_by="Shop",
+    )
+    assert result["group_by_sort_column"] == total
+    assert result["top_1"]["Shop"] == "A"
+    assert result["spending_analysis"]["net"] == 150
+    assert result["trends_analysis"]["monthly"][0]["total"] == 150
+
+
+@pytest.mark.parametrize(
+    "extra", ["Total Interest", "Running Total", "Amount Due", "Total Tax"]
+)
+def test_ledger_keeps_price_when_total_is_a_component(extra):
+    result = _analyze_text(
+        f"Date;Shop;Qty;Price;{extra}\n"
+        "2026-02-01;A;10;10;100\n2026-02-02;B;1;50;50\n",
+        analysis_type="full",
+        group_by="Shop",
+    )
+    assert result["group_by_sort_column"] == "Price"
+    assert result["top_1"]["Shop"] == "B"
+    assert result["spending_analysis"]["net"] == 60
+
+
+@pytest.mark.parametrize(
+    "balance",
+    [
+        "Amount Due",
+        "Due Amount",
+        "Amount Outstanding",
+        "Prior Amount",
+        "Remaining Amount",
+        "Previous Amount",
+    ],
+)
+@pytest.mark.parametrize("first", [True, False])
+def test_ledger_balance_does_not_replace_the_net_of_a_split_statement(balance, first):
+    headers, payment, refund = (
+        (f"{balance};Debit;Credit", "900;100;", "850;;50")
+        if first
+        else (f"Debit;Credit;{balance}", "100;;900", ";50;850")
+    )
+    result = _analyze_text(
+        f"Date;{headers}\n2026-02-01;{payment}\n2026-02-02;{refund}\n",
+        analysis_type="full",
+    )
+    spending = result["spending_analysis"]
+    assert spending["net"] == -50
+    assert spending["total_debits"] == 100
+    assert spending["total_credits"] == 50
+    assert result["trends_analysis"]["monthly"][0]["total"] == -50
+    assert result["summary"][balance]["sum"] == 1750
+
+
+@pytest.mark.parametrize("price", ["Sales Price", "Sale Price", "Item Price"])
+def test_ledger_qualified_price_is_still_per_item(price):
+    result = _analyze_text(
+        f"Date;Shop;Qty;{price};Total\n"
+        "2026-02-01;A;10;10;100\n2026-02-02;B;1;50;50\n",
+        analysis_type="full",
+        group_by="Shop",
+    )
+    assert result["group_by_sort_column"] == "Total"
+    assert result["top_1"]["Shop"] == "A"
+    assert result["spending_analysis"]["net"] == 150
+    assert result["trends_analysis"]["monthly"][0]["total"] == 150
+
+
+@pytest.mark.parametrize("first", [True, False])
+def test_ledger_amount_due_still_beats_a_tax_component(first):
+    headings, values = (
+        ("Amount Due;Total Tax", "105;5")
+        if first
+        else ("Total Tax;Amount Due", "5;105")
+    )
+    result = _analyze_text(
+        f"Date;Shop;{headings}\n2026-02-01;A;{values}\n",
+        analysis_type="full",
+        group_by="Shop",
+    )
+    assert result["group_by_sort_column"] == "Amount Due"
+    assert result["spending_analysis"]["net"] == 105
+    assert result["trends_analysis"]["monthly"][0]["total"] == 105
+
+
+@pytest.mark.parametrize("payment", ["Transaction Value", "Betrag", "Nettobetrag"])
+def test_ledger_prior_amount_yields_to_transaction_value(payment):
+    result = _analyze_text(
+        f"Date;Shop;Prior Amount;{payment}\n2026-02-01;A;900;30\n2026-02-02;B;700;50\n",
+        analysis_type="full",
+        group_by="Shop",
+    )
+    assert result["group_by_sort_column"] == payment
+    assert result["top_1"]["Shop"] == "B"
+    assert result["spending_analysis"]["net"] == 80
+    assert result["trends_analysis"]["monthly"][0]["total"] == 80
+
+
+@pytest.mark.parametrize("heading", ["Amount Due", "Due Amount"])
+def test_ledger_keeps_invoice_order_without_separate_bank_columns(heading):
+    result = _analyze_text(
+        f"Date;Shop;{heading};Total\n2026-02-01;A;9;199\n",
+        analysis_type="full",
+        group_by="Shop",
+    )
+    assert result["group_by_sort_column"] == heading
+    assert result["spending_analysis"]["net"] == 9
+    assert result["trends_analysis"]["monthly"][0]["total"] == 9
+
+
+@pytest.mark.parametrize(
+    "component",
+    [
+        "Total Tax Due",
+        "Fee Amount Due",
+        "Interest Amount Due",
+        "VAT Amount Due",
+        "Running Total Due",
+    ],
+)
+@pytest.mark.parametrize("invoice", ["Total", "Amount Due"])
+def test_ledger_tax_due_is_not_the_invoice_total(component, invoice):
+    result = _analyze_text(
+        f"Date;Shop;{component};{invoice}\n2026-02-01;A;5;105\n2026-02-02;B;7;80\n",
+        analysis_type="full",
+        group_by="Shop",
+    )
+    assert result["group_by_sort_column"] == invoice
+    assert result["top_1"]["Shop"] == "A"
+    assert result["spending_analysis"]["net"] == 185
+    assert result["trends_analysis"]["monthly"][0]["total"] == 185
+
+
 def test_ledger_monthly_totals_use_amount_not_id():
     result = _german_ledger(analysis_type="full")
     spending = result["spending_analysis"]

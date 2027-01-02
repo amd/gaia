@@ -3023,9 +3023,23 @@ def _header_words(label: str) -> set[str]:
     return words
 
 
+def _balance_or_fee(words: set[str]) -> bool:
+    return bool(words & _AUXILIARY_AMOUNTS or {"running", "total"} <= words)
+
+
+def _outstanding_amount(words: set[str]) -> bool:
+    """An amount due can describe a whole invoice, even after a partial payment."""
+    return bool(
+        words & {"amount", "amounts", "total", "totals"}
+        and words & {"due", "outstanding", "previous", "prior", "remaining"}
+        and not _component_amount(words)
+        and not _balance_or_fee(words)
+    )
+
+
 def _auxiliary_amount(words: set[str]) -> bool:
     """A running total, fee or balance may cover more or less than this row."""
-    return bool(words & _AUXILIARY_AMOUNTS or {"running", "total"} <= words)
+    return bool(_balance_or_fee(words) or _outstanding_amount(words))
 
 
 def _component_amount(words: set[str]) -> bool:
@@ -3114,6 +3128,10 @@ def _ledger_columns(
             words & {"total", "totals", "amount", "amounts", "price", "cost", "value"}
         ):
             dates[col] = 2
+        elif _outstanding_amount(words):
+            # On an invoice the amount due can be the actual payment.
+            # A previous balance still outranks tax when it is all we have.
+            amounts[col] = 1 if "due" in words else 3
         elif _auxiliary_amount(words):
             amounts[col] = 5
         elif any(w in money or w.removesuffix("s") in money for w in words):
@@ -3124,7 +3142,7 @@ def _ledger_columns(
             # Prefer an English date, since a survey's Datum is a map reference.
             dates[col] = 3
         elif "value" in words or any(w.endswith("betrag") for w in words):
-            amounts[col] = 4 if _component_amount(words) else 3
+            amounts[col] = 4 if _component_amount(words) else 2
         elif words and words <= {"transaction", "effective", "settlement", "booking"}:
             dates[col] = 4
         elif any(
@@ -3138,6 +3156,26 @@ def _ledger_columns(
             dates[col] = 5
         if col not in dates:
             measures[col] = words
+
+    # In "Qty, Price, Total" the price is per item. Prefer the line amount
+    # for spending, trends and group rankings. A tax or running total is
+    # not a line amount. Otherwise keep the original payment order.
+    has_quantity = any(w & {"qty", "quantity", "units"} for w in measures.values())
+    if any(
+        rank == 1
+        and measures[c] & {"amount", "total"}
+        and not _outstanding_amount(measures[c])
+        and (has_quantity or c.casefold() in {"amount", "total"})
+        for c, rank in amounts.items()
+    ):
+        for c, rank in amounts.items():
+            if (
+                rank == 1
+                and "price" in measures[c]
+                and not measures[c] & {"amount", "total"}
+            ):
+                measures[c].add("unit")
+                amounts[c] = 4
     return (
         sorted(dates, key=dates.__getitem__),
         sorted(amounts, key=amounts.__getitem__),
@@ -3464,6 +3502,8 @@ def analyze_tabular_file(
     credit_col = _side(credit_words)
     separate = bool(debit_col and credit_col and debit_col != credit_col)
     if separate:
+        # An invoice balance is not the movement on a bank statement.
+        amount_cols.sort(key=lambda c: _outstanding_amount(measures[c]))
         # A signed amount can disambiguate refunds, even after the two sides.
         # Do not use a qualified side like "Credit Amount" as the net.
         signed = [
