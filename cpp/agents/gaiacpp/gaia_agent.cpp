@@ -1010,16 +1010,17 @@ std::optional<json> emailDraftRefusal(const json& args, const std::string& reque
     // Compare the item being withheld with the original request. A different item
     // ("don't send the raw data") leaves the message subject to normal approval.
     // A pronoun, the message itself, or a repeated item withdraws the request.
-    const bool sending = std::regex_search(words, deliver);
+    std::smatch initial;
+    const bool sending = std::regex_search(words, initial, deliver);
     // An indirect object can come before the item: "don't send Bob a copy".
     // A preposition ("send Alice to the airport") is not a surname.
     static const std::string person =
-        R"([a-z][\w'-]{0,39}(?:[ \t]+(?!(?:and|instead|too|now|as|today|later|only|if|when|until|)"
+        R"([a-z][\w'-]{0,39}(?:[ \t]+(?!(?:the|an?|any|my|your|our|and|instead|too|now|as|today|later|only|if|when|until|)"
         R"(with|without|to|in|from|at|before|after|via|using|about|by|for|on)\b)[a-z][\w'-]{0,39})?)";
     static const std::string people = "(" + person + "(?:[ \\t]+and[ \\t]+" + person + ")?)";
     static const std::regex recipient(
-        R"(^[ \t]+(?!(?:it|this|that|with|without|to|in|as|until|before|after|from|unless|via|using)\b))" +
-            people + R"((?=[ \t]+(?:the|an?|any|my|your|our)\b))", std::regex::icase);
+        R"(^[ \t]+(?!(?:it|this|that|the|an?|any|my|your|our|with|without|to|in|as|until|before|after|from|unless|via|using)\b))" +
+            people + R"((?=[ \t]+(?:the|an?|any|my|your|our|copies)\b))", std::regex::icase);
     // Tokenize the original and any later copies alike, including invoice
     // numbers and versions. "#123" and "1.2" identify particular items.
     static const std::string wordPattern = R"([#\w-]+(?:\.[#\w-]+)*)";
@@ -1029,9 +1030,16 @@ std::optional<json> emailDraftRefusal(const json& args, const std::string& reque
     static const std::regex token(wordPattern);
     static const std::regex boundary(R"(to|with|from|before|after|until|today|yet|now|later|if|when|but|instead)");
     static const std::regex message(
-        R"(it|this|that|anything|thing|one|same|(?:e-?)?mails?|messages?|correspondence)"
+        R"(it|this|that|them|these|those|anything|thing|ones?|same|(?:e-?)?mails?|messages?|correspondence)"
         R"(|reply|replies|responses?|drafts?|more)");
+    // Compare complete filenames when both have extensions. "The contract"
+    // can mean contract.pdf, but report.pdf and report.docx are separate.
+    auto itemStem = [](const std::string& token) {
+        static const std::regex extension(R"(\.[a-z]{2,8}$)");
+        return std::regex_replace(token, extension, "");
+    };
     auto itemWord = [](const std::string& name) {
+        if (name.find('.') != std::string::npos) return name;  // Keep v1.2 and filename extensions.
         if (name == "copies") return std::string("copy");
         return name.size() > 3 && name.back() == 's' ? name.substr(0, name.size() - 1) : name;
     };
@@ -1078,9 +1086,37 @@ std::optional<json> emailDraftRefusal(const json& args, const std::string& reque
         if (split != std::string::npos) result.copies.insert(who.substr(split + 5));
         return result;
     };
-    std::set<std::string> requested;
+    std::set<std::string> requested, fileStems;
     std::string requestedWords;
+    const auto differentItem = [&](const std::string& name) {
+        bool different = false;
+        for (std::sregex_iterator w(name.begin(), name.end(), token), end; w != end; ++w) {
+            const auto word = w->str();
+            if (std::regex_match(word, boundary)) break;
+            if (word == "the" || word == "a" || word == "or" || word == "and") continue;
+            const auto stem = itemStem(word);
+            if (std::regex_match(word, message) || requested.count(itemWord(word)) ||
+                requested.count(itemWord(stem)) || (stem == word && fileStems.count(itemWord(word)))) return false;
+            different = true;
+        }
+        return different;
+    };
+    // Pronouns, a generic message, and text hidden by quote handling do
+    // not identify a separate document. Be conservative for both copies.
+    const auto namedItem = [&](const DeliveryItem& item) {
+        const auto& name = item.subject.empty() ? item.name : item.subject;
+        bool named = false;
+        for (std::sregex_iterator w(name.begin(), name.end(), token), end; w != end; ++w) {
+            const auto word = w->str();
+            if (std::regex_match(word, boundary)) break;
+            if (word.find('_') != std::string::npos || std::regex_match(word, message) ||
+                itemWord(word) == "copy") return false;
+            named = true;
+        }
+        return named;
+    };
     auto start = words.cbegin();
+    auto subject = sending ? initial[0].second : words.cend();
     std::sregex_iterator delivery(words.begin(), words.end(), send);
     size_t stopped = 0;
     for (std::sregex_iterator it(words.begin(), words.end(), draftOnly), end; it != end; ++it)
@@ -1093,20 +1129,30 @@ std::optional<json> emailDraftRefusal(const json& args, const std::string& reque
             // invoice" refers to "send the invoice", even after an earlier exclusion.
             while (delivery != end && (*delivery)[0].first < (*it)[0].first) {
                 start = (*delivery)[0].first;
+                subject = (*delivery)[1].matched ? (*delivery)[1].second :
+                          (*delivery)[2].matched ? (*delivery)[2].second : words.cend();
                 requested.clear();
+                fileStems.clear();
                 ++delivery;
             }
             if (requested.empty()) {
                 const auto first = detail::lowerAscii(std::string(start, (*it)[0].first));
                 requestedWords = " ";
                 for (std::sregex_iterator w(first.begin(), first.end(), token); w != end; ++w) {
+                    const auto stem = itemStem(w->str());
                     requested.insert(itemWord(w->str()));
+                    if (stem != w->str()) fileStems.insert(itemWord(stem));
                     requestedWords += w->str() + " ";
                 }
             }
             const auto withheld = deliveryItem((*it)[0].second);
             const auto& name = withheld.name;
             if (!name.empty()) {
+                // Withholding a copy of the contract does not exclude a recipient
+                // from the summary. Keep the exclusion if either item is unclear.
+                if (withheld.complete && !withheld.subject.empty() && namedItem(withheld) &&
+                    differentItem(withheld.subject) && subject != words.cend() && namedItem(deliveryItem(subject)))
+                    continue;
                 // A later instruction can restore a particular person's copy
                 // of this message, but a copy of another item is independent.
                 for (const auto& excluded : withheld.copies) {
@@ -1128,15 +1174,7 @@ std::optional<json> emailDraftRefusal(const json& args, const std::string& reque
                                               "Remove that recipient before asking for approval."}};
                     }
                 }
-                bool different = false;
-                for (std::sregex_iterator w(name.begin(), name.end(), token); w != end; ++w) {
-                    const auto word = w->str();
-                    if (std::regex_match(word, boundary)) break;
-                    if (word == "the" || word == "a" || word == "or" || word == "and") continue;
-                    different = !std::regex_match(word, message) && !requested.count(itemWord(word));
-                    if (!different) break;
-                }
-                if (different) continue;
+                if (differentItem(name)) continue;
             }
         }
         if (action == "forward_message" || (*it)[2].matched)
@@ -12069,7 +12107,7 @@ std::string withoutMemoryTermsFromCode(const std::string& text) {
 struct DeletionRequest {
     bool saved = false;
     bool wipe = false;
-    bool separate = false;
+    std::vector<std::vector<std::string>> edits;
     std::set<std::string> subjects;
 };
 
@@ -12110,7 +12148,21 @@ DeletionRequest deletionRequest(const std::string& request) {
         const auto target = action.suffix().str();
         const bool wipe = MemoryStore::asksToForgetEverything(clause);
         if (!wipe && !action[1].matched && !std::regex_search(target, store)) {
-            result.separate = true;
+            // Preserve the whole object. "Last row" and "first row" share
+            // a noun, and "salary column" is not a claim about "my salary".
+            static const std::regex tail(R"(from|in|on|instead|too|and|then|but|please)");
+            static const std::regex part(
+                R"((?:row|column|paragraph|line|item|note|cell|slide|table|sheet|field|section|chart|header)s?)");
+            auto& edit = result.edits.emplace_back();
+            bool document = false;
+            for (std::sregex_iterator w(target.begin(), target.end(), word), last; w != last; ++w) {
+                if (std::regex_match(w->str(), tail)) break;
+                if (std::regex_match(w->str(), part)) document = true;
+                if (!std::regex_match(w->str(), filler)) edit.push_back(w->str());
+            }
+            // An unrelated command makes "it" ambiguous, but a qualifier
+            // alone ("home address" vs "address") can still name the saved fact.
+            if (!document) edit.clear();
             continue;
         }
         result.saved = true;
@@ -12172,12 +12224,21 @@ std::optional<std::string> unconfirmedDeletion(const std::string& request, const
         lead + "it\\b|\\b" + past + R"(\s+it\b|\b(?:this|that)(?:\s+(?:detail|fact|information))?)"
         R"(\s*(?:[.!?,;]|$|\b(?:has|is|was|now|for|as)\b))", std::regex::icase);
     auto aboutMemory = [&](const std::string& text) {
-        if (wipe || std::regex_search(text, personal) || (!scope.separate && std::regex_search(text, pronoun)))
+        if (wipe || std::regex_search(text, personal) || (scope.edits.empty() && std::regex_search(text, pronoun)))
             return true;
+        std::vector<std::string> words;
         for (std::sregex_iterator w(text.begin(), text.end(), word), end; w != end; ++w) {
-            if (scope.subjects.count(detail::lowerAscii(w->str()))) return true;
+            words.push_back(detail::lowerAscii(w->str()));
         }
-        return false;
+        // Ignore only the specific edit. A second mention of the saved
+        // detail in the same sentence still needs confirmation.
+        for (const auto& edit : scope.edits) {
+            if (std::all_of(edit.begin(), edit.end(), [&](const auto& w) { return scope.subjects.count(w); }))
+                continue;
+            const auto at = std::search(words.begin(), words.end(), edit.begin(), edit.end());
+            if (at != words.end()) words.erase(at, at + edit.size());
+        }
+        return std::any_of(words.begin(), words.end(), [&](const auto& w) { return scope.subjects.count(w); });
     };
     bool unsupported = false;
     std::string other;
