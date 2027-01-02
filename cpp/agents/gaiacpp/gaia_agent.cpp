@@ -973,7 +973,7 @@ std::optional<json> emailDraftRefusal(const json& args, const std::string& reque
         R"(^(?:please\s+)?(?:e-?mail|message|reply\s+to)\s+(?:(?:my|the)\s+)?)"
         R"((?:[\w.%+'-]+@[\w.-]+|[\w'-]+(?:\s+(?!(?:wait|actually|but|instead|however)\b)[\w'-]+)?)\s*:\s*))"
         R"((?:(?:please|kindly)\s+)?)?)"
-        R"(\b(?:do\s+not|don'?t|never|without(?!\s+sending\s+(?:a\s+)?cop(?:y|ies)\b))\s+)"
+        R"(\b(?:do\s+not|don'?t|never|without)\s+)"
         R"((?:actually\s+)?(?:(send|e-?mail)|forward)(?:ing)?\b)",
         std::regex::icase);
     static const std::regex draftOnly = detail::longTextRegex(
@@ -986,14 +986,30 @@ std::optional<json> emailDraftRefusal(const json& args, const std::string& reque
     static const std::regex deliver = detail::longTextRegex(
         R"(^(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?(?:e-?mail|send|reply|forward)\b)", std::regex::icase);
     static const std::regex thirdParty(R"(\b(?:they|he|she|who)\s+$)", std::regex::icase);
-    static const std::regex auxiliary = detail::longTextRegex(
-        R"(^\s+(?:(?:the|an?|any|my|your|our)\s+)?(?:(?:first|second|file|other)\s+)?)"
-        R"((?:attachments?|cop(?:y|ies)|spreadsheets?)\b)", std::regex::icase);
-    static const std::regex mentioned(R"(\b(?:attachments?|cop(?:y|ies)|spreadsheets?)\b)", std::regex::icase);
-    static const std::regex without(R"(^without\b)", std::regex::icase);
-    static const std::regex excludedItem = detail::longTextRegex(
-        R"(^\s+(?:the|an?)\s+(?!(?:e-?mail|message|reply|response|draft)\b)[\w-]+\b)", std::regex::icase);
+    // Compare the item being withheld with the original request. A different item
+    // ("don't send the raw data") leaves the message subject to normal approval.
+    // A pronoun, the message itself, or a repeated item withdraws the request.
     const bool sending = std::regex_search(words, deliver);
+    static const std::regex item = detail::longTextRegex(
+        R"(^\s+(?:(?:the|an?|any|my|your|our)\s+|(?=(?:attachments?|cop(?:y|ies)|spreadsheets?)\b)))"
+        R"(([\w-]+(?:[ \t]+[\w-]+){0,9})(?![\w-]))", std::regex::icase);
+    static const std::regex token(R"([\w-]+)");
+    static const std::regex boundary(R"(to|with|from|before|after|until|today|yet|now|later|if|when|but|instead)");
+    static const std::regex message(
+        R"(it|this|that|anything|thing|one|same|e-?mails?|messages?|reply|replies|response|drafts?|more)");
+    auto itemWord = [](const std::string& name) {
+        if (name == "copies") return std::string("copy");
+        return name.size() > 3 && name.back() == 's' ? name.substr(0, name.size() - 1) : name;
+    };
+    static const std::regex send = detail::longTextRegex(
+        R"((?:[,.;!?\r\n]\s*|\b(?:and|then|also)\s+)(?:please\s+)?)"
+        R"((?:(send(?!\s+(?:me|us|your)\b)|(e-?mail)(?=\s+[\w'-]))"
+        R"((?!\s+(?:subject|address|signature|body|or|and|nor)\b)|reply\s+to)|forward)\b)"
+        R"((?![^.,;!?]{0,64}\blater\b))"
+        R"((?:\s+(?!(?:is|was|only|in|from)\b)[\w'-]+|[.!]?$))", std::regex::icase);
+    std::set<std::string> requested;
+    auto start = words.cbegin();
+    std::sregex_iterator delivery(words.begin(), words.end(), send);
     size_t stopped = 0;
     for (std::sregex_iterator it(words.begin(), words.end(), draftOnly), end; it != end; ++it)
         stopped = static_cast<size_t>(it->position() + it->length());
@@ -1001,12 +1017,30 @@ std::optional<json> emailDraftRefusal(const json& args, const std::string& reque
         if ((*it)[1].matched) continue;
         if (sending) {
             if (std::regex_search(words.cbegin(), (*it)[0].first, thirdParty)) continue;
-            // Do not treat "send the attachment ... don't send the attachment" as an exception.
-            if (std::regex_search((*it)[0].second, words.cend(), auxiliary)) {
-                if (!std::regex_search(words.cbegin(), (*it)[0].first, mentioned)) continue;
-            } else if (std::regex_search(it->str(), without) &&
-                       std::regex_search((*it)[0].second, words.cend(), excludedItem)) {
-                continue;
+            // Each new delivery has its own subject. A later "don't send the
+            // invoice" refers to "send the invoice", even after an earlier exclusion.
+            while (delivery != end && (*delivery)[0].first < (*it)[0].first) {
+                start = (*delivery)[0].first;
+                requested.clear();
+                ++delivery;
+            }
+            if (requested.empty()) {
+                const auto first = detail::lowerAscii(std::string(start, (*it)[0].first));
+                for (std::sregex_iterator w(first.begin(), first.end(), token); w != end; ++w)
+                    requested.insert(itemWord(w->str()));
+            }
+            std::smatch object;
+            if (std::regex_search((*it)[0].second, words.cend(), object, item)) {
+                const auto name = detail::lowerAscii(object[1].str());
+                bool different = false;
+                for (std::sregex_iterator w(name.begin(), name.end(), token); w != end; ++w) {
+                    const auto word = w->str();
+                    if (std::regex_match(word, boundary)) break;
+                    if (word == "the" || word == "a" || word == "or" || word == "and") continue;
+                    different = !std::regex_match(word, message) && !requested.count(itemWord(word));
+                    if (!different) break;
+                }
+                if (different) continue;
             }
         }
         if (action == "forward_message" || (*it)[2].matched)
@@ -1018,12 +1052,6 @@ std::optional<json> emailDraftRefusal(const json& args, const std::string& reque
         R"((?:help\s+me\s+)?(?:write|draft|compose|prepare)\s+)"
         R"((?:(?!(?:and|then|send|forward|or)\b)[\w'-]+\s+){0,5}(?:reply|response|e-?mail|message)\b)",
         std::regex::icase);
-    static const std::regex send = detail::longTextRegex(
-        R"((?:[,.;!?\r\n]\s*|\b(?:and|then|also)\s+)(?:please\s+)?)"
-        R"((?:(send(?!\s+(?:me|us|your)\b)|(e-?mail)(?=\s+[\w'-]))"
-        R"((?!\s+(?:subject|address|signature|body|or|and|nor)\b)|reply\s+to)|forward)\b)"
-        R"((?![^.,;!?]{0,64}\blater\b))"
-        R"((?:\s+(?!(?:is|was|only|in|from)\b)[\w'-]+|[.!]?$))", std::regex::icase);
     static const std::regex recipientText(R"(^\s+(?:me|us|your)\b)", std::regex::icase);
     const bool composing = std::regex_search(words, writing);
     if (!stopped && !composing) return std::nullopt;
@@ -11933,6 +11961,13 @@ bool GaiaAgent::claimsMemoryErase(const std::string& answer) {
 }
 
 namespace {
+// In an editing request, "remove the memory leak" is about the program.
+std::string withoutMemoryTermsFromCode(const std::string& text) {
+    static const std::regex code(R"(\bmemory[ -]+(?:leaks?|usage|allocations?|buffers?|limits?)\b)",
+                                 std::regex::icase);
+    return std::regex_replace(text, code, " ");
+}
+
 // Validate the final reply only. The wording here must never authorize a deletion:
 // honourMemoryRequest uses a narrower claim before it can act on a request to wipe memory.
 std::optional<std::string> unconfirmedDeletion(const std::string& request, const std::string& answer,
@@ -11940,7 +11975,8 @@ std::optional<std::string> unconfirmedDeletion(const std::string& request, const
     static const std::regex forget(R"(\bforget\b)", std::regex::icase);
     const bool wipe = MemoryStore::asksToForgetEverything(request);
     if (!wipe && !(MemoryStore::asksToForget(request) &&
-                   (std::regex_search(request, memoryWords()) || std::regex_search(request, forget)))) {
+                   (std::regex_search(withoutMemoryTermsFromCode(reviewedPart(request)), memoryWords()) ||
+                    std::regex_search(request, forget)))) {
         return std::nullopt;
     }
     bool deleted = false, failed = false;
@@ -11963,11 +11999,12 @@ std::optional<std::string> unconfirmedDeletion(const std::string& request, const
         "\\b" + past + R"((?:\s+[^.!?;]{1,80}?\s+and)?\s+)" + all +
         R"(\b(?!\s+(?:else\s+)?(?:is|was|are|were|remains?)\b)|\b)" + all +
         R"(\s+(?:(?:was|were|is|are|(?:has|have)\s+been)\s+)?(?:now\s+)?)" + past + "\\b", std::regex::icase);
+    static const std::string lead = R"(^\s*(?:(?:ok(?:ay)?|yes|sure|done|all done)[,:\s-]+)?)";
     static const std::regex done(
-        R"(^\s*(?:(?:ok(?:ay)?|yes|sure|done|all done)[,:\s-]+)?)"
-        R"((?:(?:(?:I|we)(?:'ve|\s+have)?\s+)?(?:now\s+|successfully\s+)?)" + past +
+        lead + R"((?:(?:(?:I|we)(?:'ve|\s+have)?\s+)?(?:now\s+|successfully\s+)?)" + past +
         R"(\s+(?:your|the|that|this|it|all|everything)\b)"
-        R"(|(?:it|that|this|your|the)\b[^.!?]{0,72}?\s+(?:(?:has|have)\s+(?:now\s+)?been|was|were|is|are)\s+(?:now\s+)?)" +
+        R"(|(?:it|that|this|your|the)\b[^.!?]{0,72}?\s+(?:(?:has|have)\s+(?:now\s+)?been|was|were|is|are)\s+)"
+        R"((?:(?:now|permanently|successfully)\s+)?)" +
         past + R"(\b|(?:it|that|this|your|the)\b[^.!?]{0,72}?\s+(?:is|are)\s+no\s+longer\s+)"
         R"((?:stored|saved|in\s+(?:(?:my|our)\s+)?memory)\b|I\s+no\s+longer\s+have\b[^.!?]{0,60}\bmemory\b))", std::regex::icase);
     static const std::regex follow(
@@ -11978,15 +12015,52 @@ std::optional<std::string> unconfirmedDeletion(const std::string& request, const
     static const std::regex fromMemory(R"(\bfrom\s+(?:(?:my|your|our)\s+)?memor(?:y|ies)\b)", std::regex::icase);
     static const std::regex otherTarget(
         R"(\b(?:file|folder|email|draft|event|appointment|reminder|notification)s?\b|\w\.[a-zA-Z]{1,8}\b)", std::regex::icase);
+    // "Forget the chart. Delete the Notes column." The second deletion
+    // says nothing about saved information. Match only the subject of the
+    // first request, or a pronoun when there is no competing deletion.
+    static const std::regex split(
+        R"([.;!?\n]|(?:,|\b(?:and|but|then)\b)\s*(?=(?:(?:please|and|then|instead)\s+){0,3})"
+        R"((?:delete|remove|clear|erase|wipe|purge)\b))", std::regex::icase);
+    static const std::regex remove(R"(\b(?:delete|remove|clear|erase|wipe|purge)\b)", std::regex::icase);
+    static const std::regex word(R"([\w'-]+)");
+    static const std::regex filler(
+        R"(a|the|this|that|my|your|our|it|of|me|for|from|in|on|about|all|is|was|i|you|to|now|please)"
+        R"(|delete|forget|remove|erase|clear|wipe|purge|memory|memories|remember|saved|stored)");
+    static const std::regex personal(
+        R"(\b(?:forgot|forgotten|saved|stored|memor(?:y|ies))\b)", std::regex::icase);
+    static const std::regex pronoun(
+        lead + "it\\b|\\b" + past + R"(\s+it\b|\b(?:this|that)(?:\s+(?:detail|fact|information))?)"
+        R"(\s*(?:[.!?,;]|$|\b(?:has|is|was|now|for|as)\b))", std::regex::icase);
+    std::set<std::string> subjects;
+    bool separate = false;
+    const auto ask = detail::lowerAscii(withoutMemoryTermsFromCode(reviewedPart(request)));
+    for (std::sregex_token_iterator it(ask.begin(), ask.end(), split, -1), end; it != end; ++it) {
+        const std::string clause = it->str();
+        if (std::regex_search(clause, forget) || std::regex_search(clause, memoryWords())) {
+            for (std::sregex_iterator w(clause.begin(), clause.end(), word), last; w != last; ++w) {
+                if (!std::regex_match(w->str(), filler)) subjects.insert(w->str());
+            }
+        } else if (std::regex_search(clause, remove)) {
+            separate = true;
+        }
+    }
+    auto aboutMemory = [&](const std::string& text) {
+        if (wipe || std::regex_search(text, personal) || (!separate && std::regex_search(text, pronoun)))
+            return true;
+        for (std::sregex_iterator w(text.begin(), text.end(), word), end; w != end; ++w) {
+            if (subjects.count(detail::lowerAscii(w->str()))) return true;
+        }
+        return false;
+    };
     bool unsupported = false;
     std::string other;
     enum class Part { Claim, FollowUp, Result };
     auto classify = [&](const std::string& part) {
-        const std::string text = memoryClaimText(reviewedPart(part));
+        const std::string text = withoutMemoryTermsFromCode(memoryClaimText(reviewedPart(part)));
         if (deleted && !failed && !wipe && !std::regex_search(text, whole)) return Part::Result;
         const bool different = !std::regex_search(text, fromMemory) && std::regex_search(text, otherTarget);
         if (!different && !std::regex_search(text, conditional) && (text.empty() || text.back() != '?') &&
-            (std::regex_search(text, done) || claimsInSentence(text, memoryEraseClaim()))) {
+            ((std::regex_search(text, done) && aboutMemory(text)) || claimsInSentence(text, memoryEraseClaim()))) {
             return Part::Claim;
         }
         return std::regex_search(text, follow) ? Part::FollowUp : Part::Result;
@@ -12655,8 +12729,9 @@ std::optional<std::string> GaiaAgent::unbackedMemoryClaim(const std::string& req
         });
     };
     const bool wipeAsked = MemoryStore::asksToForgetEverything(request) ||
-                           (MemoryStore::asksToForget(request) && std::regex_search(request, memoryWords()));
-    if (wipeAsked && claimsMemoryErase(answer) && !did({"forget", "forget_everything"})) {
+                           (MemoryStore::asksToForget(request) &&
+                            std::regex_search(withoutMemoryTermsFromCode(reviewedPart(request)), memoryWords()));
+    if (wipeAsked && claimsMemoryErase(withoutMemoryTermsFromCode(answer)) && !did({"forget", "forget_everything"})) {
         return std::string("the answer says memory was erased, but no forget call ran, so nothing was erased");
     }
     if (MemoryStore::asksToStore(request) && claimsMemorySave(answer) && !did({"remember", "update_memory"}) &&

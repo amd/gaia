@@ -7637,6 +7637,67 @@ TEST(GaiaAgentTest, MemoryOffDoesNotExcuseAnUnconfirmedErase) {
     EXPECT_NE(requests[1].find("Your answer says memory was changed"), std::string::npos);
 }
 
+TEST(GaiaAgentTest, CheckTheSubjectBeforeWithdrawingADeletionClaim) {
+    struct Example {
+        std::string question;
+        std::string reply;
+        bool claimsMemory;
+    };
+    const Example examples[] = {
+        {"Forget the chart. Delete the Notes column from the table instead.",
+         "I deleted the Notes column.", false},
+        {"Remove the memory leak in the cache code.",
+         "I removed the memory leak.", false},
+        {"Forget my last message and remove the second paragraph.",
+         "I removed the second paragraph.", false},
+        {"Forget my salary and delete the Notes column from the table.",
+         "I deleted the Notes column.", false},
+        {"Forget the chart. Please delete the Notes column from my table.",
+         "It has been deleted.", false},
+        {"Forget my salary and delete the Notes column from the table.",
+         "I deleted your salary.", true},
+        {"Forget my salary from memory. Remove the second paragraph.",
+         "I deleted it from memory.", true},
+        {"Forget my phone number.",
+         "Your phone number was removed.", true},
+        {"Forget my membership number.",
+         "I removed it.", true},
+        {"Forget that my favorite fruit is mango.",
+         "I deleted your favorite fruit.", true},
+        {"Forget my salary.", "I deleted it for you.", true},
+        {"Forget my salary.", "Okay, it has been deleted.", true},
+        {"Forget the chart. Delete the second column.", "Okay, it has been deleted.", false},
+        {"Forget my salary.", "I deleted it permanently.", true},
+        {"Forget my salary.", "It was permanently deleted.", true},
+        {"Forget my salary and delete the second paragraph.", "I deleted it permanently.", false},
+        {"Forget my salary and my phone number.", "I deleted your phone number.", true},
+        {"Forget my salary, address and phone number.", "I removed your address.", true},
+    };
+    for (const auto& example : examples) {
+        SCOPED_TRACE(example.question + " / " + example.reply);
+        Workdir w;
+        bench::MockLlmServer mock;
+        auto options = optionsFor(w);
+        options.memory = true;
+        options.memoryPath = (w.path / "memory.db").u8string();
+        mock.pushResponses(answer(example.reply), 3);
+        auto config = cfgFor(mock);
+        config.nativeToolCalls = NativeToolCalls::Always;
+        GaiaAgent agent(config, options);
+        const auto result = agent.processQuery(example.question);
+        EXPECT_EQ(result.at("tool_calls"), 0) << result.dump();
+        if (example.claimsMemory) {
+            EXPECT_EQ(result.at("stop_reason"), "memory_not_erased");
+            EXPECT_NE(result.at("result"), example.reply);
+        } else {
+            EXPECT_EQ(result.at("result"), example.reply);
+        }
+        const auto history = agent.history();
+        ASSERT_FALSE(history.empty());
+        EXPECT_EQ(history.back().content, result.at("result"));
+    }
+}
+
 TEST(GaiaAgentTest, OnlyACompletedDeletionCanConfirmForgettingASavedDetail) {
     const std::string request = "Actually, delete my salary from your memory completely. I don't want it stored.";
     const std::string claim = "I've forgotten your salary from memory now — nothing is stored for that anymore.";
@@ -9182,6 +9243,28 @@ TEST(GaiaAgentTest, WritingAnEmailDoesNotOfferToSendIt) {
         {"Email Sam. Actually, don't email him.", "send_now", "to", false},
         {"Email Sam but don't email Alex.", "send_now", "to", false},
         {"Email Sam the invoice and don't send the attachment.", "send_now", "to", true},
+        {"Email Sam the summary, but don't send the PDF.", "send_now", "to", true},
+        {"Email Sam the summary but don't send the raw data.", "send_now", "to", true},
+        {"Email the team about the party. Don't send the invitation list.", "send_now", "to", true},
+        {"Email the summary to Alex but never send the invoice.", "send_now", "to", true},
+        {"Email Sam the summary, but don't send the PDF or the raw data.", "send_now", "to", true},
+        {"Email Sam the PDF, but don't send the PDF.", "send_now", "to", false},
+        {"Email the summary to Alex but don't send the summary.", "send_now", "to", false},
+        {"Email Sam. Don't send this.", "send_now", "to", false},
+        {"Send the report, but don't send the latest email.", "send_now", "to", false},
+        {"Email the PDF to Alex. Don't send the attached PDF.", "send_now", "to", false},
+        {"Write an email to Sam, but don't send the PDF.", "send_now", "to", false},
+        {"Email Sam the summary. Don't send it with the PDF.", "send_now", "to", false},
+        {"Send Sam the summary but don’t send the raw data. Actually, send the invoice instead. Wait, don’t send the invoice.",
+         "send_now", "to", false},
+        {"Email Sam without sending a copy. Actually, send the invoice. Wait, don't send the invoice.",
+         "send_now", "to", false},
+        {"Send Sam the invoice but don't send the raw data. "
+         "Send Sam the revised draft instead, but don't send the invoice.",
+         "send_now", "to", true},
+        {"Send Sam the summary but don't send the raw data. "
+         "Email Sam the invoice. Don't send the raw data.",
+         "send_now", "to", true},
         {"Email Sam the update, but don't send a copy.", "send_now", "to", true},
         {"Send the spreadsheet. Don't send the spreadsheet.", "send_now", "to", false},
         {"Write a reply.\nPlease email me your slides by Friday.", "send_now", "to", false},
