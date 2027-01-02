@@ -6,7 +6,7 @@
  * it (a bottom sheet on a phone). Kept minimal on purpose: no helper text.
  */
 
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { Check, Info, Keyboard, List, Mic, MicOff, Pause, ShieldQuestion, Square, Volume2, Wrench, X } from 'lucide-react';
 import { useEscapeToClose } from '../../hooks/useEscapeToClose';
 import { useFocusTrap } from '../../hooks/useFocusTrap';
@@ -122,6 +122,29 @@ function WorkLog({ sheet, onClose }: { sheet: boolean; onClose?: () => void }) {
     );
 }
 
+/** Voice mode narrower than this has no room for the log beside the shape. */
+const BESIDE_MIN_PX = 720;
+
+/** The log goes under the shape in a narrow window, or when voice mode itself is narrow. */
+function useStacked(screen: RefObject<HTMLDivElement | null>): string {
+    const [classes, setClasses] = useState('');
+    // Measured before the first paint; the log's place never changes the screen's width.
+    useLayoutEffect(() => {
+        const el = screen.current!;
+        const measure = () => {
+            const narrow = window.matchMedia?.('(max-width: 860px)').matches;
+            const squeezed = el.offsetWidth > 0 && el.offsetWidth < BESIDE_MIN_PX;
+            setClasses(narrow ? ' is-stacked' : squeezed ? ' is-stacked is-squeezed' : '');
+        };
+        measure();
+        if (typeof ResizeObserver === 'undefined') return;
+        const observer = new ResizeObserver(measure);
+        observer.observe(el);
+        return () => observer.disconnect();
+    }, [screen]);
+    return classes;
+}
+
 /** `prompt`: the chat's permission and question cards, shown here while voice mode covers the composer. */
 export function VoiceScreen({ phone, prompt }: { phone: boolean; prompt?: ReactNode }) {
     const t = useT();
@@ -135,6 +158,8 @@ export function VoiceScreen({ phone, prompt }: { phone: boolean; prompt?: ReactN
     const [sheet, setSheet] = useState(false);
     const bigRef = useRef<HTMLButtonElement>(null);
     const screenRef = useRef<HTMLDivElement>(null);
+
+    const stacked = useStacked(screenRef);
 
     useEscapeToClose(true, closeVoice);
     useFocusTrap(screenRef, true);
@@ -215,7 +240,7 @@ export function VoiceScreen({ phone, prompt }: { phone: boolean; prompt?: ReactN
     return (
         <div
             ref={screenRef}
-            className={`voice-screen${phone ? ' is-phone' : ''}${hasLog && !phone ? ' has-log' : ''}`}
+            className={`voice-screen${phone ? ' is-phone' : ''}${hasLog && !phone ? ' has-log' : ''}${stacked}`}
             role="dialog"
             aria-modal="true"
             aria-label={t('voice.open')}

@@ -41,6 +41,9 @@
 }
 
 .vs-pill {
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -60,6 +63,7 @@
 }
 
 .vs-acts {
+    flex-shrink: 0;
     display: flex;
     gap: 6px;
 }
@@ -780,29 +784,54 @@
     padding-bottom: 34px;
 }
 
-/* A narrow desktop window: the log moves under the shape. */
-@media (max-width: 860px) {
-    .voice-screen:not(.is-phone) {
-        grid-template-columns: minmax(0, 1fr);
+/* Narrow voice mode (useStacked in VoiceScreen.tsx): the log goes under the shape. */
+.voice-screen.is-stacked:not(.is-phone) {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) 0;
+    transition: grid-template-rows var(--duration-slow) var(--ease);
+}
+
+.voice-screen.is-stacked.has-log:not(.is-phone) {
+    grid-template-rows: minmax(0, 1fr) 36%;
+}
+
+.voice-screen.is-stacked:not(.is-phone) .vs-log {
+    border-inline-start: 0;
+    border-top: 1px solid var(--vs-line);
+    min-height: 0;
+    overflow: hidden;
+}
+
+.voice-screen.is-stacked:not(.is-phone) .vs-viz {
+    flex-basis: 132px;
+}
+
+.voice-screen.is-stacked:not(.is-phone) .vs-caps {
+    /* What the two empty caption lines take. */
+    --vs-caps-min: 57px;
+}
+
+/* A wider window whose voice mode is narrow had the log beside: it never takes a card's height. */
+.voice-screen.is-squeezed.has-log:has(.perm-card),
+.voice-screen.is-squeezed.has-log:has(.vs-held:not(.is-aside)) {
+    grid-template-rows: minmax(0, 1fr) 0;
+}
+
+.voice-screen.is-squeezed:has(.perm-card) .vs-log,
+.voice-screen.is-squeezed:has(.vs-held:not(.is-aside)) .vs-log {
+    visibility: hidden;
+    border-top: 0;
+}
+
+/* Nor, in a low window, the room Stop needs. */
+@media (max-height: 500px) {
+    .voice-screen.is-squeezed.has-log:not(.is-phone) {
         grid-template-rows: minmax(0, 1fr) 0;
     }
 
-    .voice-screen.has-log:not(.is-phone) {
-        grid-template-rows: minmax(0, 1fr) 36%;
-    }
-
-    .voice-screen:not(.is-phone) .vs-log {
-        border-inline-start: 0;
-        border-top: 1px solid var(--vs-line);
-    }
-
-    .voice-screen:not(.is-phone) .vs-viz {
-        flex-basis: 132px;
-    }
-
-    .voice-screen:not(.is-phone) .vs-caps {
-        /* What the two empty caption lines take. */
-        --vs-caps-min: 57px;
+    .voice-screen.is-squeezed:not(.is-phone) .vs-log {
+        visibility: hidden;
+        border-top: 0;
     }
 }
 

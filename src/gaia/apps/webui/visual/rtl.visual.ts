@@ -11052,7 +11052,7 @@ const questionStream = (locale: 'en' | 'ar', timeoutSeconds = 300) => [{
 }];
 
 /** Voice mode with a silent microphone, hearing one request that GAIA answers with a question. */
-async function openVoiceQuestion(page: Page, locale: 'en' | 'ar', events: unknown[]) {
+async function openVoiceQuestion(page: Page, locale: 'en' | 'ar', events: unknown[], besideDocument = false) {
     await page.addInitScript(streamThenWait, events);
     await page.addInitScript(() => {
         navigator.mediaDevices.getUserMedia = async () => new AudioContext().createMediaStreamDestination().stream;
@@ -11064,8 +11064,11 @@ async function openVoiceQuestion(page: Page, locale: 'en' | 'ar', events: unknow
             ws.send(JSON.stringify({ type: 'final', text: locale === 'ar' ? 'حدّث قائمتي' : 'Update my list for the weekend' }));
         });
     });
-    await open(page, `#${ANSWER_SESSION}`, locale, (p) => p.route('**/api/chat/user-input',
-        (route) => route.fulfill({ json: { status: 'ok', request_id: 'q-voice' } })), 'dark');
+    await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+        if (besideDocument) await withDocument(p);
+        await p.route('**/api/chat/user-input', (route) => route.fulfill({ json: { status: 'ok', request_id: 'q-voice' } }));
+    }, 'dark');
+    if (besideDocument) await page.locator('.doc-card').click();
     await page.getByRole('button', { name: locale === 'ar' ? 'وضع الصوت' : 'Voice mode' }).click();
 }
 
@@ -11188,6 +11191,58 @@ for (const [width, height] of [[1280, 600], [390, 844]] as const) {
         await expect(card).toContainText('5 min more');
         await page.waitForTimeout(600);
         await shot(page, `voice-question-returned-${width}x${height}`);
+    });
+}
+
+const boxOf = async (page: Page, selector: string) => (await page.locator(selector).boundingBox())!;
+
+for (const locale of ['en', 'ar'] as const) {
+    for (const open_ of ['nothing', 'permission', 'question'] as const) {
+        test(`voice mode beside a document fits its own width, ${open_} open (${locale}, 1280x800)`, async ({ page }) => {
+            await page.setViewportSize({ width: 1280, height: 800 });
+            await openVoiceQuestion(page, locale, open_ === 'nothing' ? [] : open_ === 'permission' ? PYTHON_PROMPT : questionStream(locale), true);
+            if (open_ !== 'nothing') await expect(page.locator(open_ === 'permission' ? '.voice-screen .perm-card' : '.voice-screen .render-needs-input')).toBeVisible();
+            await expect(page.locator('.document-pane.is-docked')).toBeVisible();
+            await expect(page.locator('.voice-screen.has-log')).toBeVisible();
+            await page.waitForTimeout(600);
+            const main = await boxOf(page, '.voice-screen .vs-main');
+            for (const button of await page.locator('.voice-screen .vs-acts button').all()) {
+                const box = (await button.boundingBox())!;
+                expect(box.x).toBeGreaterThanOrEqual(main.x);
+                expect(box.x + box.width).toBeLessThanOrEqual(main.x + main.width);
+            }
+            expect((await boxOf(page, '.voice-screen .vs-pill')).height).toBeLessThan(34);
+            const log = page.locator('.voice-screen .vs-log');
+            if (open_ === 'nothing') {
+                await expect(log).toBeVisible();
+                expect((await log.boundingBox())!.y).toBeGreaterThanOrEqual(main.y + main.height - 1);
+            } else {
+                await expect(log).toBeHidden();
+            }
+            const buttons = open_ === 'permission' ? '.voice-screen .perm-btn'
+                : open_ === 'question' ? '.voice-screen .render-needs-input__free-text-submit' : '.voice-screen .vs-big';
+            for (const button of await page.locator(buttons).all()) await expect(button).toBeInViewport({ ratio: 1 });
+            await shot(page, `voice-beside-document-${open_}-${locale}`);
+        });
+    }
+
+    test(`voice mode keeps the log beside the shape when it has the width (${locale}, 1280x800)`, async ({ page }) => {
+        await page.setViewportSize({ width: 1280, height: 800 });
+        await openVoiceQuestion(page, locale, []);
+        await expect(page.locator('.voice-screen.has-log')).toBeVisible();
+        await page.waitForTimeout(600);
+        const [main, log] = [await boxOf(page, '.voice-screen .vs-main'), await boxOf(page, '.voice-screen .vs-log')];
+        expect(log.y).toBe(main.y);
+        if (locale === 'ar') expect(log.x + log.width).toBeLessThanOrEqual(main.x + 1);
+        else expect(log.x).toBeGreaterThanOrEqual(main.x + main.width - 1);
+    });
+
+    test(`voice mode keeps Stop in view in a low window (${locale}, 900x300)`, async ({ page }) => {
+        await page.setViewportSize({ width: 900, height: 300 });
+        await openVoiceQuestion(page, locale, []);
+        await expect(page.locator('.voice-screen.has-log')).toBeVisible();
+        await page.waitForTimeout(600);
+        await expect(page.locator('.voice-screen .vs-big')).toBeInViewport({ ratio: 1 });
     });
 }
 
