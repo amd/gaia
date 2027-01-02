@@ -2436,19 +2436,29 @@ std::vector<std::string> ownWords(const std::string& text) {
 std::set<std::string> detailStems(const std::string& text) {
     std::set<std::string> stems = contentStems(text);
     for (const char* noise : {"reme", "memo", "save", "stor", "keep", "reco", "leav", "out", "plea", "actu",
-                              "neve", "don'", "dont", "log", "ever", "need", "thos", "thes"}) {
+                              "neve", "don'", "dont", "log", "ever", "need", "thos", "thes",
+                              "exac", "anyw"}) {
         stems.erase(noise);
     }
     return stems;
 }
 
-// Python's _is_remembered_rule: `before` ends in "remember ...:", so what follows is the fact to
-// save ("Remember: never store my insulin in the freezer"), not a decline.
-bool isRememberedRule(const std::string& before) {
+// Python's _is_remembered_rule: `before` ends in "remember ...:" and `rest` of the clause reads as
+// a rule, so it is the fact to save ("Remember: never store my insulin in the freezer").
+// "Remember: don't save my salary" is still a decline.
+bool isRememberedRule(const std::string& before, const std::string& rest) {
+    static const std::regex place(
+        R"(\b(?:in|on|off|at|near|next|outside|under|by|with|without|after|before|for|until|over)\b)",
+        std::regex::icase);
+    static const std::regex personal(
+        R"(\d|\b(?:phone|numbers?|address(?:es)?|birthday|salary|ssn|password|passcode|pin)"
+        R"(|e-?mail|name|age|income|diagnosis|codes?)\b)",
+        std::regex::icase);
+    if (!std::regex_search(rest, place) || std::regex_search(rest, personal)) return false;
     static const std::regex remember(R"(\b(?:remember|memori[sz]e)\b)", std::regex::icase);
     // "Remember my name is Sam: don't save my name" states a fact, so it introduces none.
     static const std::regex notLabel(
-        R"(\d|\b(?:is|are|was|were)\s+\w|\b(?:can'?t|cannot|don'?t|never|not)\b)", std::regex::icase);
+        R"(\d|\b(?:is|are|was|were)\s+\S|\b(?:can'?t|cannot|don'?t|never|not)\b)", std::regex::icase);
     const size_t colon = before.find_last_not_of(" \t\r\n*-");
     if (colon == std::string::npos || before[colon] != ':') return false;
     const size_t stopMark = colon ? before.find_last_of(".!?;:\n", colon - 1) : std::string::npos;
@@ -2540,7 +2550,9 @@ std::vector<std::pair<size_t, size_t>> declinedSpans(const std::string& part) {
             const size_t object = static_cast<size_t>(d->position(1));
             if (std::regex_search(part.substr(object, end - object), fileWork)) continue;
             const std::string noun = gaia::detail::lowerAscii((*d)[1].str());
-            if ((noun.rfind("my", 0) == 0 || noun.rfind("any", 0) == 0) && isRememberedRule(part.substr(0, at))) {
+            const std::string rest = stop < end ? part.substr(stop, end - stop) : "";
+            if ((noun.rfind("my", 0) == 0 || noun.rfind("any", 0) == 0) &&
+                isRememberedRule(part.substr(0, at), rest)) {
                 continue;
             }
         }

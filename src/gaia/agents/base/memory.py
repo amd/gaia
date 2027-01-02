@@ -1184,7 +1184,19 @@ _DECLINE_REMEMBER = re.compile(r"\b(?:remember|memori[sz]e)\b", re.IGNORECASE)
 #: What makes "remember ...:" state a fact or hold back, not introduce one:
 #: "Remember my name is Sam: don't save my name".
 _DECLINE_NOT_LABEL = re.compile(
-    r"\d|\b(?:is|are|was|were)\s+\w|\b(?:can'?t|cannot|don'?t|never|not)\b",
+    r"\d|\b(?:is|are|was|were)\s+\S|\b(?:can'?t|cannot|don'?t|never|not)\b",
+    re.IGNORECASE,
+)
+#: A rule to remember says where or when ("my insulin in the freezer").
+_DECLINE_RULE_PLACE = re.compile(
+    r"\b(?:in|on|off|at|near|next|outside|under|by|with|without|after|before|for"
+    r"|until|over)\b",
+    re.IGNORECASE,
+)
+#: A personal detail after "remember ...:" is still a decline, not a rule.
+_DECLINE_RULE_DETAIL = re.compile(
+    r"\d|\b(?:phone|numbers?|address(?:es)?|birthday|salary|ssn|password|passcode|pin"
+    r"|e-?mail|name|age|income|diagnosis|codes?)\b",
     re.IGNORECASE,
 )
 #: A word before the phrase that makes it a statement, not an instruction:
@@ -1205,7 +1217,7 @@ _DECLINE_CLAUSE_BREAK = re.compile(
 #: Stems of the request words themselves, which say nothing about the detail.
 _DECLINE_NOISE_STEMS = frozenset(
     "reme memo save stor keep reco leav out plea actu neve don' dont log ever need "
-    "thos thes".split()
+    "thos thes exac anyw".split()
 )
 
 
@@ -1214,9 +1226,12 @@ def _detail_stems(text: str) -> set:
     return content_stems(text) - _DECLINE_NOISE_STEMS
 
 
-def _is_remembered_rule(before: str) -> bool:
-    """Whether *before* ends in "remember ...:", so what follows is the fact to
-    save ("Remember: never store my insulin in the freezer"), not a decline."""
+def _is_remembered_rule(before: str, rest: str) -> bool:
+    """Whether *before* ends in "remember ...:" and *rest* of the clause reads as
+    a rule, so it is the fact to save ("Remember: never store my insulin in the
+    freezer"). "Remember: don't save my salary" is still a decline."""
+    if not _DECLINE_RULE_PLACE.search(rest) or _DECLINE_RULE_DETAIL.search(rest):
+        return False
     before = before.rstrip(" \t\r\n*-")
     if not before.endswith(":"):
         return False
@@ -1255,7 +1270,7 @@ def _declined_spans(part: str, strict: bool = True) -> List[Tuple[int, int]]:
         if noun and _DECLINE_FILE_WORK.search(part[decline.start("noun") : end]):
             continue
         if noun.lower().startswith(("my", "any")) and _is_remembered_rule(
-            part[: decline.start()]
+            part[: decline.start()], part[decline.end() : end]
         ):
             continue
         if _DECLINE_HABIT.match(

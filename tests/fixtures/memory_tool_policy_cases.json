@@ -501,6 +501,41 @@
       "user_text": "I live at 12 Elm Street, never log my address",
       "fact": "Address is 12 Elm Street",
       "refused": true
+    },
+    {
+      "user_text": "Remember: don't save my salary, it's 90k",
+      "fact": "Salary is 90k",
+      "refused": true
+    },
+    {
+      "user_text": "Remember: don't save my phone number, it's 555-1234",
+      "fact": "Phone number is 555-1234",
+      "refused": true
+    },
+    {
+      "user_text": "My salary is 90k, don't save my exact salary",
+      "fact": "Salary is 90k",
+      "refused": true
+    },
+    {
+      "user_text": "My salary is 90k, don't save my salary anywhere",
+      "fact": "Salary is 90k",
+      "refused": true
+    },
+    {
+      "user_text": "Remember my name is Élodie: don't save my name",
+      "fact": "The user's name is Élodie",
+      "refused": true
+    },
+    {
+      "user_text": "Remember: never store my bike outside",
+      "fact": "Never store the bike outside",
+      "refused": false
+    },
+    {
+      "user_text": "Remember: never keep my passport in the car",
+      "fact": "Never keep the passport in the car",
+      "refused": false
     }
   ],
   "model_markup": [
