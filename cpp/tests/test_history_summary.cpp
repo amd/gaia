@@ -33,9 +33,11 @@ public:
     using Agent::setPinsConversationSlot;
     void initForTest() { init(); }
     std::string context;
+    std::string turnOnly;
 
 protected:
     std::string turnContext() const override { return context; }
+    std::string turnOnlyContext() const override { return turnOnly; }
     void registerTools() override {}
     std::string getSystemPrompt() const override { return "test"; }
 };
@@ -764,6 +766,47 @@ TEST(HistoryFolding, AResentChatReusesAnAcceptedCutUntilTheHistoryOrWindowChange
         EXPECT_EQ(firstUserOfLastTurn(rig.mock), old);
         EXPECT_EQ(rig.agent->messagesRemovedLastTurn(), 0u);
     }
+}
+
+TEST(HistoryFolding, ThisTurnsOwnNoteIsSentButNotSavedAndAnAcceptedCutStillMatches) {
+    Rig rig;
+    rig.agent->context = "The current time is 14:20.";
+    rig.agent->turnOnly = "[This turn is spoken.]";
+    const std::string question = "What does \"\n[This turn is spoken.]\" mean?";
+    HostChat host{rig, {{MessageRole::USER, std::string(18500, '7')}, {MessageRole::ASSISTANT, "Noted."}}};
+    rig.mock.pushResponse(kRefusedForSize, 400);
+    rig.mock.setResponder([](const std::string&) { return answer("Done."); });
+    host.turn(question);
+    ASSERT_EQ(rig.mock.requestCount(), 2);
+    EXPECT_NE(firstUserOfLastTurn(rig.mock).find("14:20.\n[This turn is spoken.]\n[End GAIA Memory Context]"),
+              std::string::npos) << "the shorter retry carries the note too";
+    ASSERT_GT(host.chat.size(), 2u);
+    const std::string saved = host.chat[2].content;
+    EXPECT_EQ(saved.rfind(question, 0), 0u) << "the user's own words stay as typed: " << saved;
+    EXPECT_NE(saved.find("The current time is 14:20.\n[End GAIA Memory Context]"), std::string::npos) << saved;
+    EXPECT_EQ(hs::userWords(saved), question);
+
+    rig.agent->turnOnly.clear();
+    host.turn("Follow-up.");
+    EXPECT_EQ(rig.mock.requestCount(), 3) << "the oversized chat is not sent again";
+    EXPECT_EQ(firstUserOfLastTurn(rig.mock), std::string(hs::kHiddenTurnsNote) + "\n\n" + saved);
+    EXPECT_EQ(rig.agent->messagesRemovedLastTurn(), 2u);
+}
+
+TEST(HistoryFolding, ThisTurnsOwnNoteIsNotSavedBesideAnImage) {
+    Rig rig;
+    rig.agent->context = "The current time is 14:20.";
+    rig.agent->turnOnly = "[This turn is spoken.]";
+    Message question;
+    question.role = MessageRole::USER;
+    question.parts = std::vector<ContentPart>{ContentPart::makeText("Describe this."),
+                                              ContentPart::makeImageUrl("data:image/png;base64,YWJj")};
+    rig.mock.pushResponse(answer("A cat."));
+    ASSERT_EQ(rig.agent->processQuery(std::vector<Message>{question}).at("status"), "success");
+    EXPECT_NE(rig.mock.receivedBodies().back().find("[This turn is spoken.]"), std::string::npos);
+    const auto kept = rig.agent->history();
+    EXPECT_EQ(kept.front().content.find("[This turn is spoken.]"), std::string::npos) << kept.front().content;
+    EXPECT_NE(kept.front().content.find("The current time is 14:20."), std::string::npos) << kept.front().content;
 }
 
 TEST(HistoryFolding, ATopLevelRefusalCanCutAResentChatWithAnImage) {

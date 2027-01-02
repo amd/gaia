@@ -4899,6 +4899,17 @@ void frameTurnContext(std::vector<Message>& messages, size_t turnStart, const st
     }
 }
 
+// Takes what turnOnlyContext() added back out of a message whose parts are already flattened.
+void removeTurnOnlyContext(Message& m, const std::string& turnOnly) {
+    if (turnOnly.empty() || m.role != MessageRole::USER ||
+        !detail::endsWith(m.content, "\n[End GAIA Memory Context]")) return;
+    const std::string added = "\n" + turnOnly;
+    const size_t at = m.content.rfind(added);
+    // The user may have quoted the same words above GAIA's block.
+    if (at == std::string::npos || at < m.content.rfind("\n\n[GAIA Memory Context")) return;
+    m.content.erase(at, added.size());
+}
+
 using ToolCallWindow = std::deque<std::pair<std::string, json>>;
 
 // Longest repeating cycle of calls the loop guard recognises (A, B, A, B, ...).
@@ -5901,7 +5912,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             break;
         }
     }
-    frameTurnContext(messages, turnStart, turnContext());
+    const std::string everyTurn = turnContext();
+    const std::string turnOnly = turnOnlyContext();
+    frameTurnContext(messages, turnStart, turnOnly.empty() ? everyTurn : everyTurn + "\n" + turnOnly);
 
     console_->printProcessingStart(userInput, stepsLimit, cfg.modelId);
     // A hosted model has its provider's window, not a local one.
@@ -6950,6 +6963,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                         for (size_t i = turnStart - drop; i < trial.size(); ++i) {
                             raw.push_back(stripImageParts(trial[i]));
                             if (i == 0) stripOpening(raw.back());
+                            removeTurnOnlyContext(raw.back(), turnOnly);
                         }
                         failedPrefix_ = FailedPrefix{raw.size(), prefixHash(raw, raw.size()),
                                                      removedFront + drop, block, evictWindow};
@@ -8293,6 +8307,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (msg.parts.has_value()) {
             msg = stripImageParts(std::move(msg));
         }
+        removeTurnOnlyContext(msg, turnOnly);
     }
 
     // Prune to maxHistoryMessages

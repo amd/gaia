@@ -278,7 +278,7 @@ public:
     }
     const std::string& appSurface() const { return appSurface_; }
 
-    /// Whether the next turn is spoken (voice mode): its turn context then asks for a <spoken> lead
+    /// Whether the next turn is spoken (voice mode): its requests then ask for a <spoken> lead
     /// and a status line before each tool call. Set before every turn, so a voice turn never carries
     /// into a typed one.
     void setVoiceTurn(bool voice) { voiceTurn_ = voice; }
@@ -463,6 +463,8 @@ protected:
     void onToolCallRecorded(const ToolCallRecord& call) override;
     /// The current time, sent with the turn's message so the system prompt holds only the date.
     std::string turnContext() const override;
+    /// The voice note: a typed turn after this one must not see it.
+    std::string turnOnlyContext() const override;
     void onHistoryTrimmed(std::vector<Message>& messages, size_t turnStart) const override;
     void prepareTurnMessages(std::vector<Message>& userMessages) override;
     void onTurnEnd() override;

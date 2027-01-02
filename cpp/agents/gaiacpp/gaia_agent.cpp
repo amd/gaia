@@ -4673,8 +4673,11 @@ std::string GaiaAgent::turnContext() const {
     if (!turnBrowserBrief_.empty()) {
         context += "\n" + turnBrowserBrief_;
     }
-    if (voiceTurn_) context += "\n" + voiceTurnNote();
     return context;
+}
+
+std::string GaiaAgent::turnOnlyContext() const {
+    return voiceTurn_ && !fastMode() ? voiceTurnNote() : std::string();
 }
 
 std::string GaiaAgent::shellFolderNow() const {
