@@ -1619,10 +1619,20 @@ std::vector<Output> outputsNamed(const std::string& text, const std::vector<std:
 
 // "Write it to b.py" redirects the edit. "Write tests in test_a.py"
 // asks for another deliverable while the original edit still stands.
-bool savesEditedCopy(const std::string& what, const std::string& target, const std::vector<std::string>& inputs) {
+bool savesEditedCopy(const std::smatch& save, const std::string& target, const std::vector<std::string>& inputs,
+                     bool inferCopies) {
+    const auto what = save.suffix().str();
     static const std::regex destination = detail::longTextRegex(
         R"((?:^|\s)(?:(to|into|as)|in|at|under|named|called)\s+)"
         R"((?:(?:(?:a|the)\s+)?(?:new\s+)?file\s+(?:(?:named|called)\s+)?)?[`'"]?$)", std::regex::icase);
+    // Naming the contents of the output is different from guessing by the
+    // path. "Save the rows to clean.csv" redirects the edit, even under -p.
+    static const std::regex contents = detail::longTextRegex(
+        R"(everything|(?:(?:all|the|these|those)\s+)?(?:(?:unique|remaining|valid|selected)\s+)?)"
+        R"((?:rows?(?:\s+(?:with|without|where)\s+.{1,96})?|table|csv|tsv|spreadsheet))", std::regex::icase);
+    static const std::regex copyOfInput(
+        R"(\b(?:cop(?:y|ies)|clone|duplicate)(?:\s+of\s+(?:it|them|the\s+(?:original|input|source|file)))?$)",
+        std::regex::icase);
     static const std::regex product = detail::longTextRegex(
         R"(it|them|this|that|(?:the|this|that|my|your|its)\s+(?:final\s+)?(?:files?|scripts?)|)"
         R"((?:(?:a|an|the|these|those|my|your|its)\s+)?(?:(?:new|final)\s+)?(?:)"
@@ -1635,7 +1645,7 @@ bool savesEditedCopy(const std::string& what, const std::string& target, const s
     static const std::regex another(R"((?:an?|another|separate)\b(?!\s+(?:new\s+)?files?\b)\s+)", std::regex::icase);
     static const std::regex data(R"(\.(?:csv|tsv|xlsx?|ods|jsonl?|ndjson|parquet)$)", std::regex::icase);
     static const std::regex source(kSourceExtension + "$", std::regex::icase);
-    static const std::regex documentation(R"(\.(?:mdx?|rst)$)", std::regex::icase);
+    static const std::regex documentation(R"(\.(?:mdx?|rst|txt)$)", std::regex::icase);
     const auto editsTests = [&] {
         return std::any_of(inputs.begin(), inputs.end(), [](const auto& input) {
             return matchesFileGroup(FileGroup::Tests, input);
@@ -1648,8 +1658,14 @@ bool savesEditedCopy(const std::string& what, const std::string& target, const s
         const auto object = detail::trim(m.prefix().str());
         // An explicitly revised test can itself be the copy.
         if (std::regex_search(object, tests) && !editsTests()) return false;
-        if ((object.empty() && m[1].matched) || std::regex_match(object, product)) return true;
+        if ((object.empty() && m[1].matched) || std::regex_match(object, product) ||
+            std::regex_search(object, copyOfInput)) return true;
+        if (std::regex_match(object, contents) && std::any_of(inputs.begin(), inputs.end(), [](const auto& input) {
+                return std::regex_search(input, data);
+            })) return true;
         savesChanges = std::regex_match(object, changes);
+        // Where another deliverable goes is not enough to cancel the requested edit.
+        if (!inferCopies && !savesChanges) return false;
     }
     if (matchesFileGroup(FileGroup::Tests, target) && !editsTests()) return false;
 
@@ -1661,7 +1677,9 @@ bool savesEditedCopy(const std::string& what, const std::string& target, const s
     const auto output = normalized(target);
     const bool exported = std::regex_search(target, data);
     const bool notes = std::regex_search(target, documentation);
-    const bool newItem = matchesAtStart(what, m, another);
+    // "Create util.py" names another deliverable. Its folder alone is not a
+    // reason for -p to refuse a requested refactor. Data exports still stand.
+    const bool newItem = matchesAtStart(what, m, another) || (!inferCopies && !savesChanges && save[1].matched);
     return std::any_of(inputs.begin(), inputs.end(), [&](const auto& input) {
         if (pathNamed(input, false).empty()) return false;
         if (exported && std::regex_search(input, data)) return true;
@@ -1675,7 +1693,7 @@ bool savesEditedCopy(const std::string& what, const std::string& target, const s
 
 // An input needs review under "don't change anything else" unless the
 // user also asked to edit it. Collect both roles before deciding.
-std::set<std::string> readOnlyInputs(const std::string& text, size_t ban) {
+std::set<std::string> readOnlyInputs(const std::string& text, size_t ban, bool inferCopies) {
     static const std::regex modify = detail::longTextRegex(
         R"(\b(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?(?:fix|correct|implement|simplify|optimize|clean\s+up|)"
         R"(make\s+(?:it|its|(?:the|this)\s+file)|edit|change|update|rewrite|refactor|modify|)"
@@ -1712,7 +1730,7 @@ std::set<std::string> readOnlyInputs(const std::string& text, size_t ban) {
         R"(\b(?:in|on|to|as)\s+(?:[\w-]+\s+){0,3}(?:cop(?:y|ies)|clone|duplicate)\b|)"
         R"(\b(?:cop(?:y|ies)|clone|duplicate|(?:new|another|other|different|separate)\s+files?))"
         R"((?=$|[.,;!?]|\s+(?:only|instead|of)\b))", std::regex::icase);
-    static const std::regex saveAs(R"((?:save|write|export|output|store)\s+)", std::regex::icase);
+    static const std::regex saveAs(R"((?:save|write|export|output|store|(create|produce|put))\s+)", std::regex::icase);
     // With several inputs, "it" or "only the first" does not authorize changing them all.
     static const std::regex oneInput(
         R"(\b(?:it|its|this|one|first|second|third|last|former|latter|either|single)\b)"
@@ -1748,8 +1766,9 @@ std::set<std::string> readOnlyInputs(const std::string& text, size_t ban) {
                         const auto next = detail::trim(part->str());
                         const auto targets = pathsNamedIn(next);
                         if (targets.empty()) continue;
-                        if (matchesAtStart(next, m, saveAs)) {
-                            if (savesEditedCopy(m.suffix().str(), targets.front(), names)) output = targets.front();
+                        if (matchesAtStart(next, m, saveAs) &&
+                            savesEditedCopy(m, targets.front(), names, inferCopies)) {
+                            output = targets.front();
                         }
                         break;
                     }
@@ -1781,7 +1800,7 @@ bool matchesFileGroup(FileGroup group, const std::string& relativePath) {
     return group == FileGroup::Config && std::regex_search(relativePath, configFile);
 }
 
-std::vector<OffLimits> offLimitsPaths(const std::string& request) {
+std::vector<OffLimits> offLimitsPaths(const std::string& request, bool inferCopies) {
     if (request.empty() || request.size() > 16384) return {};
     const std::string text = ownWords(request);
     // "The tests don't change tests/data" describes code: a ban opens its clause.
@@ -1870,7 +1889,7 @@ std::vector<OffLimits> offLimitsPaths(const std::string& request) {
         R"(\b(?:(?:please|kindly)\s+)?(?:(?:ask(?:\s+me|\s+for\s+my\s+(?:approval|permission))?|check\s+with\s+me|get\s+my\s+(?:approval|permission))\s+)"
         R"((?:first\b|before\s+(?:you\s+)?)" + edit + R"()|)"
         R"(wait\s+for\s+my\s+(?:approval|permission|confirmation)(?=\s*[,.;!?]|\s*$|\s+(?:to|before)\s+(?:you\s+)?)" + edit + R"()|)"
-        R"(((?:once|after|when|until)\s+(?:I\s+(?:confirm|approve)(?:\s+(?:it|(?:the|this)\s+(?:change|edit|patch|fix|diff)))?|(?:you\s+)?(?:get|have)\s+my\s+(?:approval|permission))))"
+        R"(((?:once|after|when|until)\s+(?:approved|I\s+(?:confirm|approve)(?:\s+(?:it|(?:the|this)\s+(?:change|edit|patch|fix|diff)))?|(?:you\s+)?(?:get|have)\s+my\s+(?:approval|permission))))"
         R"((?=\s*[,.;!?]|\s*$)))", std::regex::icase);
     // A new line is itself a clause boundary. Match only indentation
     // after it so a blank paragraph is scanned once.
@@ -2046,7 +2065,7 @@ std::vector<OffLimits> offLimitsPaths(const std::string& request) {
                 return std::find(named.begin(), named.end(), path) == named.end();
             };
             if (std::none_of(mentioned.begin(), mentioned.end(), other)) continue;
-            const auto inputs = readOnlyInputs(text, at);
+            const auto inputs = readOnlyInputs(text, at, inferCopies);
             auto exceptions = allowed;
             for (const auto& path : mentioned) {
                 if (!other(path) || std::find(allowed.begin(), allowed.end(), path) != allowed.end()) continue;
@@ -2218,10 +2237,21 @@ std::vector<std::string> unlistedChanges(const std::string& answer, const std::v
     }
     if (!listed) return {};
     const std::string said = detail::lowerAscii(answer);
+    // Listing a.pyi is not disclosure of an edit to a.py.
+    const auto mentions = [&](const std::string& name) {
+        const auto part = [](unsigned char c) { return std::isalnum(c) || c == '_' || c == '-' || c >= 128; };
+        for (auto at = said.find(name); at != std::string::npos; at = said.find(name, at + 1)) {
+            if (at && (part(said[at - 1]) || said[at - 1] == '.')) continue;
+            auto end = at + name.size();
+            if (end < said.size() && said[end] == '.') ++end;
+            if (end == said.size() || !part(said[end])) return true;
+        }
+        return false;
+    };
     std::vector<std::string> out;
     for (const auto& path : changed) {
         const auto name = detail::lowerAscii(std::filesystem::u8path(path).filename().u8string());
-        if (!name.empty() && said.find(name) == std::string::npos) out.push_back(path);
+        if (!name.empty() && !mentions(name)) out.push_back(path);
     }
     return out;
 }

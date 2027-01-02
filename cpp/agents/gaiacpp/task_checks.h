@@ -100,7 +100,8 @@ struct OffLimits {
 
 // Only a plain instruction that identifies files. A condition ("unless", "if possible"), a question,
 // or text the message quotes or pastes rules out nothing.
-std::vector<OffLimits> offLimitsPaths(const std::string& request);
+// inferCopies lets an interactive client ask when a second output might be an edited copy.
+std::vector<OffLimits> offLimitsPaths(const std::string& request, bool inferCopies = true);
 
 // What a later message lets GAIA change. Mentioning a place is not permission.
 struct Permission {

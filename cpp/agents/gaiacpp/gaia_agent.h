@@ -879,7 +879,7 @@ private:
     void snapshotShellTargets(const std::string& command, const std::string& folder);
     std::optional<std::string> shellFolderState(const std::string& folder) const;
     /// Take the places the user ruled out, and record what they hold.
-    void noteOffLimits(const std::vector<task_checks::OffLimits>& named);
+    void noteOffLimits(const std::string& request, const std::vector<std::string>& kept = {});
     /// Which paths lie on a network share outside the chat's folders (with full access, outside
     /// `from`): those are compared as written and never looked up.
     std::function<bool(const std::string&)> outsideShares(const std::string& from) const;

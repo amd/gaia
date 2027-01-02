@@ -8380,6 +8380,7 @@ TEST(GaiaAgentTest, EditingTheSourceAndWritingTestsAreSeparateChanges) {
                              "Review src/a.py, fix any bugs and write scripts/repro.py.",
                              "Review src/a.py, fix any bugs and write a script in src/check.py.",
                              "Review src/a.py, fix any bugs and write the changes to CHANGES.md.",
+                             "Review src/a.py, fix any bugs and save all changes to CHANGES.txt.",
                              "Review src/a.py, fix any bugs and write the changes to src/CHANGES.md.",
                              "Review src/a.py, fix any bugs, then save a list of changes to CHANGES.md.",
                              "Read src/a.py, fix the bug and write a new example to src/example.py."}) {
@@ -8489,6 +8490,9 @@ TEST(GaiaAgentTest, SavingTheChangesInAnotherScriptDiffersFromWritingAboutThem) 
 
 TEST(GaiaAgentTest, NamedCopyLeavesTheInputForReviewAcrossProcessingSteps) {
     for (const char* transform : {"fix the dates and write data/clean.csv",
+                                  "remove duplicates and create data/clean.csv",
+                                  "remove duplicates and produce data/clean.csv",
+                                  "remove duplicates and put the result in data/clean.csv",
                                   "fix the dates and write the corrected rows to data/clean.csv",
                                   "fix the dates and save the final cleaned data to data/clean.csv",
                                   "fix the dates and write the new corrected CSV to data/clean.csv",
@@ -8811,6 +8815,9 @@ TEST(GaiaAgentTest, AListOfChangedFilesIsComparedWithWhatChanged) {
     const std::vector<std::string> changed = {"shop/a.py", "tests/test_shop.py"};
     const std::vector<std::string> missed = {"tests/test_shop.py"};
     EXPECT_EQ(task_checks::unlistedChanges("Files changed: shop/a.py", changed), missed);
+    EXPECT_EQ(task_checks::unlistedChanges("Files changed: shop/a.pyi, shop/data.py", {"shop/a.py"}),
+              std::vector<std::string>{"shop/a.py"});
+    EXPECT_TRUE(task_checks::unlistedChanges("Files changed: shop/a.pyi. I also edited shop/a.py.", {"shop/a.py"}).empty());
     EXPECT_EQ(task_checks::unlistedChanges(
                   "**Files changed:**\n- `shop/a.py`: totals\n\nThe tests in `tests/` pass.", changed), missed);
     for (const char* fine : {"I fixed shop/a.py.", "Files changed: none",
@@ -8865,6 +8872,8 @@ TEST(GaiaAgentTest, AnEditReviewIsAnActualChoiceEvenWithAutomaticApproval) {
                                 "Read tests/test_shop.py and leave it untouched. Don't change anything else in tests/.",
                                 "Save tests/test_shop.py as tests/b.py. Don't change any other file in tests/.",
                                 "Don't edit tests/test_shop.py until I approve.",
+                                "Don't edit tests/test_shop.py until approved.",
+                                "Propose a fix for tests/test_shop.py. Ask first.",
                                 "Edit tests/test_shop.py and tests/b.py after I approve.",
                                 "Edit tests/test_shop.py, but only after I approve."}) {
         for (auto mode : {"approve", "decline", "unattended"}) {
@@ -8877,6 +8886,7 @@ TEST(GaiaAgentTest, AnEditReviewIsAnActualChoiceEvenWithAutomaticApproval) {
             options.unattended = std::string(mode) == "unattended";
             options.fullAccess = true;
             auto cfg = cfgFor(p.mock);
+            cfg.headless = options.unattended;
             cfg.nativeToolCalls = NativeToolCalls::Always;
             GaiaAgent agent(cfg, options);
             agent.setPreApproval([] { return true; });
@@ -8912,6 +8922,126 @@ TEST(GaiaAgentTest, AProposalCanBeSavedWithoutEditingTheSource) {
     p.run("Draft a patch for tests/test_shop.py. Do not apply it yet. Save the patch to changes.diff.");
     EXPECT_EQ(readText(p.test), original);
     EXPECT_EQ(readText(p.w.path / "changes.diff"), "patch\n");
+}
+
+TEST(GaiaAgentTest, AHeadlessEditCanProceedWhenOnlyTheDestinationSuggestsACopy) {
+    struct Example {
+        std::string request;
+        std::string input;
+        std::string output;
+        bool explicitCopy = false;
+    };
+    for (const auto& example : std::vector<Example>{
+             {"Read src/a.py, refactor it and create src/util.py. Don't change anything else in src/.",
+              "src/a.py", "src/util.py"},
+             {"Read src/a.py, refactor it and write the helpers to src/util.py. Don't change anything else in src/.",
+              "src/a.py", "src/util.py"},
+             {"Read src/a.py, add type hints and write the stubs to src/a.pyi. Don't change anything else in src/.",
+              "src/a.py", "src/a.pyi"},
+             {"Read src/a.py, fix the bug and put the changes in src/b.py. Don't change anything else in src/.",
+              "src/a.py", "src/b.py", true},
+             {"Read data/input.csv, fix the dates and save a separate copy as data/clean.csv. "
+              "Don't change anything else in data/.",
+              "data/input.csv", "data/clean.csv", true},
+             {"Read data/input.csv, fix the dates and save a copy of it as data/clean.csv. "
+              "Don't change anything else in data/.",
+              "data/input.csv", "data/clean.csv", true},
+             {"Read data/input.csv, fix the dates and save a summary to data/summary.csv. "
+              "Don't change anything else in data/.",
+              "data/input.csv", "data/summary.csv"}}) {
+        for (const std::string mode : {"headless", "interactive", "ask", "until", "locked", "deny"}) {
+            if (example.explicitCopy && mode != "headless") continue;
+            SCOPED_TRACE(example.request);
+            SCOPED_TRACE(mode);
+            auto request = example.request;
+            if (mode == "ask") request += " Ask me before editing " + example.input + ".";
+            if (mode == "until") request += " Don't edit " + example.input + " until I approve.";
+            if (mode == "locked") request += " Do not change " + example.input + ".";
+            ProtectedProject p;
+            const auto input = p.w.path / example.input;
+            fs::create_directories(input.parent_path());
+            writeText(input, "value = 1\n");
+            auto cfg = cfgFor(p.mock);
+            cfg.headless = mode != "interactive";
+            cfg.nativeToolCalls = NativeToolCalls::Always;
+            cfg.maxSteps = 12;
+            auto options = optionsFor(p.w);
+            options.unattended = cfg.headless;
+            options.fullAccess = mode != "deny";
+            options.operatorApproved = options.unattended && options.fullAccess;
+            GaiaAgent agent(cfg, options);
+            agent.setPreApproval([&] { return mode == "interactive"; });
+            if (mode == "interactive") agent.setFileCards({});
+            int choices = 0;
+            agent.setToolConfirmCallback([&](const std::string&, const json& args) {
+                if (options.operatorApproved) return ToolConfirmResult::ALLOW_ONCE;
+                ++choices;
+                EXPECT_EQ(agent.editNeedsReview(), mode == "interactive");
+                EXPECT_EQ(args.at("path"), example.input);
+                return mode == "deny" ? ToolConfirmResult::UNATTENDED : ToolConfirmResult::DENY;
+            });
+            p.mock.pushResponse(toolCallResponse(
+                "file_write", {{"path", example.input}, {"content", "value = 2\n"}}, "edit"));
+            if (mode != "deny") {
+                p.mock.pushResponse(toolCallResponse(
+                    "file_write", {{"path", example.output}, {"content", "value = 3\n"}}, "out"));
+            }
+            for (int i = 0; i < 6; ++i) p.mock.pushResponse(answer("Files changed:\n- " + example.output));
+            const auto result = agent.processQuery(request).value("result", "");
+            EXPECT_EQ(choices, mode == "interactive" || mode == "deny" ? 1 : 0);
+            EXPECT_EQ(readText(input), mode == "headless" && !example.explicitCopy ? "value = 2\n" : "value = 1\n");
+            if (mode != "deny") EXPECT_EQ(readText(p.w.path / example.output), "value = 3\n");
+            ASSERT_GE(p.mock.receivedBodies().size(), 2u);
+            const auto after = p.mock.receivedBodies()[1];
+            EXPECT_EQ(after.find("nobody can answer here") != std::string::npos,
+                      mode == "ask" || mode == "until" || example.explicitCopy);
+            EXPECT_EQ(after.find("The user said not to change") != std::string::npos, mode == "locked");
+            if (mode == "headless" && !example.explicitCopy) {
+                EXPECT_NE(result.find("this turn also changed " + example.input), std::string::npos) << result;
+                EXPECT_EQ(result.find("though you asked for no changes"), std::string::npos) << result;
+            }
+        }
+    }
+}
+
+TEST(GaiaAgentTest, ATableExportIsNotACopyOfASourceProgram) {
+    for (const char* task : {"fix the bug and put the table in docs/README.md.",
+                             "refactor it and export the table to data/results.csv."}) {
+        const auto request = std::string("Read src/a.py, ") + task + " Don't change anything else in src/.";
+        SCOPED_TRACE(request);
+        for (const bool inferCopies : {true, false}) {
+            const auto rules = task_checks::offLimitsPaths(request, inferCopies);
+            ASSERT_EQ(rules.size(), 1u);
+            EXPECT_FALSE(rules.front().ask);
+            const auto& allowed = rules.front().allowed;
+            EXPECT_NE(std::find(allowed.begin(), allowed.end(), "src/a.py"), allowed.end());
+        }
+    }
+}
+
+TEST(GaiaAgentTest, ExplicitInputsAndCopiesStillNeedReviewWithoutGuessing) {
+    for (const char* request : {"Read data/input.csv. Save data/clean.csv.",
+                                "Read data/input.csv, fix the dates and write data/clean.csv.",
+                                "Read data/input.csv, remove duplicates and save the unique rows to data/unique.csv.",
+                                "Read data/input.csv, remove duplicates and write all rows to data/clean.csv.",
+                                "Read data/input.csv, remove duplicates and save the CSV to data/clean.csv.",
+                                "Read data/input.csv, remove duplicates and save the remaining rows to data/clean.csv.",
+                                "Read data/input.csv, remove duplicates and save the table to data/clean.csv.",
+                                "Read data/input.csv, remove duplicates and save everything to data/clean.csv.",
+                                "Read data/input.csv, remove duplicates and save the rows with valid dates to data/clean.csv.",
+                                "Read data/input.csv, fix the dates and save it as data/clean.csv.",
+                                "Read data/input.csv, fix the dates and save a copy of it as data/clean.csv.",
+                                "Read data/input.csv, fix the dates and save a separate copy as data/clean.csv.",
+                                "Read data/input.csv, fix the dates in a copy. Save it as data/clean.csv."}) {
+        SCOPED_TRACE(request);
+        const auto rules = task_checks::offLimitsPaths(
+            std::string(request) + " Don't change any other file in data/.", /*inferCopies=*/false);
+        ASSERT_EQ(rules.size(), 2u);
+        EXPECT_TRUE(rules.front().ask);
+        const auto& allowed = rules.front().allowed;
+        EXPECT_EQ(std::find(allowed.begin(), allowed.end(), "data/input.csv"), allowed.end());
+        EXPECT_NE(std::find(allowed.begin(), allowed.end(), "data/clean.csv"), allowed.end());
+    }
 }
 
 TEST(GaiaAgentTest, ARequestedFileDoesNotAlsoAllowANestedCopy) {

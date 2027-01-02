@@ -4322,7 +4322,7 @@ void GaiaAgent::onTurnStart() {
         turnOffLimits_.clear();
         turnFilesBefore_.clear();
     }
-    noteOffLimits(task_checks::offLimitsPaths(turnRequest()));
+    noteOffLimits(turnRequest());
     // A host may have taken search_tools or call_tool away without offering the rest.
     if (!heldBackTools_.empty() && !hasToolDiscovery()) offerListedTools({});
     {
@@ -12354,7 +12354,12 @@ std::function<bool(const std::string&)> GaiaAgent::outsideShares(const std::stri
     return [readable = workspace_->forReading()](const std::string& p) { return readable->outsideShare(p); };
 }
 
-void GaiaAgent::noteOffLimits(const std::vector<task_checks::OffLimits>& named) {
+void GaiaAgent::noteOffLimits(const std::string& request, const std::vector<std::string>& kept) {
+    // Only -p leaves a possible input edit to the ordinary tool policy. Explicit rules still apply.
+    auto named = task_checks::offLimitsPaths(request, /*inferCopies=*/!(options_.unattended && config().headless));
+    for (const auto& name : kept) {
+        if (name.find_first_of("/\\.") != std::string::npos) named.push_back({name, {}});
+    }
     if (named.empty()) return;
     const std::string here = resolvedPath(".", fs::u8path(workingFolder()));
     const auto outsideShare = outsideShares(here);
@@ -12429,11 +12434,7 @@ void GaiaAgent::onFollowupTaken(const std::string& text) {
             for (const auto& name : permitted.names) place.allow(name, here, outsideShare);
         }
     }
-    auto ruledOut = task_checks::offLimitsPaths(text);
-    for (const auto& name : permitted.kept) {
-        if (name.find_first_of("/\\.") != std::string::npos) ruledOut.push_back({name, {}});
-    }
-    noteOffLimits(ruledOut);
+    noteOffLimits(text, permitted.kept);
 }
 
 std::string GaiaAgent::offLimitsPlace(const std::string& path, bool ask) const {
