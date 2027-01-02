@@ -46,6 +46,7 @@
               "guides/agent-ui",
               "guides/agent-ui/getting-started",
               "guides/agent-ui/features",
+              "guides/demos",
               "guides/agent-ui/chat",
               "guides/agent-ui/documents",
               "guides/agent-ui/control",
