@@ -9068,6 +9068,13 @@ TEST(GaiaAgentTest, AnotherDeliverableCanCoexistWithAnExplicitProgramFix) {
                                  " and fix the bug. Move the helper to a separate file.",
                                  " and fix the bug. Move only the helper to a separate file.",
                                  " and fix the bug. Don't make a copy.",
+                                 " and fix the bug without making a copy.",
+                                 " and fix the bug without saving a copy.",
+                                 " and fix the bug without creating a new file.",
+                                 " and fix the bug. Put the shared code in a separate file.",
+                                 " and fix the bug. Put the extracted code in a new file.",
+                                 " and fix the bug. Put the generated code in a new file.",
+                                 " and fix the bug. Move the unused code to a separate file.",
                                  " and fix the bug. Do not save a copy.",
                                  " and fix the bug. Write a helper script to src/helper.py.",
                                  " and fix the bug. Save a copy of the notes.",
@@ -9086,6 +9093,9 @@ TEST(GaiaAgentTest, AnotherDeliverableCanCoexistWithAnExplicitProgramFix) {
                                  "Save a fixed copy instead.", "Apply the fix to a copy.",
                                  "Keep a backup copy. Save the improved version in a new file.",
                                  "Write the refactored code to a new file.",
+                                 "Save the patched version in a separate file.",
+                                 "Save the simplified code in a new file.",
+                                 "Put the patched code in a new file.",
                                  "Make the changes only in a copy.",
                                  "Apply the fix only to a copy.",
                                  "Save a copy instead of editing the original.",
@@ -9098,6 +9108,36 @@ TEST(GaiaAgentTest, AnotherDeliverableCanCoexistWithAnExplicitProgramFix) {
             const auto rules = task_checks::offLimitsPaths(request, inferCopies);
             ASSERT_EQ(rules.size(), 2u);
             EXPECT_TRUE(rules.front().ask);
+            const auto& allowed = rules.front().allowed;
+            EXPECT_EQ(std::find(allowed.begin(), allowed.end(), "src/a.py"), allowed.end());
+        }
+    }
+}
+
+TEST(GaiaAgentTest, OtherwiseLeavesOnlyTheRequestedEditOpen) {
+    for (const bool inferCopies : {true, false}) {
+        for (const auto* request : {
+                 "Fix the typo in README.md and keep README.md unchanged otherwise.",
+                 "Fix the bug in src/a.py. Otherwise, keep src/a.py unchanged.",
+                 "Read src/a.py and fix the bug without making a copy. Otherwise, keep src/a.py unchanged.",
+                 "Read src/a.py and fix the bug. Leave src/a.py untouched otherwise."}) {
+            SCOPED_TRACE(request);
+            EXPECT_TRUE(task_checks::offLimitsPaths(request, inferCopies).empty());
+        }
+        for (const auto* request : {
+                 "Fix the typo in README.md and keep src/a.py unchanged otherwise.",
+                 "Fix the bug in src/b.py. Otherwise, keep src/a.py unchanged.",
+                 "Fix the bug in src/a.py. Keep src/a.py unchanged.",
+                 "Fix the bug in src/a.py. Keep src/a.py read-only.",
+                 "Fix the bug in src/a.py. Otherwise, keep src/a.py read-only.",
+                 "Fix the bug in src/a.py, but only in a copy. Otherwise, keep src/a.py unchanged.",
+                 "Fix the bug in src/a.py. Save it to src/b.py. Otherwise, keep src/a.py unchanged.",
+                 "Read src/a.py and make the output clearer. Keep src/a.py unchanged."}) {
+            SCOPED_TRACE(request);
+            const auto rules = task_checks::offLimitsPaths(request, inferCopies);
+            ASSERT_EQ(rules.size(), 1u);
+            EXPECT_EQ(rules.front().path, "src/a.py");
+            EXPECT_FALSE(rules.front().ask);
             const auto& allowed = rules.front().allowed;
             EXPECT_EQ(std::find(allowed.begin(), allowed.end(), "src/a.py"), allowed.end());
         }
@@ -9170,6 +9210,8 @@ TEST(GaiaAgentTest, AnInputFileCanBeSeparateFromTheProgramBeingFixed) {
                  "Read src/parser.py and fix the crash parsing dates. Leave the input file unchanged.",
                  "Read src/parser.py and fix the crash when data is missing. Leave the input file unchanged.",
                  "Read src/parser.py and make it faster. Leave the input file unchanged.",
+                 "Read src/parser.py and make the output clearer. Leave the input file unchanged.",
+                 "Read src/parser.py and make the program faster. Keep the input file unchanged.",
                  "Read src/parser.py and support tab-delimited data. Leave the input file unchanged.",
                  "Read src/parser.py and handle missing headers. Leave the input file unchanged.",
                  "Read src/parser.py and refactor the loop. Leave the input file unchanged.",

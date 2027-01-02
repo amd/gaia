@@ -1637,7 +1637,10 @@ bool savesEditedCopy(const std::smatch& save, const std::string& target, const s
     static const std::regex product = detail::longTextRegex(
         R"(it|them|this|that|(?:the|this|that|my|your|its)\s+(?:final\s+)?(?:files?|scripts?)|)"
         R"((?:(?:a|an|the|these|those|my|your|its)\s+)?(?:(?:new|final)\s+)?(?:)"
-        R"((?:[\w-]+ed|rewritten)\s+(?:version|code|file|script)|)"
+        R"((?:[\w-]+ed|rewritten)\s+(?:version|file|script)|)"
+        // These describe a separate part of the program. Treat other edits
+        // ("simplified code", "patched version") as the requested result.
+        R"((?!(?:shared|extracted|unused|duplicated|generated)\b)(?:[\w-]+ed|rewritten)\s+code|)"
         R"((?:clean|cleaned|converted|corrected|edited|fixed|filtered|modified|processed|revised|sorted|updated)\s+)"
         R"((?:[\w-]+\s+){0,2}[\w-]+|)"
         R"((?:results?|outputs?|cop(?:y|ies)|versions?|data|rows?|code|contents?)))", std::regex::icase);
@@ -1736,6 +1739,22 @@ const std::string kFileChange =
     R"(make\s+(?:it|its|(?:the|this)\s+file)|edit|change|update|rewrite|refactor|modify|)"
     R"(add|(remove|delete|move)|replace|rename|format|reformat))";
 
+const std::regex& withoutCopy() {
+    static const std::regex pattern = detail::longTextRegex(
+        R"(\s+without\s+(?:making|saving|creating|writing|keeping|using)\s+)"
+        R"((?:an?\s+)?(?:copy|duplicate|(?:new|separate|different)\s+file))"
+        R"((?=[.!?]?(?:\s+otherwise)?\s*$))", std::regex::icase);
+    return pattern;
+}
+
+const std::regex& separateTarget() {
+    static const std::regex pattern(
+        R"(\b(?:in|on|to|as)\s+(?:[\w-]+\s+){0,3}(?:cop(?:y|ies)|clone|duplicate)\b|)"
+        R"(\b(?:cop(?:y|ies)|clone|duplicate|(?:new|another|other|different|separate)\s+files?))"
+        R"((?=$|[.,;!?]|\s+(?:only|instead|of)\b))", std::regex::icase);
+    return pattern;
+}
+
 InputFiles inputFiles(const std::string& text, size_t ban, bool inferCopies) {
     static const std::regex modify = detail::longTextRegex(
         R"(\b(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?)" + kFileChange + R"(\s+(?:only\s+)?)",
@@ -1768,10 +1787,6 @@ InputFiles inputFiles(const std::string& text, size_t ban, bool inferCopies) {
     static const std::regex followUp = detail::longTextRegex(
         R"((?:\b(?:and|then|but)\s+|[.!?;,]\s+|\n)(?:then\s+)?)", std::regex::icase);
     static const std::regex investigate(R"((?:find|identify|locate|diagnose|look\s+for)\b)", std::regex::icase);
-    static const std::regex separateTarget(
-        R"(\b(?:in|on|to|as)\s+(?:[\w-]+\s+){0,3}(?:cop(?:y|ies)|clone|duplicate)\b|)"
-        R"(\b(?:cop(?:y|ies)|clone|duplicate|(?:new|another|other|different|separate)\s+files?))"
-        R"((?=$|[.,;!?]|\s+(?:only|instead|of)\b))", std::regex::icase);
     static const std::regex saveAs(R"((?:save|write|export|output|store|(create|produce|put))\s+)", std::regex::icase);
     static const std::regex program(kSourceExtension + "$", std::regex::icase);
     // With several inputs, "it" or "only the first" does not authorize changing them all.
@@ -1797,14 +1812,17 @@ InputFiles inputFiles(const std::string& text, size_t ban, bool inferCopies) {
         std::string output;
         if (!names.empty() && !comparison && !(*i)[3].matched) {
             for (std::sregex_token_iterator part(tail.begin(), tail.end(), followUp, -1), last; part != last; ++part) {
-                const auto task = detail::trim(part->str());
-                if (!pathsNamedIn(task).empty() || std::regex_search(task, separateTarget) || forbids(task)) break;
+                auto task = detail::trim(part->str());
+                // "Fix it without making a copy" asks for an in-place edit.
+                // Keep earlier restrictions, including "in a copy", intact.
+                if (std::regex_search(task, m, withoutCopy())) task.resize(static_cast<size_t>(m.position()));
+                if (!pathsNamedIn(task).empty() || std::regex_search(task, separateTarget()) || forbids(task)) break;
                 if (part->first == tail.begin() || task.empty()) continue;
                 // Only treat a source program as separate from its input data
                 // when the task changes code or behavior. "Fix the typo" alone
                 // still leaves the named file protected.
                 static const std::regex feature(
-                    R"(^(?:support|handle|improve|implement|accept|reject)\s+)", std::regex::icase);
+                    R"(^(?:support|handle|improve|implement|accept|reject|make\s+(?:the|this)\s+(?:output|program|script))\s+)", std::regex::icase);
                 // The requested edit itself supplies the evidence. Do not
                 // require a particular feature name ("logging", a flag, etc.).
                 // A text correction or data cleanup can still be about the
@@ -1831,7 +1849,7 @@ InputFiles inputFiles(const std::string& text, size_t ban, bool inferCopies) {
                         const auto targets = pathsNamedIn(next);
                         if (!targets.empty() && matchesAtStart(next, m, saveAs)) {
                             if (savesEditedCopy(m, targets.front(), names, inferCopies)) output = targets.front();
-                        } else if (std::regex_search(next, m, separateTarget)) {
+                        } else if (std::regex_search(next, m, separateTarget())) {
                             // "Don't save a copy" negates the copy. "Save a
                             // copy instead of editing the original" does not.
                             if (forbids(m.prefix().str())) continue;
@@ -2143,6 +2161,24 @@ std::vector<OffLimits> offLimitsPaths(const std::string& request, bool inferCopi
             rest = am.suffix().str();
         }
         if (named.empty() || !((*i)[1].matched ? matchesAtStart(rest, m, leftAlone()) : !matchesAtStart(rest, m, onlyThat))) continue;
+        // "Keep a.py unchanged otherwise" preserves an edit requested for
+        // a.py. It never grants an edit of a different or read-only file.
+        if ((*i)[1].matched && named.size() == 1) {
+            static const std::regex otherwiseFirst(R"(^\s*otherwise\s*,?\s*$)", std::regex::icase);
+            static const std::regex otherwiseLast(R"(^\s*(?:unchanged|untouched|intact)\s+otherwise\b)", std::regex::icase);
+            static const std::regex unchanged(R"(^\s*(?:unchanged|untouched|intact)\b)", std::regex::icase);
+            if ((std::regex_match(lead, otherwiseFirst) && std::regex_search(rest, unchanged)) ||
+                std::regex_search(rest, otherwiseLast)) {
+                const auto prior = text.substr(0, at);
+                const auto paths = pathsNamedIn(prior);
+                // A direct request can still send the fix to a copy or to
+                // another named output. Keep the ban in either case.
+                const auto intent = std::regex_replace(prior, withoutCopy(), "");
+                if (!std::regex_search(intent, separateTarget()) &&
+                    std::all_of(paths.begin(), paths.end(), [&](const auto& path) { return path == named.front(); }) &&
+                    inputFiles(prior, at, inferCopies).edits.count(named.front())) continue;
+            }
+        }
         std::string sentence = rest;
         if (std::regex_search(rest, m, sentenceEnd)) {
             const std::string tail = rest.substr(static_cast<size_t>(m.position()));
