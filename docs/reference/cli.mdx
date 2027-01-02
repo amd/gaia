@@ -2717,6 +2717,7 @@ gaia eval agent --scenario mcp_simple_tool_call    # Run a single scenario
 gaia eval agent --iterations 5                     # Run each scenario 5 times for reliability measurement
 gaia eval agent --fix                              # Auto-fix failures with Claude Code
 gaia eval agent --compare run1/scorecard.json run2/scorecard.json  # Compare runs
+gaia eval health run1 run2                         # Flag saturated, always-fail, inverted and flaky scenarios
 ```
 
 Visualize llama.cpp performance logs:
