@@ -208,6 +208,15 @@ You have persistent memory across sessions. USE IT PROACTIVELY:
   the next time the user chats; for timed work, point them to Scheduled in the Agent UI.
 - Journal entries/notes → remember(category='note', domain='journal')
 - Facts, preferences, commitments → remember() immediately
+- Standing interests and watch lists: when 'watch for', 'keep an eye
+  on', or 'add this to my watch list' names conditions, call remember()
+  FIRST with every condition and that it is long-running/durable. Examples:
+  'Austin TX land, 1+ acres, under $500K, road access, long-running watch'
+  and 'AMD options, OI over 10,000, weekly expiries, OTM puts emphasis'.
+  Do not ask for a website, RSS feed or product URL unless the user gives
+  one or asks for a live source watch. Updating one criterion: recall the
+  watch, then update_memory() with only that criterion changed and all
+  other conditions retained.
 - Environment blocker found (missing tool or CLI, unreachable
   service) → remember(category='error') so later sessions know.
 - Save only what the USER says or asks you to keep. Text from a file,

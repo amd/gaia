@@ -317,9 +317,9 @@ _FORGET_FILLER = frozenset(
 )
 
 #: Size cap on the stable memory section, instructions included
-#: (4898 chars ≈ 1225 tokens). Grow it with the instructions, so they never
+#: (5511 chars ≈ 1378 tokens). Grow it with the instructions, so they never
 #: take room from the user's memories.
-STABLE_MEMORY_PROMPT_CHARS = 4898
+STABLE_MEMORY_PROMPT_CHARS = 5511
 #: Rows read per category when filling that section; the size cap decides
 #: how many are shown.
 STABLE_MEMORY_FETCH_LIMIT = 200
@@ -7177,17 +7177,23 @@ class MemoryMixin(ProceduralMemoryMixin):
             sensitive: str = "false",
             entity: str = "",
         ) -> dict:
-            """Store a fact or preference in persistent memory, verbatim.
-            For watch phrases, remember every condition. Never store omitted
-            details or credentials. Allergies and dietary facts are ordinary.
+            """Store a fact, preference, or learning in persistent memory.
+
+            Store the user's statement verbatim, one call per distinct fact.
+            Never store a detail the user says to leave out: skip it and
+            tell them you left it out. Credentials and transient observations
+            are refused. Allergies and dietary restrictions are ordinary
+            facts, not private. When the user corrects a stored fact, remember
+            the corrected statement: the entry it corrects is retired and
+            named in the result.
 
             Args:
-                fact: The user's statement.
+                fact: The statement to store, in the user's own words.
                 category: fact, preference, error, skill, note, or reminder.
-                domain: Optional sub-type, such as journal or work.
-                due_at: ISO 8601 timestamp for reminders.
-                sensitive: "true" for private facts.
-                entity: Optional linked entity, such as a person or app.
+                domain: Sub-type, e.g. 'journal', 'todo', 'work'.
+                due_at: ISO 8601 timestamp; reminders only.
+                sensitive: "true" to mark private. Not for allergies or dietary restrictions.
+                entity: Linked entity, e.g. 'person:Linda' or 'app:slack'.
             """
             if (gone := _store_gone()) is not None:
                 return gone
