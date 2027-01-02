@@ -3777,13 +3777,16 @@ TEST(ForgottenTurns, ADeletedProviderKeepsUnrelatedWordsInFolderNotesAndFileCont
                                       "price went up", "see price list", "invoice-price.csv", "invoice_price.csv",
                                       "the price moved the market", "price moved higher",
                                       "Email price list to the customer", "please email price information",
+                                      "Notes | email price estimates", "Email price list | Fiscal report complete.",
                                       "Email price-list to the customer", "email price_list to the office",
                                       R"({"price":42})"},
                      {"Price", "price", "dr-price", "last_name=price", "price is my " + role,
                       "price, " + role, "contact price", "ask price", "price called the office.",
                       "my " + role + " was price", "price was my " + role,
                       "appointment with price tomorrow", "Email price about the appointment",
-                      "email price to confirm", "please email price", "email price my new number"});
+                      "email price to confirm", "please email price", "email price my new number",
+                      "email price | Fiscal report complete.", "notes | email price tomorrow",
+                      "email price\t | Other task", "email price  ; next task", "email price  . Next task"});
             exercise("Park", true, {"meet in the park tomorrow", "park-map"}, {"park", "dr-park"});
             exercise("Page", false, {"turn to page 3", "See page 3 for details", "page_count",
                                       "a note from page 3"},

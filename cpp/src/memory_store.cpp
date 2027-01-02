@@ -1831,17 +1831,18 @@ public:
             const auto left = start ? text.find_last_not_of(" \t", start - 1) : std::string::npos;
             const bool initial = left == std::string::npos ||
                 (text[left] == '.' && left + 1 < start) ||
-                std::string_view("\n\r,;:!?\"'[").find(text[left]) != std::string_view::npos;
+                std::string_view("\n\r|,;:!?\"'[").find(text[left]) != std::string_view::npos;
             if (!initial && previous != "please" && previous != "to" && previous != "you" &&
                 previous != "and" && previous != "then") return false;
             // "Email price about the meeting" addresses a person, while
             // "Email price lists to the team" names the thing to send.
-            // Require an end of phrase or a cue after the possible recipient.
+            // A separator ends the request even when padded with spaces.
+            // Keep "Email price | Next task" distinct from "Email price lists".
             static const std::regex recipient = detail::longTextRegex(
-                R"(^[ \t]+[a-z]{1,64}(?:$|[^\w\s-]|[\r\n]|[ \t]+(?:$|)"
+                R"(^[ \t]+[a-z]{1,64}(?:[^\w\s-]|[ \t]*(?:$|[\r\n|,;:.!?])|[ \t]+)"
                 R"((?:about|at|to|regarding|concerning|for|on|before|after|by|from|with|and|or|that|when|)"
                 R"(monday|tuesday|wednesday|thursday|friday|saturday|sunday|next|this|later|today|tomorrow|tonight|)"
-                R"(now|soon|again|back|directly|immediately|please|a|an|the|my|our|your|his|her|their)\b)))");
+                R"(now|soon|again|back|directly|immediately|please|a|an|the|my|our|your|his|her|their)\b))");
             return std::regex_search(text.cbegin() + end, text.cend(), recipient);
         };
         bool title = false, firstName = false, afterName = false;
