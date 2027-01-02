@@ -1,7 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { QuestionText } from './QuestionText';
 import { UnsupportedCard } from './UnsupportedCard';
 import { respondToInput } from '../../services/api';
@@ -149,6 +149,11 @@ export function NeedsInputCard({ data, ownField = false, onDraft }: { data: unkn
     const answerShown = useChatStore((s) => s.questionAnswers[requestId] ?? null);
     const closeQuestion = useChatStore((s) => s.closeQuestion);
     const left = useTimeLeft(live?.expiresAt);
+    const shown = useRef(true);
+    useEffect(() => {
+        shown.current = true;
+        return () => { shown.current = false; };
+    }, []);
 
     // The backend stops waiting at its own deadline; close the card then too.
     useEffect(() => {
@@ -171,6 +176,8 @@ export function NeedsInputCard({ data, ownField = false, onDraft }: { data: unkn
     const submit = async (value: string, shown: string) => {
         if (!value.trim() || submitting || !live) return;
         setState({ status: 'submitting' });
+        // Text on its way must not also reach the message box if voice mode closes now.
+        if (!data.sensitive) onDraft?.('');
         try {
             await answerQuestion(data.session_id, data.request_id, value, data.sensitive ? null : shown);
             setState({ status: 'pending' });
@@ -179,6 +186,7 @@ export function NeedsInputCard({ data, ownField = false, onDraft }: { data: unkn
                 setState({ status: 'pending' });
                 return;
             }
+            if (!data.sensitive && shown.current) onDraft?.(freeText);
             setState({ status: 'error', message: err instanceof Error ? err.message : t('question.sendFailed') });
         }
     };

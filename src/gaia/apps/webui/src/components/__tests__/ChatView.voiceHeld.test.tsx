@@ -306,6 +306,37 @@ describe('voice mode: an answer left half-typed on the card', () => {
         expect(box().value).toBe('my own words');
     });
 
+    const send = () => act(async () => { fireEvent.click(voice().getByRole('button', { name: 'Send' })); });
+
+    it('stays out of the box while that text is being sent', async () => {
+        mockedApi.respondToInput.mockReturnValue(new Promise(() => {}));
+        await askDuringVoiceTurn();
+        typeOnCard('the shed');
+        await send();
+        act(() => closeVoice());
+        expect(box().value).toBe('');
+    });
+
+    it('moves to the box after all when sending failed and the card is still there', async () => {
+        mockedApi.respondToInput.mockRejectedValue(new Error('offline'));
+        await askDuringVoiceTurn();
+        typeOnCard('the shed');
+        await send();
+        act(() => closeVoice());
+        expect(box().value).toBe('the shed');
+    });
+
+    it('stays out of the box when sending fails after voice mode has closed', async () => {
+        let fail: (err: Error) => void = () => {};
+        mockedApi.respondToInput.mockReturnValue(new Promise((_resolve, reject) => { fail = reject; }));
+        await askDuringVoiceTurn();
+        typeOnCard('the shed');
+        await send();
+        act(() => closeVoice());
+        await act(async () => { fail(new Error('offline')); });
+        expect(box().value).toBe('');
+    });
+
     it('stays out of the box when the question belongs to another chat', async () => {
         await askDuringVoiceTurn();
         typeOnCard('the shed');
