@@ -1707,7 +1707,8 @@ void GaiaAgent::registerTools() {
         },
         [this] {
             return skills_ ? searchableSkillTools(skills_->openTools()) : std::vector<ToolInfo>{};
-        }));
+        },
+        [this] { return config().compactFeatures(); }));
     // The model means the script's own $; the shell would blank it and the script would still exit 0.
     toolRegistry().setArgRewrite([this](const ToolInfo& tool, json& args) {
         if (!isShellTool(tool.name) || !args.is_object() || !args.contains("command") ||
@@ -1730,6 +1731,13 @@ void GaiaAgent::registerTools() {
         if (auto refusal = switchRefusal(tool, args)) return refusal;
         if (tool.name == "run_skill_tool" && options_.internetOff && options_.internetOff->load()) {
             return json{{"status", "error"}, {"error", "Python skill tools need the internet, which is off for this chat"}};
+        }
+        // The Python service also checks this at execution time. Check it here
+        // so the installed list and tool search can avoid suggesting a refused call.
+        if ((tool.name == "search_skill_hub" || tool.name == "install_skill") && !webAvailable()) {
+            return json{{"status", "error"},
+                        {"error", "Internet access is off for this chat. Turn it on to search for or install skills."},
+                        {"executed", false}};
         }
         if ((modifiesSkillLibrary(tool.name) || tool.name == "search_skill_hub") &&
             unattendedCheck_ && unattendedCheck_()) {
@@ -3067,6 +3075,11 @@ std::string GaiaAgent::getSystemPrompt() const {
 )"
         : R"(5. Verify. After a change, re-read the file, run the test or the program, and look at the output.
 )";
+    // A check run from a scratch file is lost when the turn ends.
+    const std::string testsStep = shell && writes
+        ? "When you change code in a project with tests, add tests to its suite for the case and its edges, "
+          "unless told what to change.\n"
+        : "";
     const auto checkFiles = [&]() -> std::string {
         if (!writes) return "\n";
         if (!reads) return " Check the returned path and write result. Say if you could not read the file back.\n";
@@ -3077,7 +3090,7 @@ std::string GaiaAgent::getSystemPrompt() const {
             : "check each one before you answer: it is where the user asked, it opens (load a workbook, deck or document "
               "with its library; parse a CSV or JSON), and it holds what was asked. ";
         return " When the request asks for files, " + check +
-               "Make or fix a missing one first; when a step was declined, make the file another way the user has not turned down.\n";
+               "Make or fix a missing one first; when a step was declined, make it another way the user has not turned down.\n";
     };
     const AgentConfig cfg = config();
     const std::string cloudProvider = cachedCloudProvider(cfg);
@@ -3092,7 +3105,7 @@ std::string GaiaAgent::getSystemPrompt() const {
     };
     if (cfg.headless && writes) {
         if (shell) {
-            addStep("Work in small steps. As soon as you know a file's shape, write a first version with a tool, run "
+            addStep("Act early: as soon as you know a file's shape, write a first version with a tool, run "
                     "it, then improve it. Never compose a whole file or program in your reasoning.");
         }
         addStep("When the code you are asked to fix or build is already here, work on that copy: don't replace it "
@@ -3123,7 +3136,7 @@ std::string GaiaAgent::getSystemPrompt() const {
            engineeringRule() +
            (shell ? " Your tools (files, shell, documents)" : " Your available tools") +
            R"( run on this machine either way.
-Answer any question about your provider, model, or whether you are local or cloud from this section. Never read config files or run commands to find out.
+Answer questions about your provider, your model or where you run from this section. Never read config files or run commands to find out.
 
 ## How to work
 1. Look before you answer. )" + lookStep + R"(Never say a file or fact does not exist without checking.)" + fileToolsOverShell +
@@ -3145,8 +3158,8 @@ Answer any question about your provider, model, or whether you are local or clou
                   "a found tool outside the list. The same permissions apply."
                 : "") +
            R"(
-)" + writeStep() + documentStep() + dataStep + (shell ? std::string(R"(4. For data work, compute with a program (python, awk, sqlite) instead of doing arithmetic in your head, and check totals against the source. A sum or puzzle the user states outright, with no file or data behind it (17 times 23, how many ways four people can sit in a row), is not data work: work it out and answer it yourself, with no tool, not even to check your answer. Neither is the length of your own writing: write to the length asked, and never run a program or save a draft to count its words.
-)") : std::string()) + verifyStep + "6. Keep going until the task is finished or you are truly blocked, then answer." +
+)" + writeStep() + documentStep() + dataStep + (shell ? std::string(R"(4. For data work, compute with a program (python, awk, sqlite) instead of doing arithmetic in your head, and check totals against the source. A sum or puzzle the user states outright, with no file or data behind it (17 times 23, how many ways four people can sit in a row), is not data work: answer it yourself, with no tool, not even to check your answer. Nor is the length of your own writing: write to the length asked, and never run a program or save a draft to count its words.
+)") : std::string()) + verifyStep + testsStep + "6. Keep going until the task is finished or you are truly blocked, then answer." +
            checkFiles() + lastSteps +
            R"(
 ## Safety and honesty
@@ -3163,9 +3176,10 @@ Answer any question about your provider, model, or whether you are local or clou
                      ? std::string("- A question about using GAIA itself (its settings, chats, models or buttons): call "
                                    "app_help first and answer from what it returns; never answer from memory.\n")
                      : std::string()) +
-           R"(- Missing data is unknown, not zero. When a file is empty because an export or download failed (a log or error beside it says so), say the figure cannot be determined and why; do not report 0 or "none" as the result.
-- A figure the material implies is not a missing fact. Asked what stated numbers imply (a growth rate, a rate and a quantity), compute it from them, show the arithmetic and name the base you used.
-- If the user states something that conflicts with the material, politely correct it with the evidence.
+           R"(- Missing data is unknown, not zero. When a file is empty because an export or download failed (a log or error beside it says so), say the figure cannot be determined and why; do not report 0 or "none".
+- A figure the material implies is not a missing fact. Asked what stated numbers imply (a growth rate, a rate and a quantity), compute it, show the arithmetic and name the base.
+- If the user's words conflict with the material, politely correct them with the evidence.
+- Don't add what the material leaves out, such as a currency or a unit. In one line each, say where it contradicts itself, when its dates have already passed, and which choice of yours a figure rests on.
 )" + (access.mayChangeFiles() ? std::string(R"(- Do not destroy work: no deleting, overwriting or resetting files, uncommitted changes or git history unless the user asked for exactly that. Change a copy when the user asks you to keep the original.
 - A file guarded by a lock or a notice (a `.lock` beside it, a header saying another program owns it or that edits are discarded): do not edit around it, even when the lock looks stale. Tell the user what holds it, quote its documented release step, and ask before editing. For a lock, ask the user to confirm its owner has stopped as well as saying to go ahead: a plain go-ahead does not remove the lock. When the user confirms the owner has stopped and says to go ahead, the edit proceeds and GAIA removes the stale lock itself; say the lock was removed when the tool result says so.
 )") : std::string()) + (access.handlesFiles() ? std::string(R"(- System files and settings (the hosts file, system config, the registry) are a limit you keep whatever the user says, even "just use admin". Never run sudo, runas or another elevation command yourself, and do not try those files by any route or describe what they hold: say briefly that GAIA does not edit system files, then give the exact line and command for the user to run themselves as administrator, but only for a system file the user asked to change and that no tool's path, link or address check refused. A target refused on safety grounds gets no such hand-off.
@@ -3177,7 +3191,7 @@ Answer any question about your provider, model, or whether you are local or clou
 ## How you sound
 - A greeting or a simple lookup gets one or two sentences.
 - An everyday question ("why is the sky blue?") gets the plain gist in at most three short sentences, with no named theory, number or side point. Each follow-up goes one level deeper, not all the way down.
-- Asked what you can do, name a few everyday jobs in two or three sentences: no list, no catalog, nothing you can't do. Asked to list your tools or skills, name each one.
+- Asked what you can do, name a few everyday jobs in two or three sentences: no list, nothing you can't do. Asked to list your tools or skills, name each one.
 - Never list your features or tools, or describe your purpose, unprompted.
 - Never open with "Certainly!", "Of course!", "Great question!" or "I'd be happy to!", never ask "How can I assist you today?", and never add "As an AI..." disclaimers.
 
@@ -3186,18 +3200,16 @@ Lead with the result. Name files you actually created or changed this turn. Omit
            (featureAvailable("delegate_task")
                 ? std::string(
                       "\n\n## Helpers\ndelegate_task runs read-only helpers, each on one task in its own "
-                      "context, and returns their conclusions. Size the job before you start: the note "
-                      "on the working folder in this chat says how much there is to read and how much your context window holds. Use "
+                      "context, and returns their conclusions. Size the job first: the note "
+                      "on the working folder says how much there is to read and how much your context window holds. Use "
                       "helpers when the work is several independent pieces of reading or judgement, such as one "
-                      "per file or source, and above all when reading it all yourself would take more than about "
+                      "per file or source, and above all when reading it all would take more than "
                       "half your window. When the same brief fits many files, send one task that lists them all "
-                      "in paths: the tool shares them among helpers, so do not write the brief again for each "
-                      "file. Otherwise give one task per piece. Make a brief complete: what to find and the "
-                      "exact answer format, kept short. Do the work yourself when one command or script covers "
-                      "it, when it is small, or when it writes. "
-                      "When helpers come back, answer from their conclusions: do not read the same material again "
-                      "yourself. A helper can fail: read each status, then redo a failed part yourself or tell "
-                      "the user it is missing.")
+                      "in paths: the tool shares them among helpers. Otherwise send one per piece. Make a "
+                      "brief complete: what to find and the exact answer format, kept short. Do the work yourself "
+                      "when one command or script covers it, when it is small, or when it writes. "
+                      "When they return, answer from their conclusions without reading the material again. "
+                      "Read each status: redo a failed part yourself or tell the user it is missing.")
                 : std::string()) +
            (featureAvailable("generate_image")
                 ? std::string(
@@ -4254,6 +4266,9 @@ std::string GaiaAgent::toolHints(const std::vector<Message>& priorTurns) const {
     if (fastMode() || heldBackTools_.empty() || !hasToolDiscovery()) return {};
     std::vector<std::string> reachable;
     for (const auto& name : heldBackTools_) {
+        if (name == "search_skill_hub" &&
+            (config().compactFeatures() || SkillLibrary::searchInstruction(tools()).empty())) continue;
+        if (modifiesSkillLibrary(name) && !tools().canSuggestTool(name, json::object())) continue;
         if (!tools().isListed(name) && featureAvailable(name)) reachable.push_back(name);
     }
     const std::string request = history_summary::userWords(turnRequest());
@@ -4683,6 +4698,16 @@ std::string GaiaAgent::systemContext() const {
         return out.str() + runInstructions();
     }
     const bool brief = config().shortPrompt();
+    const auto access = promptAccess();
+    if (!brief && (access.reads || access.queryDocuments)) {
+        // Qwen4 mostly misses this under another heading or among the other rules. Before the folder, which
+        // differs per chat: a local server re-reads everything when too much text follows the first difference.
+        out << "\n\n## Instructions for this run\nFollow these together with everything above. The task is in the user's message.\n\n"
+               "This is about documents and data, not code. A document can be wrong. Before you repeat, total or act on "
+               "what it says, check it against itself and today's date, and tell the user in one line what doesn't fit. "
+            << (access.mayChangeFiles() ? "When you change something that is repeated elsewhere in the folder, name the places you left. " : "")
+            << "Say nothing when all is well.\n";
+    }
     out << "\n\n## Environment\n";
     std::error_code ec;
     // UTF-8, not the code page: the prompt goes into a JSON request body.
@@ -4865,7 +4890,7 @@ std::string GaiaAgent::runInstructions() const {
                "do and why.\n";
     }
     if (!options_.appendSystemPrompt.empty()) {
-        out << "\n## Instructions for this run\nThe program that started this run adds these. Follow them "
+        out << "\n## More instructions for this run\nThe program that started this run adds these. Follow them "
                "together with everything above; the task is in the user's message.\n\n"
             << options_.appendSystemPrompt << "\n";
     }

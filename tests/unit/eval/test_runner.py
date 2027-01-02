@@ -1359,18 +1359,18 @@ class TestModelRequirements:
 
     def test_present_models_are_not_missing(self):
         from gaia.audio.lemonade_asr import DEFAULT_ASR_MODEL
-        from gaia.vlm.mixin import DEFAULT_VLM_MODEL
+        from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME
 
         scenario = {"tags": ["requires_asr", "requires_vlm"]}
-        downloaded = {DEFAULT_ASR_MODEL, DEFAULT_VLM_MODEL}
+        downloaded = {DEFAULT_ASR_MODEL, DEFAULT_MODEL_NAME}
         assert runner._missing_requirements(scenario, downloaded) == []
 
     def test_absent_model_is_named_with_its_tag(self):
-        from gaia.vlm.mixin import DEFAULT_VLM_MODEL
+        from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME
 
         missing = runner._missing_requirements({"tags": ["requires_vlm"]}, set())
         assert len(missing) == 1
-        assert DEFAULT_VLM_MODEL in missing[0]
+        assert DEFAULT_MODEL_NAME in missing[0]
         assert "requires_vlm" in missing[0]
 
     def test_a_chat_model_that_reads_images_needs_no_gemma(self):

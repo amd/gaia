@@ -72,17 +72,18 @@ const DEFAULT_CONFIG = {
 
 /**
  * Tray icon bitmaps per platform: the size the tray draws at (DIP) and each
- * scale's source asset. Windows trays are 16 DIP; Linux StatusNotifier hosts
- * scale a 32px icon down, which stays sharp where upscaling blurs; macOS
- * menu-bar extras are template images the OS tints for light and dark.
+ * scale's source asset, drawn for its size (20px is the 16px drawing, padded).
+ * Windows trays are 16 DIP; Linux StatusNotifier hosts scale a 32px icon down,
+ * which stays sharp where upscaling blurs; macOS menu-bar extras are template
+ * images the OS tints for light and dark.
  */
 const ICON_SPECS = {
   win32: {
     template: false,
     reps: [
-      { scale: 1, px: 16, file: "tray-icon.png" },
-      { scale: 1.25, px: 20, file: "tray-icon.png" },
-      { scale: 1.5, px: 24, file: "tray-icon.png" },
+      { scale: 1, px: 16, file: "tray-icon-16.png" },
+      { scale: 1.25, px: 20, file: "tray-icon-20.png" },
+      { scale: 1.5, px: 24, file: "tray-icon-24.png" },
       { scale: 2, px: 32, file: "tray-icon.png" },
     ],
   },

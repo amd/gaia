@@ -234,6 +234,11 @@ def test_add_imports_instruction_skills_and_refuses_code_without_opt_in(library)
     added = {a["name"] for a in result.added}
     assert added == {"deslop", "bro", "pdf", "noticed"}
     assert "runner" in result.failed
+    assert "scripts/" in result.failed["runner"]
+    assert "--allow-code" in result.failed["runner"]
+    assert "--allow-experimental" not in result.failed["runner"]
+    assert "ships no code" not in result.failed["runner"]
+    assert "instruction-only" not in result.failed["runner"]
     assert "skills/broken" in result.failed
     assert (library.user_root / "deslop" / "SKILL.md").is_file()
     assert not (library.user_root / "runner").exists()

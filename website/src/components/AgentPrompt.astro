@@ -2,7 +2,7 @@
 // Copyright(C) 2024-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-// One line a visitor copies into their own AI agent (Claude, ChatGPT, Cursor…)
+// One line a visitor copies into their coding agent (Claude Code, Codex…)
 // to have it read /llms.txt and the custom-agent guide, then help build a first
 // local agent. The prompt is server-rendered so it can be selected and copied
 // without JS; the script only adds the button.
@@ -27,15 +27,15 @@ const titleId = `${id}-title`;
   aria-labelledby={titleId}
   class:list={['g-card bg-g-bg2 p-[22px] sm:p-[30px] scroll-mt-[86px]', className]}
 >
-  <h3 id={titleId} class="g-h-card">Or ask your own AI agent</h3>
+  <h3 id={titleId} class="g-h-card">Start with Claude Code or Codex</h3>
   <p class="g-body mt-2 max-w-[640px]">
-    Paste this into Claude, ChatGPT, Cursor or any agent that can read a web page. It reads
+    This is the easiest way. Paste this prompt into Claude Code, Codex or another coding agent. It reads
     <a href="/llms.txt" class="prose-link">amd-gaia.ai/llms.txt</a> and the
     <a href={AGENT_GUIDE} target="_blank" rel="noopener noreferrer" class="prose-link">custom agent guide</a>,
-    then helps you build your first local agent. It asks before running anything.
+    then helps you build your first agent. The prompt tells it to ask you before running anything.
   </p>
 
-  <div class="g-cmd mt-5 flex-wrap items-start justify-between gap-3 py-3 pr-2">
+  <div class="g-cmd mt-5 flex-wrap items-start sm:flex-nowrap sm:items-center justify-between gap-3 py-3 pr-2">
     <div class="min-w-0 whitespace-normal break-words leading-[1.6]" data-agent-prompt>{AGENT_PROMPT}</div>
     <button
       type="button"
@@ -53,7 +53,7 @@ const titleId = `${id}-title`;
     </button>
   </div>
   <!-- Announces the result of the copy to screen readers; empty until pressed. -->
-  <p role="status" aria-live="polite" aria-atomic="true" data-agent-prompt-status class="mt-2 min-h-[1.25rem] text-[12.5px] text-g-faint"></p>
+  <p role="status" aria-live="polite" aria-atomic="true" data-agent-prompt-status class="mt-1 -mb-5 min-h-[1.25rem] text-[12.5px] text-g-faint"></p>
 </section>
 
 <script>

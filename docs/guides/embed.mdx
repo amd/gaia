@@ -1,6 +1,6 @@
 ---
 title: "Embed GAIA in your app"
-description: "Put the GAIA agent inside your own application. Start with gaiacpp, the native agent: an 18 to 28 MB binary that typically uses under 30 MB of memory, behind an OpenAI-compatible server, MCP or a headless command"
+description: "Put the GAIA agent inside your own application. Start with gaiacpp, the native agent: a binary of under 35 MB that typically uses under 30 MB of memory, behind an OpenAI-compatible server, MCP or a headless command"
 icon: "puzzle-piece"
 ---
 
@@ -32,14 +32,16 @@ page's decisions and commands, so you can ask it to do the integration.
 
 | | `gaiacpp` | Previous Python agent (historical baseline) |
 |---|---|---|
-| Download | 7.6 to 10.5 MB compressed; 18 MB (Windows), 22 MB (macOS), 28 MB (Linux) unpacked | 156 to 169 MB |
+| Download | About 8 to 12 MB compressed; under 35 MB unpacked on every platform | About 152 to 182 MB |
 | Peak memory on real tasks | 17 MB at the median and 47 MB at most, over 388 multi-step coding tasks | About 190 MB after its first turn, 208 MB after 40 |
-| Start-up | Under 50 ms to start and list its 38 tools | About 5 seconds before it reads its arguments |
+| Start-up | 75 ms to list tools on one Windows PC with a warm cache (median) | About 5 seconds to reject an unknown flag |
 | One task, end to end, model time left out | 0.08 s and 11 MB | 5.9 s and 218 MB |
 
 <Accordion title="How these were measured">
-  - **Download:** the GAIA v0.28.2 release files. The Python agent's sizes are
-    the binaries the npm package downloads.
+  - **Download:** the `gaiacpp` files in [v0.28.2](https://github.com/amd/gaia/releases/tag/v0.28.2)
+    and [v0.28.3-rc17](https://github.com/amd/gaia/releases/tag/v0.28.3-rc17).
+    The Python figures use the [binary sizes recorded by the v0.28.2 npm package](https://github.com/amd/gaia/blob/v0.28.2/hub/agents/gaia/npm/binaries.lock.json).
+    One MB is a million bytes.
   - **gaiacpp memory:** the `peak_rss_mb` field of `gaiacpp -p --output-format json`,
     over 388 coding tasks on Linux, a median of 36 steps each and up to 297.
     The 90th percentile was 28 MB. In CI, 200 scripted runs that include
@@ -47,9 +49,13 @@ page's decisions and commands, so you can ask it to do the integration.
     macOS and 15 MB on Linux, and a run over 128 MB, or a median over 30 MB,
     fails the build. See [C++ testing](/cpp/testing).
   - **Python agent memory:** Windows, a scripted model server, 40 turns.
-  - **Start-up:** one Windows PC, warm cache: `gaiacpp --mcp` from launch to
-    answering `tools/list`, and the Python agent from launch to rejecting an
-    unknown flag. Neither loads a model to start.
+  - **Start-up:** a Python client launched the Windows x64 build of `gaiacpp --mcp`
+    from v0.28.3-rc17, initialized the session and read the `tools/list` reply.
+    The table gives the median elapsed time from launch to that reply for ten
+    runs after one warm-up. The list depends on the build and settings.
+    An earlier warm-cache test took under 50 ms. Timings vary with the PC,
+    client and load. The older Python agent was timed from launch to rejecting
+    an unknown flag. Neither test loaded a model.
   - **One task, end to end:** `gaiacpp -p` and the Python agent's `gaiapy -p` asked
     to read a file and answer, against a scripted model server that replies at
     once, so the time and memory are the agent's own. The median of five runs

@@ -44,6 +44,12 @@ The SDK applies the system prompt once per request. `set_system_prompt()` and
 `update_config(system_prompt=...)` take effect on the next request; structured
 message calls can override it for one request without changing the stored prompt.
 
+`update_config()` takes any `AgentConfig` field. A new `base_url`, `use_claude` or
+`model` applies from the next message. Document search takes the new `model` too,
+and moves to the new `base_url` unless `enable_rag()` was given its own. An unknown
+name raises `TypeError`. A chat created with its own `llm_client` refuses a new
+`base_url` or `use_claude` with `ValueError`.
+
 Custom prompts use the native system-message channel for every provider.
 
 ### AgentResponse
@@ -351,7 +357,7 @@ print(response.text)
 
 ### AgentSession Methods
 
-- `create_session(session_id, config=None, **kwargs) -> AgentSDK` — Create new session
+- `create_session(session_id, config=None, **kwargs) -> AgentSDK` — Create new session. `kwargs` are `AgentConfig` fields, and the rest come from `AgentSession(default_config)`
 - `get_session(session_id) -> AgentSDK` — Get existing session
 - `delete_session(session_id) -> bool` — Delete session
 - `list_sessions() -> List[str]` — List all sessions

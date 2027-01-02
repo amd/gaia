@@ -30,11 +30,13 @@ on:
   pull_request:
     paths:
       - 'website/**'
+      - 'README.md'
       - 'src/gaia/apps/webui/src/styles/index.css'
       - 'src/gaia/harness_modes.json'
       - 'tui/internal/ui/theme/theme.go'
       - 'docs/spec/gaia-design-language.mdx'
       - 'docs/docs.json'
+      - 'hub/skills/*/SKILL.md'
       - 'installer/tui/artifacts.py'
       - '.github/workflows/build_tui.yml'
       - '.github/workflows/publish.yml'
@@ -44,11 +46,13 @@ on:
     branches: [main]
     paths:
       - 'website/**'
+      - 'README.md'
       - 'src/gaia/apps/webui/src/styles/index.css'
       - 'src/gaia/harness_modes.json'
       - 'tui/internal/ui/theme/theme.go'
       - 'docs/spec/gaia-design-language.mdx'
       - 'docs/docs.json'
+      - 'hub/skills/*/SKILL.md'
       - 'installer/tui/artifacts.py'
       - '.github/workflows/build_tui.yml'
       - '.github/workflows/publish.yml'

@@ -4992,18 +4992,18 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"tui",
      "Terminal UI \342\200\272 The boot sequence \342\200\272 1. Splash",
-     "The first frame is GAIA's mascot over the wordmark and tagline, while the readiness\n"
+     "The first frame is GAIA's logo over the wordmark and tagline, while the readiness\n"
          "gate spins up behind it \342\200\224 the launch never opens on a blank terminal:\n"
          "\n"
          "```\n"
-         "  [ GAIA mascot ]\n"
+         "  [ GAIA logo ]\n"
          "\n"
          "G A I A    Your local AI agent \342\200\224 by AMD\n"
          "\n"
          "  starting GAIA\342\200\246\n"
          "```\n"
          "\n"
-         "On a terminal shorter than 32 rows or narrower than about 44 columns, the mascot\n"
+         "On a terminal shorter than 28 rows or narrower than about 36 columns, the logo\n"
          "is dropped and the frame is just the wordmark and tagline on one line.",
      "",
      ""},

@@ -146,5 +146,5 @@ Verify with `dpkg-deb --ctrl-tarfile <deb> | tar -t` (only `control` and
 - **`_build_id_links none`** is passed to rpmbuild. Otherwise it emits
   `/usr/lib/.build-id/**` symlinks that serve debuginfo we do not ship and that
   collide between any two packages sharing a build ID.
-- **The icon** is generated from `src/gaia/img/gaia.png` (4096×4096) downscaled
-  to 256×256, the hicolor size the desktop entry resolves via `Icon=gaia-cli`.
+- **The icon** is written by `python util/build_logo.py` from `installer/logo/` at
+  256×256, the hicolor size the desktop entry resolves via `Icon=gaia-cli`.

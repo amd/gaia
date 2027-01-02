@@ -1589,6 +1589,13 @@ Skill SkillLibrary::loadEffective(const std::string& name, size_t* applied) cons
     return s;
 }
 
+std::string SkillLibrary::searchInstruction(const ToolRegistry& registry) {
+    if (!registry.canSuggestTool("search_skill_hub", {{"query", ""}})) return {};
+    return registry.isListed("search_skill_hub")
+               ? "call search_skill_hub"
+               : "use call_tool with name search_skill_hub and arguments {\"query\": \"...\"}";
+}
+
 void SkillLibrary::registerTools(ToolRegistry& registry) {
     registry_ = &registry;
     registry.setSkillTools([this](const std::string& name) {
@@ -1631,11 +1638,22 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
                              {"loaded", wasOpened || isLoaded(name)}});
         }
         json out = {{"status", "success"}, {"skills", items}, {"failed", failures_}, {"shadowed", shadowed_}};
+        std::string note;
+        // The Internet switch and whether someone can answer may change between turns.
+        if (const auto search = compact_ ? std::string{} : searchInstruction(*registry_); !search.empty()) {
+            note = "These are only the installed skills. If the user wants one that isn't here, or asks what else "
+                   "is available, " + search + " before answering. An empty query lists every published skill.";
+        } else if (appGuidance_) {
+            note = "This list covers installed skills only. If the user wants another one, point them to "
+                   "Settings > Abilities > Skills > Add skills in the GAIA desktop app.";
+        }
         // The instructions are a tool result, which a cleared or trimmed history no longer holds.
         if (anyOpened) {
-            out["note"] = "If a loaded skill's instructions are no longer in this conversation, call load_skill "
-                          "again before using it.";
+            note += std::string(note.empty() ? "" : " ") +
+                    "If a loaded skill's instructions are no longer in this conversation, call load_skill "
+                    "again before using it.";
         }
+        if (!note.empty()) out["note"] = note;
         return out;
     };
     registry.registerTool(std::move(list));

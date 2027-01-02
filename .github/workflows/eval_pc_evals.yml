@@ -1,0 +1,537 @@
+# Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+
+# Runs ai-pc-evals (https://github.com/amd/ai-pc-evals) for each release: the
+# release's own gaiacpp on local models, on the Strix Halo pool. A candidate runs
+# the everyday suite on the main model, a full release on every model GAIA picks
+# by itself, one PC each, once the repository variable BENCHMARKS_ON_RELEASE is
+# `true`. Started by hand, it runs that or every suite, on any
+# model, published release or commit on main. Writes one
+# benchmark-ai-pc-evals-<model>.json per model.
+#
+# The benchmark's answers are secret and this repository's logs and artifacts
+# are public. So: never a pull_request trigger, the passphrase exists only in the
+# unlock and grading steps, grading output goes to a file that is deleted, and
+# util/pc_evals_ci.py refuses to upload anything but the results file.
+#
+# The agent runs as the runner's own user here. ai-pc-evals requires a separate
+# user for published numbers, so the file says `same-user-isolation` and stays an
+# artifact; a separate-user run is attached to the release once the repository
+# variable BENCHMARK_RESULTS_PUBLIC is `true`.
+#
+# Report-only: a failed task never fails the run. A crash, an ungraded suite or a
+# time limit does. Docs: docs/reference/eval.mdx, "Release benchmarks".
+
+name: AI PC evals
+
+on:
+  # Publish Release creates the release, so its gaiacpp exists only once it ends.
+  workflow_run:
+    workflows: ['Publish Release']
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release tag, commit on main, or main. Blank = the newest release'
+        required: false
+        default: ''
+        type: string
+      set:
+        description: 'small = the 30-task everyday suite. full = every suite, about 7 hours'
+        required: false
+        default: 'small'
+        type: choice
+        options: [small, full]
+      model:
+        description: 'Lemonade model ids, comma separated, one PC each. Blank = what the release gets'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+# One at a time, and every one that waits gets its turn.
+concurrency:
+  group: eval-pc-evals
+  cancel-in-progress: false
+  queue: max
+
+env:
+  # v0.9.0. A new pin can change the tasks, the passphrase and the scores.
+  BENCH_REPO: amd/ai-pc-evals
+  BENCH_SHA: f1a83deaeb394ecad837d6badda36575e64ee28e
+  JUDGE_MODEL: claude-opus-5-5
+  RELEASE_REPO: amd/gaia
+  BINARY: gaiacpp-windows-x64.exe
+  PC_EVALS_SET: ${{ inputs.set || 'small' }}
+  PYTHONIOENCODING: utf-8
+  NO_PROXY: 'localhost,127.0.0.1'
+
+jobs:
+  # Everything that can stop the run is checked here, in minutes, before a lab
+  # machine is taken.
+  plan:
+    name: Pick the release and check the secrets
+    if: >-
+      github.repository == 'amd/gaia' &&
+      (github.event_name != 'workflow_run' || (vars.BENCHMARKS_ON_RELEASE == 'true' &&
+      github.event.workflow_run.event == 'push' &&
+      startsWith(github.event.workflow_run.head_branch, 'v')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      # A commit's gaiacpp comes from the build CI kept.
+      actions: read
+    outputs:
+      run: ${{ steps.release.outputs.run }}
+      tag: ${{ steps.release.outputs.tag }}
+      version: ${{ steps.release.outputs.version }}
+      kind: ${{ steps.release.outputs.kind }}
+      commit: ${{ steps.release.outputs.commit }}
+      models: ${{ steps.models.outputs.models }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Find the release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ github.event.workflow_run.head_branch || inputs.version }}
+          AUTOMATIC: ${{ github.event_name == 'workflow_run' }}
+        run: |
+          args=(resolve --benchmark ai-pc-evals --binary "$BINARY" --version "$VERSION")
+          if [ "$AUTOMATIC" = "true" ]; then args+=(--automatic); fi
+          python util/benchmark_release.py "${args[@]}"
+
+      - name: Pick the models
+        id: models
+        if: steps.release.outputs.run == 'true'
+        env:
+          KIND: ${{ steps.release.outputs.kind }}
+          ASKED: ${{ inputs.model }}
+        run: python util/pc_evals_ci.py models --kind "$KIND" --asked "$ASKED"
+
+      - name: Require the secrets
+        if: steps.release.outputs.run == 'true'
+        env:
+          HAS_PASSPHRASE: ${{ secrets.AI_PC_EVALS_ANSWERS_PASSPHRASE != '' }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          CLAUDE_CODE_OAUTH_TOKEN_SECONDARY: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_SECONDARY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          set -euo pipefail
+          missing=0
+          if [ "${HAS_PASSPHRASE}" != "true" ]; then
+            echo "::error::The repository secret AI_PC_EVALS_ANSWERS_PASSPHRASE is not set, so nothing could be graded. Add the ai-pc-evals answers passphrase under Settings > Secrets and variables > Actions; the benchmark's maintainers have it."
+            missing=1
+          fi
+          if [ -z "${CLAUDE_CODE_OAUTH_TOKEN}${CLAUDE_CODE_OAUTH_TOKEN_SECONDARY}${ANTHROPIC_API_KEY}" ]; then
+            echo "::error::No Claude credential for the judge. Set the repository secret CLAUDE_CODE_OAUTH_TOKEN (or ANTHROPIC_API_KEY)."
+            missing=1
+          fi
+          exit "${missing}"
+
+      - name: Get its gaiacpp
+        if: steps.release.outputs.run == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.release.outputs.tag }}
+          BUILD: ${{ steps.release.outputs.build }}
+        run: python util/benchmark_release.py download --tag "$TAG" --build "$BUILD" --binary "$BINARY" --dest release
+
+      - name: Keep it for the other jobs
+        if: steps.release.outputs.run == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: gaiacpp-under-test
+          path: release/${{ env.BINARY }}
+          if-no-files-found: error
+          overwrite: true
+
+      # Depth 1 of one commit: the repository's older history holds old answers.
+      - name: Checkout the pinned benchmark
+        if: steps.release.outputs.run == 'true'
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ env.BENCH_REPO }}
+          ref: ${{ env.BENCH_SHA }}
+          path: ai-pc-evals
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Check that the passphrase opens the answers
+        if: steps.release.outputs.run == 'true'
+        env:
+          KW_ANSWERS_PASSPHRASE: ${{ secrets.AI_PC_EVALS_ANSWERS_PASSPHRASE }}
+        run: |
+          python -m pip install --disable-pip-version-check cryptography -c ai-pc-evals/constraints.txt
+          python util/pc_evals_ci.py unlock --bench ai-pc-evals
+
+      - name: Install Claude Code CLI (the judge)
+        if: steps.release.outputs.run == 'true'
+        uses: ./.github/actions/install-claude-cli
+
+      - name: Check the judge's Claude account
+        if: steps.release.outputs.run == 'true'
+        uses: ./.github/actions/claude-credential
+        with:
+          primary-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          secondary-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_SECONDARY }}
+          model: ${{ env.JUDGE_MODEL }}
+          what: 'The AI PC evals judge'
+
+  bench:
+    name: ${{ matrix.model }} on Strix Halo
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        model: ${{ fromJSON(needs.plan.outputs.models) }}
+    runs-on: [self-hosted, Windows, devlab-dispatch, strix-halo]
+    defaults:
+      run:
+        # Windows PowerShell 5.1: keep every run body pure ASCII.
+        shell: powershell
+    # More than the sum of the step limits, or a job timeout would skip grading,
+    # the cleanup and the upload.
+    timeout-minutes: 1080
+    env:
+      PC_EVALS_MODEL: ${{ matrix.model }}
+      VENV_PY: ${{ github.workspace }}\.venv\Scripts\python.exe
+      VENV_GAIA: ${{ github.workspace }}\.venv\Scripts\gaia.exe
+      BENCH: ${{ github.workspace }}\ai-pc-evals
+      OUT: ${{ github.workspace }}\pc-evals-out
+      RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+      RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+      RELEASE_KIND: ${{ needs.plan.outputs.kind }}
+      RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      # Outside the checkout, so the agent under test never finds GAIA's own
+      # CLAUDE.md above its task folder.
+      - name: Set the work folders
+        run: |
+          $work = "$env:RUNNER_TEMP\pc-evals"
+          if (Test-Path $work) { Remove-Item -Recurse -Force $work }
+          @(
+            "WORK=$work",
+            "KW_EVAL_HOME=$work\eval-home",
+            "KW_GRADED_HOME=$work\graded",
+            "GAIACPP_EXE=$work\release\$env:BINARY",
+            "BENCH_PY=$work\venv\Scripts\python.exe"
+          ) | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # Depth 1 of one commit: the repository's older history holds old answers.
+      - name: Checkout the pinned benchmark
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ env.BENCH_REPO }}
+          ref: ${{ env.BENCH_SHA }}
+          path: ai-pc-evals
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Setup Python Environment
+        timeout-minutes: 30
+        uses: ./.github/actions/setup-venv
+        with:
+          python-version: '3.12'
+          install-package: '-e .[dev,eval]'
+
+      - name: Install the benchmark's packages
+        timeout-minutes: 20
+        run: |
+          & $env:VENV_PY -m venv "$env:WORK\venv"
+          if ($LASTEXITCODE -ne 0) { throw "Could not create the benchmark's venv." }
+          & $env:BENCH_PY -m pip install --disable-pip-version-check -r "$env:BENCH\requirements.txt" -c "$env:BENCH\constraints.txt"
+          if ($LASTEXITCODE -ne 0) { throw "Could not install ai-pc-evals' requirements; pip's error is above." }
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+
+      - name: Install Claude Code CLI (the judge)
+        timeout-minutes: 15
+        uses: ./.github/actions/install-claude-cli
+
+      - name: Get the gaiacpp under test
+        uses: actions/download-artifact@v8
+        with:
+          name: gaiacpp-under-test
+          path: ${{ runner.temp }}\pc-evals\release
+
+      - name: Start GAIA's embedded Lemonade
+        timeout-minutes: 20
+        run: |
+          $ErrorActionPreference = "Continue"
+          & $env:VENV_GAIA lemonade embedded start --timeout 180
+          if ($LASTEXITCODE -ne 0) {
+            Get-Content "$HOME\.gaia\lemonade\lemond.log" -Tail 60 -ErrorAction SilentlyContinue
+            throw "The embedded Lemonade did not start; its log is above."
+          }
+          & $env:VENV_GAIA lemonade embedded install-backend llamacpp:vulkan
+          if ($LASTEXITCODE -ne 0) { throw "Could not install llamacpp:vulkan into the embedded Lemonade." }
+          & $env:VENV_GAIA lemonade embedded status
+
+      # The pool is ephemeral, so the model is never cached.
+      - name: Download the model
+        timeout-minutes: 60
+        run: |
+          . "$HOME\.gaia\lemonade\env.ps1"
+          & $env:VENV_PY -c "import os, sys; from gaia.llm.lemonade_client import LemonadeClient; sys.exit(0 if LemonadeClient().ensure_model_downloaded(os.environ['PC_EVALS_MODEL'], timeout=3300) else 1)"
+          if ($LASTEXITCODE -ne 0) { throw "Could not download $env:PC_EVALS_MODEL into the embedded Lemonade; the error is above." }
+
+      # Loads the model too, so the first task's clock doesn't pay for it.
+      - name: Check that gaiacpp answers
+        timeout-minutes: 15
+        run: |
+          $ErrorActionPreference = "Continue"
+          . "$HOME\.gaia\lemonade\env.ps1"
+          & $env:GAIACPP_EXE -p "Reply with the word ready." -m $env:PC_EVALS_MODEL --output-format json --no-web --no-memory --no-skills
+          if ($LASTEXITCODE -ne 0) { throw "gaiacpp could not answer on $env:PC_EVALS_MODEL; its error is above." }
+          & $env:VENV_PY util/benchmark_setup.py probe --binary $env:GAIACPP_EXE --model $env:PC_EVALS_MODEL --out "$env:WORK\sampling.json"
+          if ($LASTEXITCODE -ne 0) { throw "gaiacpp's sampling settings could not be read; the reason is above." }
+
+      # No credentials in this step: the agent runs shell commands.
+      - name: Run gaiacpp on the tasks
+        id: agent
+        timeout-minutes: 610
+        env:
+          KW_GAIACODE_MAX_MINUTES: task
+        run: |
+          $ErrorActionPreference = "Continue"
+          "AGENT_STARTED=$((Get-Date).ToString('o'))" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+          . "$HOME\.gaia\lemonade\env.ps1"
+          $env:KW_LOCAL_API_KEY = $env:LEMONADE_API_KEY
+          & $env:VENV_PY util/pc_evals_ci.py run --bench $env:BENCH --python $env:BENCH_PY --work $env:WORK --minutes 600
+          if ($LASTEXITCODE -ne 0) { throw "Some suites did not run to the end; each is named above. What was recorded is still graded." }
+
+      # Before the passphrase reaches this machine: whatever this user started
+      # during the run is stopped, and grading runs from new copies.
+      - name: Stop everything the run started
+        id: stopped
+        if: always()
+        run: |
+          Get-Process gaiacpp -ErrorAction SilentlyContinue | Stop-Process -Force
+          if (Test-Path $env:VENV_GAIA) {
+            & $env:VENV_GAIA lemonade embedded stop
+            if ($LASTEXITCODE -ne 0) { Write-Host "::warning::The embedded Lemonade did not stop cleanly (exit $LASTEXITCODE)." }
+          }
+          if (-not $env:AGENT_STARTED) { exit 0 }
+          $since = [datetime]::Parse($env:AGENT_STARTED)
+          $all = Get-CimInstance Win32_Process
+          $keep = @()
+          for ($id = $PID; $id -and ($keep -notcontains $id); $id = ($all | Where-Object { $_.ProcessId -eq $id }).ParentProcessId) { $keep += $id }
+          $mine = @($all | Where-Object {
+            $_.CreationDate -ge $since -and $keep -notcontains $_.ProcessId -and $_.ParentProcessId -ne $PID -and
+            (Invoke-CimMethod -InputObject $_ -MethodName GetOwner -ErrorAction SilentlyContinue).User -eq $env:USERNAME
+          })
+          foreach ($p in $mine) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
+          Start-Sleep -Seconds 3
+          $left = @($mine | Where-Object { $q = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue; $q -and $q.ProcessName -eq [IO.Path]::GetFileNameWithoutExtension($_.Name) })
+          if ($left.Count -gt 0) { throw "Still running from the agent's turn: $(($left | ForEach-Object { $_.Name }) -join ', '). Nothing is graded beside it." }
+          exit 0
+
+      - name: Delete the copies the agent could change
+        id: wiped
+        if: ${{ !cancelled() && steps.agent.outcome != 'skipped' && steps.stopped.outcome == 'success' }}
+        run: |
+          Set-Location $env:RUNNER_TEMP
+          Get-ChildItem -Force -LiteralPath $env:GITHUB_WORKSPACE | Remove-Item -Recurse -Force -ErrorAction Stop
+          Remove-Item -Recurse -Force -LiteralPath "$env:WORK\venv" -ErrorAction Stop
+
+      - name: Checkout again
+        if: ${{ !cancelled() && steps.wiped.outcome == 'success' }}
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Checkout the pinned benchmark again
+        if: ${{ !cancelled() && steps.wiped.outcome == 'success' }}
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ env.BENCH_REPO }}
+          ref: ${{ env.BENCH_SHA }}
+          path: ai-pc-evals
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Setup Python Environment again
+        if: ${{ !cancelled() && steps.wiped.outcome == 'success' }}
+        timeout-minutes: 30
+        uses: ./.github/actions/setup-venv
+        with:
+          python-version: '3.12'
+          install-package: '-e .[dev,eval]'
+
+      - name: Install Claude Code CLI again
+        if: ${{ !cancelled() && steps.wiped.outcome == 'success' }}
+        timeout-minutes: 15
+        uses: ./.github/actions/install-claude-cli
+
+      - name: Install the benchmark's packages again
+        id: fresh
+        if: ${{ !cancelled() && steps.wiped.outcome == 'success' }}
+        timeout-minutes: 20
+        run: |
+          & $env:VENV_PY -m venv "$env:WORK\venv"
+          if ($LASTEXITCODE -ne 0) { throw "Could not create the benchmark's venv." }
+          & $env:BENCH_PY -m pip install --disable-pip-version-check -r "$env:BENCH\requirements.txt" -c "$env:BENCH\constraints.txt"
+          if ($LASTEXITCODE -ne 0) { throw "Could not install ai-pc-evals' requirements; pip's error is above." }
+
+      - name: Pick the Claude account
+        id: claude_account
+        if: ${{ !cancelled() && steps.fresh.outcome == 'success' }}
+        uses: ./.github/actions/claude-credential
+        with:
+          primary-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          secondary-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_SECONDARY }}
+          model: ${{ env.JUDGE_MODEL }}
+          what: 'The AI PC evals judge'
+          python: ${{ env.VENV_PY }}
+
+      # The only step on this machine that has the passphrase. Its output can quote
+      # answers, so it goes to a file under KW_GRADED_HOME, never to this log.
+      - name: Grade
+        if: ${{ !cancelled() && steps.claude_account.outcome == 'success' }}
+        timeout-minutes: 150
+        env:
+          KW_ANSWERS_PASSPHRASE: ${{ secrets.AI_PC_EVALS_ANSWERS_PASSPHRASE }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ steps.claude_account.outputs.account == 'secondary' && secrets.CLAUDE_CODE_OAUTH_TOKEN_SECONDARY || secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          ANTHROPIC_API_KEY: ${{ steps.claude_account.outputs.account == 'none' && secrets.ANTHROPIC_API_KEY || '' }}
+        run: |
+          $ErrorActionPreference = "Continue"
+          & $env:VENV_PY util/pc_evals_ci.py grade --bench $env:BENCH --python $env:BENCH_PY --work $env:WORK --minutes 140
+          if ($LASTEXITCODE -ne 0) { throw "Some tasks were not graded; the reason is above. The grading log is deleted because it can quote the answers." }
+
+      - name: Write the results
+        id: report
+        if: ${{ !cancelled() && steps.claude_account.outcome == 'success' }}
+        run: |
+          & $env:VENV_PY util/pc_evals_ci.py report --bench $env:BENCH --work $env:WORK --binary $env:GAIACPP_EXE --out $env:OUT
+          if ($LASTEXITCODE -ne 0) { throw "No results were written; the reason is above." }
+
+      # Before the upload, so nothing decrypted is on disk when files leave.
+      - name: Delete the graded results and anything decrypted
+        id: cleanup
+        if: always()
+        run: |
+          $ErrorActionPreference = "Continue"
+          $paths = @("$env:RUNNER_TEMP\pc-evals", $env:BENCH, "$HOME\kw-graded", "$HOME\kw-eval", "$HOME\.kw-eval")
+          $paths += @($env:TEMP, [System.IO.Path]::GetTempPath()) | Where-Object { $_ } | Select-Object -Unique |
+            ForEach-Object { Get-ChildItem -Path $_ -Filter 'kw-grade-*' -Directory -ErrorAction SilentlyContinue } |
+            ForEach-Object { $_.FullName }
+          foreach ($p in $paths) {
+            for ($i = 0; $i -lt 5 -and (Test-Path -LiteralPath $p); $i++) {
+              Remove-Item -LiteralPath $p -Recurse -Force -ErrorAction SilentlyContinue
+              if (Test-Path -LiteralPath $p) { Start-Sleep -Seconds 2 }
+            }
+          }
+          $left = @($paths | Where-Object { Test-Path -LiteralPath $_ })
+          if ($left.Count -gt 0) { throw "Could not delete $($left -join ', '). Nothing is uploaded; retire this machine before it runs another job." }
+
+      - name: Check that only the results file uploads
+        id: check
+        if: ${{ !cancelled() && steps.report.outcome == 'success' && steps.cleanup.outcome == 'success' }}
+        run: |
+          & $env:VENV_PY util/pc_evals_ci.py check $env:OUT
+          if ($LASTEXITCODE -ne 0) { throw "The upload folder holds something else; nothing is uploaded." }
+
+      - name: Upload the results
+        if: ${{ !cancelled() && steps.check.outcome == 'success' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: benchmark-ai-pc-evals-measured-${{ matrix.model }}
+          path: pc-evals-out/benchmark-ai-pc-evals-*.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 90
+
+  report:
+    name: Compare with the previous release
+    needs: [plan, bench]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      publishable: ${{ steps.isolation.outputs.publishable }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Download the results
+        uses: actions/download-artifact@v8
+        with:
+          pattern: benchmark-ai-pc-evals-measured-*
+          merge-multiple: true
+
+      - name: Compare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python util/benchmark_release.py change benchmark-ai-pc-evals-*.json
+
+      - name: Read how the agent was isolated
+        id: isolation
+        run: echo "publishable=$(jq -s 'all(.run.isolation == "separate-user")' benchmark-ai-pc-evals-*.json)" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the results
+        uses: actions/upload-artifact@v7
+        with:
+          name: benchmark-ai-pc-evals
+          path: benchmark-ai-pc-evals-*.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 90
+
+  attach:
+    name: Attach the results to the release
+    needs: report
+    if: ${{ !cancelled() && needs.report.outputs.publishable == 'true' && github.event_name == 'workflow_run' && vars.BENCHMARK_RESULTS_PUBLIC == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Download the results
+        uses: actions/download-artifact@v8
+        with:
+          name: benchmark-ai-pc-evals
+
+      - name: Attach
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python util/benchmark_release.py attach benchmark-ai-pc-evals-*.json

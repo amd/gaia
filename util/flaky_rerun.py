@@ -16,8 +16,9 @@ A failure is *flaky* when the test passed on any re-run of the same commit
 (ours, or a person's re-run attempt of the same job), *consistent* when every
 re-run failed, *infrastructure* when the job failed on runner setup, the
 network or a model server rather than a test, and *unverified* when it could
-not be re-run (a self-hosted runner, a fork pull request, too many failures in
-one job to be a flake, or the night's budget ran out).
+not be re-run (a self-hosted runner, a job on another Python than the re-run's,
+a fork pull request, too many failures in one job to be a flake, or the night's
+budget ran out).
 
 Only commits from this repository or from a pull request opened by a member or
 collaborator are re-run: the re-run executes the commit's code in a scheduled
@@ -61,6 +62,11 @@ HOSTED_RUNNERS = {
     "macos-14": "macos-latest",
     "macos-15": "macos-latest",
 }
+
+#: The Python flaky_rerun.yml sets up. A pass on it says nothing about a failure
+#: in a job named for another version, such as "Unit Tests (Linux, py3.13)".
+RERUN_PYTHON = "3.12"
+_JOB_PYTHON = re.compile(r"\bpy(3\.\d+)\b")
 
 #: More failing tests than this in one job is a real break, not a flake.
 MAX_TESTS_PER_JOB = 25
@@ -563,9 +569,12 @@ def collect(
                             run, repo, fetch, trusted_authors, pr_number, permissions
                         )
                     group_key = f"{framework}-{runner}-{sha[:12]}"
+                    python = _JOB_PYTHON.search(job["name"])
                     why_not = ""
                     if not runner:
                         why_not = "self-hosted runner: not re-run"
+                    elif python and python.group(1) != RERUN_PYTHON:
+                        why_not = f"failed on Python {python.group(1)}, re-runs use {RERUN_PYTHON}: not re-run"
                     elif not sha:
                         why_not = "merge commit not in the log: not re-run"
                     elif run["event"] == "pull_request" and not merge_commit_ok(

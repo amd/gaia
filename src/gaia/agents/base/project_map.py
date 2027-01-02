@@ -630,12 +630,30 @@ def render_project_map(
     out: List[str] = [head]
     used = count_tokens(head)
 
+    quirks_text = "\n".join(quirks)
+    shape_text = _fit("\n".join(shape), int(token_budget * _DIR_SHAPE_SHARE))
+    entries_text = "\n".join(entries)
+    index_text = "\n".join(index)
+
+    # Commands get _COMMANDS_SHARE, or whatever the other sections leave if more
+    # (reserving room for `index`), so the approval-required line is not dropped
+    # unnecessarily when the map has spare budget.
+    commands_cap = int(token_budget * _COMMANDS_SHARE)
+    if commands:
+        base_used = used
+        for text in (quirks_text, shape_text, entries_text, index_text):
+            if text:
+                base_used += count_tokens(text) + 1
+        spare = token_budget - base_used - 1
+        if spare > commands_cap:
+            commands_cap = spare
+
     optional: Sequence[str] = (
-        "\n".join(quirks),
-        _fit("\n".join(shape), int(token_budget * _DIR_SHAPE_SHARE)),
-        "\n".join(entries),
-        _fit("\n".join(commands), int(token_budget * _COMMANDS_SHARE)),
-        "\n".join(index),
+        quirks_text,
+        shape_text,
+        entries_text,
+        _fit("\n".join(commands), commands_cap),
+        index_text,
     )
     for text in optional:
         if not text:

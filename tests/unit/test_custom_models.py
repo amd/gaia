@@ -661,6 +661,69 @@ def test_a_name_lemonade_uses_for_another_model_is_refused(web, config_file):
     assert _inspect(catalog=same)["ok"]
 
 
+def test_a_checkpoint_lemonade_lists_under_another_name_is_refused(web, config_file):
+    # Matches built-ins like Gemma-4-E4B-it-GGUF whose MODELS entry omits checkpoint
+    # and whose Lemonade catalog entry uses the short quantization spelling.
+    catalog = [
+        {
+            "id": "Tiny-GGUF",
+            "checkpoint": "unsloth/Tiny-GGUF:Q4_K_M",
+            "downloaded": True,
+        }
+    ]
+    report = _inspect(catalog=catalog)
+    assert report["ok"] is False and report["checks"][-1]["id"] == "new"
+    assert "Lemonade already offers this model as Tiny-GGUF" in report["error"]
+
+    # Case-insensitive filename match against a GAIA-known model is also refused.
+    filename_catalog = [
+        {
+            "id": "Gemma-4-E4B-it-GGUF",
+            "checkpoint": "UNSLOTH/tiny-gguf:tiny-q4_k_m.gguf",
+            "downloaded": False,
+        }
+    ]
+    filename_report = _inspect(catalog=filename_catalog)
+    assert (
+        filename_report["ok"] is False
+        and filename_report["checks"][-1]["id"] == "new"
+        and "Lemonade already offers this model as Gemma-4-E4B-it-GGUF"
+        in filename_report["error"]
+    )
+
+
+def test_a_hidden_lemonade_entry_is_not_a_dead_end_refusal(web, config_file):
+    # show_all=true includes models neither downloaded nor offered by GAIA's
+    # model lists, including legacy entries kept in MODELS (e.g. Qwen3-VL-4B).
+    for listed_id in ("Hidden-Tiny-GGUF", "Qwen3-VL-4B-Instruct-GGUF"):
+        catalog = [
+            {
+                "id": listed_id,
+                "checkpoint": "unsloth/Tiny-GGUF:Q4_K_M",
+                "downloaded": False,
+            }
+        ]
+        assert _inspect(catalog=catalog)["ok"] is True
+
+
+def test_a_genuinely_new_checkpoint_still_passes_with_catalog(web, config_file):
+    catalog = [
+        {
+            "id": "Tiny-Q8_0-GGUF",
+            "checkpoint": "unsloth/Tiny-GGUF:Q8_0",
+            "downloaded": True,
+        },
+        {
+            "id": "Other-GGUF",
+            "checkpoint": "someone/Other-GGUF:Q4_K_M",
+            "downloaded": True,
+        },
+        {"id": "Empty-Checkpoint-GGUF", "checkpoint": "", "downloaded": True},
+    ]
+    report = _inspect(catalog=catalog)
+    assert report["ok"] is True
+
+
 def test_another_owners_copy_under_the_same_name_is_refused(web, config_file):
     cm.add_custom_model(_inspect())
     report = _inspect("https://huggingface.co/lmstudio-community/Tiny-GGUF")

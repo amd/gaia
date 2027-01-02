@@ -532,6 +532,18 @@ bool ToolRegistry::isListed(const std::string& name) const {
     return tool && tool->listed;
 }
 
+bool ToolRegistry::canSuggestTool(const std::string& name, const json& args) const {
+    const auto available = [this](const ToolInfo* tool, const json& input) {
+        return tool && tool->enabled && tool->policy != ToolPolicy::DENY && !isWithheld(tool->name) &&
+               (!settingsCheck_ || !settingsCheck_(*tool, input));
+    };
+    const auto* tool = findTool(name);
+    if (!available(tool, args)) return false;
+    if (tool->listed) return true;
+    const auto* caller = findTool("call_tool");
+    return caller && caller->listed && available(caller, {{"name", name}, {"arguments", args}});
+}
+
 json ToolRegistry::callHeldBackTool(const std::string& name, const json& args) {
     // A tool that is already listed needs no detour: the model can call it
     // directly, and saying so keeps one route per tool rather than two. An

@@ -13,7 +13,7 @@ import threading
 import time
 from collections import deque
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, List, Optional
 
 from gaia.chat.prompts import Prompts
@@ -181,21 +181,12 @@ class AgentSDK:
         self.log = get_logger(__name__)
         self.log.setLevel(getattr(logging, self.config.logging_level))
 
+        self._client_was_given = llm_client is not None
         if llm_client is not None:
             self.llm_client = llm_client
         else:
             # Initialize LLM client - factory auto-detects provider and validates
-            self.llm_client = create_client(
-                use_claude=self.config.use_claude,
-                model=(
-                    self.config.claude_model
-                    if self.config.use_claude
-                    else self.config.model
-                ),
-                base_url=self.config.base_url,
-                # The SDK supplies per-request prompts, including runtime overrides.
-                system_prompt=None,
-            )
+            self.llm_client = create_client(**self._client_args(self.config))
 
         # Store conversation history
         self.chat_history = deque(maxlen=self.config.max_history_length * 2)
@@ -205,8 +196,20 @@ class AgentSDK:
         # RAG support
         self.rag = None
         self.rag_enabled = False
+        self._rag_own_server = False
 
         self.log.debug("AgentSDK initialized")
+
+    @staticmethod
+    def _client_args(config: AgentConfig) -> Dict[str, Any]:
+        """What ``create_client`` needs to build the client for *config*."""
+        return {
+            "use_claude": config.use_claude,
+            "model": config.claude_model if config.use_claude else config.model,
+            "base_url": config.base_url,
+            # The SDK supplies per-request prompts, including runtime overrides.
+            "system_prompt": None,
+        }
 
     @property
     def effective_model(self) -> str:
@@ -1240,21 +1243,62 @@ class AgentSDK:
         """
         Update configuration dynamically.
 
-        Args:
-            **kwargs: Configuration parameters to update
-        """
-        # Update our config
-        for key, value in kwargs.items():
-            if hasattr(self.config, key):
-                setattr(self.config, key, value)
+        A change to the server, provider or model takes effect on the next
+        message. If one of the changes fails, nothing changes.
 
-        # Handle special cases
+        Args:
+            **kwargs: AgentConfig fields to update
+
+        Raises:
+            TypeError: A name is not an AgentConfig field.
+            ValueError: ``base_url`` or ``use_claude`` would change on a chat
+                that was given its own ``llm_client``.
+        """
+        old_base_url = self.config.base_url
+        updated = replace(self.config, **kwargs)
+        client, history = self.llm_client, self.chat_history
         if "max_history_length" in kwargs:
             # Create new deque with updated maxlen
-            old_history = list(self.chat_history)
-            new_maxlen = kwargs["max_history_length"] * 2
-            self.chat_history = deque(old_history, maxlen=new_maxlen)
+            history = deque(history, maxlen=updated.max_history_length * 2)
+        if self._client_was_given:
+            if (
+                updated.base_url != old_base_url
+                or updated.use_claude != self.config.use_claude
+            ):
+                raise ValueError(
+                    "base_url and use_claude can't be changed on a chat that was "
+                    "given its own llm_client. Create a new AgentSDK instead."
+                )
+        elif self._client_args(updated) != self._client_args(self.config):
+            client = create_client(**self._client_args(updated))
 
+        # Document search uses the chat's model, and its server unless given its own.
+        # Its chat goes first: a client that can't be built changes nothing.
+        rag_changes = {}
+        if self.rag and updated.model != self.config.model:
+            rag_changes["model"] = updated.model
+        if (
+            self.rag
+            and updated.base_url != old_base_url
+            and not self._rag_own_server
+            and self.rag.config.base_url == old_base_url
+        ):
+            rag_changes["base_url"] = updated.base_url
+        if rag_changes:
+            self.rag.chat.update_config(**rag_changes)
+            for key, value in rag_changes.items():
+                setattr(self.rag.config, key, value)
+        if "base_url" in rag_changes:
+            # Built and looked up again on the new server when next needed
+            self.rag.llm_client = self.rag.embedder = None
+            self.rag._reranking_checked = False
+
+        # Update our config
+        self.llm_client, self.chat_history = client, history
+        for key, value in kwargs.items():
+            setattr(self.config, key, value)
+
+        # Handle special cases
         if "assistant_name" in kwargs:
             # Assistant name change affects history display but not underlying storage
             # since we dynamically parse the history based on current assistant_name
@@ -1290,6 +1334,7 @@ class AgentSDK:
             )
 
         # Create RAG config matching chat config
+        own_server = rag_kwargs.get("base_url") is not None
         rag_kwargs.setdefault("base_url", self.config.base_url)
         rag_config = RAGConfig(
             model=self.config.model,
@@ -1299,6 +1344,7 @@ class AgentSDK:
         )
 
         self.rag = RAGSDK(rag_config)
+        self._rag_own_server = own_server
         self.rag_enabled = True
 
         # Index documents if provided
@@ -1343,10 +1389,14 @@ class AgentSDK:
         Returns:
             True if indexing succeeded
         """
+        return bool(self.index_document(document_path).get("success"))
+
+    def index_document(self, document_path: str) -> dict:
+        """Index one named file and return the RAG status, including failure details."""
         if not self.rag_enabled or not self.rag:
             raise ValueError("RAG not enabled. Call enable_rag() first.")
 
-        return bool(self._index_named_document(document_path).get("success"))
+        return self._index_named_document(document_path)
 
     def _index_named_document(self, document_path: str) -> dict:
         """Index a file the caller named, granting read access to that file only."""
@@ -1632,20 +1682,6 @@ class SimpleChat:
         return self._sdk.get_formatted_history()
 
 
-_SESSION_OVERRIDE_KEYS = frozenset(
-    {
-        "model",
-        "max_tokens",
-        "system_prompt",
-        "max_history_length",
-        "show_stats",
-        "logging_level",
-        "use_claude",
-        "assistant_name",
-    }
-)
-
-
 class AgentSession:
     """
     Session-based chat interface for managing multiple separate conversations.
@@ -1686,49 +1722,18 @@ class AgentSession:
         Args:
             session_id: Unique identifier for the session
             config: Optional configuration (uses default if not provided)
-            **config_kwargs: Configuration parameters to override
+            **config_kwargs: AgentConfig fields that override the default config
 
         Returns:
             AgentSDK instance for the session
         """
-        unknown = sorted(set(config_kwargs) - _SESSION_OVERRIDE_KEYS)
-        if unknown:
-            raise TypeError(
-                f"create_session() got unexpected keyword argument(s): "
-                f"{', '.join(unknown)}. Allowed: "
-                f"{', '.join(sorted(_SESSION_OVERRIDE_KEYS))}."
-            )
         if config is not None and config_kwargs:
             raise TypeError(
                 "create_session() takes either config or keyword overrides, "
                 f"not both (got config and {', '.join(sorted(config_kwargs))})."
             )
         if config is None:
-            # Create config from defaults with overrides
-            config = AgentConfig(
-                model=config_kwargs.get("model", self.default_config.model),
-                max_tokens=config_kwargs.get(
-                    "max_tokens", self.default_config.max_tokens
-                ),
-                system_prompt=config_kwargs.get(
-                    "system_prompt", self.default_config.system_prompt
-                ),
-                max_history_length=config_kwargs.get(
-                    "max_history_length", self.default_config.max_history_length
-                ),
-                show_stats=config_kwargs.get(
-                    "show_stats", self.default_config.show_stats
-                ),
-                logging_level=config_kwargs.get(
-                    "logging_level", self.default_config.logging_level
-                ),
-                use_claude=config_kwargs.get(
-                    "use_claude", self.default_config.use_claude
-                ),
-                assistant_name=config_kwargs.get(
-                    "assistant_name", self.default_config.assistant_name
-                ),
-            )
+            config = replace(self.default_config, **config_kwargs)
 
         session = AgentSDK(config)
         self.sessions[session_id] = session

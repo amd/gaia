@@ -2403,6 +2403,20 @@ def _thought_only(reply: Any) -> bool:
     return reply.get("plan") in (None, [])
 
 
+def _answer_envelope(reply: Any) -> bool:
+    """The agent's own ``thought`` + ``answer`` reply, with nothing to act on.
+
+    Any field outside the protocol makes it data the user asked for.
+    """
+    return (
+        isinstance(reply, dict)
+        and "thought" in reply
+        and reply.get("answer") is not None
+        and _PROTOCOL_KEYS.issuperset(reply)
+        and not any(reply.get(key) for key in _ACTION_KEYS)
+    )
+
+
 def _is_json(text: str) -> bool:
     if not text.startswith("{"):
         return False
@@ -9137,6 +9151,8 @@ Do NOT wrap conversational replies in JSON.
                     inner = None
                 if _thought_only(inner):
                     return {**inner, "thought_only": True}
+                if _answer_envelope(inner):
+                    return inner
             # Check for embedded tool call JSON: look for {"tool" or {"thought"
             # patterns that indicate a structured response is buried in the text
             embedded_json = self._extract_embedded_tool_call(response)

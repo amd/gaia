@@ -102,8 +102,13 @@ class KokoroTTS:
 
         return " ".join(processed_lines)  # Join with spaces instead of newlines
 
-    def generate_speech(self, text: str, stream_callback=None) -> tuple:
+    def generate_speech(
+        self, text: str, stream_callback=None, *, interrupt_event=None
+    ) -> tuple:
         """Speak *text* through Lemonade, chunked by sentence for early playback.
+
+        *stream_callback* gets each chunk. Returning False skips the rest.
+        An interrupt prevents the next request to the speech server.
 
         Returns:
             ``(audio, stats)`` — float32 samples at ``TTS_SAMPLE_RATE`` and
@@ -114,6 +119,8 @@ class KokoroTTS:
         audio_chunks = []
 
         def speak(chunk_text):
+            if interrupt_event is not None and interrupt_event.is_set():
+                return False
             audio, rate = self.client.synthesize(chunk_text, voice=self.voice_name)
             if rate != TTS_SAMPLE_RATE:
                 raise LemonadeTTSError(
@@ -122,24 +129,28 @@ class KokoroTTS:
                 )
             audio_chunks.append(audio)
             if stream_callback and callable(stream_callback):
-                stream_callback(audio)
+                return stream_callback(audio) is not False
+            return True
 
         # Sentence-sized requests keep the first audio close to the first text.
         # The dot in 5.5 or setup.py doesn't end a sentence.
         current_chunk = []
         current_length = 0
+        wanted = True
         for sentence in re.split(r"\.(?=\s|$)", text):
             sentence = sentence.strip()
             if not sentence:
                 continue
             sentence_length = len(sentence.split())
             if current_chunk and current_length + sentence_length > self.chunk_size:
-                speak(". ".join(current_chunk) + ".")
+                wanted = speak(". ".join(current_chunk) + ".")
+                if not wanted:
+                    break
                 current_chunk = []
                 current_length = 0
             current_chunk.append(sentence)
             current_length += sentence_length
-        if current_chunk:
+        if wanted and current_chunk:
             speak(". ".join(current_chunk) + ".")
 
         if audio_chunks:
@@ -192,9 +203,15 @@ class KokoroTTS:
         audio_duration = 0.0
         playback_errors = []
         stop_playback = threading.Event()
+        block = TTS_SAMPLE_RATE // 10  # 100ms
+
+        def interrupted():
+            return interrupt_event is not None and interrupt_event.is_set()
 
         def enqueue_audio(audio):
             nonlocal audio_duration
+            if interrupted():
+                return False
             audio_duration += len(audio) / TTS_SAMPLE_RATE
             try:
                 audio_buffer.put(
@@ -204,6 +221,7 @@ class KokoroTTS:
                 raise TimeoutError(
                     "Audio output stalled while buffering playback"
                 ) from error
+            return True
 
         # Initialize audio stream. Inside a try: this used to raise straight out
         # of the TTS thread, and the producer then blocked forever on a full
@@ -213,7 +231,7 @@ class KokoroTTS:
                 samplerate=TTS_SAMPLE_RATE,
                 channels=1,
                 dtype=np.float32,
-                blocksize=TTS_SAMPLE_RATE // 10,  # 100ms buffer
+                blocksize=block,
                 latency="low",
             )
             stream.start()
@@ -246,12 +264,17 @@ class KokoroTTS:
                         break
                     # Keep draining after an interrupt or device error: the
                     # synthesis side blocks on a full buffer otherwise.
-                    if not playing or (interrupt_event and interrupt_event.is_set()):
+                    if not playing or interrupted():
                         continue
                     if status_callback:
                         status_callback(True)
                     try:
-                        stream.write(np.array(audio_chunk, dtype=np.float32))
+                        samples = np.array(audio_chunk, dtype=np.float32)
+                        # In 100ms blocks, so an interrupt cuts the chunk short.
+                        for start in range(0, len(samples), block):
+                            if stop_playback.is_set() or interrupted():
+                                break
+                            stream.write(samples[start : start + block])
                     except Exception as e:
                         playback_errors.append(e)
                         playing = False
@@ -278,19 +301,19 @@ class KokoroTTS:
         try:
             while True:
                 try:
-                    if interrupt_event and interrupt_event.is_set():
+                    if interrupted():
                         break
                     chunk = text_queue.get(timeout=0.1)
 
-                    if chunk == "__END__" or (
-                        interrupt_event and interrupt_event.is_set()
-                    ):
-                        if buffer.strip():
+                    if chunk == "__END__" or interrupted():
+                        if buffer.strip() and not interrupted():
                             # Process final buffer
                             processed_text = self.preprocess_text(buffer.strip())
                             if processed_text:  # Only process if there's actual text
                                 self.generate_speech(
-                                    processed_text, stream_callback=enqueue_audio
+                                    processed_text,
+                                    stream_callback=enqueue_audio,
+                                    interrupt_event=interrupt_event,
                                 )
                         break
 
@@ -308,7 +331,9 @@ class KokoroTTS:
                             processed_text = self.preprocess_text(text_to_process)
                             if processed_text:  # Double check after preprocessing
                                 self.generate_speech(
-                                    processed_text, stream_callback=enqueue_audio
+                                    processed_text,
+                                    stream_callback=enqueue_audio,
+                                    interrupt_event=interrupt_event,
                                 )
                         buffer = sentences[-1]
 

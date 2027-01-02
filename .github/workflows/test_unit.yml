@@ -21,6 +21,7 @@
 #                  files an issue, which the next green one closes.
 #   dispatch       the full suite on all three (the release gate dispatches this
 #                  workflow on the tagged commit).
+# A run of the full suite on all three also runs it on Linux with Python 3.13.
 # A failure on any OS fails the run. "Unit Tests Result" is the one check to
 # require: it is green only when every lane passed or was meant to be skipped.
 
@@ -762,9 +763,65 @@ jobs:
           echo "  - DatabaseMixin + Agent: Full agent lifecycle with database"
           echo "  - DatabaseAgent: Auto-registered database tools"
 
-  # setup.py declares python_requires>=3.10, but every other lane runs 3.12, so
-  # 3.11-only syntax or stdlib imports (tomllib, except*, typing.Self) would
-  # ship unnoticed. Importing every module is enough to catch that, in seconds.
+  # The other unit lanes run 3.12; this one backs setup.py's 3.13 classifier.
+  # Only a run of the full suite on every OS includes it.
+  unit-tests-py313:
+    name: Unit Tests (Linux, py3.13)
+    needs: select
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    if: >-
+      !cancelled() && needs.select.result == 'success' &&
+      needs.select.outputs.platform_full == 'true'
+    env:
+      GAIA_ENFORCE_REAL_HOME_GUARD: "1"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          prune-cache: true
+
+      - name: Seed a GAIA home for the real-home guard
+        shell: bash
+        run: |
+          mkdir -p ~/.gaia/connectors
+          echo '{}' > ~/.gaia/config.json
+          echo '{"version": 1, "activations": {"ci-real-home-guard": {"sentinel": false}}}' > ~/.gaia/connectors/activations.json
+
+      - name: Install dependencies
+        run: |
+          # The Linux unit-tests job's set — see its install step for why each
+          # one is needed. A missing one skips files that Linux runs.
+          uv pip install --system pytest pytest-asyncio pytest-mock pytest-timeout pytest-xdist \
+                                  pyfakefs keyring httpx respx matplotlib "pypdfium2>=5,<6" cvss responses \
+                                  pypdf python-docx python-pptx openpyxl reportlab slack-sdk coverage
+          uv pip install --system -e ".[api]"
+          # The flagship package installs with the unit deps (#8866): tests that
+          # import it must run here, not skip wholesale or per-test.
+          uv pip install --system -e "hub/agents/gaia/python"
+          # Warm tiktoken's cl100k_base cache (see the Linux install step): the
+          # unit network guard blocks that download in-process.
+          python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')"
+
+      - name: Run unit tests (Python 3.13)
+        env:
+          GAIA_MEMORY_DISABLED: "1"
+        run: pytest tests/unit/ -n logical --dist=worksteal --timeout=180 -v --tb=short --durations=50
+
+      - name: Check no GAIA daemon outlived the tests
+        if: ${{ !cancelled() }}
+        run: python util/check_no_daemons.py
+
+  # setup.py declares python_requires>=3.10, but every other lane runs 3.12 or
+  # newer, so 3.11-only syntax or stdlib imports (tomllib, except*, typing.Self)
+  # would ship unnoticed. Importing every module is enough to catch that, in seconds.
   import-floor-py310:
     name: Import Every Module (Linux, py3.10)
     needs: select
@@ -1092,7 +1149,7 @@ jobs:
   # A lane that times out still fails here, because only the RUN is checked.
   unit-tests-result:
     name: Unit Tests Result
-    needs: [select, unit-tests, import-floor-py310, offline-integration, unit-tests-macos, unit-tests-windows]
+    needs: [select, unit-tests, unit-tests-py313, import-floor-py310, offline-integration, unit-tests-macos, unit-tests-windows]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     if: >-
@@ -1106,6 +1163,7 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
           LINUX_RUNS: ${{ needs.select.outputs.linux_triggered != 'false' }}
+          PLATFORM_FULL: ${{ needs.select.outputs.platform_full == 'true' }}
           PLATFORM_RUNS: ${{ needs.select.outputs.platform_full == 'true' || needs.select.outputs.platform_count != '0' }}
           MACOS_GATE: ${{ github.event_name != 'pull_request' || needs.select.outputs.platform_os == 'true' }}
         run: |
@@ -1116,9 +1174,10 @@ jobs:
             exit 1
           fi
           failed=0
-          for job in unit-tests import-floor-py310 offline-integration unit-tests-macos unit-tests-windows; do
+          for job in unit-tests unit-tests-py313 import-floor-py310 offline-integration unit-tests-macos unit-tests-windows; do
             result=$(jq -r --arg j "$job" '.[$j].result' <<<"$NEEDS")
             case "$job" in
+              unit-tests-py313) must_run=$PLATFORM_FULL ;;
               unit-tests-windows) must_run=$PLATFORM_RUNS ;;
               unit-tests-macos)
                 must_run=false
@@ -1190,7 +1249,7 @@ jobs:
             devops
           assignees: kovtcharov-amd
           body: |
-            The nightly full unit-test run on the head of main failed (Linux, Windows and macOS, no test selection). Pull requests and the merge queue run only the tests a change can reach, so this run is what catches a break the selection missed.
+            The nightly full unit-test run on the head of main failed (Linux, Windows and macOS, plus Linux on Python 3.13, no test selection). Pull requests and the merge queue run only the tests a change can reach, so this run is what catches a break the selection missed.
 
             **Action required:** open the run, find the failing job, and fix or revert the change that broke it. The next green nightly closes this issue; each further red one comments here.
 

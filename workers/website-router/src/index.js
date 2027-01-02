@@ -3,8 +3,8 @@
 
 // Router for amd-gaia.ai: /docs* stays on Mintlify, everything else -> the
 // Railway Astro website. Lets the Astro site own the domain root
-// (/, /hub, /_astro, …) while the existing Mintlify docs stay live at /docs.
-// A client that asks for text/markdown on / or /hub gets the Markdown copy.
+// (/, /results, /hub, /_astro, …) while the existing Mintlify docs stay live at /docs.
+// A client that asks for text/markdown on /, /results or /hub gets the Markdown copy.
 //
 // /docs is served by re-fetching the SAME zone (amd-gaia.ai). Cloudflare does
 // not let a Worker route be the target of a same-zone fetch(), so that
@@ -18,6 +18,8 @@ const DOCS_ORIGIN = "amd-gaia.ai";
 // Pages the website also builds as Markdown, for AI agents that ask for it.
 const MARKDOWN_COPIES = {
   "/": "/index.md",
+  "/results": "/results.md",
+  "/results/": "/results.md",
   "/hub": "/hub.md",
   "/hub/": "/hub.md",
 };

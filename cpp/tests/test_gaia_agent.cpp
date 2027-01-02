@@ -10364,6 +10364,55 @@ TEST(GaiaAgentTest, FirstRequestWordingAloneKeepsTheToolsAndSystemMessage) {
     }
 }
 
+TEST(GaiaAgentTest, SkillSuggestionsBesideTheMessageRespectTheCurrentChat) {
+    Workdir w;
+    testsupport::EnvGuard home("GAIA_HOME"), python("GAIA_SKILL_PYTHON"), dynamic("GAIA_DYNAMIC_TOOLS");
+    testsupport::EnvGuard fast("GAIA_FAST"), mail("GAIA_MAIL_PYTHON");
+    fast.set("0");
+    mail.clear();  // Keep optional email tools out of the four suggestions.
+    home.set(w.path.u8string());
+    python.set((w.path / "unused-interpreter").u8string());
+    dynamic.set("1");
+    for (const std::string mode : {"online", "offline", "unattended", "compact"}) {
+        SCOPED_TRACE(mode);
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer("Hi."));
+        auto cfg = cfgFor(mock, mode == "compact" ? "short" : "full");
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        cfg.featureTier = mode == "compact" ? "compact" : "full";
+        auto options = appOptions(w);
+        options.desktop = true;
+        options.internetOff = std::make_shared<std::atomic<bool>>(mode == "offline");
+        GaiaAgent agent(cfg, options);
+        agent.setUnattendedCheck([&] { return mode == "unattended"; });
+        ASSERT_TRUE(agent.tools().hasTool("search_skill_hub"));
+        agent.processQuery("Search for a skill that converts units and install it.");
+        ASSERT_FALSE(mock.receivedBodies().empty());
+        const json sent = json::parse(mock.receivedBodies().front());
+        const auto text = sent.at("messages").back().at("content").get<std::string>();
+        EXPECT_EQ(text.find("- search_skill_hub(") != std::string::npos, mode == "online") << text;
+        const bool attended = mode != "unattended";
+        const bool canInstall = attended && mode != "offline";
+        EXPECT_EQ(text.find("- install_skill(") != std::string::npos, canInstall) << text;
+        if (!attended) EXPECT_EQ(text.find("- capture_skill("), std::string::npos);
+        // The same tools should be discoverable by name. Local changes still work offline.
+        for (const std::string name : {"install_skill", "capture_skill", "remove_skill"}) {
+            SCOPED_TRACE(name);
+            const auto result = agent.toolRegistry().executeTool("search_tools", {{"query", name}});
+            ASSERT_EQ(result.value("status", ""), "success") << result.dump();
+            const auto& found = result.at("tools");
+            const bool expected = name == "install_skill" ? canInstall : attended;
+            EXPECT_EQ(std::find(found.begin(), found.end(), name) != found.end(), expected) << result.dump();
+        }
+        if (mode == "offline") {
+            const auto refused = agent.toolRegistry().executeTool("install_skill", {{"name", "unit-convert"}});
+            EXPECT_EQ(refused.value("status", ""), "error");
+            EXPECT_FALSE(refused.value("executed", true));
+            EXPECT_NE(refused.value("error", "").find("Internet access is off"), std::string::npos);
+        }
+    }
+}
+
 TEST(GaiaAgentTest, AToolNamedBesideTheMessageRunsEitherWayWithTheSameChecks) {
     Workdir w;
     testsupport::EnvGuard mode("GAIA_DYNAMIC_TOOLS");
@@ -11158,6 +11207,46 @@ TEST(GaiaAgentTest, AMissingPathDoesNotExcuseAnUnlookedFact) {
     // Naming something in a content search is not a check of whether a file of that name exists.
     EXPECT_TRUE(sentBack("I could not find `net.timeout`.", {shellCall("grep -rn net.timeout .", 1, "")}));
     EXPECT_TRUE(sentBack("`policy.md` does not exist.", {shellCall("ls policy.md", 0, "policy.md\n")}));
+}
+
+// After the folder, which differs per chat, it stops a local server reusing what it read for the last one.
+TEST(GaiaAgentTest, TheRuleToCheckADocumentComesBeforeTheFolder) {
+    for (const char* model : {"Qwen4-35B-A3B-GGUF", "Gemma-4-E4B-it-GGUF"}) {
+        Workdir w;
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer("Hi."));
+        AgentConfig c = cfgFor(mock);
+        c.modelId = model;
+        GaiaAgent agent(c, optionsFor(w));
+        agent.processQuery("Hello");
+        const std::string prompt = json::parse(mock.receivedBodies().at(0))["messages"][0]["content"];
+        const size_t rule = prompt.find("check it against itself and today's date"), folder = prompt.find("- Working folder: ");
+        ASSERT_NE(folder, std::string::npos);
+        if (std::string(model).rfind("Gemma", 0) == 0) {
+            EXPECT_EQ(rule, std::string::npos) << "small models don't gain from it";
+        } else {
+            EXPECT_LT(rule, folder);
+        }
+    }
+}
+
+// llama-server resumes about 512 tokens before the end of the last prompt. What differs per chat must start later
+// than that, or every new chat waits while the whole prompt is read again (24 s instead of 13 s on Qwen4).
+TEST(GaiaAgentTest, ANewChatInAnotherFolderSharesTheStartOfItsPrompt) {
+    std::string prompts[2];
+    for (std::string& prompt : prompts) {
+        Workdir w;
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer("Hi."));
+        AgentConfig c = cfgFor(mock);
+        c.modelId = "Qwen4-35B-A3B-GGUF";
+        GaiaAgent agent(c, optionsFor(w));
+        agent.processQuery("Hello");
+        prompt = json::parse(mock.receivedBodies().at(0))["messages"][0]["content"];
+    }
+    size_t same = 0;
+    while (same < prompts[0].size() && same < prompts[1].size() && prompts[0][same] == prompts[1][same]) ++same;
+    EXPECT_LE(prompts[0].size() - same, 1600u) << "text after the first difference:\n" << prompts[0].substr(same);
 }
 
 TEST(GaiaAgentTest, ACorrectNotThereAnswerIsAcceptedThroughTheAgent) {
@@ -16372,7 +16461,7 @@ TEST(GaiaAgentTest, RanTheTestsToConfirmTheyPassIsAClaimNotAdvice) {
 // A run nobody watches is told to write files early and to work from what is there: in
 // Terminal-Bench a model drafted whole files in its reasoning, and one fetched the upstream source
 // of the code it was asked to fix (fix-ocaml-gc).
-TEST(GaiaAgentTest, AnUnattendedRunIsToldToWorkInSmallStepsAndFromWhatIsHere) {
+TEST(GaiaAgentTest, AnUnattendedRunIsToldToActEarlyAndFromWhatIsHere) {
     Workdir w;
     for (const bool headless : {true, false}) {
         bench::MockLlmServer mock;
@@ -16382,7 +16471,10 @@ TEST(GaiaAgentTest, AnUnattendedRunIsToldToWorkInSmallStepsAndFromWhatIsHere) {
         GaiaAgent agent(cfg, optionsFor(w));
         agent.processQuery("hi");
         const std::string system = json::parse(mock.receivedBodies().at(0))["messages"][0]["content"];
-        EXPECT_EQ(system.find("Work in small steps") != std::string::npos, headless) << headless;
+        EXPECT_EQ(system.find("Act early") != std::string::npos, headless) << headless;
+        EXPECT_NE(system.find("add tests to its suite"), std::string::npos) << headless;
+        EXPECT_NE(system.find("check it against itself and today's date"), std::string::npos) << headless;
+        EXPECT_NE(system.find("name the places you left"), std::string::npos) << headless;
         EXPECT_EQ(system.find("work on that copy: don't replace it with, or copy the fix from, an upstream version") !=
                       std::string::npos,
                   headless)
