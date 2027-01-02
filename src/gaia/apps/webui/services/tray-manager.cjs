@@ -30,6 +30,18 @@ const { desktopExecArg } = require("./appimage-launcher.cjs");
 const { usableZoomLevel } = require("./window-zoom.cjs");
 const { readDaemonState } = require("./daemon-state.cjs");
 
+// What `gaia daemon stop` leaves behind when the daemon itself is gone, by exit code.
+const STOP_LEFTOVERS = {
+  1: "The background service stopped, but some of its agents may still be running.",
+  3: "The background service and its agents stopped, but GAIA's model server is still running.",
+};
+const STOP_UNCONFIRMED = "GAIA couldn't confirm that its background service, agents and model server stopped.";
+
+function showStopError(what) {
+  const log = path.join(os.homedir(), ".gaia", "electron-main.log");
+  dialog.showErrorBox("GAIA", `${what} Restarting your computer ends them. The log at ${log} says why.`);
+}
+
 // The daemon sends no events to the app, and a tray menu must be built before it opens.
 const DAEMON_POLL_MS = 10_000;
 
@@ -159,7 +171,7 @@ class TrayManager {
    * @param {object} [options]
    * @param {number} [options.backendPort=4200] - The GAIA service's port, for Free memory
    * @param {() => Electron.BrowserWindow} options.reopenWindow - Recreate a closed window (macOS keeps the app running without one)
-   * @param {() => Promise<void>} [options.stopDaemon] - `gaia daemon stop`, for Stop background agents
+   * @param {() => Promise<number|null|undefined>} [options.stopDaemon] - `gaia daemon stop`'s exit code, for Stop background agents
    */
   constructor(mainWindow, options = {}) {
     /** @type {Electron.BrowserWindow} */
@@ -543,10 +555,7 @@ class TrayManager {
       stopAgents: () => {
         this._stopAgents().catch((err) => {
           console.error("[tray] Stop background agents failed:", err);
-          dialog.showErrorBox(
-            "GAIA",
-            "GAIA couldn't stop its background agents. Run `gaia daemon stop` in a terminal to see why."
-          );
+          showStopError("GAIA couldn't stop its background service, so it and its agents may still be running.");
         });
       },
       quit: () => this._quit(),
@@ -661,15 +670,21 @@ class TrayManager {
         title: "Stop background agents?",
         message: "Stop GAIA's background agents?",
         detail:
-          "This stops the background service, its agents and GAIA's model server, for every GAIA app. Anything they are doing is cut off. While GAIA is open, it may start the service again right away.",
+          "This stops the background service, its agents and GAIA's model server, for every GAIA app. Anything they are doing is cut off, and the service's scheduled jobs don't run until it starts again. While GAIA is open, it may start the service again right away.",
         buttons: ["Stop", "Cancel"],
         defaultId: 1,
         cancelId: 1,
         noLink: true,
       });
       if (response !== 0) return;
-      await this._stopDaemon();
-      console.log("[tray] Stopped the background service and its agents");
+      const code = await this._stopDaemon();
+      if (code === 0) {
+        console.log("[tray] Stopped the background service and its agents");
+      } else {
+        // The installer carries on once the daemon is gone; the user still needs to hear what isn't.
+        console.error(`[tray] gaia daemon stop did not finish cleanly (exit ${code})`);
+        showStopError(STOP_LEFTOVERS[code] || STOP_UNCONFIRMED);
+      }
     } finally {
       this._stoppingAgents = false;
       await this._refreshDaemon();

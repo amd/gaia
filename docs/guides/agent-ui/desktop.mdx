@@ -48,7 +48,9 @@ notification is unread.
   what `gaia daemon stop` does, after asking. It stops the service, its agents
   and GAIA's model server for every GAIA app, and an open GAIA may start the
   service again right away.
-- **Quit GAIA**. It doesn't stop the background service by itself.
+- **Quit GAIA**. The background service stops by itself about 30 seconds after
+  the last GAIA app closes, unless something still uses it, such as a scheduled
+  job.
 
 While setup is on screen, **New chat** and **Settings** are greyed out with
 *finish setup first*, since Settings would change what setup is choosing, and

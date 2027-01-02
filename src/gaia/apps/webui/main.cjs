@@ -1162,7 +1162,7 @@ function initializeServices() {
     stopDaemon: async () => {
       const gaiaBin = devQa ? devQa.gaiaBin : backendInstaller.findGaiaBin();
       if (!gaiaBin) throw new Error("no gaia command to stop the daemon with");
-      await backendInstaller.stopRunningDaemon({ gaiaBin });
+      return backendInstaller.stopRunningDaemon({ gaiaBin });
     },
   });
   trayManager.create();

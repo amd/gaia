@@ -311,6 +311,13 @@ describe("the stop's exit codes", () => {
   });
 });
 
+describe("what the stop answers when no daemon is left", () => {
+  test.each([0, 1, LEMONADE_EXIT])("exit %i comes back to the caller", async (code) => {
+    const { installer } = loadInstaller("linux", { stop: { code } });
+    await expect(installer.stopRunningDaemon({ gaiaBin: "gaia" })).resolves.toBe(code);
+  });
+});
+
 describe("a stop that hangs", () => {
   test("is time-boxed to two minutes by default", () => {
     const { installer } = loadInstaller("win32");

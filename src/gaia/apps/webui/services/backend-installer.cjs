@@ -664,7 +664,8 @@ function liveDaemonPid() {
  * running, so the install doesn't trip over its open files. Throws an
  * InstallError naming the daemon only when one is still alive afterwards: a
  * stop that fails with no daemon running (a broken venv, say) must not block
- * the reinstall that repairs it.
+ * the reinstall that repairs it. Answers the stop's exit code (null when it
+ * timed out), so a caller with no install to carry on with can tell the user.
  */
 async function stopRunningDaemon({ gaiaBin = GAIA_BIN, timeoutMs = DAEMON_STOP_TIMEOUT_MS, signal } = {}) {
   // findGaiaBin() answers a bare "gaia" for one on PATH, which has no file to check here.
@@ -677,7 +678,7 @@ async function stopRunningDaemon({ gaiaBin = GAIA_BIN, timeoutMs = DAEMON_STOP_T
     // gaia prints emoji, which a Windows pipe's code page can't encode.
     env: { ...process.env, PYTHONIOENCODING: "utf-8" },
   });
-  if (result.code === 0) return;
+  if (result.code === 0) return 0;
   const output = `${result.stdout || ""}\n${result.stderr || ""}`;
   if (result.code === 2 && /invalid choice: '?daemon'?/.test(output)) {
     log("The installed GAIA predates the daemon — nothing to stop");
@@ -696,7 +697,7 @@ async function stopRunningDaemon({ gaiaBin = GAIA_BIN, timeoutMs = DAEMON_STOP_T
           "but no GAIA daemon is running — continuing"
       );
     }
-    return;
+    return result.code;
   }
   const why = result.timedOut
     ? `did not stop within ${Math.round(timeoutMs / 1000)} seconds`
