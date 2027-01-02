@@ -2984,6 +2984,19 @@ def _rows_for_model(
 _AUXILIARY_AMOUNTS = {"balance", "balances", "fee", "fees", "interest"}
 _COMPONENTS = {"tax", "taxes", "vat", "discount", "discounts", "unit", "sub"}
 _GROUP_ONLY = {"limit", "limits", "count"}
+# Some exports put totals for physical quantities beside a line's cost.
+_QUANTITY_TOTALS = frozenset(
+    (
+        "items orders units quantity qty transactions packages employees customers products "
+        "weight mass volume area length distance duration time hours minutes seconds days "
+        "miles kilometers kilometres km meters metres kg lbs pounds tons litres liters gallons"
+    ).split()
+)
+
+
+def _has_measure(words: set[str], measures: set[str]) -> bool:
+    """Match whole terms, accepting regular plurals in a column heading."""
+    return any(w in measures or w.removesuffix("s") in measures for w in words)
 
 
 def _header_words(label: str) -> set[str]:
@@ -2994,30 +3007,35 @@ def _header_words(label: str) -> set[str]:
         r"\b(customer|client|transaction|payment|invoice|reference|account|"
         r"posting|posted|booking|order|trade|purchase|settlement|effective|"
         r"sales?|net|gross|total|debit|credit|unit|grand|sub|amount|tax|vat|discount|"
-        r"trans|due|ship|shipping|delivery|issue|value|start|end)"
+        r"trans|due|open|unpaid|outstanding|remaining|line|list|ship|shipping|delivery|issue|value|start|end)"
         r"(dates?|time|amounts?|price|id|number|code|type|method|total|cost|paid|due|tax|vat|discount|"
-        r"hours|items|orders|units|quantity|qty|transactions|sales|miles)\b",
+        r"hours|items|orders|units|quantity|qty|transactions|sales|miles|pay)\b",
         r"\1 \2",
         label.replace("_", " ").casefold(),
+    )
+    # Limit currency suffixes to whole headings. A substring such as
+    # "cost" in "costume" or "net" in "internet" is not a payment.
+    label = re.sub(
+        r"\b(amount|total|price|cost)(usd|eur|gbp|jpy|cad|aud|inr|cny|chf)\b",
+        r"\1 \2",
+        label,
     )
     label = re.sub(r"\bnumber\s+(?:of\b|(?=sold\b))", "count ", label)
     # "Payment No" is a label. "Amount (no VAT)" is a payment.
     label = re.sub(r"\bno\s+(?=(?:tax(?:es)?|vat|fees?)\b)", "excluding ", label)
     words = set(re.findall(r"[^\W_]+", label))
+    if "totale" in words:
+        words.add("total")
+    if words & {"quantita", "quantità"}:
+        words.add("quantity")
+    if words & {"periode", "période", "periodo", "período", "yearmonth", "monthyear"}:
+        words.add("period")
     if (
         words & {"total", "totals"}
-        and words
-        & {
-            "hours",
-            "items",
-            "orders",
-            "units",
-            "quantity",
-            "qty",
-            "transactions",
-            "miles",
-        }
-        and not words & {"price", "amount", "cost", "value", "sales", "revenue"}
+        and words & _QUANTITY_TOTALS
+        and not _has_measure(
+            words, {"price", "amount", "cost", "value", "sales", "revenue", "charge"}
+        )
     ):
         words.add("count")
     return words
@@ -3031,7 +3049,8 @@ def _outstanding_amount(words: set[str]) -> bool:
     """An amount due can describe a whole invoice, even after a partial payment."""
     return bool(
         words & {"amount", "amounts", "total", "totals"}
-        and words & {"due", "outstanding", "previous", "prior", "remaining"}
+        and words
+        & {"due", "outstanding", "previous", "prior", "remaining", "unpaid", "open"}
         and not _component_amount(words)
         and not _balance_or_fee(words)
     )
@@ -3116,6 +3135,10 @@ def _ledger_columns(
             if label <= {"reference", "ref", "status"}:
                 dates[col] = 0 if col.casefold() == "date" else 1
             continue
+        if words == {"number"}:
+            # A bare Number can be a count. Payment Number is still an ID.
+            measures[col] = {"count"}
+            continue
         if label:
             continue
         if words & _GROUP_ONLY:
@@ -3134,7 +3157,7 @@ def _ledger_columns(
             amounts[col] = 1 if "due" in words else 3
         elif _auxiliary_amount(words):
             amounts[col] = 5
-        elif any(w in money or w.removesuffix("s") in money for w in words):
+        elif _has_measure(words, money):
             amounts[col] = 4 if _component_amount(words) else 1
         elif "posted" in words:
             dates[col] = 2
@@ -3157,13 +3180,14 @@ def _ledger_columns(
         if col not in dates:
             measures[col] = words
 
-    # In "Qty, Price, Total" the price is per item. Prefer the line amount
+    # With a quantity, price or cost can be per item. Prefer the line amount
     # for spending, trends and group rankings. A tax or running total is
     # not a line amount. Otherwise keep the original payment order.
     has_quantity = any(w & {"qty", "quantity", "units"} for w in measures.values())
+    per_item = {"price", "cost", "coste", "costo"} if has_quantity else {"price"}
     if any(
         rank == 1
-        and measures[c] & {"amount", "total"}
+        and _has_measure(measures[c], {"amount", "total"})
         and not _outstanding_amount(measures[c])
         and (has_quantity or c.casefold() in {"amount", "total"})
         for c, rank in amounts.items()
@@ -3171,8 +3195,8 @@ def _ledger_columns(
         for c, rank in amounts.items():
             if (
                 rank == 1
-                and "price" in measures[c]
-                and not measures[c] & {"amount", "total"}
+                and _has_measure(measures[c], per_item)
+                and not _has_measure(measures[c], {"amount", "total"})
             ):
                 measures[c].add("unit")
                 amounts[c] = 4

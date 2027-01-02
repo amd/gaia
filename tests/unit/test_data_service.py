@@ -952,6 +952,15 @@ def test_ledger_equivalent_payments_follow_file_order(first, second):
         ("Cantidad", "Costo"),
         ("Qty", "totalprice"),
         ("Payment ID", "coste"),
+        ("quantity", "linetotal"),
+        ("qty", "listprice"),
+        ("qty", "amountusd"),
+        ("Qty", "AMOUNTEUR"),
+        ("Quantita", "Totale"),
+        ("hours", "netpay"),
+        ("hours", "grosspay"),
+        ("qty", "lineamount"),
+        ("qty", "linecost"),
         ("Total Miles", "Cost"),
         ("Running Total", "Payment"),
         ("Total Interest", "Payment"),
@@ -982,7 +991,9 @@ def test_ledger_date_qualifier_is_not_an_identifier(date):
     assert result["trends_analysis"]["monthly"][0]["total"] == 30
 
 
-@pytest.mark.parametrize("heading", ["Count", "Total Orders", "Number of Items"])
+@pytest.mark.parametrize(
+    "heading", ["Count", "Total Orders", "Number of Items", "Number"]
+)
 def test_ledger_count_only_table_still_has_trends(heading):
     result = _analyze_text(
         f"Date;Payment ID;{heading}\n2026-02-01;810;4\n2026-03-01;811;7\n",
@@ -1006,7 +1017,20 @@ def test_split_statement_with_na_on_the_unused_side(blank):
     assert result["trends_analysis"]["monthly"][0]["total"] == 10
 
 
-@pytest.mark.parametrize("period", ["Payment Month", "Payment Period", "Payment Year"])
+@pytest.mark.parametrize(
+    "period",
+    [
+        "Payment Month",
+        "Payment Period",
+        "Payment Year",
+        "Periode",
+        "Periodo",
+        "Période",
+        "Período",
+        "yearmonth",
+        "monthyear",
+    ],
+)
 def test_payment_period_is_not_an_amount(period):
     result = _analyze_text(
         f"{period};Amount\n2026-02;30\n2026-03;50\n",
@@ -1080,11 +1104,20 @@ def test_ledger_split_uses_exact_amount_even_with_qualified_amounts(other, first
         ("Qty", "Transaction Amount"),
         ("Qty", "Amount (USD)"),
         ("Qty", "Total Amount"),
+        ("Qty", "linetotal"),
+        ("Quantità", "Totale"),
+        ("Qty", "Total Volume Cost"),
+        ("Qty", "Total Weight Charge"),
+        ("Qty", "Total Weight Charges"),
+        ("Qty", "Total Volume Costs"),
+        ("Units", "Total Distance Prices"),
+        ("Quantity", "Total Package Amounts"),
     ],
 )
-def test_ledger_ranks_shops_by_sales_instead_of_price(quantity, total):
+@pytest.mark.parametrize("unit", ["Price", "Cost"])
+def test_ledger_ranks_shops_by_sales_instead_of_price(quantity, total, unit):
     result = _analyze_text(
-        f"Date;Shop;{quantity};Price;{total}\n"
+        f"Date;Shop;{quantity};{unit};{total}\n"
         "2026-02-01;A;10;10;100\n2026-02-02;B;1;50;50\n",
         analysis_type="full",
         group_by="Shop",
@@ -1096,16 +1129,48 @@ def test_ledger_ranks_shops_by_sales_instead_of_price(quantity, total):
 
 
 @pytest.mark.parametrize(
+    "measure",
+    [
+        "Total Weight (kg)",
+        "Total Volume",
+        "Total Distance",
+        "Total Minutes",
+        "Total Duration",
+        "Total Length",
+        "Total kg",
+        "Total Packages",
+    ],
+)
+@pytest.mark.parametrize("first", [False, True])
+def test_ledger_physical_totals_do_not_replace_costs(measure, first):
+    headings, a, b = (
+        (f"{measure};Cost", "2;100", "15;10")
+        if first
+        else (f"Cost;{measure}", "100;2", "10;15")
+    )
+    result = _analyze_text(
+        f"Date;Shop;Qty;{headings}\n2026-02-01;A;10;{a}\n2026-02-02;B;1;{b}\n",
+        analysis_type="full",
+        group_by="Shop",
+    )
+    assert result["group_by_sort_column"] == "Cost"
+    assert result["top_1"]["Shop"] == "A"
+    assert result["spending_analysis"]["net"] == 110
+    assert result["trends_analysis"]["monthly"][0]["total"] == 110
+
+
+@pytest.mark.parametrize(
     "extra", ["Total Interest", "Running Total", "Amount Due", "Total Tax"]
 )
-def test_ledger_keeps_price_when_total_is_a_component(extra):
+@pytest.mark.parametrize("unit", ["Price", "Cost"])
+def test_ledger_keeps_price_when_total_is_a_component(extra, unit):
     result = _analyze_text(
-        f"Date;Shop;Qty;Price;{extra}\n"
+        f"Date;Shop;Qty;{unit};{extra}\n"
         "2026-02-01;A;10;10;100\n2026-02-02;B;1;50;50\n",
         analysis_type="full",
         group_by="Shop",
     )
-    assert result["group_by_sort_column"] == "Price"
+    assert result["group_by_sort_column"] == unit
     assert result["top_1"]["Shop"] == "B"
     assert result["spending_analysis"]["net"] == 60
 
@@ -1116,6 +1181,11 @@ def test_ledger_keeps_price_when_total_is_a_component(extra):
         "Amount Due",
         "Due Amount",
         "Amount Outstanding",
+        "Unpaid Amount",
+        "Open Amount",
+        "Amount Open",
+        "unpaidamount",
+        "openamount",
         "Prior Amount",
         "Remaining Amount",
         "Previous Amount",
