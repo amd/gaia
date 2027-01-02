@@ -12,7 +12,7 @@ description: "One agent for every GAIA app, Send feedback, better document readi
 - GAIA reads past the start of long web pages and doesn't repeat an order it already placed.
 - A crash of the local model server no longer costs you the message or the reply so far.
 - Deleting a memory, goal or message can be undone.
-- 17 contributors merged 441 PRs and closed 202 issues since v0.28.2.
+- 17 contributors merged 446 PRs and closed 205 issues since v0.28.2.
 
 ## Breaking Changes
 
@@ -158,11 +158,12 @@ description: "One agent for every GAIA app, Send feedback, better document readi
 - **GAIA tells you when a document contradicts itself** — or when a deadline in it has already passed; on a model larger than Gemma 4 E4B. (PR [#12207](https://github.com/amd/gaia/pull/12207))
 - **GAIA adds tests when it changes code in a project that has them** — unless you tell it what to change; on a model larger than Gemma 4 E4B. (PR [#12207](https://github.com/amd/gaia/pull/12207))
 - **Shell commands start faster on Windows** (PR [#12207](https://github.com/amd/gaia/pull/12207))
-- **The data analysis tool gets totals right in files with decimal commas** — `1.234,50` used to be added as 1.2345, and `10.02.2026` is now February, not October. (PRs [#12284](https://github.com/amd/gaia/pull/12284), [#12289](https://github.com/amd/gaia/pull/12289), [#12291](https://github.com/amd/gaia/pull/12291))
+- **CSV files with decimal commas get the right totals** — the data analysis tool used to add `1.234,50` as 1.2345 and read `10.02.2026` as October, not February. (PRs [#12284](https://github.com/amd/gaia/pull/12284), [#12289](https://github.com/amd/gaia/pull/12289), [#12291](https://github.com/amd/gaia/pull/12291), [#12310](https://github.com/amd/gaia/pull/12310))
 - **Enter keeps working after it stops a spoken reply in `gaia talk`** — and the sound stops sooner. (PRs [#12275](https://github.com/amd/gaia/pull/12275), [#12281](https://github.com/amd/gaia/pull/12281))
 - **Telegram says why it couldn't read a photo or document** — and what to do next, instead of answering without having read it. (PRs [#12273](https://github.com/amd/gaia/pull/12273), [#12283](https://github.com/amd/gaia/pull/12283))
-- **The data analysis tool keeps values on separate lines of a CSV cell apart** — `10` and `20` on separate lines used to count as 1020. (PR [#12294](https://github.com/amd/gaia/pull/12294))
-- **"Don't save my phone number" keeps that detail out of memory** — so does "never remember …". (PR [#12227](https://github.com/amd/gaia/pull/12227))
+- **The data analysis tool keeps values on separate lines of a CSV cell apart** — `10` and `20` on separate lines used to count as 1020; such a cell is now left out of the total. (PR [#12294](https://github.com/amd/gaia/pull/12294))
+- **The data analysis tool leaves payment IDs out of spending totals** — it also combines separate debit and credit columns. (PR [#12292](https://github.com/amd/gaia/pull/12292))
+- **"Don't save my phone number" keeps that detail out of memory** — so does "never remember …", and "don't save my home phone 555-2222 please" no longer blocks your work phone. (PRs [#12227](https://github.com/amd/gaia/pull/12227), [#12308](https://github.com/amd/gaia/pull/12308))
 - **The hardware advisor example reads GPU memory correctly on Windows** — and its guide sets up only what the example needs. (PRs [#12287](https://github.com/amd/gaia/pull/12287), [#12286](https://github.com/amd/gaia/pull/12286))
 
 ## Contributors
@@ -188,6 +189,6 @@ Thanks to the community members who contributed to this release:
 
 ## Full Changelog
 
-**442 commits** since v0.28.2. The PR links above are the changelog.
+**447 commits** since v0.28.2. The PR links above are the changelog.
 
 Full Changelog: [v0.28.2...v0.28.3](https://github.com/amd/gaia/compare/v0.28.2...v0.28.3)
