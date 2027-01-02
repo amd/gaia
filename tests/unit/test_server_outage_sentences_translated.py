@@ -28,11 +28,18 @@ from gaia.ui.sidecar.relay import ENGINE_START_FAILED_MESSAGE, SERVER_DOWN_MESSA
 WEBUI = Path(__file__).resolve().parents[2] / "src/gaia/apps/webui/src"
 ROOT = Path(__file__).resolve().parents[2]
 
+INCOHERENT_REPLY = (
+    "The model lost coherence and its answer turned into unrelated words, so GAIA "
+    "stopped it. Send your message again, or try another model. If you asked for a "
+    "long list of words, ask for one per line."
+)
+
 SENTENCES = {
     "server.engineStartFailed": ENGINE_START_FAILED_MESSAGE,
     "server.serverDown": SERVER_DOWN_MESSAGE,
     "server.serverDownHint": APP_SERVER_DOWN_HINT,
     "server.otherServerDownHint": APP_OTHER_SERVER_DOWN_HINT,
+    "server.incoherent": INCOHERENT_REPLY,
 }
 
 REPLY_KEYS = [
@@ -248,3 +255,9 @@ def test_cut_off_reply_sentences_match_the_native_wording():
     assert f'kReplyProviderFailed = "{failed}";' in native_source
     assert _en_template("server.cut.cloud") == "The cloud provider" + closed
     assert '"The cloud provider"' in native_source
+
+
+def test_incoherent_reply_sentence_matches_the_native_wording():
+    native_source = (ROOT / "cpp/src/agent.cpp").read_text(encoding="utf-8")
+    joined = re.sub(r'"\s+"', "", native_source)
+    assert f'std::runtime_error("{INCOHERENT_REPLY}")' in joined

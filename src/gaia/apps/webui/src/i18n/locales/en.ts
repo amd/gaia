@@ -4537,6 +4537,7 @@ export const enMessages = {
     'server.serverDown': "The model server isn't answering, so GAIA couldn't reply.",
     'server.serverDownHint': 'Send your message again and GAIA will start its model server. If it keeps happening, close GAIA and open it again.',
     'server.otherServerDownHint': "GAIA doesn't run this model server, so it can't start it. Start it the way you usually do, then send your message again.",
+    'server.incoherent': 'The model lost coherence and its answer turned into unrelated words, so GAIA stopped it. Send your message again, or try another model. If you asked for a long list of words, ask for one per line.',
     'server.reply.subject.local': 'The local model server',
     'server.reply.subject.model': 'The model server',
     'server.reply.subject.gaiaEngine': "GAIA's AI engine",

@@ -4473,6 +4473,7 @@ const messages: Messages = {
     'server.serverDown': 'El servidor de modelos no responde, así que GAIA no pudo responder.',
     'server.serverDownHint': 'Envía tu mensaje otra vez y GAIA iniciará su servidor de modelos. Si sigue pasando, cierra GAIA y ábrelo de nuevo.',
     'server.otherServerDownHint': 'GAIA no administra este servidor de modelos, así que no puede iniciarlo. Inícialo como lo haces normalmente y luego envía tu mensaje otra vez.',
+    'server.incoherent': 'El modelo perdió la coherencia y su respuesta se convirtió en palabras sin relación, así que GAIA la detuvo. Envía tu mensaje otra vez o prueba con otro modelo. Si pediste una lista larga de palabras, pide una palabra por línea.',
     'server.reply.subject.local': 'El servidor de modelos local',
     'server.reply.subject.model': 'El servidor de modelos',
     'server.reply.subject.gaiaEngine': 'El motor de IA de GAIA',

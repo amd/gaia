@@ -4163,6 +4163,7 @@ const messages: Messages = {
     'server.serverDown': 'Der Modellserver antwortet nicht, daher konnte GAIA nicht antworten.',
     'server.serverDownHint': 'Sende deine Nachricht noch einmal, dann startet GAIA seinen Modellserver. Wenn das weiter passiert, schließe GAIA und öffne es erneut.',
     'server.otherServerDownHint': 'GAIA betreibt diesen Modellserver nicht und kann ihn daher nicht starten. Starte ihn wie gewohnt und sende deine Nachricht dann noch einmal.',
+    'server.incoherent': 'Das Modell hat den Faden verloren und seine Antwort bestand nur noch aus zusammenhanglosen Wörtern, daher hat GAIA sie gestoppt. Sende deine Nachricht noch einmal oder probiere ein anderes Modell aus. Wenn du eine lange Wortliste wolltest, bitte um ein Wort pro Zeile.',
     'server.reply.subject.local': 'Der lokale Modellserver',
     'server.reply.subject.model': 'Der Modellserver',
     'server.reply.subject.gaiaEngine': 'GAIAs KI-Engine',

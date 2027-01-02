@@ -12,6 +12,13 @@ import { failureRecordId } from './streamErrors.core';
 /** The relay names only refusals Lemonade reports inside a hosted model's stream. */
 export const PROVIDER_FAILURES: readonly string[] = ['provider_model_missing', 'provider_refused', 'provider_rate_limited'];
 
+/** The backend's note that it saved a problem report, in the app's language; null for any other text. */
+function savedReportText(t: Translate, text: string): string | null {
+    const id = failureRecordId(text);
+    return id && text === `A problem report for this was saved on this PC as ${id}; nothing was sent anywhere.`
+        ? t('chatError.savedReport', { id }) : null;
+}
+
 /** Keep any work already done and the local report after the provider's explanation. */
 export function providerFailureText(t: Translate, message: Message): string | null {
     const { failure, content, stats } = message;
@@ -23,11 +30,8 @@ export function providerFailureText(t: Translate, message: Message): string | nu
         : failure === 'provider_refused' ? 'failedTurn.providerRefused' : 'failedTurn.providerRate';
     const text = t(key, { provider, model: id.slice(dot + 1) });
     const tail = content.split('\n\n').slice(1);
-    const last = tail[tail.length - 1];
-    const record = last && failureRecordId(last);
-    if (record && last === `A problem report for this was saved on this PC as ${record}; nothing was sent anywhere.`) {
-        tail[tail.length - 1] = t('chatError.savedReport', { id: record });
-    }
+    const report = tail.length ? savedReportText(t, tail[tail.length - 1]) : null;
+    if (report) tail[tail.length - 1] = report;
     return [text, ...tail].join('\n\n');
 }
 
@@ -107,24 +111,34 @@ export function describeFailedTurn(content: string, failure?: string): FailedTur
     return { kind, raw, sections, targets };
 }
 
-/** The backend's outage sentences (`relay.py`, `surface_hints.py`), each with its key; a test pins the English. */
+/** The backend's own sentences (`relay.py`, `surface_hints.py`, `agent.cpp`), each with its key; a test pins the English. */
 export const SERVER_SENTENCES: ReadonlyArray<readonly [string, MessageKey]> = [
     ["The model server isn't answering, so GAIA can't reply yet. It normally starts again on its own, so send your message again in a moment. If it keeps happening, open Settings > Models > Setup and press Run setup again.", 'server.engineStartFailed'],
     ["The model server isn't answering, so GAIA couldn't reply.", 'server.serverDown'],
     ["Send your message again and GAIA will start its model server. If it keeps happening, close GAIA and open it again.", 'server.serverDownHint'],
     ["GAIA doesn't run this model server, so it can't start it. Start it the way you usually do, then send your message again.", 'server.otherServerDownHint'],
+    ["The model lost coherence and its answer turned into unrelated words, so GAIA stopped it. Send your message again, or try another model. If you asked for a long list of words, ask for one per line.", 'server.incoherent'],
 ];
 
-/** *text* in the app's language when it is only the backend's outage sentences or names a full disk, else as written. */
+/**
+ * *text* in the app's language when it is only the backend's own sentences or names a full disk, else as written.
+ * Paragraphs after the sentences stay as written, except the note of a saved report.
+ */
 export function serverMessageText(t: Translate, text: string): string {
     if (diskFullRef(text)) return localizeDiskFull(t, text);
     const said: string[] = [];
     let rest = text.trim();
+    let newParagraph = false;
     while (rest) {
         const hit = SERVER_SENTENCES.find(([english]) => rest.startsWith(english));
-        if (!hit) return text;
+        if (!hit) {
+            if (!newParagraph) return text;
+            return [said.join(' '), ...rest.split('\n\n').map((part) => savedReportText(t, part) ?? part)].join('\n\n');
+        }
         said.push(t(hit[1]));
-        rest = rest.slice(hit[0].length).trimStart();
+        rest = rest.slice(hit[0].length);
+        newParagraph = rest.startsWith('\n\n');
+        rest = rest.trimStart();
     }
     return said.length ? said.join(' ') : text;
 }
