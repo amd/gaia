@@ -4069,6 +4069,13 @@ TEST(MemoryStorePromptBlock, TheCurrentChatComesFirstAndRecallStaysForTheRest) {
     ASSERT_NE(past, nullptr);
     EXPECT_NE(recall->description.find("without searching"), std::string::npos);
     EXPECT_NE(past->description.find("what this chat lacks"), std::string::npos);
+    const auto* remember = reg.findTool("remember");
+    ASSERT_NE(remember, nullptr);
+    EXPECT_NE(remember->description.find("watch for"), std::string::npos);
+    EXPECT_NE(remember->description.find("every stated condition"), std::string::npos);
+    EXPECT_NE(remember->description.find("retaining every other condition"), std::string::npos);
+    EXPECT_NE(block.find("Watch phrases are durable interests"), std::string::npos);
+    EXPECT_NE(block.find("remember every condition"), std::string::npos);
     const auto result = reg.executeTool("recall", json{{"query", "project"}});
     ASSERT_EQ(result.at("count"), 1);
     EXPECT_EQ(result.at("memories").at(0).at("content"), "The project code word is heron-42");
