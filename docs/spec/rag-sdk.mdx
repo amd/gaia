@@ -64,7 +64,9 @@ class RAGConfig:
     use_llm_chunking: bool = False
 
     # VLM settings
-    vlm_model: str = "Gemma-4-E4B-it-GGUF"
+    # Default depends on the PC and settings; None: chat runs on an NPU model that reads no images.
+    # A tested model can be replaced by a loaded or downloaded one, see "Vision model" below.
+    vlm_model: Optional[str] = field(default_factory=resolve_default_vision_model)
     use_vlm: bool = True  # False: never read PDF/PPTX images, even if the VLM is installed; image files then fail to index
 
     # Optional reranking through Lemonade /rerank (off by default)
@@ -86,6 +88,17 @@ class JsonLoaderConfig:
     metadata_fields: List[str] = []         # "key: value" lines on every chunk
     document_array_path: str = ""           # dotted path to the array; "" = file is the array
 ```
+
+#### Vision model
+
+While chat runs on an NPU model, `vlm_model` defaults to that model when it reads images, else `None`. Otherwise the default is the first of these that applies:
+
+1. The saved `vision_model`.
+2. The cloud model chat runs on, when it reads images.
+3. The local model chat reopens on, then `default_model`, when GAIA has tested it for images.
+4. `Gemma-4-E4B-it-GGUF`.
+
+`vlm_model` is not always the model that reads the text. When it is one GAIA has tested for images, indexing uses a local vision model that is already loaded, or, if `vlm_model` isn't downloaded, another tested one that is. This applies even to a name you pass. The saved `vision_model` and a model GAIA hasn't tested are never replaced. See [VLMClient › Model Loading](/spec/vlm-client#model-loading).
 
 ### RAGResponse
 

@@ -17,7 +17,7 @@ icon: "eye"
 
 ## Overview
 
-VLMClient provides Vision-Language Model capabilities for extracting text from images using Lemonade server. It handles image-to-markdown conversion with explicit model loading and context manager support. Models that Lemonade explicitly reports as missing are reported before image analysis instead of being downloaded silently.
+VLMClient provides Vision-Language Model capabilities for extracting text from images using Lemonade server. It handles image-to-markdown conversion with explicit model loading and context manager support. A model that Lemonade explicitly reports as missing is never downloaded silently: GAIA reads with [another tested model that is already downloaded](#model-loading) when it may, else reports the missing one before image analysis.
 
 **Key Features:**
 - Image-to-text extraction via VLM
@@ -71,7 +71,7 @@ VLMClient provides Vision-Language Model capabilities for extracting text from i
    - Progress logging for user feedback
 
 2. **Reliability**
-   - Explicitly missing models produce actionable guidance instead of a silent download
+   - An explicitly missing model is replaced by a downloaded tested one or produces actionable guidance, never a silent download
    - Graceful error handling
    - Helpful error messages
    - Connection retry via LemonadeClient
@@ -130,15 +130,19 @@ class VLMClient:
         Args:
             vlm_model: Vision model to use for image extraction. Default: the
                 saved ``vision_model``, else ``default_model`` when it is a local
-                model tested for images, else Gemma 4 E4B.
+                model tested for images, else Gemma 4 E4B. A tested model that
+                isn't downloaded can be replaced by one that is, even when
+                passed here; see Model Loading.
             base_url: Lemonade server API URL (defaults to LEMONADE_BASE_URL env var)
             auto_load: Load the VLM on each request when needed, at the
                 context size GAIA requires for it. A model the catalog lists as
-                missing is reported before the request instead of being silently
-                downloaded; an unlisted or unreachable catalog does not block.
+                missing is replaced by a downloaded tested one or reported
+                before the request, never silently downloaded; an unlisted or
+                unreachable catalog does not block.
 
         Note:
-            - A catalog-known missing model is reported with Settings and CLI download guidance
+            - A catalog-known missing model with no replacement is reported with
+              Settings and CLI download guidance
             - base_url defaults to LEMONADE_BASE_URL, else GAIA's own Lemonade
 
         Environment Variables:
@@ -151,7 +155,8 @@ class VLMClient:
         Check if VLM model is available on Lemonade server.
 
         Returns:
-            True if model is available, False otherwise
+            True if model is available, False otherwise. Also True after
+            switching ``vlm_model`` to a downloaded tested model.
 
         Note:
             Provides helpful messages if model is not found, including
@@ -196,8 +201,8 @@ class VLMClient:
         Note:
             - The request loads the VLM at its required context size
               (when auto_load=True); a load failure raises VLMExtractionError
-              carrying the real error text. Missing catalog entries are reported
-              before this step rather than downloaded silently.
+              carrying the real error text. A model the catalog lists as missing
+              is replaced or reported before this step, never downloaded silently.
             - Uses default OCR prompt if none provided
 
         Default Prompt:
@@ -296,9 +301,23 @@ class VLMClient:
 ### Model Loading
 
 Before the first request, `extract_from_image()` reads Lemonade's catalog. When
-the catalog lists the model with `downloaded: false`, it raises
-`VLMExtractionError` naming the model and how to download it, instead of starting a
-multi-GB download inside an image tool. An unlisted model, a missing `downloaded`
+the catalog lists the model with `downloaded: false`, it never starts a multi-GB
+download inside an image tool. It does one of two things:
+
+- **Switches to a downloaded model.** If the missing model is one GAIA has tested for
+  images (`VISION_CHAT_MODELS` in `lemonade_client.py`) and another tested one is
+  downloaded, the client reads with that one, preferring one that is already loaded.
+  It never picks an NPU model as the replacement.
+  This applies even to a model you passed as `vlm_model`. The client sets
+  `vlm.vlm_model` to the new model and logs the switch at info level.
+- **Raises `VLMExtractionError`** naming the model and how to download it, when no
+  replacement is downloaded, when the missing model is the saved `vision_model`, or
+  when it isn't one GAIA has tested. Those last two are never replaced.
+
+`check_availability()` makes the same switch and returns `True`; when it can't switch, it
+returns `False`. To know which model read an image, check `vlm.vlm_model` after the call.
+
+An unlisted model, a missing `downloaded`
 field, a cloud model or an unreachable catalog doesn't block; any check that doesn't
 block is cached on the client.
 
@@ -309,8 +328,7 @@ model-slot lease, then runs the request. The catalog precheck prevents a
 catalog-known missing model from starting a download. A load failure propagates
 and is re-raised as `VLMExtractionError` with the original error text and the
 cause attached. Because every request re-checks the load, a model evicted
-mid-batch is reloaded on the next page; a model the catalog listed as missing
-at the first check gets the actionable download guidance above.
+mid-batch is reloaded on the next page.
 
 ### Image Extraction
 
