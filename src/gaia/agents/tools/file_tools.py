@@ -2739,10 +2739,11 @@ _COMMA_DECIMAL_RE = re.compile(
     r"|0+,\d+|\d*,\d{1,2}|\d*,\d{4,}|\d{4,},\d+"
 )
 #: Decimal points with Western or Indian grouping, e.g. "1,234,567" or "12,34,567".
+#: Excel's "#,##0.##" writes whole amounts with a bare point, "1,234.".
 _POINT_DECIMAL_RE = re.compile(
-    r"\d{1,3}(?:,\d{3})+\.\d+"
+    r"\d{1,3}(?:,\d{3})+\.\d*"
     r"|\d{1,3}(?:,\d{3}){2,}"
-    r"|\d{1,2}(?:,\d{2})+,\d{3}(?:\.\d+)?"
+    r"|\d{1,2}(?:,\d{2})+,\d{3}(?:\.\d*)?"
     r"|0+\.\d+|\d*\.\d{1,2}|\d*\.\d{4,}|\d{4,}\.\d+"
 )
 #: "12,5" is a decimal comma, or a slip in a column of "45,000" thousands.

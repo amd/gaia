@@ -375,6 +375,7 @@ def _analyze_text(text, **options):
         (["0,500", "000,123"], 0.62),
         (["1,234,567", "45,000"], 1279567),
         (["12,34,567", "500"], 1235067),
+        (["1,234.", "950.", "1,500.25", "12,34,567."], 1238251.25),
         # Each cell says which style it uses.
         (["1.234,50", "1,234.50"], 2469),
         # Comma thousands stay thousands beside a lone "12,5".
