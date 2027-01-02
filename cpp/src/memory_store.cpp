@@ -1740,7 +1740,8 @@ public:
 
     // The word boundaries in a filename include both an em dash and a
     // curly apostrophe. SQLite search terms keep some punctuation attached.
-    static bool containsProvider(const std::string& content, const MemoryStore::TurnProvider& provider) {
+    static bool containsProvider(const std::string& content, const MemoryStore::TurnProvider& provider,
+                                 const std::set<std::string>& roles) {
         const auto anyWord = [](const std::string& text, const auto& match) {
             size_t start = 0;
             for (size_t i = 0; i < text.size();) {
@@ -1754,27 +1755,45 @@ public:
             return start < text.size() && match(start, text.size());
         };
 
-        // Check a standalone alias on the original text. Folding can
-        // change byte offsets, and "we hope" is not "Hope Counseling".
-        if (provider.clinicAlias) {
-            const auto alias = [&](size_t start, size_t end) {
-                if (content[start] < 'A' || content[start] > 'Z' || end - start > 64) return false;
-                const auto word = detail::lowerAscii(content.substr(start, end - start));
-                return std::hash<std::string>{}(word) == provider.clinic.front();
-            };
-            if (anyWord(content, alias)) return true;
-        }
+        const auto isName = [&](size_t word) {
+            return std::find(provider.names.begin(), provider.names.end(), word) != provider.names.end();
+        };
+        // Folding changes case and can change byte offsets. Test capitalized
+        // names and short clinic aliases on the original text first.
+        const auto capitalized = [&](size_t start, size_t end) {
+            if (content[start] < 'A' || content[start] > 'Z' || end - start > 64) return false;
+            const auto word = std::hash<std::string>{}(detail::lowerAscii(content.substr(start, end - start)));
+            return isName(word) || (provider.clinicAlias && word == provider.clinic.front());
+        };
+        if (anyWord(content, capitalized)) return true;
 
         const auto text = withoutAccents(detail::searchFold(content));
         std::vector<size_t> recent;
         recent.reserve(provider.clinic.size());
+        bool title = false, firstName = false;
         const auto match = [&](size_t start, size_t end) {
             if (end - start > 64) {
+                title = firstName = false;
                 recent.clear();
                 return false;
             }
-            const auto word = std::hash<std::string>{}(text.substr(start, end - start));
-            if (std::find(provider.names.begin(), provider.names.end(), word) != provider.names.end()) return true;
+            const auto token = text.substr(start, end - start);
+            const auto word = std::hash<std::string>{}(token);
+            if (isName(word)) {
+                // "The young team" and "long-report.txt" can be ordinary
+                // text. Keep protecting titled names and full names, even
+                // in lowercase filenames. Other names remain case-insensitive.
+                static const std::set<std::string> descriptive = {
+                    "black", "blue", "bright", "brown", "gold", "gray", "green", "grey", "little",
+                    "long", "new", "red", "short", "silver", "small", "strong", "white", "young"};
+                if (title || !descriptive.count(token) || (firstName && word == provider.names.back())) return true;
+            }
+            // A lowercased contact record or filename can identify the person
+            // by role or by a name field, even without a doctor's title.
+            title = token == "dr" || token == "doctor" || roles.count(token) ||
+                    token == "name" || token == "surname" || token == "lastname" ||
+                    token == "provider" || (title && token == "is");
+            firstName = provider.names.size() == 2 && word == provider.names.front();
             if (provider.clinic.empty()) return false;
             if (recent.size() == provider.clinic.size()) recent.erase(recent.begin());
             recent.push_back(word);
@@ -1935,7 +1954,7 @@ public:
             // Check a confirmed name or clinic before using stems.
             // "Therefore William" can otherwise look like "therapist Willis".
             if (currentTool && fact.toolProvider) {
-                if (containsProvider(turn.content, *fact.toolProvider)) return true;
+                if (containsProvider(turn.content, *fact.toolProvider, fact.providers)) return true;
                 continue;
             }
             // Private memories can still contain the original quoted stems.
@@ -2015,13 +2034,14 @@ private:
         bool eitherSpelling = false;  // "mom'" and "ray'" look alike: a possessive, or the end of a quoted value
         std::optional<std::int64_t> at;  // when it was forgotten
         std::string origin;             // empty for older entries and deletions outside a chat
-        std::int64_t deletedThrough = 0;  // request id if the clock moved backwards during deletion
+        std::int64_t deletedThrough = 0;  // request id if the clock moved backwards before or during deletion
+        bool deletionChatOnly = false;
         std::int64_t deletionStart = 0;
         std::string deletionEnd;
 
         bool beforeClockChange(const ConversationTurn& turn, std::int64_t asked) const {
             if (!deletedThrough) return false;
-            if (turn.id > 0 && turn.id <= deletedThrough) return true;
+            if (turn.id > 0 && turn.id <= deletedThrough && (!deletionChatOnly || turn.sessionId == origin)) return true;
             // The paired answer has its own row. Another chat may have
             // inserted a message between the two, so match both timestamps.
             return turn.role == "assistant" && turn.sessionId == origin &&
@@ -4074,21 +4094,25 @@ private:
             "WHERE role = 'user' AND timestamp >= ? ORDER BY id");
         s.bindText(1, localIso(from - std::chrono::hours(48)));
         bool foundDeletion = false;
+        std::optional<std::int64_t> latestRequest;
+        bool newerInChat = false;
         while (s.step()) {
             const ConversationTurn turn = rowToTurn(s);
             const auto said = instantOf(s.columnText(5));
-            // A clock correction can make the request end before it began.
-            // An older "remember" then appears newer than the deletion.
-            // In that case use insertion order up to the deletion request.
-            // Never let a later request, or a different chat, reset teaching.
-            if (!foundDeletion && !fact.origin.empty() && fact.origin == turn.sessionId && said &&
-                MemoryStore::asksToForget(turn.content) && !shared(fact, comparedStems(turn.content)).empty()) {
-                if (ranForget(fact, turn, said)) {
+            // A clock correction can happen before the deletion starts or while
+            // it runs. In either case an earlier request can look like a new
+            // statement. Anchor the comparison to the matching deletion in the
+            // originating chat, including possessives kept as private stems.
+            const bool sameChat = !fact.origin.empty() && fact.origin == turn.sessionId;
+            if (!foundDeletion && sameChat && said &&
+                MemoryStore::asksToForget(turn.content) &&
+                !deletionTerms(fact, comparedStems(turn.content)).empty()) {
+                const auto ended = instantOf(turn.timestamp);
+                if (ended && *ended >= *fact.at && (*said <= *fact.at || *ended < *said)) {
                     foundDeletion = true;
-                } else if (*said > *fact.at) {
-                    const auto ended = instantOf(turn.timestamp);
-                    if (ended && *ended >= *fact.at && *ended < *said) {
-                        foundDeletion = true;
+                    const bool reversed = *ended < *said || (latestRequest && *ended < *latestRequest);
+                    if (reversed || newerInChat) {
+                        fact.deletionChatOnly = !reversed;
                         fact.deletedThrough = turn.id;
                         fact.deletionStart = *said;
                         fact.deletionEnd = turn.timestamp;
@@ -4096,11 +4120,21 @@ private:
                         fact.values.clear();
                         fact.salaryChanges.clear();
                         fact.namedAgain.clear();
+                        // An older turn in this chat cannot teach the fact while
+                        // its deletion is still running. A different chat can.
+                        // Replay the query only for this ambiguous interval.
+                        if (fact.deletionChatOnly) {
+                            s.reset();
+                            s.bindText(1, localIso(from - std::chrono::hours(48)));
+                        }
                         continue;
                     }
                 }
             }
-            if (!said || *said <= *fact.at || !mayHold(fact, turn.content)) continue;
+            if (said && (!latestRequest || *said > *latestRequest)) latestRequest = *said;
+            if (!said || *said <= *fact.at) continue;
+            if (sameChat && !foundDeletion) newerInChat = true;
+            if (fact.beforeClockChange(turn, *said) || !mayHold(fact, turn.content)) continue;
             noteStatement(fact, turn, *said);
         }
     }

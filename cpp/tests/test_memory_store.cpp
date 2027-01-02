@@ -3438,6 +3438,53 @@ TEST(ForgottenTurns, AClockCorrectionDuringDeletionCannotTeachAnEarlierFactAgain
     }
 }
 
+TEST(ForgottenTurns, AClockCorrectionBeforeDeletionCannotRestoreAnEarlierPossessive) {
+    for (const bool during : {false, true}) {
+        SCOPED_TRACE(during);
+        ForgetCase c;
+        const std::string fact = "My dog's name is Lunar.";
+        const auto old = Clock::now() + std::chrono::minutes(3);
+        c.m->storeTurn("remember", "user", "Remember that " + fact, old, old - std::chrono::seconds(1));
+        c.m->storeTurn("remember", "assistant", "I saved it.", old, old - std::chrono::seconds(1));
+        c.before("other", "assistant", "The festival sold 73184 tickets.");
+        ASSERT_TRUE(c.m->forget(c.m->remember(fact, "fact", "", "", true), "erase"));
+        const auto done = Clock::now() + std::chrono::seconds(1);
+        const auto asked = during ? old + std::chrono::seconds(1) : c.clock;
+        c.m->storeTurn("erase", "user", "Forget the fact about my dog.", done, asked);
+        c.m->storeTurn("erase", "assistant", "I forgot it.", done, asked);
+        c.after("new", "user", "My dog is luna. The name is Latin for moon.");
+        c.after("new", "assistant", "Your dog's name is Luna.");
+        for (const auto& result : {c.all(), c.find("Lunar")}) {
+            EXPECT_FALSE(has(result, "Remember that")) << result;
+        }
+        const auto all = c.all();
+        EXPECT_TRUE(has(all, "73184")) << all;
+        EXPECT_TRUE(has(all, "The name is Latin for moon.")) << all;
+        EXPECT_TRUE(has(all, "Your dog's name is Luna.")) << all;
+    }
+}
+
+TEST(ForgottenTurns, ASlowDeletionKeepsAnOverlappingRestatementInAnotherChat) {
+    for (const bool overlap : {false, true}) {
+        SCOPED_TRACE(overlap);
+        ForgetCase c;
+        const std::string fact = "My dog's name is Lunar.";
+        const auto old = Clock::now() + std::chrono::minutes(3);
+        c.m->storeTurn("erase", "user", "Remember that " + fact, old, old - std::chrono::seconds(1));
+        ASSERT_TRUE(c.m->forget(c.m->remember(fact, "fact", "", "", true), "erase"));
+        // A later question in the same chat began after a clock correction.
+        // A second chat can genuinely supply the value during the slow reply.
+        if (overlap) c.after("other", "user", fact);
+        c.m->storeTurn("erase", "user", "Forget the fact about my dog.", old + std::chrono::seconds(1), c.clock);
+        c.m->storeTurn("erase", "assistant", "I forgot it.", old + std::chrono::seconds(1), c.clock);
+        c.m->storeTurn("later", "assistant", "Your dog's name is Lunar.", old + std::chrono::seconds(3));
+        const auto all = c.all();
+        EXPECT_FALSE(has(all, "Remember that")) << all;
+        EXPECT_EQ(has(all, fact), overlap) << all;
+        EXPECT_EQ(has(all, "Your dog's name is Lunar."), overlap) << all;
+    }
+}
+
 TEST(ForgottenTurns, OnlyTheActiveRequestKeepsUnrelatedInstructionsAndAttachments) {
     for (const bool sensitive : {false, true}) {
         SCOPED_TRACE(sensitive);
@@ -3648,6 +3695,18 @@ TEST(ForgottenTurns, ADeletedProviderKeepsUnrelatedWordsInFolderNotesAndFileCont
                 for (const auto& word : keep) check(word, false);
                 for (const auto& word : hide) check(word, true);
             };
+            exercise("Young", false, {"the young team", "young-report", "a young scientist"},
+                     {"Young", "YOUNG", "Dr. Young", "dr. young", "doctor young", "dr-young",
+                      role + "-young", role + " is young", "name: young", "surname=young",
+                      json{{role, "young"}}.dump(), json{{"last_name", "young"}}.dump()});
+            exercise("Young", true, {"the young team", "young-report"},
+                     {"Young", "DR. YOUNG", "dr. young", "doctor young"});
+            exercise("Long", false, {"long-report", "a long project"}, {"Long", "dr_long", "doctor long"});
+            exercise("Green", true, {"green light", "the green field"}, {"Green", "green.md by Dr. Green"});
+            exercise("White at Hope Counseling", false, {"the white paper", "we hope to finish"},
+                     {"White", "dr white", "Hope", "hope-counseling"});
+            exercise("Sarah Brown", true, {"brown-bag", "the brown coat"}, {"sarah", "Brown", "sarah brown"});
+            exercise("Young Green", false, {"young team", "green light"}, {"Young", "Green", "young-green"});
             exercise("Willis", false, {}, {"Willis"}, ". ");
             exercise("Willis", true, {"William", "Therefore William"},
                      {"Willis", "willis", "Willis-Report", "Willis—Report", "Dr. Willis’s office"});
