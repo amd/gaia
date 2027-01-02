@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from 'vitest';
-import { isBackchannel, yesOrNo } from '../conversationRules.core';
+import { isBackchannel, spokenApproval, yesOrNo } from '../conversationRules.core';
 
 describe('yesOrNo', () => {
     it('reads a yes, a no and neither', () => {
@@ -10,6 +10,17 @@ describe('yesOrNo', () => {
         expect(yesOrNo('no, cancel that')).toBe(false);
         expect(yesOrNo('the weather')).toBeNull();
     });
+});
+
+// What is_refusal in gaia/voice/noise.py passes on without measured sound.
+describe('spokenApproval', () => {
+    it.each(['No.', 'no', 'Nope', 'No no', 'No, no.', 'Stop.', 'No, stop!', 'Cancel.', "Don't.", 'Dont', 'Do not.', "No, don't.", 'Deny', 'Never mind.', 'Nevermind'])(
+        'reads "%s" as a no at any moment',
+        (text) => {
+            expect(spokenApproval(text, false)).toBe(false);
+            expect(spokenApproval(text, true)).toBe(false);
+        },
+    );
 });
 
 describe('isBackchannel', () => {

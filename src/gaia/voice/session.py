@@ -32,6 +32,7 @@ from gaia.voice.noise import (
     is_filler,
     is_loop,
     is_noise_text,
+    is_refusal,
     tidy,
 )
 from gaia.voice.turns import Decision, TurnTaker
@@ -578,7 +579,10 @@ class VoiceSession:
             return "silence"
         if is_noise_text(text, english=self.options.english) or is_loop(text):
             return "not_words"
-        if voiced_ms < MIN_VOICED_MS:
+        # A short no can end before its sound is counted; a yes must be measured.
+        if voiced_ms < MIN_VOICED_MS and not (
+            self.expecting_answer and is_refusal(text)
+        ):
             return "not_voiced"
         if (
             is_filler(text)

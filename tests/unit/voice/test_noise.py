@@ -15,6 +15,7 @@ from gaia.voice.noise import (
     SpeechMeter,
     is_filler,
     is_noise_text,
+    is_refusal,
 )
 from gaia.voice.turns import TurnTaker
 
@@ -131,6 +132,55 @@ def test_sentences_are_not_filler(text):
     assert not is_filler(text)
 
 
+REFUSALS = [
+    "No.",
+    "no",
+    "Nope",
+    "No no",
+    "No, no.",
+    "No. No.",
+    "Stop.",
+    "No, stop!",
+    "Cancel.",
+    "Don't.",
+    "Do not.",
+    "No, don't.",
+    "Deny",
+    "Never mind.",
+]
+NOT_REFUSALS = [
+    "Yes.",
+    "Okay.",
+    "OK",
+    "Sure.",
+    "Please.",
+    "Yes, no",
+    "No, yes please.",
+    "No, okay.",
+    "No problem.",
+    "Yes or no?",
+    "No?",
+    "Don't stop.",
+    "Do not cancel.",
+    "No, go ahead.",
+    "Stop the music.",
+    "Nobody",
+    "Don\u2019t.",  # the web client does not read a curly apostrophe as a no
+    "you know",
+    "Thank you.",
+]
+
+
+@pytest.mark.parametrize("text", REFUSALS)
+def test_a_clear_short_no_is_a_refusal(text):
+    assert is_refusal(text)
+
+
+@pytest.mark.parametrize("text", NOT_REFUSALS)
+def test_anything_else_is_not_a_refusal(text):
+    assert not is_refusal(text)
+
+
 def test_voiced_sound_over_gaia_interrupts_before_the_words_arrive():
     turns = TurnTaker()
     assert turns.speech_started(speaking=True).duck is True
@@ -152,10 +202,11 @@ def frames(samples: np.ndarray):
         yield pcm.float_to_pcm16(samples[i : i + 1600])
 
 
-async def heard(fake_lemonade, transcript, samples):
+async def heard(fake_lemonade, transcript, samples, expecting=False):
     _, target = await fake_lemonade(transcript=transcript, stop_after=10)
     s, events, sink = await _session(target)
     await s.start()
+    s.expecting_answer = expecting
     for frame in frames(samples):
         await s.feed_mic(frame)
         await asyncio.sleep(0.01)  # the recognizer's events arrive as audio does
@@ -199,6 +250,28 @@ async def test_a_bare_yes_counts_when_a_question_is_open(fake_lemonade):
     await _until(lambda: any(e["type"] in ("final", "ignored") for e in events))
     await s.close()
     assert {"type": "final", "text": "Okay.", "after_speech": True} in events
+
+
+@pytest.mark.parametrize("text", ["No.", "No no", "Stop.", "Don't."])
+async def test_an_unmeasured_no_answers_an_open_question(fake_lemonade, text):
+    events, _ = await heard(fake_lemonade, text, silence(1000), expecting=True)
+    assert [e["text"] for e in events if e["type"] == "final"] == [text]
+
+
+async def test_an_unmeasured_no_is_ignored_when_nothing_was_asked(fake_lemonade):
+    events, _ = await heard(fake_lemonade, "No.", silence(1000))
+    assert {"type": "ignored", "reason": "not_voiced"} in events
+    assert not any(e["type"] == "final" for e in events)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Yes.", "Okay.", "Sure.", "Please.", "Yes, no", "No, yes please.", "you know"],
+)
+async def test_an_unmeasured_sound_is_never_any_other_answer(fake_lemonade, text):
+    events, _ = await heard(fake_lemonade, text, silence(1000), expecting=True)
+    assert {"type": "ignored", "reason": "not_voiced"} in events
+    assert not any(e["type"] == "final" for e in events)
 
 
 def test_one_sentence_over_and_over_is_noise():

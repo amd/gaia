@@ -61,6 +61,12 @@ _FILLER = frozenset(
     }
 )
 
+_NO = r"no|nope|stop|cancel|deny|never ?mind"
+#: The web client's yesOrNo must read each of these as a no. "Don't" only ends one.
+_REFUSAL = re.compile(
+    rf"(?:(?:{_NO})[\s,.!]+){{0,2}}(?:{_NO}|don'?t|do not)[\s,.!]*", re.IGNORECASE
+)
+
 
 def is_noise_text(text: str, *, english: bool = True) -> bool:
     """Whether *text* is a sound label or not words at all."""
@@ -107,6 +113,11 @@ def is_filler(text: str) -> bool:
     """Whether *text* is what a recognizer invents for a noise; alone it is no turn."""
     cleaned = re.sub(r"[^a-z' ]", "", (text or "").lower()).strip()
     return cleaned in _FILLER
+
+
+def is_refusal(text: str) -> bool:
+    """Whether *text* is one to three ways of saying no and nothing else."""
+    return _REFUSAL.fullmatch((text or "").strip()) is not None
 
 
 class SpeechMeter:
