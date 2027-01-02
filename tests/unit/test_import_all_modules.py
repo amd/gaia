@@ -70,6 +70,8 @@ out.write_text(json.dumps(failures), encoding="utf-8")
 
 
 def _is_optional_extra_missing(failure: dict) -> bool:
+    if os.environ.get("GAIA_DEPENDENCY_DRIFT_CANARY") == "1":
+        return False
     if failure["type"] != "ModuleNotFoundError" or not failure["missing"]:
         return False
     top_level = failure["missing"].split(".")[0]
