@@ -24,6 +24,7 @@
 #include <fstream>
 #include <initializer_list>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <set>
@@ -1079,7 +1080,8 @@ NumberShape numberShape(const std::string& text) {
     return shape;
 }
 
-DecimalStyle decimalStyle(const std::vector<std::vector<std::string>>& data, size_t c) {
+DecimalStyle decimalStyle(const std::vector<std::vector<std::string>>& data, size_t c,
+                          const std::vector<std::string>& footer) {
     size_t comma = 0, point = 0, thousands = 0;
     bool provenComma = false, zeroLed = false, either = false;
     for (const auto& row : data) {
@@ -1100,6 +1102,11 @@ DecimalStyle decimalStyle(const std::vector<std::vector<std::string>>& data, siz
     }
     if (comma) return DecimalStyle::Comma;
     if (point) return DecimalStyle::Point;
+    // "1.234" and "2.345" alone are ambiguous. A matching total of
+    // "3.579,00" establishes that the dots are thousands separators.
+    if (either && c < footer.size() && numberShape(amountText(footer[c])).kind == NumberShape::CommaDecimal) {
+        return DecimalStyle::Comma;
+    }
     return either ? DecimalStyle::Unclear : DecimalStyle::None;
 }
 
@@ -1143,6 +1150,32 @@ bool readNumber(const std::string& raw, bool decimalComma, double& value) {
     if (end != text.c_str() + text.size() || !std::isfinite(value)) return false;
     if (negative) value = -value;
     return true;
+}
+
+// "Suma" and "Totale" can also be shop names. Only skip a closing line if its
+// numbers agree with the preceding data in the same column and number format.
+bool matchesTotals(const std::vector<std::vector<std::string>>& data, const std::vector<std::string>& row) {
+    if (data.size() < 2) return false;
+    bool matched = false;
+    for (size_t c = 1; c < row.size(); ++c) {
+        if (detail::trimAllSpace(row[c]).empty()) continue;
+        const auto style = decimalStyle(data, c, row);
+        const bool comma = style == DecimalStyle::Comma || style == DecimalStyle::MostlyComma;
+        double total = 0, sum = 0, magnitude = 0;
+        if (!readNumber(row[c], comma, total)) return false;
+        for (const auto& record : data) {
+            double amount = 0;
+            if (c >= record.size() || !readNumber(record[c], comma, amount)) return false;
+            sum += amount;
+            magnitude += std::abs(amount);
+        }
+        // Allow for rounding during accumulation, including near zero,
+        // without ever rounding away even a cent on a large amount.
+        const double error = magnitude * std::numeric_limits<double>::epsilon() * (data.size() + 1);
+        if (!std::isfinite(sum) || std::abs(sum - total) > std::min(0.0001, error)) return false;
+        matched = true;
+    }
+    return matched;
 }
 
 /// "10.02.2026" or "3/2/2026": the day or the month comes first.
@@ -1227,7 +1260,8 @@ std::string dateNote(DateOrder order) {
 /// Totals a small model otherwise adds up wrongly: each numeric column, split by each
 /// short label column and by month.
 static std::string tableSummary(const std::vector<std::string>& names,
-                                const std::vector<std::vector<std::string>>& data) {
+                                const std::vector<std::vector<std::string>>& data,
+                                const std::vector<std::string>& footer) {
     if (data.size() < 2 || names.size() < 2 || names.size() > 12) return "";
     auto month = [](const std::string& raw, DateOrder order) -> std::string {
         const std::string v = gaia::detail::trimAllSpace(raw);
@@ -1268,7 +1302,7 @@ static std::string tableSummary(const std::vector<std::string>& names,
         const bool address = tail == "ip" || tail == "ipv4" || tail == "address" ||
                              tail == "ipaddress" || tail == "ipv4address";
         Column& col = cols[c];
-        col.style = decimalStyle(data, c);
+        col.style = decimalStyle(data, c, footer);
         col.decimalComma = col.style == DecimalStyle::Comma || col.style == DecimalStyle::MostlyComma;
         col.order = dateOrder(data, c);
         for (const auto& row : data) {
@@ -1839,6 +1873,7 @@ json FileIOTools::doFileRead(const json& args, const std::function<std::string(c
                 std::vector<std::string> found;
                 size_t dataRows = 0, blanks = 0;
                 std::vector<std::vector<std::string>> data;
+                std::vector<std::string> footer;
                 std::vector<std::map<std::string, std::set<std::string>>> spellings(names.size());
                 for (size_t i = 1; i < rows.size(); ++i) {
                     if (blank(rows[i])) {
@@ -1851,9 +1886,18 @@ json FileIOTools::doFileRead(const json& args, const std::function<std::string(c
                         continue;
                     }
                     const std::vector<std::string> row = cells(rows[i]);
-                    const std::string first = folded(row[0]);
-                    if (first == "total" || first == "totals" || first == "grand total" || first == "subtotal" ||
-                        first == "sum" || first == "summe" || first == "gesamt" || first == "gesamtsumme") {
+                    auto first = folded(row[0]);
+                    if (!first.empty() && first.back() == ':') first = folded(first.substr(0, first.size() - 1));
+                    const bool total = first == "total" || first == "totals" || first == "grand total" ||
+                                       first == "subtotal" || first == "sum" || first == "summe" ||
+                                       first == "gesamt" || first == "gesamtsumme" || first == "zwischensumme" ||
+                                       first == "total general";
+                    const bool closingTotal = (total || first == "suma" || first == "totale") &&
+                                              row.size() == names.size() &&
+                                              std::all_of(rows.begin() + i + 1, rows.end(), blank) &&
+                                              matchesTotals(data, row);
+                    if (total || closingTotal) {
+                        if (closingTotal) footer = row;
                         found.push_back("line " + line + " is a totals row, not data");
                         continue;
                     }
@@ -1897,7 +1941,7 @@ json FileIOTools::doFileRead(const json& args, const std::function<std::string(c
                     note += ". Handle these in the script (skip those lines, strip and lower-case that column), "
                             "and tell the user what you cleaned.";
                 }
-                const std::string summary = tableSummary(names, data);
+                const std::string summary = tableSummary(names, data, footer);
                 if (!summary.empty()) {
                     out["summary"] = summary;
                     note += std::string(note.empty() ? "" : " ") +

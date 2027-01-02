@@ -579,6 +579,48 @@ TEST_F(FileToolsTest, FileRead_ADecimalPointCsvIsTotalledAsBefore) {
         << summary;
 }
 
+TEST_F(FileToolsTest, FileRead_AvoidsCountingLocalizedTotalsTwice) {
+    const auto read = FileIOTools::fileRead();
+    for (const std::string label : {"Zwischensumme", "TOTAL GENERAL", "Summe :", "Total:", "Suma", "Totale"}) {
+        const auto csv = writeFile("shops.csv", "Shop;Betrag\nA;10,50\nB;20,25\n" + label + ";30,75\n\n");
+        const auto result = read.callback({{"path", csv}});
+        EXPECT_NE(result.value("summary", "").find("Betrag: total 30.75 over 2 rows"), std::string::npos)
+            << label << result;
+        EXPECT_NE(result.value("note", "").find("line 4 is a totals row"), std::string::npos) << label << result;
+    }
+
+    for (const std::string label : {"Totale", "Summe", "Total"}) {
+        const auto csv = writeFile("groups.csv", "Shop;Amount\nA;1.234\nB;2.345\n" + label + ";3.579,00\n");
+        const auto result = read.callback({{"path", csv}});
+        EXPECT_NE(result.value("summary", "").find("Amount: total 3579 over 2 rows"), std::string::npos)
+            << label << result;
+    }
+
+    const auto rounded = writeFile(
+        "rounded.csv", "Shop;Amount\nA;1000000000,10\nB;1000000000,20\nTotale;2000000000,30\n");
+    const auto large = read.callback({{"path", rounded}});
+    EXPECT_NE(large.value("summary", "").find("Amount: total 2000000000.30 over 2 rows"), std::string::npos)
+        << large;
+
+    const auto net = writeFile("net.csv",
+                               "Shop;Amount\nA;0.10\nB;0.20\nZwischensumme;0.30\nC;-0.30\nTotale;0\n");
+    const auto zero = read.callback({{"path", net}});
+    EXPECT_NE(zero.value("summary", "").find("Amount: total 0.00 over 3 rows"), std::string::npos) << zero;
+    for (const std::string body : {"A;600000000\nB;400000000\nSuma;1000000000.05\n",
+                                   "A;50000000000\nB;50000000000\nSuma;100000000001\n"}) {
+        const auto csv = writeFile("large.csv", "Shop;Amount\n" + body);
+        const auto result = read.callback({{"path", csv}});
+        EXPECT_NE(result.value("summary", "").find("over 3 rows"), std::string::npos) << body << result;
+    }
+
+    // A normal shop can share a name with a total. Check the position and all columns.
+    for (const std::string last : {"Suma;17;30\n", "Totale;3;90\n", "Suma;3;30\nC;4;40\n", "Suma Cafe;3;30\n"}) {
+        const auto csv = writeFile("other.csv", "Shop;Units;Amount\nA;1;10\nB;2;20\n" + last);
+        const auto result = read.callback({{"path", csv}});
+        EXPECT_EQ(result.value("note", "").find("is a totals row"), std::string::npos) << last << result;
+    }
+}
+
 TEST_F(FileToolsTest, FileRead_ACsvsRowsThatAreNotDataAreNamed) {
     ToolInfo tool = FileIOTools::fileRead();
     const std::string messy = writeFile(
