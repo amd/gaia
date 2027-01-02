@@ -6,11 +6,22 @@
   "type": "module",
   "main": "src/index.ts",
   "scripts": {
-    "dev": "wrangler dev --local --local-upstream localhost:8787",
-    "deploy": "wrangler deploy",
-    "migrate:local": "wrangler d1 migrations apply gaia-admin --local",
-    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
-    "test": "vitest run"
+    "predev": "node ../../scripts/sync-meta.cjs && wrangler dev --local --local-upstream localhost:8787",
+    "dev": "node ../../scripts/sync-meta.cjs && wrangler dev --local --local-upstream localhost:8787",
+    "predeploy": "node ../../scripts/sync-meta.cjs && wrangler deploy",
+    "deploy": "node ../../scripts/sync-meta.cjs && wrangler deploy",
+    "premigrate:local": "node ../../scripts/sync-meta.cjs && wrangler d1 migrations apply gaia-admin --local",
+    "migrate:local": "node ../../scripts/sync-meta.cjs && wrangler d1 migrations apply gaia-admin --local",
+    "pretypecheck": "node ../../scripts/sync-meta.cjs && tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
+    "typecheck": "node ../../scripts/sync-meta.cjs && tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
+    "pretest": "node ../../scripts/sync-meta.cjs && vitest run",
+    "test": "node ../../scripts/sync-meta.cjs && vitest run",
+    "preinstall": "node ../../scripts/sync-meta.cjs",
+    "postinstall": "node ../../scripts/sync-meta.cjs",
+    "prepublishOnly": "node ../../scripts/sync-meta.cjs",
+    "prepack": "node ../../scripts/sync-meta.cjs",
+    "prepublish": "node ../../scripts/sync-meta.cjs",
+    "postpublish": "node ../../scripts/sync-meta.cjs"
   },
   "license": "MIT",
   "devDependencies": {

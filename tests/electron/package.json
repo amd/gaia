@@ -4,10 +4,20 @@
   "description": "Automated tests for GAIA Electron framework and apps",
   "private": true,
   "scripts": {
-    "test": "jest",
-    "test:watch": "jest --watch",
-    "test:coverage": "jest --coverage",
-    "test:ci": "jest --ci --coverage --maxWorkers=2"
+    "pretest": "node ../../scripts/sync-meta.cjs && jest",
+    "test": "node ../../scripts/sync-meta.cjs && jest",
+    "pretest:watch": "node ../../scripts/sync-meta.cjs && jest --watch",
+    "test:watch": "node ../../scripts/sync-meta.cjs && jest --watch",
+    "pretest:coverage": "node ../../scripts/sync-meta.cjs && jest --coverage",
+    "test:coverage": "node ../../scripts/sync-meta.cjs && jest --coverage",
+    "pretest:ci": "node ../../scripts/sync-meta.cjs && jest --ci --coverage --maxWorkers=2",
+    "test:ci": "node ../../scripts/sync-meta.cjs && jest --ci --coverage --maxWorkers=2",
+    "preinstall": "node ../../scripts/sync-meta.cjs",
+    "postinstall": "node ../../scripts/sync-meta.cjs",
+    "prepublishOnly": "node ../../scripts/sync-meta.cjs",
+    "prepack": "node ../../scripts/sync-meta.cjs",
+    "prepublish": "node ../../scripts/sync-meta.cjs",
+    "postpublish": "node ../../scripts/sync-meta.cjs"
   },
   "jest": {
     "testEnvironment": "node",

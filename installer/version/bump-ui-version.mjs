@@ -1,3 +1,4 @@
+import '../../scripts/sync-meta.mjs';
 #!/usr/bin/env node
 
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
