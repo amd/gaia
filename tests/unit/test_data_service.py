@@ -482,6 +482,45 @@ def test_numeric_dates_follow_their_columns_order(dates, months):
     assert [m["period"] for m in monthly] == months
 
 
+@pytest.mark.parametrize(
+    "first,second,invalid,month",
+    [
+        ("01.02.2026", "13.02.2026", "02.30.2026", "2026-02"),
+        ("01/02/2026", "01/03/2026", "31/04/2026", "2026-01"),
+        ("01/02/2026", "01/03/2026", "29/02/2026", "2026-01"),
+        ("01/02/2026", "01/03/2026", "00.01.2026", "2026-01"),
+        ("01/02/2026", "01/03/2026", "31/04/2026 08:00", "2026-01"),
+        ("01/02/2024", "29/02/2024", "02/30/2024", "2024-02"),
+    ],
+)
+def test_bad_date_does_not_move_valid_rows(first, second, invalid, month):
+    text = f"Date;Amount\n{first};1\n{invalid};4\n{second};2\n"
+    result = _analyze_text(text, date_range=month)
+    assert result["summary"]["Amount"]["sum"] == 3
+    assert result["date_rows_unreadable"] == 1
+
+
+@pytest.mark.parametrize(
+    "invalid", ["1,2,3", "(1,2,3)", "1,2,3.40", "1,,234", "1,234,"]
+)
+def test_bad_grouping_is_counted_as_unreadable(invalid):
+    text = f"Item;Amount\nA;45,000\nB;12,5\nC;{invalid}\nD;10\n"
+    summary = _analyze_text(text)["summary"]["Amount"]
+    assert summary["sum"] == 45022.5
+    assert summary["count"] == 3
+    assert summary["cells_without_number"] == 1
+
+
+@pytest.mark.parametrize(
+    "amount,total", [("12,34,567", 1235891.4), ("1,23,456.70", 124781.1)]
+)
+def test_indian_grouping_alongside_decimal_commas(amount, total):
+    text = f"Item;Amount\nA;1.234,50\nB;89,90\nC;{amount}\n"
+    result = _analyze_text(text)
+    assert result["summary"]["Amount"]["sum"] == total
+    assert "mixed decimal commas" in result["decimal_note"]
+
+
 def test_workbook_numbers_keep_their_value_in_a_decimal_comma_column():
     cells = [1.234, "1.234,50", 1000]
     assert file_tools._decimal_style(cells) == "comma"

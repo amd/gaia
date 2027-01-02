@@ -467,17 +467,21 @@ def _is_day_first(values) -> bool:
     A part from 13 to 31 can only be the day. Without one, dotted dates are day-first
     and the others month-first.
     """
-    dotted = day_first = month_first = False
+    day_first = False
     for value in values:
         match = (
             _NUMERIC_DATE_RE.match(value.strip()) if isinstance(value, str) else None
         )
         if match is None:
             continue
-        dotted = dotted or match["sep"] == "."
-        day_first = day_first or int(match["a"]) > 12
-        month_first = month_first or int(match["b"]) > 12
-    return (day_first or dotted) and not month_first
+        # An unreadable date must not move other rows into a different month.
+        # Only parse cells that could change the column's order.
+        if int(match["b"]) > 12:
+            if _read_cell_date(value) is not None:
+                return False
+        elif not day_first and (int(match["a"]) > 12 or match["sep"] == "."):
+            day_first = _read_cell_date(value, day_first=True) is not None
+    return day_first
 
 
 def _read_cell_date(value, day_first=False):
@@ -2731,10 +2735,11 @@ _COMMA_DECIMAL_RE = re.compile(
     r"|(?!(?:[0-2]?\d?\d\.){3}[0-2]?\d?\d$)\d{1,3}(?:\.\d{3}){2,}"
     r"|0+,\d+|\d*,\d{1,2}|\d*,\d{4,}|\d{4,},\d+"
 )
-#: Only a decimal point explains these: "12.50", "1,234.50", "1,234,567".
+#: Decimal points with Western or Indian grouping, e.g. "1,234,567" or "12,34,567".
 _POINT_DECIMAL_RE = re.compile(
-    r"\d[\d,]*,\d+\.\d+"
+    r"\d{1,3}(?:,\d{3})+\.\d+"
     r"|\d{1,3}(?:,\d{3}){2,}"
+    r"|\d{1,2}(?:,\d{2})+,\d{3}(?:\.\d+)?"
     r"|0+\.\d+|\d*\.\d{1,2}|\d*\.\d{4,}|\d{4,}\.\d+"
 )
 #: "12,5" is a decimal comma, or a slip in a column of "45,000" thousands.
@@ -2812,15 +2817,18 @@ def _decimal_note(styles: Dict[str, Optional[str]]) -> Optional[str]:
 def _plain_number(val, decimal_comma: bool) -> str:
     """A cell's text without currency or thousands separators, for ``float``."""
     text = _without_currency(val)
-    if isinstance(val, str):
-        digits = _unsigned(text)
-        if _COMMA_DECIMAL_RE.fullmatch(digits) or (
-            decimal_comma and not _POINT_DECIMAL_RE.fullmatch(digits)
-        ):
-            if not _COMMA_NUMBER_RE.fullmatch(digits):
-                return text
+    if not isinstance(val, str):
+        return text
+    digits = _unsigned(text)
+    if _POINT_DECIMAL_RE.fullmatch(digits):
+        return text.replace(",", "")
+    if decimal_comma or _COMMA_DECIMAL_RE.fullmatch(digits):
+        if _COMMA_NUMBER_RE.fullmatch(digits):
             return re.sub(r"[.\s]", "", text).replace(",", ".")
-    return text.replace(",", "")
+    elif _COMMA_THOUSANDS_RE.fullmatch(digits):
+        return text.replace(",", "")
+    # Preserve malformed separators so float rejects the cell ("1,2,3" is not 123).
+    return text
 
 
 def _infer_column_type(values: list, decimal_comma: bool = False) -> str:
