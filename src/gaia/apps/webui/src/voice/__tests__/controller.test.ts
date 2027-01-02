@@ -440,7 +440,7 @@ describe('voice mode turn loop', () => {
         serve({ type: 'ready', speech: true });
         serve({ type: 'final', text: 'book it' });
         tap!.agentEvent({ type: 'needs_input', request_id: 'q1' } as StreamEvent);
-        expect(socket().speak).toHaveBeenCalledWith("I need your OK to go on. It's on screen.", 'status');
+        expect(socket().speak).toHaveBeenCalledWith("I have a question. It's on screen.", 'status');
         expect(socket().speakQuestion).not.toHaveBeenCalled();
         expect(socket().expect).not.toHaveBeenCalled();
     });

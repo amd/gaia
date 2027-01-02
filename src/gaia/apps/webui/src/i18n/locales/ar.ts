@@ -2946,7 +2946,7 @@ const messages: Messages = {
     'voice.englishOnly': 'الردود المنطوقة بالإنجليزية فقط حاليًا. سيجيب GAIA على الشاشة.',
     'voice.missingSpoken': 'تم. التفاصيل على الشاشة.',
     'voice.turnFailed': 'لم يكتمل هذا الدور. تجد السبب في المحادثة.',
-    'voice.needsYou': 'أحتاج إلى موافقتك للمتابعة. الطلب على الشاشة.',
+    'voice.needsYou': 'لديّ سؤال. السؤال على الشاشة.',
     'voice.stopped': 'توقف.',
     'voice.quick.open': "إعدادات الصوت",
     'voice.quick.volume': "مستوى الصوت",
