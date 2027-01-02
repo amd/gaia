@@ -2543,6 +2543,21 @@ std::set<std::string> numbersIn(const std::string& text) {
     return found;
 }
 
+// Python's _ends_in_value: `text` ends in the declined value itself ("my home phone 555-2222").
+// Only a number of four digits or more that is no year: "my son is 12" and "my salary of 2026"
+// end in something else. Nor after "I", "we", or where or when.
+bool endsInValue(const std::string& text) {
+    static const std::regex lastNumber(R"(([0-9][0-9-]*)\W*$)");
+    static const std::regex year(R"((?:19|20)[0-9]{2})");
+    static const std::regex speaker(R"(\b(?:i|we)\b)", std::regex::icase);
+    std::smatch last;
+    if (!std::regex_search(text, last, lastNumber)) return false;
+    const std::string number = last[1].str();
+    const auto digits = std::count_if(number.begin(), number.end(), [](char c) { return c != '-'; });
+    return digits >= 4 && !std::regex_match(number, year) && !saysWhereOrWhen(text) &&
+           !std::regex_search(text, speaker);
+}
+
 // Python's _stating_clauses: the other clauses that state the detail named at `nameAt` in clause
 // `index`. Those sharing a number with the rest of its sentence and, unless that states the value
 // ("my home phone 555-2222"), those whose "my ..." or "I have ..." shares the most words with the
@@ -2553,9 +2568,6 @@ std::vector<std::pair<size_t, size_t>> statingClauses(const std::string& part,
     static const std::regex sentenceEnd(R"([.!?](?=\s|$)|\n)");
     static const std::regex owner(R"(\S+'s\b)");
     static const std::regex says(R"(\b(?:my|i\s+(?:have|take|am)|i'(?:ve|m))\b)", std::regex::icase);
-    static const std::regex lastNumber(R"([0-9]\W*$)");
-    // Python's _NOT_THE_VALUE: "..., I'm 40", "my salary of 2026".
-    static const std::regex notTheValue(R"(\b(?:i|we)\b|\b(?:19|20)[0-9]{2}\W*$)", std::regex::icase);
     const size_t start = clauses[index].first, end = clauses[index].second;
     const std::string after = part.substr(end);
     std::smatch m;
@@ -2564,11 +2576,6 @@ std::vector<std::pair<size_t, size_t>> statingClauses(const std::string& part,
     const std::set<std::string> numbers = numbersIn(part.substr(start, stop - start));
     const std::string name = withoutClosing(part.substr(nameAt, end - nameAt));
     const std::set<std::string> named = detailStems(std::regex_replace(name, owner, " "));
-    // "my salary for 2026" ends in a date, not in the salary.
-    const auto endsInValue = [](const std::string& text) {
-        return std::regex_search(text, lastNumber) && !saysWhereOrWhen(text) &&
-               !std::regex_search(text, notTheValue);
-    };
     const bool hasValue = endsInValue(name) || endsInValue(withoutClosing(part.substr(nameAt, stop - nameAt)));
     size_t most = 0;
     std::vector<std::pair<size_t, size_t>> found, stated;
