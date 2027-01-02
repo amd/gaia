@@ -478,6 +478,15 @@ TEST_F(FileToolsTest, FileRead_AGermanCsvIsTotalledByMonth) {
         EXPECT_NE(clean.find("rows by Datum (dates read month first):"), std::string::npos) << clean;
     }
 
+    // A time zone after an ISO date doesn't matter, in every cell or only one.
+    for (const std::string zoned : {"2026-02-01 10:00:00+00", "2026-02-01 10:00:00 UTC", "2026-02-01 10:00:00 -0500"}) {
+        for (const std::string& other : {zoned, std::string("2026-02-03"), std::string("13.02.2026")}) {
+            const std::string summary = summarize("Date;Amount\n" + other + ";1\n" + zoned + ";2\n2026-03-05;4\n");
+            EXPECT_NE(summary.find("Amount by Date: 2026-02 3 (42.9%), 2026-03 4 (57.1%)"), std::string::npos)
+                << other << " " << zoned << "\n" << summary;
+        }
+    }
+
     // Versions and addresses are neither dates nor amounts.
     const std::string versions = summarize("Version;Count\n1.2.10;3\n1.3.11;4\n");
     EXPECT_NE(versions.find("Count by Version: 1.3.11 4"), std::string::npos) << versions;
