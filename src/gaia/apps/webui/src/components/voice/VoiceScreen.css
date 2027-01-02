@@ -167,6 +167,14 @@
     text-align: start;
 }
 
+/* A long question scrolls here rather than pushing into the state word. */
+.vs-prompt:has(.render-needs-input) {
+    display: grid;
+    gap: 10px;
+    max-height: 38vh;
+    overflow-y: auto;
+}
+
 .vs-note {
     color: var(--accent);
     font-size: var(--fs-ui);

@@ -11033,6 +11033,55 @@ for (const locale of ['en', 'ar']) {
     });
 }
 
+const VOICE_QUESTION = {
+    en: {
+        question: 'I found several lists that could be the one you mean. Before I change anything, which of these should I use for this weekend, keeping in mind that I will only edit that one and leave the others as they are?',
+        options: ['The garden planting list for spring', 'The weekend shopping list', 'The packing list for the camping trip', 'The list of repairs around the house'],
+    },
+    ar: {
+        question: 'وجدت عدة قوائم قد تكون هي المقصودة. قبل أن أغيّر أي شيء، أي قائمة منها أستخدم لعطلة نهاية هذا الأسبوع، علمًا بأنني سأعدّل تلك القائمة وحدها وأترك البقية كما هي؟',
+        options: ['قائمة زراعة الحديقة لفصل الربيع', 'قائمة تسوّق نهاية الأسبوع', 'قائمة أمتعة رحلة التخييم', 'قائمة الإصلاحات في المنزل'],
+    },
+};
+const questionStream = (locale: 'en' | 'ar', timeoutSeconds = 300) => [{
+    type: 'needs_input', request_id: 'q-voice', question: VOICE_QUESTION[locale].question,
+    options: VOICE_QUESTION[locale].options.map((label, i) => ({ value: `list-${i}`, label, description: '' })),
+    allow_free_text: true, sensitive: false, timeout_seconds: timeoutSeconds,
+}];
+
+/** Voice mode with a silent microphone, hearing one request that GAIA answers with a question. */
+async function openVoiceQuestion(page: Page, locale: 'en' | 'ar', events: unknown[]) {
+    await page.addInitScript(streamThenWait, events);
+    await page.addInitScript(() => {
+        navigator.mediaDevices.getUserMedia = async () => new AudioContext().createMediaStreamDestination().stream;
+    });
+    await page.routeWebSocket(/\/api\/voice\/session/, (ws) => {
+        ws.onMessage((raw) => {
+            if (typeof raw !== 'string' || JSON.parse(raw).type !== 'start') return;
+            ws.send(JSON.stringify({ type: 'ready', speech: true }));
+            ws.send(JSON.stringify({ type: 'final', text: locale === 'ar' ? 'حدّث قائمتي' : 'Update my list for the weekend' }));
+        });
+    });
+    await open(page, `#${ANSWER_SESSION}`, locale, (p) => p.route('**/api/chat/user-input',
+        (route) => route.fulfill({ json: { status: 'ok', request_id: 'q-voice' } })), 'dark');
+    await page.getByRole('button', { name: locale === 'ar' ? 'وضع الصوت' : 'Voice mode' }).click();
+}
+
+for (const [locale, width, height] of [['en', 1280, 800], ['ar', 1280, 800], ['en', 390, 844]] as const) {
+    test(`voice mode shows a question between its state word and Stop (${locale}, ${width}x${height})`, async ({ page }) => {
+        await page.setViewportSize({ width, height });
+        await openVoiceQuestion(page, locale, questionStream(locale));
+        const card = page.locator('.voice-screen .render-needs-input');
+        await expect(card).toBeVisible();
+        await expect(page.locator('.render-needs-input')).toHaveCount(1);
+        const [state, prompt, stop] = await Promise.all(['.vs-state', '.vs-prompt', '.vs-big']
+            .map((selector) => page.locator(`.voice-screen ${selector}`).boundingBox()));
+        expect(prompt!.y - (state!.y + state!.height)).toBeGreaterThanOrEqual(12);
+        expect(stop!.y - (prompt!.y + prompt!.height)).toBeGreaterThanOrEqual(0);
+        await shot(page, `voice-question-${locale}-${width}`);
+    });
+}
+
 test('voice mode sends what was said during a turn once that turn ends (en)', async ({ page }) => {
     const FIRST = 'Please read the garden list file in my documents folder.';
     const HELD = 'What should I do first?';

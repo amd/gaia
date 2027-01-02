@@ -7,7 +7,7 @@
  * with only the network and the recognizer faked.
  */
 
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatView } from '../ChatView';
 import { useChatStore } from '../../stores/chatStore';
@@ -165,5 +165,96 @@ describe('voice mode: a sentence said while GAIA works', () => {
         await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
 
         expect(sent()).toEqual([FIRST]);
+    });
+});
+
+const ask = (extra: object = {}) => act(() => {
+    streams[0].callbacks.onAgentEvent({
+        type: 'needs_input', request_id: 'req-1', question: 'Which list should I use?',
+        options: [{ value: 'garden', label: 'Garden list', description: '' }],
+        allow_free_text: true, sensitive: false, ...extra,
+    } as unknown as StreamEvent);
+});
+const voice = () => within(screen.getByRole('dialog', { name: 'Voice mode' }));
+// The composer offers no voice button mid-turn, so the screen is reopened through its store.
+const reopen = () => act(() => useVoiceStore.setState({ open: true, sessionId: SESSION.id }));
+const cards = () => document.querySelectorAll('.render-needs-input');
+
+async function askDuringVoiceTurn(extra: object = {}) {
+    await openVoiceMode();
+    serve({ type: 'final', text: FIRST });
+    await waitFor(() => expect(sent()).toEqual([FIRST]));
+    ask(extra);
+}
+
+describe('voice mode: a question GAIA asks mid-turn', () => {
+    beforeEach(() => {
+        useChatStore.setState({ liveQuestions: {}, questionAnswers: {} });
+        mockedApi.respondToInput.mockResolvedValue({ status: 'ok', request_id: 'req-1' });
+    });
+
+    it('shows the one answerable card on the voice screen, and sends a picked option once', async () => {
+        await askDuringVoiceTurn();
+        expect(cards()).toHaveLength(1);
+
+        await act(async () => { fireEvent.click(voice().getByRole('button', { name: 'Garden list' })); });
+
+        expect(mockedApi.respondToInput.mock.calls).toEqual([[SESSION.id, 'req-1', 'garden']]);
+        expect(voice().queryByText('Which list should I use?')).toBeNull();
+
+        act(() => closeVoice());
+        expect(cards()).toHaveLength(1);
+        expect(screen.getByText('You answered: Garden list')).toBeInTheDocument();
+    });
+
+    it('takes free text in its own field', async () => {
+        await askDuringVoiceTurn({ options: [] });
+        fireEvent.change(voice().getByRole('textbox', { name: 'Answer GAIA\'s question' }), { target: { value: 'the shed list' } });
+        await act(async () => { fireEvent.click(voice().getByRole('button', { name: 'Send' })); });
+        expect(mockedApi.respondToInput.mock.calls).toEqual([[SESSION.id, 'req-1', 'the shed list']]);
+    });
+
+    it('keeps a sensitive answer hidden', async () => {
+        await askDuringVoiceTurn({ options: [], sensitive: true });
+        const field = document.querySelector('.voice-screen input[type="password"]') as HTMLInputElement;
+        fireEvent.change(field, { target: { value: 'hunter2' } });
+        await act(async () => { fireEvent.click(voice().getByRole('button', { name: 'Send' })); });
+        expect(mockedApi.respondToInput.mock.calls).toEqual([[SESSION.id, 'req-1', 'hunter2']]);
+        act(() => closeVoice());
+        expect(screen.getByText('You answered (hidden).')).toBeInTheDocument();
+    });
+
+    it('drops the card when the question expires, and does not bring it back', async () => {
+        await askDuringVoiceTurn();
+        act(() => useChatStore.getState().closeQuestion('req-1'));
+        expect(voice().queryByText('Which list should I use?')).toBeNull();
+
+        act(() => closeVoice());
+        expect(screen.getByText(/no longer waiting for an answer/)).toBeInTheDocument();
+        reopen();
+        expect(voice().queryByText('Which list should I use?')).toBeNull();
+    });
+
+    it('drops the card when the turn stops', async () => {
+        await askDuringVoiceTurn();
+        await act(async () => { fireEvent.click(voice().getByRole('button', { name: 'Stop' })); });
+        expect(voice().queryByText('Which list should I use?')).toBeNull();
+    });
+
+    it('shows a question that was already open when voice mode opens', async () => {
+        await openVoiceMode();
+        serve({ type: 'final', text: FIRST });
+        await waitFor(() => expect(sent()).toEqual([FIRST]));
+        act(() => closeVoice());
+        ask();
+        reopen();
+        expect(voice().getByRole('button', { name: 'Garden list' })).toBeInTheDocument();
+        expect(cards()).toHaveLength(1);
+    });
+
+    it('never shows a question from another chat', async () => {
+        await askDuringVoiceTurn();
+        act(() => useChatStore.setState((s) => ({ liveQuestions: { 'req-1': { ...s.liveQuestions['req-1'], sessionId: 'session-2' } } })));
+        expect(voice().queryByText('Which list should I use?')).toBeNull();
     });
 });

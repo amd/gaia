@@ -135,7 +135,8 @@ function useTimeLeft(expiresAt: number | null | undefined): number | null {
     return expiresAt ? Math.max(0, expiresAt - now) : null;
 }
 
-export function NeedsInputCard({ data }: { data: unknown }) {
+/** `ownField`: free text gets its own field, where no message box is in reach. */
+export function NeedsInputCard({ data, ownField = false }: { data: unknown; ownField?: boolean }) {
     const t = useT();
     const [state, setState] = useState<SubmitState>({ status: 'pending' });
     const [freeText, setFreeText] = useState('');
@@ -230,23 +231,29 @@ export function NeedsInputCard({ data }: { data: unknown }) {
                     ))}
                 </div>
             )}
-            {data.allow_free_text && data.sensitive && (
+            {data.allow_free_text && (data.sensitive || ownField) && (
                 <form
                     className="render-needs-input__free-text"
                     onSubmit={(e) => {
                         e.preventDefault();
-                        submit(freeText, freeText);
+                        // A typed option number or label picks it, as in the message box.
+                        const typed = data.sensitive ? null : resolveTypedAnswer(freeText, { options: data.options, allowFreeText: true });
+                        submit(typed?.value ?? freeText, typed?.shown ?? freeText);
                     }}
                 >
                     <input
-                        type="password"
+                        type={data.sensitive ? 'password' : 'text'}
                         className="render-needs-input__free-text-input"
                         value={freeText}
                         disabled={submitting}
-                        placeholder={t('question.hiddenPlaceholder', { mask: SENSITIVE_PLACEHOLDER })}
+                        placeholder={data.sensitive
+                            ? t('question.hiddenPlaceholder', { mask: SENSITIVE_PLACEHOLDER })
+                            : t('composer.answerQuestion')}
+                        aria-label={data.sensitive ? undefined : t('composer.answerQuestion')}
+                        dir={data.sensitive ? undefined : 'auto'}
                         onChange={(e) => setFreeText(e.target.value)}
                         autoComplete="off"
-                        autoFocus
+                        autoFocus={data.sensitive}
                     />
                     <button
                         type="submit"
@@ -257,7 +264,7 @@ export function NeedsInputCard({ data }: { data: unknown }) {
                     </button>
                 </form>
             )}
-            {data.allow_free_text && !data.sensitive && (
+            {data.allow_free_text && !data.sensitive && !ownField && (
                 <p className="render-needs-input__hint">
                     {data.options.length > 0 ? t('question.typeHint') : t('question.typeHintNoOptions')}
                 </p>

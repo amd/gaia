@@ -122,7 +122,7 @@ function WorkLog({ sheet, onClose }: { sheet: boolean; onClose?: () => void }) {
     );
 }
 
-/** `prompt`: the chat's permission card, shown here while voice mode covers the composer. */
+/** `prompt`: the chat's permission and question cards, shown here while voice mode covers the composer. */
 export function VoiceScreen({ phone, prompt }: { phone: boolean; prompt?: ReactNode }) {
     const t = useT();
     const phase = useVoiceStore((s) => s.phase);
@@ -143,13 +143,14 @@ export function VoiceScreen({ phone, prompt }: { phone: boolean; prompt?: ReactN
     // Push-to-talk: hold Space.
     useEffect(() => {
         if (!pushToTalk) return;
+        const typing = (e: KeyboardEvent) => e.target instanceof Element && e.target.matches('input[type="text"], input[type="password"], textarea');
         const down = (e: KeyboardEvent) => {
-            if (e.code !== 'Space' || e.repeat) return;
+            if (e.code !== 'Space' || e.repeat || typing(e)) return;
             e.preventDefault();
             holdStart();
         };
         const up = (e: KeyboardEvent) => {
-            if (e.code !== 'Space') return;
+            if (e.code !== 'Space' || typing(e)) return;
             e.preventDefault();
             holdEnd();
         };

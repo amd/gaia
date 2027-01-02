@@ -34,7 +34,7 @@ import { classifyChatError, isStreamInterrupted, mayStillFinish, MAX_STREAM_RECO
 import { isAuthRequiredMessage } from './email/EmailConnectCta';
 import { connectCardAccounts, connectCardProviders, hasConnectCard } from './render/ConnectAccountCard';
 import { ConnectorRetryBanner } from './ConnectorRetryBanner';
-import { answerQuestion, QuestionGoneError, resolveTypedAnswer, waitingQuestionId } from './render/NeedsInputCard';
+import { answerQuestion, NeedsInputCard, QuestionGoneError, resolveTypedAnswer, waitingQuestionId } from './render/NeedsInputCard';
 import type { Message, StreamEvent, AgentStep, RenderCardData, ContextUsage, SystemStatus } from '../types';
 
 import './ChatView.css';
@@ -1491,6 +1491,14 @@ export function ChatView({ sessionId }: ChatViewProps) {
 
     const { phone, voiceOpen, openVoiceMode } = useVoiceMode(sessionId, isStreaming, sendMessageRef, handleStop);
 
+    // An open question moves to the voice screen, so there is only ever one card to answer.
+    const liveQuestions = useChatStore((s) => s.liveQuestions);
+    const voiceQuestions = useMemo(() => (voiceOpen ? cards.filter((card) => card.render === 'needs_input'
+        && liveQuestions[(card.data as { request_id: string }).request_id]?.sessionId === sessionId) : NO_CARDS),
+    [voiceOpen, cards, liveQuestions, sessionId]);
+    const chatCards = useMemo(() => (voiceQuestions.length ? cards.filter((card) => !voiceQuestions.includes(card)) : cards),
+        [cards, voiceQuestions]);
+
     // Re-attach to a turn still running server-side (#1580), whenever this view
     // isn't streaming it: on open, on reload, and after leaving a chat that was
     // still streaming. The replay brings back a pending permission prompt (#5247).
@@ -2117,7 +2125,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                                 isStreaming={isStreaming || !!openingShown}
                                 agentSteps={isStreaming ? agentSteps : NO_STEPS}
                                 agentStepsActive={isStreaming && agentSteps.some(s => s.active)}
-                                cards={isStreaming ? cards : NO_CARDS}
+                                cards={isStreaming ? chatCards : NO_CARDS}
                                 liveStatus={isStreaming ? liveStatus : null}
                                 toolStatus={isStreaming ? toolStatus : null}
                                 awaitingUser={waitingOnUser}
@@ -2174,7 +2182,19 @@ export function ChatView({ sessionId }: ChatViewProps) {
                 </div>
             )}
 
-            {voiceOpen && <VoiceScreen phone={phone} prompt={<PermissionPrompt sessionId={sessionId} />} />}
+            {voiceOpen && (
+                <VoiceScreen
+                    phone={phone}
+                    prompt={(
+                        <>
+                            <PermissionPrompt sessionId={sessionId} />
+                            {voiceQuestions.map((card) => (
+                                <NeedsInputCard key={(card.data as { request_id: string }).request_id} data={card.data} ownField />
+                            ))}
+                        </>
+                    )}
+                />
+            )}
 
             <div className="input-area">
                 {showScrollBtn && (

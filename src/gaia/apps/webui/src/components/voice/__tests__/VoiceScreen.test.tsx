@@ -311,3 +311,14 @@ describe('VoiceScreen in Arabic', () => {
         expect(container.querySelector('.vs-state')).not.toHaveTextContent('Listening');
     });
 });
+
+describe('VoiceScreen push-to-talk and a text field', () => {
+    it('leaves Space to a field the user is typing in', () => {
+        act(() => useVoiceStore.setState({ ...VOICE_IDLE, open: true, sessionId: 's1', status: STATUS, phase: 'ptt_idle', pushToTalk: true }));
+        render(<VoiceScreen phone={false} prompt={<input type="text" aria-label="answer" />} />);
+        const typed = fireEvent.keyDown(screen.getByRole('textbox', { name: 'answer' }), { code: 'Space', key: ' ' });
+        fireEvent.keyUp(screen.getByRole('textbox', { name: 'answer' }), { code: 'Space', key: ' ' });
+        expect(typed).toBe(true);
+        expect(controller.holdStart).not.toHaveBeenCalled();
+    });
+});
