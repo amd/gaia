@@ -389,6 +389,8 @@ def _analyze_text(text, **options):
         # In a mixed column the majority settles the cells that fit both styles.
         (["12,50", "1.234,50", "89,90", "7.25", "1.234"], 2578.15),
         (["12,50", "1,250", "89,90", "7,25"], 110.9),
+        # "0,750" proves the comma, so "1,250" is no vote against it.
+        (["0,750", "1,250", "2,500", "12,50", "7.25"], 24.25),
         (["12.50", "1,234.50", "89.90", "7,25", "1,250"], 2594.15),
         (["12.50", "89.90", "7,25", "1.234"], 110.88),
         # A tie keeps the decimal point, and "45,000" counts for it.

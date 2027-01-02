@@ -2767,7 +2767,8 @@ def _decimal_style(values: list) -> Optional[str]:
 
     "comma" and "point" hold for the whole column. In a mixed column each cell
     that proves a style keeps it, and the majority decides the ones that fit
-    both: "mostly comma", or "mixed" (a decimal point, also in a tie).
+    both: "mostly comma", or "mixed" (a decimal point, also in a tie). "45,000"
+    counts for the decimal point until a cell like "0,750" proves the comma.
     "unclear" means "1.234" and nothing that settles it. Workbook numbers are
     not text, so they say nothing.
     """
@@ -2788,7 +2789,8 @@ def _decimal_style(values: list) -> Optional[str]:
         elif _EITHER_DECIMAL_RE.fullmatch(digits):
             either = True
     if comma and (point or (thousands and not proven_comma)):
-        return "mostly comma" if comma > point + thousands else "mixed"
+        against = point if proven_comma else point + thousands
+        return "mostly comma" if comma > against else "mixed"
     if comma:
         return "comma"
     if point:
