@@ -3881,6 +3881,27 @@ def test_a_different_key_header_is_refused_before_any_change(client, lemonade, k
     assert _writes(lemonade) == []
 
 
+@pytest.mark.parametrize("key", ["", KEY])
+def test_an_incompatible_wire_format_is_refused_before_any_change(
+    client, lemonade, keys, key
+):
+    _lemonade_has(
+        lemonade,
+        env_var_set=True,
+        models_discovered=3,
+        wire_format="anthropic",
+    )
+    resp = client.post("/api/providers", json={**BLANK_ADD, "api_key": key})
+    assert resp.status_code == 409
+    assert "API format" in resp.json()["detail"]
+    assert "Another OpenAI-compatible API" in resp.json()["detail"]
+    assert _writes(lemonade) == []
+    assert "cloud_providers" not in _saved_config()
+    assert keys["remembered"] == []
+    if key:
+        assert key not in resp.text
+
+
 @pytest.mark.parametrize("registered", [True, False])
 def test_a_blank_add_drops_an_old_saved_key(
     client, lemonade, keys, monkeypatch, registered
