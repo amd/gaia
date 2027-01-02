@@ -117,8 +117,6 @@ The adapter deletes `~/.gaia/telegram.pid` when it exits. `stop` signals the rec
 
 ## How It Works
 
-If GAIA cannot read an uploaded document, the bot tells you and leaves the question unanswered. It deletes the temporary copy. Send the file again with your question, or paste the relevant text.
-
 - **Long polling** — the adapter asks Telegram for new messages over HTTPS, so it needs no public URL or open port. Only new messages are fetched: edits to a message already sent are not answered, and commands other than `/start` are ignored. Only one process can poll a bot at a time; a second one stops with an error naming the conflict.
 - **Token stays out of logs** — the bot token is replaced with `REDACTED` in every logged URL and error message.
 - **Allowlist first** — every update, including `/start`, is checked against `--allowed-users` before a session is created or any model is called.
@@ -130,6 +128,7 @@ If GAIA cannot read an uploaded document, the bot tells you and leaves the quest
 - **Long answers** — Telegram allows 4,096 characters in a message, so a longer answer arrives as several. While it is being written you see the first part, ending in `…`; the rest follows when it is done.
 - **Stuck replies are stopped** — the bot answers one message at a time, so a reply that stops streaming for 75 minutes (`GAIA_STREAM_TIMEOUT` seconds, if set) is stopped and the text so far is kept. If it stopped mid-answer, your next message starts a new conversation.
 - **Attachments** — photos and files sent to the bot are saved to a temporary path, read into the conversation, then deleted. A file is indexed into the sender's own session, so later questions can draw on it, and text sent with a photo or file is read as the message. Telegram lets bots download files up to 20 MB; if a file is bigger, or its download fails, the bot says so and doesn't answer the message it came with.
+  - If GAIA can't read a document, the bot skips the question and tells you what to try. For example, send a searchable copy of a scan or paste the relevant text. If the search model is missing, download it on the PC running GAIA, then resend the document with your question.
 - **Local inference** — all model calls go through your local Lemonade backend; message content is processed on your machine.
 
 Implementation lives in [`src/gaia/messaging/telegram.py`](https://github.com/amd/gaia/blob/main/src/gaia/messaging/telegram.py).
