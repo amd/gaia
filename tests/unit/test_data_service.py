@@ -194,6 +194,40 @@ def test_a_small_table_comes_back_whole(tmp_path, ext, analysis_type):
     assert result["rows_shown"] == "sample_rows is complete: all 9 rows."
 
 
+@pytest.mark.parametrize("ext", ["csv", "tsv"])
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"])
+def test_line_breaks_keep_group_names_distinct(tmp_path, ext, newline):
+    region = f"North{newline}East"
+    rows = [["Region", "Amount"], [region, 40], ["NorthEast", 30], ["West", 60]]
+    result = _table(tmp_path, ext, rows, group_by="Region")
+
+    assert result["row_count"] == 3
+    assert result["sample_rows"][0]["Region"] == region
+    totals = {r["Region"]: r["Amount_total"] for r in result["group_by_results"]}
+    assert totals == {region: 40, "NorthEast": 30, "West": 60}
+    assert result["top_1"]["Region"] == "West"
+
+
+@pytest.mark.parametrize("ext", ["csv", "tsv", "xlsx"])
+@pytest.mark.parametrize("amount", ["10\n20", "1\n234,50"])
+def test_digits_on_separate_lines_are_not_one_amount(tmp_path, ext, amount):
+    rows = [
+        ["Region", "Amount"],
+        ["North", 30],
+        ["South", amount],
+        ["East", 20],
+        ["West", 10],
+    ]
+    result = _table(tmp_path, ext, rows, group_by="Region")
+
+    assert result["sample_rows"][1]["Amount"] == amount
+    summary = result["summary"]["Amount"]
+    assert summary["sum"] == 60
+    assert summary["count"] == 3
+    assert summary["cells_without_number"] == 1
+    assert result["top_1"]["Region"] == "North"
+
+
 def test_the_limit_is_the_size_of_the_rows(tmp_path):
     def table(last):
         rows = [["n", "text"], *[[i, "é" * 100] for i in range(20)], [20, "x" * last]]
@@ -684,6 +718,21 @@ def test_bad_grouping_is_counted_as_unreadable(invalid):
     summary = _analyze_text(text)["summary"]["Amount"]
     assert summary["sum"] == 45022.5
     assert summary["count"] == 3
+    assert summary["cells_without_number"] == 1
+
+
+@pytest.mark.parametrize(
+    "first,invalid,total",
+    [
+        ("1.234", "1\n234,50", 31.23),  # The split cell cannot set the decimal style.
+        ("12,50", "1\r234", 42.5),  # Even when a decimal comma is established.
+        ("12,50", "1\u2028234", 42.5),  # Unicode line separator.
+    ],
+)
+def test_line_breaks_never_group_thousands(first, invalid, total):
+    text = f'Item;Amount\nA;{first}\nB;"{invalid}"\nC;20\nD;10\n'
+    summary = _analyze_text(text)["summary"]["Amount"]
+    assert summary["sum"] == total
     assert summary["cells_without_number"] == 1
 
 

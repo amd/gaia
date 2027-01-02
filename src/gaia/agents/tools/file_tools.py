@@ -21,6 +21,7 @@ import platform
 import re
 from collections import Counter
 from datetime import datetime, timedelta
+from io import StringIO
 from pathlib import Path, PureWindowsPath
 from typing import Any, Dict, List, Optional
 
@@ -136,7 +137,8 @@ def _read_delimited_rows(
     are given. Numbers that look like years (``Region,2024,2025``)
     keep the header, with a note that it may be data.
     """
-    lines = content.splitlines()
+    # Let csv distinguish record endings from line breaks inside quoted cells.
+    lines = StringIO(content, newline="")
     first_rows = list(itertools.islice(csv.reader(lines, delimiter=delimiter), 2))
     if not first_rows:
         return [], [], None
@@ -182,6 +184,7 @@ def _read_delimited_rows(
                     f"First row: {first_row_preview}."
                 )
 
+    lines.seek(0)
     reader = csv.DictReader(lines, fieldnames=fieldnames, delimiter=delimiter)
     names = list(reader.fieldnames or [])
     columns, repeats_note = _number_repeats(names)
@@ -2731,10 +2734,12 @@ def _per_group_totals(
     return totals, left_out
 
 
+# Allow dots and horizontal spaces, excluding the line breaks recognized by splitlines().
+_GROUPED_INTEGER = r"\d{1,3}(?:(?:\.|[^\S\r\n\v\f\x1c-\x1e\x85\u2028\u2029])\d{3})+"
 #: Only a decimal comma explains these: "12,50", "1.234,50", "1.234.567".
 #: Four groups of up to 255 are an IP address, not thousands.
 _COMMA_DECIMAL_RE = re.compile(
-    r"\d{1,3}(?:[.\s]\d{3})+,\d+"
+    rf"{_GROUPED_INTEGER},\d+"
     r"|(?!(?:[0-2]?\d?\d\.){3}[0-2]?\d?\d$)\d{1,3}(?:\.\d{3}){2,}"
     r"|0+,\d+|\d*,\d{1,2}|\d*,\d{4,}|\d{4,},\d+"
 )
@@ -2751,7 +2756,7 @@ _WEAK_COMMA_DECIMAL_RE = re.compile(r"[1-9]\d{0,2},(?:\d{1,2}|\d{4,})")
 _COMMA_THOUSANDS_RE = re.compile(r"\d{1,3},\d{3}")
 #: "1.234" is 1.234 with a decimal point and 1234 with a decimal comma.
 _EITHER_DECIMAL_RE = re.compile(r"[1-9]\d{0,2}\.\d{3}")
-_COMMA_NUMBER_RE = re.compile(r"(?:\d{1,3}(?:[.\s]\d{3})+|\d*)(?:,\d+)?")
+_COMMA_NUMBER_RE = re.compile(rf"(?:{_GROUPED_INTEGER}|\d*)(?:,\d+)?")
 
 
 def _without_currency(val) -> str:
