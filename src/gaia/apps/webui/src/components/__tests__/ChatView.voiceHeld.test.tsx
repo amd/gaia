@@ -216,6 +216,11 @@ describe('voice mode: a question GAIA asks mid-turn', () => {
         expect(mockedApi.respondToInput.mock.calls).toEqual([[SESSION.id, 'req-1', 'the shed list']]);
     });
 
+    it('hints briefly in its field, and keeps the full name for screen readers', async () => {
+        await askDuringVoiceTurn();
+        expect(voice().getByRole('textbox', { name: 'Answer GAIA\'s question' })).toHaveAttribute('placeholder', 'Type your answer');
+    });
+
     it('keeps a sensitive answer hidden', async () => {
         await askDuringVoiceTurn({ options: [], sensitive: true });
         const field = document.querySelector('.voice-screen input[type="password"]') as HTMLInputElement;

@@ -502,6 +502,7 @@ export const enMessages = {
     'question.expired': 'This question is no longer waiting for an answer. If you still want to answer it, say so in a new message.',
     'question.typeHint': 'Type your answer in the message box below, or pick one.',
     'question.typeHintNoOptions': 'Type your answer in the message box below.',
+    'question.answerPlaceholder': 'Type your answer',
     'question.hiddenPlaceholder': 'Type your answer (hidden as {mask})',
     'question.send': 'Send',
     'question.sendFailed': 'Failed to send the answer.',

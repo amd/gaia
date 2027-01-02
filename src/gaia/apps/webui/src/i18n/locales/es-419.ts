@@ -480,6 +480,7 @@ const messages: Messages = {
     'question.expired': 'Esta pregunta ya no espera una respuesta. Si todavía quieres responderla, dilo en un mensaje nuevo.',
     'question.typeHint': 'Escribe tu respuesta en el cuadro de mensaje de abajo o elige una.',
     'question.typeHintNoOptions': 'Escribe tu respuesta en el cuadro de mensaje de abajo.',
+    'question.answerPlaceholder': 'Escribe tu respuesta',
     'question.hiddenPlaceholder': 'Escribe tu respuesta (oculta como {mask})',
     'question.send': 'Enviar',
     'question.sendFailed': 'No se pudo enviar la respuesta.',

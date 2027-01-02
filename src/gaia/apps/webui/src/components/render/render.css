@@ -461,6 +461,7 @@
     border-radius: 6px;
     padding: 5px 8px;
     font-size: 12px;
+    text-overflow: ellipsis;
 }
 
 .render-needs-input__free-text-submit {

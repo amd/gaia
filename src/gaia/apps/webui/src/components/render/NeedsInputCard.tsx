@@ -263,7 +263,7 @@ export function NeedsInputCard({ data, ownField = false, onDraft }: { data: unkn
                         disabled={submitting}
                         placeholder={data.sensitive
                             ? t('question.hiddenPlaceholder', { mask: SENSITIVE_PLACEHOLDER })
-                            : t('composer.answerQuestion')}
+                            : t('question.answerPlaceholder')}
                         aria-label={data.sensitive ? undefined : t('composer.answerQuestion')}
                         dir={data.sensitive ? undefined : 'auto'}
                         onChange={(e) => {

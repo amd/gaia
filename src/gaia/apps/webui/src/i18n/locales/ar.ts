@@ -501,6 +501,7 @@ const messages: Messages = {
     'question.expired': 'لم يعد هذا السؤال بانتظار إجابة. إن كنت لا تزال تريد الإجابة عنه، فاذكر ذلك في رسالة جديدة.',
     'question.typeHint': 'اكتب إجابتك في مربع الرسالة أدناه، أو اختر واحدة.',
     'question.typeHintNoOptions': 'اكتب إجابتك في مربع الرسالة أدناه.',
+    'question.answerPlaceholder': 'اكتب إجابتك',
     'question.hiddenPlaceholder': 'اكتب إجابتك (تظهر كـ {mask})',
     'question.send': 'إرسال',
     'question.sendFailed': 'تعذّر إرسال الإجابة.',

@@ -479,6 +479,7 @@ const messages: Messages = {
     'question.expired': 'Diese Frage wartet nicht mehr auf eine Antwort. Wenn du sie trotzdem beantworten willst, schreib das in einer neuen Nachricht.',
     'question.typeHint': 'Gib deine Antwort unten im Eingabefeld ein oder wähle eine aus.',
     'question.typeHintNoOptions': 'Gib deine Antwort unten im Eingabefeld ein.',
+    'question.answerPlaceholder': 'Antwort eingeben',
     'question.hiddenPlaceholder': 'Gib deine Antwort ein (verborgen als {mask})',
     'question.send': 'Senden',
     'question.sendFailed': 'Die Antwort konnte nicht gesendet werden.',
