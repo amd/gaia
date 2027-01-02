@@ -490,6 +490,39 @@ def _numeric_date_order(values) -> Optional[str]:
     return order
 
 
+def _numeric_date_note(values, order: Optional[str]) -> Optional[str]:
+    """What the user should know when a column's numeric dates stay ambiguous."""
+    day = month = short = None
+    year_first = True
+    for value in values:
+        text = value.strip() if isinstance(value, str) else ""
+        match = _NUMERIC_DATE_RE.match(text)
+        if match is None:
+            continue
+        a, b = int(match["a"]), int(match["b"])
+        if month is None and b > 12 and _read_cell_date(text) is not None:
+            month = text
+        if day is None and a > 12 >= b and _read_cell_date(text, True) is not None:
+            day = text
+        if day and month:
+            return (
+                f"Mixed date orders: {day!r} is day first and {month!r} is month "
+                f"first. Dates that fit both were read {order}. Tell the user."
+            )
+        # "26-01-15" can start with the year or end with it.
+        tail = re.split(r"[./-]", match[0])[2]
+        year_first = (
+            year_first and len(tail) == 2 and a > 12 >= b and 1 <= int(tail) <= 31
+        )
+        short = short or text
+    if short and year_first:
+        return (
+            f"Dates such as {short!r} were read day first, but could start with "
+            "a two-digit year. Ask the user which is right."
+        )
+    return None
+
+
 def _read_cell_date(value, day_first=False):
     """Read a data cell as (("YYYY-MM", "YYYY-MM"), day), or None.
 
@@ -3053,6 +3086,10 @@ _PAYMENT_TERMS = {
     "costo",
     "coste",
 }
+# Money beside the purchase itself, such as "Refund Amount" or "Shipping Cost".
+_SIDE_AMOUNTS = frozenset(
+    "refund refunds refunded tip tips gratuity shipping freight delivery handling".split()
+)
 # Some exports put totals for physical quantities beside a line's cost.
 # "Total (Pounds)" can be money. "Weight", "mass" or "lbs" specify weight.
 _QUANTITY_TOTALS = frozenset(
@@ -3084,6 +3121,24 @@ def _header_words(label: str) -> set[str]:
         r"\1 \2",
         label.replace("_", " ").casefold(),
     )
+    label = re.sub(
+        r"\b(total|amount)(debits?|credits?|withdrawals?|deposits?)\b", r"\1 \2", label
+    )
+    label = re.sub(r"\b(withdrawal|deposit)(amounts?)\b", r"\1 \2", label)
+    # Only a whole heading: "Tarjeta de credito" is a card, not a payment.
+    side = re.fullmatch(r"\s*(?:(d[eé]bit)|cr[eé]dit)(?:os?|i)\s*", label)
+    if side:
+        label = "debit" if side[1] else "credit"
+    # "Total incl. Shipping" and "Amount After Refunds" are whole amounts.
+    sides = "|".join(_SIDE_AMOUNTS)
+    label = re.sub(
+        r"\b(incl|including|inclusive of|with|excl|excluding|exclusive of|without|"
+        r"before|after|plus|less|net of)\b\W+"
+        rf"(?:(?:tax(?:es)?|vat|and|{sides})\W+)*(?:{sides})\b",
+        r"\1",
+        label,
+    )
+    label = re.sub(rf"\b(?:{sides})\W+(included|excluded)\b", r"\1", label)
     # Limit currency suffixes to whole headings. A substring such as
     # "cost" in "costume" or "net" in "internet" is not a payment.
     label = re.sub(
@@ -3123,7 +3178,16 @@ def _header_words(label: str) -> set[str]:
 
 
 def _balance_or_fee(words: set[str]) -> bool:
-    return bool(words & _AUXILIARY_AMOUNTS or {"running", "total"} <= words)
+    return bool(
+        words & _AUXILIARY_AMOUNTS
+        or {"running", "total"} <= words
+        or (words & {"ytd", "mtd", "qtd"} and _has_measure(words, _PAYMENT_TERMS))
+    )
+
+
+def _separate_amount(words: set[str]) -> bool:
+    """A refund, tip or shipping amount, not what the row's purchase cost."""
+    return bool(words & _SIDE_AMOUNTS) and _has_measure(words, _PAYMENT_TERMS)
 
 
 def _outstanding_amount(words: set[str]) -> bool:
@@ -3146,7 +3210,10 @@ def _estimated_amount(words: set[str]) -> bool:
 def _auxiliary_amount(words: set[str]) -> bool:
     """A running total, fee or balance may cover more or less than this row."""
     return bool(
-        _balance_or_fee(words) or _outstanding_amount(words) or _estimated_amount(words)
+        _balance_or_fee(words)
+        or _outstanding_amount(words)
+        or _estimated_amount(words)
+        or _separate_amount(words)
     )
 
 
@@ -3257,7 +3324,7 @@ def _ledger_columns(
         elif _estimated_amount(words) and not _component_amount(words):
             # A forecast of the full cost is a better estimate than the
             # tax alone. Keep it behind actual payments and fees.
-            amounts[col] = 5
+            amounts[col] = 6
         elif _outstanding_amount(words):
             # On an invoice the amount due can be the actual payment.
             # A previous balance still outranks tax when it is all we have.
@@ -3265,16 +3332,19 @@ def _ledger_columns(
         elif _auxiliary_amount(words):
             # A course fee can be the purchase. Prefer it to just the tax
             # or discount, but keep it separate from debits and credits.
-            amounts[col] = (
-                4 if words & {"fee", "fees"} and not _component_amount(words) else 6
-            )
+            if _component_amount(words):
+                amounts[col] = 7
+            elif _separate_amount(words):
+                amounts[col] = 5
+            else:
+                amounts[col] = 4 if words & {"fee", "fees"} else 7
         elif _has_measure(words, _PAYMENT_TERMS):
             if {"sub", "total"} <= words and not _component_amount(words - {"sub"}):
                 # When there is no final total, prefer a subtotal to just
                 # delivery fees, tax or discounts, regardless of file order.
                 amounts[col] = 3
             else:
-                amounts[col] = 6 if _component_amount(words) else 1
+                amounts[col] = 7 if _component_amount(words) else 1
         elif "posted" in words:
             dates[col] = 2
             full_dates.add(col)
@@ -3283,7 +3353,7 @@ def _ledger_columns(
             dates[col] = 3
             full_dates.add(col)
         elif "value" in words or any(w.endswith("betrag") for w in words):
-            amounts[col] = 6 if _component_amount(words) else 2
+            amounts[col] = 7 if _component_amount(words) else 2
         elif words and words <= {"transaction", "effective", "settlement", "booking"}:
             dates[col] = 4
         elif (
@@ -3343,7 +3413,7 @@ def _ledger_columns(
                 and not _has_measure(measures[c], {"amount", "total"})
             ):
                 measures[c].add("unit")
-                amounts[c] = 6
+                amounts[c] = 7
     # A period can be the intended filter, even with a later export date.
     # For monthly totals prefer a complete date. A month alone has no year.
     return (
@@ -3420,15 +3490,39 @@ def analyze_tabular_file(
         return value is not None and str(value).strip() != ""
 
     date_orders: Dict[str, str] = {}
+    date_notes: Dict[str, str] = {}
 
     def _day_first(col: str) -> bool:
         if col not in date_orders:
             order = _numeric_date_order(row.get(col) for row in all_rows)
             if order:
                 date_orders[col] = order
+                note = _numeric_date_note((row.get(col) for row in all_rows), order)
+                if note:
+                    date_notes[col] = note
         return date_orders.get(col) == "day-first"
 
     date_cols, amount_cols, measures, date_col_filter = _ledger_columns(all_columns)
+    if date_col_filter and _header_words(date_col_filter) & {
+        "period",
+        "month",
+        "year",
+        "quarter",
+    }:
+        # File order decides between a Posted date and a period, as it does for
+        # other dates. Check the values, since Posted can also be a yes/no flag.
+        for col in all_columns[: all_columns.index(date_col_filter)]:
+            if (
+                col in date_cols
+                and "posted" in _header_words(col)
+                and any(
+                    _explicit_month(v)
+                    for v in {row.get(col) for row in all_rows}
+                    if _filled(v)
+                )
+            ):
+                date_col_filter = col
+                break
     if (
         analysis_type in ("full", "spending", "trends")
         and date_col_filter
@@ -3522,6 +3616,7 @@ def analyze_tabular_file(
                 "date_filter_parsed": {"start": start_ym, "end": end_ym},
                 "date_column": date_col_filter,
                 **({"numeric_date_order": date_orders} if date_orders else {}),
+                **({"date_order_note": date_notes} if date_notes else {}),
                 **date_counts,
                 "message": (
                     f"No rows in column '{date_col_filter}' fall "
@@ -4224,6 +4319,8 @@ def analyze_tabular_file(
 
     if date_orders:
         result["numeric_date_order"] = date_orders
+    if date_notes:
+        result["date_order_note"] = date_notes
     if "sample_rows" in result:
         budget = min(_MAX_ROWS_BYTES, _MAX_RESULT_BYTES - _json_bytes(result))
         result["sample_rows"], result["rows_shown"] = _rows_for_model(

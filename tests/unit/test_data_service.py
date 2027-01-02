@@ -1935,3 +1935,154 @@ def test_workbook_numbers_keep_their_value_in_a_decimal_comma_column():
     cells = [1.234, "1.234,50", 1000]
     assert file_tools._decimal_style(cells) == "comma"
     assert [file_tools._read_number(c, True) for c in cells] == [1.234, 1234.5, 1000]
+
+
+@pytest.mark.parametrize("payment", ["Cost", "Price", "Course Fee"])
+@pytest.mark.parametrize(
+    "side",
+    [
+        "Refund Amount",
+        "Total Refunds",
+        "Refund Amount incl. Tax",
+        "Tip Amount",
+        "Shipping Amount",
+        "Shipping Cost",
+        "Delivery Total",
+        "YTD Total",
+        "YTD Amount",
+    ],
+)
+@pytest.mark.parametrize("side_first", [False, True])
+def test_ledger_side_amount_does_not_replace_the_cost(payment, side, side_first):
+    headings, a, b = (
+        (f"{side};{payment}", "2;100", "15;10")
+        if side_first
+        else (f"{payment};{side}", "100;2", "10;15")
+    )
+    result = _analyze_text(
+        f"Date;Shop;Qty;{headings}\n2026-02-01;A;1;{a}\n2026-02-02;B;1;{b}\n",
+        analysis_type="full",
+        group_by="Shop",
+    )
+    assert result["spending_analysis"]["primary_amount_column"] == payment
+    assert result["spending_analysis"]["net"] == 110
+    assert result["trends_analysis"]["monthly"][0]["total"] == 110
+    assert result["group_by_sort_column"] == payment
+
+
+@pytest.mark.parametrize(
+    "total",
+    [
+        "Total incl. Shipping",
+        "Total incl. Tax and Shipping",
+        "Total (Shipping Included)",
+        "Amount After Refunds",
+        "Amount with Tip",
+        "Total Less Refunds",
+    ],
+)
+def test_ledger_total_that_covers_side_amounts_still_wins(total):
+    result = _analyze_text(
+        f"Date;Qty;Price;{total}\n2026-02-01;10;10;100\n2026-02-02;1;50;50\n",
+        analysis_type="full",
+    )
+    assert result["spending_analysis"]["primary_amount_column"] == total
+    assert result["spending_analysis"]["net"] == 150
+
+
+def test_ledger_refund_total_is_used_when_it_is_the_only_amount():
+    result = _analyze_text(
+        "Date;Qty;Refund Amount\n2026-02-01;1;20\n2026-02-02;2;5\n",
+        analysis_type="full",
+    )
+    assert result["spending_analysis"]["net"] == 25
+
+
+@pytest.mark.parametrize(
+    "debit,credit",
+    [
+        ("Debito", "Credito"),
+        ("Débito", "Crédito"),
+        ("DEBITOS", "CREDITOS"),
+        ("totaldebit", "totalcredit"),
+        ("totaldebits", "totalcredits"),
+        ("withdrawalamount", "depositamount"),
+    ],
+)
+@pytest.mark.parametrize("extra", ["", ";Refund Amount"])
+def test_ledger_pairs_joined_and_spanish_debit_and_credit(debit, credit, extra):
+    cell = ";3" if extra else ""
+    result = _analyze_text(
+        f"Date;{debit};{credit}{extra}\n2026-02-01;100;{cell}\n2026-02-02;;30{cell}\n",
+        analysis_type="full",
+    )
+    spending = result["spending_analysis"]
+    assert (spending["debit_column"], spending["credit_column"]) == (debit, credit)
+    assert (spending["total_debits"], spending["total_credits"]) == (100, 30)
+    assert spending["net"] == -70
+    assert result["trends_analysis"]["monthly"][0]["total"] == -70
+
+
+def test_ledger_credit_card_heading_is_not_a_payment():
+    result = _analyze_text(
+        "Date;Tarjeta de credito;Amount\n2026-02-01;4421;30\n", analysis_type="full"
+    )
+    assert result["spending_analysis"]["primary_amount_column"] == "Amount"
+
+
+@pytest.mark.parametrize("period", ["Month", "Period"])
+@pytest.mark.parametrize("posted_first", [True, False])
+def test_ledger_posted_date_and_period_keep_file_order(period, posted_first):
+    headings, a, b = (
+        (f"Posted;{period}", "2026-02-10;2026-04", "2026-03-20;2026-02")
+        if posted_first
+        else (f"{period};Posted", "2026-02;2026-03-10", "2026-04;2026-02-20")
+    )
+    result = _analyze_text(
+        f"{headings};Amount\n{a};100\n{b};7\n",
+        analysis_type="full",
+        date_range="2026-02",
+    )
+    assert result["date_column"] == ("Posted" if posted_first else period)
+    assert result["spending_analysis"]["net"] == 100
+    assert result["trends_analysis"]["monthly"][0]["period"] == "2026-02"
+
+
+@pytest.mark.parametrize("flags", [("yes", "no"), ("1", "0"), ("", "")])
+def test_ledger_posted_flag_does_not_replace_the_period(flags):
+    result = _analyze_text(
+        f"Posted;Month;Amount\n{flags[0]};2026-02;100\n{flags[1]};2026-03;7\n",
+        date_range="2026-02",
+    )
+    assert result["date_column"] == "Month"
+    assert result["row_count"] == 1
+
+
+@pytest.mark.parametrize("month", [None, "2026-02", "2024-01"])
+@pytest.mark.parametrize(
+    "dates,said",
+    [
+        (["13/02/2026", "02/14/2026", "03/04/2026"], "Mixed date orders"),
+        (["02/14/2026", "13/02/2026"], "Mixed date orders"),
+        (["26-01-15", "26-02-20"], "two-digit year"),
+    ],
+)
+def test_ambiguous_numeric_dates_carry_a_note(dates, said, month):
+    text = "Date;Amount\n" + "".join(f"{d};5\n" for d in dates)
+    result = _analyze_text(text, analysis_type="full", date_range=month)
+    assert said in result["date_order_note"]["Date"]
+
+
+@pytest.mark.parametrize(
+    "dates",
+    [
+        ["13/02/2026", "03/04/2026"],
+        ["02/13/26", "03/04/26"],
+        ["15-01-26", "03-02-26"],
+        ["02/13/2026", "31/04/2026"],
+        ["2026-02-01", "2026-02-13"],
+    ],
+)
+def test_settled_numeric_dates_carry_no_note(dates):
+    text = "Date;Amount\n" + "".join(f"{d};5\n" for d in dates)
+    assert "date_order_note" not in _analyze_text(text, analysis_type="full")
