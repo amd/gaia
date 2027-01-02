@@ -432,14 +432,10 @@ TEST_F(FileToolsTest, FileRead_ACsvsNumberAndDateStylesAreReadAsThePythonToolDoe
         std::string text = "Date;Amount\n";
         for (const auto& date : c[0]) text += date.get<std::string>() + ";5\n";
         const std::string summary = summarize(text);
-        // Each month listed, and every date in one of them.
-        const size_t at = summary.find("Amount by Date: ");
-        ASSERT_NE(at, std::string::npos) << c.dump() << summary;
-        const std::string line = summary.substr(at, summary.find('\n', at) - at);
-        EXPECT_EQ(static_cast<size_t>(std::count(line.begin(), line.end(), '%')), c[1].size()) << c.dump() << line;
-        for (const auto& month : c[1]) {
-            EXPECT_NE(line.find(" " + month.get<std::string>() + " "), std::string::npos) << c.dump() << line;
-        }
+        ASSERT_EQ(c[1].size(), 1u);
+        const std::string want = "Amount by Date: " + c[1][0].get<std::string>() + " " +
+                                 std::to_string(5 * c[0].size()) + " (100.0%)";
+        EXPECT_NE(summary.find(want), std::string::npos) << c.dump() << summary;
     }
     ASSERT_GE(fixture["unreadable"].size(), 5u);
     for (const auto& c : fixture["unreadable"]) {
@@ -462,10 +458,10 @@ TEST_F(FileToolsTest, FileRead_AGermanCsvIsTotalledByMonth) {
         << german;
     EXPECT_NE(german.find("Betrag by Posten: Miete 2468.50"), std::string::npos) << german;
 
-    // A short year, and a date that doesn't exist, which moves no other row.
-    const std::string shortYear = summarize("Datum;Betrag\n13.02.26;1\n01.02.26, 10:15;2\n02.30.2026;4\n");
-    EXPECT_NE(shortYear.find("2026-02 3 "), std::string::npos) << shortYear;
-    EXPECT_NE(shortYear.find("02.30.2026 4 "), std::string::npos) << shortYear;
+    // A date that doesn't exist moves no other row.
+    const std::string invalid = summarize("Datum;Betrag\n13.02.2026;1\n01.02.2026, 10:15;2\n02.30.2026;4\n");
+    EXPECT_NE(invalid.find("2026-02 3 "), std::string::npos) << invalid;
+    EXPECT_NE(invalid.find("02.30.2026 4 "), std::string::npos) << invalid;
     EXPECT_NE(summarize("Date;Amount\n01/02/2026;1\n01/03/2026;2\n").find("rules out day first"), std::string::npos);
     EXPECT_NE(summarize("Date;Amount\n01/02/2026;1\n01/13/2026;2\n").find("(dates read month first):"),
               std::string::npos);
@@ -491,32 +487,28 @@ TEST_F(FileToolsTest, FileRead_AGermanCsvIsTotalledByMonth) {
         }
     }
 
-    // Short year-first dates, part codes and versions look like "13.02.26" and stay as written. Python still
-    // reads the year-first ones as days, so these cases are not in the shared table.
-    for (const char mark : {'-', '/', '.'}) {
-        std::string text = "Date;Amount\n26-01-15;100\n26-01-16;200\n26-02-03;50\n";
-        std::string want = "Amount by Date: 26-01-16 200 (57.1%), 26-01-15 100 (28.6%), 26-02-03 50 (14.3%)";
-        std::replace(text.begin(), text.end(), '-', mark);
-        std::replace(want.begin(), want.end(), '-', mark);
+    // A two-digit year may stand first or last, and part codes and versions look the same, so the whole column
+    // stays as written. Python groups these, so they are not in the shared table.
+    for (const auto& dates : std::vector<std::vector<std::string>>{
+             {"26-01-15", "26-01-16", "26-02-03"}, {"26/01/15", "26/01/16", "26/02/03"},
+             {"26.01.15", "26.01.16", "26.02.03"}, {"21-12-31", "22-12-31"},
+             {"24-02-28", "25-02-28", "26-02-28"}, {"22-01-25", "23-01-25", "24-01-25", "25-01-25", "26-01-25"},
+             {"13.02.26", "14.02.26", "01.03.26"}, {"13.02.26", "14.02.2026", "15.02.2026"},
+             {"1/15/26", "1/16/26"}, {"99-02-01", "13.02.2026"}, {"14-02-20", "15-02-20", "16-02-20"},
+             {"10-20-30", "10-25-30"}, {"10-02-15", "10-03-15"}, {"10.12.24", "12.12.24"}, {"1.2.10", "1.3.11"}}) {
+        std::string text = "Date;Amount\n";
+        for (size_t i = 0; i < dates.size(); ++i) text += dates[i] + ";" + std::to_string(i + 1) + "\n";
         const std::string summary = summarize(text);
-        EXPECT_NE(summary.find(want), std::string::npos) << summary;
-        EXPECT_EQ(summary.find("dates read"), std::string::npos) << summary;
+        EXPECT_NE(summary.find("rows by Date: "), std::string::npos) << summary;
+        for (size_t i = 0; i < dates.size(); ++i) {
+            EXPECT_NE(summary.find(" " + dates[i] + " " + std::to_string(i + 1) + " ("), std::string::npos) << summary;
+        }
     }
-    for (const auto& [first, second] : std::vector<std::pair<std::string, std::string>>{
-             {"10-02-15", "10-03-15"}, {"10.12.24", "12.12.24"}, {"25-12-01", "26-01-01"}}) {
-        const std::string summary = summarize("Code;Count\n" + first + ";3\n" + second + ";4\n");
-        EXPECT_NE(summary.find("Count by Code: " + second + " 4 (57.1%), " + first + " 3 (42.9%)"), std::string::npos)
-            << summary;
-    }
-    const std::string shortUs = summarize("Date;Amount\n1/15/26;1\n1/16/26;2\n");
-    EXPECT_NE(shortUs.find("Amount by Date: 2026-01 3 (100.0%)"), std::string::npos) << shortUs;
 
     const std::string totals = summarize("Posten;Betrag\nA;1.000,00\nB;2.000,00\nSumme;3.000,00\nGesamt;3.000,00\n");
     EXPECT_NE(totals.find("Betrag: total 3000 over 2 rows"), std::string::npos) << totals;
 
-    // Versions and addresses are neither dates nor amounts.
-    const std::string versions = summarize("Version;Count\n1.2.10;3\n1.3.11;4\n");
-    EXPECT_NE(versions.find("Count by Version: 1.3.11 4"), std::string::npos) << versions;
+    // Addresses are not amounts.
     const std::string hosts = summarize("Host;Address\na;192.168.100.200\nb;192.168.100.201\n");
     EXPECT_EQ(hosts.find("Address: total"), std::string::npos) << hosts;
     // A line break inside a cell never groups thousands.

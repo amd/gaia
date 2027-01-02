@@ -1117,23 +1117,11 @@ bool readNumber(const std::string& raw, bool decimalComma, double& value) {
     return true;
 }
 
-int yearNow() {
-    const auto now = std::chrono::system_clock::now().time_since_epoch();
-    return 1970 + static_cast<int>(std::chrono::duration_cast<std::chrono::hours>(now).count() / 8766);
-}
-
-/// A two-digit year in the century that puts it within 50 years of `now`.
-int fullYear(int shortYear, int now) {
-    const int year = shortYear + now / 100 * 100;
-    return year >= now + 50 ? year - 100 : year < now - 50 ? year + 100 : year;
-}
-
-/// "10.02.2026" or "3/2/26": the day or the month comes first.
+/// "10.02.2026" or "3/2/2026": the day or the month comes first.
 struct NumericDate {
-    int a = 0, b = 0, year = 0;
+    int a = 0, b = 0;
+    int year = 0;  // -1 when it has two digits
     char mark = 0;
-    bool shortYear = false;
-    bool padded = false;  // the first part has two digits
 
     /// "YYYY-MM", or "" when there is no such day.
     std::string month(bool dayFirst) const {
@@ -1158,54 +1146,25 @@ bool numericDate(const std::string& cell, NumericDate& date) {
         }
         return width > 0;
     };
-    if (!number(date.a) || width > 2 || date.a > 31 || at >= cell.size()) return false;
-    const size_t widthA = width;
+    if (!number(date.a) || width > 2 || at >= cell.size()) return false;
     date.mark = cell[at++];
     if (date.mark != '.' && date.mark != '/' && date.mark != '-') return false;
-    if (!number(date.b) || width > 2 || date.b > 31 || at >= cell.size() || cell[at++] != date.mark) return false;
-    const size_t widthB = width;
+    if (!number(date.b) || width > 2 || at >= cell.size() || cell[at++] != date.mark) return false;
     if (!number(date.year) || (width != 2 && width != 4)) return false;
     if (at < cell.size() && cell[at] != ' ' && cell[at] != 'T' && cell[at] != ',') return false;
-    if (width == 2) {
-        // "1.2.10" is more likely a version than a date.
-        if (date.mark != '/' && (widthA < 2 || widthB < 2)) return false;
-        date.year = fullYear(date.year, yearNow());
-        date.shortYear = true;
-        date.padded = widthA == 2;
-    }
-    return true;
-}
-
-/// Whether "13.02.26" in this column ends in the year. "26-01-15", part codes and versions have the
-/// same shape, so without a sign of it the cells stay as written.
-bool shortYearsEndDates(const std::vector<std::vector<std::string>>& data, size_t c) {
-    std::set<int> firsts, years;
-    bool yearCanLead = true, dayProven = false, slashes = true;
-    long long firstAge = 0, lastAge = 0;  // how far from now each part is, read as the year
-    const int now = yearNow();
-    for (const auto& row : data) {
-        NumericDate date;
-        if (c >= row.size() || !numericDate(gaia::detail::trimAllSpace(row[c]), date) || !date.shortYear) continue;
-        firsts.insert(date.a);
-        years.insert(date.year);
-        yearCanLead = yearCanLead && date.padded && date.b <= 12;
-        dayProven = dayProven || date.a > 12;
-        slashes = slashes && date.mark == '/';
-        firstAge += std::abs(fullYear(date.a, now) - now);
-        lastAge += std::abs(date.year - now);
-    }
-    if (!yearCanLead) return years.size() < firsts.size() || (slashes && years.size() == firsts.size());
-    return years.size() < firsts.size() && dayProven && lastAge < firstAge;
+    if (width == 2) date.year = -1;
+    return width == 2 || (date.a <= 31 && date.b <= 31);
 }
 
 /// A part from 13 to 31 can only be the day. Without one, dotted dates are day-first and the others month-first.
-DateOrder dateOrder(const std::vector<std::vector<std::string>>& data, size_t c, bool shortYears) {
+/// None when a year has two digits: "26-01-15", "13.02.26" and part codes look alike, so the column stays as written.
+DateOrder dateOrder(const std::vector<std::vector<std::string>>& data, size_t c) {
     DateOrder order = DateOrder::None;
     bool monthProven = false, dayProven = false;
     for (const auto& row : data) {
         NumericDate date;
         if (c >= row.size() || !numericDate(gaia::detail::trimAllSpace(row[c]), date)) continue;
-        if (date.shortYear && !shortYears) continue;
+        if (date.year < 0) return DateOrder::None;
         // A date that doesn't exist must not move other rows into a different month.
         if (date.b > 12) {
             monthProven = monthProven || !date.month(false).empty();
@@ -1242,10 +1201,10 @@ std::string dateNote(DateOrder order) {
 static std::string tableSummary(const std::vector<std::string>& names,
                                 const std::vector<std::vector<std::string>>& data) {
     if (data.size() < 2 || names.size() < 2 || names.size() > 12) return "";
-    auto month = [](const std::string& raw, bool dayFirst, bool shortYears) -> std::string {
+    auto month = [](const std::string& raw, DateOrder order) -> std::string {
         const std::string v = gaia::detail::trimAllSpace(raw);
         NumericDate date;
-        if (numericDate(v, date)) return date.shortYear && !shortYears ? "" : date.month(dayFirst);
+        if (numericDate(v, date)) return order == DateOrder::None ? "" : date.month(order == DateOrder::DayFirst);
         auto digits = [&v](size_t from, size_t count) {
             for (size_t i = from; i < from + count; ++i) {
                 if (i >= v.size() || !std::isdigit(static_cast<unsigned char>(v[i]))) return false;
@@ -1277,8 +1236,7 @@ static std::string tableSummary(const std::vector<std::string>& names,
         Column& col = cols[c];
         col.style = decimalStyle(data, c);
         col.decimalComma = col.style == DecimalStyle::Comma || col.style == DecimalStyle::MostlyComma;
-        const bool shortYears = shortYearsEndDates(data, c);
-        col.order = dateOrder(data, c, shortYears);
+        col.order = dateOrder(data, c);
         for (const auto& row : data) {
             const std::string cell = c < row.size() ? gaia::detail::trimAllSpace(row[c]) : "";
             std::string key = gaia::detail::lowerAscii(cell);
@@ -1289,7 +1247,7 @@ static std::string tableSummary(const std::vector<std::string>& names,
                     ++numeric;
                     if (v != std::floor(v)) col.whole = false;
                 }
-                const std::string m = month(cell, col.order == DateOrder::DayFirst, shortYears);
+                const std::string m = month(cell, col.order);
                 if (!m.empty()) {
                     ++dated;
                     key = m;
