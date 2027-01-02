@@ -165,7 +165,7 @@ def _fixed_machine_memory(request, monkeypatch):
     )
     monkeypatch.setattr(model_fit, "ram_total_gb", lambda: 64.0)
     monkeypatch.setattr(
-        lemonade_client, "_free_memory_snapshot", lambda url: (None, {})
+        lemonade_client, "_free_memory_snapshot", lambda url, api_key=None: (None, {})
     )
 
 
