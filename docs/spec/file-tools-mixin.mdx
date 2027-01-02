@@ -340,8 +340,8 @@ def test_add_watch_directory_auto_save_called(tmp_path, monkeypatch):
     assert save_called
 
 def test_file_tools_mixin_integration():
-    """Test FileToolsMixin can be mixed into Chat Agent."""
-    from gaiapy.chat_agent import ChatAgent
+    """Test FileToolsMixin can be mixed into the reference ChatAgent."""
+    from gaia_reference.chat_agent import ChatAgent
 
     # Verify ChatAgent has FileToolsMixin
     assert hasattr(ChatAgent, "register_file_tools")
@@ -423,16 +423,30 @@ except Exception as e:
 
 ## Usage Examples
 
+These examples use the [Python reference implementation](/spec/chat-agent#python-reference-implementation)
+of `ChatAgent`, which runs only from a source checkout. The installed
+`gaiapy.chat_agent.ChatAgent` drives the native agent and doesn't include this mixin.
+
 ### Example 1: Adding Watch Directory
 
+`add_watch_directory` is a tool the model calls, not a method on the agent. To
+run it from code, call it by name:
+
 ```python
-from gaiapy.chat_agent import ChatAgent, ChatAgentConfig
+from gaia_reference.chat_agent import ChatAgent, ChatAgentConfig
 
 # Create Chat Agent (model_id=None uses the default chat model)
-agent = ChatAgent(ChatAgentConfig(model_id="Qwen3.5-4B-GGUF"))
+agent = ChatAgent(
+    ChatAgentConfig(
+        model_id="Qwen3.5-4B-GGUF",
+        allowed_paths=["/home/user/Documents", "/home/user/Downloads"],
+    )
+)
 
 # Add directory to watch list
-result = agent.add_watch_directory("/home/user/Documents/medical")
+result = agent._execute_tool(
+    "add_watch_directory", {"directory": "/home/user/Documents/medical"}
+)
 
 if result["status"] == "success":
     print(f"✅ {result['message']}")
@@ -453,17 +467,18 @@ directories = [
 ]
 
 for directory in directories:
-    result = agent.add_watch_directory(directory)
+    result = agent._execute_tool("add_watch_directory", {"directory": directory})
     if result["status"] == "success":
-        print(f"✓ Watching {directory}")
-        print(f"  Indexed {result['files_indexed']}/{result['total_files_found']} files")
+        print(f"✓ {result['message']}")
+        if "files_indexed" in result:  # absent when already watching
+            print(f"  Indexed {result['files_indexed']}/{result['total_files_found']} files")
 ```
 
 ### Example 3: Chat Integration
 
 ```python
 # User asks agent to monitor a directory
-agent.chat("Please watch my Documents/medical folder for new PDFs")
+agent.process_query("Please watch my Documents/medical folder for new PDFs")
 
 # Agent will:
 # 1. Validate the path
@@ -486,7 +501,7 @@ agent.chat("Please watch my Documents/medical folder for new PDFs")
 FileToolsMixin requires a PathValidator instance for security:
 
 ```python
-# In ChatAgent.__init__()
+# In the reference ChatAgent.__init__()
 from gaia.security import PathValidator
 
 self.path_validator = PathValidator(
