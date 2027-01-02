@@ -1514,17 +1514,20 @@ class TestLemonadeClientMock(unittest.TestCase):
             TINY_DEFAULT_MODEL_NAME,
         )
 
-        responses.add(
-            responses.POST,
-            f"{API_BASE}/pull",
-            body='event: complete\ndata: {"percent":100}\n\n',
-            status=200,
-            content_type="text/event-stream",
-        )
-        responses.add(
-            responses.POST, f"{API_BASE}/pull", json={"status": "success"}, status=200
-        )
         for name in (SMALL_DEFAULT_MODEL_NAME, TINY_DEFAULT_MODEL_NAME):
+            responses.add(
+                responses.POST,
+                f"{API_BASE}/pull",
+                body='event: complete\ndata: {"percent":100}\n\n',
+                status=200,
+                content_type="text/event-stream",
+            )
+            responses.add(
+                responses.POST,
+                f"{API_BASE}/pull",
+                json={"status": "success"},
+                status=200,
+            )
             self.assertFalse(name.startswith("user."))
             list(self.client.pull_model_stream(model_name=name))
             self.client.pull_model(model_name=name)

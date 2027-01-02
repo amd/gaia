@@ -22,10 +22,11 @@ export interface SessionEnvironment {
     session_id: string;
     folders: ScopeEntry[];
     removed: string[];
+    /** Saved switch position. Off filters recognised online tools and commands. */
     internet: boolean;
     /** False when the chat's agent keeps its own file scope (a relayed sidecar). */
     enforced: boolean;
-    /** False when the chat's agent keeps its own network rules (a relayed sidecar). */
+    /** Whether GAIA manages the filter, independent of the switch position. */
     internet_enforced: boolean;
 }
 
@@ -44,6 +45,8 @@ export interface OutputItem {
     state: 'present' | 'undone' | 'gone';
     openable: boolean;
     revealable: boolean;
+    /** Seen in a folder while a command ran, with no recorded write. */
+    observed_only?: boolean;
 }
 
 export interface SessionOutputs {
@@ -93,6 +96,8 @@ export interface ChatFileChange {
     message_ids: number[];
     /** Why the file on disk no longer matches what the chat left, or null. */
     changed_since: string | null;
+    /** The file from before the chat can come back instead of a version changed mid-turn. */
+    turn_start?: 'restore' | 'remove' | null;
 }
 
 export interface SessionChanges {
@@ -110,6 +115,7 @@ export interface UndoAllResult {
     restored: string[];
     removed: string[];
     kept_folders: string[];
+    kept_copies?: string[];
     untracked: UntrackedWork[];
     incomplete: boolean;
 }

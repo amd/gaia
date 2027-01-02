@@ -68,7 +68,7 @@ const ATTACHMENT_LINE_RE = new RegExp(
  * plain file inside the uploads folder. The name is decoded before checking,
  * so `%2e%2e%2f` cannot smuggle a traversal step past the allow list.
  */
-function uploadName(url: string): string | null {
+export function uploadName(url: string): string | null {
     const match = UPLOAD_URL_RE.exec(url);
     if (!match) return null;
     let name: string;
@@ -162,6 +162,15 @@ interface HastNode {
     properties?: Record<string, unknown>;
     children?: HastNode[];
     value?: string;
+}
+
+/** The cursor belongs to the last paragraph's writing direction. Lists and code stay separate. */
+export function rehypeWritingCursor() {
+    return ({ children: blocks }: { children: HastNode[] }) => {
+        const last = blocks[blocks.length - 1];
+        const target = last?.tagName === 'p' && last.children ? last.children : blocks;
+        target.push({ type: 'element', tagName: 'span', properties: { className: ['cursor'] }, children: [] });
+    };
 }
 
 /** Class on the link a remote image becomes, so the renderer can mark it as an image. */

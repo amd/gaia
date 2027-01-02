@@ -89,6 +89,29 @@ class TestACaptureFailureStopsRecording:
         with patch.object(sd, "InputStream", side_effect=OSError("device busy")):
             recorder._record_audio()  # must not raise
 
+    def test_cleaning_up_after_a_failure_keeps_it_a_failure(self, recorder):
+        """The voice loop stops the recorder too, often before anyone asks why it died."""
+        recorder.is_recording = True
+        with patch.object(sd, "InputStream", side_effect=OSError("device busy")):
+            recorder._record_audio()
+        recorder.stop_recording()
+
+        assert recorder.capture_failed is True
+
+    def test_a_read_error_caused_by_stopping_is_not_a_failure(self, recorder):
+        stream = MagicMock()
+
+        def read(_chunk):
+            recorder.stop_recording()
+            raise OSError("stream closed")
+
+        stream.read.side_effect = read
+        recorder.is_recording = True
+        with patch.object(sd, "InputStream", return_value=stream):
+            recorder._record_audio()
+
+        assert recorder.capture_failed is False
+
 
 class TestTheMessageIsActionable:
     def test_it_names_the_device(self, recorder):

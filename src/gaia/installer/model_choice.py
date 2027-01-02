@@ -260,6 +260,32 @@ def is_skipped(model_id: str, skipped: Iterable[str]) -> bool:
     return any(ids_match(model_id, s) for s in skipped)
 
 
+def embedder_available(
+    client,
+    selected: Optional[Iterable[str]] = None,
+    *,
+    installed: Optional[bool] = None,
+) -> bool:
+    """Will the default search model be on disk after setup?
+
+    Skipping a download leaves installed copies usable by the sidecar.
+    *selected* includes any unsaved changes being previewed.
+    *installed* reuses a catalog the caller has already read.
+    """
+    from gaia.llm.lemonade_client import DEFAULT_EMBEDDING_MODEL
+
+    pending = (
+        any(ids_match(m, DEFAULT_EMBEDDING_MODEL) for m in selected)
+        if selected is not None
+        else not is_skipped(DEFAULT_EMBEDDING_MODEL, skipped_models())
+    )
+    if installed is not None:
+        return pending or installed
+    return pending or bool(
+        client and client.check_model_available(DEFAULT_EMBEDDING_MODEL)
+    )
+
+
 def split_skipped(model_ids, skipped) -> Tuple[List[str], List[str]]:
     """``(kept, dropped)``: *model_ids* without, and with, the user's skips."""
     kept = [m for m in model_ids if not is_skipped(m, skipped)]
@@ -335,7 +361,12 @@ def cant_run_reason(fit: Dict[str, Any]) -> Optional[str]:
 
 
 def memory_fit(
-    model_id: str, size_gb: Optional[float], capacity, recipe: Optional[str] = None
+    model_id: str,
+    size_gb: Optional[float],
+    capacity,
+    recipe: Optional[str] = None,
+    *,
+    embedder_available: bool = True,
 ) -> Dict[str, Any]:
     """``fits`` / ``need_gb`` / ``capacity_gb`` / ``fit_reason`` / ``fit_code`` for one model.
 
@@ -348,7 +379,6 @@ def memory_fit(
     model_fit's; the numbers are converted to decimal GB.
     """
     from gaia.llm.lemonade_client import (
-        DEFAULT_MODEL_LADDER,
         find_model_requirement,
         kv_cache_for,
         runs_on_npu,
@@ -398,7 +428,13 @@ def memory_fit(
             }
     mr = find_model_requirement(model_id)
     # A MODELS entry's charge already holds its engine's extra memory.
-    kv = kv_cache_for(mr, capacity) if mr else runtime_extra_gb(recipe, float(size_gb))
+    kv = (
+        kv_cache_for(
+            mr, capacity, size_gb=size_gb, embedder_available=embedder_available
+        )
+        if mr
+        else runtime_extra_gb(recipe, float(size_gb))
+    )
     memory_only = MachineCapacity(capacity.memory_gb, capacity.memory_source, None)
     verdict = check_fit(float(size_gb), memory_only, kv)
     need = required_memory_gb(float(size_gb), kv)
@@ -409,13 +445,7 @@ def memory_fit(
         "capacity_gb": round(to_decimal_gb(capacity.memory_gb), 1),
         "fit_reason": None if verdict.fits else memory_reason(need, capacity),
         "fit_code": None if verdict.fits else FIT_MEMORY,
-        # Runs, but would leave other apps less than GAIA keeps for them. Never
-        # the ladder's floor: there is no smaller model to suggest instead.
-        "tight": bool(
-            verdict.fits
-            and need > roomy.memory_gb
-            and not ids_match(model_id, DEFAULT_MODEL_LADDER[-1])
-        ),
+        "tight": verdict.fits and need > roomy.memory_gb,
     }
 
 
@@ -503,33 +533,37 @@ def model_store(system_info: Optional[Dict[str, Any]], local: bool) -> Dict[str,
 def disk_shortfall(
     selected: Iterable[Tuple[str, Optional[float]]], disk: Dict[str, Any]
 ) -> Optional[Dict[str, Any]]:
-    """The low-disk warning for downloading *selected*, or None when it fits.
+    """The low-disk warning for downloading *selected*, or None when it leaves
+    ``model_fit.DISK_RESERVE_GB`` free.
 
     *selected* is ``(model_id, gb still to download)``. The warning names how
-    much to free and, when skipping the largest pending model alone makes it
-    fit, that model.
+    much to free and, when skipping the largest pending model alone clears it,
+    that model.
     """
+    from gaia.llm.model_fit import DISK_RESERVE_GB, disk_shortage_gb, low_disk_text
+
     pending = [(m, s) for m, s in selected if s]
     need = round(sum(s for _, s in pending), 1)
     free = disk.get("free_gb")
-    if free is None or need <= free:
+    short = disk_shortage_gb(need, free)
+    if not short:
         return None
-    short = round(need - free, 1)
-    where = disk.get("path") or "the model drive"
     largest = max(pending, key=lambda p: p[1])
     drop = [largest[0]] if largest[1] >= short else []
-    advice = (
-        f"Free {short:.1f} GB or skip {drop[0]} (saves "
-        f"{dict(pending)[drop[0]]:.1f} GB)."
-        if drop
-        else f"Free {short:.1f} GB, or skip more models."
-    )
+    if drop:
+        or_else = f", or skip {drop[0]} (saves {largest[1]:.1f} GB)"
+    elif need > free or free >= DISK_RESERVE_GB:
+        or_else = ", or skip more models"
+    else:
+        # Already short of the reserve: skipping every model would not clear it.
+        or_else = ""
     return {
         "code": "low_disk",
-        "message": f"Needs {need:.1f} GB; only {free:.1f} GB free on {where}. {advice}",
+        "message": low_disk_text(need, free, disk.get("path"), or_else),
         "need_gb": need,
         "free_gb": free,
         "free_up_gb": short,
+        "reserve_gb": DISK_RESERVE_GB,
         "path": disk.get("path"),
         "drop": drop,
         "acknowledge": "acknowledge_low_disk",

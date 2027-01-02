@@ -7,7 +7,7 @@ license: MIT
 # GAIA's tools, through gaiacpp
 
 This plugin starts `gaiacpp --mcp` as the `gaia` MCP server, confined to the
-project folder. `gaiacpp` is GAIA's native agent: one binary of 11 to 19 MB that
+project folder. `gaiacpp` is GAIA's native agent: one binary of 18 to 28 MB that
 starts in under 50 ms. Over MCP it runs no model of its own; it serves tools.
 
 ## When its tools help

@@ -18,7 +18,10 @@
 
 #include <gaia/web_tools.h>
 
+#include "html_text.h"
+
 using namespace gaia;
+using gaia::detail::htmlPageText;
 
 namespace {
 
@@ -297,6 +300,90 @@ TEST(WebText, DecodesAPageOfNothingButEntities) {
     EXPECT_EQ(WebTools::htmlToText(repeated("&amp;", 5 * count)), std::string(count, '&'));
     EXPECT_EQ(WebTools::htmlToText(repeated("&#65;", 5 * count)), std::string(count, 'A'));
     EXPECT_EQ(WebTools::htmlToText(repeated("&#", 2 * count)), repeated("&#", 2 * count));
+}
+
+TEST(WebText, ATableRowStaysOnOneLineAndLayoutCellsKeepTheirParagraphs) {
+    EXPECT_EQ(htmlPageText("<table>\n<tr>\n<td>a<br>b</td>\n<td></td>\n<td><b>c</b>d\n</td>\n</tr>\n<tr><td>e<td>f</table>g"),
+              "a b\t\tcd\n\ne\tf\ng");
+    const std::string paragraph(600, 'x');
+    EXPECT_EQ(htmlPageText("<table><tr><td><p>" + paragraph + "</p><p>" + paragraph + "</p></td></tr></table>"),
+              paragraph + "\n\n" + paragraph + "\n\n");
+}
+
+TEST(WebText, CodeInAShortTableCellKeepsItsLineBreaks) {
+    const auto page = htmlPageText("<table><tr><td class='lines'><pre>1\n2</pre></td>"
+                                   "<td><PRE class='code'><code>npm install foo\nnpm run build</code></PRE></td>"
+                                   "</tr></table>");
+    EXPECT_NE(page.find("npm install foo\nnpm run build"), std::string::npos) << page;
+}
+
+TEST(WebText, SectionsAndWordsAfterAnUnclosedTableStayApart) {
+    EXPECT_EQ(htmlPageText("<header>Acme Bank</header><nav>Home</nav><main>Fees</main>"
+                           "<details><summary>Opening hours</summary>Monday</details>"),
+              "Acme Bank\n\nHome\n\nFees\n\nOpening hours\nMonday\n");
+    EXPECT_EQ(htmlPageText("<table><tr><td>a</td><p>hello big world</p>"), "a\nhello big world\n");
+}
+
+TEST(WebText, SavedPagesCanRequestTheTitleSeparatelyEvenWithoutHeadTags) {
+    std::string title;
+    EXPECT_EQ(htmlPageText("<meta content='<title>ignored</title>'><title>News &amp; notes</title><body>Story</body>",
+                           false, &title), "Story");
+    EXPECT_EQ(title, "News & notes");
+    EXPECT_EQ(htmlPageText("<body>More</body>", false, &title), "More");
+    EXPECT_TRUE(title.empty());
+    EXPECT_EQ(htmlPageText("<head><title>News</title></head><body>Story</body>"), "Story");
+}
+
+TEST(WebText, BrokenMarkupKeepsThePagesText) {
+    EXPECT_EQ(htmlPageText("if a < b & c > d <b>then</b>"), "if a < b & c > d then");
+    EXPECT_EQ(htmlPageText("<p title='it never closes>text</p>more"), "text\nmore");
+    EXPECT_EQ(htmlPageText("a<!-- never closed <p>text"), "atext");
+    EXPECT_EQ(htmlPageText("a<svg width=1 />b<svg><path>c<p>d"), "abc\nd");
+    EXPECT_EQ(htmlPageText("a<script src='x'/>b</script>c"), "ac");
+    EXPECT_EQ(htmlPageText("a<script src='x'/>b<h:p>c</h:p><![CDATA[1 < 2 &amp;]]>", true), "ab\nc\n1 < 2 &amp;");
+    EXPECT_EQ(htmlPageText("<h:script>init()</h:script><h:style>p { color: red }</h:style><h:p>Fees</h:p>", true),
+              "Fees\n");
+    EXPECT_EQ(htmlPageText("Caf&eacute; &pound;5 &deg;C co&shy;op &bogus; &amp;eacute;"),
+              "Caf\xC3\xA9 \xC2\xA3" "5 \xC2\xB0" "C coop &bogus; &eacute;");
+}
+
+TEST(WebText, PrefixedContainersCloseOnlyWithTheirOwnNameAndOnlyOnce) {
+    EXPECT_EQ(htmlPageText("a<x:svg>hidden</y:svg>still hidden</X:SVG>b<x:svg>visible", true), "abvisible");
+    const std::string partial = htmlPageText("<x:svg>keep</x:svgTitle><y:svg>hidden</y:svg >tail", true);
+    EXPECT_NE(partial.find("keep"), std::string::npos);
+    EXPECT_EQ(partial.find("hidden"), std::string::npos);
+    EXPECT_NE(partial.find("tail"), std::string::npos);
+}
+
+TEST(WebText, PageWorkGrowsInStepWithThePage) {
+    expectLinear(
+        "XHTML with different namespace prefixes",
+        [](size_t bytes) {
+            std::string page;
+            page.reserve(bytes + 32);
+            for (size_t n = 0; page.size() < bytes; ++n) page += "<p" + std::to_string(n) + ":svg>";
+            return page;
+        },
+        [](const std::string& page) {
+            volatile size_t sink = htmlPageText(page, true).size();
+            (void)sink;
+        });
+    if (HasFatalFailure()) return;
+    for (const char* unit : {"<", "<a ", "<!--", "<script></scripty", "<svg></svgx", "<template></temp", "<p class=\"",
+                             "<a b='\"", "a='", "<td>", "<td>x<p>", "<table><tr><td>", "<![CDATA[", "&eacute;",
+                             "<title>"}) {
+        for (const bool xhtml : {false, true}) {
+            expectLinear(
+                "htmlPageText on repeated '" + std::string(unit) + "'",
+                [&](size_t bytes) { return repeated(unit, bytes); },
+                [xhtml](const std::string& page) {
+                    std::string title;
+                    volatile size_t sink = htmlPageText(page, xhtml, &title).size();
+                    (void)sink;
+                });
+            if (HasFatalFailure()) return;
+        }
+    }
 }
 
 TEST(WebText, EntityWorkGrowsInStepWithThePage) {

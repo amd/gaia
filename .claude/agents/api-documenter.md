@@ -92,7 +92,8 @@ icon: "brain"  # Lucide icon name
 ## Reference anchors
 
 - Agent base: `src/gaia/agents/base/agent.py`
-- Concrete agents: the shipped one is `hub/agents/gaia/python/gaiapy/agent.py`; one scaffolded by `gaia agent init` lives at `<id>/python/gaia_agent_<id>/agent.py` (never `src/gaia/agents/<id>/`)
+- Shipped agent: `cpp/agents/gaiacpp/`. Python client: `src/gaia/gaiacpp_client/`, exposed through `gaiapy`.
+- Custom agent scaffolded by `gaia agent init`: `<id>/python/gaia_agent_<id>/agent.py`
 - LLM client: `src/gaia/llm/lemonade_client.py`
 - Agent SDK: `src/gaia/chat/sdk.py` (class `AgentSDK`, formerly `ChatSDK`)
 - RAG SDK: `src/gaia/rag/sdk.py`

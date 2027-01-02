@@ -757,7 +757,7 @@ func (m FlagshipModel) logf(format string, args ...any) {
 // that has the mode. A trust list that can't be read trusts nothing.
 func (m FlagshipModel) launchWorkspace(agent catalog.Agent) bool {
 	// Only the flagship has the mode; another agent never hears of it.
-	if m.fullAccess || agent.Native || agent.ID != catalog.FlagshipID {
+	if m.fullAccess || agent.ID != catalog.FlagshipID {
 		return false
 	}
 	folder, err := os.Getwd()
@@ -772,6 +772,23 @@ func (m FlagshipModel) launchWorkspace(agent catalog.Agent) bool {
 	return saved.WorkspaceTrusted(folder)
 }
 
+// startMode is the permission mode of a new session: accept edits, unless the
+// ask_mode setting or the folder says to ask first.
+func startMode(agent catalog.Agent, c chat.ChatModel) chat.ChatModel {
+	folder, err := os.Getwd()
+	if err != nil || agent.ID != catalog.FlagshipID {
+		return c
+	}
+	acceptEdits, note := preflight.ReadStartMode(folder)
+	if acceptEdits {
+		return c.StartInAcceptEdits()
+	}
+	if note != "" && c.CanStartInAcceptEdits() {
+		return c.WithNotice(note)
+	}
+	return c
+}
+
 func (m FlagshipModel) launchAgent(agent catalog.Agent, setupVerified bool) (tea.Model, tea.Cmd) {
 	resuming := m.resumeID != ""
 	m.settleChatModel(agent)
@@ -782,14 +799,15 @@ func (m FlagshipModel) launchAgent(agent catalog.Agent, setupVerified bool) (tea
 	if err == nil {
 		c, err = client.ForAgent(agent, client.ForAgentOptions{
 			Dev: m.dev, Logf: m.logf, Interactive: true,
-			Model:       m.launchModel(agent),
-			Trace:       m.trace,
-			FullAccess:  m.fullAccess,
-			Workspace:   m.launchWorkspace(agent),
-			UseClaude:   m.useClaude,
-			ClaudeModel: m.claudeModel,
-			HistoryFile: plan.file,
-			SessionKind: plan.kind,
+			DeveloperMode: preflight.ReadDeveloperMode().Enabled,
+			Model:         m.launchModel(agent),
+			Trace:         m.trace,
+			FullAccess:    m.fullAccess && (m.chat == nil || m.chat.InFullAccess()),
+			Workspace:     m.launchWorkspace(agent) && (m.chat == nil || m.chat.InWorkspace()),
+			UseClaude:     m.useClaude,
+			ClaudeModel:   m.claudeModel,
+			HistoryFile:   plan.file,
+			SessionKind:   plan.kind,
 		})
 	}
 	if err != nil {
@@ -846,6 +864,13 @@ func (m FlagshipModel) launchAgent(agent catalog.Agent, setupVerified bool) (tea
 	chatModel := chat.NewChatModelForFlagship(c, agent.ID, agent.Name, setupVerified).
 		WithHubClient(m.hub()).
 		WithAgentPrograms()
+	// Full access confirmed by hand was for the session it was confirmed in.
+	sameSession := !resuming && agent.ID == m.agent.ID
+	if m.chat == nil || (m.chat.InFullAccess() && !sameSession) {
+		chatModel = startMode(agent, chatModel)
+	} else {
+		chatModel = chatModel.WithModeOf(*m.chat, sameSession)
+	}
 	if len(m.pendingTranscript) > 0 {
 		// Set only on the switch path (switchAgent) — a fresh launch never
 		// has one, so this is a no-op there.

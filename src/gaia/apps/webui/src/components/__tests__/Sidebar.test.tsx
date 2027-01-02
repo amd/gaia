@@ -1,15 +1,18 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Sidebar } from '../Sidebar';
+import { useRetryServerWaitingDocs } from '../../hooks/useRetryServerWaitingDocs';
 import { useChatStore } from '../../stores/chatStore';
 import { useModelStore } from '../../stores/modelStore';
 import * as api from '../../services/api';
-import type { Session } from '../../types';
+import type { Document, Session } from '../../types';
 import * as messageQueue from '../../utils/messageQueue';
+import { INDEX_POLL_MS } from '../../utils/documentLibrary.core';
 import { CHAT_DELETE_UNDO_MS } from '../../utils/undo';
+import { chatDraftKey, clearSavedDraft, NEW_CHAT_DRAFT_KEY, writeSavedDraft } from '../../utils/savedDraft';
 
 vi.mock('../../services/api');
 
@@ -30,6 +33,7 @@ const SESSIONS = [
 
 beforeEach(() => {
     vi.clearAllMocks();
+    localStorage.removeItem('gaia.sidebar.tools');
     // Only Date is faked, so RTL's async helpers keep real timers.
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date(2026, 8, 29, 12));
@@ -41,8 +45,8 @@ beforeEach(() => {
     });
     useChatStore.setState({
         sessions: SESSIONS, currentSessionId: null, runningSessionIds: [], pendingDeleteIds: [],
-        sidebarOpen: true, sidebarCollapsed: false, settingsSection: null,
-        showMemoryDashboard: false, showSchedules: false, messageQueues: {}, locale: 'en',
+        sidebarOpen: true, sidebarCollapsed: false, settingsSection: null, documents: [], systemStatus: null,
+        showMemoryDashboard: false, showSchedules: false, showDocLibrary: false, messageQueues: {}, locale: 'en',
     });
 });
 
@@ -59,6 +63,28 @@ function fakeUndoTimer() {
 }
 
 describe('Sidebar', () => {
+    it('marks unfinished conversations only after leaving them and never reveals the text', () => {
+        const key = chatDraftKey('a');
+        render(<Sidebar onNewChat={vi.fn()} />);
+        const row = screen.getByRole('button', { name: 'Fix the build' });
+        const start = screen.getByRole('button', { name: 'New chat' });
+        act(() => { writeSavedDraft(NEW_CHAT_DRAFT_KEY, 'private notes', true); });
+        expect(start).not.toHaveTextContent('Draft');
+        act(() => useChatStore.setState({ currentSessionId: 'a' }));
+        expect(start).toHaveAccessibleDescription('Draft');
+        act(() => { writeSavedDraft(key, 'change the action'); });
+        expect(row).not.toHaveTextContent('Draft');
+        act(() => useChatStore.setState({ currentSessionId: 'b' }));
+        expect(row).toHaveAccessibleDescription('Draft');
+        expect(row).toHaveTextContent('Draft');
+        expect(document.body).not.toHaveTextContent(/private notes|change the action/);
+        act(() => {
+            clearSavedDraft(NEW_CHAT_DRAFT_KEY);
+            clearSavedDraft(key);
+        });
+        expect(screen.queryByText('Draft')).toBeNull();
+    });
+
     it('groups chats by recency', () => {
         render(<Sidebar onNewChat={vi.fn()} />);
         const list = screen.getByRole('navigation', { name: 'Recent chats' });
@@ -78,8 +104,45 @@ describe('Sidebar', () => {
 
     it('Connectors opens the connectors settings pane', () => {
         render(<Sidebar onNewChat={vi.fn()} />);
+        fireEvent.click(screen.getByRole('button', { name: 'More tools' }));
         fireEvent.click(screen.getByRole('button', { name: 'Connectors' }));
         expect(useChatStore.getState().settingsSection).toBe('connectors');
+    });
+
+    it.each([false, true])('shows on Documents that a file is being read (collapsed: %s)', (collapsed) => {
+        const doc = { id: 'd', filename: 'survey.pdf', indexing_status: 'indexing' } as Document;
+        useChatStore.setState({ sidebarCollapsed: collapsed, documents: [doc] });
+        render(<Sidebar onNewChat={vi.fn()} />);
+        const reading = screen.getByRole('button', { name: 'Documents (Indexing)' });
+        expect(reading.querySelector('[data-eyes="read"]')).toBeInTheDocument();
+        act(() => useChatStore.setState({ documents: [{ ...doc, indexing_status: 'complete' }] }));
+        expect(screen.getByRole('button', { name: 'Documents' }).querySelector('[data-eyes]')).toBeNull();
+        act(() => useChatStore.setState({ sidebarCollapsed: false, documents: [] }));
+    });
+
+    it('stops reading a restored folder after its last file settles with Documents closed', async () => {
+        vi.useFakeTimers();
+        const pending = ['one.pdf', 'two.pdf'].map((filename) =>
+            ({ id: filename, filename, indexing_status: 'pending' }) as Document);
+        const done = pending.map((doc) => ({ ...doc, indexing_status: 'complete' as const }));
+        const totals = { total: 2, total_size_bytes: 20, total_chunks: 2 };
+        mockedApi.listDocuments
+            .mockResolvedValueOnce({ documents: [done[0], pending[1]], ...totals })
+            .mockResolvedValueOnce({ documents: done, ...totals });
+        useChatStore.setState({ documents: pending });
+        renderHook(useRetryServerWaitingDocs);
+        render(<Sidebar onNewChat={vi.fn()} />);
+        const tick = () => act(async () => { await vi.advanceTimersByTimeAsync(INDEX_POLL_MS); });
+        const reading = () => screen.getByRole('button', { name: 'Documents (Indexing)' }).querySelector('[data-eyes="read"]');
+        expect(reading()).toBeInTheDocument();
+        await tick();
+        expect(reading()).toBeInTheDocument();
+        await tick();
+        expect(screen.getByRole('button', { name: 'Documents' }).querySelector('[data-eyes]')).toBeNull();
+        await tick();
+        expect(mockedApi.listDocuments).toHaveBeenCalledTimes(2);
+        expect(mockedApi.getDocumentStatus).not.toHaveBeenCalled();
+        expect(useChatStore.getState().showDocLibrary).toBe(false);
     });
 
     it('puts search above New chat, expanded and collapsed', () => {
@@ -107,10 +170,22 @@ describe('Sidebar', () => {
         expect(onNewChat).toHaveBeenCalledOnce();
     });
 
-    it('Skills opens the skills settings, beside Memory and Scheduled tasks', () => {
+    it('remembers the expanded tools and keeps the everyday actions available either way', () => {
+        const first = render(<Sidebar onNewChat={vi.fn()} />);
+        const tools = () => screen.getByRole('button', { name: 'More tools' });
+        expect(screen.getByRole('button', { name: 'Documents' })).toBeVisible();
+        expect(screen.queryByRole('button', { name: 'Skills' })).toBeNull();
+        fireEvent.click(tools());
+        first.unmount();
         render(<Sidebar onNewChat={vi.fn()} />);
+        expect(tools()).toHaveAttribute('aria-expanded', 'true');
+        expect(screen.getByRole('button', { name: 'Scheduled' })).toBeVisible();
+        expect(screen.getByRole('button', { name: 'Memory' })).toBeVisible();
         fireEvent.click(screen.getByRole('button', { name: /Skills/ }));
         expect(useChatStore.getState().settingsSection).toBe('skills');
+        fireEvent.click(tools());
+        expect(screen.getByRole('button', { name: 'Skills' })).toHaveAttribute('aria-current', 'page');
+        expect(screen.queryByRole('button', { name: 'Scheduled' })).toBeNull();
     });
 
     it('opens a chat', () => {
@@ -133,6 +208,18 @@ describe('Sidebar', () => {
         expect(container.querySelectorAll('.sb-row.is-active, .sb-nav-item.is-active')).toHaveLength(1);
         expect(container.querySelectorAll('[aria-current="page"]')).toHaveLength(1);
         expect(container.querySelector('.sb-nav-item.is-active')).toHaveAccessibleName('Memory');
+    });
+
+    it.each([
+        ['Scheduled', { showSchedules: true }],
+        ['Documents', { showDocLibrary: true }],
+    ])('marks only %s as selected while it covers the chat', (name, open) => {
+        useChatStore.setState({ currentSessionId: 'a', ...open });
+        const { container } = render(<Sidebar onNewChat={vi.fn()} />);
+        const selected = container.querySelectorAll('.sb-row.is-active, .sb-nav-item.is-active');
+        expect(selected).toHaveLength(1);
+        expect(selected[0]).toHaveAccessibleName(name);
+        expect(container.querySelectorAll('[aria-current="page"]')).toHaveLength(1);
     });
 
     it('clicking the open chat leaves the Memory dashboard too', () => {

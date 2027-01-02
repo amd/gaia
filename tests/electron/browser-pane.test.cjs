@@ -229,6 +229,45 @@ describe("tabs", () => {
   });
 });
 
+describe("leaving a page that doesn't let go", () => {
+  /** Opens a second address the old page holds up; `reply` is what the old page says when asked. */
+  async function leave(reply, before = () => {}) {
+    const { host } = makeHost();
+    const id = host.openTab("https://a.test/");
+    const wc = viewOf(host, id).webContents;
+    await jest.advanceTimersByTimeAsync(0);
+    wc.mainFrame.executeJavaScript.mockImplementation(() => reply);
+    wc.forcefullyCrashRenderer = jest.fn(() => wc.emit("render-process-gone", {}, { reason: "killed" }));
+    wc.loadURL.mockClear();
+    wc.loadURL.mockImplementationOnce(() => new Promise(() => {}));
+    host.navigate(id, "https://b.test/");
+    before(host, wc);
+    await jest.advanceTimersByTimeAsync(20_000);
+    return { ended: wc.forcefullyCrashRenderer.mock.calls.length, loads: wc.loadURL.mock.calls.length };
+  }
+  const silent = new Promise(() => {});
+
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  test("a frozen page is ended and the new address loads", async () => {
+    expect(await leave(silent)).toEqual({ ended: 1, loads: 2 });
+  });
+
+  test("a page that still answers is left alone while a slow site loads", async () => {
+    expect(await leave(Promise.resolve(0))).toEqual({ ended: 0, loads: 1 });
+  });
+
+  test("pressing Stop keeps the page", async () => {
+    expect(await leave(silent, (host) => host.history(host.activeTabId, "stop"))).toEqual({ ended: 0, loads: 1 });
+  });
+
+  test("a page held up by its own box or by the debugger is left alone", async () => {
+    expect(await leave(silent, (_host, wc) => wc.emit("will-prevent-unload", { preventDefault: jest.fn() }))).toEqual({ ended: 0, loads: 1 });
+    expect(await leave(silent, (_host, wc) => { wc._devTools = true; })).toEqual({ ended: 0, loads: 1 });
+  });
+});
+
 describe("placement", () => {
   test.each([
     ["inside the window", { x: 700, y: 90, width: 500, height: 600 }, 1, { x: 700, y: 90, width: 500, height: 600 }],

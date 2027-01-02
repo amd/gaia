@@ -53,9 +53,10 @@ from gaia.messaging.bridge import (
     PLAN_TOOL,
     AgentChannel,
     Turn,
-    resolve_agent_argv,
+    attachment_path,
     split_reply,
     stage_line,
+    wrapped_tool_name,
     written_file_path,
 )
 from gaia.messaging.discord import github_watch, state
@@ -225,11 +226,6 @@ HELP_TEXT = "\n".join(
 )
 #: A message that is only one of these re-runs the request an expired approval ended.
 RETRY_WORDS = frozenset({"retry", "try again", "run it again", "again"})
-#: Tools whose result names a file made for the user, and the keys naming it.
-PRODUCER_TOOLS = frozenset(
-    {"take_screenshot", "generate_image", "generate_music", "generate_sound_effect"}
-)
-PRODUCED_FILE_KEYS = ("file_path", "image_path", "audio_path")
 #: A reply line asking for a file on this PC to be attached.
 SEND_MARK = re.compile(r"^[ \t]*\[\[send:\s*(.+?)\s*\]\][ \t]*$", re.MULTILINE)
 #: Where the OS keeps app settings and sign-ins, directly under the home folder.
@@ -585,6 +581,7 @@ class ReplyTarget:
     pending_upload: str = ""
     #: The tool whose result is awaited, and the question that started the turn.
     last_tool: str = ""
+    wrapped_tool: str = ""
     question: str = ""
     #: Everything the user asked for in this turn, an automation's own prompt
     #: included: what a ``[[send: …]]`` line is checked against.
@@ -732,12 +729,11 @@ class DiscordAdapter:
 
     def start_agent(self) -> None:
         """Spawn the agent child. Called before the Gateway connects."""
-        argv = list(self._agent_argv or resolve_agent_argv())
-        if self.config.model:
-            argv += ["--model", self.config.model]
         self._channel = self._channel_factory(
             on_event=self._on_agent_event,
-            argv=argv,
+            argv=self._agent_argv,
+            model=self.config.model or None,
+            inbox=state.inbox_dir(),
             env=agent_env(),
             on_busy=self._on_busy,
             restart_hint=RESTART_HINT,
@@ -1551,12 +1547,12 @@ class DiscordAdapter:
                 self._update(target, f"-# {neutralize(line)}…")
         elif etype == "tool_call":
             tool = str(event.get("tool") or "a tool")
-            if tool not in target.tools:
-                target.tools.append(tool)
-            target.text = ""
-            target.last_tool = tool
-            self._update(target, f"-# {neutralize(tool_words(tool))}…")
             self._remember_written_file(target, tool, event.get("args"))
+            shown = target.wrapped_tool or tool
+            if shown not in target.tools:
+                target.tools.append(shown)
+            target.text = ""
+            self._update(target, f"-# {neutralize(tool_words(shown))}…")
         elif etype == "tool_result" and event.get("tool") == PLAN_TOOL:
             pass
         elif etype == "tool_result":
@@ -1674,29 +1670,20 @@ class DiscordAdapter:
         self._agent().cancel()
 
     def _remember_written_file(self, target: ReplyTarget, tool: str, args: Any) -> None:
-        path = written_file_path(tool, args)
-        if path is not None:
-            target.pending_upload = path
+        target.last_tool = tool
+        target.wrapped_tool = wrapped_tool_name(tool, args)
+        target.pending_upload = written_file_path(tool, args) or ""
 
     def _maybe_upload(self, target: ReplyTarget, event: Dict[str, Any]) -> None:
-        """Send back the file the preceding tool wrote or made, within limits."""
-        raw = target.pending_upload
-        target.pending_upload = ""
-        tool, target.last_tool = target.last_tool, ""
-        data = event.get("data")
-        if isinstance(data, dict) and (
-            data.get("success") is False or data.get("status") == "error"
-        ):
-            return
-        if not raw and tool in PRODUCER_TOOLS and isinstance(data, dict):
-            raw = next(
-                (
-                    data[key]
-                    for key in PRODUCED_FILE_KEYS
-                    if isinstance(data.get(key), str) and data[key]
-                ),
-                "",
-            )
+        """Send a successful write or approved media output once, within upload limits."""
+        raw = attachment_path(
+            target.last_tool,
+            target.pending_upload,
+            event,
+            wrapped_tool=target.wrapped_tool,
+            legacy_discord=True,
+        )
+        target.pending_upload = target.last_tool = target.wrapped_tool = ""
         if raw:
             self._upload(target, raw)
 
@@ -1719,7 +1706,7 @@ class DiscordAdapter:
 
         try:
             path = Path(raw).expanduser().resolve()
-        except (OSError, ValueError) as e:
+        except (OSError, ValueError, RuntimeError) as e:
             return refuse(f"`{neutralize(raw)}` is not a path I can read ({e}).")
         key = str(path)
         if key in target.uploaded:
@@ -1898,14 +1885,26 @@ def _only_words(text: str) -> str:
 
 
 def _grant_keys(action: str, event: Dict[str, Any]) -> Tuple[str, ...]:
-    """The agent's grant keys for this call, or none when they can't be known."""
-    from gaia.agents.base.tool_grants import grant_scope
+    """The grant keys this bridge may remember for this call, or none.
+
+    A connector's grant is for the conversation only, so the agent keeps it and
+    the bridge never saves or replays it.
+    """
+    from gaia.agents.base.tool_grants import (
+        MCP_SCOPE_PREFIX,
+        grant_scope,
+        is_mcp_tool_name,
+    )
 
     args = event.get("args")
     if event.get("args_truncated") or not isinstance(args, dict):
         return ()
+    if is_mcp_tool_name(action):
+        return ()
     scope = grant_scope(action, args)
-    return tuple(scope.keys) if scope is not None else ()
+    if scope is None or any(k.startswith(MCP_SCOPE_PREFIX) for k in scope.keys):
+        return ()
+    return tuple(scope.keys)
 
 
 def _record(label: str) -> str:
@@ -1964,9 +1963,14 @@ def agent_env() -> Dict[str, str]:
     added: putting the interpreter's folder on PATH would hand the agent GAIA's
     own ``python`` and ``pip``. The token stays out of every shell it runs.
     """
+    from gaia.env import expose_shipped_gaia
+    from gaia.frozen import is_frozen
     from gaia.messaging.discord.credentials import BOT_TOKEN_ENV_VAR
 
     env = {k: v for k, v in os.environ.items() if k != BOT_TOKEN_ENV_VAR}
+    if is_frozen():
+        # The frozen gaia can't run without the folder it is in, which has no python.
+        return expose_shipped_gaia(env)
     env["PATH"] = str(_gaia_shim_dir()) + os.pathsep + env.get("PATH", "")
     return env
 

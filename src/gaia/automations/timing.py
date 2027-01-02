@@ -24,6 +24,8 @@ _CLOCK_RE = re.compile(
     r"(?P<h>\d{1,2})(?::(?P<m>\d{2}))?\s*(?P<ampm>am|pm)?$",
     re.IGNORECASE,
 )
+_DAY_LAST_RE = re.compile(r"^(.*\S)\s+(today|tomorrow)$", re.IGNORECASE)
+_BARE_OFFSET_RE = re.compile(r"(T\d{2}:\d{2}\S*[+-]\d{2})(\d{2})$")
 _QUIET_RE = re.compile(r"^(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})$")
 
 
@@ -54,13 +56,19 @@ def parse_interval(text: str) -> int:
     return seconds
 
 
+def _tidy(text: str) -> str:
+    """``"6am tomorrow"`` as ``"tomorrow 6am"``, and a ``-0800`` offset as ``-08:00``."""
+    text = _DAY_LAST_RE.sub(r"\2 \1", text.strip())
+    return _BARE_OFFSET_RE.sub(r"\1:\2", text)
+
+
 def parse_when(text: str, now: datetime) -> datetime:
     """When a one-shot fires: ``"10m"``, ``"in 2 hours"``, ``"17:30"``, ``"5pm"``,
     ``"tomorrow 9am"`` or an ISO time. *now* is timezone-aware local time; a clock
     time means its next occurrence.
     """
     examples = "like 10m, in 2 hours, 17:30, 5pm, tomorrow 9am or 2026-12-01T09:00"
-    text = text.strip()
+    text = _tidy(text)
     seconds = _seconds(text)
     if seconds is not None:
         if seconds <= 0 or seconds > MAX_DELAY_SECONDS:
@@ -115,7 +123,7 @@ def typed_clock(text: str) -> str:
 
     Read from what was typed, not from :func:`parse_when`'s result: on a
     spring-forward day 02:30 does not exist and that result says 03:30."""
-    text = text.strip()
+    text = _tidy(text)
     clock = _CLOCK_RE.match(text)
     if clock:
         hour, minute = _hour_minute(clock, text, "like 17:30 or 5pm")

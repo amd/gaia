@@ -367,7 +367,7 @@ class ConnectorTestResponse(WireModel):
 
     ok: bool
     detail: str
-    reason: Optional[Literal["timeout", "disabled"]] = None
+    reason: Optional[Literal["timeout", "disabled", "settings_changed"]] = None
 
 
 class ConnectorAuthorizeResponse(WireModel):
@@ -1054,7 +1054,7 @@ async def get_eval_mailbox() -> Dict[str, Any]:
     dependencies=[Depends(_require_ui_header), Depends(refuse_on_device_listener)],
 )
 async def set_eval_mailbox(body: EvalMailboxRequest) -> Dict[str, Any]:
-    """Attach or detach the fixture for sessions that start reading mail next."""
+    """Attach or detach the fixture for running and future mail reads."""
     from gaia.agents.tools._email import fixture
 
     _eval_mailbox_state()

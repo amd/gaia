@@ -7,10 +7,18 @@ discovery), but now records the failure so Stage D can surface it to the user.
 """
 
 import textwrap
-from pathlib import Path
 from unittest.mock import patch
 
 from gaia.agents.registry import AgentRegistry
+
+
+def _discover(agents_dir):
+    registry = AgentRegistry()
+    with patch("gaia.agents.registry.gaia_agents_dir", return_value=agents_dir):
+        with patch.object(registry, "_discover_installed_agents"):
+            with patch.object(registry, "_discover_native_agents"):
+                registry.discover()
+    return registry
 
 
 class TestRegistryLoadErrors:
@@ -29,11 +37,7 @@ class TestRegistryLoadErrors:
         agent_dir.mkdir()
         (agent_dir / "agent.py").write_text("this is not valid python !!!")
 
-        registry = AgentRegistry()
-        with patch.object(Path, "home", return_value=tmp_path):
-            with patch.object(registry, "_discover_installed_agents"):
-                with patch.object(registry, "_discover_native_agents"):
-                    registry.discover()
+        registry = _discover(agents_dir)
 
         # Must record the error
         err = registry.get_load_error("broken-agent")
@@ -50,16 +54,27 @@ class TestRegistryLoadErrors:
         backup.mkdir()
         (backup / "agent.py").write_text("raise RuntimeError('loaded a backup')")
 
-        registry = AgentRegistry()
-        with patch("gaia.agents.registry.gaia_agents_dir", return_value=agents_dir):
-            with patch.object(registry, "_discover_installed_agents"):
-                with patch.object(registry, "_discover_native_agents"):
-                    with caplog.at_level(logging.WARNING):
-                        registry.discover()
+        with caplog.at_level(logging.WARNING):
+            registry = _discover(agents_dir)
 
         assert registry.get_load_error(".backup") is None
         assert "No agent.py" not in caplog.text
         assert ".demo.install.lock.d" not in caplog.text
+
+    def test_a_custom_agent_extending_the_native_one_says_what_to_extend(
+        self, tmp_path
+    ):
+        agent_dir = tmp_path / "agents" / "mine"
+        agent_dir.mkdir(parents=True)
+        (agent_dir / "agent.py").write_text(textwrap.dedent("""\
+                from gaia.gaiacpp_client import GaiaAgent
+
+                class Mine(GaiaAgent):
+                    AGENT_ID = "mine"
+                    AGENT_NAME = "Mine"
+                """))
+        registry = _discover(agent_dir.parent)
+        assert "gaia.agents.base.agent.Agent" in registry.get_load_error("mine")
 
     def test_discover_continues_after_broken_agent(self, tmp_path):
         """A broken agent must not prevent other agents from loading."""
@@ -81,21 +96,9 @@ class TestRegistryLoadErrors:
                         pass
                 """))
 
-        registry = AgentRegistry()
-        with patch.object(Path, "home", return_value=tmp_path):
-            # Manually call the scan logic
-            subdirs = sorted(d for d in tmp_path.iterdir() if d.is_dir())
-            for agent_dir in subdirs:
-                try:
-                    registry._load_from_dir(agent_dir)
-                except Exception:
-                    registry._record_load_error(
-                        str(agent_dir.name), "SyntaxError: invalid syntax"
-                    )
-
-        # Broken recorded, good loaded (or at least broken recorded)
-        bad_err = registry.get_load_error("broken")
-        assert bad_err is not None
+        registry = _discover(tmp_path)
+        assert "SyntaxError" in registry.get_load_error("broken")
+        assert registry.get("good") is not None
 
 
 class TestHubInstallDirs:

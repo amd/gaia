@@ -39,13 +39,13 @@ INSTALLED_GAIA = [
 ]
 
 #: The tool each harness writes a file with, and the argument naming the file.
-WRITE_TOOL = {"gaiapy": ("write_file", "file_path"), "gaiacpp": ("file_write", "path")}
+WRITE_TOOL = dict.fromkeys(("gaiapy", "gaiacpp"), ("file_write", "path"))
 #: The tool each harness withholds for ``--no-web``.
-WEB_TOOL = {"gaiapy": "search_web", "gaiacpp": "web_fetch"}
+WEB_TOOL = dict.fromkeys(("gaiapy", "gaiacpp"), "web_fetch")
 #: The tool each harness reads one web page with.
-FETCH_TOOL = {"gaiapy": "fetch_page", "gaiacpp": "web_fetch"}
+FETCH_TOOL = dict.fromkeys(("gaiapy", "gaiacpp"), "web_fetch")
 #: The tool each harness runs a shell command with.
-SHELL_TOOL = {"gaiapy": "run_shell_command", "gaiacpp": "bash_execute"}
+SHELL_TOOL = dict.fromkeys(("gaiapy", "gaiacpp"), "bash_execute")
 
 #: `gaia -p` with the Python agent importable, so the turn runs in this process.
 OWN_GAIA = [
@@ -78,7 +78,8 @@ class Turn:
         return f"{self.answer}\n{self.error}"
 
 
-Decide = Callable[[Dict[str, Any]], bool]
+#: True, False, or "always".
+Decide = Callable[[Dict[str, Any]], Any]
 
 
 def write_call(harness: str, path: os.PathLike, content: str) -> Dict[str, Any]:
@@ -152,9 +153,11 @@ def ask_ui(
                 assert (
                     decide is not None
                 ), f"the agent asked and nobody answers: {event}"
+                verdict = decide(event)
                 answer = {
                     "session_id": session,
-                    "approved": decide(event),
+                    "approved": bool(verdict),
+                    "always": verdict == "always",
                     "confirm_id": event.get("confirm_id"),
                 }
                 done = world.api("POST", "/api/chat/confirm-tool", json=answer)
@@ -176,7 +179,7 @@ def ask_cli(
     timeout: float = TURN_TIMEOUT_S,
     harness: Optional[str] = None,
 ) -> Turn:
-    """`gaia -p` on the world's harness: gaiapy through the service, gaiacpp itself."""
+    """`gaia -p` on the world's harness: native engine with either permission default."""
     done = world.run(
         [
             *INSTALLED_GAIA,
@@ -198,8 +201,8 @@ def ask_print(
 ) -> Turn:
     """One ``-p`` run of *world*'s agent itself, with *env* added to its environment.
 
-    gaiacpp runs as its own program; the Python agent through ``gaia -p
-    --harness gaiapy``, which runs it in the same process when it is importable.
+    The native program runs directly or through ``gaia -p
+    --harness gaiapy``, which denies gated calls by default.
     """
     if world.harness == "gaiacpp":
         binary = gaiacpp_binary()
@@ -232,8 +235,8 @@ def _printed_turn(done: subprocess.CompletedProcess, program: str) -> Turn:
 class StdioAgent:
     """The agent as gaia-cli starts it: a child that reads lines and writes events."""
 
-    def __init__(self, world: World, harness: str, **env: str) -> None:
-        """*env* is added to the world's environment, as a parent would set it."""
+    def __init__(self, world: World, harness: str, *flags: str, **env: str) -> None:
+        """Pass startup flags and environment variables as a parent would."""
         self.world = world
         if harness == "gaiacpp":
             binary = gaiacpp_binary()
@@ -243,7 +246,7 @@ class StdioAgent:
             # gaia-agent is this module; from source it needs the package on the path.
             argv = [sys.executable, "-m", "gaiapy.entry"]
             env = {"PYTHONPATH": source_agent_path(world), **env}
-        self.child: subprocess.Popen = world.spawn(argv, **env)
+        self.child: subprocess.Popen = world.spawn([*argv, *flags], **env)
         self.events: "queue.Queue[Dict[str, Any]]" = queue.Queue()
         threading.Thread(target=self._read, daemon=True).start()
 

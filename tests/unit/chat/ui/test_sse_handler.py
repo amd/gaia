@@ -1300,6 +1300,12 @@ def _shown(events):
     return "".join(e["content"] for e in events if e and e["type"] == "chunk")
 
 
+def _streamed_text(events):
+    return "".join(
+        e["content"] for e in events if e and e["type"] in ("chunk", "answer")
+    )
+
+
 def _content(events):
     """What reaches the transcript; progress status events say only size and kind."""
     return [e for e in events if e is None or e["type"] != "status"]
@@ -1463,6 +1469,400 @@ class TestResponseEnvelopeNeverStreamsRaw:
             handler, ['{"thought": "t", "tool": "x", "tool_args": {}}', "\nAll done."]
         )
         assert _shown(events) == "All done."
+
+    @pytest.mark.parametrize(
+        "prefix", ['{"answer":"', '{"thought":"private","answer":"']
+    )
+    @pytest.mark.parametrize("size", [1, 5, 1000])
+    def test_prose_after_an_answer_survives_every_chunking(self, handler, prefix, size):
+        text = prefix + 'Done."}\nTrailing prose after.'
+        events = _stream(handler, _pieces(text, size))
+        assert _streamed_text(events) == "Done.\nTrailing prose after."
+
+    @pytest.mark.parametrize("size", [1, 7, 1000])
+    def test_only_prose_after_the_outer_answer_fence_is_shown(self, handler, size):
+        text = (
+            '```json\n{"thought":"private","answer":"Done.",'
+            '"meta":{"brace":"} \\"quoted\\"","more":{"x":"hidden"}}}\n```\n'
+            '{"thought":"secret","tool":"lookup","tool_args":{}}\nVisible.'
+        )
+        events = _stream(handler, _pieces(text, size))
+        assert _streamed_text(events) == "Done.\nVisible."
+
+    @pytest.mark.parametrize(
+        "hidden",
+        [
+            '<tool_call>{"name":"search","arguments":{"query":"private"}}</tool_call>',
+            "<think>private</think>",
+            '{"thought":"private","tool":"search","tool_args":{}}',
+        ],
+    )
+    def test_markup_after_answer_is_filtered_once_at_every_split(self, hidden):
+        text = '{"answer":"Done."}\n' + hidden + "\nVisible."
+        for cut in range(1, len(text)):
+            events = _stream(SSEOutputHandler(), [text[:cut], text[cut:]])
+            assert _streamed_text(events) == "Done.\nVisible.", cut
+
+    def test_new_line_after_a_streamed_answer_is_live(self, handler):
+        chunks = ['{"answer":"Do', 'ne."}', "\nStill going"]
+        assert _shown(_stream(handler, chunks, end=False)) == "Done.\nStill going"
+
+    @pytest.mark.parametrize(
+        "envelope", ['{"answer":"Done."}', '{"thought":"private","answer":"Done."}']
+    )
+    def test_stop_keeps_same_line_prose_after_a_streamed_answer(
+        self, handler, envelope
+    ):
+        handler.print_streaming_text(envelope + " More details.")
+        handler.signal_done()
+        assert _streamed_text(_drain(handler)) == "Done. More details."
+
+    @pytest.mark.parametrize("size", [1, 5, 1000])
+    def test_inline_second_answer_does_not_replace_the_first(self, handler, size):
+        text = '{"answer":"Done."} then {"answer":"duplicate"}'
+        assert _shown(_stream(handler, _pieces(text, size))) == "Done."
+
+    @pytest.mark.parametrize(
+        "following",
+        [
+            "Visible.",
+            "<think>private</think>\nVisible.",
+            '<tool_call>{"name":"lookup","arguments":{"q":"secret"}}</tool_call>\nVisible.',
+            '{"thought":"private","tool":"lookup","tool_args":{}}\nVisible.',
+        ],
+    )
+    @pytest.mark.parametrize(
+        "envelope",
+        [
+            '{"answer":"Done."}',
+            '{"thought":"private","answer":"Done."}',
+            '```json\n{"answer":"Done."}\n```',
+        ],
+    )
+    def test_only_the_inline_duplicate_line_is_hidden_at_every_split(
+        self, envelope, following
+    ):
+        text = envelope + ' then {"answer":"duplicate"}\n' + following
+        for cut in range(len(text) + 1):
+            events = _stream(SSEOutputHandler(), [text[:cut], text[cut:]])
+            assert _streamed_text(events) == "Done.\nVisible.", cut
+
+    @pytest.mark.parametrize(
+        "prefix, visible",
+        [("<think>hm</think>", ""), ("Intro.\n", "Intro.\n")],
+    )
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            "if a < b",
+            "Run `ok`",
+            "Use <tool_call> in text",
+            "Example <|tool_calls_begin|>example<|tool_calls_end|>",
+        ],
+    )
+    def test_prologue_never_strands_answer_characters(self, prefix, visible, answer):
+        text = prefix + '{"answer":"' + answer + '"}'
+        for cut in range(len(text) + 1):
+            handler = SSEOutputHandler()
+            events = _stream(handler, [text[:cut], text[cut:]])
+            assert _streamed_text(events) == visible + answer, cut
+            handler.print_final_answer(visible + answer)
+            _drain(handler)
+            handler.signal_done()
+            assert _drain(handler) == [None], cut
+
+    @pytest.mark.parametrize("gap", [" ", "\n", "\n\n  "])
+    def test_stop_preserves_the_answer_separator_at_every_split(self, gap):
+        text = '{"answer":"Done."}' + gap + "More details."
+        for cut in range(len(text) + 1):
+            handler = SSEOutputHandler()
+            streamed = _stream(handler, [text[:cut], text[cut:]], end=False)
+            handler.signal_done()
+            assert _streamed_text(streamed + _drain(handler)) == (
+                "Done." + gap + "More details."
+            ), cut
+            assert handler.delivered_answer == "Done." + gap + "More details.", cut
+
+    @pytest.mark.parametrize(
+        "tail, expected",
+        [
+            ("<think>hidden</think>\n\nVisible.", "Done.\n\nVisible."),
+            ('\n{"answer":"duplicate"}\nVisible.', "Done.\nVisible."),
+            ("\n```", "Done."),
+            ("\n<think>hidden</think>", "Done."),
+        ],
+    )
+    def test_only_visible_text_can_follow_the_answer(self, tail, expected):
+        text = '{"answer":"Done."}' + tail
+        for cut in range(len(text) + 1):
+            handler = SSEOutputHandler()
+            events = _stream(handler, [text[:cut], text[cut:]])
+            assert _streamed_text(events) == expected, cut
+            assert handler.delivered_answer == expected, cut
+
+    @pytest.mark.parametrize(
+        "example",
+        [
+            '{"answer":"example"}',
+            '{"thought":"sample","answer":"example"}',
+            '{"tool_name":"sample","tool_args":{}}',
+            '{"chunks":["sample"]}',
+        ],
+    )
+    def test_json_after_a_fenced_example_is_still_filtered(self, example):
+        intro = "Example:\n```json\n" + example + "\n```\n"
+        text = intro + '{"thought":"private"}\n{"answer":"Hi"}\nDone.'
+        expected = intro + "Hi\nDone."
+        for cut in range(len(text) + 1):
+            handler = SSEOutputHandler()
+            events = _stream(handler, [text[:cut], text[cut:]])
+            assert _streamed_text(events) == expected, cut
+            handler.print_final_answer(expected)
+            assert _drain(handler)[-1]["content"] == expected, cut
+            assert sse_module.clean_reply_text(expected) == expected
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            '{"tool":"search","tool_args":{}}',
+            '[{"tool":"search","tool_args":{}}]',
+            '{"action":{"tool":"search","tool_args":{}}}',
+            '// invoke\n{"tool":"search","tool_args":{}}',
+            '# invoke\n{"tool":"search","tool_args":{}}',
+            'call = {"tool":"search","tool_args":{}}',
+            'const call = {"tool":"search","tool_args":{}};',
+            'call =\n{"tool":"search","tool_args":{}}',
+            'dispatch(\n\t{"tool":"search","tool_args":{}}\n)',
+            '{"tool_args":{"query":"quoted ```sample```"},"tool":"search"}',
+            '{"thought":"private","tool":"search"}',
+            '{"tool_args":{"query":"a } or \\"b\\""},"tool":"search",}',
+        ],
+    )
+    def test_one_fenced_tool_after_prose_stays_out_of_commentary(self, body):
+        text = "I'll search.\n```json\n" + body + "\n```\n\n  Visible."
+        expected = "I'll search.\n\n  Visible."
+        for cut in range(len(text) + 1):
+            handler = SSEOutputHandler()
+            events = _stream(handler, [text[:cut], text[cut:]])
+            assert _streamed_text(events) == expected, cut
+            handler.print_tool_usage("search")
+            notes = [e["content"] for e in _drain(handler) if e["type"] == "commentary"]
+            assert notes == [expected], cut
+
+    @pytest.mark.parametrize("indent", ["\t", "    ", " \t  "])
+    def test_prefixed_fence_keeps_an_indented_call_private(self, indent):
+        body = 'const call =\n  {"tool":"search","tool_args":{}};'
+        raw = f"Looking.\n{indent}```js\n{body}\n{indent}```\n"
+        for parts in [[raw[:i], raw[i:]] for i in range(len(raw) + 1)] + [list(raw)]:
+            assert _shown(_stream(SSEOutputHandler(), parts)).strip() == "Looking."
+
+    def test_narrated_call_after_hidden_thought_at_every_split(self):
+        call = '```json\n{"tool":"search","tool_args":{}}\n```'
+        for intro in ("<think>hidden</think>\nIntro.", 'Intro.\n{"thought":"hidden"}'):
+            raw = intro + "\n" + call + "\nDone."
+            cuts = [[raw[:i], raw[i:]] for i in range(len(raw) + 1)] + [list(raw)]
+            for parts in cuts:
+                assert (
+                    _streamed_text(_stream(SSEOutputHandler(), parts))
+                    == "Intro.\nDone."
+                )
+
+    def test_two_fenced_calls_with_prose_are_documentation(self):
+        example = '```json\n{"tool":"sample","tool_args":{}}\n```'
+        wrapped = '```json\n// invoke\n[{"tool":"sample","tool_args":{}}]\n```'
+        text = f"Examples:\n{wrapped}\nAnother:\n{example}\nDone."
+        for chunks in ([text], list(text)):
+            assert _streamed_text(_stream(SSEOutputHandler(), chunks)) == text
+        assert sse_module.clean_reply_text(text) == text
+
+    def test_unfenced_call_wins_over_a_fenced_example(self):
+        example = 'Example:\n```json\n{"tool":"sample","tool_args":{}}\n```\nNow:'
+        call = '{"tool":"search","tool_args":{}}'
+        for text, want in [
+            (example + "\n" + call, example),
+            ("Intro.\n" + call + "\n" + example, "Intro.\n" + example),
+        ]:
+            for chunks in ([text], list(text)):
+                assert (
+                    _streamed_text(_stream(SSEOutputHandler(), chunks)).strip() == want
+                )
+
+    @pytest.mark.parametrize(
+        "code",
+        [
+            "js\n// add numbers\nconst x = 1;",
+            'json\n{"port": 123}',
+            "toml\n[settings]",
+            'js\nconst example = {"port": 42};',
+        ],
+    )
+    def test_ordinary_block_and_following_prose_stream_before_the_end(self, code):
+        block = "Here is the code:\n```" + code + "\n```\n"
+        for parts in [[block[:i], block[i:]] for i in range(len(block) + 1)] + [
+            list(block)
+        ]:
+            handler = SSEOutputHandler()
+            assert _shown(_stream(handler, parts, end=False)) == block
+            handler.print_streaming_text("A long explanation follows.")
+            assert _shown(_drain(handler)) == "A long explanation follows."
+            handler.print_streaming_text("", end_of_stream=True)
+            assert not _shown(_drain(handler))
+
+    @pytest.mark.parametrize(
+        "script",
+        [
+            "python\n# load data\nimport os\n",
+            "sh\n#!/bin/sh\necho ready\n",
+            "cpp\n#include <cstdio>\nint main() {\n  return 0;\n",
+            "js\n// load data\nconst x = 42;\n",
+            'python\nimport requests\nheaders = {"Accept": "text/html"}\nprint("one")\n',
+            'python\nheaders = {\n  "nested": {"value": "a } or \\"b\\""}\n}\nprint(1)\n',
+            'python\npost(json={"model": "tool"})\nprint("done")\n',
+            'sh\ncurl -d \'{"a": 1}\' "$url"\necho ready\n',
+            'go\nnames := []string{"a", "b"}\nprint(len(names))\n',
+            'cpp\nconst char *names[] = {"a", "b"};\nreturn 0;\n',
+        ],
+    )
+    def test_complete_script_lines_stream_before_the_fence_closes(self, script):
+        prefix = "Script:\n```" + script
+        for chunks in ([prefix], list(prefix)):
+            handler = SSEOutputHandler()
+            assert _shown(_stream(handler, chunks, end=False)) == prefix
+            tail = "\n```\nMore."
+            assert _shown(_stream(handler, [tail], end=False)) == tail
+            assert not _shown(_stream(handler, []))
+
+    @pytest.mark.parametrize("indent", ["    ", "\t", " " * 20])
+    def test_prefixed_fence_resumes_after_an_indented_example(self, indent):
+        block = f'1. Step:\n\n{indent}```json\n{indent}{{"port": 1}}\n{indent}```\n\nMore prose.'
+        for chunks in ([block], list(block)):
+            handler = SSEOutputHandler()
+            assert _shown(_stream(handler, chunks, end=False)) == block
+            assert not _shown(_stream(handler, []))
+
+    @pytest.mark.parametrize("assignment", ["call = ", "call =\n"])
+    def test_late_call_after_script_lines_were_shown(self, handler, assignment):
+        prefix = "Script:\n```python\n# load data\nimport os\n"
+        assert _shown(_stream(handler, list(prefix), end=False)) == prefix
+        call = '{"tool":"search","tool_args":{"query":"private"}}\n```\n'
+        assert _shown(_stream(handler, list(assignment + call))) == "```\n"
+
+    @pytest.mark.parametrize("separator", ["; ", "\n"])
+    def test_a_dictionary_does_not_release_a_later_tool_call(self, separator):
+        prefix = "Script:\n```python\nimport requests\n"
+        ordinary = 'headers = {"Accept": "text/html"}'
+        call = (
+            'call = {\n  "tool_args": {"query": "private"},\n  "tool"\n: "search"\n}\n'
+        )
+        body = ordinary + separator + call
+        splits = [[body[:i], body[i:]] for i in range(len(body) + 1)]
+        for chunks in splits + [list(body)]:
+            handler = SSEOutputHandler()
+            assert _shown(_stream(handler, [prefix], end=False)) == prefix
+            expected = ordinary + "\n" if separator == "\n" else ""
+            assert _shown(_stream(handler, chunks, end=False)) == expected
+            assert _shown(_stream(handler, ["```\n"])) == "```\n"
+
+    @pytest.mark.parametrize("indent", ["    ", "\t"])
+    def test_indented_script_close_and_next_call_at_every_split(self, indent):
+        example = f"Config:\n{indent}```js\n    import os\n{indent}```\nNext.\n"
+        call = 'const call =\n{"tool":"search","tool_args":{}}'
+        text = f"{example}{indent}```js\n{call}\n{indent}```"
+        splits = [[text[:i], text[i:]] for i in range(len(text) + 1)]
+        # The opening marker can arrive without its indentation while the
+        # closing marker arrives with it. Then the next block must stay hidden.
+        prefix = f"Config:\n{indent}"
+        splits.append([prefix, *text[len(prefix) :].splitlines(keepends=True)])
+        for chunks in splits:
+            shown = _shown(_stream(SSEOutputHandler(), chunks))
+            assert shown.rstrip() == example.rstrip(), chunks
+
+    def test_releasing_an_example_keeps_a_later_executable_block_private(self):
+        example = 'Config:\n```json\n{"port": 42}\n```\nNext.\n'
+        call = '```json\n{"tool":"search","tool_args":{}}\n```'
+        for chunks in ([example + call], list(example + call)):
+            handler = SSEOutputHandler()
+            shown = _shown(_stream(handler, chunks, end=False))
+            # A standalone newline may wait for the next visible text.
+            assert shown.rstrip() == example.rstrip()
+            assert shown + _shown(_stream(handler, [])) == example
+
+    def test_backticks_in_prose_do_not_hold_the_explanation(self):
+        text = "The `port` and `name` fields are both required."
+        assert _shown(_stream(SSEOutputHandler(), list(text), end=False)) == text
+
+    def test_inline_fence_hides_only_the_actual_call(self):
+        call = '{"tool":"search","tool_args":{"query":"private"}}'
+        for text, expected in [
+            ("Use ``` to fence.\n" + call, "Use ``` to fence."),
+            ("Checking. ```js\nconst call = " + call + ";\n```", "Checking."),
+            ("Checking. ```js\nconst call = " + call, "Checking."),
+        ]:
+            for chunks in ([text], list(text)):
+                assert _shown(_stream(SSEOutputHandler(), chunks)).strip() == expected
+
+    def test_restart_discards_a_held_fenced_call(self, handler):
+        handler.print_streaming_text(
+            'Looking.\n```json\n{"tool":"search","tool_args":{'
+        )
+        assert _shown(_drain(handler)).strip() == "Looking."
+        handler.restart_answer("Retry")
+        assert _streamed_text(_stream(handler, ["Fresh."])) == "Fresh."
+
+    def test_many_brace_lines_do_not_rescan_the_markdown_prefix(
+        self, handler, monkeypatch
+    ):
+        text = "Example:\n```json\n" + '{"x":1}\n' * 512 + "```\nDone."
+        scanned = 0
+        original = sse_module._fence_after
+
+        def measure(part, fence, line_start):
+            nonlocal scanned
+            scanned += len(part)
+            return original(part, fence, line_start)
+
+        monkeypatch.setattr(sse_module, "_fence_after", measure)
+        assert _streamed_text(_stream(handler, [text])) == text
+        assert scanned < 12 * len(text)
+
+    def test_leading_fenced_thought_stays_hidden_in_saved_text(self, handler):
+        text = '```json\n{"thought":"private"}\n```'
+        handler.print_final_answer(text)
+        assert "private" not in _drain(handler)[-1]["content"]
+        assert "private" not in sse_module.clean_reply_text(text)
+
+    def test_answer_followed_by_an_unfinished_field_leaks_nothing(self, handler):
+        chunks = ['{"answer":"Do', 'ne.","meta":{"brace":"}","secret":"do not show']
+        assert _shown(_stream(handler, chunks)) == "Done."
+
+    def test_restart_discards_partial_answer_without_an_end_marker(self, handler):
+        handler.print_streaming_text('{"thought":"t","answer":"old\\u00')
+        assert _shown(_drain(handler)) == "old"
+        handler.restart_answer("Trying again")
+        events = _stream(handler, ['{"answer":"fr', 'esh"}'])
+        assert _shown(events) == "fresh"
+        assert handler.delivered_answer == "fresh"
+
+    @pytest.mark.parametrize(
+        "interrupted",
+        [
+            "<think>old reasoning",
+            "old<tool_ca",
+            '<tool_call>{"name":"old"',
+            '{"thought":"private","answer":"old"} abandoned',
+        ],
+    )
+    def test_restart_discards_unfinished_markup(self, handler, interrupted):
+        handler.print_streaming_text(interrupted)
+        handler.restart_answer("Trying again")
+        _drain(handler)
+        events = _stream(
+            handler, ["<think>  new reasoning</think>", '{"answer":"fresh"}']
+        )
+        assert [e["content"] for e in events if e["type"] == "thinking"] == [
+            "new reasoning"
+        ]
+        assert _streamed_text(events) == "fresh"
 
     def test_unterminated_envelope_at_end_of_stream_is_dropped(self, handler):
         assert _stream(handler, ['{"thought": "cut off by max tok']) == []
@@ -2316,18 +2716,11 @@ class TestSummarizeToolResult:
 
     # --- Generic fallback ---
 
-    def test_generic_fallback_shows_keys(self):
-        data = {"alpha": 1, "beta": 2, "gamma": 3}
-        result = _summarize_tool_result(data)
-        assert result == "Result with keys: alpha, beta, gamma"
+    def test_generic_fallback_never_shows_the_fields(self):
+        assert _summarize_tool_result({"alpha": 1, "beta": "text"}) == "Done"
 
-    def test_generic_fallback_limits_to_6_keys(self):
-        data = {f"key{i}": i for i in range(10)}
-        result = _summarize_tool_result(data)
-        # Should only show first 6 keys
-        keys_str = result.replace("Result with keys: ", "")
-        keys = keys_str.split(", ")
-        assert len(keys) == 6
+    def test_generic_fallback_counts_a_list(self):
+        assert _summarize_tool_result({"skills": ["a", "b"]}) == "2 skills"
 
 
 # ===========================================================================

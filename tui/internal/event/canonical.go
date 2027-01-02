@@ -215,6 +215,24 @@ type CanonicalToolCallEvent struct {
 	Narration string          `json:"narration,omitempty"`
 }
 
+// CallToolName is gaiacpp's wrapper for running a tool outside the model's list.
+const CallToolName = "call_tool"
+
+// Unwrapped is the call with the tool the wrapper ran and that tool's own
+// arguments; any other call is unchanged. The matching result names only the
+// wrapper, so a reader must remember this name for it.
+func (e CanonicalToolCallEvent) Unwrapped() CanonicalToolCallEvent {
+	var inner struct {
+		Name      string          `json:"name"`
+		Arguments json.RawMessage `json:"arguments"`
+	}
+	if e.Tool != CallToolName || json.Unmarshal(e.Args, &inner) != nil || inner.Name == "" {
+		return e
+	}
+	e.Tool, e.Args = inner.Name, inner.Arguments
+	return e
+}
+
 // CanonicalToolResultEvent — a tool's structured result.
 //
 // Render is the sidecar's declared card key: one of the generic primitives
@@ -232,6 +250,8 @@ type CanonicalToolResultEvent struct {
 	Render  string          `json:"render,omitempty"`
 	Data    json.RawMessage `json:"data,omitempty"`
 	Preview string          `json:"preview,omitempty"`
+	// ChatAttachment marks generated media for messaging clients. The terminal never uploads it.
+	ChatAttachment bool `json:"chat_attachment,omitempty"`
 }
 
 // CanonicalNeedsConfirmationEvent — the run pauses for a user decision.
@@ -252,6 +272,8 @@ type CanonicalNeedsConfirmationEvent struct {
 	// AlwaysLabel is the grant in words ("Run `gh issue list`"), from an agent
 	// whose AlwaysScope is its own key (bash_execute:exact:…). Empty otherwise.
 	AlwaysLabel string `json:"always_label,omitempty"`
+	// ChangesScope is the separate, wider folder grant offered over HTTP.
+	ChangesScope string `json:"-"`
 	// Risk is what the agent read the call as doing: read, write, execute or
 	// destructive. Empty from an older agent; the client then labels by tool.
 	Risk       string `json:"risk,omitempty"`
@@ -297,18 +319,26 @@ type CanonicalInputOption struct {
 	Description string `json:"description,omitempty"`
 }
 
-// CanonicalFinalEvent — terminal success. Usage is an optional
+// ProviderError identifies the model refused inside a provider's stream.
+type ProviderError struct {
+	StatusCode int    `json:"status_code"`
+	Model      string `json:"model"`
+}
+
+// CanonicalFinalEvent — terminal answer. Usage is an optional
 // {steps?, tools_used?, elapsed?, tokens?, ttft?} object.
 //
 // Context is the HTTP sidecar's context measurement: it sends no
 // context_usage event to a caller that pushes no turns. ContextError is why
 // it has none.
 type CanonicalFinalEvent struct {
-	Type         string          `json:"type"`
-	Answer       string          `json:"answer"`
-	Usage        json.RawMessage `json:"usage,omitempty"`
-	Context      json.RawMessage `json:"context,omitempty"`
-	ContextError string          `json:"context_error,omitempty"`
+	Type          string          `json:"type"`
+	Answer        string          `json:"answer"`
+	Failed        bool            `json:"failed,omitempty"`
+	ProviderError *ProviderError  `json:"provider_error,omitempty"`
+	Usage         json.RawMessage `json:"usage,omitempty"`
+	Context       json.RawMessage `json:"context,omitempty"`
+	ContextError  string          `json:"context_error,omitempty"`
 }
 
 // ContextUsage is the measurement a final carries, when it has one.

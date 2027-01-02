@@ -121,8 +121,9 @@ subsequent local-model reloads. For example:
 GAIA_CTX_SIZE=131072 gaia chat
 ```
 
-`gaiacpp` reads it too, for local models, when no `--ctx-size` or `GAIA_CONTEXT_SIZE`
-is given; see [Context size chosen in GAIA](/cpp/gaia-agent#context-size-chosen-in-gaia).
+For local models, `gaiacpp` checks `--ctx-size`, `GAIA_CONTEXT_SIZE`, the older
+`GAIA_CPP_CTX_SIZE` and the launcher settings file before using `GAIA_CTX_SIZE`.
+See [Context size chosen in GAIA](/cpp/gaia-agent#context-size-chosen-in-gaia).
 
 Without an override, each model gets its own window. GPU/CPU models default to
 65,536 tokens, and unknown local models use the same default. Registered models
@@ -151,13 +152,15 @@ the machine out of memory.
 
 ## Reasoning effort
 
-Set `GAIA_REASONING_EFFORT` to `low`, `medium` or `high` to choose where a model that
-grades its reasoning (gpt-oss) starts each request. Unset, it starts at `medium`. The
-agent can still change it for the rest of a request with `set_reasoning_effort`, and a
-request that passes `chat_template_kwargs.reasoning_effort` itself wins over both: chat
-titles, memory upkeep, document summaries and `gaia llm` pass `low`. Any other value
-fails the request with an error naming the variable. Models with an on/off thinking
-switch ignore it.
+For the GAIA apps and the `gaiapy` client, see
+[the native engine's reasoning settings](/cpp/gaia-agent#choosing-the-model-endpoint).
+
+For a custom Python agent using the SDK's Lemonade client with gpt-oss, set
+`GAIA_REASONING_EFFORT` to `low`, `medium` or `high`. The default is `medium`.
+An invalid value fails the request with an error naming the variable.
+Agents that register `ReasoningEffortToolsMixin` can use `set_reasoning_effort`
+to change the level for the rest of a turn. An explicit
+`chat_template_kwargs.reasoning_effort` on a request takes precedence.
 
 ## Per-request time budget
 
@@ -203,9 +206,10 @@ local server occasionally drop a request: a reset connection, a 502/503/504, a
 timeouts, 408, 429, 502, 503, 504, and 500 unless its body says the request
 itself was rejected — including a cloud model's 429 or 502 that Lemonade reports
 inside a stream that had already opened, and a cloud connection that dropped or
-hit Lemonade's time limit with no status code at all. Never retried: 400
-(including content-filter rejections), 401, 403, 404, 413, 422, a TLS
-certificate failure, and context-window overflow. A cloud time limit is retried
+hit Lemonade's time limit with no status code at all. Never retried: a
+429 that says a cloud account is out of credit, 400 (including content-filter
+rejections), 401, 403, 404, 413, 422, a TLS certificate failure, and
+context-window overflow. A cloud time limit is retried
 only within the request's deadline, never again at the agent-step level. A stream is retried here only before its first token, so one request
 never repeats output. Each retry shows a status line such as
 "The model service is busy — retrying in 8s (2/4)".

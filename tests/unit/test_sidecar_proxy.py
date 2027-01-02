@@ -38,11 +38,11 @@ class _Session:
     def _make(self):
         return self._resp if self._resp is not None else _Resp(self._payload)
 
-    def post(self, url, json=None, timeout=None):
+    def post(self, url, json=None, timeout=None, proxies=None):
         self.posts.append((url, json))
         return self._make()
 
-    def get(self, url, params=None, timeout=None):
+    def get(self, url, params=None, timeout=None, proxies=None):
         self.gets.append((url, params))
         return self._make()
 
@@ -54,6 +54,31 @@ class _HeaderSession(_Session):
     def __init__(self, payload=None, **kwargs):
         super().__init__(payload if payload is not None else {}, **kwargs)
         self.headers: dict = {}
+
+
+def test_unlisted_feedback_needs_the_session_capability():
+    session = _Session({})
+    proxy = SidecarProxy("http://localhost", agent_id="gaia", session=session)
+    proxy.report_unlisted_documents("chat", "run", ["instructions.tex"])
+    assert not session.posts
+    session._payload = {"capabilities": {"unlisted_documents": True}}
+    proxy.report_unlisted_documents("chat", "run", ["instructions.tex"])
+    assert session.posts == [
+        (
+            "http://localhost/v1/gaia/sessions/chat/unlisted-documents",
+            {"run_id": "run", "files": ["instructions.tex"]},
+        )
+    ]
+
+
+def test_unlisted_feedback_rejects_a_stale_run(monkeypatch):
+    session = _Session({}, resp=_Resp({"detail": "stale"}, 409))
+    proxy = SidecarProxy("http://localhost", agent_id="gaia", session=session)
+    monkeypatch.setattr(
+        proxy, "capabilities", lambda **kw: {"unlisted_documents": True}
+    )
+    with pytest.raises(SidecarHTTPError, match="stale"):
+        proxy.report_unlisted_documents("chat", "old-run", ["instructions.tex"])
 
 
 def test_proxy_sets_bearer_auth_header_when_token_given():
@@ -84,6 +109,21 @@ def test_default_timeout_from_env(monkeypatch):
         "http://127.0.0.1:9100", agent_id="gaia", session=_Session({})
     )
     assert proxy2.timeout == 120.0
+
+
+@pytest.mark.parametrize(
+    "raw", ["nan", "inf", "-inf", "Infinity", "-5", "0", "1e10", "abc"]
+)
+def test_timeout_env_rejects_invalid_values(monkeypatch, raw):
+    from gaia.ui.sidecar.proxy import parse_timeout_env
+
+    monkeypatch.setenv("GAIA_GAIA_SIDECAR_TIMEOUT", raw)
+    with pytest.raises(ValueError, match="GAIA_GAIA_SIDECAR_TIMEOUT"):
+        SidecarProxy("http://127.0.0.1:9100", agent_id="gaia", session=_Session({}))
+
+    monkeypatch.setenv("GAIA_SCHEDULE_TIMEOUT", raw)
+    with pytest.raises(ValueError, match="GAIA_SCHEDULE_TIMEOUT"):
+        parse_timeout_env("GAIA_SCHEDULE_TIMEOUT", 300.0)
 
 
 def test_explicit_timeout_overrides_env(monkeypatch):
@@ -394,7 +434,7 @@ class _TimeoutRecordingSession(_Session):
         self.post_timeouts = []
         self._post_raises = post_raises
 
-    def post(self, url, json=None, timeout=None):
+    def post(self, url, json=None, timeout=None, proxies=None):
         self.post_timeouts.append(timeout)
         if self._post_raises is not None:
             raise self._post_raises

@@ -93,6 +93,6 @@ it('attaches a photo dropped on the chat instead of indexing it as a document', 
     await act(async () => {
         fireEvent.drop(chat, { dataTransfer: { types: ['Files'], files: [file] } });
     });
-    expect(mockedApi.uploadFile).toHaveBeenCalledWith(file);
+    expect(mockedApi.uploadFile).toHaveBeenCalledWith(file, expect.any(AbortSignal));
     expect(mockedApi.uploadDocumentBlob).not.toHaveBeenCalled();
 });

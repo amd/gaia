@@ -167,6 +167,7 @@ func TestInstalledSeededSubprocessAgentBecomesDaemonTransport(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(agentDir, SentinelName), []byte(sentinel), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("GAIA_HOME", "")
 	t.Setenv("HOME", home)
 	if runtime.GOOS == "windows" {
 		t.Setenv("USERPROFILE", home)
@@ -203,6 +204,7 @@ func TestInstalledSeededSubprocessAgentKeepsItsTransportForWheel(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(agentDir, SentinelName), []byte(sentinel), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("GAIA_HOME", "")
 	t.Setenv("HOME", home)
 	if runtime.GOOS == "windows" {
 		t.Setenv("USERPROFILE", home)
@@ -234,6 +236,7 @@ func TestInstalledSeededSubprocessAgentKeepsItsTransportWithoutArtifactKind(t *t
 	if err := os.WriteFile(filepath.Join(agentDir, SentinelName), []byte(sentinel), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("GAIA_HOME", "")
 	t.Setenv("HOME", home)
 	if runtime.GOOS == "windows" {
 		t.Setenv("USERPROFILE", home)
@@ -266,6 +269,7 @@ func TestLoadInstalledAgentsReadsSentinels(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(agentDir, SentinelName), []byte(sentinel), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("GAIA_HOME", "")
 	t.Setenv("HOME", home)
 	if runtime.GOOS == "windows" {
 		t.Setenv("USERPROFILE", home)

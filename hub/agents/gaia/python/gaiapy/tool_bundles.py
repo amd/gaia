@@ -164,11 +164,10 @@ DOC_BUNDLES = [
     ),
     ToolBundle(
         name="speech",
-        members=frozenset({"text_to_speech", "dictate_document", "set_voice_setting"}),
+        members=frozenset({"text_to_speech", "dictate_document"}),
         description=(
             "Speak text or read a whole document aloud into an audio file "
-            "(text-to-speech, dictation, narration), and change GAIA's own "
-            "voice, speed and volume."
+            "(text-to-speech, dictation, narration)."
         ),
     ),
     ToolBundle(
@@ -440,8 +439,8 @@ FULL_BUNDLES = [
             }
         ),
         description=(
-            "Search the Agent Hub for new skills, install, capture "
-            "(paste/URL/folder), and remove them."
+            "Find and install new skills, capture them from pasted text, a URL "
+            "or a folder, and remove them."
         ),
     ),
     ToolBundle(
@@ -494,11 +493,10 @@ FULL_BUNDLES = [
     ),
     ToolBundle(
         name="speech",
-        members=frozenset({"text_to_speech", "dictate_document", "set_voice_setting"}),
+        members=frozenset({"text_to_speech", "dictate_document"}),
         description=(
             "Speak text or read a whole document aloud into an audio file "
-            "(text-to-speech, dictation, narration), and change GAIA's own "
-            "voice, speed and volume."
+            "(text-to-speech, dictation, narration)."
         ),
     ),
     ToolBundle(

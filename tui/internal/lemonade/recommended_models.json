@@ -5,7 +5,8 @@
     "windows_igpu_shared_ram_fraction": 0.5,
     "app_reserve_min_gb": 10.0,
     "app_reserve_fraction": 0.25,
-    "loom_runtime_fraction": 0.2
+    "loom_runtime_fraction": 0.2,
+    "disk_reserve_gb": 10.0
   },
   "models": [
     {
@@ -64,7 +65,7 @@
       "provider": "local",
       "floor": true,
       "label": "Qwen3.5 2B",
-      "note": "default on PCs with 16 GB of RAM or less (~4 GB for models), leaving room for other apps; fastest, with vision",
+      "note": "smallest default on PCs with 16 GB of RAM or less, with vision",
       "size_gb": 2.01,
       "min_ctx_size": 65536,
       "kv_bytes_per_token": 12288

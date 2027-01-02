@@ -255,6 +255,59 @@ func TestACreatedImageIsNamedAndRemembered(t *testing.T) {
 	}
 }
 
+func TestWrappedImageActivityAndPathUseTheInnerTool(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cat.png")
+	result := imageResult(path)
+	result.Tool = "call_tool"
+	m := feed(t, newTestChat(t),
+		event.CanonicalToolCallEvent{Type: "tool_call", Tool: "call_tool", Narration: "Running a tool",
+			Args: json.RawMessage(`{"name":"generate_image","arguments":{"prompt":"a cat"}}`)},
+		event.CanonicalToolCallEvent{Type: "tool_call", Tool: "file_read"},
+		result,
+	)
+	if len(m.activity) != 2 || !m.activity[0].Done || m.activity[1].Done {
+		t.Fatalf("closed the wrong activity: %+v", m.activity)
+	}
+	if row := m.activity[0]; row.Tool != "generate_image" || row.Content != "Creating an image of a cat" {
+		t.Errorf("image activity = %+v", row)
+	}
+	if m.lastImagePath != path || lastStatus(t, m) != "Created image: "+path {
+		t.Errorf("image path = %q, messages = %+v", m.lastImagePath, m.messages)
+	}
+
+	// A different tool may describe an image without creating one.
+	result = imageResult(filepath.Join(t.TempDir(), "input.png"))
+	result.Tool = "call_tool"
+	m = feed(t, m,
+		event.CanonicalToolCallEvent{Type: "tool_call", Tool: "call_tool",
+			Args: json.RawMessage(`{"name":"analyze_image","arguments":{}}`)},
+		result,
+	)
+	if m.lastImagePath != path {
+		t.Errorf("an input replaced the last generated image: %q", m.lastImagePath)
+	}
+}
+
+func TestWrappedImageCardAndMusicNarrationUseTheInnerTool(t *testing.T) {
+	m := feed(t, newTestChat(t),
+		event.CanonicalToolCallEvent{Type: "tool_call", Tool: "call_tool",
+			Args: json.RawMessage(`{"name":"generate_image","arguments":{"prompt":"a cat"}}`)},
+		event.CanonicalToolResultEvent{Type: "tool_result", Tool: "call_tool", Render: "image",
+			Data: json.RawMessage(`{"src":"/api/media/image/a.png","alt":"cat","path":"/virtual/a.png"}`)},
+	)
+	if m.lastImagePath != "/virtual/a.png" || hasStatus(m) {
+		t.Errorf("image card path = %q, messages = %+v", m.lastImagePath, m.messages)
+	}
+	if card := lastCard(t, m); card.ToolName != "generate_image" {
+		t.Errorf("card tool = %q", card.ToolName)
+	}
+	m = feed(t, m, event.CanonicalToolCallEvent{Type: "tool_call", Tool: "call_tool",
+		Args: json.RawMessage(`{"name":"generate_music","arguments":{"duration":12,"prompt":"lo-fi piano"}}`)})
+	if row := m.activity[len(m.activity)-1]; row.Tool != "generate_music" || row.Content != "Composing 12 s of music: lo-fi piano" {
+		t.Errorf("music activity = %+v", row)
+	}
+}
+
 func TestAResultNamingANonImageIsNotAnImage(t *testing.T) {
 	m := feed(t, newTestChat(t),
 		event.CanonicalToolCallEvent{Type: "tool_call", Tool: "generate_image"},

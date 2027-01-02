@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { ArrowUp, AudioLines, BookOpen, FileAudio, FileText, FileVideo, Loader2, Paperclip, Square, X } from 'lucide-react';
+import { ArrowUp, AudioLines, BookOpen, FileArchive, FileAudio, FileCode, FileSpreadsheet, FileText, FileVideo, Globe, Loader2, Paperclip, Presentation, RotateCw, Square, X } from 'lucide-react';
 import type { UseAttachments } from '../hooks/useAttachments';
 import { useDictation } from '../hooks/useDictation';
 import { ElementChips, useElementChipsBlock } from './browser-pane/ElementChip';
@@ -18,7 +18,7 @@ import { SKILL_MENU_ID, SkillCommandMenu, skillOptionId } from './SkillCommandMe
 import { SkillTip, useCloseOnScroll, type TipAnchor } from './SkillMention';
 import { useInstalledSkills } from '../utils/installedSkills';
 import { findSkillCommand, namesASkill } from '../utils/skillCommand';
-import { mergeWithBuiltinCommands } from '../utils/builtinCommands';
+import { expandDesktopCommands, hasGaiaBrowserCommand, mergeWithBuiltinCommands } from '../utils/builtinCommands';
 import { browserPaneApi } from '../stores/browserPaneStore';
 import type { Attachment } from '../types';
 import { DictationNotice, MicButton } from './voice/MicButton';
@@ -27,8 +27,14 @@ import { Presence, Swap } from './motion';
 import './Composer.css';
 
 function attachmentIcon(attachment: Attachment) {
-    if (!attachment.isMedia) return FileText;
-    return isVideoFile(attachment.name) ? FileVideo : FileAudio;
+    if (attachment.isMedia) return isVideoFile(attachment.name) ? FileVideo : FileAudio;
+    const name = attachment.name;
+    if (/\.(pptx?|odp|key)$/i.test(name)) return Presentation;
+    if (/\.(xlsx?|ods|csv|tsv)$/i.test(name)) return FileSpreadsheet;
+    if (/\.html?$/i.test(name)) return Globe;
+    if (/\.(zip|tar|gz|7z)$/i.test(name)) return FileArchive;
+    if (/\.(py|tsx?|jsx?|cpp|rs|go|css|sql|sh|json|yaml|yml)$/i.test(name)) return FileCode;
+    return FileText;
 }
 
 interface ComposerProps {
@@ -41,12 +47,16 @@ interface ComposerProps {
     stopping?: boolean;
     /** While streaming, Enter still submits: the message is queued for the next turn. */
     queueWhileStreaming?: boolean;
+    /** The text queue cannot carry selected elements or use a hidden browser tab. */
+    waitingMessages?: boolean;
     /** GAIA is waiting on a question, and Enter sends the text as its answer. */
     answering?: boolean;
     /** Blocks typing and sending, with the reason shown as the placeholder. */
     disabledReason?: string | null;
     /** GAIA is starting: typing and sending work (the message waits), and only the plus menu and voice mode are off. */
     starting?: boolean;
+    /** The first send owns the files until a chat opens. Text follow-ups may still queue. */
+    creatingChat?: boolean;
     attachments: UseAttachments;
     placeholder?: string;
     autoFocus?: boolean;
@@ -82,30 +92,61 @@ interface LargePaste {
 export { MAX_MESSAGE_CHARS };
 
 export function Composer({
-    value, onChange, onSubmit, onStop, streaming = false, stopping = false, queueWhileStreaming = false, answering = false, disabledReason, starting = false, attachments,
+    value, onChange, onSubmit, onStop, streaming = false, stopping = false, queueWhileStreaming = false, waitingMessages = false, answering = false, disabledReason, starting = false, creatingChat = false, attachments,
     placeholder, autoFocus, inputRef, preparing = false, addItems, addSwitches, chips, status, centredIn, onEditLast, onVoice,
 }: ComposerProps) {
     const t = useT();
     const ownRef = useRef<HTMLTextAreaElement | null>(null);
     const textareaRef = inputRef ?? ownRef;
+    // A restored textarea starts at character zero in Chromium. Let the first
+    // keystroke continue the draft without moving the caret as it is edited.
+    useLayoutEffect(() => {
+        const box = textareaRef.current;
+        if (box?.value) box.setSelectionRange(box.value.length, box.value.length);
+    }, [textareaRef]);
     const fileRef = useRef<HTMLInputElement>(null);
     const boxRef = useRef<HTMLDivElement>(null);
     useSmoothGrow(boxRef, centredIn ? 0.5 : 1, centredIn);
     const [largePaste, setLargePaste] = useState<LargePaste | null>(null);
     const disabled = !!disabledReason;
-    const hasContent = value.trim().length > 0 || attachments.hasUploaded;
-    // What is sent: the text plus a link for each attached file.
-    const sentLength = attachments.compose(value.trim()).length;
-    const tooLong = sentLength > MAX_MESSAGE_CHARS;
-    const chipsBlock = useElementChipsBlock(streaming || starting);
-    // A refused file would silently vanish on send, so it must be removed first.
+    const [dropReady, setDropReady] = useState(false);
+    const [deferredFile, setDeferredFile] = useState(false);
+    useLayoutEffect(() => { if (!creatingChat) setDeferredFile(false); }, [creatingChat]);
+    const [expandedBatch, setExpandedBatch] = useState<Set<string>>(() => new Set());
+    const batchSize = attachments.attachments.length;
+    // One or two errors fit on the shelf. Beyond that, give the reason once
+    // and keep the full list one click away, even for a small selection.
     const refused = attachments.attachments.filter((a) => a.error);
-    const refusedNames = refused.map((a) => a.name).join(', ');
-    const canSend = !disabled && !preparing && (!streaming || queueWhileStreaming) && !attachments.uploading && hasContent && !tooLong && !refusedNames && !chipsBlock;
-    const offerPaste = largePaste !== null
+    const retryCount = refused.filter((a) => a.retryable).length;
+    const manyErrors = refused.length > 2;
+    const largeBatch = batchSize > 4 || manyErrors;
+    const batchOpen = !largeBatch || attachments.attachments.some((a) => expandedBatch.has(a.id));
+    const hasContent = value.trim().length > 0 || (!creatingChat && attachments.hasUploaded);
+    // What is sent: the text plus a link for each attached file.
+    const typed = value.trim();
+    const sentText = typed.includes('/') && browserPaneApi() ? expandDesktopCommands(typed) : typed;
+    const sentLength = (creatingChat ? sentText : attachments.compose(sentText)).length;
+    const tooLong = sentLength > MAX_MESSAGE_CHARS;
+    const selectionBlock = useElementChipsBlock(streaming || starting || waitingMessages);
+    const pageWaiting = !answering && (streaming || creatingChat || waitingMessages)
+        && browserPaneApi() && hasGaiaBrowserCommand(sentText);
+    const chipsBlock = selectionBlock ?? (pageWaiting ? t('browserPane.block.streaming') : null);
+    // A refused file would silently vanish on send, so it must be removed first.
+    const showSummary = manyErrors && !batchOpen;
+    // Put failures first on the shelf without changing the order sent to GAIA.
+    const visibleFiles = !batchOpen ? refused : largeBatch && refused.length
+        ? [...refused, ...attachments.attachments.filter((a) => !a.error)] : attachments.attachments;
+    const { similar } = attachments;
+    const canSend = !disabled && !preparing && (!streaming || queueWhileStreaming) && !attachments.uploading && hasContent && !tooLong && !refused.length && !similar.length && !chipsBlock;
+    const offerPaste = !creatingChat && largePaste !== null
         && value.slice(largePaste.start, largePaste.start + largePaste.text.length) === largePaste.text;
 
     const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+        if (creatingChat && e.clipboardData.files?.length) {
+            e.preventDefault();
+            setDeferredFile(true);
+            return;
+        }
         if (attachments.handlePaste(e)) { setLargePaste(null); return; }
         // The textarea normalizes pasted Windows line endings to LF.
         const text = e.clipboardData.getData('text/plain').replace(/\r\n?/g, '\n');
@@ -130,7 +171,7 @@ export function Composer({
         textareaRef.current?.focus();
     };
 
-    const shownPlaceholder = disabledReason || (starting && t('composer.startingPlaceholder')) || placeholder || t('composer.placeholder');
+    const shownPlaceholder = disabledReason || (starting && t('composer.startingPlaceholder')) || (creatingChat && t('composer.queueNext')) || placeholder || t('composer.placeholder');
     // The caret, or null while a range is selected: the `/` menu follows the word it is in.
     const [caret, setCaret] = useState<number | null>(null);
     const readCaret = useCallback((el: HTMLTextAreaElement) => {
@@ -305,8 +346,10 @@ export function Composer({
         if (!e.dataTransfer?.files?.length) return;
         e.preventDefault();
         e.stopPropagation();
+        if (creatingChat) { setDeferredFile(true); return; }
+        if (disabled || starting) return;
         attachments.addFiles(Array.from(e.dataTransfer.files));
-    }, [attachments]);
+    }, [attachments, disabled, starting, creatingChat]);
 
     const attach: AddItem = {
         key: 'files', Icon: Paperclip, label: t('composer.attach'), note: t('composer.attachNote'), leaves: true,
@@ -316,7 +359,7 @@ export function Composer({
         key: 'skill', Icon: BookOpen, label: t('composer.useSkill'), note: t('composer.useSkillNote'), onPick: openSkills,
     };
     // One button in one place: it sends, queues, answers or stops, and its word says which.
-    const queues = streaming && queueWhileStreaming && hasContent;
+    const queues = (creatingChat || (streaming && queueWhileStreaming)) && hasContent;
     const stopWord = stopping ? t('composer.stopping') : t('composer.stop');
     // The second click of a double-click on Send lands on what is Stop by then.
     const stop = (e: React.MouseEvent) => { if (e.detail <= 1) onStop?.(); };
@@ -325,17 +368,47 @@ export function Composer({
         <div className="composer-stack">
         <div
             ref={boxRef}
-            className={`composer${disabled ? ' composer-disabled' : ''}${recording ? ' is-recording' : ''}`}
-            onDrop={handleDrop}
+            className={`composer${disabled ? ' composer-disabled' : ''}${recording ? ' is-recording' : ''}${dropReady ? ' is-drop-ready' : ''}`}
+            onDragEnter={(e) => {
+                if (!disabled && !starting && !creatingChat && e.dataTransfer?.types?.includes('Files')) setDropReady(true);
+            }}
+            onDragLeave={(e) => {
+                if (!(e.relatedTarget instanceof Node) || !e.currentTarget.contains(e.relatedTarget)) setDropReady(false);
+            }}
+            onDrop={(e) => { setDropReady(false); handleDrop(e); }}
             onDragOver={(e) => { if (e.dataTransfer?.types?.includes('Files')) e.preventDefault(); }}
         >
             <ElementChips />
-            {attachments.attachments.length > 0 && (
+            {hasContent && chipsBlock && (pageWaiting || streaming || starting || waitingMessages) && (
+                <p className="composer-page-wait" role="status">{chipsBlock}</p>
+            )}
+            {creatingChat && deferredFile && <p className="composer-limit-error" role="status">{t('composer.waitForFiles')}</p>}
+            {largeBatch && (
+                <button type="button" className="composer-batch" aria-expanded={batchOpen}
+                    onClick={() => setExpandedBatch(new Set(batchOpen ? [] : attachments.attachments.map((a) => a.id)))}>
+                    <Paperclip size={14} aria-hidden="true" />
+                    {t.plural('chg.files', batchSize)}
+                    {attachments.uploading ? (
+                        <span>{t('composer.uploading')} <bdi dir="ltr">{attachments.attachments.filter((a) => !a.uploading).length} / {batchSize}</bdi></span>
+                    ) : refused.length ? (
+                        <span>{t.plural('docGroup.ready', batchSize - refused.length)}</span>
+                    ) : (
+                        <span dir="auto">{middleTruncate(attachments.attachments[0].name)}</span>
+                    )}
+                </button>
+            )}
+            {manyErrors && (
+                <p className={batchOpen ? 'composer-batch-announcement' : 'composer-limit-error composer-batch-error'} role="alert">
+                    {refused.every((a) => a.error === refused[0].error) ? refused[0].error :
+                        batchOpen ? t('composer.uploadFailed') : t('composer.checkFailures')}
+                </p>
+            )}
+            {!showSummary && visibleFiles.length > 0 && (
                 <ul className="composer-attachments" aria-label={t('composer.attached')}>
-                    {attachments.attachments.map((a) => {
+                    {visibleFiles.map((a) => {
                         const Icon = attachmentIcon(a);
                         return (
-                        <li key={a.id} title={a.isImage && a.url ? a.name : undefined} className={`composer-attachment${a.error ? ' has-error' : ''}${a.isMedia ? ' is-media' : ''}${a.isImage && a.url ? ' is-image' : ''}`}>
+                        <li key={a.id} title={a.isImage && a.url ? a.name : undefined} className={`composer-attachment${a.error ? ' has-error' : ''}${a.isMedia ? ' is-media' : ''}${a.isImage && a.url && !a.error ? ' is-image' : ''}`}>
                             {a.isImage && a.url
                                 ? <img src={a.url} alt="" className="composer-attachment-thumb" />
                                 : <Icon size={14} aria-hidden="true" />}
@@ -348,11 +421,13 @@ export function Composer({
                                 </span>
                             )}
                             {a.uploaded && a.isMedia && <span className="composer-attachment-state">{t('composer.mediaReady')}</span>}
-                            {a.error && <span className="composer-attachment-state" role="alert" title={a.error}>{a.error}</span>}
+                            {a.error && <span className="composer-attachment-state" role={manyErrors ? undefined : 'alert'} title={a.error}>{a.error}</span>}
                             <button
                                 type="button"
                                 className="composer-icon-btn"
-                                onClick={() => attachments.remove(a.id)}
+                                disabled={creatingChat}
+                                title={creatingChat ? t('composer.sending') : undefined}
+                                onClick={() => { attachments.remove(a.id); focusBox(); }}
                                 aria-label={t('composer.remove', { name: a.name })}
                             >
                                 <X size={12} />
@@ -361,6 +436,33 @@ export function Composer({
                         );
                     })}
                 </ul>
+            )}
+            {(largeBatch || retryCount > 0) && refused.length > 0 && (
+                <div className="composer-recovery">
+                    {retryCount > 0 && (
+                        <button type="button" className="composer-retry link-btn" disabled={disabled || starting}
+                            onClick={() => { attachments.retryFailed(); focusBox(); }}>
+                            <RotateCw size={13} aria-hidden="true" />
+                            {refused.length === 1 ? t('newChat.tryAgain') : t('composer.retryUploads', { n: retryCount })}
+                        </button>
+                    )}
+                    <button type="button" className="composer-remove-failed link-btn" onClick={(e) => {
+                        // A double click on Retry can land here after the buttons move.
+                        if (e.detail > 1) return;
+                        attachments.remove(refused.map((a) => a.id));
+                        focusBox();
+                    }}>{retryCount === 1 && refused.length === 1 ? t('queue.remove') : t('composer.removeFailed', { n: refused.length })}</button>
+                </div>
+            )}
+            {similar.length > 0 && (
+                <div className="composer-paste-offer composer-similar">
+                    <span role="status">{t('composer.similar', { n: similar.length })}</span>
+                    <span className="composer-similar-names">{similar.map((file, i) => (
+                        <bdi key={i} dir="ltr" title={file.name}>{middleTruncate(file.name)}</bdi>
+                    ))}</span>
+                    <button type="button" onClick={() => { attachments.resolveSimilar(true); focusBox(); }}>{t('composer.include')}</button>
+                    <button type="button" onClick={() => { attachments.resolveSimilar(false); focusBox(); }}>{t('composer.skip')}</button>
+                </div>
             )}
             {offerPaste && (
                 <div className="composer-paste-offer">
@@ -422,12 +524,12 @@ export function Composer({
                     {' '}{t('composer.tooLongHint')}
                 </p>
             </Presence>
-            <Presence show={!!refusedNames && hasContent} kind="height">
-                <p className="composer-limit-error" role="alert">{t.plural('composer.removeRefused', refused.length, { names: refusedNames })}</p>
+            <Presence show={!largeBatch && !retryCount && refused.length > 0 && hasContent} kind="height">
+                <p className="composer-limit-error" role="alert">{t.plural('composer.removeRefused', refused.length, { names: refused.map((a) => middleTruncate(a.name)).join(', ') })}</p>
             </Presence>
             <div className="composer-row">
                 <div className="composer-row-left">
-                    <AddMenu groups={[[attach, ...(addItems ?? []), useSkill], addSwitches ?? []]} disabled={disabled || starting} disabledReason={disabledReason ?? t('composer.starting')} onPicked={focusBox} />
+                    <AddMenu groups={[[attach, ...(addItems ?? []), useSkill], addSwitches ?? []]} disabled={disabled || starting || creatingChat} disabledReason={disabledReason ?? t(creatingChat ? 'composer.waitForFiles' : 'composer.starting')} onPicked={focusBox} />
                     <input
                         ref={fileRef}
                         type="file"
@@ -435,7 +537,8 @@ export function Composer({
                         hidden
                         aria-label={t('composer.attach')}
                         onChange={(e) => {
-                            if (e.target.files) attachments.addFiles(Array.from(e.target.files));
+                            if (creatingChat) setDeferredFile(true);
+                            else if (e.target.files) attachments.addFiles(Array.from(e.target.files));
                             e.target.value = '';
                             focusBox();
                         }}
@@ -451,7 +554,7 @@ export function Composer({
                         </span>
                     )}
                     <MicButton dictation={dictation} onStart={startDictation} disabled={disabled} />
-                    {queues && (
+                    {queues && streaming && (
                         <button
                             type="button"
                             className="composer-stop-too"
@@ -510,12 +613,12 @@ export function Composer({
                             className="composer-send"
                             onClick={onSubmit}
                             disabled={!canSend || recording}
-                            aria-busy={preparing || undefined}
+                            aria-busy={preparing || creatingChat || undefined}
                             aria-label={t('composer.send')}
                             title={chipsBlock ?? t.hint(t('composer.send'), 'Enter')}
                         >
                             {preparing ? <Loader2 size={15} className="spin" aria-hidden="true" /> : <ArrowUp size={16} aria-hidden="true" />}
-                            <span className="composer-send-word">{preparing ? t('composer.sending') : t('composer.send')}</span>
+                            <span className="composer-send-word">{preparing || creatingChat ? t('composer.sending') : t('composer.send')}</span>
                         </button>
                     )}
                     </Swap>

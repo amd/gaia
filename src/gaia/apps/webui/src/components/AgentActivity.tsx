@@ -1,7 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { createContext, useState, useCallback, useContext, useEffect, useId, useMemo, useRef, useLayoutEffect } from 'react';
+import { createContext, useState, useCallback, useContext, useEffect, useId, useMemo } from 'react';
 import {
     ChevronRight,
     Wrench,
@@ -9,6 +9,7 @@ import {
     AlertCircle,
     Search,
     FileText,
+    Files,
     Terminal,
     BookOpen,
     Database,
@@ -33,23 +34,25 @@ import {
     Clock,
     type LucideIcon,
 } from 'lucide-react';
+import type { Components } from 'react-markdown';
 import { drawMarkdown } from './render/drawMarkdown';
+import { isolateFilenames } from './render/filenameDirection';
 import remarkGfm from 'remark-gfm';
 import { SAFE_DISALLOWED_ELEMENTS, rehypeRemoteImageLinks, safeUrlTransform } from '../utils/markdown';
 import type { AgentStep, StageStatus } from '../types';
 import { CodeBlock } from './PermissionPrompt';
-import { useFollowScroll } from '../hooks/useFollowScroll';
+import { StepsWindow, useRevealSteps } from './StepsWindow';
 import { StepResult } from './LongContent';
 import { QuietNote } from './QuietNote';
 import { isMessageKey, ref, type MessageKey, type MessageRef, type Say } from '../i18n/registry';
 import {
-    AUTO_APPROVAL, SKILL_USE_TOOLS, argRows, autoApprovalMode, bareToolName,
-    formatToolLatency, getToolLabels, isBackgroundStep, matchesStepFilter, readableListValue,
-    skillName, thoughtLabel, toTimeline,
+    AUTO_APPROVAL, SKILL_USE_TOOLS, argRows, autoApprovalMode, bareToolName, cutShort,
+    finishedToolNarration, formatToolLatency, getToolLabels, isBackgroundStep, matchesStepFilter, readableArgRows, readableListValue,
+    skillName, stageItemStatuses, stageUnderWay, stepResultText, thoughtLabel, toTimeline,
     type TimelineItem, type ToolLabels,
 } from '../utils/agentActivity.core';
 import { plainTranslator, tEn, useT, type Translate } from '../i18n/useT';
-import { TOOL_ACTION_ALIASES, localizeCommandTitle, localizeLiveStatus, localizeNarration, splitToolAction } from '../utils/liveStatus';
+import { localizeCommandTitle, localizeLiveStatus, localizeNarration, splitToolAction } from '../utils/liveStatus';
 import { warningText } from '../utils/streamSteps';
 import { ensureModel } from '../stores/modelNeededStore';
 import { commandArg } from '../utils/commandArg';
@@ -77,6 +80,10 @@ interface ToolMeta extends ToolLabels {
 }
 
 /** Each known tool's icon; its labels are `tool.<name>.done` / `.active` in src/i18n/locales. */
+type ActivityTool = {
+    [K in MessageKey]: K extends `tool.${infer Name}.done` ? (`tool.${Name}.active` extends MessageKey ? Name : never) : never;
+}[MessageKey];
+
 const TOOL_ICON: Record<string, LucideIcon> = {
     // File operations
     search_file: Search,
@@ -101,6 +108,9 @@ const TOOL_ICON: Record<string, LucideIcon> = {
     analyze_image: ImageIcon,
     answer_question_about_image: ImageIcon,
     generate_image: ImageIcon,
+    edit_image: ImageIcon,
+    upscale_image: ImageIcon,
+    generate_3d_model: ImageIcon,
     take_screenshot: ImageIcon,
     // RAG & documents
     query_documents: BookOpen,
@@ -160,7 +170,7 @@ const TOOL_ICON: Record<string, LucideIcon> = {
     pause_automation: Clock,
     resume_automation: Clock,
     remove_automation: Clock,
-};
+} satisfies Partial<Record<ActivityTool, LucideIcon>>;
 
 // A tool added here without its labels would show a raw key; say so at load instead.
 for (const name of Object.keys(TOOL_ICON)) {
@@ -242,7 +252,7 @@ function finishedMemoryRow(step: AgentStep, bare: string | undefined, t: Transla
     const prefix = `${tEn(activeKey)}: `;
     if (!step.narration.startsWith(prefix)) return null;
     const detail = step.narration.slice(prefix.length);
-    if (bare === 'forget' && detail === '[private]') return t('tool.forget.doneSensitive');
+    if (bare === 'forget' && detail === '[private]') return t('tool.forget.donePrivate');
     return t.bare('live.toolAction', { action: t(doneKey), detail });
 }
 
@@ -275,23 +285,17 @@ export function toolRowText(step: AgentStep, t: Translate = tEn, settled = true)
     const saved = finishedMemoryRow(step, bare, t);
     if (saved) return saved;
     if (!step.active && bare && isMessageKey(`tool.${bare}.done`) && isMessageKey(`tool.${bare}.active`)) {
-        const present = tEn(`tool.${bare}.active` as MessageKey);
+        const activeKey = `tool.${bare}.active` as MessageKey;
+        const present = tEn(activeKey);
         if (step.narration === present) return toolFallbackLabel(step, t);
         // A command row names what it ran, and says "Ran" once it has.
         if (COMMAND_TOOLS.has(bare) && step.narration?.startsWith(`${present}: `)) {
             const detail = markStrayDirection(step.narration.slice(present.length + 2));
             return t.bare('live.toolAction', { action: toolFallbackLabel(step, t), detail: compactDetail(detail) });
         }
-        // "Searching web: q" says "Searched web: q" once it worked; a failed call keeps its words.
-        if (settled && ranFine(step) && step.narration && !step.modelTitle) {
-            const doneKey = `tool.${bare}.done` as MessageKey;
-            for (const said of presentForms(present)) {
-                if (step.narration === said) return t(doneKey);
-                if (step.narration.startsWith(`${said}: `)) {
-                    const detail = markStrayDirection(step.narration.slice(said.length + 2));
-                    return t.bare('live.toolAction', { action: t(doneKey), detail: compactDetail(detail) });
-                }
-            }
+        if (settled && ranFine(step)) {
+            const finished = finishedToolNarration(step, t, bare);
+            if (finished) return finished;
         }
     }
     // GAIA's own plain title for a command, in the chosen language; a model's own title stays as written.
@@ -299,17 +303,12 @@ export function toolRowText(step: AgentStep, t: Translate = tEn, settled = true)
         const titled = localizeCommandTitle(t, step.narration, settled && !step.active && ranFine(step));
         if (titled) return titled;
     }
-    return step.narration ? localizeNarration(t, compactNarration(markStrayDirection(step.narration))) : toolFallbackLabel(step, t);
+    return step.narration ? localizeNarration(t, compactNarration(markStrayDirection(step.narration)), bare) : toolFallbackLabel(step, t);
 }
 
 /** A finished call that worked: its row can say what it did, in the past tense. */
 function ranFine(step: AgentStep): boolean {
     return step.success === true || (step.success == null && !!step.result);
-}
-
-/** A tool's present-tense label as GAIA's UI writes it, and as the backend may ("Searching the web"). */
-function presentForms(present: string): string[] {
-    return [present, ...Object.entries(TOOL_ACTION_ALIASES).filter(([, key]) => tEn(key) === present).map(([said]) => said)];
 }
 
 /** What a call that never ran would have done, in plain words ("Running command: ls -la", "Listing files in src"); none for a bare tool label. */
@@ -320,7 +319,7 @@ function notRunTitle(step: AgentStep, bare: string | undefined, t: Translate): s
         const titled = localizeCommandTitle(t, step.narration);
         if (titled) return titled;
     }
-    return localizeNarration(t, compactNarration(markStrayDirection(step.narration)));
+    return localizeNarration(t, compactNarration(markStrayDirection(step.narration)), bare);
 }
 
 const COMPACT_DETAIL_CHARS = 48;
@@ -385,6 +384,8 @@ export interface ActivityRow extends AgentStep {
     planStatuses?: PlanItemStatus[];
     /** The finished reasoning that led to this call, opened from the call's row. */
     thought?: ActivityRow;
+    /** Nobody can say whether the call went through. */
+    uncertain?: boolean;
 }
 
 /**
@@ -543,40 +544,6 @@ export function consolidateSteps(steps: AgentStep[], isActive: boolean): Activit
     return result;
 }
 
-/** A call with no outcome once the turn ended was cut short (Stop, timeout). */
-function cutShort(calls: AgentStep[]): boolean {
-    const last = calls[calls.length - 1];
-    return !!last && !last.active && last.success == null && !last.result;
-}
-
-/**
- * The model's stage list as the checklist shows it. Once the turn is over a stage is
- * done if the model ticked it off, work ran under it (`worked`), or it was the one under
- * way when the answer came (the answer closes it); the rest were never started. A list
- * the model posted once and never ticked (`neverTicked`) says nothing about which stages
- * it did, so an answer closes all of them. A failed stage shows failed, and the stage a
- * turn stopped on shows stopped.
- */
-export function stageItemStatuses(
-    statuses: StageStatus[],
-    running: boolean,
-    stoppedShort: boolean,
-    failedIndices?: boolean[],
-    worked?: boolean[],
-    neverTicked = false,
-): PlanItemStatus[] {
-    const activeIndex = stageUnderWay(statuses);
-    const anyFailed = !running && Boolean(failedIndices?.some(Boolean));
-    return statuses.map((s, i) => {
-        if (!running && failedIndices?.[i]) return 'failed';
-        if (s === 'completed') return 'done';
-        if (running) return s === 'in_progress' ? 'running' : 'pending';
-        if (neverTicked && !stoppedShort && !anyFailed) return 'done';
-        if (i === activeIndex && !anyFailed) return stoppedShort ? 'stopped' : 'done';
-        return worked?.[i] ? 'done' : 'pending';
-    });
-}
-
 export const isStageList = (s: AgentStep) => s.type === 'plan' && !!s.stageStatuses?.length && !!s.planSteps?.length;
 
 /** The tool whose lists are the stages; never a step of its own. */
@@ -591,13 +558,6 @@ const stageTexts = (list: AgentStep) =>
     list.planNarrations?.length === list.planSteps!.length ? list.planNarrations! : list.planSteps!;
 
 const stageKey = (text: string) => text.trim().toLowerCase();
-
-/** The stage a list has under way: the one in progress, else the first not done, else its last. */
-function stageUnderWay(marks: StageStatus[]): number {
-    const at = marks.indexOf('in_progress');
-    const next = at >= 0 ? at : marks.findIndex((m) => m !== 'completed');
-    return next >= 0 ? next : marks.length - 1;
-}
 
 /** The model's stages (its latest list), each with the steps taken while it was the one in progress. */
 export interface StageView {
@@ -672,7 +632,7 @@ export function formatElapsed(seconds: number): string {
 }
 
 export {
-    argRows, autoApprovalMode, formatToolLatency, readableListValue, thoughtLabel, toTimeline,
+    argRows, autoApprovalMode, formatToolLatency, readableListValue, stageItemStatuses, thoughtLabel, toTimeline,
 } from '../utils/agentActivity.core';
 export type { TimelineItem } from '../utils/agentActivity.core';
 
@@ -714,9 +674,10 @@ const SUMMARY_KINDS = 3;
  * On a turn that went on and `answered`, a call that failed is said calmly ("1 didn't work",
  * "Tried searching web 3 times"); the row itself still says it failed.
  */
-export function stepsSummary(rows: ActivityRow[], t: Translate = tEn, answered = false): string {
+export function stepsSummary(all: ActivityRow[], t: Translate = tEn, answered = false, maxKinds = SUMMARY_KINDS): string {
+    const rows = worthSaying(all, answered);
     // Written once per language, so a bracketed locale brackets the whole line, not each piece.
-    return t.compose((sayIn) => summaryIn(rows, sayIn, answered));
+    return t.compose((sayIn, code) => summaryIn(rows, sayIn, code, answered, maxKinds));
 }
 
 /** Tools whose count names things ("Read 3 web pages"), so calls on the same thing count once. */
@@ -730,6 +691,23 @@ const TARGET_COUNTED_TOOLS = new Set([
 const FILE_WRITING_TOOLS = new Set(['write_file', 'edit_file', 'download_file']);
 
 const bareTool = (tool: string | undefined) => (tool ?? '').slice((tool ?? '').lastIndexOf('/') + 1);
+
+/** How GAIA got ready rather than what it did: left out of the line once a real step ran. Its rows stay. */
+const GETTING_READY_TOOLS = new Set(['load_skill', 'use_skill', 'unload_skill', 'list_skills', 'search_tools', 'update_plan']);
+
+/** Tools whose failed try is no news once another try answered instead; one that opens a page needs a later one. */
+const RETRIED_TOOLS = new Set(['search_web', 'fetch_page', 'fetch_webpage', 'browser_open']);
+
+/** The steps the line speaks for: what was done, without getting ready for it or a failed try another made up for. */
+function worthSaying(rows: ActivityRow[], answered: boolean): ActivityRow[] {
+    const worked = (r: ActivityRow) => r.type === 'tool' && r.success !== false && !declinedCall(r) && !r.timedOut && !r.skipped;
+    const madeUpFor = (r: ActivityRow, at: number) => r.success === false && !declinedCall(r) && !r.timedOut
+        && RETRIED_TOOLS.has(bareTool(r.tool))
+        && rows.some((o, i) => o.tool === r.tool && worked(o) && (i > at || bareTool(r.tool) !== 'browser_open'));
+    const said = answered ? rows.filter((r, i) => !madeUpFor(r, i)) : rows;
+    const gettingReady = (r: ActivityRow) => r.type === 'plan' || (worked(r) && GETTING_READY_TOOLS.has(bareTool(r.tool)));
+    return said.some((r) => worked(r) && !gettingReady(r)) ? said.filter((r) => !gettingReady(r)) : said;
+}
 
 /** A call with no outcome, on a turn that is over: it was cut off, maybe before it began. */
 const neverFinished = (step: AgentStep) => !step.active && step.success == null && !step.result;
@@ -748,8 +726,8 @@ function countedPhrase(label: MessageRef, n: number, sayIn: Say): string {
     return sayIn('activity.summary.times.other', { text: sayIn(label.ref, label.params), n });
 }
 
-function summaryIn(rows: ActivityRow[], sayIn: Say, answered = false): string {
-    const kinds: { label: MessageRef; failedLabel?: MessageRef; id: string; count: number; failures: number; targets?: Set<string>; made?: Set<string>; tool?: string }[] = [];
+function summaryIn(rows: ActivityRow[], sayIn: Say, code: string, answered: boolean, maxKinds: number): string {
+    const kinds: { label: MessageRef; failedLabel?: MessageRef; id: string; count: number; failures: number; targets?: Set<string>; made?: Set<string>; tool?: string; uncertain?: boolean }[] = [];
     // A refused save beside one that went through is counted on it: the two labels contradict.
     const saved = new Set(rows.filter((r) => r.type === 'tool' && !r.skipped && r.success !== false && r.tool).map((r) => r.tool));
     const notSaved = new Map<string, number>();
@@ -787,7 +765,8 @@ function summaryIn(rows: ActivityRow[], sayIn: Say, answered = false): string {
         // "Checked git" is said once however many looks it took.
         const n = label.ref === 'activity.checkedGit' ? 0 : row.count ?? 1;
         const failures = row.type === 'tool' && row.success === false && !declinedCall(row) && !row.timedOut ? n : 0;
-        const id = `${label.ref}:${JSON.stringify(label.params ?? {})}`;
+        // By its words, not its key: two tools can do the same thing for the person.
+        const id = `${sayIn(label.ref, label.params)}:${!!row.uncertain}`;
         // The same page read four times is one page: what it was read for is in the row.
         const target = counted ? (row.narration ?? row.detail ?? `#${row.id}`) : undefined;
         const made = target && FILE_WRITING_TOOLS.has(bareTool(row.tool)) ? new Set(failures ? [] : [target]) : undefined;
@@ -798,7 +777,7 @@ function summaryIn(rows: ActivityRow[], sayIn: Say, answered = false): string {
             if (target) seen.targets?.add(target);
             made?.forEach((file) => seen.made?.add(file));
         }
-        else kinds.push({ label, failedLabel, id, count: Math.max(n, 1), failures, targets: target ? new Set([target]) : undefined, made, tool: failedLabel ? row.tool : undefined });
+        else kinds.push({ label, failedLabel, id, count: Math.max(n, 1), failures, targets: target ? new Set([target]) : undefined, made, tool: failedLabel ? row.tool : undefined, uncertain: row.uncertain });
     }
     // "Saved 1 thing to memory, 1 failed" would claim it saved; a kind that only failed says so in its own words.
     const allFailed = (k: (typeof kinds)[number]) => !!k.failedLabel && k.failures === k.count;
@@ -816,10 +795,12 @@ function summaryIn(rows: ActivityRow[], sayIn: Say, answered = false): string {
         // "Read web page 4 times", not "Read 4 web pages", when it was one page.
         else if (things === 1) text = sayIn('activity.summary.times.other', { text: sayIn(label.ref, label.params), n: count });
         else text = countedPhrase(label, things, sayIn);
+        // German keeps a noun's capital.
+        if (k.uncertain) text = sayIn('activity.possibly', { label: code === 'de' ? text : lower(text) });
         const refused = k.tool ? notSaved.get(k.tool) : undefined;
         return refused ? sayIn('activity.someNotSaved', { text, n: refused }) : text;
     };
-    const parts = kinds.slice(0, SUMMARY_KINDS).map((k, i) => {
+    const parts = kinds.slice(0, maxKinds).map((k, i) => {
         const text = phrase(k);
         return i === 0 ? text : lower(text);
     });
@@ -1193,31 +1174,6 @@ function StageIcon({ status }: { status: StageMark }) {
 
 const STEPS_WINDOW_MIN_ROWS = 8;
 
-/** A capped, scrollable run of steps; a live one sticks to its newest row until the user scrolls up. */
-function StepsWindow({ rows, follow, label, children }: { rows: number; follow: boolean; label: string; children: React.ReactNode }) {
-    const scrollRef = useRef<HTMLDivElement>(null);
-    const followRef = useRef(follow);
-    // An edge fades only while rows sit past it, so the first and newest rows are never dimmed.
-    const markFade = useCallback(() => {
-        const el = scrollRef.current;
-        if (!el) return;
-        el.classList.toggle('scrolled', el.scrollTop > 0);
-        el.classList.toggle('more', el.scrollHeight - el.scrollTop - el.clientHeight > 1);
-    }, []);
-    const { userScrolling, listProps } = useFollowScroll(scrollRef, followRef, markFade);
-    useLayoutEffect(() => {
-        const el = scrollRef.current;
-        if (el && follow && followRef.current && !userScrolling()) el.scrollTop = el.scrollHeight;
-        markFade();
-    }, [rows, follow, userScrolling, markFade]);
-    return (
-        // Focusable so the keyboard can scroll it.
-        <div ref={scrollRef} className="flow-steps-rows flow-steps-window" role="region" aria-label={label} tabIndex={0} {...listProps}>
-            {children}
-        </div>
-    );
-}
-
 function StepsActivity({ steps, isActive, running = isActive, awaitingUser = false, liveLine, modelWorking: workingProp, moodHost = false, finalGlyph = 'brain', toolStatus = null, answer, workedMs, keepOpen = false, livePhase = 'think', flat = false, startedAt, staged = false }: AgentActivityProps & {
     /** A stage the user opened: its steps show at once, with no line to fold behind. */
     flat?: boolean;
@@ -1230,6 +1186,7 @@ function StepsActivity({ steps, isActive, running = isActive, awaitingUser = fal
     const [openGroups, setOpenGroups] = useState<Set<number>>(new Set());
     // The live line is one line for the whole turn, so the card the user opened stays open as a stage is ticked off.
     const [liveOpen, setLiveOpen] = useState(false);
+    const liveCard = useRevealSteps(liveOpen);
     const [earlierOpen, setEarlierOpen] = useState(false);
     const cardIdBase = useId();
     const [expandedTools, setExpandedTools] = useState<Set<number>>(new Set());
@@ -1414,7 +1371,7 @@ function StepsActivity({ steps, isActive, running = isActive, awaitingUser = fal
                 {/* The live line above already wears the eyes, so the steps in its card keep still. */}
                 {cardOpen && (
                     <EyesOnLine.Provider value={live}>
-                        <div className={`flow-card${!live && rows.length === 1 ? ' lone' : ''}`} id={cardId}>
+                        <div className={`flow-card${!live && rows.length === 1 ? ' lone' : ''}`} id={cardId} ref={live ? liveCard : undefined}>
                             {live || shown.length >= STEPS_WINDOW_MIN_ROWS ? (
                                 <StepsWindow rows={shown.length} follow={live} label={t('activity.stepsWindow')}>
                                     {history}
@@ -1563,8 +1520,15 @@ function LiveRow({ rows, now, awaitingUser, status, open, controls, host, betwee
     const steps = rows.filter((r) => r.type === 'tool' || r.type === 'thinking');
     const current = [...steps].reverse().find((r) => r.active) ?? steps[steps.length - 1];
     const waiting = !!current?.active && current.type === 'tool' && awaitingUser;
+    // Keep a stable line through a batch. A specific status or the model's own
+    // explanation always wins, and each filename stays in the disclosure.
+    const reading = !between && !waiting && !status && !writing && steps.length >= 3
+        && current === steps[steps.length - 1] && steps.slice(-3).every((r) =>
+            r.type === 'tool' && (r.tool === 'read_file' || r.tool === 'file_read')
+            && !r.modelTitle && r.success !== false && !r.skipped && !r.timedOut && !declinedCall(r));
     let title: string;
-    if (writing && !current?.active) title = t('activity.writing');
+    if (reading) title = t('activity.readingFiles');
+    else if (writing && !current?.active) title = t('activity.writing');
     else if (!current) title = t('activity.thinking');
     // The line's clock already counts, so the title never carries a second time.
     else if (current.type === 'thinking') title = t('activity.thinking');
@@ -1598,8 +1562,10 @@ function LiveRow({ rows, now, awaitingUser, status, open, controls, host, betwee
                     settled={Icon ? <Icon size={13} className="flow-tool-icon" /> : 'brain'}
                 />
                 {/* Keyed by what runs, so the words fade over when the turn moves on. */}
-                <span key={between ? 'between' : current?.id ?? 'start'} className="flow-live-title" dir="auto">
-                    {between ? <InLiveRow.Provider value={{ clock: ms >= 1000 }}>{between}</InLiveRow.Provider> : <RowLine text={title} />}
+                <span key={reading ? 'reads' : between ? 'between' : current?.id ?? 'start'} className="flow-live-title" dir="auto">
+                    {between ? <InLiveRow.Provider value={{ clock: ms >= 1000 }}>{between}</InLiveRow.Provider> : reading ? (
+                        <span className="flow-read-stack"><Files size={15} />{title}</span>
+                    ) : <RowLine text={title} />}
                 </span>
                 <UnaskedMark mode={call?.autoApproved} />
                 {doneSteps > 0 && <span className="flow-live-count">{t.plural('activity.stepsDone', doneSteps)}</span>}
@@ -1684,10 +1650,16 @@ function FlowDone({ step }: { step: AgentStep }) {
 
 // ── Flow: a note the agent wrote between steps ────────────────────────────
 
+const NOTE_COMPONENTS: Components = {
+    p: ({ children }) => <p>{isolateFilenames(children)}</p>,
+    li: ({ children, className }) => <li className={className}>{isolateFilenames(children)}</li>,
+};
+
 function FlowNote({ text, className = 'flow-note' }: { text: string; className?: string }) {
     const note = useMemo(() => drawMarkdown({
         remarkPlugins: [remarkGfm],
         rehypePlugins: [rehypeRemoteImageLinks],
+        components: NOTE_COMPONENTS,
         disallowedElements: [...SAFE_DISALLOWED_ELEMENTS],
         urlTransform: safeUrlTransform,
         children: text,
@@ -1790,7 +1762,9 @@ function FlowToolCard({ step, isExpanded, onToggle, now, awaitingUser = false, s
                 title={
                     ran ? markStrayDirection(ran)
                     : waiting || live ? toolRowText(step, t)
-                    : step.narration && step.narration !== line ? markStrayDirection(step.narration) : undefined
+                    : step.narration && step.narration !== line
+                        ? localizeNarration(t, markStrayDirection(step.narration), step.tool && bareToolName(step.tool))
+                        : undefined
                 }
             >
                 <div className="flow-tool-left">
@@ -1850,7 +1824,7 @@ function stepInput(step: ActivityRow): string | undefined {
     }
     // The model's short reason is the row's title, never part of what ran.
     const all = argRows(step.detail);
-    const rows = all.filter((r) => r.key !== 'description');
+    const rows = readableArgRows(step).filter((r) => r.key !== 'description');
     const command = rows.find((r) => r.key === 'command' || (!r.key && rows.length === 1));
     if (command && isCommand) return command.value;
     if (rows.length === 0) return undefined;
@@ -1898,7 +1872,7 @@ function StepBody({ step, thoughtMs, failed, reason, autoNote }: { step: Activit
             )}
             {step.result && !output && !step.mcpOutput && (
                 <div className={`flow-io flow-io-out ${failed ? 'is-error' : ''}`}>
-                    <StepResult text={step.result} renderShort={(text) => linkifyPaths(text, t)} />
+                    <StepResult text={stepResultText(step.result, t)} renderShort={(text) => linkifyPaths(text, t)} />
                 </div>
             )}
             {step.retrievalChunks && step.retrievalChunks.length > 0 && <ChunksView chunks={step.retrievalChunks} />}

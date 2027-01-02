@@ -35,6 +35,7 @@ import errno
 import hashlib
 import ipaddress
 import json
+import os
 import re
 import secrets
 import shlex
@@ -45,6 +46,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
+from gaia import frozen
 from gaia.agents.base.call_risk import DESTRUCTIVE, shell_command_risk
 from gaia.agents.base.tool_grants import launch_digest
 
@@ -264,13 +266,18 @@ def resolve_spec(
 def static_spec(folder: Path, port: int) -> DevServerSpec:
     """Serve ``folder``'s files on 127.0.0.1 only; nothing else on the network sees it."""
     folder = folder.expanduser().resolve()
-    # Runs from ``folder``: -I and a script path keep Python from importing anything there.
+    # Runs from ``folder``, and neither form imports anything from there. The
+    # frozen gaia is no Python: it runs only its own bundled modules, by name.
+    script = str(Path(__file__).resolve().with_name("static_server.py"))
+    start = (
+        (sys.executable, "-m", "gaia.browser.static_server")
+        if frozen.core_executable
+        else (sys.executable, "-I", script)
+    )
     return DevServerSpec(
         name=STATIC_NAME,
         argv=(
-            sys.executable,
-            "-I",
-            str(Path(__file__).resolve().with_name("static_server.py")),
+            *start,
             "--port",
             str(port),
             "--directory",
@@ -536,6 +543,64 @@ def bind_loopback(argv: Tuple[str, ...], port: int) -> Tuple[str, ...]:
 
 # ----------------------------------------------------- servers run the wrong way
 
+PACKAGE_SCRIPT = "a package dev script"
+
+#: What may follow the first word of a server's script name (``dev:web``). One
+#: with any other part (``dev:seed``) may finish, and nothing could lift its
+#: refusal, so it runs. gaiacpp has the same list in ``dev_servers.cpp``.
+SERVER_SCRIPT_PARTS = (
+    "admin",
+    "all",
+    "api",
+    "app",
+    "apps",
+    "back",
+    "backend",
+    "client",
+    "debug",
+    "desktop",
+    "dev",
+    "development",
+    "docs",
+    "electron",
+    "front",
+    "frontend",
+    "host",
+    "hot",
+    "http",
+    "https",
+    "live",
+    "local",
+    "mobile",
+    "mock",
+    "next",
+    "open",
+    "preview",
+    "prod",
+    "production",
+    "proxy",
+    "serve",
+    "server",
+    "site",
+    "ssr",
+    "staging",
+    "start",
+    "static",
+    "storybook",
+    "ui",
+    "vite",
+    "watch",
+    "web",
+    "website",
+    "www",
+)
+
+#: Flask's own options, then the ``run`` command: ``--app run db upgrade`` is not one.
+_FLASK_RUN = (
+    r"^flask ((-A|--app|-e|--env-file) \S+ "
+    r"|(?!(-A|--app|-e|--env-file) )-\S+ )*run( |$)"
+)
+
 #: What a never-ending server looks like, as one command after
 #: :func:`_normalize` (``python -m X`` is ``X``, ``npx X`` is ``X``, a package
 #: script is ``script NAME``). ``(what, pattern)``; ``what`` goes in the refusal.
@@ -543,7 +608,12 @@ SHELL_SERVERS: Tuple[Tuple[str, "re.Pattern[str]"], ...] = tuple(
     (what, re.compile(pattern))
     for what, pattern in (
         ("Python's http.server", r"^(http\.server|SimpleHTTPServer)\b"),
-        ("a package dev script", r"^script (dev|start|serve|preview)\b"),
+        (
+            PACKAGE_SCRIPT,
+            r"(?i)^script (dev|start|serve|preview)([:._-]+("
+            + "|".join(SERVER_SCRIPT_PARTS)
+            + r"))*( |$)",
+        ),
         ("Vite", r"^vite( (dev|serve|preview)\b| -|$)"),
         ("Next.js", r"^next (dev|start)\b"),
         (
@@ -552,7 +622,7 @@ SHELL_SERVERS: Tuple[Tuple[str, "re.Pattern[str]"], ...] = tuple(
         ),
         ("webpack's dev server", r"^webpack (serve|s)\b"),
         ("Parcel", r"^parcel (?!build\b)"),
-        ("Flask", r"^flask (\S+ )*run\b"),
+        ("Flask", _FLASK_RUN),
         (
             "an ASGI/WSGI server",
             r"^(uvicorn|gunicorn|hypercorn|daphne|waitress-serve)\b",
@@ -746,10 +816,21 @@ def dev_server_offered(agent: Any) -> bool:
 
 def server_refusal(what: str, folder: Optional[str], offered: bool) -> str:
     """The refusal for a server started the wrong way, naming the right way."""
+    keeps = (
+        "which usually keeps running"
+        if what == PACKAGE_SCRIPT
+        else "a server that never exits"
+    )
     head = (
-        f"Not run: this starts {what}, a server that never exits. This tool waits "
+        f"Not run: this starts {what}, {keeps}. This tool waits "
         "for its command to finish, so it would hang the turn until it times out."
     )
+    # Windows' timeout only waits. A standard Mac may have no timeout at all.
+    if what == PACKAGE_SCRIPT and os.name != "nt" and sys.platform != "darwin":
+        head += (
+            " If this script ends by itself and GNU timeout is available,"
+            " put `timeout 120` in front of the command."
+        )
     return f"{head} {_how_to_serve(folder, offered)}"
 
 

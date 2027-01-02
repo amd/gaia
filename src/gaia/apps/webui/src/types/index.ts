@@ -621,11 +621,16 @@ export interface Document {
 }
 
 /** A file attached to a message before sending. */
+/** An interrupted send keeps uploaded references in this window, never the File or its preview. */
+export type UploadedAttachment = Pick<Attachment, 'id' | 'name' | 'isImage' | 'isMedia' | 'fileKey'> & { serverUrl: string };
+
 export interface Attachment {
     id: string;
-    file: File;
+    /** Only a local pick can need an upload. A restored reference is already on the server. */
+    file?: File;
+    fileKey: string;
     name: string;
-    url: string;       // Object URL for preview, replaced with server URL after upload
+    url: string;       // Object URL for a local preview
     uploading: boolean;
     uploaded: boolean;
     serverUrl?: string; // Server URL after upload completes
@@ -635,6 +640,8 @@ export interface Attachment {
     /** Upload progress of a recording, 0 to 100. */
     progress?: number;
     error?: string;
+    /** A connection or server problem for which the same file can be tried again. */
+    retryable?: boolean;
 }
 
 export interface ModelStatus {
@@ -645,7 +652,7 @@ export interface ModelStatus {
     checked: boolean;
 }
 
-/** The Python agent (every tool, the default) or the native C++ one (fast, fewer tools). */
+/** The native agent and its legacy API alias. */
 export type FlagshipAgent = 'gaiapy' | 'gaiacpp';
 
 /** A download of gaiacpp, polled while `state` is downloading. */
@@ -677,7 +684,7 @@ export interface AgentProgram {
     from_checkout?: boolean;
 }
 
-/** `GET /api/agent-programs`: both agent programs and any running download. */
+/** `GET /api/agent-programs`: native agent installation status and any running download. */
 export interface AgentPrograms {
     /** The saved choice as written; may name a harness this version can't run (none of `programs`). */
     current: string;
@@ -725,10 +732,9 @@ export interface Settings {
     agent_mode: 'manual' | 'goal_driven';
     /** Shared network policy controlling cloud AI use. */
     network_policy: 'cloud_allowed' | 'local_ai_only';
-    /** The program that runs the GAIA agent; "gaiapy" when the user never chose. May name a
-     *  harness a newer GAIA saved that this one can't run, until the user picks another. */
+    /** The native agent name, or a legacy value on older backends. */
     flagship_agent: string;
-    /** False when the gaiacpp program isn't installed on this PC, so it can't be chosen. */
+    /** False when gaiacpp isn't installed on this PC. */
     gaiacpp_available: boolean;
     policy_warnings?: string[];
     policy_notices?: Array<{ code: string; severity: 'info' | 'warning'; url?: string; reason?: string; cause?: string | null; models?: string[] | null }>;
@@ -1032,6 +1038,8 @@ export interface ActiveModel {
     /** Who answers a cloud model, including one GAIA has no provider tab for; null when local. */
     provider_name?: string | null;
     is_default: boolean;
+    /** The active model came from Advanced > Custom model ID, not the picker. */
+    is_custom?: boolean;
     /** Local model on disk; null for a cloud model, one GAIA can't place, or while the server starts. */
     downloaded?: boolean | null;
     /** Where the model runs; null when GAIA can't tell. */
@@ -1116,6 +1124,8 @@ export interface ProviderModel {
     rank: number | null;
     note: string | null;
     evidence: string | null;
+    /** The provider still lists this model but last answered 404. Keep it selectable. */
+    provider_missing?: boolean;
     // Local models only (GET /api/providers/local/models).
     display_name?: string;
     recipe?: string | null;
@@ -1207,6 +1217,7 @@ export interface ProviderModelsResponse {
     blocked?: boolean;
     blocked_reason?: string | null;
     memory_gb?: number | null;
+    capacity_gb?: number | null;
     memory_source?: string | null;
     capacity_error?: string | null;
 }

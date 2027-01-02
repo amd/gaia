@@ -40,6 +40,10 @@ class CalendarEventNotFound(CalendarError):
     """404: the event is gone or the id is wrong, and the provider can't say which."""
 
 
+class CalendarOutcomeUnknown(CalendarError):
+    """A write may have reached the calendar without a conclusive reply."""
+
+
 class CalendarWriteUnreadable(CalendarError):
     """A write returned 2xx and its reply couldn't be read. The write did happen."""
 
@@ -49,5 +53,6 @@ __all__ = [
     "CalendarError",
     "CalendarEventGone",
     "CalendarEventNotFound",
+    "CalendarOutcomeUnknown",
     "CalendarWriteUnreadable",
 ]

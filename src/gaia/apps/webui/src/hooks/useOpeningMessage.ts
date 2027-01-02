@@ -5,8 +5,8 @@ import { useEffect, useRef, useState, type MutableRefObject } from 'react';
 import { useChatStore, type PendingPrompt } from '../stores/chatStore';
 import type { Message } from '../types';
 import { log } from '../utils/logger';
-import { enqueueFirst } from '../utils/messageQueue';
-import { chatDraftKey, readSavedDraft, writeSavedDraft } from '../utils/savedDraft';
+import { enqueueFirst, item } from '../utils/messageQueue';
+import { browserOpening, chatDraftKey, readDraft, writeSavedDraft } from '../utils/savedDraft';
 
 /** A new chat's first message, drawn before it is sent; the sent copy keeps its key, so nothing redraws. */
 const OPENING_MESSAGE_ID = -2;
@@ -19,6 +19,11 @@ function withOpening(messages: Message[], text: string | null | undefined, sessi
     }];
 }
 
+export interface BrowserOpening {
+    current: () => boolean;
+    begin: () => void;
+}
+
 interface OpeningOptions {
     sessionId: string;
     pendingPrompt: PendingPrompt | null;
@@ -27,10 +32,12 @@ interface OpeningOptions {
     isLoadingMessages: boolean;
     initializing: boolean;
     mountedRef: MutableRefObject<boolean>;
-    send: MutableRefObject<(text: string, options: { opening: true }) => Promise<boolean>>;
+    send: MutableRefObject<(text: string, options: { opening: true; browser?: BrowserOpening }) => Promise<boolean>>;
     /** Puts a first message the chat didn't send back in its box. */
     keep: (text: string) => void;
-    /** A private chat's box is never saved, so a message refused after it closed can't wait there. */
+    /** Remove just the submitted part after asynchronous checks. */
+    consumeOpening: () => void;
+    /** Restore a refused first message to a private chat in this window only. */
     isPrivate: boolean | undefined;
 }
 
@@ -39,7 +46,7 @@ interface OpeningOptions {
  * "Ask GAIA" from the file browser), and draws it from the first frame.
  */
 export function useOpeningMessage({
-    sessionId, pendingPrompt, messages, messageCount, isLoadingMessages, initializing, mountedRef, send, keep, isPrivate,
+    sessionId, pendingPrompt, messages, messageCount, isLoadingMessages, initializing, mountedRef, send, keep, consumeOpening, isPrivate,
 }: OpeningOptions) {
     // Left pendingPrompt, not yet sent.
     const openingRef = useRef(false);
@@ -50,7 +57,7 @@ export function useOpeningMessage({
     const [openingText, setOpeningText] = useState<string | null>(null);
     useEffect(() => {
         const pending = pendingPrompt?.text;
-        if (pending && initializing && !pendingPrompt.sending) {
+        if (pending && initializing && !pendingPrompt.sending && !pendingPrompt.browser) {
             // The chat's queue is saved, so the message outlives a reload, and can be edited or removed.
             const store = useChatStore.getState();
             store.setPendingPrompt(null);
@@ -63,7 +70,7 @@ export function useOpeningMessage({
         const handed = { ...pendingPrompt, sending: true };
         useChatStore.getState().setPendingPrompt(handed);
         openingRef.current = true;
-        setOpeningText(pending.trim());
+        if (!handed.browser) setOpeningText(pending.trim());
         // A timer, not rAF: rAF never fires while the window is hidden, and
         // marking the prompt re-runs this effect, so no cleanup may cancel it.
         setTimeout(() => {
@@ -75,29 +82,52 @@ export function useOpeningMessage({
             }
             if (!mountedRef.current) {
                 // Left for another chat: it goes out when this one is opened again.
-                store.setPendingPrompt({ sessionId: handed.sessionId, text: handed.text });
+                store.setPendingPrompt(pendingPrompt);
                 return;
             }
-            store.setPendingPrompt(null);
+            let began = !handed.browser;
+            if (began) store.setPendingPrompt(null);
+            const browser: BrowserOpening = {
+                // Switching away and back can keep the very same component mounted.
+                current: () => mountedRef.current && useChatStore.getState().pendingPrompt === handed,
+                begin: () => {
+                    began = true;
+                    consumeOpening();
+                    setOpeningText(pending.trim());
+                    store.setPendingPrompt(null);
+                },
+            };
             // Refused before it went out (GAIA still starting, its model missing): the text is never dropped.
             const unsent = () => {
+                if (!began) {
+                    // The saved draft still owns the complete request.
+                    if (useChatStore.getState().pendingPrompt === handed) store.setPendingPrompt(null);
+                    return;
+                }
+                const text = [handed.text, ...(handed.followUps ?? [])].join('\n\n');
                 if (mountedRef.current) {
-                    keepRef.current(handed.text);
+                    if (handed.memoryOnly) writeSavedDraft(chatDraftKey(handed.sessionId), text, true);
+                    keepRef.current(text);
                     return;
                 }
                 // Closed meanwhile: it waits in that chat's box and never goes out without Send.
-                if (privateRef.current) {
-                    log.chat.error(`The first message of private chat ${handed.sessionId} was not sent, and the chat was closed`);
-                    return;
-                }
+                const session = useChatStore.getState().sessions.find((s) => s.id === handed.sessionId);
+                if (!session) return; // The chat was deleted while the send was pending.
                 const key = chatDraftKey(handed.sessionId);
-                const current = readSavedDraft(key);
-                if (!writeSavedDraft(key, current.trim() ? `${handed.text}\n\n${current}` : handed.text)) {
+                const current = readDraft(key);
+                const restored = current.trim() ? `${text}\n\n${current}` : text;
+                if (!writeSavedDraft(key, restored, privateRef.current || session.private || handed.memoryOnly)) {
                     log.chat.error(`The first message of chat ${handed.sessionId} was not sent and could not be saved as its draft`);
                 }
             };
-            void send.current(pending, { opening: true })
-                .then((sent) => { if (!sent) unsent(); }, (err) => {
+            void send.current(pending, { opening: true, ...(handed.browser && { browser }) })
+                .then((sent) => {
+                    if (!sent) return unsent();
+                    const replies = handed.followUps;
+                    if (replies?.length) {
+                        store.updateQueue(handed.sessionId, (q) => [...replies.map((text) => item(text, 'queued')), ...q]);
+                    }
+                }, (err) => {
                     log.chat.error(`The first message of chat ${handed.sessionId} could not be sent`, err);
                     unsent();
                 })
@@ -106,8 +136,8 @@ export function useOpeningMessage({
     }, [pendingPrompt, isLoadingMessages, initializing]);
 
     // A new chat's first message shows from the first frame, with no history to wait for.
-    const openingShown = !initializing && messageCount === 0
-        ? pendingPrompt?.text.trim() || openingText
+    const openingShown = (!initializing || pendingPrompt?.browser) && messageCount === 0
+        ? browserOpening(pendingPrompt) || pendingPrompt?.text.trim() || openingText
         : null;
     const openedTextRef = useRef<string | null>(null);
     if (openingShown && !openedTextRef.current) openedTextRef.current = openingShown;

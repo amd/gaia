@@ -350,31 +350,88 @@ def sanitize_memory_args(tool: Optional[str], args: Dict[str, Any]) -> Dict[str,
     return masked
 
 
-def sanitize_memory_result(tool: Optional[str], data: Any) -> Any:
-    """Drop echoed private text from a successful sensitive memory write result."""
-    if tool not in ("remember", "update_memory") or not isinstance(data, dict):
-        return data
-    if data.get("status") not in ("stored", "updated"):
-        return data
-    cleaned = dict(data)
-    if isinstance(cleaned.get("message"), str):
-        cleaned["message"] = (
-            "Private memory saved." if tool == "remember" else "Private memory updated."
-        )
-    return cleaned
+#: What a finished write to a private memory says, in place of the agent's words.
+#: gaiacpp says the same (approval_text.cpp) and the Agent UI translates it.
+_PRIVATE_MEMORY_SUMMARIES = {
+    "remember": "Saved a private memory",
+    "update_memory": "Updated a private memory",
+    "forget": "Forgot a private memory",
+}
 
 
-def forget_result_narration(tool: Optional[str], data: Any) -> Optional[str]:
-    """The forget row's narration once the result says which memory went, else None.
+def _is_private_memory_result(tool: Optional[str], data: Any) -> bool:
+    """Whether the agent says the memory it saved, changed or erased is private."""
+    return (
+        tool in MEMORY_WRITE_TOOLS
+        and isinstance(data, Mapping)
+        and data.get("sensitive") is True
+    )
 
-    Both agents send ``erased`` (the text) or ``sensitive`` (a private memory,
-    whose text they never send).
+
+def private_memory_summary(
+    tool: Optional[str], data: Any, was_private: bool = False
+) -> Optional[str]:
+    """The line for a finished write whose text must stay hidden, else None.
+
+    *was_private* is :func:`is_private_memory_write` on the call. The stored
+    memory's own flag, which the result carries, counts whatever the call said.
     """
-    if tool != "forget" or not isinstance(data, Mapping):
+    if not isinstance(data, Mapping) or data.get("status") not in (
+        "success",
+        "stored",
+        "updated",
+        "removed",
+    ):
         return None
-    if data.get("sensitive") is True:
+    if _is_private_memory_result(tool, data):
+        return _PRIVATE_MEMORY_SUMMARIES[tool]
+    if not was_private or tool not in ("remember", "update_memory"):
+        return None
+    # An update that didn't say is only treated as private, not known to be.
+    return (
+        "Updated the memory"
+        if tool == "update_memory"
+        else _PRIVATE_MEMORY_SUMMARIES[tool]
+    )
+
+
+def sanitize_memory_result(
+    tool: Optional[str], data: Any, was_private: bool = False
+) -> Any:
+    """Drop echoed private text from a successful private memory write's result."""
+    summary = private_memory_summary(tool, data, was_private)
+    if summary is None or not isinstance(data.get("message"), str):
+        return data
+    return {**data, "message": summary}
+
+
+def private_memory_detail(tool: Optional[str], data: Any) -> Optional[Dict[str, str]]:
+    """The masked arguments of a write whose result says the memory is private.
+
+    The call was already shown with its text when it didn't say so itself.
+    """
+    if tool == "forget" or not _is_private_memory_result(tool, data):
+        return None
+    return {"fact": PRIVATE_MEMORY_PLACEHOLDER}
+
+
+def memory_result_narration(tool: Optional[str], data: Any) -> Optional[str]:
+    """A memory row's narration once its result says more than the call, else None.
+
+    Both agents send ``erased`` (the text forget removed) or ``sensitive`` (a
+    private memory, whose text they never send).
+    """
+    if tool not in MEMORY_WRITE_TOOLS or not isinstance(data, Mapping):
+        return None
+    if _is_private_memory_result(tool, data):
+        if tool != "forget":
+            return derive_narration(tool)
         detail = PRIVATE_MEMORY_PLACEHOLDER
-    elif isinstance(data.get("erased"), str) and _collapse(data["erased"]):
+    elif (
+        tool == "forget"
+        and isinstance(data.get("erased"), str)
+        and _collapse(data["erased"])
+    ):
         detail = _clip(_collapse(data["erased"]), _ARG_MAX_CHARS)
     else:
         return None
@@ -778,11 +835,13 @@ __all__ = [
     "STEP_REASON_TOOLS",
     "derive_narration",
     "derive_preview",
-    "forget_result_narration",
     "format_count",
     "grant_phrase",
     "is_private_memory_write",
     "is_sensitive_memory_args",
+    "memory_result_narration",
+    "private_memory_detail",
+    "private_memory_summary",
     "sanitize_memory_args",
     "sanitize_memory_result",
     "step_reason",

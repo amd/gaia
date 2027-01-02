@@ -535,16 +535,6 @@
     cursor: not-allowed;
 }
 
-.connector-tile-menu-item--danger {
-    color: var(--danger);
-}
-
-.connector-tile-menu-divider {
-    height: 1px;
-    background: var(--border-light);
-    margin: 4px 0;
-}
-
 /* ── Custom-agent MCP section (#1020) ─────────────────────────────── */
 
 /*

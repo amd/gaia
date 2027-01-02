@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
+#include <ctime>
 #include <string>
 #include <thread>
 
@@ -61,6 +63,55 @@ std::string waitCommandAsRun(const json& args) {
     return directory.empty() ? command : "cd " + singleQuoted(directory) + " && " + command;
 }
 
+ToolInfo sleepTool(std::function<bool()> cancelled) {
+    ToolInfo info;
+    info.name = "sleep";
+    info.description = "Wait for a requested delay or a rate limit reset. Do not chain waits. "
+                       "Use wait_for_condition to poll a command.";
+    info.parameters = {
+        {"seconds", ToolParamType::NUMBER, true, "Seconds to wait, greater than zero and at most 300."},
+        {"reason", ToolParamType::STRING, false, "Why the pause is necessary."},
+    };
+    info.policy = ToolPolicy::ALLOW;
+    info.usesWorkingFolder = false;
+    info.callback = [cancelled = std::move(cancelled)](const json& args) -> json {
+        if (!cancelled) return refusal("Cannot wait without a cancellation check.");
+        const double seconds = args.value("seconds", 0.0);
+        if (!std::isfinite(seconds) || seconds <= 0 || seconds > 300)
+            return refusal("Wait more than 0 and at most 300 seconds. For longer delays, tell the user when to retry.");
+        const auto start = Clock::now();
+        const auto until = start + std::chrono::ceil<Clock::duration>(std::chrono::duration<double>(seconds));
+        bool stopped = false;
+        for (;;) {
+            if (cancelled()) {
+                stopped = true;
+                break;
+            }
+            const auto now = Clock::now();
+            if (now >= until) break;
+            std::this_thread::sleep_until(std::min(until, now + std::chrono::milliseconds(100)));
+        }
+        const auto elapsed = std::chrono::duration<double>(Clock::now() - start).count();
+        const std::time_t finished = std::time(nullptr);
+        std::tm local{};
+#ifdef _WIN32
+        localtime_s(&local, &finished);
+#else
+        localtime_r(&finished, &local);
+#endif
+        char stamp[48]{};
+        std::strftime(stamp, sizeof stamp, "%Y-%m-%dT%H:%M:%S%z", &local);
+        json result = {{"status", stopped ? "cancelled" : "success"}, {"slept_seconds", std::round(elapsed * 100) / 100},
+                       {"reason", args.value("reason", "")}, {"finished_at", stamp}};
+        if (stopped) {
+            result["requested_seconds"] = seconds;
+            result["message"] = "Wait interrupted by cancellation or the turn limit.";
+        }
+        return result;
+    };
+    return info;
+}
+
 std::string onceOnlyWaitRefusal(const json& args) {
     const auto command = args.find("command");
     if (command == args.end() || !command->is_string()) return "";
@@ -75,16 +126,14 @@ ToolInfo waitForConditionTool(const ToolInfo& shell, std::function<bool()> cance
     ToolInfo info;
     info.name = "wait_for_condition";
     info.description =
-        "Wait until a shell command succeeds instead of sleeping and re-checking: give it a command that exits 0 "
-        "once the thing is ready, and it polls every 5s, giving up at 120s by default, 600s at most. One agent "
-        "step covers the whole wait: don't re-poll in the loop. Returns 'condition_met', the probe count, and "
-        "the last probe's output. Deadline expiry is an error, not a quiet False.";
+        "Wait until something is ready, in one call: runs a shell command again and again until it exits 0. "
+        "Running out of time is an error.";
     info.parameters = {
         {"command", ToolParamType::STRING, true,
-         "The predicate: exits 0 once the condition holds, non-zero until then. Runs like bash_execute."},
-        {"working_directory", ToolParamType::STRING, false, "Directory to run the predicate in"},
-        {"timeout", ToolParamType::INTEGER, false, "Give up after this many seconds (max 600)"},
-        {"poll_interval", ToolParamType::INTEGER, false, "Seconds between checks (5-60)"},
+         "Exits 0 once it is ready, non-zero until then."},
+        {"working_directory", ToolParamType::STRING, false, "Folder to run it in"},
+        {"timeout", ToolParamType::INTEGER, false, "Seconds before giving up (default 120, max 600)"},
+        {"poll_interval", ToolParamType::INTEGER, false, "Seconds between checks (5-60, default 5)"},
     };
     info.policy = shell.policy;
     info.grantScope = shell.grantScope;
@@ -157,6 +206,19 @@ ToolInfo waitForConditionTool(const ToolInfo& shell, std::function<bool()> cance
             ++polls;
             if (!last.is_object()) last = json::object();
             if (last.value("cancelled", false)) return stopped(polls, true);
+
+            // A probe that may have launched a server should not start it again on every poll.
+            if (last.value("timed_out", false) && last.value("possible_server", false)) {
+                last["status"] = "error";
+                last["error"] = "The check timed out and may have started a server. Polling stopped. "
+                                "Check whether the page responds instead of starting the server in the check.";
+                last["condition_met"] = false;
+                last["has_errors"] = true;
+                last["command"] = command;
+                last["polls"] = polls;
+                last["elapsed_seconds"] = elapsed();
+                return last;
+            }
 
             // No exit code means the predicate never ran (refused, bad folder): polling it only burns the deadline.
             if (!last.contains("exit_code") && !last.value("timed_out", false)) {

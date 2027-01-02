@@ -69,6 +69,10 @@ type Message struct {
 	// unrelated message.
 	Identity string
 
+	// Startup marks a line the app shows about how this session started. The
+	// welcome screen stays above these; anything else takes its place.
+	Startup bool
+
 	// ImagePath marks a status line naming an image the agent created: the
 	// path is drawn as a link, and a click on the line opens it.
 	ImagePath string
@@ -115,6 +119,8 @@ type ActivityItem struct {
 	// narration so repeat-folding groups by the tool that ran rather than by
 	// the prose, which legitimately differs per call.
 	Tool string
+	// A call_tool result names the wrapper, so remember which row it belongs to.
+	viaCallTool bool
 	// Detail is the one-line outcome drawn under the item once its result
 	// lands ("18 skills · 21ms"). Empty until then.
 	Detail string

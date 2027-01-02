@@ -10,6 +10,7 @@ import * as api from '../../services/api';
 import { useChatStore } from '../../stores/chatStore';
 import { syncModelAfterSettingChange, useModelStore } from '../../stores/modelStore';
 import { log } from '../../utils/logger';
+import { harnessParts } from '../../test/harnessModes';
 import type { ActiveModel, HarnessModeId, HarnessParts, HarnessView } from '../../types';
 
 vi.mock('../../services/api', async (importOriginal) => {
@@ -23,26 +24,12 @@ vi.mock('../../stores/modelStore', async (importOriginal) => ({
 
 const mockedApi = vi.mocked(api);
 
-const MODES: Record<HarnessModeId, HarnessParts> = {
-    light: { memory: false, document_search: false, image_reading: false, web: true, skills: false, media: false, helpers: false, full_model_server: false },
-    balanced: { memory: true, document_search: true, image_reading: true, web: true, skills: true, media: false, helpers: false, full_model_server: false },
-    full: { memory: true, document_search: true, image_reading: true, web: true, skills: true, media: true, helpers: true, full_model_server: true },
-};
-
-/** GAIA picked `mode` by itself on the Full-featured agent and hasn't said so yet, unless `over` says otherwise. */
+/** GAIA picked `mode` by itself on the native agent and hasn't said so yet, unless `over` says otherwise. */
 function view(mode: HarnessModeId, over: Partial<HarnessView> = {}, overrides: Partial<HarnessParts> = {}): HarnessView {
     return {
-        mode, auto: true, auto_reason: 'ram', recommended: mode, recommended_reason: 'ram', ram_gb: 16,
-        chat_model: 'Qwen3.5 4B', image_reading_available: true, embedder_mb: 780,
-        overrides, parts: { ...MODES[mode], ...overrides },
-        part_ids: ['memory', 'document_search', 'image_reading', 'web', 'skills', 'media', 'helpers', 'full_model_server'],
-        modes: MODES,
-        applies_to: {
-            memory: ['gaiapy', 'gaiacpp'], document_search: ['gaiapy', 'gaiacpp'], image_reading: ['gaiapy', 'gaiacpp'],
-            web: ['gaiapy', 'gaiacpp'], skills: ['gaiapy', 'gaiacpp'],
-            media: ['gaiapy'], helpers: ['gaiacpp'], full_model_server: ['gaiapy', 'gaiacpp'],
-        },
-        harness: 'gaiapy',
+        ...harnessParts(mode, overrides),
+        auto: true, auto_reason: 'ram', recommended: mode, recommended_reason: 'ram', ram_gb: 16,
+        chat_model: 'Qwen3.5 4B', image_reading_available: true,
         saved_mb: 2930,
         mode_saved_mb: { light: 2930, balanced: 1090, full: 0 },
         busy: false,
@@ -69,14 +56,14 @@ describe('HarnessNotice', () => {
     it('names the mode GAIA picked and the parts it turned off for the agent in use', async () => {
         render(<HarnessNotice ready />);
         expect(await screen.findByText('GAIA is running in Light on this PC to save memory.')).toBeInTheDocument();
-        // Helper agents does nothing on Full-featured, and the model server means nothing to a user.
-        expect(notice()).toHaveTextContent('Turned off: Memory, Document search, Image reading, Skills, Pictures and sound.');
+        // Native Light disables helpers as well as media. The server configuration stays out of the notice.
+        expect(notice()).toHaveTextContent('Turned off: Memory, Document search, Image reading, Skills, Pictures and sound, Helper agents.');
         expect(screen.getByRole('button', { name: 'Keep Light' })).toBeInTheDocument();
         expect(mockedApi.getHarness).toHaveBeenCalledTimes(1);
     });
 
     it('leaves out the line when nothing that applies is off', async () => {
-        mockedApi.getHarness.mockResolvedValue(view('balanced', { harness: 'gaiacpp' }, { helpers: true }));
+        mockedApi.getHarness.mockResolvedValue(view('balanced', {}, { helpers: true, media: true }));
         render(<HarnessNotice ready />);
         expect(await screen.findByText('GAIA is running in Balanced on this PC to save memory.')).toBeInTheDocument();
         expect(notice()?.querySelector('.harness-notice-off')).toBeNull();

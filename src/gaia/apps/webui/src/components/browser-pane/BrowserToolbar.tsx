@@ -23,6 +23,7 @@ function run(what: string, call: Promise<unknown>): void {
 }
 
 interface BrowserToolbarProps {
+    pickingPaused?: boolean;
     pane: PaneState;
     api: GaiaBrowserPaneAPI;
     onClosePane: () => void;
@@ -31,21 +32,47 @@ interface BrowserToolbarProps {
     importSupported?: boolean;
 }
 
-export function BrowserToolbar({ pane, api, onClosePane, addressRef, onOpenChromeImport, importSupported }: BrowserToolbarProps) {
+export function BrowserToolbar({ pane, pickingPaused, api, onClosePane, addressRef, onOpenChromeImport, importSupported }: BrowserToolbarProps) {
     const active = pane.tabs.find((tab) => tab.id === pane.activeTabId) as TabState;
     const hasPage = active.url !== null;
     const t = useT();
+    const selectedTab = useRef<HTMLDivElement>(null);
+    useEffect(() => {
+        // Only scroll the tab strip. Moving the surrounding pane would misalign the native page.
+        const tab = selectedTab.current;
+        const strip = tab?.parentElement;
+        if (!tab || !strip) return;
+        const bounds = strip.getBoundingClientRect();
+        const rect = tab.getBoundingClientRect();
+        if (rect.left < bounds.left) strip.scrollLeft += rect.left - bounds.left;
+        else if (rect.right > bounds.right) strip.scrollLeft += rect.right - bounds.right;
+    }, [active.id, pane.tabs.length]);
     return (
         <div className="bp-toolbar">
             <div className="bp-tabs" role="tablist" aria-label={t('browserPane.tabs')}>
                 {pane.tabs.map((tab) => {
                     const selected = tab.id === pane.activeTabId;
                     return (
-                        <div key={tab.id} className={`bp-tab${selected ? ' is-active' : ''}`}>
+                        <div key={tab.id} ref={selected ? selectedTab : null} className={`bp-tab${selected ? ' is-active' : ''}`}>
                             <button
                                 type="button"
                                 role="tab"
                                 aria-selected={selected}
+                                tabIndex={selected ? 0 : -1}
+                                onKeyDown={(event) => {
+                                    if (event.altKey || event.ctrlKey || event.metaKey) return;
+                                    const tabs = event.currentTarget.closest('.bp-tabs')!.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+                                    const pos = Array.from(tabs).indexOf(event.currentTarget);
+                                    const rtl = getComputedStyle(event.currentTarget).direction === 'rtl';
+                                    const step = rtl ? -1 : 1;
+                                    const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1
+                                        : event.key === 'ArrowRight' ? pos + step : event.key === 'ArrowLeft' ? pos - step : null;
+                                    if (next === null) return;
+                                    event.preventDefault();
+                                    const target = tabs[(next + tabs.length) % tabs.length];
+                                    target.focus();
+                                    target.click();
+                                }}
                                 className="bp-tab-title"
                                 title={tab.url ?? tab.title}
                                 onClick={() => run('select tab', api.selectTab(tab.id))}
@@ -131,8 +158,8 @@ export function BrowserToolbar({ pane, api, onClosePane, addressRef, onOpenChrom
                     className={`btn-icon-sm${pane.picking ? ' active' : ''}`}
                     aria-label={t('browserPane.select')}
                     aria-pressed={pane.picking}
-                    title={t.hint(t(pane.picking ? 'browserPane.selectStop' : 'browserPane.selectStart'), formatShortcut(PICK_SHORTCUT))}
-                    disabled={!hasPage}
+                    title={pickingPaused ? t('browserPane.waitToPick') : t.hint(t(pane.picking ? 'browserPane.selectStop' : 'browserPane.selectStart'), formatShortcut(PICK_SHORTCUT))}
+                    disabled={!hasPage || pickingPaused}
                     onClick={() => run('select element', api.togglePicking())}
                 >
                     <SquareDashedMousePointer size={15} />
@@ -548,8 +575,11 @@ export function PickStrip({ api }: { api: GaiaBrowserPaneAPI }) {
     );
 }
 
-/** What the agent is doing in this tab, with Pause and Resume. Clicking the page itself also pauses it. */
-export function AgentStrip({ tab, api }: { tab: TabState; api: GaiaBrowserPaneAPI }) {
+/**
+ * What the agent is doing in this tab, with Pause and Resume. Clicking the page itself also pauses it.
+ * `agentActing` outlasts each step to cover the model's thinking, so once the turn is over only `agentBusy` counts.
+ */
+export function AgentStrip({ tab, api, turnRunning }: { tab: TabState; api: GaiaBrowserPaneAPI; turnRunning: boolean }) {
     const t = useT();
     if (tab.control === 'private') {
         return (
@@ -575,7 +605,7 @@ export function AgentStrip({ tab, api }: { tab: TabState; api: GaiaBrowserPaneAP
             </div>
         );
     }
-    if (!tab.agentActing && !tab.agentBusy) return null;
+    if (!tab.agentBusy && !(tab.agentActing && turnRunning)) return null;
     return (
         <div className="bp-agent-strip" role="status">
             <span>{t(tab.agentActing ? 'browserPane.agentUsing' : 'browserPane.agentReading')}</span>

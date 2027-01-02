@@ -108,6 +108,8 @@ contextBridge.exposeInMainWorld("gaiaWindow", {
   titleBar: { darwin: "mac", win32: "overlay" }[process.platform] || "native",
   /** Match the native window controls to the app: { color, symbolColor } as #rrggbb. */
   setColors: (colors) => ipcRenderer.invoke("window:set-titlebar-colors", colors),
+  /** Quit GAIA, asking first when work would be lost. */
+  quit: () => ipcRenderer.invoke("app:quit"),
 });
 
 // ── Browser pane ─────────────────────────────────────────────────────────
@@ -118,8 +120,8 @@ contextBridge.exposeInMainWorld("gaiaBrowserPane", {
   onState: (cb) => onEvent("pane:state", cb),
   onCommand: (cb) => onEvent("pane:command", cb),
   setBounds: (rect) => ipcRenderer.send("pane:set-bounds", rect),
-  setView: (chat, visible) => ipcRenderer.send("pane:set-view", chat, visible),
-  claimDraft: (sessionId) => ipcRenderer.send("pane:claim-draft", sessionId),
+  setView: (chat, visible, paused) => ipcRenderer.send("pane:set-view", chat, visible, paused),
+  claimDraft: (claim) => ipcRenderer.send("pane:claim-draft", claim),
   forgetChat: (sessionId) => ipcRenderer.send("pane:forget-chat", sessionId),
   setOccluded: (occluded) => ipcRenderer.invoke("pane:set-occluded", occluded),
   openTab: (url) => ipcRenderer.invoke("pane:open-tab", url),

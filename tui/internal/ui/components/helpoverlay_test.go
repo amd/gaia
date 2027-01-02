@@ -191,6 +191,7 @@ func TestChatHelpNamesEveryChatBinding(t *testing.T) {
 		"/gpu":          "/gpu",
 		"/full-access":  "/full-access",
 		"/workspace":    "/workspace",
+		"/trust":        "/trust",
 		"/cost":         "/cost",
 		"/context":      "/context",
 		"/slack":        "/slack",

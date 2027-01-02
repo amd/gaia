@@ -155,6 +155,77 @@ def test_a_copy_of_the_same_bytes_is_not_read_twice(tmp_path, document):
     assert document in chat.indexed_files
 
 
+@pytest.mark.parametrize("upload_copy", [False, True])
+def test_reindex_refreshes_word_text_from_an_older_reader(tmp_path, upload_copy):
+    """A previous reader silently dropped the missing note. Reopen its signed cache."""
+    from tests.unit.rag.test_docx_extraction import _note_document
+
+    source = tmp_path / "terms.docx"
+    _note_document(source, "no id")
+    original = source.read_bytes()
+    prior = _make(tmp_path)
+    cache = prior._get_cache_path(str(source))
+    old = "Fee x=5\nRent | 900\nTotal."
+    prior._save_cache(
+        cache,
+        {
+            "chunks": [old],
+            "full_text": old,
+            "metadata": {"reader_version": 1} if upload_copy else {},
+        },
+    )
+    # The UI indexes a fresh temporary copy, so the path changes on every retry.
+    target = tmp_path / "gaia_upload_copy.docx" if upload_copy else source
+    if upload_copy:
+        shutil.copy(source, target)
+    current = _make(tmp_path)
+    result = current.reindex_document(str(target))
+    assert result["success"] and not result.get("from_cache")
+    assert "Footnote: [not readable:" in " ".join(current.chunks)
+    assert source.read_bytes() == target.read_bytes() == original
+
+    reopened = _make(tmp_path)
+    with patch.object(reopened, "_extract_text_from_file") as extract:
+        assert reopened.index_document(str(source))["from_cache"]
+    extract.assert_not_called()
+    assert reopened.chunks == current.chunks
+    assert current.reindex_document(str(target))["already_indexed"]
+
+    # An edit in the same chat still wins over the refreshed cache.
+    _note_document(target, "healthy")
+    edited = target.read_bytes()
+    assert current.reindex_document(str(target))["reindexed"]
+    assert "Footnote: Monthly." in " ".join(current.chunks)
+    assert target.read_bytes() == edited
+
+
+@pytest.mark.parametrize("upload_copy", [False, True])
+def test_reindex_refreshes_excel_rows_from_an_older_reader(tmp_path, upload_copy):
+    from tests.unit.rag.test_xlsx_extraction import _multiline_workbook
+
+    source = tmp_path / "invoices.xlsx"
+    _multiline_workbook(source)
+    prior = _make(tmp_path)
+    old = "Region: North | Payment notes: Late\nPaid | Total: 40"
+    prior._save_cache(
+        prior._get_cache_path(str(source)),
+        {"chunks": [old], "full_text": old, "metadata": {}},
+    )
+    target = tmp_path / "gaia_upload_copy.xlsx" if upload_copy else source
+    if upload_copy:
+        shutil.copy(source, target)
+
+    current = _make(tmp_path)
+    result = current.reindex_document(str(target))
+    assert result["success"] and not result.get("from_cache")
+    assert "Region: North | Payment notes: Late Paid | Total: 40" in " ".join(
+        current.chunks
+    )
+    reopened = _make(tmp_path)
+    assert reopened.index_document(str(source))["from_cache"]
+    assert reopened.chunks == current.chunks
+
+
 def test_a_copy_with_other_bytes_is_read(tmp_path, document):
     sdk = _make(tmp_path)
     assert sdk.index_document(document)["success"]

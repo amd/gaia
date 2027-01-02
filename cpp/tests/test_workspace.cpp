@@ -452,6 +452,15 @@ TEST(WorkspaceTest, ConfinedToolsRefuseOutsidePaths) {
     EXPECT_EQ(calls, 1);
 }
 
+TEST(WorkspaceTest, ReleasingUnacquiredScratchCannotRemoveAnotherFoldersFiles) {
+    Dirs d;
+    const auto folder = d.work / "gaia-scratch-unheld";
+    fs::create_directory(folder);
+    std::ofstream(folder / "keep.txt") << "keep";
+    EXPECT_FALSE(releaseScratchDir(folder.u8string()));
+    EXPECT_TRUE(fs::exists(folder / "keep.txt"));
+}
+
 TEST(WorkspaceTest, ScratchDirIsDeletedWhenItsLastHolderLetsGo) {
     Dirs d;
     const std::string first = acquireScratchDir(d.work.u8string());
@@ -783,6 +792,16 @@ TEST(WorkspaceTest, ReadOnlyRootsCountForReadOnlyShellCommands) {
     ws->setReadOnlyRoots([&d] { return std::vector<std::string>{d.other.u8string()}; });
     EXPECT_TRUE(ws->forReading()->readsStayInside(cat, d.work.u8string(), false));
     EXPECT_FALSE(ws->readsStayInside(cat, d.work.u8string(), false));
+}
+
+TEST(WorkspaceTest, AnAccentedValueWrittenAgainstItsOptionIsRead) {
+    Dirs d;
+    const std::string work = d.work.u8string();
+    const Workspace ws({work});
+    for (const char* command : {"git commit -m\"\xC3\xA9t\xC3\xA9\"", "grep -n\xC3\xA9 f.txt", "grep -f\xE6\x97\xA5\xE6\x9C\xAC f.txt"}) {
+        EXPECT_TRUE(judgeShellCommand(command, work, {}, &ws).outsideWord.empty()) << command;
+    }
+    EXPECT_FALSE(judgeShellCommand("tee -\xC3\xA9../out/x", work, {}, &ws).outsideWord.empty());
 }
 
 // The shell guard follows a command the read-only check can't (a variable, a cd): a pure reader
@@ -1446,6 +1465,35 @@ TEST(AllowedPathsTest, AnApprovedFolderIsCutToTheSetting) {
     EXPECT_FALSE(ws.contains(u8(d.work / "a.txt")));
     EXPECT_FALSE(ws.contains(u8(d.other / "a.txt")));
     EXPECT_TRUE(ws.contains(u8(d.work / "sub" / "a.txt")));
+}
+
+TEST(AllowedPathsTest, AWholeDriveOrRootOpensEverythingOnIt) {
+    Dirs d;
+    const fs::path drive = fs::canonical(d.other).root_path();
+    const std::string file = u8(d.other / "a.txt");
+    Workspace ws({u8(d.work)});
+    ASSERT_FALSE(ws.contains(file));
+    ws.addRoot(u8(drive));
+    EXPECT_TRUE(ws.contains(file));
+    EXPECT_TRUE(ws.judgePath(u8(drive)).refusal.empty());
+    // Even when the current directory happens to be the drive root, "c:" is not absolute.
+    const auto roots = ws.roots();
+    ASSERT_EQ(roots.size(), 2u);
+    EXPECT_TRUE(fs::u8path(roots.back()).is_absolute());
+    // A copy, as each call takes, resolves its folders again.
+    Workspace again(roots);
+    EXPECT_TRUE(again.contains(file));
+    EXPECT_TRUE(again.judgePath(u8(drive)).refusal.empty());
+    EXPECT_EQ(again.roots(), roots);
+#ifdef _WIN32
+    // A mapped letter can be another name for a folder on the allowed drive.
+    const DWORD assigned = GetLogicalDrives();
+    ASSERT_NE(assigned, 0u);
+    char other = 'Z';
+    while (other >= 'A' && (assigned & (1u << (other - 'A')))) --other;
+    ASSERT_GE(other, 'A') << "the other-drive check needs an unused drive letter";
+    EXPECT_FALSE(again.contains(std::string(1, other) + ":/a.txt")) << "another drive stays closed";
+#endif
 }
 
 TEST(AllowedPathsTest, ASiblingThatSharesAPrefixIsOutside) {

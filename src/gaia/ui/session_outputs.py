@@ -43,7 +43,15 @@ def _ts(value: Optional[str]) -> Optional[str]:
 
 
 def _key(path: str) -> str:
+    # Undo records the resolved path, including junctions on Windows.
+    if os.path.isabs(path):
+        path = os.path.realpath(path)
     return os.path.normcase(os.path.normpath(path))
+
+
+def _file_order(item: Dict[str, Any]) -> tuple[bool, str, int]:
+    # Only show an undone write when the chat has no live change left for this path.
+    return item["state"] != "undone", item["created_at"] or "", item["message_id"] or 0
 
 
 def _item(
@@ -82,10 +90,41 @@ def _item(
     }
 
 
+def output_history(
+    db: ChatDatabase, session_id: str
+) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Match each file tool write to Undo before showing it as an output or document."""
+    turns = file_snapshots.list_turns(session_id, include_temporary_paths=True)
+    hidden: Dict[int, set[str]] = {}
+    for turn in turns:
+        for path in turn.get("temporary_paths", ()):
+            hidden.setdefault(turn["message_id"], set()).add(_key(path))
+    answers = db.get_turn_summaries(session_id)
+    # Another answer may have delivered a file at the same path.
+    for answer in answers:
+        paths = hidden.get(answer["id"])
+        summary = answer["summary"]
+        if paths and summary.get("files"):
+            summary["files"] = [
+                f for f in summary["files"] if _key(f["path"]) not in paths
+            ]
+    return turns, answers
+
+
+def command_outputs(turn: Dict[str, Any]) -> List[str]:
+    """Files seen changing in a command's folder, possibly written by another app."""
+    return [
+        path
+        for work in turn["untracked"]
+        if work["kind"] == "shell"
+        for path in work.get("paths") or ()
+    ]
+
+
 def list_outputs(db: ChatDatabase, session_id: str) -> Dict[str, Any]:
     """Everything the chat produced, newest first."""
     times = db.get_message_times(session_id)
-    turns = file_snapshots.list_turns(session_id)
+    turns, answers = output_history(db, session_id)
     # Per answer: what each file went through, and whether the turn was undone.
     changes: Dict[tuple, Dict[str, Any]] = {}
     for turn in turns:
@@ -97,12 +136,45 @@ def list_outputs(db: ChatDatabase, session_id: str) -> Dict[str, Any]:
                 "undone": bool(turn["restored_at"]),
                 "at": turn["finished_at"] or turn["started_at"],
             }
+        for path in command_outputs(turn):
+            changes.setdefault(
+                (turn["message_id"], _key(path)),
+                {
+                    "path": path,
+                    "change": None,
+                    "observed_only": True,
+                    "undone": False,
+                    "at": turn["finished_at"] or turn["started_at"],
+                },
+            )
 
     items: List[Dict[str, Any]] = []
     newest_file: Dict[str, Dict[str, Any]] = {}
+    observed: Dict[str, Dict[str, Any]] = {}
+    seen_writes = set()
+    cached_media = set()
 
-    def add_file(path: str, message_id: Optional[int], at: Optional[str]) -> None:
-        recorded = changes.pop((message_id, _key(path)), None)
+    def keep_file(key: str, item: Dict[str, Any]) -> None:
+        target = observed if item.get("observed_only") else newest_file
+        current = target.get(key)
+        if current is None or _file_order(item) >= _file_order(current):
+            target[key] = item
+
+    def add_file(
+        path: str,
+        message_id: Optional[int],
+        at: Optional[str],
+        *,
+        observed_only: bool = False,
+    ) -> None:
+        key = _key(path)
+        # Two spellings in one turn share one undo record.
+        if (message_id, key) in seen_writes:
+            return
+        seen_writes.add((message_id, key))
+        recorded = changes.pop((message_id, key), None)
+        if recorded:
+            path = recorded["path"]
         item = _item(
             _file_kind(path),
             Path(path).name,
@@ -112,39 +184,56 @@ def list_outputs(db: ChatDatabase, session_id: str) -> Dict[str, Any]:
             change=recorded["change"] if recorded else None,
             undone=bool(recorded and recorded["undone"]),
         )
-        # One row per file, at the latest turn that touched it.
-        current = newest_file.get(_key(path))
-        order = (item["created_at"] or "", item["message_id"] or 0)
-        if current is None or order >= (
-            current["created_at"] or "",
-            current["message_id"] or 0,
-        ):
-            newest_file[_key(path)] = item
+        if observed_only:
+            item["observed_only"] = True
+        keep_file(key, item)
 
-    for answer in db.get_turn_summaries(session_id):
+    for answer in answers:
         mid, at, summary = answer["id"], answer["created_at"], answer["summary"]
+        # Keep the media row and its undo state even when the file list
+        # also includes the same write or its cached original.
+        for out in summary.get("outputs") or []:
+            undone = False
+            media_key = None
+            if out["kind"] in ("image", "audio") and out.get("path"):
+                media_key = _key(out["path"])
+                key = (mid, media_key)
+                recorded = changes.pop(key, None)
+                undone = bool(recorded and recorded["undone"])
+                seen_writes.add(key)
+                if out.get("copy_of"):
+                    original = (mid, _key(out["copy_of"]))
+                    seen_writes.add(original)
+                    changes.pop(original, None)
+                    if not undone:
+                        cached_media.add(original[1])
+            item = _item(
+                out["kind"],
+                out["name"],
+                path=out.get("path"),
+                detail=out.get("detail"),
+                message_id=mid,
+                created_at=at,
+                ref=out.get("ref"),
+                undone=undone,
+            )
+            if media_key is not None:
+                keep_file(media_key, item)
+            else:
+                items.append(item)
         for f in summary.get("files") or []:
             add_file(f["path"], mid, at)
-        for out in summary.get("outputs") or []:
-            if out["kind"] in ("image", "audio") and out.get("path"):
-                changes.pop((mid, _key(out["path"])), None)
-                if out.get("copy_of"):
-                    changes.pop((mid, _key(out["copy_of"])), None)
-            items.append(
-                _item(
-                    out["kind"],
-                    out["name"],
-                    path=out.get("path"),
-                    detail=out.get("detail"),
-                    message_id=mid,
-                    created_at=at,
-                    ref=out.get("ref"),
-                )
-            )
     # Files a turn changed that its summary doesn't list: deletions, and work
     # whose summary was not recorded.
     for (mid, _), recorded in list(changes.items()):
-        add_file(recorded["path"], mid, times.get(mid) if mid else recorded["at"])
+        # A tool summary or an Undo entry is stronger evidence than a
+        # directory timestamp. Only unmatched observations need the label.
+        add_file(
+            recorded["path"],
+            mid,
+            times.get(mid) if mid else recorded["at"],
+            observed_only=recorded.get("observed_only", False),
+        )
     # Files written during a still-running turn, before its record is finished.
     from ._chat_helpers import active_turn_written_files
 
@@ -155,6 +244,30 @@ def list_outputs(db: ChatDatabase, session_id: str) -> Dict[str, Any]:
             existing = newest_file.get(_key(path))
             if existing is None or existing["message_id"] is not None:
                 add_file(path, None, now_ts)
+    # A later folder scan must not displace a recorded write. A new file
+    # at a path GAIA deleted is a separate file, with no recorded author.
+    for key, item in observed.items():
+        if key in cached_media:
+            continue
+        current = newest_file.get(key)
+        if (
+            current is None
+            or current["state"] == "undone"
+            or (
+                current["change"] == "deleted"
+                and item["state"] == "present"
+                and _file_order(item) > _file_order(current)
+            )
+        ):
+            newest_file[key] = item
+    # An index points to the same file. Keep its write, with Open here and Undo.
+    items = [
+        item
+        for item in items
+        if item["kind"] != "document"
+        or not item["path"]
+        or _key(item["path"]) not in newest_file
+    ]
     items.extend(newest_file.values())
 
     items.sort(

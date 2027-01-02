@@ -301,6 +301,7 @@ const chatHelpText = `  GAIA Chat
               /agents /model /gpu /image /read-aloud
               /voice /connectors /sessions /agent /mode
               /developer /dictate /talk /workspace
+              /trust
   /cost       Spend · /cost help rates · /context fill
   /update     New GAIA release? · /update now
   /           Browse commands on an empty line: ↑/↓ or

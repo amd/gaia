@@ -174,26 +174,49 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 			m.showStages(e.Args)
 			break
 		}
+		wrapped := e.Tool == "call_tool"
+		if wrapped {
+			var call struct {
+				Name      string          `json:"name"`
+				Arguments json.RawMessage `json:"arguments"`
+			}
+			if json.Unmarshal(e.Args, &call) == nil && call.Name != "" && call.Name != e.Tool {
+				e.Tool, e.Args, e.Narration = call.Name, call.Arguments, ""
+			}
+		}
 		m.activity = append(m.activity, ActivityItem{
-			Kind:     "tool",
-			Tool:     e.Tool,
-			Content:  toolNarration(e.Tool, e.Args, e.Narration),
-			Call:     describeCall(e.Tool, e.Args, e.Narration),
-			Goal:     m.takeGoal(),
-			At:       m.now(),
-			RetryKey: retryKey(e.Tool, e.Args),
-			Sources:  callSources(e.Tool, e.Args),
+			Kind:        "tool",
+			Tool:        e.Tool,
+			viaCallTool: wrapped,
+			Content:     toolNarration(e.Tool, e.Args, e.Narration),
+			Call:        describeCall(e.Tool, e.Args, e.Narration),
+			Goal:        m.takeGoal(),
+			At:          m.now(),
+			RetryKey:    retryKey(e.Tool, e.Args),
+			Sources:     callSources(e.Tool, e.Args),
 		})
 
 	case event.CanonicalToolResultEvent:
+		if e.Tool == "request_user_input" {
+			// The native wait can expire before the turn ends or another tool asks for approval.
+			m.question = nil
+		}
 		m.phase = modelPhase{}
 		if e.Tool == planTool {
 			// Its call drew no row, so there is none to close; a refusal goes to the model.
 			break
 		}
+		// Results carry no arguments. Match on the name sent by the sidecar,
+		// but use the inner name for narration, cards and /image open.
+		wireTool := e.Tool
+		if wireTool == "call_tool" {
+			if at := m.openToolIndex(wireTool); at >= 0 && m.activity[at].viaCallTool {
+				e.Tool = m.activity[at].Tool
+			}
+		}
 		// Read before the generic failure path: its `error` text is for the model.
 		if d, ok := delegationOf(e.Data); ok {
-			m.setToolOutputAt(m.closeDelegation(e.Tool, d), e)
+			m.setToolOutputAt(m.closeDelegation(wireTool, d), e)
 			break
 		}
 		outcome, toolErr := event.ToolOutcomeOf(e)
@@ -204,10 +227,10 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 			// Not the bordered panel: the agent often retries and answers
 			// anyway, and a panel makes a recovered turn read as failed.
 			if outcome == event.ToolOutcomeFailed {
-				m.setToolOutputAt(m.setOpenToolOutcome(e.Tool, false, failureDetail(e, toolErr)), e)
+				m.setToolOutputAt(m.setOpenToolOutcome(wireTool, false, failureDetail(e, toolErr)), e)
 				break
 			}
-			m.markToolDone(e)
+			m.markToolDone(wireTool, e)
 			m.noteCreatedImage(e.Tool, e.Render, e.Data)
 			break
 		}
@@ -217,7 +240,7 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 			// this two-state presentation mapping (S3): Succeeded and Unknown
 			// both still tick green via markToolDone below.
 			// A failed call is the one whose payload a developer most wants.
-			m.setToolOutputAt(m.setOpenToolOutcome(e.Tool, false, failureDetail(e, toolErr)), e)
+			m.setToolOutputAt(m.setOpenToolOutcome(wireTool, false, failureDetail(e, toolErr)), e)
 			m.messages = append(m.messages, Message{
 				Role:    RoleError,
 				Content: sanitizeErrorText(composeToolErrorText(e.Tool, toolErr)),
@@ -225,7 +248,7 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 			break
 		}
 		// The sidecar declared a card, so the card is the result.
-		m.markToolDone(e)
+		m.markToolDone(wireTool, e)
 		m.appendCard(e.Tool, e.Render, e.Data)
 		m.noteCreatedImage(e.Tool, e.Render, e.Data)
 
@@ -252,7 +275,12 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 			WithRerunQuestion(e.RerunQuestion).
 			WithFullSummary(e.FullSummary)
 		if m.canRespondToPermission() {
-			cm = cm.WithLiveChannel(e.ConfirmID, grantShown(e.AlwaysLabel, e.AlwaysScope))
+			var scope, changes string
+			if !e.NeedsPerson && strings.TrimSpace(e.AlwaysScope) != "" {
+				scope = grantShown(e.AlwaysLabel, e.AlwaysScope)
+				changes = e.ChangesScope
+			}
+			cm = cm.WithLiveChannel(e.ConfirmID, scope).WithChangesScope(changes)
 		}
 		cm.SetModeHint(m.permissionModeHint())
 		cm.SetWidth(m.cardWidth())
@@ -298,11 +326,19 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 		}
 		content = StripVerificationScope(content)
 		m.buffer = ""
-		// A stopped turn never answered on the new model; the next reply saves it.
-		if !m.cancelPending {
+		// Usage is optional. Only an answer, not a switch confirmation, shows
+		// that the provider can serve the model and a pending pick can be saved.
+		completed := !m.cancelPending && !e.Failed
+		if completed && !m.awaitingModelSwitch && strings.TrimSpace(content) != "" {
+			delete(m.missingModels, m.modelID)
 			m.confirmRelayedSwitch()
+		} else if refusal := e.ProviderError; !m.cancelPending && e.Failed && refusal != nil && refusal.StatusCode == 404 && refusal.Model != "" {
+			if m.missingModels == nil {
+				m.missingModels = make(map[string]bool)
+			}
+			m.missingModels[refusal.Model] = true
 		}
-		if m.awaitingModelSwitch && m.switchTarget != "" && sameModelID(m.switchedTo.model, m.switchTarget) {
+		if completed && m.awaitingModelSwitch && m.switchTarget != "" && sameModelID(m.switchedTo.model, m.switchTarget) {
 			m.rememberModel(m.switchedTo)
 			if m.startup.inFlight && sameModelID(m.switchTarget, m.startup.model) {
 				m.startup.confirmed = true
@@ -352,6 +388,7 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 				Provenance:   turnProvenance(work, m.turnPlace()),
 				FinishedAt:   m.now(),
 				CostUSD:      m.turnCostUSD(usage.InputTokens, usage.CachedTokens, usage.Tokens),
+				Startup:      m.startup.inFlight && m.startup.confirmed,
 			})
 			if duration > 0 {
 				m.markFinish()
@@ -570,6 +607,8 @@ func (m ChatModel) respondToolPermission(msg components.ConfirmationDecidedMsg) 
 	case msg.TimedOut:
 		// Said as a timeout, so the agent does not tell the user they refused.
 		decision = client.PermissionTimeout
+	case msg.Always && msg.AlwaysChanges:
+		decision = client.PermissionAlwaysChanges
 	case msg.Always:
 		decision = client.PermissionAlways
 	case msg.Approved:
@@ -608,6 +647,8 @@ func confirmationOutcomeText(msg components.ConfirmationDecidedMsg) (text string
 	case msg.TimedOut:
 		return "not answered in " + components.HumanTimeout(msg.Timeout) +
 			" — skipped, and the agent was told it timed out", false
+	case msg.AlwaysChanges:
+		return "approved this session — '" + clean(msg.AlwaysScope) + "'", true
 	case msg.Always:
 		return "approved — '" + clean(msg.AlwaysScope) + "' won't ask again this session", true
 	case msg.Approved && (msg.Deliverable || msg.ConfirmURL != ""):
@@ -649,9 +690,9 @@ func (m ChatModel) confirmAction(runID, action string, approved bool) tea.Cmd {
 // absent that, a delivered result counts as completed. The FULL result belongs
 // to the render card in the transcript — this line only says it came back, how
 // much of it, and how long it took.
-func (m *ChatModel) markToolDone(e event.CanonicalToolResultEvent) {
+func (m *ChatModel) markToolDone(wireTool string, e event.CanonicalToolResultEvent) {
 	ok := toolResultSucceeded(e.Data)
-	at := m.setOpenToolOutcome(e.Tool, ok, toolResultDetail(e))
+	at := m.setOpenToolOutcome(wireTool, ok, toolResultDetail(e))
 	m.planToolFinished(e.Tool, ok)
 	m.setToolOutputAt(at, e)
 }
@@ -694,6 +735,23 @@ func failureDetail(e event.CanonicalToolResultEvent, te event.ToolError) string 
 	return head
 }
 
+func (m *ChatModel) openToolIndex(tool string) int {
+	for i := len(m.activity) - 1; i >= 0; i-- {
+		item := &m.activity[i]
+		if item.Kind != "tool" || item.Done {
+			continue
+		}
+		name := item.Tool
+		if item.viaCallTool {
+			name = "call_tool"
+		}
+		if name == tool || name == "" {
+			return i
+		}
+	}
+	return -1
+}
+
 // setOpenToolOutcome closes out the activity line opened by the matching
 // tool_call with an explicit success value and its outcome line. Shared by
 // markToolDone (which derives success from toolResultSucceeded) and the
@@ -704,15 +762,12 @@ func failureDetail(e event.CanonicalToolResultEvent, te event.ToolError) string 
 // Returns the index of the item it closed, so a caller with more to attach to
 // the SAME line does not have to re-derive which one that was.
 func (m *ChatModel) setOpenToolOutcome(tool string, success bool, detail string) int {
-	for i := len(m.activity) - 1; i >= 0; i-- {
-		item := &m.activity[i]
-		if item.Kind != "tool" || item.Done {
-			continue
-		}
+	if at := m.openToolIndex(tool); at >= 0 {
+		item := &m.activity[at]
 		item.Done = true
 		item.Success = &success
 		item.Detail = detail
-		return i
+		return at
 	}
 
 	// A result with no matching call still has to be visible.

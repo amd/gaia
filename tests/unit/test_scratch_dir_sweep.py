@@ -49,6 +49,17 @@ def _scratch(temp, name, *files):
     return path
 
 
+def test_agent_finalizer_can_release_a_hold_during_the_sweep(temp):
+    path = acquire_scratch_dir(str(temp))
+    # A finalizer can run on the sweep thread while it checks a candidate.
+    # Probe without blocking so a regression fails instead of hanging pytest.
+    with security._scratch_lock:
+        assert security._scratch_lock.acquire(blocking=False)
+        security._scratch_lock.release()
+        assert release_scratch_dir(path)
+    assert not security._scratch_holders
+
+
 def test_a_folder_untouched_for_a_day_is_removed(temp):
     stale = _aged(_scratch(temp, "old", "make_inventory.py"), 2 * _DAY)
     empty = _aged(_scratch(temp, "empty"), 2 * _DAY)

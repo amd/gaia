@@ -137,6 +137,27 @@ workflow pointed at tools the bridge doesn't serve).
   arguments and values that exist at HEAD; a renamed or removed tool is grepped out
   of every prompt and hint in the same change.
 
+### One rule, several copies
+gaiacpp, gaiapy, the app, the TUI and the command line each hold their own copy of many
+rules, and a fix lands in one. #11549 (Word text read differently by the two harnesses),
+#11492 (the command promised a reminder the agent already knew it couldn't deliver),
+#11498 (the context cap held between messages, not during a task), #11460 (a model's name and
+its Local / Cloud label came from two sources).
+- **Code:** for a changed rule, limit, label or parser, find its other copies and
+  compare what they do on the same input.
+
+### A fix wider than its bug
+#11285 (a longer wait for offline PCs made a hung server look like a freeze), #11369 (a
+tolerance for USB sticks applied to every drive), #11517 (a new warning fired when nothing
+was wrong), #11458 (a switch for browser clicks kept a hidden window drawing).
+- **Code:** for each new threshold, timeout, flag or warning, name a normal case it
+  also catches.
+
+### Old data removed before its replacement exists
+#11400 (Try again deleted the answer before the new one arrived).
+- **Code:** on replace, retry, move and update paths, the old copy goes only after the
+  new one is complete; walk the path where the new one fails.
+
 ### Security (security audit only)
 #5048 (shell allowlist checked only the first pipeline segment), #5218 / #5308
 (a read or download path skipped the permission gate its sibling enforces), #5000

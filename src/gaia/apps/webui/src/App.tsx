@@ -1,11 +1,12 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
-import { Menu, X } from 'lucide-react';
-import { Sidebar } from './components/Sidebar';
+import { Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { AppWindow, Menu, X } from 'lucide-react';
+import { Sidebar, type ChatListState } from './components/Sidebar';
 import { ChatView } from './components/ChatView';
-import { NewChat } from './components/NewChat';
+import { NewChat, type ChatOrigin } from './components/NewChat';
+import { enqueueFirst } from './utils/messageQueue';
 import { ModelNeededDialog } from './components/ModelNeededDialog';
 import { LogsDialog } from './components/LogsDialog';
 import { ShortcutsDialog } from './components/ShortcutsDialog';
@@ -18,7 +19,6 @@ import { buildPersonalizePrompt, PERSONALIZE_EVENT, type PersonalizeRequest } fr
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ConnectionBanner } from './components/ConnectionBanner';
 import { Presence, Swap } from './components/motion';
-import { UndoBar } from './components/UndoBar';
 import { UpdateIndicator } from './components/UpdateIndicator';
 import { DownloadChip } from './components/setup/DownloadChip';
 import { NotificationCenter } from './components/NotificationCenter';
@@ -29,7 +29,10 @@ import { WhatsNew } from './components/WhatsNew';
 import { BrowserPane } from './components/browser-pane/BrowserPane';
 import { ArtifactPane } from './components/artifact-pane/ArtifactPane';
 import { browserPaneApi, useBrowserPaneStore } from './stores/browserPaneStore';
-import { useChatStore } from './stores/chatStore';
+import { usePickedElementsStore } from './stores/pickedElementsStore';
+import { hasGaiaBrowserCommand } from './utils/builtinCommands';
+import { draftChoices, researchOn, restoreDraftChoices, useChatStore } from './stores/chatStore';
+import { isResearchMessage } from './utils/research';
 import { useUiAuthStore } from './stores/uiAuthStore';
 import { useModelStore } from './stores/modelStore';
 import { isolate } from './i18n/registry';
@@ -54,7 +57,8 @@ import { log, logBanner } from './utils/logger';
 import { announceMobileAccess, useMobileAccessRequests } from './utils/mobileAccessEvents';
 import { getSessionHash } from './utils/format';
 import { lastSessionTarget, readUrlTarget, rememberLastSession, resolveUrlNavTarget } from './utils/sessionNav';
-import { NEW_CHAT_DRAFT_KEY, chatDraftKey, clearSavedDraft, readSavedDraft, writeSavedDraft } from './utils/savedDraft';
+import { NEW_CHAT_DRAFT_KEY, chatDraftKey, hasUnsavedDrafts, keepDraft, moveNewChatDraft, readDraft, takeNewChatDraft, watchUnsavedDrafts } from './utils/savedDraft';
+import { editingDraft, keepInterrupted } from './utils/interruptedDrafts';
 import { getApiBase } from './utils/apiBase';
 import { isDesktopApp, isMacPlatform } from './utils/platform';
 import { NEW_CHAT_TITLE } from './utils/constants';
@@ -81,6 +85,51 @@ const DocumentLibrary = lazyPage(() => import('./components/DocumentLibrary').th
 const FileBrowser = lazyPage(() => import('./components/FileBrowser').then((m) => m.FileBrowser));
 const MobileAccessModal = lazyPage(() => import('./components/MobileAccessModal').then((m) => m.MobileAccessModal));
 
+/** A connector, setup suggestion or file question leaves the composer editable.
+ * Reserve its choices now, before the next message can change or reuse them. */
+function reserveExternalChoices(documents?: string[]) {
+    const before = useChatStore.getState();
+    const text = readDraft(NEW_CHAT_DRAFT_KEY);
+    // An existing draft owns its files, grants and recovery record. Never put
+    // a file question's selection in the shared composer, even for one render.
+    const separate = !!editingDraft() || !!before.draftDocumentIds.length || (!!text && (!!documents || !!before.draftFolder));
+    const choices = draftChoices();
+    if (documents) choices.draftDocumentIds = documents;
+    if (separate) {
+        choices.draftDocumentIds = documents ?? [];
+        choices.draftFolder = null;
+        choices.draftPermissionMode = 'ask';
+        choices.draftPermissionModeChosen = true;
+        choices.researchOn = false;
+    } else {
+        before.releaseDraftChoices(!!text && before.draftPrivate);
+    }
+    const original = useChatStore.getState();
+    const edited = () => {
+        const now = useChatStore.getState();
+        return now.draftPermissionModeChosen !== original.draftPermissionModeChosen ||
+            (now.draftPermissionModeChosen && now.draftPermissionMode !== original.draftPermissionMode) ||
+            now.draftFolder !== original.draftFolder || now.draftDocumentIds !== original.draftDocumentIds ||
+            now.draftPrivate !== original.draftPrivate || now.draftInternet !== original.draftInternet ||
+            researchOn(now, null) !== researchOn(original, null) || readDraft(NEW_CHAT_DRAFT_KEY) !== text;
+    };
+    const restore = () => {
+        if (!separate) restoreDraftChoices(choices, before.draftPrivate);
+    };
+    return { edited, restore, choices, separate };
+}
+
+function keepExternal(text: string, request: NonNullable<OpeningChat['external']>, privateChat: boolean) {
+    const item = keepInterrupted({ text, privateChat, files: [], choices: request.choices });
+    useChatStore.setState((s) => ({ unsentDrafts: [...s.unsentDrafts, item] }));
+}
+
+interface OpeningChat {
+    privateChat: boolean;
+    origin?: ChatOrigin;
+    external?: ReturnType<typeof reserveExternalChoices>;
+}
+
 /** `checking` waits for readiness; `upgrading` blocks while an embedded server is replaced;
  * `needed` is the actual first-run flow. */
 type SetupGate =
@@ -103,6 +152,7 @@ const BACKEND_SILENT_LOST_MS = 5 * 60_000;
 const RESTORE_NOTICE_MS = 4000;
 /** How long a refused setup check counts as "still starting"; about twice the desktop app's own startup limit. */
 const BACKEND_START_WAIT_MS = 60_000;
+const CHAT_LIST_TIMEOUT_MS = 30_000;
 
 // fetch rejects with a TypeError only when no response arrived: nothing is listening yet.
 const isRefused = (err: unknown) => err instanceof TypeError;
@@ -111,6 +161,12 @@ const UPGRADE_WAIT_MS = 5 * 60_000;
 
 /** The embedded server's update ended in failure, as opposed to still running. */
 class UpgradeFailed extends Error {}
+
+// The installer reports a plain-text stop refusal. Keep unknown failures intact.
+function serverInUse(error: string): boolean {
+    return error.includes("GAIA's Lemonade Server (pid ") &&
+        (error.includes('belongs to GAIA daemon pid ') || error.includes('is managed by a running GAIA daemon'));
+}
 
 /** The setup check found nothing listening: GAIA's backend never started. */
 class BackendNotStarted extends Error {
@@ -156,6 +212,14 @@ function noteSetupWorked() {
     getUpdaterBridge()?.markSetupWorked().catch((err: unknown) => {
         log.system.warn("Couldn't record that setup works on this version", err);
     });
+}
+
+function clearChatLink() {
+    const url = new URL(window.location.href);
+    if (!url.hash && !url.searchParams.has('session')) return;
+    url.searchParams.delete('session');
+    url.hash = '';
+    window.history.replaceState(window.history.state, '', url);
 }
 
 function App() {
@@ -222,10 +286,30 @@ function App() {
     const flagshipMissingRef = useRef(flagshipMissing);
     flagshipMissingRef.current = flagshipMissing;
     const [createError, setCreateError] = useState<string | null>(null);
+    const storageFull = useSyncExternalStore(watchUnsavedDrafts, hasUnsavedDrafts);
+    const [browserDraft, setBrowserDraft] = useState<string | null>(null);
+    // Page requests are already in the draft while startup or history is pending.
+    // Leaving the chat stops the foreground send, even for a one-tick visit.
+    useEffect(() => useChatStore.subscribe((state, previous) => {
+        if (state.currentSessionId === previous.currentSessionId) return;
+        const pending = previous.pendingPrompt;
+        if (!pending?.browser || pending.sessionId !== previous.currentSessionId || state.pendingPrompt !== pending) return;
+        const chat = state.sessions.find((s) => s.id === pending.sessionId);
+        if (!chat) return;
+        state.setPendingPrompt(null);
+        setBrowserDraft(chat.id);
+    }), []);
+    const waitingForPage = useChatStore((s) => browserDraft && s.sessions.some((chat) => chat.id === browserDraft));
+    useEffect(() => {
+        if (browserDraft && (!waitingForPage || currentSessionId === browserDraft)) setBrowserDraft(null);
+    }, [browserDraft, waitingForPage, currentSessionId]);
     // The New chat box holds a first message the missing agent refused.
     const [heldForAgent, setHeldForAgent] = useState(false);
     // A task picked at the end of setup that needs the user to finish typing it.
     const [draftText, setDraftText] = useState('');
+    const consumePrefill = useCallback(() => setDraftText(''), []);
+    const [tourRequested, setTourRequested] = useState(false);
+    const consumeTourRequest = useCallback(() => setTourRequested(false), []);
     const [newChatFocus, setNewChatFocus] = useState(0);
     const [newChatAttachmentsReset, setNewChatAttachmentsReset] = useState(0);
     const [newChatSeed, setNewChatSeed] = useState(0);
@@ -236,7 +320,7 @@ function App() {
 
     // Set once the status poller and chat list exist further down.
     const refreshStatus = useRef<() => Promise<void>>(async () => {});
-    const reloadSessions = useRef<() => Promise<void>>(async () => {});
+    const reloadSessions = useRef<(reconnect?: boolean) => void>(() => {});
 
     // ── First run: is GAIA set up? Same question the TUI asks. ──────────
     // Quiet: keep the current screen until the answer, so a re-check never blanks the app.
@@ -272,16 +356,24 @@ function App() {
                 }
                 // A new pinned embedded server is an update, not first-run setup: the models stay.
                 if (!check.ready && check.stage === 'upgrade') {
-                    setSetup({ state: 'upgrading' });
                     // A re-check after the wait timed out finds that update still going: follow it.
                     const run = await api.getSetupStatus();
+                    // A reload shares the backend and its last refusal. Only an explicit retry
+                    // should start another installer while the user is resolving ownership.
+                    if (waitForStart && run.upgrade_embedded && run.state === 'failed' && run.error && serverInUse(run.error)) {
+                        throw new UpgradeFailed(run.error);
+                    }
+                    setSetup({ state: 'upgrading' });
                     const updating = run.upgrade_embedded && (run.state === 'running' || run.state === 'verifying');
                     if (!updating) await api.startSetup(remote, false, { upgradeEmbedded: true });
                     await waitForEmbeddedUpgrade();
                     check = await api.checkSetup(remote);
                 }
-                // Read status and chats before showing the app, so it never flashes "lost connection" or "no chats".
-                if (waited > 0 || setupRef.current.state === 'backendDown') await Promise.all([refreshStatus.current(), reloadSessions.current()]);
+                // A slow chat list has its own loading state and must not hold up setup.
+                if (waited > 0 || setupRef.current.state === 'backendDown') {
+                    await refreshStatus.current();
+                    reloadSessions.current();
+                }
                 setNoAgentBuild(!!check.no_agent_build);
                 if (check.ready) noteSetupWorked();
                 // Seen ready before: an unreachable server is an outage, not a first run.
@@ -385,7 +477,7 @@ function App() {
     const onBackendBack = useCallback(() => {
         startupLoads.current.forEach((l) => l.kick());
         useModelStore.getState().retryNow();
-        void reloadSessions.current();
+        reloadSessions.current(true);
         // Not after a failed update: reconnecting must not start another one unasked.
         const gate = setupRef.current;
         if ((gate.state === 'unknown' && !gate.upgradeFailed) || gate.state === 'backendDown') void checkSetup(true);
@@ -491,40 +583,78 @@ function App() {
     }), [checkSystemStatus]);
 
     // ── Chats ───────────────────────────────────────────────────────────
+    const [chatListState, setChatListState] = useState<ChatListState>('loading');
     const sessionFingerprint = useRef('');
     /** The ids the server listed last time; a chat created here since is not yet among them. */
     const listedIds = useRef<Set<string>>(new Set());
     useEffect(() => {
-        const load = (initial: boolean) =>
-            api.listSessions()
-                .then((data) => {
-                    const list = data.sessions || [];
+        let pending: AbortController | null = null;
+        let timer: ReturnType<typeof setTimeout>;
+        let loaded = false;
+        let failures = 0;
+        const cancel = () => {
+            clearTimeout(timer);
+            pending?.abort();
+            pending = null;
+        };
+        const failed = (err: unknown) => {
+            if (shouldLogRetry(++failures)) log.system.error('Could not load chats', err);
+            if (!loaded && (!isRefused(err) || setupRef.current.state === 'ready')) setChatListState('retrying');
+        };
+        const load = (reconnect = false) => {
+            if (reconnect) cancel();
+            if (pending) return;
+            pending = new AbortController();
+            const { signal } = pending;
+            timer = setTimeout(() => {
+                cancel();
+                failed(new Error('Timed out loading chats'));
+            }, CHAT_LIST_TIMEOUT_MS);
+            void api.listSessions(signal)
+                .then(({ sessions: list }) => {
+                    if (signal.aborted) return;
+                    failures = 0;
+                    const store = useChatStore.getState();
                     // Never wipe a populated list on a transient empty reply.
-                    if (!initial && list.length === 0 && useChatStore.getState().sessions.length > 0) return;
-                    // The open chat was listed and is now gone: deleted elsewhere, and the event stream missed it.
-                    const openId = useChatStore.getState().currentSessionId;
-                    if (openId && listedIds.current.has(openId) && !list.some((s) => s.id === openId)) {
-                        useChatStore.getState().closeDeletedSession(openId);
+                    if (loaded && !list.length && store.sessions.length) return;
+                    if (!loaded) setChatListState('ready');
+                    loaded = true;
+                    const ids = new Set(list.map((s) => s.id));
+                    const openId = store.currentSessionId;
+                    if (openId && listedIds.current.has(openId) && !ids.has(openId)) {
+                        store.closeDeletedSession(openId);
                     }
-                    listedIds.current = new Set(list.map((s) => s.id));
+                    // A chat created during this read keeps its privacy flag until the server lists it.
+                    const local = store.sessions.filter((s) => !listedIds.current.has(s.id) && !ids.has(s.id));
+                    listedIds.current = ids;
                     // Includes the model and inference location, so a model change reaches the indicators.
                     const fp = list
                         .map((s) => `${s.id}|${s.updated_at}|${s.title}|${s.icon}|${s.icon_hue}|${s.icon_is_custom}|${s.inference_remote}|${s.inference_provider}|${s.inference_description}|${s.effective_model}|${s.unread}|${s.pinned}|${s.last_run_status}|${s.kind}`)
                         .join('\n');
                     if (fp === sessionFingerprint.current) return;
                     sessionFingerprint.current = fp;
-                    setSessions(list);
+                    setSessions(local.length ? [...local, ...list] : list);
                     // Another window or the TUI switched models: re-read it, or the footer and picker go stale.
                     const picked = useModelStore.getState().active?.model;
                     if (picked && list.some((s) => s.effective_model && s.effective_model !== picked)) {
                         void useModelStore.getState().refresh();
                     }
                 })
-                .catch((err) => { if (initial) log.system.error('Could not load chats', err); });
-        reloadSessions.current = () => load(false);
-        void load(true);
-        const t = setInterval(() => void load(false), 5_000);
-        return () => clearInterval(t);
+                .catch((err) => { if (!signal.aborted) failed(err); })
+                .finally(() => {
+                    if (signal.aborted) return;
+                    clearTimeout(timer);
+                    pending = null;
+                });
+        };
+        reloadSessions.current = load;
+        load();
+        const poll = setInterval(load, 5_000);
+        return () => {
+            clearInterval(poll);
+            cancel();
+            reloadSessions.current = () => {};
+        };
     }, [setSessions]);
 
     useEffect(() => startActiveRunsPoll(), []);
@@ -550,7 +680,6 @@ function App() {
 
     // Open a chat named in the URL (?session= or #hash), on load and on back/forward.
     const urlResolved = useRef(false);
-    const choseNewChatRef = useRef(false);
     useEffect(() => {
         const navigate = () => {
             const target = readUrlTarget(window.location);
@@ -568,13 +697,11 @@ function App() {
             urlResolved.current = true;
             // A link to a deleted chat: drop it, as the hash-sync effect would.
             if (navigate() || useChatStore.getState().currentSessionId) return;
-            if (window.location.hash) {
-                window.history.replaceState(null, '', window.location.pathname + window.location.search);
+            if (readUrlTarget(window.location)) {
+                clearChatLink();
                 return;
             }
-            // No link: reopen the chat that was open when the app last closed —
-            // unless the user already chose a new chat, or was composing one.
-            if (choseNewChatRef.current || readSavedDraft(NEW_CHAT_DRAFT_KEY)) return;
+            if (readDraft(NEW_CHAT_DRAFT_KEY)) return;
             const { sessions } = useChatStore.getState();
             const last = resolveUrlNavTarget(lastSessionTarget(), null, sessions);
             if (last) {
@@ -650,29 +777,62 @@ function App() {
         if (currentSessionId) {
             const hash = getSessionHash(currentSessionId);
             if (window.location.hash !== `#${hash}`) window.history.replaceState(null, '', `#${hash}`);
-        } else if (urlResolved.current && window.location.hash) {
-            window.history.replaceState(null, '', window.location.pathname + window.location.search);
+        } else if (urlResolved.current) {
+            clearChatLink();
         }
     }, [currentSessionId]);
 
+    // Release per-chat choices on departure. Waiting for the request to finish
+    // would let a new chat inherit Full access or overwrite its own choices.
+    const openingChat = useRef<OpeningChat | null>(null);
+    const leavePendingComposer = useCallback(() => {
+        const request = openingChat.current;
+        if (!request) return false;
+        openingChat.current = null;
+        if (!request.origin) return false;
+        request.origin.departed = takeNewChatDraft();
+        request.origin.pane = useBrowserPaneStore.getState().holdDraft();
+        useChatStore.getState().releaseDraftChoices();
+        return true;
+    }, []);
+
+    // Local uploads belong to the mounted composer. An external chat opening
+    // after a drop must not switch screens or restore its settings over them.
+    const keepAttachedDraft = useCallback(() => {
+        if (openingChat.current?.external) openingChat.current = null;
+    }, []);
+
     // A new chat's first message: make the chat, then hand ChatView the text.
-    const startChat = useCallback(async (text: string) => {
+    const createChat = useCallback(async (text: string, request: OpeningChat) => {
+        const origin = request.origin;
+        // Snapshot choices before awaiting a model or session. A later New chat
+        // can already have different folders, documents and privacy settings.
+        const store = useChatStore.getState();
+        const choices = request.external?.choices ?? draftChoices();
         setCreateError(null);
         setHeldForAgent(false);
         // While GAIA starts the message waits in the chat's queue, which checks the model when it sends.
         if (!mayBeStarting(useChatStore.getState()) && !(await ensureModel('chat'))) {
-            setDraftText(text);
+            // An open composer can put the text back alongside any follow-up.
+            if (request.external) {
+                if (request.external.separate || openingChat.current !== request || request.external.edited()) {
+                    keepExternal(text, request.external, request.privateChat);
+                } else {
+                    request.external.restore();
+                    setDraftText(text);
+                    setNewChatSeed((n) => n + 1);
+                }
+            }
             return false;
         }
-        let store = useChatStore.getState();
         let session;
         try {
             session = await api.createSession({
                 title: NEW_CHAT_TITLE,
                 agent_type: FLAGSHIP_AGENT_ID,
-                document_ids: store.draftDocumentIds,
-                private: store.draftPrivate,
-                folders: store.draftFolder ? [store.draftFolder] : [],
+                document_ids: choices.draftDocumentIds,
+                private: request.privateChat,
+                folders: choices.draftFolder ? [choices.draftFolder] : [],
             });
         } catch (err) {
             if (!isFlagshipMissingError(err)) throw err;
@@ -685,36 +845,63 @@ function App() {
             void loadAgents().catch((err) => log.api.warn('Agent list unavailable', err));
         }
         // The chip may still show a guess if startup never reached the backend; the saved default wins.
+        if (origin) origin.sessionId = session.id;
+        let mode = choices.draftPermissionMode;
         if (!store.defaultPermissionModeKnown) {
             await loadDefaultPermissionMode()
                 .catch((err) => log.api.warn("Default permission mode unavailable; using the chip's mode", err));
-            store = useChatStore.getState();
+            if (!choices.draftPermissionModeChosen) mode = useChatStore.getState().defaultPermissionMode;
         }
-        store.clearDraftDocuments();
-        store.setDraftPrivate(false);
-        const offline = !store.draftInternet;
-        store.setDraftInternet(true);
-        // Not a chat opened from elsewhere (the file browser, a connector).
-        store.adoptDraftResearch(session.id, text);
-        store.setDraftFolder(null);
+        const offline = !choices.draftInternet;
         // Always sent, so the chat runs in exactly the mode its chip showed.
         // Set before the chat opens, so a refused message can wait in its box.
         let modeError: unknown = null;
         let internetUnset = false;
         try {
-            await api.setPermissionMode(session.id, store.draftPermissionMode);
+            await api.setPermissionMode(session.id, mode);
             // Off before the first turn, so not even that one goes online.
             internetUnset = true;
             if (offline) await api.setInternet(session.id, false);
         } catch (err) {
             modeError = err;
         }
-        // The message now belongs to the chat: sent below, or waiting in its box.
-        clearSavedDraft(NEW_CHAT_DRAFT_KEY);
-        if (modeError && !session.private) writeSavedDraft(chatDraftKey(session.id), text);
+        // The user may have moved on. Only the original, still-open composer
+        // owns the follow-up, tabs and controls. Honor Send in the original chat.
+        const left = openingChat.current !== request || request.external?.edited();
+        if (openingChat.current === request) openingChat.current = null;
+        // A hidden chat cannot use the desktop's page. Keep that request with
+        // its tabs for review instead of dispatching it through the text queue.
+        const browser = !!origin && (!!origin.elements || !!origin.pane?.open ||
+            (!!browserPaneApi() && (hasGaiaBrowserCommand(text) || (!left && useBrowserPaneStore.getState().draftOpen))));
+        if (origin?.elements) usePickedElementsStore.getState().restore(session.id, origin.elements);
+        if (origin?.pane) useBrowserPaneStore.getState().finishDraft(origin.pane, session.id);
+        const privateDraft = !!session.private || request.privateChat;
+        // A queued reply must never overtake a page request still waiting for
+        // its user. Keep the submitted replies with it until it actually starts.
+        const followUps = browser ? origin?.followUps.splice(0) : undefined;
+        if (origin) {
+            const held = modeError || browser ? [text, ...(followUps ?? [])].join('\n\n') : '';
+            moveNewChatDraft(session.id, privateDraft || !!origin.memoryOnly, held, origin.departed);
+        } else if (modeError) keepDraft(chatDraftKey(session.id), text, privateDraft);
         addSession(session);
+        if (left) {
+            if (choices.researchOn && isResearchMessage(text)) store.setResearch(session.id, true);
+            if (modeError) setCreateError(getT()(internetUnset ? 'newChat.internetFailed' : 'newChat.modeFailed', { error: requestErrorParam(modeError) }));
+            else if (browser) setBrowserDraft(session.id);
+            else store.updateQueue(session.id, (q) => enqueueFirst(q, text));
+            return !modeError && !browser;
+        }
+        if (origin) {
+            store.clearDraftDocuments();
+            store.setDraftInternet(true);
+            store.adoptDraftResearch(session.id, text);
+            store.setDraftFolder(null);
+            store.setDraftPrivate(false);
+            store.resetDraftPermissionMode();
+        }
         // Before the switch, so main moves the screen's tabs instead of showing the chat empty.
-        useBrowserPaneStore.getState().claimDraft(session.id);
+        // Setup and Connectors can start their own chats from a populated draft.
+        if (origin) useBrowserPaneStore.getState().claimDraft(session.id);
         setCurrentSession(session.id);
         setMessages([]);
         setDraftText('');
@@ -725,49 +912,87 @@ function App() {
             setCreateError(getT()(key, { error: requestErrorParam(modeError) }));
             return false;
         }
-        store.resetDraftPermissionMode();
-        setPendingPrompt({ sessionId: session.id, text });
+        setPendingPrompt({ sessionId: session.id, text, ...(origin?.memoryOnly && { memoryOnly: true }), ...(browser && { browser: true, followUps }) });
         return true;
     }, [addSession, setCurrentSession, setMessages, setPendingPrompt, loadAgents, loadDefaultPermissionMode]);
 
-    // A first message from outside the New chat box, refused for want of the agent:
-    // it waits in that box under the same hint, so "send again" has something to send.
-    const startChatOrHold = useCallback(async (text: string) => {
+    const startChat = useCallback(async (text: string, origin?: ChatOrigin, documents?: string[]) => {
+        if (leavePendingComposer()) {
+            // A follow-up belongs to the departed box, including its privacy.
+            setDraftText('');
+            setNewChatSeed((n) => n + 1);
+        }
+        // Reserve privacy before releasing any of the composer's choices.
+        const privateChat = useChatStore.getState().draftPrivate;
+        const request: OpeningChat = { privateChat, origin, external: origin ? undefined : reserveExternalChoices(documents) };
+        openingChat.current = request;
         try {
-            return await startChat(text);
+            return await createChat(text, request);
         } catch (err) {
+            // The composer puts its own message back. An external request refused
+            // for want of the agent waits under the same hint, unless we moved on.
+            if (!request.external) throw err;
+            const left = openingChat.current !== request || request.external.edited();
+            if (!left) request.external.restore();
             if (!(err instanceof FlagshipMissing)) throw err;
-            const saved = readSavedDraft(NEW_CHAT_DRAFT_KEY);
+            if (left || request.external.separate) {
+                keepExternal(text, request.external, privateChat);
+                return false;
+            }
+            const saved = readDraft(NEW_CHAT_DRAFT_KEY);
             const held = saved.trimEnd().endsWith(text) ? saved : [saved, text].filter(Boolean).join('\n\n');
-            writeSavedDraft(NEW_CHAT_DRAFT_KEY, held);
+            keepDraft(NEW_CHAT_DRAFT_KEY, held, useChatStore.getState().draftPrivate);
             setDraftText(held);
             setHeldForAgent(true);
             setNewChatSeed((n) => n + 1);
             return false;
+        } finally {
+            if (openingChat.current === request) openingChat.current = null;
         }
-    }, [startChat]);
+    }, [createChat, leavePendingComposer]);
 
     const newChat = useCallback(() => {
+        // New chat while still on the start screen otherwise reuses the sending box.
+        if (leavePendingComposer()) {
+            setDraftText('');
+            setNewChatSeed((n) => n + 1);
+        }
         const store = useChatStore.getState();
         const outgoing = store.currentSessionId;
+        // The caller may be inserting a skill into the same box.
+        let returned: string | undefined;
         // A first message the chat had not sent yet comes back to the new chat's box.
         const unsent = store.pendingPrompt?.sessionId === outgoing ? store.pendingPrompt : null;
-        if (unsent) {
+        if (unsent && !unsent.browser) {
+            const key = chatDraftKey(unsent.sessionId);
+            const followUp = readDraft(key);
+            const privateChat = store.sessions.find((s) => s.id === outgoing)?.private;
+            if ((unsent.memoryOnly && !privateChat) || followUp || readDraft(NEW_CHAT_DRAFT_KEY)) {
+                // Keep it with its chat if the box is occupied or it depends on a window-only draft.
+                keepDraft(key, [unsent.text, followUp].filter(Boolean).join('\n\n'), privateChat || unsent.memoryOnly);
+            } else {
+                if (privateChat) store.setDraftPrivate(true);
+                returned = unsent.text;
+                setDraftText(returned);
+            }
             store.setPendingPrompt(null);
-            setDraftText(unsent.text);
         }
         if (outgoing && isAbandonedDraft(outgoing, useChatStore.getState())) void cleanupAbandonedDraft(outgoing);
         store.setShowMemoryDashboard(false);
         store.setShowUsageDashboard(false);
         store.setShowSchedules(false);
-        choseNewChatRef.current = true;
+        // New chat can be chosen before the initial link resolves, while the selection is already null.
+        urlResolved.current = true;
+        clearChatLink();
+        rememberLastSession(null);
         setHeldForAgent(false);
         setCurrentSession(null);
         setMessages([]);
         setNewChatFocus((n) => n + 1);
         // Clear NewChat local attachments without unmounting a healthy NewChat.
         setNewChatAttachmentsReset((n) => n + 1);
-    }, [setCurrentSession, setMessages]);
+        return returned;
+    }, [leavePendingComposer, setCurrentSession, setMessages]);
 
     // ── Desktop tray: its icon follows this window; its menu acts here ──
     const openChatFromTray = useCallback((id: string) => {
@@ -803,14 +1028,12 @@ function App() {
     // The prompt waits in the box, so the user sees what goes to the model and sends it.
     // Written to the saved draft, which the new-chat box reads over a suggested prefill.
     const useSkill = useCallback((name: string) => {
-        const store = useChatStore.getState();
-        const unsent = store.pendingPrompt?.sessionId === store.currentSessionId ? store.pendingPrompt?.text : null;
-        newChat();
+        const unsent = newChat();
         const prompt = t.bare('settings.skills.tryPrompt', { name });
-        const base = [readSavedDraft(NEW_CHAT_DRAFT_KEY), unsent].filter(Boolean).join('\n\n');
+        const base = [readDraft(NEW_CHAT_DRAFT_KEY), unsent].filter(Boolean).join('\n\n');
         // A repeat Try with the prompt still in the box must not paste it twice.
         const text = base.trimEnd().endsWith(prompt) ? base : [base, prompt].filter(Boolean).join('\n\n');
-        writeSavedDraft(NEW_CHAT_DRAFT_KEY, text);
+        keepDraft(NEW_CHAT_DRAFT_KEY, text, useChatStore.getState().draftPrivate);
         setDraftText(text);
         // Remount even when the box is already open with this same text.
         setNewChatSeed((n) => n + 1);
@@ -821,12 +1044,12 @@ function App() {
             const req = (e as CustomEvent<PersonalizeRequest>).detail;
             useChatStore.getState().closeSettings();
             newChat();
-            startChatOrHold(buildPersonalizePrompt(req))
+            startChat(buildPersonalizePrompt(req))
                 .catch((err) => setCreateError(err instanceof Error ? err.message : String(err)));
         };
         window.addEventListener(PERSONALIZE_EVENT, onPersonalize);
         return () => window.removeEventListener(PERSONALIZE_EVENT, onPersonalize);
-    }, [newChat, startChatOrHold]);
+    }, [newChat, startChat]);
 
     const finishSetup = useCallback((first?: StartCard) => {
         noteSetupWorked();
@@ -838,8 +1061,8 @@ function App() {
             setDraftText(first.prompt);
             return;
         }
-        startChatOrHold(first.prompt).catch((err) => setCreateError(err instanceof Error ? err.message : String(err)));
-    }, [checkSystemStatus, startChatOrHold, reloadAgentsAfterSetup]);
+        startChat(first.prompt).catch((err) => setCreateError(err instanceof Error ? err.message : String(err)));
+    }, [checkSystemStatus, startChat, reloadAgentsAfterSetup]);
 
     const leaveLocalSetup = useCallback(() => {
         setSetup({ state: 'ready' });
@@ -971,6 +1194,14 @@ function App() {
     if (mainUiUp) mainUiShownRef.current = true;
     useEffect(() => { if (mainUiUp) void warmPages(); }, [mainUiUp]);
 
+    // A remount on the same screen can already belong to a newer request.
+    // Release only on navigation or an explicit New chat.
+    const onNewChat = mainUiUp && !setupOnScreen && !damagedFile && !signInRequired &&
+        !currentSessionId && !showMemoryDashboard && !showUsageDashboard;
+    useLayoutEffect(() => {
+        if (!onNewChat) leavePendingComposer();
+    }, [onNewChat, leavePendingComposer]);
+
     // Nothing answers until it is repaired, whatever else was on screen.
     if (damagedFile) {
         return (
@@ -1029,7 +1260,16 @@ function App() {
         return (
             <div className="app">
                 <SetupScreen
-                    onReady={(first) => { runSetupAgain(false); finishSetup(first); }}
+                    onReady={(first, tour) => {
+                        runSetupAgain(false);
+                        if (tour) {
+                            // A saved chat or a deep link can resolve while setup is open.
+                            // Go to the composer and retire that pending navigation.
+                            newChat();
+                            setTourRequested(true);
+                        }
+                        finishSetup(first);
+                    }}
                     onClose={close}
                 />
                 <ModelNeededDialog />
@@ -1047,7 +1287,9 @@ function App() {
     ) : currentSessionId ? (
         <ChatView key={currentSessionId} sessionId={currentSessionId} />
     ) : (
-        <NewChat key={`${newChatSeed}:${draftText}`} onSend={startChat} initialText={draftText} focusRequest={newChatFocus} clearAttachmentsRequest={newChatAttachmentsReset} agentMissing={flagshipMissing} agentRefused={heldForAgent} />
+        <NewChat key={newChatSeed} onSend={startChat} onFilesAdded={keepAttachedDraft} initialText={draftText} onPrefillUsed={consumePrefill} focusRequest={newChatFocus}
+            clearAttachmentsRequest={newChatAttachmentsReset} agentMissing={flagshipMissing} agentRefused={heldForAgent}
+            tourRequest={tourRequested ? consumeTourRequest : undefined} />
     );
     // A page switch cross-fades; switching between chats (or to New chat) is the same page and keeps its own transition.
     const mainPage = showMemoryDashboard ? 'memory' : showUsageDashboard ? 'usage' : 'chat';
@@ -1067,6 +1309,7 @@ function App() {
 
             <ErrorBoundary area="sidebar" variant="compact">
                 <Sidebar
+                    chatListState={chatListState}
                     onNewChat={newChat}
                     onMobileAccess={isMobile ? undefined : () => void openMobileAccess()}
                     tunnelActive={tunnelActive}
@@ -1092,7 +1335,15 @@ function App() {
                 {setup.state !== 'unknown' ? null : setup.upgradeFailed ? (
                     <>
                         <div className="app-notice is-warning" role="status">
-                            <span>{t('setup.upgrading.failed', { error: setup.error })}</span>
+                            {serverInUse(setup.error) ? (
+                                <div className="server-in-use">
+                                    {t('setup.upgrading.inUse')}
+                                    <details>
+                                        <summary>{t('settings.errors.details')}</summary>
+                                        <p dir="auto">{setup.error}</p>
+                                    </details>
+                                </div>
+                            ) : <span>{t('setup.upgrading.failed', { error: setup.error })}</span>}
                             <button type="button" className="link-btn" onClick={() => void checkSetup()}>{t('setup.upgrading.retry')}</button>
                         </div>
                         <GoBackOffer className="app-go-back" />
@@ -1149,6 +1400,24 @@ function App() {
                     </div>
                 ) : null}
                 </Presence>
+                <Presence show={storageFull} kind="height">
+                {storageFull ? <div className="app-notice" role="alert">{t('newChat.unsavedStorage')}</div> : null}
+                </Presence>
+                <Presence show={!!browserDraft && !!waitingForPage && browserDraft !== currentSessionId && !createError} kind="height">
+                {browserDraft && waitingForPage && browserDraft !== currentSessionId && !createError ? (
+                    <div className="app-notice page-return" role="status">
+                        <AppWindow size={18} aria-hidden="true" />
+                        <span>{t('newChat.browserWaiting')}</span>
+                        <button type="button" className="link-btn" onClick={() => {
+                            openChatFromNotification(browserDraft);
+                            setBrowserDraft(null);
+                        }}>{t('notifications.devices.openChat')}</button>
+                        <button type="button" className="app-notice-close" onClick={() => setBrowserDraft(null)} aria-label={t('banner.dismiss')}>
+                            <X size={16} aria-hidden="true" />
+                        </button>
+                    </div>
+                ) : null}
+                </Presence>
                 {/* Leaving the crashed area, or New chat again, clears the crash. */}
                 <ErrorBoundary
                     resetKey={showMemoryDashboard ? 'memory' : showUsageDashboard ? 'usage' : (currentSessionId ?? `new-${newChatFocus}`)}
@@ -1157,13 +1426,12 @@ function App() {
                     <Swap keyed={mainPage} className="main-swap">{main}</Swap>
                 </ErrorBoundary>
             </div>
-            <UndoBar />
             {paneApi && <BrowserPane api={paneApi} />}
             {!showMemoryDashboard && !showSchedules && <ArtifactPane />}
 
             {showSchedules && <Suspense fallback={null}><ScheduleManager /></Suspense>}
             {showDocLibrary && <Suspense fallback={null}><DocumentLibrary /></Suspense>}
-            {showFileBrowser && <Suspense fallback={null}><FileBrowser onStartChat={startChatOrHold} /></Suspense>}
+            {showFileBrowser && <Suspense fallback={null}><FileBrowser onStartChat={(prompt, ids) => startChat(prompt, undefined, ids)} /></Suspense>}
             <NotificationPopover show={showNotificationPanel}>
                 <NotificationCenter onClose={() => setShowNotificationPanel(false)} onOpenChat={openChatFromNotification} />
             </NotificationPopover>

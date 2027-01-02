@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 #include "bash_tools.h"
+#include "dev_servers.h"
+#include "task_checks.h"
 #include "text_util.h"
 #include "tool_limits.h"
 
@@ -15,6 +17,8 @@
 #include <iterator>
 #include <map>
 #include <optional>
+#include <regex>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <thread>
@@ -79,16 +83,15 @@ ToolInfo BashTools::bashExecute(std::shared_ptr<ShellSession> session) {
         "commands; the current directory is returned as cwd, and a note says "
         "when it is not the task folder. On Windows without a POSIX shell, "
         "commands run as a cmd.exe script, so write a for-loop variable as %%i "
-        "rather than %i. Very long output keeps its start and its end, with a "
-        "line between them saying how much was left out. A command gets " +
-        std::to_string(DEFAULT_TIMEOUT_MS / 1000) +
-        " seconds unless timeout_ms asks for more, as a long build or test run needs. "
+        "rather than %i. A command gets " +
+        std::to_string(detail::kShellTimeoutMs / 1000) +
+        " seconds unless timeout_ms asks for more, for example for a long build. "
         "Set description: what it's for, in plain words.";
     info.parameters = {
         {"command", ToolParamType::STRING, /*required=*/true,
          "The shell command to execute"},
         {"timeout_ms", ToolParamType::INTEGER, /*required=*/false,
-         "Timeout in milliseconds (default: " + std::to_string(DEFAULT_TIMEOUT_MS) + ")"},
+         "Timeout in milliseconds (default: " + std::to_string(detail::kShellTimeoutMs) + ")"},
         {"description", ToolParamType::STRING, /*required=*/false,
          "What this is for, in 3-8 plain words in the user's language "
          "(\"Listing files in src\"). Shown as the step's title; never changes what runs."},
@@ -99,10 +102,8 @@ ToolInfo BashTools::bashExecute(std::shared_ptr<ShellSession> session) {
     };
     info.policy = ToolPolicy::CONFIRM;
     info.grantScope = [](const json& args) {
-        const std::string command = args.value("command", "");
-        const bool posix = !detectShell().empty();
         // No scope means no "always": none is offered, stored, or matched to an earlier one.
-        return approvedOneTimeOnly(command, posix) ? std::string() : shellCommandScope(command, posix);
+        return shellGrantScope(args.value("command", ""), !detectShell().empty());
     };
     info.needsConfirm = [session](const json& args) {
         const ShellSession& shell = session ? *session : defaultSession();
@@ -112,6 +113,8 @@ ToolInfo BashTools::bashExecute(std::shared_ptr<ShellSession> session) {
 }
 
 namespace {
+constexpr char kRetryLonger[] = " If it needs longer, run it again with a larger timeout_ms.";
+
 std::string durationText(int ms) {
     if (ms % 60000 == 0) return std::to_string(ms / 60000) + (ms == 60000 ? " minute" : " minutes");
     if (ms % 1000 == 0) return std::to_string(ms / 1000) + " s";
@@ -149,58 +152,88 @@ constexpr std::uintmax_t kMaxScriptBytes = 1024 * 1024;
 class ShellChanges {
 public:
     // Throws FileChangeError when a copy can't be saved: the command must not run.
-    ShellChanges(ShellSession& session, const std::string& command) : command_(command) {
+    ShellChanges(ShellSession& session, const std::string& command) : session_(session), command_(command) {
         const bool posix = !BashTools::detectShell().empty();
         if (!FileChangeScope::current() || isReadOnlyShellCommand(command, posix, session.cwd()) ||
             classifyGhCommand(command, posix).access == GhAccess::Read) {
             return;
         }
         recording_ = true;
+        ranIn_.insert(session.cwd());
         if (!posix) {
-            noteUntrackedWork("shell", command);
+            complete_ = false;
+            watchOutputs();
             return;
         }
-        const ShellJudgement judged = judgeShellCommand(command, session.cwd(), session.environment(), nullptr);
+        std::vector<ShellScriptInvocation> scripts;
+        const auto judged = judgeShellCommandWithScripts(command, session.cwd(), session.environment(), nullptr, &scripts);
         complete_ = judged.writes.complete;
-        std::map<std::string, int> landings;
-        for (const auto& [dest, names] : judged.writes.into) {
-            std::error_code ec;
-            const std::string folder = hostPath(dest);
-            if (folder.empty() || !fs::is_directory(fs::u8path(folder), ec)) continue;
-            // An empty name puts a folder's contents straight in: then all of `dest` counts.
-            if (std::find(names.begin(), names.end(), "") != names.end()) continue;
-            ++landings[dest];
-            for (const auto& name : names) before(folder + "/" + name);
-        }
-        for (const auto& path : judged.writes.paths) {
-            const auto landing = landings.find(path);
-            if (landing != landings.end() && landing->second-- > 0) continue;
-            before(hostPath(path));
-        }
-        for (const auto& path : judged.writes.made) {
-            const std::string host = hostPath(path);
-            std::error_code ec;
-            if (!host.empty() && !fs::is_directory(fs::u8path(host), ec)) before(host);
-        }
-        if (complete_) return;
-        noteUntrackedWork("shell", command);
+        plan(judged.writes, false);
         // Inline code (python -c, a heredoc) counts; a plain `cd "C:/project"` must not copy the project.
         const bool inlineCode = command.find(" -c") != std::string::npos || command.find("<<") != std::string::npos;
         std::string source = inlineCode ? command : "";
-        for (const auto& [language, script] : judged.scripts) {
-            const fs::path file = fs::u8path(session.cwd()) / fs::u8path(hostPath(script));
+        for (const auto& [language, script, cwd] : scripts) {
+            ranIn_.insert(cwd);
+            if (language == "black") {
+                const auto path = hostPath(script);
+                if (!path.empty()) {
+                    std::error_code ec;
+                    const bool directory = fs::is_directory(fs::u8path(path), ec);
+                    FileChangeScope::current()->checkShellTarget(path, directory, candidates_, true);
+                    formatters_.insert(hostPath(cwd));
+                }
+                continue;
+            }
+            const fs::path file = fs::u8path(hostPath(script));
             std::error_code ec;
             if (!fs::is_regular_file(file, ec) || fs::file_size(file, ec) > kMaxScriptBytes || ec) continue;
             std::ifstream in(file, std::ios::binary);
-            source += "\n" + std::string(std::istreambuf_iterator<char>(in), {});
+            const std::string body(std::istreambuf_iterator<char>(in), {});
+            source += "\n" + body;
+            // Keep the command marked incomplete. Refresh only writes
+            // attributable to this script, never all files open in the turn.
+            if (language == "python" || (language == "file" && file.extension() == ".py"))
+                pythonWrites(body, cwd);
+            if (language == "sh" || (language == "file" && file.extension() == ".sh")) {
+                const auto inner = judgeShellCommand(body, cwd, session.environment(), nullptr);
+                plan(inner.writes, true);
+            }
         }
+        // No snapshots until every explicit target has passed its conflict
+        // check. An aborted compound command must not claim later user edits.
+        auto targets = priorWrites_;
+        targets.insert(candidates_.begin(), candidates_.end());
+        reviews_ = FileChangeScope::current()->prepareShell(targets);
+        FileChangeScope::current()->captureShellFiles(files_, "bash_execute", priorWrites_, true);
+        for (const auto& folder : folders_) watch(folder);
+        if (complete_) return;
         for (const auto& folder : foldersNamedIn(source)) watch(folder);
+        watchOutputs();
     }
 
     // Records what the command made. Returns what to tell the model when that failed.
-    std::string after() {
+    std::string after(const ProcessResult& result) {
         if (!recording_) return "";
         try {
+            // Black can skip files in a directory (exclusions, ignored
+            // files, unchanged files). Only adopt results that it reported.
+            if (!formatters_.empty()) {
+                std::istringstream lines(result.stderrText());
+                for (std::string line; std::getline(lines, line);) {
+                    if (line.rfind("reformatted ", 0) != 0) continue;
+                    if (line.back() == '\r') line.pop_back();
+                    auto path = fs::u8path(line.substr(12));
+                    if (path.is_relative()) {
+                        // A compound command can run Black in two folders
+                        // containing the same name. Do not guess which one.
+                        if (formatters_.size() != 1 || formatters_.begin()->empty()) continue;
+                        path = fs::u8path(*formatters_.begin()) / path;
+                    }
+                    const auto key = TurnRecorder::fileKey(path.u8string());
+                    if (candidates_.count(key)) priorWrites_.insert(key);
+                }
+            }
+            FileChangeScope::current()->reconcileShellChanges(priorWrites_, reviews_);
             for (const auto& watched : watches_) noteFolderChanges(watched);
             for (const auto& [path, missing] : absent_) {
                 std::error_code ec;
@@ -212,7 +245,11 @@ public:
                     complete_ = false;
                 }
             }
-            if (!complete_) noteUntrackedWork("shell", command_);
+            if (!complete_) {
+                noteUntrackedWork("shell", command_);
+                ranIn_.insert(session_.cwd());
+                FileChangeScope::current()->noteUntrackedOutputs("shell", command_, before_, outputs());
+            }
             return "";
         } catch (const std::exception& e) {
             return std::string("Undo may not cover what this command changed: ") + e.what();
@@ -241,19 +278,120 @@ private:
 #endif
     }
 
-    void before(const std::string& path) {
+    // Inspect only top-level literal write statements. Unknown Python stays
+    // untracked. A write example in a comment or string is not a destination.
+    void pythonWrites(const std::string& source, const std::string& cwd) {
+        if (source.find("\"\"\"") != std::string::npos || source.find("'''") != std::string::npos) return;
+        static const std::regex write(
+            R"py(^(?:(?:from pathlib import Path|import pathlib);[ \t]*)?)py"
+            R"py((?:(?:pathlib\.)?Path\((['"])([^'"\\]+)\1\)\.write_(?:text|bytes)\()py"
+            R"py(|(?:with[ \t]+)?open\((['"])([^'"\\]+)\3,[ \t]*['"][aw]))py");
+        std::istringstream lines(source);
+        for (std::string line; std::getline(lines, line);) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (line.empty() || line.front() == '#') continue;
+            if (line.size() > 2048) return;
+            std::smatch match;
+            if (!std::regex_search(line, match, write)) {
+                // Do not interpret nested, conditional or unreachable code.
+                if (line == "from pathlib import Path" || line == "import pathlib") continue;
+                return;
+            }
+            const auto literal = match[2].matched ? match[2].str() : match[4].str();
+            const auto file = fs::u8path(hostPath(cwd)) / fs::u8path(literal);
+            if (file.is_absolute()) before(file.u8string(), true);
+            return;
+        }
+    }
+
+    // A script is opaque, but its named destinations need the same conflict
+    // checks as the command line. Do not snapshot unrelated script inputs.
+    void plan(const ShellWrites& writes, bool priorOnly) {
+        std::map<std::string, int> landings;
+        for (const auto& [dest, names] : writes.into) {
+            std::error_code ec;
+            const std::string folder = hostPath(dest);
+            if (folder.empty() || !fs::is_directory(fs::u8path(folder), ec)) continue;
+            // An empty name puts a folder's contents straight in: then all of `dest` counts.
+            if (std::find(names.begin(), names.end(), "") != names.end()) continue;
+            ++landings[dest];
+            for (const auto& name : names) before(folder + "/" + name, priorOnly);
+        }
+        for (const auto& path : writes.paths) {
+            const auto landing = landings.find(path);
+            if (landing != landings.end() && landing->second-- > 0) continue;
+            before(hostPath(path), priorOnly);
+        }
+        for (const auto& path : writes.made) {
+            const std::string host = hostPath(path);
+            std::error_code ec;
+            if (!host.empty() && !fs::is_directory(fs::u8path(host), ec)) before(host, priorOnly);
+        }
+    }
+
+    void before(const std::string& path, bool priorOnly) {
         if (path.empty()) return;
         std::error_code ec;
         const fs::path target = fs::u8path(path);
         if (isFileLink(path)) complete_ = false;  // the link itself isn't brought back
-        if (fs::is_directory(target, ec)) {
-            watch(path);
+        const bool directory = fs::is_directory(target, ec);
+        // Keep earlier writes intact until the command actually runs. A
+        // second target can still block the whole command during preflight.
+        const bool saved = FileChangeScope::current()->checkShellTarget(path, directory, priorWrites_);
+        if (priorOnly) return;
+        if (directory) {
+            folders_.push_back(path);
+        } else if (saved) {
+            return;
         } else if (fs::is_regular_file(target, ec)) {
             if (fs::file_size(target, ec) > kMaxShellCopyBytes || ec) complete_ = false;
-            else beforeFileChange(path, "bash_execute");
+            else files_.push_back(path);
         } else if (!fs::exists(target, ec)) {
             absent_.emplace_back(path, missingParents(path));
         }
+    }
+
+    // With a leading literal cd, cmd.exe only reports the destination when the
+    // command has finished. Take its baseline now, but only list where it ran.
+    std::string firstDestination() {
+        const auto first = detail::trim(command_);
+        if (first.size() < 4 || detail::lowerAscii(first.substr(0, 2)) != "cd" ||
+            (first[2] != ' ' && first[2] != '\t')) return "";
+        auto path = detail::trim(first.substr(3));
+        if (path.rfind("-- ", 0) == 0 || detail::lowerAscii(path.substr(0, 3)) == "/d ")
+            path = detail::trim(path.substr(3));
+        if (!path.empty() && (path.front() == '"' || path.front() == '\'')) {
+            const auto end = path.find(path.front(), 1);
+            if (end == std::string::npos) return "";
+            path = path.substr(1, end - 1);
+        } else {
+            path = detail::trim(path.substr(0, path.find_first_of(";&|\r\n")));
+        }
+        if (path.empty()) return "";
+        const auto dest = fs::u8path(hostPath(path));
+        if (dest.empty() || dest.is_absolute()) return dest.u8string();
+        const auto base = hostPath(session_.cwd());
+        return base.empty() ? "" : (fs::u8path(base) / dest).u8string();
+    }
+
+    TurnRecorder::OutputStamps outputs(const std::string& extra = "") {
+        std::vector<std::string> folders;
+        for (const auto& cwd : ranIn_) {
+            if (auto folder = hostPath(cwd); !folder.empty()) folders.push_back(std::move(folder));
+        }
+        if (!extra.empty() && std::find(folders.begin(), folders.end(), extra) == folders.end())
+            folders.push_back(extra);
+        return TurnRecorder::recentOutputs(folders, start_);
+    }
+
+    void watchOutputs() {
+        noteUntrackedWork("shell", command_);
+        // Both cmd.exe and Bash can leave the only chart here. Only GAIA's private
+        // folder gets a snapshot. Other working folders contribute metadata alone.
+        const std::string own = FileChangeScope::current()->ownFolder();
+        std::error_code ec;
+        if (!own.empty() && fs::is_directory(fs::u8path(own), ec)) watch(own);
+        before_ = outputs(firstDestination());
     }
 
     void watch(const std::string& folder) {
@@ -263,15 +401,34 @@ private:
         if (watched) watches_.push_back(std::move(*watched));
     }
 
+    ShellSession& session_;
     const std::string command_;
+    // File systems stamp a write from a clock that can lag this one by a few milliseconds.
+    const fs::file_time_type start_ = fs::file_time_type::clock::now() - std::chrono::milliseconds(20);
+    std::set<std::string> ranIn_;  // folders a file saved by its bare name lands in
     bool recording_ = false;
     bool complete_ = true;
     FolderWatchLimits left_;
+    std::vector<std::string> files_, folders_;
+    std::set<std::string> priorWrites_, candidates_, formatters_;
+    TurnRecorder::ShellReviews reviews_;
+    TurnRecorder::OutputStamps before_;
     std::vector<FolderWatch> watches_;
     std::vector<std::pair<std::string, std::vector<std::string>>> absent_;
 };
 
 }  // namespace
+
+void BashTools::noteUnfinishedSuite(json& result) {
+    std::string note = result.value("note", "");
+    const auto retry = note.find(kRetryLonger);
+    if (retry != std::string::npos) note.erase(retry, sizeof(kRetryLonger) - 1);
+    if (!note.empty()) note += " ";
+    if (result.value("pytest_failures_observed", false)) note += "Check the failures shown before the timeout. ";
+    result["note"] = note + "Do not retry the broad test run. Use the focused tests that already passed, "
+                            "run any missing tests for the change, and say the full suite did not finish "
+                            "if the requested answer format permits.";
+}
 
 json BashTools::doBashExecute(ShellSession& session, const json& args) {
     std::string command = args.value("command", "");
@@ -279,11 +436,12 @@ json BashTools::doBashExecute(ShellSession& session, const json& args) {
         return {{"error", "command parameter is required"}};
     }
 
-    int timeoutMs = args.value("timeout_ms", DEFAULT_TIMEOUT_MS);
+    int timeoutMs = args.value("timeout_ms", detail::kShellTimeoutMs);
     if (timeoutMs <= 0) {
-        timeoutMs = DEFAULT_TIMEOUT_MS;
+        timeoutMs = detail::kShellTimeoutMs;
     }
 
+    const std::string startedIn = session.cwd();
     std::optional<ShellChanges> changes;
     try {
         changes.emplace(session, command);
@@ -292,7 +450,7 @@ json BashTools::doBashExecute(ShellSession& session, const json& args) {
     }
     const ProcessResult result =
         session.run(command, timeoutMs, detail::kCommandOutputHeadBytes, detail::kCommandOutputTailBytes);
-    const std::string notRecorded = changes->after();
+    const std::string notRecorded = changes->after(result);
 
     json out = {
         {"stdout", result.stdoutText()},
@@ -309,8 +467,50 @@ json BashTools::doBashExecute(ShellSession& session, const json& args) {
     }
     std::string note;
     if (result.timedOut) {
-        note = "The command was stopped at its time limit of " + durationText(timeoutMs) +
-               ". If it needs longer, run it again with a larger timeout_ms.";
+        note = "The command was stopped at its time limit of " + durationText(timeoutMs) + ".";
+        const bool posix = !detectShell().empty();
+        if (!result.cancelled) {
+            // A command may time out before reaching its server step. A test may have already stopped its server.
+            auto server = serverInCommand(command, startedIn, posix);
+            if (server.background) server = {};  // the line did not wait for it
+            const auto item = result.outputCut() ? std::nullopt : task_checks::pendingPytestItem(command, result.stdoutText());
+            if (item) {
+                note += " The last test shown by pytest without a result was `" + *item +
+                        "`. This alone does not prove the cause.";
+            } else if (server || (!result.outputCut() &&
+                                  (announcesServer(result.stdoutText()) || announcesServer(result.stderrText())))) {
+                out["possible_server"] = true;
+                note += server ? " The command includes " + server.what + "." : " Its output mentions a local server.";
+                note += " If it was waiting for a server to exit, a longer timeout_ms won't help. " +
+                        backgroundServerHint(server, posix) +
+                        " For work that should finish, check which step was running and its progress before allowing more time.";
+            } else if (!result.outputCut()) {
+                note += kRetryLonger;
+            }
+        }
+    }
+    if (result.exitCode == 0 && !result.cancelled && !result.timedOut &&
+        command.find("unittest") != std::string::npos &&
+        (result.stderrText().find("Ran 0 tests in ") != std::string::npos ||
+         result.stdoutText().find("Ran 0 tests in ") != std::string::npos)) {
+        note = "No tests ran. Check the documented runner. unittest discovery skips standalone test functions. "
+               "For those, run python -m pytest -q from the project root before changing the tests.";
+    }
+    // Test discovery may fail before any assertion runs. Preserve the failure and suggest
+    // checking how the tests were launched before the model rewrites working imports.
+    if (result.exitCode != 0 && !result.cancelled && !result.timedOut && !out.contains("expected_exit")) {
+        const auto testImportError = [](const std::string& text) {
+            return text.find("ModuleNotFoundError: No module named") != std::string::npos &&
+                   (text.find("ERROR collecting ") != std::string::npos ||
+                    text.find("Failed to import test module") != std::string::npos ||
+                    (text.find("File \"") != std::string::npos && text.find("test_") != std::string::npos));
+        };
+        if (testImportError(out["stdout"].get_ref<const std::string&>()) ||
+            testImportError(out["stderr"].get_ref<const std::string&>())) {
+            note = "Test imports failed. Check the project's documented runner, working folder and environment "
+                   "before editing imports. For pytest projects, python -m pytest from the project root puts the "
+                   "current directory on the import path. Check missing dependencies if that still fails.";
+        }
     }
     if (!sameFolder(session.cwd(), session.startCwd())) {
         note += std::string(note.empty() ? "" : " ") + "The shell is now in " + session.cwd() +
@@ -439,7 +639,7 @@ ToolInfo BashTools::getShellState(std::shared_ptr<ShellSession> session) {
     ToolInfo info;
     info.name = "get_shell_state";
     info.description =
-        "Read the shell session's state: its current working directory and starting directory. "
+        "Read the shell session's state: its current working folder and the folder it started in. "
         "Runs no command and reports no environment variables. Shell commands share one session, "
         "so a 'cd' from an earlier command stays in effect.";
     info.parameters = {};

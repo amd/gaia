@@ -39,13 +39,17 @@ export function BrowserPane({ api }: { api: GaiaBrowserPaneAPI }) {
     const chat = useChatStore((s) => s.currentSessionId);
     const open = useBrowserPaneOpen();
     const pane = useBrowserPaneStore((s) => s.pane);
+    const opening = usePickedElementsStore((s) => s.opening);
+    const pending = useChatStore((s) => !!s.pendingPrompt?.browser && s.pendingPrompt.sessionId === s.currentSessionId);
+    const pickingPaused = opening || pending;
 
     useEffect(() => connectBrowserPane(api), [api]);
 
     // Main shows this chat's tabs, and only this chat's agent may use the pane.
     useEffect(() => {
-        api.setView(chat, open);
-    }, [api, chat, open]);
+        if (pickingPaused) api.setView(chat, open, true);
+        else api.setView(chat, open);
+    }, [api, chat, open, pickingPaused]);
     useEffect(() => () => api.setView(useChatStore.getState().currentSessionId, false), [api]);
 
     useEffect(() => api.onPicked((event) => usePickedElementsStore.getState().applyPick(event)), [api]);
@@ -77,13 +81,17 @@ export function BrowserPane({ api }: { api: GaiaBrowserPaneAPI }) {
     // Main's state lags a chat switch by one push; until it names this chat, show nothing.
     const active = pane && pane.chat === chat ? pane.tabs.find((t) => t.id === pane.activeTabId) : undefined;
     if (!open || !pane || !active) return null;
-    return <OpenPane api={api} pane={pane} active={active} />;
+    return <OpenPane api={api} pane={pane} active={active} pickingPaused={pickingPaused} />;
 }
 
-function OpenPane({ api, pane, active }: { api: GaiaBrowserPaneAPI; pane: PaneState; active: TabState }) {
+function OpenPane({ api, pane, active, pickingPaused }: {
+    api: GaiaBrowserPaneAPI; pane: PaneState; active: TabState; pickingPaused: boolean;
+}) {
     const width = useBrowserPaneStore((s) => s.width);
     const setWidth = useBrowserPaneStore((s) => s.setWidth);
     const setOpen = useBrowserPaneStore((s) => s.setOpen);
+    const turnRunning = useChatStore((s) => pane.chat !== null
+        && (s.runningSessionIds.includes(pane.chat) || (s.isStreaming && s.currentSessionId === pane.chat)));
     const overlayOpen = useAppOverlayOpen();
     const viewportRef = useRef<HTMLDivElement>(null);
     const addressRef = useRef<HTMLInputElement>(null);
@@ -210,6 +218,7 @@ function OpenPane({ api, pane, active }: { api: GaiaBrowserPaneAPI; pane: PaneSt
                 {...resize.separatorProps}
             />
             <BrowserToolbar
+                pickingPaused={pickingPaused}
                 pane={pane}
                 api={api}
                 onClosePane={() => setOpen(false)}
@@ -217,7 +226,7 @@ function OpenPane({ api, pane, active }: { api: GaiaBrowserPaneAPI; pane: PaneSt
                 onOpenChromeImport={chromeImportSupported ? () => openChromeImport(false) : undefined}
                 importSupported={chromeImportSupported}
             />
-            {pane.picking ? <PickStrip api={api} /> : <AgentStrip tab={active} api={api} />}
+            {pane.picking ? <PickStrip api={api} /> : <AgentStrip tab={active} api={api} turnRunning={turnRunning} />}
             {active.dialog && <PageDialogBar tab={active} api={api} />}
             {active.notice && (
                 <NoticeBar

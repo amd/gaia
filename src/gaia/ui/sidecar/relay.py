@@ -39,17 +39,19 @@ from __future__ import annotations
 import re
 import time
 import uuid
-from typing import Any, Callable, ContextManager, Dict, List, Optional
+from typing import Any, Callable, ContextManager, Dict, List, Optional, TypeGuard
 
-from gaia.agents.base.call_risk import RISK_NOTE_ARG, SCRIPT_ARG
+from gaia.agents.base.call_risk import NEW_FILES_ARG, RISK_NOTE_ARG, SCRIPT_ARG
 from gaia.agents.base.live_output import COMMAND_OUTPUT_PHASE
 from gaia.agents.base.tool_grants import (
     PATH_ACCESS_PROMPT_TOOL,
     PROJECT_TRUST_PROMPT_TOOL,
     SITE_ARG,
+    is_mcp_tool_name,
 )
 from gaia.agents.base.tools import reasoning_progress_message
 from gaia.agents.tools.app_help import APP_HELP_CARD_KIND, APP_HELP_TOOL, app_card_in
+from gaia.agents.tools.connect_card import CONNECT_CARD_KIND, chat_connect_card
 from gaia.daemon.sidecars.errors import SidecarError, SidecarHTTPError
 from gaia.logger import get_logger
 from gaia.ui import saved_grants
@@ -57,8 +59,10 @@ from gaia.ui.error_wording import plain_error
 from gaia.ui.event_narration import (
     MEMORY_WRITE_TOOLS,
     derive_narration,
-    forget_result_narration,
     is_private_memory_write,
+    memory_result_narration,
+    private_memory_detail,
+    private_memory_summary,
     sanitize_memory_args,
     sanitize_memory_result,
     step_reason,
@@ -75,6 +79,9 @@ from gaia.ui.sidecar.native_tools import (
     native_prompt_summary,
     native_result_summary,
     normalize_native_result,
+    skill_tool_call,
+    skill_tool_result,
+    unwrap_call_tool,
 )
 from gaia.ui.sidecar.profiles import GAIA_PROFILE, RelayProfile
 from gaia.ui.sse_handler import (
@@ -96,6 +103,12 @@ _DAEMON_RELAY_SOURCE = "daemon_relay"
 #: A turn's cause (``done.failure``) when the agent itself stopped: it
 #: couldn't start, crashed, or its stream ended. Switching agents may help.
 AGENT_FAILED = "agent_failed"
+
+PROVIDER_FAILURES = {
+    404: "provider_model_missing",
+    403: "provider_refused",
+    429: "provider_rate_limited",
+}
 
 #: GAIA's own model server failing to start, in the outage bar's words. The
 #: daemon starts it again on the next message, so that comes first.
@@ -280,8 +293,13 @@ def _is_summary_view(data: Any) -> bool:
     )
 
 
-def _derive_summary(tool: str, data: Any, profile: RelayProfile = GAIA_PROFILE) -> str:
-    """Short, human summary for a ``tool_result`` — never a bare "Done"."""
+def _derive_summary(
+    tool: str, data: Any, profile: RelayProfile = GAIA_PROFILE, preview: str = ""
+) -> str:
+    """Short, human summary for a ``tool_result`` — never a bare status word.
+
+    *preview* is the sidecar's own line, for a result whose fields say nothing readable.
+    """
     if _is_summary_view(data) and data["summary"]:
         # The sidecar already summarized it; re-summarizing names its keys.
         return data["summary"]
@@ -291,9 +309,23 @@ def _derive_summary(tool: str, data: Any, profile: RelayProfile = GAIA_PROFILE) 
         and isinstance(data.get("summary"), str)
         and data["summary"].strip()
     ):
+        if data.get("indexed"):
+            if data.get("search_mode") == "keyword":
+                return data["summary"] + " (word search only)"
+            if data.get("search_mode") == "hybrid":
+                return data["summary"] + " (word and semantic search)"
         return data["summary"]
     if isinstance(data, dict) and data:
-        return _summarize_tool_result(data)
+        words = _summarize_tool_result(data)
+        generic = ("", "Done", "success", "ok")
+        line = preview.strip()
+        # The number of visible matches alone omits private matches.
+        if tool == "recall" and data.get("sensitive_withheld") and line not in generic:
+            return line
+        if words not in generic:
+            return words
+        if line not in generic:
+            return line
     return f"Ran {_tool_label(tool, profile).lower()}"
 
 
@@ -319,6 +351,9 @@ _FRESH_CONSENT_TOOLS = frozenset(
         "share_engineering_context",
         "append_engineering_context",
         "approve_engineering_code",
+        "start_gaia_fix",
+        "open_engineering_app",
+        "revoke_engineering_context",
         "capture_skill",
         PATH_ACCESS_PROMPT_TOOL,
         PROJECT_TRUST_PROMPT_TOOL,
@@ -403,6 +438,59 @@ def _with_relayed_failure_record(
     return f"{content}\n\n{note}" if content else note
 
 
+def _recording_fields(event: Dict[str, Any]) -> Dict[str, Any]:
+    """Only forward the recording card's fields, never the raw transcript."""
+
+    def is_int(value: object) -> TypeGuard[int]:
+        # JSON booleans are distinct from numbers, even though bool subclasses int.
+        return isinstance(value, int) and not isinstance(value, bool)
+
+    if event.get("phase") == "recording":
+        stage, state = event.get("stage"), event.get("state")
+        if (
+            not is_int(stage)
+            or stage not in range(6)
+            or not is_int(state)
+            or state not in range(3)
+        ):
+            raise TypeError("Expected a recording stage and its state")
+        result = {"stage": stage, "state": state}
+        for key in ("percent", "eta_seconds"):
+            if key in event:
+                value = event[key]
+                if not is_int(value) or value < 0 or (key == "percent" and value > 100):
+                    raise TypeError(f"Invalid recording {key}")
+                result[key] = value
+        return result
+    section, sections = event.get("section"), event.get("sections")
+    if not is_int(section) or not is_int(sections) or not 1 <= section <= sections:
+        raise TypeError("Invalid recording section number")
+    items = event.get("items")
+    if not isinstance(items, list):
+        raise TypeError("Expected a list of recording findings")
+    findings = []
+    for item in items:
+        if (
+            not isinstance(item, dict)
+            or not isinstance(item.get("title"), str)
+            or not isinstance(item.get("start"), str)
+            or not isinstance(item.get("seconds"), (float, int))
+            or isinstance(item["seconds"], bool)
+        ):
+            raise TypeError("Expected a recording finding with a title and timestamp")
+        findings.append({key: item[key] for key in ("title", "start", "seconds")})
+    return {
+        "section": section,
+        "sections": sections,
+        "items": findings,
+        **{
+            key: event[key]
+            for key in ("start", "end", "summary")
+            if isinstance(event.get(key), str)
+        },
+    }
+
+
 def _dispatch_one(
     handler: Any,
     event: Dict[str, Any],
@@ -454,24 +542,30 @@ def _dispatch_one(
                 tool == PATH_ACCESS_PROMPT_TOOL and is_chat_only_scope(offered)
             )
             # A re-run of a declined call is allowed once or not at all.
-            grantable_scope = (
-                offered
-                if not fresh_consent
-                and not is_chat_only_scope(offered)
+            grantable = (
+                bool(offered)
+                and not fresh_consent
                 and rerun_question is None
                 and event.get("needs_person") is not True
                 and not _has_risk_note(event)
-                else ""
             )
-            # Covered by an "always allow" the person kept for every chat.
-            if grantable_scope and saved_grants.allows(
-                grant_tool(tool), grantable_scope
+            asked_args = event.get("args")
+            command = asked_args.get("command") if isinstance(asked_args, dict) else ""
+            # Covered by an "always allow" the person kept for every chat: this
+            # scope, or this very command from before its programs had a name.
+            if grantable and any(
+                saved_grants.allows(grant_tool(tool), scope)
+                for scope in (offered, f"{tool}:exact:{str(command or '').strip()}")
+                if not is_chat_only_scope(scope)
             ):
                 if handler.allow_relay_without_asking(confirm_id):
                     return False
             always_scope = (
                 offered
-                if offers_always and not fresh_consent and rerun_question is None
+                if offers_always
+                and not fresh_consent
+                and rerun_question is None
+                and event.get("needs_person") is not True
                 else ""
             )
             # The wider answer beside "new files in <folder>" on the same card.
@@ -479,7 +573,7 @@ def _dispatch_one(
                 str(event.get("changes_scope") or "") if always_scope else ""
             )
             event_args = event.get("args")
-            opens = []
+            opens: List[Any] = []
             if tool == PATH_ACCESS_PROMPT_TOOL and isinstance(event_args, dict):
                 named = event_args.get("paths")
                 opens = named if isinstance(named, list) else [event_args.get("path")]
@@ -520,6 +614,10 @@ def _dispatch_one(
                 sent = str(event["tool_label"])
                 # gaiacpp sends its tool's name as the label.
                 request["tool_label"] = label if sent == tool else sent
+            # Which connector an MCP call reaches, so the card names it.
+            for field in MCP_TOOL_FIELDS:
+                if event.get(field):
+                    request[field] = str(event[field])
             # The whole call: the summary shortens code, and a path prompt is
             # worded from the path's kind. The card reads GAIA's folder, risk note
             # and resolved path from args, as in-process, so prompt_context goes
@@ -527,7 +625,8 @@ def _dispatch_one(
             args = dict(event["args"]) if isinstance(event.get("args"), dict) else {}
             context = event.get("prompt_context")
             if isinstance(context, dict):
-                if context.get("working_directory"):
+                # A connector's tool receives no folder: the card must not suggest one was sent.
+                if context.get("working_directory") and not is_mcp_tool_name(tool):
                     args["working_directory"] = str(context["working_directory"])
                 if context.get("risk_note"):
                     args[RISK_NOTE_ARG] = str(context["risk_note"])
@@ -541,6 +640,9 @@ def _dispatch_one(
                 if isinstance(context.get("shown_args"), dict):
                     args.update(context["shown_args"])
             _, args = as_flagship_call(tool, args)
+            # Only the agent's own finding counts, never one among the arguments.
+            args.pop(NEW_FILES_ARG, None)
+            new_files = context.get("new_files") if isinstance(context, dict) else None
             if args:
                 request["args"] = args
                 if event.get("args_truncated"):
@@ -550,7 +652,7 @@ def _dispatch_one(
             if auto_verdict is not None and "needs_person" not in request:
                 verdict = auto_verdict(
                     shown_tool,
-                    args,
+                    {**args, NEW_FILES_ARG: new_files} if new_files else args,
                     request.get("risk"),
                     truncated=bool(event.get("args_truncated")),
                 )
@@ -600,10 +702,15 @@ def _dispatch_one(
                 str(skipped.get("action", "")),
                 raw_args if isinstance(raw_args, dict) else {},
             )
-            status["message"] = unasked_notice(
-                "full_access", tool, args if isinstance(args, dict) else {}
+            mode = (
+                "workspace_access"
+                if skipped.get("mode") == "workspace_access"
+                else "full_access"
             )
-            status["auto_approved"] = {"action": tool, "mode": "full_access"}
+            status["message"] = unasked_notice(
+                mode, tool, args if isinstance(args, dict) else {}
+            )
+            status["auto_approved"] = {"action": tool, "mode": mode}
         elif unasked:
             # The Python engine sends only the line; the UI marks the call's step from it.
             status["auto_approved"] = {"mode": unasked}
@@ -632,6 +739,8 @@ def _dispatch_one(
         ):
             # gaiacpp words its count its own way; both engines say it the same.
             status["message"] = reasoning_progress_message(words)
+        if event.get("phase") in ("recording", "recording_found"):
+            status.update(_recording_fields(event))
         if event.get("phase") == COMMAND_OUTPUT_PHASE:
             lines = event.get("lines")
             if not isinstance(lines, list) or not all(
@@ -676,9 +785,11 @@ def _dispatch_one(
 
     elif etype == "tool_call":
         sent_tool = str(event.get("tool") or "unknown")
-        tool, args = as_flagship_call(sent_tool, event.get("args") or {})
+        ran_tool, args = unwrap_call_tool(sent_tool, event.get("args") or {})
+        tool, args = as_flagship_call(ran_tool, args)
+        tool, args = skill_tool_call(tool, args)
         # The result carries no arguments, so it is named as its call was.
-        handler.relay_shown_tool = (sent_tool, tool)
+        handler.relay_shown_tool = (sent_tool, ran_tool, tool)
         handler.relay_command = args.get("command") if isinstance(args, dict) else None
         label = _tool_label(tool, profile)
         # The turn summary and the heartbeat read this state, not the events.
@@ -714,6 +825,10 @@ def _dispatch_one(
         elif tool == "run_shell_command":
             # gaiacpp narrates the raw command; GAIA titles it in plain words.
             narration = derived
+        elif ran_tool == "run_skill_tool" and tool != ran_tool:
+            # The tool's name only: the UI swaps this wording for its own label.
+            words = re.split(r"[_\-.\s]+", tool)
+            narration = f"Running {' '.join(filter(None, words)).lower()}"
         else:
             native_label = NATIVE_TOOL_LABELS.get(tool)
             if raw_narration:
@@ -742,7 +857,7 @@ def _dispatch_one(
             start["model_title"] = args_event["model_title"] = True
         handler._emit(start)
         handler._emit(args_event)
-        if tool in profile.mutating_tools or sent_tool in NATIVE_MUTATING_TOOLS:
+        if {tool, ran_tool} & (profile.mutating_tools | NATIVE_MUTATING_TOOLS):
             handler._emit(
                 {
                     "type": "status",
@@ -754,27 +869,36 @@ def _dispatch_one(
         sent_tool = str(event.get("tool") or "unknown")
         called = getattr(handler, "relay_shown_tool", None)
         if isinstance(called, tuple) and called[0] == sent_tool:
-            tool = called[1]
+            _, ran_tool, tool = called
         else:
+            ran_tool = sent_tool
             tool, _ = as_flagship_call(sent_tool, None)
         data = normalize_native_result(event.get("data"))
+        preview = event.get("preview")
+        if not isinstance(preview, str):
+            preview = ""
         was_sensitive = getattr(handler, "relay_sensitive_memory", False)
         handler.relay_sensitive_memory = False
+        private_summary = private_memory_summary(tool, data, was_sensitive)
+        data = sanitize_memory_result(tool, data, was_sensitive)
         if was_sensitive:
-            data = sanitize_memory_result(tool, data)
+            preview = ""  # it can quote the memory
         success = _derive_success(data)
         latency_ms = handler.record_tool_result(data, success)
         out: Dict[str, Any] = {
             "type": "tool_result",
             "tool": tool,
-            "summary": native_result_summary(sent_tool, data)
-            or _derive_summary(tool, data, profile),
+            "summary": private_summary
+            or native_result_summary(ran_tool, data)
+            or _derive_summary(tool, data, profile, preview),
             "success": success,
             "data": data if data is not None else {},
         }
-        finished = forget_result_narration(tool, data)
+        finished = memory_result_narration(tool, data)
         if finished:
             out["narration"] = finished
+        if masked := private_memory_detail(tool, data):
+            out["detail"] = _format_tool_args(tool, masked)
         # The call's time, so its row shows it live and in a reopened chat.
         if latency_ms is not None:
             out["latency_ms"] = latency_ms
@@ -782,7 +906,7 @@ def _dispatch_one(
             out["mcp_output"] = data["mcp_output"]
         # The step's detail and summary are cut short; this is the whole command and output.
         command_output = native_command_output(
-            sent_tool, getattr(handler, "relay_command", None), data
+            ran_tool, getattr(handler, "relay_command", None), data
         )
         if command_output is not None:
             out["command_output"] = command_output
@@ -791,7 +915,16 @@ def _dispatch_one(
         # itself (``media_card``) from the path the payload carries.
         if render and render != "media":
             out["render"] = render
-        # gaiacpp sends app_help's card inside its raw result, as the tool returned it.
+        # gaiacpp sends a card inside its raw result, and the registered name
+        # of the tool in ``ran``: the call may spell it another way.
+        elif (
+            connect := chat_connect_card(
+                event.get("ran"), skill_tool_result(event.get("ran"), data), success
+            )
+        ) is not None:
+            out["summary"] = connect["display_message"]
+            out["render"] = CONNECT_CARD_KIND
+            out["data"] = connect
         elif tool == APP_HELP_TOOL and (app_card := app_card_in(data)):
             app_card = {
                 **app_card,
@@ -862,21 +995,39 @@ def _dispatch_one(
             )
             if failure_text is not None:
                 out["failure"] = failure_text
+            refusal = event.get("provider_error")
             # Set when a reply broke off: the answer is what it had written, so
             # the log and the report take the technical reason, never the text.
-            detail = event.get("failure_detail")
-            detail = detail if isinstance(detail, str) and detail else None
-            if detail:
+            failure_detail = event.get("failure_detail")
+            if not isinstance(failure_detail, str) or not failure_detail:
+                failure_detail = None
+            if failure_detail:
                 logger.warning(
-                    "%s relay: reply cut off mid-answer: %s", profile.agent_id, detail
+                    "%s relay: reply cut off mid-answer: %s",
+                    profile.agent_id,
+                    failure_detail,
                 )
                 # Judged here: the partial answer's own words say nothing about it.
                 out["retryable"] = True
+            elif isinstance(refusal, dict):
+                # A provider can still list a model it no longer serves.
+                status = refusal.get("status_code")
+                model = refusal.get("model")
+                if (
+                    isinstance(status, int)
+                    and status in PROVIDER_FAILURES
+                    and isinstance(model, str)
+                    and model
+                ):
+                    out["failure"] = PROVIDER_FAILURES[status]
+                    out["retryable"] = status == 429
+                    model_id = model  # the model that answered, also for the report
+                    out["provider_model"] = model_id
             # A native sidecar writes no GF-* fault record of its own.
             out["content"] = _with_relayed_failure_record(
                 cleaned,
                 failure_text,
-                detail=detail,
+                detail=failure_detail,
                 model_id=model_id,
                 agent=profile.agent_id,
             )
@@ -912,6 +1063,23 @@ def _dispatch_one(
         if isinstance(route, dict) and isinstance(route.get("model"), str):
             # Contract >= 2.29: a hybrid turn is billed to the model it ran on.
             handler.relayed_route = route
+        # Update the same record as direct Python requests. Replaying an old
+        # chat in a new UI process must never overwrite a later success.
+        if not event.get("cancelled"):
+            from gaia.llm.lemonade_client import (
+                cloud_model_provider,
+                remember_cloud_availability,
+            )
+
+            if (
+                out.get("provider_model")
+                and out.get("failure") == "provider_model_missing"
+            ):
+                remember_cloud_availability(out["provider_model"], ok=False)
+            elif cleaned and not out.get("failed"):
+                answered = route.get("model") if isinstance(route, dict) else model_id
+                if isinstance(answered, str) and cloud_model_provider(answered):
+                    remember_cloud_availability(answered, ok=True)
         performance = event.get("performance")
         problem = None if performance is None else turn_record_problem(performance)
         if performance is not None and problem is None:
@@ -1029,8 +1197,8 @@ def _send_internet_switch(
             ) from exc
         handler.print_warning(
             f"Internet was turned on as this message started, but the "
-            f"{profile.display_name} agent couldn't be told ({exc}), so this "
-            "turn stays offline. It is on from the next message."
+            f"{profile.display_name} agent couldn't be told ({exc}), so "
+            "Internet stays off for this turn. It is on from the next message."
         )
 
 
@@ -1089,6 +1257,7 @@ def relay_query(
     answers_confirmations: bool = False,
     offers_always: bool = False,
     documents: Optional[List[str]] = None,
+    document_status: Optional[List[Dict[str, str]]] = None,
     allowed_paths: Optional[List[str]] = None,
     working_directory: Optional[str] = None,
     memory: Optional[str] = None,
@@ -1103,6 +1272,7 @@ def relay_query(
     vision_unavailable: Optional[str] = None,
     reasoning_effort: Optional[str] = None,
     ctx_size: Optional[int] = None,
+    browser_pane_file: Optional[str] = None,
     on_followup_taken: Optional[Callable[[str], None]] = None,
     reply_style: Optional[str] = None,
 ) -> None:
@@ -1115,6 +1285,9 @@ def relay_query(
     *allowed_paths* — the chat's file scope, for a sidecar the caller has
     established takes it (``profiles.scope_supported``); ``None`` leaves the
     sidecar on its own default.
+
+    *browser_pane_file* — where this window's browser pane says how to reach it,
+    for a sidecar that lists ``capabilities.browser_pane_file``.
 
     *working_directory* — the chat workspace for relative file paths; sent only
     when the sidecar contract advertises support.
@@ -1211,17 +1384,13 @@ def relay_query(
         from gaia.ui import session_environment
 
         approved_before = session_environment.begin_turn(session_id)
-    # can_answer_questions=True (#2595): this relay DOES render needs_input
-    # and POST the answer back via POST /api/chat/user-input ->
-    # SidecarProxy.respond_query. Omitting it defaults to the sidecar's
-    # safe False (see query_routes.QueryRequest.can_answer_questions), which
-    # makes ask() refuse every question with "use the Agent UI" -- even
-    # though the Agent UI is the caller asking.
+    # Only foreground chats can answer a needs_input card. A scheduled turn
+    # must not park the model waiting for somebody to open the chat.
     body: Dict[str, Any] = {
         "query": query,
         "run_id": rid,
         "context": context,
-        "can_answer_questions": True,
+        "can_answer_questions": getattr(handler, "background_mode", False) is not True,
     }
     if model_id:
         body["model"] = model_id
@@ -1235,6 +1404,8 @@ def relay_query(
         body["session_id"] = session_id
     if documents is not None:
         body["documents"] = list(documents)
+    if document_status:
+        body["document_status"] = document_status
     if allowed_paths is not None:
         body["allowed_paths"] = list(allowed_paths)
     if working_directory is not None:
@@ -1251,6 +1422,8 @@ def relay_query(
         body["changes_turn_id"] = changes_turn_id
     if surface is not None:
         body["surface"] = surface
+    if browser_pane_file:
+        body["browser_pane_file"] = browser_pane_file
     if reply_style is not None:
         body["reply_style"] = reply_style
     if turns is not None:

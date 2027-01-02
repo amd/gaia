@@ -5,11 +5,12 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { RunModeChip } from '../RunModeChip';
+import { MessageBubble } from '../MessageBubble';
 import { useModelStore } from '../../stores/modelStore';
 import { useChatStore } from '../../stores/chatStore';
 import * as api from '../../services/api';
 import * as providersApi from '../../services/providersApi';
-import type { ActiveModel, ProviderInfo, ProviderModel, Session } from '../../types';
+import type { ActiveModel, Message, ProviderInfo, ProviderModel, Session } from '../../types';
 
 import { openModeMenu, runModesView } from '../../test/runModes';
 import { ApiError } from '../../services/apiErrors';
@@ -63,6 +64,50 @@ beforeEach(() => {
     mockedApi.getRunModes.mockResolvedValue(runModesView('local'));
 });
 
+it.each([true, false])('uses current provider availability after opening an old failed chat (missing: %s)', async (missing) => {
+    const modelId = 'fireworks.accounts/fireworks/models/kimi-k2';
+    const failure: Message = {
+        id: 10, role: 'assistant', session_id: SESSION.id, created_at: '', rag_sources: null,
+        failed: true, failure: 'provider_model_missing',
+        content: "Fireworks AI doesn't offer accounts/fireworks/models/kimi-k2 any more.",
+        stats: { model: modelId, input_tokens: 0, output_tokens: 0, time_to_first_token: 0 },
+    };
+    // A different chat may have received a successful answer before the app restarted.
+    mockedApi.listProviderModels.mockImplementation(async (id) => ({
+        provider: id,
+        models: id === 'local' ? [model('Gemma-4-E4B-it-GGUF')] : [
+            model(modelId, { rank: 1, provider_missing: missing }),
+            model('fireworks.accounts/fireworks/models/kimi-other'),
+        ],
+    }));
+    const { setMessages } = useChatStore.getState();
+    setMessages([failure]);
+    onTestFinished(() => setMessages([]));
+    render(<><MessageBubble message={failure} /><RunModeChip /></>);
+    fireEvent.click(screen.getByRole('button', { name: 'Choose another model' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Choose where GAIA runs' });
+    fireEvent.change(await within(dialog).findByRole('searchbox'), { target: { value: 'kimi' } });
+    const item = await within(dialog).findByRole('option', { name: /kimi-k2/ });
+    expect(item).toBeEnabled();
+    if (missing) expect(item).toHaveTextContent('Unavailable');
+    else expect(item).not.toHaveTextContent('Unavailable');
+    expect(within(dialog).getByRole('option', { name: /kimi-other/ })).not.toHaveTextContent('Unavailable');
+    expect(useChatStore.getState().settingsSection).toBeNull();
+});
+
+it('opens the picker from a missing custom model before the provider ran', async () => {
+    const failed: Message = {
+        id: 10, role: 'assistant', session_id: SESSION.id, created_at: '', rag_sources: null,
+        failed: true, failure: 'model_unavailable', content: 'Fireworks AI no longer offers nope. Pick another model.',
+    };
+    render(<><MessageBubble message={failed} /><RunModeChip /></>);
+    expect(screen.getByText("This model isn't available")).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Choose a model' }));
+    expect(await screen.findByRole('dialog', { name: 'Choose where GAIA runs' })).toBeVisible();
+    expect(useChatStore.getState().settingsSection).toBeNull();
+    expect(mockedApi.updateSettings).not.toHaveBeenCalled();
+});
+
 async function openPicker() {
     return openModeMenu();
 }
@@ -88,10 +133,42 @@ describe('RunModeChip', () => {
         expect(chip.getAttribute('title')).toBe('Gemma-4-E4B-it-GGUF · Runs on this PC');
     });
 
-    it('has a customize button that opens Settings on Model provider', () => {
+    it.each([
+        ['Customize run modes', 'model'],
+        ['Features', 'features'],
+        ['Keyboard shortcuts', 'general'],
+        ['Model server and logs', 'advanced'],
+    ])('opens %s from Advanced and returns focus to the trigger', (name, section) => {
         render(<RunModeChip />);
-        fireEvent.click(screen.getByRole('button', { name: 'Customize run modes' }));
-        expect(useChatStore.getState().settingsSection).toBe('model');
+        const trigger = screen.getByRole('button', { name: 'Advanced' });
+        fireEvent.click(trigger);
+        fireEvent.click(screen.getByRole('button', { name }));
+        expect(useChatStore.getState().settingsSection).toBe(section);
+        if (section === 'general') expect(useChatStore.getState().settingsJump?.target).toContain('shortcuts');
+        if (section === 'model') expect(useChatStore.getState().settingsJump?.target).toContain('run-mode');
+        expect(trigger).toHaveFocus();
+        expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    });
+
+    it('moves through Advanced from the keyboard without changing a setting', () => {
+        render(<RunModeChip />);
+        const trigger = screen.getByRole('button', { name: 'Advanced' });
+        fireEvent.click(trigger);
+        const first = screen.getByRole('button', { name: 'Customize run modes' });
+        const last = screen.getByRole('button', { name: 'Model server and logs' });
+        expect(first).toHaveFocus();
+        fireEvent.keyDown(first, { key: 'End' });
+        expect(last).toHaveFocus();
+        fireEvent.keyDown(last, { key: 'ArrowUp' });
+        const shortcuts = screen.getByRole('button', { name: 'Keyboard shortcuts' });
+        expect(shortcuts).toHaveFocus();
+        fireEvent.keyDown(shortcuts, { key: 'ArrowDown' });
+        expect(last).toHaveFocus();
+        fireEvent.keyDown(last, { key: 'Home' });
+        expect(first).toHaveFocus();
+        fireEvent.keyDown(first, { key: 'Escape' });
+        expect(trigger).toHaveFocus();
+        expect(trigger).toHaveAttribute('aria-expanded', 'false');
     });
 
     it('does not claim Local when the backend cannot tell where chat runs', () => {

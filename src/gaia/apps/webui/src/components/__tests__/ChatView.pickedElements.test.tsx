@@ -89,6 +89,26 @@ describe('ChatView with picked elements', () => {
         await waitFor(() => expect(document.querySelector('.element-chips.is-sent [data-ref="p1"]')).toBeTruthy());
     });
 
+    it('keeps the page selection in the box until an earlier failed message is resolved', async () => {
+        useChatStore.setState({
+            messageQueues: { [SESSION.id]: [{ id: 1, state: 'failed', text: 'Earlier message', error: 'offline', at: 1 }] },
+        });
+        render(<ChatView sessionId={SESSION.id} />);
+        await pickSaveButton();
+        const box = screen.getByLabelText('Message');
+        fireEvent.change(box, { target: { value: 'Check this button' } });
+        fireEvent.keyDown(box, { key: 'Enter' });
+        expect(await screen.findByText('Finish or remove earlier messages, then send this page request.')).toBeVisible();
+        expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+        expect(box).toHaveValue('Check this button');
+        expect(useChatStore.getState().messageQueues[SESSION.id]).toHaveLength(1);
+        expect(usePickedElementsStore.getState().chips).toHaveLength(1);
+        act(() => useChatStore.getState().updateQueue(SESSION.id, () => []));
+        fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+        await waitFor(() => expect(mockedApi.sendMessageStream).toHaveBeenCalledOnce());
+        expect((mockedApi.sendMessageStream.mock.calls[0][2] as api.SendExtras).pageElements).toEqual([wireSaveButton]);
+    });
+
     it('a message without picks sends no page_elements', async () => {
         render(<ChatView sessionId={SESSION.id} />);
         fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'hello' } });

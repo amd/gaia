@@ -257,6 +257,55 @@ class TestKnowledgeCRUD:
         resp = client.delete("/api/memory/knowledge/no-such-id")
         assert resp.status_code == 404
 
+    @pytest.mark.parametrize(
+        "fact,note,other",
+        [
+            ("My cat is named Pickle", "I have a cat called Pickle", "I love pickles"),
+            ("I live in Calgary", "I'm based in Calgary, Alberta", "Flew to Calgary"),
+        ],
+    )
+    def test_review_a_rewording_then_undo(self, client, test_store, fact, note, other):
+        first = _create_knowledge(client, fact)["knowledge_id"]
+        second = _create_knowledge(client, note, category="note")["knowledge_id"]
+        keep = _create_knowledge(client, other, category="note")["knowledge_id"]
+        result = client.delete(f"/api/memory/knowledge/{first}").json()
+        assert "knowledge_ids" not in result
+        (offer,) = result["suggestions"]
+        assert offer["id"] == second and offer["content"] == note
+        assert test_store.get_item(second) and test_store.get_item(keep)
+        response = client.delete(
+            f"/api/memory/knowledge/{second}/suggestion",
+            params={"revision": offer["revision"]},
+        )
+        assert response.status_code == 200
+        assert test_store.get_item(first) is None
+        assert test_store.get_item(second) is None
+        assert test_store.get_item(keep)
+        assert set(test_store.get_forgotten()) == {fact, note}
+
+        _create_knowledge(client, fact)
+        (copy,) = response.json()["copies"]
+        assert copy["content"] == note and copy["category"] == "note"
+        _create_knowledge(client, **copy)
+        assert test_store.get_forgotten() == []
+
+    @pytest.mark.parametrize(
+        "edit", [{"content": "I work in Calgary"}, {"sensitive": True}]
+    )
+    def test_review_refuses_a_changed_row(self, client, test_store, edit):
+        first = _create_knowledge(client, "I live in Calgary")["knowledge_id"]
+        second = _create_knowledge(client, "I'm based in Calgary", category="note")[
+            "knowledge_id"
+        ]
+        (offer,) = client.delete(f"/api/memory/knowledge/{first}").json()["suggestions"]
+        path = f"/api/memory/knowledge/{second}/suggestion"
+        assert client.delete(path).status_code == 422
+        assert test_store.update(second, **edit)
+        resp = client.delete(path, params={"revision": offer["revision"]})
+        assert resp.status_code == 409
+        assert "Calgary" not in resp.text
+        assert test_store.get_item(second)
+
     def test_delete_of_the_visible_copy_takes_the_sensitive_one(
         self, client, test_store
     ):
@@ -1882,6 +1931,55 @@ class TestClearAllMemory:
         assert "knowledge" in data
         assert "tool_history" in data
         assert "conversations" in data
+
+    def test_clear_all_requires_the_confirmed_count(self, client, test_store):
+        """A running chat can save even a hidden entry while the dialog is open."""
+        test_store.store(category="fact", content="Lives in Boston")
+        test_store.store_turn("chat", "user", "A turn to keep until confirmed")
+        test_store.log_tool_call("chat", "read_file", {}, "ok", True)
+        before = test_store.erase_count()
+        count = client.get("/api/memory/stats").json()["knowledge"]["total"]
+        assert count == 1
+        chat = MemoryStore(db_path=test_store._db_path)
+        try:
+            chat.store(category="fact", content="Prefers mint tea", sensitive=True)
+        finally:
+            chat.close()
+
+        resp = client.delete(f"/api/memory/all?expected_count={count}")
+        assert resp.status_code == 409
+        detail = resp.json()["detail"]
+        assert detail["status"] == "memory_count_changed"
+        assert detail["current_count"] == 2
+        assert test_store.erase_count() == before
+
+        resp = client.delete("/api/memory/all?expected_count=2")
+        assert resp.status_code == 200
+        assert resp.json() == {"knowledge": 2, "tool_history": 1, "conversations": 1}
+        assert test_store.erase_count() == before + 1
+
+    def test_clear_all_requires_confirmation_when_only_history_remains(
+        self, client, test_store
+    ):
+        test_store.store_turn("chat", "user", "Keep this turn")
+        resp = client.delete("/api/memory/all?expected_count=1")
+        assert resp.status_code == 409
+        assert resp.json()["detail"]["current_count"] == 0
+        resp = client.delete("/api/memory/all?expected_count=0")
+        assert resp.status_code == 200
+        assert resp.json()["conversations"] == 1
+
+    def test_confirming_zero_cannot_erase_a_new_memory(self, client, test_store):
+        test_store.store(category="fact", content="Keep me")
+        resp = client.delete("/api/memory/all?expected_count=0")
+        assert resp.status_code == 409
+        assert resp.json()["detail"]["current_count"] == 1
+        assert client.get("/api/memory/stats").json()["knowledge"]["total"] == 1
+
+    def test_clear_all_rejects_invalid_count(self, client, test_store):
+        test_store.store(category="fact", content="Keep me")
+        assert client.delete("/api/memory/all?expected_count=-1").status_code == 422
+        assert client.get("/api/memory/stats").json()["knowledge"]["total"] == 1
 
     def test_clear_all_says_why_a_scrub_failed(self, client, test_store, mocker):
         """A blocked scrub reaches the UI with its remedy, not just an error type."""

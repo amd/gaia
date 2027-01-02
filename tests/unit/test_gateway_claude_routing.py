@@ -719,6 +719,7 @@ def test_gateway_test_exercises_the_anthropic_route_for_claude(fake_sdk, capsys)
     assert "Anthropic route" in out
     assert "pong" in out
     assert "from cache" in out
+    assert 'gaia -p "Say hello" --model amd.Claude-Opus-5-5' in out
 
 
 def test_gateway_test_reports_a_claude_failure_and_exits(fake_sdk, capsys):

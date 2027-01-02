@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/amd/gaia/tui/internal/gaiahome"
 	"github.com/amd/gaia/tui/internal/gaiainit"
 )
 
@@ -473,8 +474,8 @@ func findInstalledButUnresolvable() installEvidence {
 			}
 		}
 	}
-	if home, err := os.UserHomeDir(); err == nil {
-		configPath := filepath.Join(home, ".gaia", "config.json")
+	if home := gaiahome.Dir(); home != "" {
+		configPath := filepath.Join(home, "config.json")
 		if _, err := os.Stat(configPath); err == nil {
 			return installEvidence{
 				description: fmt.Sprintf("found %s from a previous `gaia init`/`gaia config`", configPath),
@@ -973,14 +974,13 @@ func DevModeApplies(agentID string) (bool, error) {
 	return harness != "gaiacpp", nil
 }
 
-// PythonProgram is the GAIA agent program a daemon sidecar session talks to;
-// the terminal UI runs gaiacpp only as its own child.
-const PythonProgram = "gaiapy"
+// FlagshipProgram is the only engine the TUI requests from the daemon.
+const FlagshipProgram = "gaiacpp"
 
 func ensureRequestBody(agentID string, replace bool) ([]byte, error) {
 	body := map[string]any{}
 	if agentID == "gaia" {
-		body["program"] = PythonProgram
+		body["program"] = FlagshipProgram
 		if replace {
 			body["replace_program"] = true
 		}

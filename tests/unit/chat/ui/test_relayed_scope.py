@@ -18,6 +18,7 @@ from types import SimpleNamespace
 import pytest
 
 import gaia.ui._chat_helpers as chat_helpers
+from gaia.daemon.sidecars.errors import SidecarError
 from gaia.security import ALLOWED_PATHS_ENV, AllowedPathsEnvError, PathValidator
 from gaia.ui import session_environment
 from gaia.ui.database import ChatDatabase
@@ -166,6 +167,9 @@ class _Proxy:
     def __init__(self):
         self.bodies = []
 
+    def capabilities(self):
+        return {}
+
     def init(self):
         return 200, {}
 
@@ -196,6 +200,40 @@ def _dispatch(monkeypatch, version, allowed, folders=None):
     )
     [body] = proxy.bodies
     return body
+
+
+@pytest.mark.parametrize("supports", [True, False])
+def test_held_document_metadata_requires_an_explicit_capability(monkeypatch, supports):
+    proxy = _Proxy()
+    proxy.capabilities = lambda: {"document_status": True} if supports else {}
+    handle = SimpleNamespace(api_version="2.27", proxy=lambda: proxy)
+    monkeypatch.setattr(daemon_client, "acquire_handle", lambda _id: handle)
+    handler = SSEOutputHandler()
+    status = [{"name": "Google annual report.pdf", "state": "cancelled"}]
+    chat_helpers._dispatch_sidecar_query(
+        handler,
+        ChatRequest(session_id="s", message="Summarize this", agent_type="gaia"),
+        [],
+        None,
+        "gaia",
+        documents=[],
+        document_status=status,
+    )
+    [body] = proxy.bodies
+    assert body["query"] == "Summarize this"
+    assert body["context"] == [] and body["documents"] == []
+    if supports:
+        assert body.pop("document_status") == status
+    else:
+        assert "document_status" not in body
+        notices = [
+            e
+            for e in handler.event_queue.queue
+            if e and e.get("phase") == "document_status"
+        ]
+        assert len(notices) == 1 and "cancelled" in notices[0]["message"]
+        assert "Google" not in str(notices)
+    assert "Google" not in str(body)
 
 
 def test_the_relay_sends_the_scope_the_ui_computed(tree, monkeypatch):
@@ -290,3 +328,57 @@ def test_relay_query_puts_the_scope_in_the_body(tmp_path):
 
     assert proxy.bodies[0]["allowed_paths"] == [str(tmp_path)]
     assert Path(proxy.bodies[0]["allowed_paths"][0]).is_absolute()
+
+
+@pytest.mark.parametrize("supports", [True, False])
+def test_the_turn_names_this_windows_browser(monkeypatch, supports):
+    # One agent serves every GAIA window, so its own environment can't say which.
+    monkeypatch.setenv("GAIA_BROWSER_PANE_DISCOVERY", "/tmp/dev app/browser-pane.json")
+    monkeypatch.setattr(
+        _Proxy, "capabilities", lambda _self: {"browser_pane_file": supports}
+    )
+    body = _dispatch(monkeypatch, "2.27", ["/tmp/workspace"])
+    if supports:
+        assert body["browser_pane_file"] == "/tmp/dev app/browser-pane.json"
+    else:
+        assert "browser_pane_file" not in body
+
+
+def test_a_failed_browser_check_says_what_was_asked_and_what_to_do(monkeypatch):
+    def unreachable(_self):
+        raise SidecarError("connection refused")
+
+    monkeypatch.setenv("GAIA_BROWSER_PANE_DISCOVERY", "/tmp/dev app/browser-pane.json")
+    monkeypatch.setattr(_Proxy, "capabilities", unreachable)
+    # The earlier checks read the same endpoint and would stop the turn first.
+    monkeypatch.setattr(
+        chat_helpers, "_relayed_vision_reader", lambda *_a: (None, None)
+    )
+    monkeypatch.setattr(chat_helpers, "_relayed_thinking_level", lambda *_a: None)
+    monkeypatch.setattr(chat_helpers, "_relayed_ctx_size", lambda *_a: None)
+    proxy = _Proxy()
+    handle = SimpleNamespace(api_version="2.27", proxy=lambda: proxy)
+    monkeypatch.setattr(daemon_client, "acquire_handle", lambda _id: handle)
+    events = []
+    handler = SSEOutputHandler()
+    monkeypatch.setattr(handler, "_emit", events.append)
+    chat_helpers._dispatch_sidecar_query(
+        handler,
+        ChatRequest(session_id="s", message="open example.com", agent_type="gaia"),
+        [],
+        None,
+        "gaia",
+    )
+    [error] = [e["content"] for e in events if e["type"] == "agent_error"]
+    assert "this window's browser" in error
+    assert "Send the message again" in error
+    assert proxy.bodies == []
+
+
+def test_a_backend_outside_the_desktop_app_names_no_browser(monkeypatch):
+    monkeypatch.delenv("GAIA_BROWSER_PANE_DISCOVERY", raising=False)
+    monkeypatch.setattr(
+        _Proxy, "capabilities", lambda _self: {"browser_pane_file": True}
+    )
+    body = _dispatch(monkeypatch, "2.27", ["/tmp/workspace"])
+    assert "browser_pane_file" not in body

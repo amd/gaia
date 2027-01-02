@@ -207,13 +207,20 @@ func (m Model) askFooter(w int) []string {
 func (m Model) askText() (q, yes, no string) {
 	switch m.ask {
 	case askNoFit:
-		return noFitAsk(deref(m.askRow.needGB), deref(m.askRow.haveGB)), "download anyway", "pick another"
+		if m.askRow.tight {
+			return tightLine, "use it anyway", "change models"
+		}
+		question := noFitAsk(deref(m.askRow.needGB), deref(m.askRow.haveGB))
+		if m.askRow.downloaded {
+			return question, "use it anyway", "pick another"
+		}
+		return question, "download anyway", "pick another"
 	case askBackendNoFit:
 		if m.askAck != nil {
 			return m.askAck.Message, "use it anyway", "pick another"
 		}
 	case askLowDisk:
-		msg := m.sel.shortfall(m.freeGB(), m.drive())
+		msg := m.sel.shortfall(m.disk(), m.drive())
 		if m.askAck != nil {
 			msg = m.askAck.Message
 		}
@@ -294,7 +301,7 @@ func (m Model) modelsKeys() [][2]string {
 		if len(m.sel.pending()) == 0 {
 			label = "test and start"
 		}
-		if m.sel.shortfall(m.freeGB(), m.drive()) != "" {
+		if m.sel.shortfall(m.disk(), m.drive()) != "" {
 			label = "continue anyway"
 		}
 		if m.resume {
@@ -539,7 +546,7 @@ func (m Model) recommendedFor(it item) bool {
 	r := it.row
 	switch it.job {
 	case jobChat:
-		return sameID(r.id, m.sel.recommended)
+		return !r.tight && (r.fits == nil || *r.fits) && sameID(r.id, m.sel.recommended)
 	case jobVision:
 		return !m.builtInVision() && r.gaiaModel && r.support == setupapi.SupportVerified
 	}
@@ -625,7 +632,7 @@ func (m Model) noteLines(w int) []string {
 	if m.shortPurpose() && r.supportText() != "" {
 		line = r.supportText() + ". " + line
 	}
-	if r.fits != nil && *r.fits && r.needGB != nil && r.haveGB != nil {
+	if r.fits != nil && *r.fits && !r.tight && r.needGB != nil && r.haveGB != nil {
 		line += " " + fitLine(*r.needGB, *r.haveGB)
 	}
 	add(dimStyle, line)
@@ -694,7 +701,7 @@ func (m Model) modelsBottom(w int) []string {
 	if names := m.componentsToFetch(); len(names) > 0 {
 		out = append(out, components.Pad(dimStyle.Render(textutil.Truncate(alsoSetUp(names), width))))
 	}
-	if msg := m.sel.shortfall(m.freeGB(), m.drive()); msg != "" {
+	if msg := m.sel.shortfall(m.disk(), m.drive()); msg != "" {
 		out = append(out, components.IndentAll(wrapStyled(warnStyle, "[!] "+msg, width), indentW)...)
 	}
 	if m.sel.blocked() {
@@ -1698,7 +1705,9 @@ func (m Model) detailLines(w int) []string {
 			raw = append(raw, "Memory for models: unknown")
 		}
 		// The figure is the recommendation's: say it only while that is the pick.
-		if p.LeftForAppsGB != nil && !p.ChatModel.UserSet && p.RecommendedModel != nil && sameID(m.sel.chat, *p.RecommendedModel) {
+		chat, found := m.sel.find(m.sel.chat)
+		if found && !chat.tight && chat.fits != nil && *chat.fits && p.LeftForAppsGB != nil &&
+			!p.ChatModel.UserSet && p.RecommendedModel != nil && sameID(m.sel.chat, *p.RecommendedModel) {
 			raw = append(raw, leftForAppsLine(*p.LeftForAppsGB))
 		}
 		if p.Disk.Path != nil {

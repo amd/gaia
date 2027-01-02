@@ -6,7 +6,7 @@
 import sys
 from typing import Any, Dict, List, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from gaia.browser.picked import MAX_ELEMENTS as _MAX_PAGE_ELEMENTS
 from gaia.browser.picked import PageElement
@@ -297,7 +297,7 @@ class ExperimentalBackendsRequest(BaseModel):
 
 
 class WarmUpStatus(BaseModel):
-    """Whether a new chat's first turn will find its prompt already read."""
+    """Whether a new chat's local model is ready for its first turn."""
 
     state: str  # idle | warming | ready | failed | skipped
     elapsed_seconds: Optional[float] = None
@@ -398,7 +398,8 @@ class SettingsResponse(BaseModel):
     # True when GAIA_DEVELOPER_MODE decided it, so the switch cannot change it.
     developer_mode_locked: bool = False
     # Why it is not running for a new chat: "" (nothing), "model" (the chat
-    # model is not DeepSeek on Fireworks) or "harness" (the agent is not gaiapy).
+    # model is not DeepSeek on Fireworks) or "harness" (the native agent or
+    # its Python engineering service is unavailable).
     developer_mode_blocked_by: Literal["", "model", "harness"] = ""
     # The model a new chat starts on, which developer_mode_blocked_by judged.
     developer_mode_chat_model: Optional[str] = None
@@ -441,11 +442,33 @@ class SettingsUpdateRequest(BaseModel):
         description=(
             "HuggingFace model ID to use instead of the default model. "
             "Example: huihui-ai/Huihui-Qwen3.5-35B-A3B-abliterated. "
-            "Set to empty string or null to clear the override."
+            "Set to an empty string to clear the override. Null leaves it unchanged."
         ),
     )
+    expected_custom_model: Optional[str] = Field(
+        None,
+        min_length=1,
+        max_length=256,
+        description="Only clear the override if this exact custom model ID is still set.",
+    )
 
-    @field_validator("custom_model")
+    @model_validator(mode="before")
+    @classmethod
+    def _guarded_clear_only(cls, data: Any) -> Any:
+        # A stale-card action must not make a partial update if another setting
+        # would fail validation or require local access later in the handler.
+        if isinstance(data, dict) and data.get("expected_custom_model") is not None:
+            if data.get("custom_model") != "" or any(
+                key not in {"custom_model", "expected_custom_model"}
+                and value is not None
+                for key, value in data.items()
+            ):
+                raise ValueError(
+                    "expected_custom_model requires an empty custom_model and no other changes."
+                )
+        return data
+
+    @field_validator("custom_model", "expected_custom_model")
     @classmethod
     def _one_line_model_id(cls, value: Optional[str]) -> Optional[str]:
         # It is sent to the model server and logged on every turn.
@@ -467,8 +490,8 @@ class SettingsUpdateRequest(BaseModel):
     flagship_agent: Optional[Literal["gaiapy", "gaiacpp"]] = Field(
         None,
         description=(
-            "Which program is the GAIA agent: gaiacpp (the native C++ agent, "
-            "the default) or gaiapy (the full-featured Python agent). Applies "
+            "The native GAIA agent (gaiacpp). The legacy gaiapy name is "
+            "accepted as an alias. Applies "
             "from the next message. Choosing gaiacpp where it is not installed "
             "is refused. Omit the field to leave the choice unchanged."
         ),
@@ -476,9 +499,10 @@ class SettingsUpdateRequest(BaseModel):
     developer_mode: Optional[bool] = Field(
         None,
         description=(
-            "Developer mode: GAIA can work on its own source through its "
-            "engineering skill and tools. Runs only when the chat model is a "
-            "DeepSeek model served by Fireworks and the agent is gaiapy. "
+            "Developer mode lets GAIA work on its own source through its "
+            "engineering skill and tools. It requires the native GAIA agent, "
+            "its Python engineering service and a DeepSeek chat model served "
+            "by Fireworks. "
             "Applies from the next message. GAIA_DEVELOPER_MODE overrides the "
             "saved value. Omit the field to leave it unchanged."
         ),
@@ -1003,7 +1027,7 @@ class MessageResponse(BaseModel):
     stopped: bool = False
     # A model failure ended this reply's turn; its content says why.
     failed: bool = False
-    # The flagship program that answered this turn (gaiapy or gaiacpp), if any.
+    # The native program that answered, or the recorded id on a historical turn.
     agent_program: Optional[str] = None
     # The named cause of a failed turn (``model_server_down``), when one was named.
     failure: Optional[str] = None
@@ -1049,6 +1073,7 @@ class DocumentResponse(BaseModel):
     # or "workbook_too_large" (past the .xlsx size, row or cell caps).
     # "model_server_down" / "model_server_busy" / "model_server_failed": the
     # file is fine; retry later. "disk_full": free some space, then retry.
+    # "embedder_missing": download the document search model before retrying.
     error_kind: Optional[str] = None
 
 
@@ -1146,7 +1171,7 @@ class FolderFailure(BaseModel):
     file: str
     # ``corrupted``, ``encrypted``, ``empty``, ``empty_file``,
     # ``unsupported_workbook``, ``workbook_too_large``, ``model_server_down``,
-    # ``model_server_busy``, ``model_server_failed`` or ``disk_full``;
+    # ``model_server_busy``, ``model_server_failed``, ``embedder_missing`` or ``disk_full``;
     # None when the failure has no kind and only ``errors`` explains it.
     kind: Optional[str] = None
 

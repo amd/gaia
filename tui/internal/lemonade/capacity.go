@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/amd/gaia/tui/internal/textutil"
 )
 
 // Capacity is what this machine can hold, read from Lemonade's /system-info so
@@ -31,6 +33,8 @@ type Capacity struct {
 	// engines holds the recipes Lemonade reports a usable backend for on this
 	// PC, as gaia.llm.lemonade_client._engine_unavailable_for judges them.
 	engines map[string]bool
+	// hiddenEngines are installable engines whose models stay hidden until installation.
+	hiddenEngines map[string]bool
 }
 
 // usableBackendStates mirrors gaia.llm.model_server_info._USABLE_STATES.
@@ -40,20 +44,33 @@ var usableBackendStates = map[string]bool{"installed": true, "installable": true
 // A recipe it reports no backends for is not proven to run.
 func (c Capacity) RunsEngine(recipe string) bool { return c.engines[strings.ToLower(recipe)] }
 
-// usableEngines is the recipes with a usable backend in info.
-func usableEngines(info systemInfo) map[string]bool {
-	out := map[string]bool{}
+// engineAvailability also identifies recipes Lemonade 2026.52 hides until
+// GAIA installs a backend. Catalog checks the server version as well.
+func engineAvailability(info systemInfo) (map[string]bool, map[string]bool) {
+	usable, hidden := map[string]bool{}, map[string]bool{}
 	for name, recipe := range info.Recipes {
+		engine := strings.ToLower(name)
+		needsInstall := preinstalledEngines[engine]
 		for _, b := range recipe.Backends {
-			if usableBackendStates[b.State] {
-				out[strings.ToLower(name)] = true
+			if b.State == "unsupported" {
+				continue
 			}
+			if usableBackendStates[b.State] {
+				usable[engine] = true
+			}
+			if b.State != "installable" || (b.Tier != "experimental" && b.Tier != "guest") {
+				needsInstall = false
+			}
+		}
+		if usable[engine] && needsInstall {
+			hidden[engine] = true
 		}
 	}
 	for _, r := range info.UnavailableRecipes {
-		delete(out, strings.ToLower(r))
+		delete(usable, strings.ToLower(r))
+		delete(hidden, strings.ToLower(r))
 	}
-	return out
+	return usable, hidden
 }
 
 // sharedRAMSources are the MemorySource values whose pool is the PC's own RAM,
@@ -67,6 +84,11 @@ func (c Capacity) AppReserveGB() float64 {
 		return 0
 	}
 	return math.Max(fitRule.AppReserveMinGB, fitRule.AppReserveFraction*c.InstalledRAMGB)
+}
+
+// DecimalMemoryGB converts Lemonade's GiB to the unit the setup plan uses.
+func (c Capacity) DecimalMemoryGB() float64 {
+	return c.MemoryGB * 1.073741824
 }
 
 // WithAppHeadroom is c less AppReserveGB, as gaia.llm.model_fit.with_app_headroom.
@@ -129,6 +151,7 @@ type systemInfo struct {
 	Recipes map[string]struct {
 		Backends map[string]struct {
 			State string `json:"state"`
+			Tier  string `json:"tier"`
 		} `json:"backends"`
 	} `json:"recipes"`
 	UnavailableRecipes []string `json:"unavailable_recipes"`
@@ -176,7 +199,7 @@ func capacityFrom(info systemInfo) (Capacity, error) {
 	c, err := gpuCapacityFrom(info)
 	c.NPUMemoryGB = npuMemoryGB(info)
 	c.InstalledRAMGB = installedRAMGB(info)
-	c.engines = usableEngines(info)
+	c.engines, c.hiddenEngines = engineAvailability(info)
 	return c, err
 }
 
@@ -375,6 +398,17 @@ func RuntimeExtraGB(recipe string, sizeGB float64) float64 {
 		return sizeGB * fitRule.LoomRuntimeFraction
 	}
 	return 0
+}
+
+// LowDiskNote says how little a download of sizeGB would leave on the model
+// drive, or "" when it leaves the reserve, or a size is unknown.
+func (c Capacity) LowDiskNote(sizeGB float64) string {
+	left := c.DiskFreeGB - sizeGB
+	if sizeGB <= 0 || c.DiskFreeGB < 0 || left >= fitRule.DiskReserveGB {
+		return ""
+	}
+	return fmt.Sprintf("Downloading it leaves only %s free on the model drive. Free %s to keep %.0f GB spare.",
+		textutil.FormatGB(left), textutil.FormatGB(fitRule.DiskReserveGB-left), fitRule.DiskReserveGB)
 }
 
 // Fit reports whether a local model of sizeGB fits, and if not why — in the
