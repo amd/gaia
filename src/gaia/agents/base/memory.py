@@ -1182,6 +1182,9 @@ _DECLINE_HABIT = re.compile(
 _DECLINE_FIRST_PERSON = re.compile(r"\b(?:i|we)\b[^.!?\n]*$", re.IGNORECASE)
 #: A whole number, so "555-1111" and "555-2222" share nothing.
 _NUMBER = re.compile(r"[0-9][0-9-]*")
+#: Where a clause starts to state a detail of the user's: "my phone is", "I have
+#: asthma". "I work at Contoso" is not one.
+_STATED = re.compile(r"\b(?:my|i\s+(?:have|take|am)|i'(?:ve|m))\b", re.IGNORECASE)
 #: A fact phrased as a rule: "Never store insulin in the freezer".
 _RULE_WORD = re.compile(r"\b(?:never|not|don'?t)\b", re.IGNORECASE)
 #: Such a rule says where or when; "my asthma diagnosis" alone is a detail.
@@ -1252,26 +1255,31 @@ def _stating_clauses(
 ) -> List[Tuple[int, int]]:
     """The other *clauses* that state the detail named at *name_at* in clause *index*.
 
-    With a number from that clause to the end of its sentence, those holding the
-    same number. Else those whose "my ..." shares the most words with the name,
-    leaving out whose it is ("my sister's phone").
+    Those sharing a number with the rest of its sentence and, unless that states the
+    value ("my home phone 555-2222"), those whose "my ..." or "I have ..." shares the
+    most words with the name, leaving out whose it is ("my sister's phone").
     """
     start, end = clauses[index]
-    stop = re.search(r"[.!?](?=\s|$)|\n", part[end:])
-    numbers = set(_NUMBER.findall(part[start : end + stop.start() if stop else None]))
-    named = _detail_stems(re.sub(r"\S+'s\b", " ", part[name_at:end]))
-    shared = []
-    for i, (s, e) in enumerate(clauses):
-        if i == index:
-            shared.append(0)
-        elif numbers:
-            shared.append(len(numbers.intersection(_NUMBER.findall(part[s:e]))))
-        else:
-            mine = re.search(r"\bmy\b", part[s:e], re.IGNORECASE)
-            said = part[s + mine.end() : e] if mine else ""
-            shared.append(len(named & _detail_stems(said)))
-    most = max(shared)
-    return [c for c, n in zip(clauses, shared) if most and n == most]
+    last = re.search(r"[.!?](?=\s|$)|\n", part[end:])
+    stop = end + last.start() if last else len(part)
+    numbers = set(_NUMBER.findall(part[start:stop]))
+    name = part[name_at:end]
+    named = _detail_stems(re.sub(r"\S+'s\b", " ", name))
+    others = clauses[:index] + clauses[index + 1 :]
+    found = [(s, e) for s, e in others if numbers & set(_NUMBER.findall(part[s:e]))]
+    # "my salary for 2026" ends in a date, not in the salary.
+    if any(
+        re.search(r"[0-9]\W*$", text) and not _RULE_PLACE.search(text)
+        for text in (name, part[name_at:stop])
+    ):
+        return found
+    stated = [_STATED.search(part, s, e) for s, e in others]
+    shared = [
+        len(named & _detail_stems(part[m.end() : e])) if m else 0
+        for m, (_, e) in zip(stated, others)
+    ]
+    most = max(shared, default=0)
+    return found + [c for c, n in zip(others, shared) if most and n == most]
 
 
 def _declined_spans(part: str, strict: bool = True) -> List[Tuple[int, int]]:

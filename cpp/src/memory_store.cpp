@@ -2464,14 +2464,19 @@ const std::regex& declinePattern() {
     return decline;
 }
 
+// Python's _RULE_PLACE: words that say where or when.
+bool saysWhereOrWhen(const std::string& text) {
+    static const std::regex place(
+        R"(\b(?:in|on|off|at|near|next|outside|under|by|with|without|after|before|for|until|over)\b)",
+        std::regex::icase);
+    return std::regex_search(text, place);
+}
+
 // Python's _restates_rule: `fact` only repeats the "never ... my ..." of `clause`, as in "Never
 // store insulin in the freezer". The clause says store or keep, and where or when other than in
 // memory. The fact holds no number and, after its "never", only words the decline names.
 bool restatesRule(const std::string& fact, const std::string& clause) {
     static const std::regex ruleWord(R"(\b(?:never|not|don'?t)\b)", std::regex::icase);
-    static const std::regex place(
-        R"(\b(?:in|on|off|at|near|next|outside|under|by|with|without|after|before|for|until|over)\b)",
-        std::regex::icase);
     const std::string content = straightApostrophes(fact);
     std::smatch said, decline;
     if (content.find_first_of("0123456789") != std::string::npos) return false;
@@ -2485,7 +2490,7 @@ bool restatesRule(const std::string& fact, const std::string& clause) {
     const size_t nameAt = static_cast<size_t>(
         decline[1].matched ? decline.position(1) : decline.position() + decline.length());
     const std::string named = clause.substr(nameAt);
-    if (!std::regex_search(named, place)) return false;
+    if (!saysWhereOrWhen(named)) return false;
     if (gaia::detail::lowerAscii(named).find("memory") != std::string::npos) return false;
     const std::set<std::string> rule = detailStems(said.suffix().str());
     return !rule.empty() && within(rule, detailStems(named)) &&
@@ -2505,39 +2510,49 @@ std::set<std::string> numbersIn(const std::string& text) {
 }
 
 // Python's _stating_clauses: the other clauses that state the detail named at `nameAt` in clause
-// `index`. With a number from that clause to the end of its sentence, those holding the same
-// number. Else those whose "my ..." shares the most words with the name, leaving out whose it is.
+// `index`. Those sharing a number with the rest of its sentence and, unless that states the value
+// ("my home phone 555-2222"), those whose "my ..." or "I have ..." shares the most words with the
+// name, leaving out whose it is ("my sister's phone").
 std::vector<std::pair<size_t, size_t>> statingClauses(const std::string& part,
                                                       const std::vector<std::pair<size_t, size_t>>& clauses,
                                                       size_t index, size_t nameAt) {
     static const std::regex sentenceEnd(R"([.!?](?=\s|$)|\n)");
     static const std::regex owner(R"(\S+'s\b)");
-    static const std::regex my(R"(\bmy\b)", std::regex::icase);
+    static const std::regex says(R"(\b(?:my|i\s+(?:have|take|am)|i'(?:ve|m))\b)", std::regex::icase);
+    static const std::regex lastNumber(R"([0-9]\W*$)");
     const size_t start = clauses[index].first, end = clauses[index].second;
     const std::string after = part.substr(end);
     std::smatch m;
     const size_t stop =
         std::regex_search(after, m, sentenceEnd) ? end + static_cast<size_t>(m.position()) : part.size();
     const std::set<std::string> numbers = numbersIn(part.substr(start, stop - start));
-    const std::set<std::string> named =
-        detailStems(std::regex_replace(part.substr(nameAt, end - nameAt), owner, " "));
+    const std::string name = part.substr(nameAt, end - nameAt);
+    const std::set<std::string> named = detailStems(std::regex_replace(name, owner, " "));
+    // "my salary for 2026" ends in a date, not in the salary.
+    const auto endsInValue = [](const std::string& text) {
+        return std::regex_search(text, lastNumber) && !saysWhereOrWhen(text);
+    };
+    const bool hasValue = endsInValue(name) || endsInValue(part.substr(nameAt, stop - nameAt));
     size_t most = 0;
-    std::vector<std::pair<size_t, size_t>> stated;
+    std::vector<std::pair<size_t, size_t>> found, stated;
     for (size_t i = 0; i < clauses.size(); ++i) {
         if (i == index) continue;
         const std::string clause = part.substr(clauses[i].first, clauses[i].second - clauses[i].first);
-        std::set<std::string> said;
-        if (!numbers.empty()) said = numbersIn(clause);
-        else if (std::regex_search(clause, m, my)) said = detailStems(m.suffix().str());
+        const std::set<std::string> held = numbersIn(clause);
+        if (std::any_of(held.begin(), held.end(), [&](const std::string& n) { return numbers.count(n) > 0; })) {
+            found.push_back(clauses[i]);
+        }
+        if (hasValue || !std::regex_search(clause, m, says)) continue;
         size_t shared = 0;
-        for (const auto& w : numbers.empty() ? named : numbers) shared += said.count(w);
+        for (const auto& w : detailStems(m.suffix().str())) shared += named.count(w);
         if (shared > most) {
             most = shared;
             stated.clear();
         }
         if (shared && shared == most) stated.push_back(clauses[i]);
     }
-    return stated;
+    found.insert(found.end(), stated.begin(), stated.end());
+    return found;
 }
 
 // Python's _declined_spans: where in `part` sits a detail the user said to leave out of memory.
