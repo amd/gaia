@@ -4069,6 +4069,11 @@ TEST(MemoryStorePromptBlock, TheCurrentChatComesFirstAndRecallStaysForTheRest) {
     ASSERT_NE(past, nullptr);
     EXPECT_NE(recall->description.find("without searching"), std::string::npos);
     EXPECT_NE(past->description.find("what this chat lacks"), std::string::npos);
+    const auto* remember = reg.findTool("remember");
+    ASSERT_NE(remember, nullptr);
+    EXPECT_NE(remember->description.find("watch for"), std::string::npos);
+    EXPECT_NE(remember->description.find("every stated condition"), std::string::npos);
+    EXPECT_NE(remember->description.find("retaining every other condition"), std::string::npos);
     const auto result = reg.executeTool("recall", json{{"query", "project"}});
     ASSERT_EQ(result.at("count"), 1);
     EXPECT_EQ(result.at("memories").at(0).at("content"), "The project code word is heron-42");
@@ -4081,4 +4086,40 @@ TEST(MemoryStorePromptBlock, TheCurrentChatComesFirstAndRecallStaysForTheRest) {
     ASSERT_EQ(discussion.at("count"), 1);
     EXPECT_EQ(discussion.at("results").at(0).at("session_id"), "earlier");
     EXPECT_NE(discussion.at("results").at(0).at("content").get<std::string>().find("matte white"), std::string::npos);
+}
+
+TEST(MemoryStorePromptBlock, BriefRememberSchemaGuidesWatchListsWithAnEmptyStore) {
+    MemoryStore m(":memory:");
+    ToolRegistry reg;
+    m.registerTools(reg);
+
+    EXPECT_TRUE(m.promptBlock().empty());
+    const auto* remember = reg.findTool("remember");
+    ASSERT_NE(remember, nullptr);
+
+    const json fullSchemas = reg.buildOpenAiToolSchemas();
+    const auto full = std::find_if(fullSchemas.begin(), fullSchemas.end(), [](const json& schema) {
+        return schema["function"]["name"] == "remember";
+    });
+    ASSERT_NE(full, fullSchemas.end());
+    const std::string fullDescription = full->at("function").at("description").get<std::string>();
+    EXPECT_NE(fullDescription.find("Never store a detail the user says to leave out"), std::string::npos);
+    EXPECT_NE(fullDescription.find("every stated condition"), std::string::npos);
+    EXPECT_NE(fullDescription.find("Do not ask for a URL"), std::string::npos);
+    EXPECT_NE(fullDescription.find("retaining every other condition"), std::string::npos);
+    EXPECT_NE(fullDescription.find("corrects a stored fact"), std::string::npos);
+    EXPECT_NE(fullDescription.find("category error"), std::string::npos);
+
+    const json briefSchemas = reg.buildOpenAiToolSchemas(true);
+    const auto brief = std::find_if(briefSchemas.begin(), briefSchemas.end(), [](const json& schema) {
+        return schema["function"]["name"] == "remember";
+    });
+    ASSERT_NE(brief, briefSchemas.end());
+    const std::string description = brief->at("function").at("description").get<std::string>();
+    EXPECT_NE(description.find("Leave out what the user says to leave out"), std::string::npos);
+    EXPECT_NE(description.find("allergy as an ordinary fact"), std::string::npos);
+    EXPECT_NE(description.find("correction replaces the old fact"), std::string::npos);
+    EXPECT_NE(description.find("watch for"), std::string::npos);
+    EXPECT_NE(description.find("every condition"), std::string::npos);
+    EXPECT_NE(description.find("only if the user requests a live watch"), std::string::npos);
 }

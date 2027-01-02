@@ -651,6 +651,18 @@ class TestContextManagement:
 class TestSystemPrompt:
     """Tests for get_memory_system_prompt()."""
 
+    def test_watch_list_criteria_are_stored_before_live_source_offers(self, mixin_host):
+        prompt = mixin_host.get_memory_system_prompt()
+
+        assert "Standing interests and watch lists" in prompt
+        assert "'watch for'" in prompt
+        assert "'add this to my watch list'" in prompt
+        assert "remember()" in prompt
+        assert "every condition" in prompt
+        assert "Do not ask for" in prompt
+        assert "update_memory()" in prompt
+        assert "other conditions retained" in prompt
+
     def test_system_prompt_does_not_include_current_time(self, mixin_host):
         """Stable system prompt (frozen prefix) does not contain current time.
 

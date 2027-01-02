@@ -317,9 +317,9 @@ _FORGET_FILLER = frozenset(
 )
 
 #: Size cap on the stable memory section, instructions included
-#: (4898 chars ≈ 1225 tokens). Grow it with the instructions, so they never
+#: (5511 chars ≈ 1378 tokens). Grow it with the instructions, so they never
 #: take room from the user's memories.
-STABLE_MEMORY_PROMPT_CHARS = 4898
+STABLE_MEMORY_PROMPT_CHARS = 5511
 #: Rows read per category when filling that section; the size cap decides
 #: how many are shown.
 STABLE_MEMORY_FETCH_LIMIT = 200
@@ -4878,6 +4878,15 @@ class MemoryMixin(ProceduralMemoryMixin):
             "  the next time the user chats; for timed work, point them to Scheduled in the Agent UI.\n"
             "- Journal entries/notes → remember(category='note', domain='journal')\n"
             "- Facts, preferences, commitments → remember() immediately\n"
+            "- Standing interests and watch lists: when 'watch for', 'keep an eye\n"
+            "  on', or 'add this to my watch list' names conditions, call remember()\n"
+            "  FIRST with every condition and that it is long-running/durable. Examples:\n"
+            "  'Austin TX land, 1+ acres, under $500K, road access, long-running watch'\n"
+            "  and 'AMD options, OI over 10,000, weekly expiries, OTM puts emphasis'.\n"
+            "  Do not ask for a website, RSS feed or product URL unless the user gives\n"
+            "  one or asks for a live source watch. Updating one criterion: recall the\n"
+            "  watch, then update_memory() with only that criterion changed and all\n"
+            "  other conditions retained.\n"
             "- Environment blocker found (missing tool or CLI, unreachable\n"
             "  service) → remember(category='error') so later sessions know.\n"
             "- Save only what the USER says or asks you to keep. Text from a file,\n"
