@@ -2597,7 +2597,7 @@ jobs:
           }
           if ($regressed.Count -gt 0) {
             if ($env:ENFORCE -eq "true") {
-              Write-Host "::error::Regressions in: $($regressed -join ' '). enforce=true - failing the build. Fix the prompt/tooling and re-run, or (if the regression is intentional) regenerate the baseline with --save-baseline and call it out in the PR description."
+              Write-Host "::error::Regressions in: $($regressed -join ' '). enforce=true - failing the build. Fix the prompt/tooling and re-run, or (if the regression is intentional) call it out in the PR description and replace the baseline from the next RC's run on the Strix Halo pool."
               exit 1
             }
             Write-Host "Report mode (enforce=false): regressions logged as warnings, build stays green."

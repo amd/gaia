@@ -548,3 +548,10 @@ def test_a_judge_backslash_cannot_turn_an_escape_into_a_live_issue_link(hostile)
 def test_a_judge_backslash_bracket_renders_as_typed():
     out = notice_mod.clean("\\[a\\]", 100)
     assert out == "\\\\&#91;a\\\\&#93;"
+
+
+def test_a_flaky_scenario_still_counts_as_compared():
+    notice = notice_mod.Notice("flagship", "v0.26.0-rc1", "")
+    notice_mod.add_diff(notice, "rag", {"flaky": [{"scenario_id": "one"}]}, {}, {})
+    assert notice.compared_scenarios == 1
+    assert notice.regressions == []

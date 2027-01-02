@@ -35,6 +35,7 @@ from gaia.eval.runner import (
     _validate_turn_scores,
     compare_scorecards,
     recompute_turn_score,
+    summarize_attempts,
     validate_scenario,
 )
 
@@ -846,6 +847,72 @@ class TestCompareScorecards:
         assert result["regressed"] == []
         assert len(result["corpus_changed"]) == 1
         assert len(result["unmeasured"]) == 1
+
+    def _runs(self, path, statuses, elapsed=None):
+        """One scenario run once per status, folded the way --iterations folds it."""
+        attempts = [
+            {
+                "scenario_id": "s1",
+                "status": status,
+                "overall_score": 9.0 if status == "PASS" else 2.0,
+                "elapsed_s": seconds,
+            }
+            for status, seconds in zip(statuses, elapsed or [0] * len(statuses))
+        ]
+        self._write_scorecard(path, [summarize_attempts(attempts)])
+
+    @pytest.mark.parametrize(
+        "before, after, bucket",
+        [
+            (["PASS"] * 3, ["PASS", "PASS", "FAIL"], "flaky"),
+            (["PASS"] * 3, ["FAIL"] * 3, "regressed"),
+            (["PASS", "PASS", "FAIL"], ["FAIL"], "flaky"),
+            (["PASS", "PASS", "FAIL"], ["PASS"], "flaky"),
+            (["PASS"], ["FAIL"], "regressed"),
+            (["PASS"] * 10, ["PASS"] + ["FAIL"] * 9, "regressed"),
+            (["PASS"] * 10, ["PASS"] * 7 + ["FAIL"] * 3, "flaky"),
+            (["PASS", "PASS", "FAIL"], ["FAIL"] * 3, "flaky"),
+            (["PASS", "PASS", "FAIL"], ["FAIL"] * 30, "regressed"),
+            (["PASS"], ["PASS"] + ["FAIL"] * 9, "flaky"),
+        ],
+    )
+    def test_repeated_runs(self, tmp_path, before, after, bucket):
+        base = tmp_path / "base.json"
+        curr = tmp_path / "curr.json"
+        self._runs(base, before)
+        self._runs(curr, after)
+        result = compare_scorecards(base, curr)
+        buckets = ("improved", "regressed", "score_regressed", "flaky", "unchanged")
+        assert [name for name in buckets if result[name]] == [bucket]
+
+    def test_repeated_runs_compare_by_their_mean_score(self, tmp_path):
+        base = tmp_path / "base.json"
+        curr = tmp_path / "curr.json"
+        scored = {"scenario_id": "s1", "status": "PASS"}
+        attempts = [{**scored, "overall_score": s} for s in (10.0, 10.0, 7.0)]
+        self._write_scorecard(base, [summarize_attempts(attempts)])
+        self._write_scorecard(curr, [{**scored, "overall_score": 6.0}])
+        assert compare_scorecards(base, curr)["score_regressed"]
+
+    def test_slow_flaky_run_is_not_a_time_regression(self, tmp_path):
+        base = tmp_path / "base.json"
+        curr = tmp_path / "curr.json"
+        self._runs(base, ["PASS"] * 3, elapsed=[60, 60, 60])
+        self._runs(curr, ["PASS", "PASS", "FAIL"], elapsed=[60, 60, 130])
+        result = compare_scorecards(base, curr)
+        assert result["flaky"]
+        assert result["time_regressed"] == []
+
+    def test_flaky_report_shows_pass_counts(self, tmp_path, capsys):
+        base = tmp_path / "base.json"
+        curr = tmp_path / "curr.json"
+        self._runs(base, ["PASS"] * 3)
+        self._runs(curr, ["PASS", "PASS", "FAIL"])
+        compare_scorecards(base, curr)
+        out = capsys.readouterr().out
+        assert "FLAKY (1 scenario(s))" in out
+        assert "3/3 passed → 2/3 passed" in out
+        assert "No status changes" not in out
 
 
 # ---------------------------------------------------------------------------

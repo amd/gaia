@@ -448,6 +448,22 @@ The workflow builds `gaiacpp` from the checked-out ref, sets `GAIA_GAIACPP_PATH`
 
 In `eval_flagship.yml`, a dispatched report-mode run that genuinely records a known different harness than its baseline is reported as a harness mismatch in the log and the job summary, and its own scorecard uploads with the lane artifact, instead of failing as if it had regressed; nothing is ever diffed across harnesses. The softening is narrow: an unread harness (`unknown`) stays fatal, a dispatch that had to compare and compared nothing because every category with a baseline mismatched fails as NOT CHECKED, and `enforce=true` dispatches plus tag and scheduled runs fail on any harness mismatch.
 
+### Repeated runs and flaky scenarios
+
+With `--iterations N`, each scenario in the scorecard says how often it passed.
+`--compare` lists a scenario that passed some runs and failed others, on either
+side, as **flaky**. A flaky scenario is not counted as improved, regressed or
+score-regressed, and its run time is not checked, so it does not change the exit code. The list shows how often it
+passed on each side, so read it: a drop from 2/3 to 0/3 is listed there too.
+
+A drop too big to be chance (one-sided Fisher's exact test, 5%) is still a regression,
+such as 10/10 to 1/10. With three runs a side, only 3/3 to 0/3 is that clear, so use more
+runs to catch smaller drops. Scores compare by their mean over the runs. Scorecards from
+single runs compare as before.
+
+`--save-baseline` needs `--iterations 3` or more, and refuses before running
+anything otherwise. It can't be combined with `--fix`.
+
 ### Same fixtures, same Lemonade
 
 A scorecard also records a fingerprint of `tests/fixtures/gaia` and `eval/scenarios`,
