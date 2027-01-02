@@ -104,9 +104,15 @@ struct ClaimGap {
         NoTestRun,     // no test run on record: a task with no suite, or none run
         Unconfirmed,   // a run whose result can't be read, ran elsewhere, or ran before the last change
         Contradicted,  // a test run after the last change failed, and no later run passed
+        BlockedEdit,   // a refused edit was claimed as done. This notice replaces the answer.
+        PartialEdit,   // another action succeeded. Keep its report alongside the refusal.
+        ReminderNotSet,   // only preparation was seen. Replace the false confirmation.
+        PartialReminder,  // lead with the warning and preserve other results.
+        MemoryNotErased,  // replace a deletion claim with the correction and any separate results.
     };
     std::string text;  // for the user: "I couldn't confirm all of this: ..."
     Kind kind = Kind::Unconfirmed;
+    bool keepInHistory = false;  // Retain a correction the next turn needs to see.
 };
 
 class GAIA_API Agent {
@@ -689,8 +695,8 @@ protected:
     virtual std::string workSoFar() const { return ""; }
 
     /// What the final answer reports that no tool this turn shows, in words for the user,
-    /// whether or not the answer was sent back. It is added under the answer and the turn
-    /// ends incomplete; nullopt adds nothing.
+    /// whether or not the answer was sent back. A refused edit or a missing reminder
+    /// can replace a false confirmation. Keep unrelated results on mixed turns.
     virtual std::optional<ClaimGap> unconfirmedClaims(const std::string& /*answer*/) {
         return std::nullopt;
     }

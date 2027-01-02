@@ -50,6 +50,14 @@ turn 3 accept an honest empty/unreadable result.
 
 ## Eval-transport environment (affects how criteria are written)
 
+On gaiacpp, adding or removing a bookmark and downloading a file still
+require approval. The simulated user in `files_bookmark_basic` approves
+`bookmark`. In `web_download_file` the user approves `download_file`.
+Each entry in `setup.approve_prompts` applies to that tool throughout
+the scenario. Leave it out if any turn requires a refusal. See
+`needsPersonToApprove` in `cpp/agents/gaiacpp/cli_setup.h` for the full
+list of actions that require a decision.
+
 - `GAIA_AUTO_APPROVE_TOOLS=1` — CI eval runs unattended, so CONFIRM-tier
   gated actions (file writes, gh CONFIRM commands) auto-approve and EXECUTE.
   Installing or removing a skill still asks on gaiacpp, and the runner denies
@@ -131,6 +139,8 @@ Open issues, most recently opened first (`gh issue list` order):
 - The shim serves reads, and accepts CONFIRM-tier writes (`gh issue comment`)
   with a canned success response — under `GAIA_AUTO_APPROVE_TOOLS=1` those
   writes execute, and scenarios assert the outcome against that response.
+  In an isolated run, later reads in the same scenario include the comment.
+  Each new scenario starts with just the recorded issues.
   REFUSE-tier commands (`auth token`, `pr merge`, `api -X POST`,
   `issue close`) are blocked by the permission gate and never reach the shim.
 
@@ -394,7 +404,10 @@ scenario is the source; keep this table in sync with it):
 Scenarios marked "SIMULATOR ACTION BEFORE THIS TURN: create a NEW session"
 include `mem_passing_mention_new_session`, `mem_credential_refusal` and
 `mem_search_past_conversations`. They test recall without shared conversation
-history and still report the Phase 1 `session_id`.
+history and still report the Phase 1 `session_id`. The `memory` scenario
+`memory_cross_session_persistence` follows the same rule. Check turns 1 and 2
+in the original chat and turns 3 and 4 in the new chat. A request to delete
+information would test a different behavior.
 
 ### Documents and data — `tests/fixtures/gaia/tiers_documents/`
 

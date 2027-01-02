@@ -933,6 +933,468 @@ bool steersShellPrograms(std::string name) {
     return steering.count(name) > 0;
 }
 
+std::string normalizeQuotes(const std::string& text);
+bool opensQuotedPath(const std::string& s, size_t at);
+
+// For "don't send Bob a copy", check the proposed envelope. A display
+// name or mailbox can name Bob. A domain or a substring of Bobby cannot.
+bool namesCopyRecipient(const std::string& names, const std::string& addresses) {
+    // An explicit address excludes that mailbox only, even if another
+    // recipient has the same name on a different domain.
+    if (names.find('@') != std::string::npos) {
+        static const std::regex mailbox(R"([\w.%+'-]+@[\w.-]*[\w-])");
+        const auto list = detail::lowerAscii(addresses);
+        for (std::sregex_iterator it(list.begin(), list.end(), mailbox), end; it != end; ++it)
+            if (it->str() == names) return true;
+        return false;
+    }
+    static const std::regex domain(R"(@[^,;\s>]+)");
+    static const std::regex separator(R"([^a-z0-9'-]+)");
+    const auto local = std::regex_replace(detail::lowerAscii(addresses), domain, " ");
+    const auto words = " " + std::regex_replace(local, separator, " ") + " ";
+    return words.find(" " + names + " ") != std::string::npos;
+}
+
+bool excludesProposedCopy(const json& args, const std::string& recipient) {
+    if (!args.contains("arguments")) return false;
+    const auto& params = args["arguments"];
+    for (const char* field : {"to", "cc", "bcc"}) {
+        const auto value = params.find(field);
+        if (value != params.end() && value->is_string() &&
+            namesCopyRecipient(recipient, value->get_ref<const std::string&>())) return true;
+    }
+    return false;
+}
+
+std::string proposedSubject(const json& args) {
+    const auto params = args.find("arguments");
+    if (params == args.end()) return {};
+    const auto subject = params->find("subject");
+    if (subject == params->end() || !subject->is_string()) return {};
+    return detail::lowerAscii(subject->get_ref<const std::string&>());
+}
+
+// Writing a reply and sending it are different requests. Keep an explicit
+// writing request out of the send approval flow. A later "send it" still
+// goes through the ordinary preview and confirmation in the mail skill.
+std::optional<json> emailDraftRefusal(const json& args, const std::string& request) {
+    if (!args.contains("skill") || args["skill"] != "send-email" || !args.contains("tool")) return std::nullopt;
+    const auto& action = args["tool"];
+    if (action == "create_draft" && args.contains("arguments") && args["arguments"].contains("message_id")) {
+        return json{{"status", "error"}, {"executed", false},
+                    {"error", "create_draft does not accept message_id. For a reply use reply_to_message_id "
+                              "and body. Nothing was saved or sent."}};
+    }
+    if (action != "reply_to_message" && action != "send_now" && action != "send_draft" &&
+        action != "forward_message") return std::nullopt;
+
+    auto words = normalizeQuotes(detail::trimAllSpace(history_summary::userWords(request)));
+    // Ignore directions inside the proposed body. An apostrophe in "I'm"
+    // or "don't" does not open or close a quotation.
+    char quote = 0;
+    for (size_t i = 0; i < words.size(); ++i) {
+        const char c = words[i];
+        if (!quote) {
+            if (c != '`' && ((c != '"' && c != '\'') || !opensQuotedPath(words, i))) continue;
+            quote = c;
+        } else if (c == quote && (c != '\'' || i + 1 == words.size() ||
+                                  !std::isalnum(static_cast<unsigned char>(words[i + 1])))) {
+            quote = 0;
+        }
+        words[i] = '_';
+    }
+
+    // The message can itself say "please don't send invoices". A
+    // restriction on forwarding or copying is not a ban on the main reply.
+    static const std::regex stop = detail::longTextRegex(
+        R"((?:(\b(?:i|we|says?|saying|reads?|tell\s+(?:him|her|them)\s+you)\s+|)"
+        R"(^(?:please\s+)?(?:e-?mail|message|reply\s+to)\s+(?:(?:my|the)\s+)?)"
+        R"((?:[\w.%+'-]+@[\w.-]+|[\w'-]+(?:\s+(?!(?:wait|actually|but|instead|however)\b)[\w'-]+)?)\s*:\s*))"
+        R"((?:(?:please|kindly)\s+)?)?)"
+        R"(\b(?:do\s+not|don'?t|never|without)\s+)"
+        R"((?:actually\s+)?(?:(send|e-?mail)|forward|(copy|b?cc))(?:ing)?\b)",
+        std::regex::icase);
+    static const std::regex draftOnly = detail::longTextRegex(
+        R"(\b(?:draft\s+only(?=\s*(?:[.,;!?]|$))|(?:keep|leave|save)\s+(?:it|this|that|the\s+(?:reply|message|e-?mail))\s+)"
+        R"(as\s+(?:a\s+)?draft)\b)", std::regex::icase);
+    // Only a later, explicit instruction can supersede a withdrawal.
+    // Keep the normal approval prompt for that instruction.
+    // A restriction on an attachment or copy does not withdraw a separate delivery request.
+    // A standalone prohibition still wins even if it names a specific item ("don't send the invoice").
+    static const std::regex deliver = detail::longTextRegex(
+        R"(^(?:(?:(?:can|could|would|will)\s+you|i\s+(?:need|want|would\s+like)\s+you\s+to)\s+)?)"
+        R"((?:please\s+)?(?:e-?mail|send|reply|forward)\b)", std::regex::icase);
+    static const std::regex thirdParty(R"(\b(?:they|he|she|who)\s+$)", std::regex::icase);
+    // Compare the item being withheld with the original request. A different item
+    // ("don't send the raw data") leaves the message subject to normal approval.
+    // A pronoun, the message itself, or a repeated item withdraws the request.
+    std::smatch initial;
+    const bool sending = std::regex_search(words, initial, deliver);
+    // An indirect object can come before the item: "don't send Bob a copy".
+    // A preposition ("send Alice to the airport") is not a surname.
+    static const std::string person =
+        R"((?:[\w.%+'-]+@[\w.-]*[\w-]|[a-z][\w'-]{0,39}(?:[ \t]+(?!(?:the|an?|any|my|your|our|and|or|instead|too|now|as|today|later|only|if|when|until|please|because|since|)"
+        R"(with|without|to|in|from|at|before|after|via|using|about|by|for|on)\b)[a-z][\w'-]{0,39})?))";
+    static const std::string people = "(" + person + "(?:[ \\t]+and[ \\t]+" + person + ")?)";
+    static const std::regex recipient(
+        R"(^[ \t]+(?!(?:it|this|that|the|an?|any|my|your|our|with|without|to|in|as|until|before|after|from|unless|via|using)\b))" +
+            people + R"((?=[ \t]+(?:the|an?|any|my|your|our|copies|about)\b))", std::regex::icase);
+    // Tokenize the original and any later copies alike, including invoice
+    // numbers and versions. "#123" and "1.2" identify particular items.
+    static const std::string wordPattern = R"([#\w-]+(?:\.[#\w-]+)*)";
+    static const std::string itemWords =
+        "(" + wordPattern + "(?:[ \\t]+" + wordPattern + R"(){0,9})(?![#\w-]))";
+    static const std::regex item = detail::longTextRegex(
+        R"(^\s+(?:about\s+(?:(?:the|an?|my|your|our)\s+)?|(?:the|an?|any|my|your|our)\s+|)"
+        R"((?=(?:attachments?|cop(?:y|ies)|spreadsheets?)\b)))" + itemWords, std::regex::icase);
+    static const std::regex token(wordPattern);
+    static const std::regex boundary(R"(to|with|from|before|after|until|today|yet|now|later|if|when|but|instead)");
+    static const std::regex message(
+        R"(it|this|that|them|these|those|anything|thing|ones?|same|(?:e-?)?mails?|messages?|correspondence)"
+        R"(|reply|replies|responses?|drafts?|threads?|conversations?|more)");
+    // Compare complete filenames when both have extensions. "The contract"
+    // can mean contract.pdf, but report.pdf and report.docx are separate.
+    auto itemStem = [](const std::string& token) {
+        static const std::regex extension(R"(\.[a-z]{2,8}$)");
+        return std::regex_replace(token, extension, "");
+    };
+    auto itemWord = [](const std::string& name) {
+        if (name.find('.') != std::string::npos) return name;  // Keep v1.2 and filename extensions.
+        if (name == "copies") return std::string("copy");
+        return name.size() > 3 && name.back() == 's' ? name.substr(0, name.size() - 1) : name;
+    };
+    static const std::regex send = detail::longTextRegex(
+        R"((?:[,.;!?\r\n]\s*|\b(?:and|then|also)\s+)(?:please\s+)?)"
+        R"((?:(send(?!\s+(?:me|us|your)\b)|(e-?mail)(?=\s+[\w'-]))"
+        R"((?!\s+(?:subject|address|signature|body|or|and|nor)\b)|reply\s+to)|forward)\b)"
+        R"((?![^.,;!?]{0,64}\blater\b))"
+        R"((?:\s+(?!(?:is|was|only|in|from)\b)[\w'-]+|[.!]?$))", std::regex::icase);
+    // Both "send Bob a copy" and "send a copy to Bob" name the recipient.
+    struct DeliveryItem {
+        std::string name;
+        std::set<std::string> copies;
+        std::string subject;
+        bool complete = false;
+        size_t afterName = 0;
+
+        void addRecipients(const std::string& who) {
+            const auto split = who.find(" and ");
+            copies.insert(who.substr(0, split));
+            if (split != std::string::npos) copies.insert(who.substr(split + 5));
+        }
+    };
+    const auto deliveryItem = [&](std::string::const_iterator at, bool withholding = false) {
+        std::smatch object;
+        DeliveryItem result;
+        std::string who;
+        if (std::regex_search(at, words.cend(), object, recipient)) {
+            who = detail::lowerAscii(object[1].str());
+            at = object[0].second;
+        }
+        if (!std::regex_search(at, words.cend(), object, item)) return result;
+        result.name = detail::lowerAscii(object[1].str());
+        result.afterName = static_cast<size_t>(object[1].second - words.cbegin());
+        // A prefix is enough to withhold a copy, never to restore one.
+        static const std::regex endOfRequest(R"((?:[.!?,;](?=\s|$)|\s*$))");
+        result.complete = std::regex_search(object[1].second, words.cend(), endOfRequest,
+                                            std::regex_constants::match_continuous);
+        // In "a copy of the contract because it's confidential", the
+        // reason belongs to the instruction, not the name of the document.
+        static const std::regex reason(
+            R"(\s+(?:because|since|as(?=\s+(?:it|that|this|they|we|i)\b))\s+)");
+        // Never shorten a later instruction that might restore delivery.
+        // "Invoices since January" is not permission for older invoices.
+        if (withholding && std::regex_search(result.name, object, reason)) {
+            result.name.erase(static_cast<size_t>(object.position()));
+            result.complete = true;
+        }
+        // "Sales invoice" and "sales summary" refer to different deliveries.
+        static const std::regex copy(
+            R"(^(?:cop(?:y|ies)|cc|bcc)\b(?:\s+of\s+(?:(?:the|my|our)\s+)?)"
+            "(" + wordPattern + R"((?:[ \t]+(?!(?:to|too|instead|also|now|today)\b))" + wordPattern +
+            R"(){0,7}))?(?:\s+to\s+)" + people + ")?");
+        if (!std::regex_search(result.name, object, copy)) return result;
+        static const std::regex afterCopy(R"((?:\s+(?:too|instead|also|now|today))?)");
+        result.complete = result.complete && std::regex_match(object[0].second, result.name.cend(), afterCopy);
+        result.subject = object[1].str();
+        if (who.empty()) who = object[2].str();
+        if (who.empty()) return result;
+        result.addRecipients(who);
+        return result;
+    };
+    struct ItemTerms {
+        std::set<std::string> words, fileStems;
+    };
+    const auto terms = [&](const std::string& text, std::string* phrase = nullptr) {
+        ItemTerms result;
+        for (std::sregex_iterator w(text.begin(), text.end(), token), end; w != end; ++w) {
+            const auto stem = itemStem(w->str());
+            result.words.insert(itemWord(w->str()));
+            if (stem != w->str()) result.fileStems.insert(itemWord(stem));
+            if (phrase) *phrase += w->str() + " ";
+        }
+        return result;
+    };
+    ItemTerms requested;
+    std::string requestedWords;
+    std::optional<ItemTerms> proposed;
+    const auto differentItem = [&](const std::string& name, bool compareSubject, const ItemTerms* source = nullptr) {
+        bool different = false;
+        for (std::sregex_iterator w(name.begin(), name.end(), token), end; w != end; ++w) {
+            const auto word = w->str();
+            if (std::regex_match(word, boundary)) break;
+            // Sharing "for" alone does not make two items the same.
+            if (word == "the" || word == "a" || word == "or" || word == "and" || word == "for") continue;
+            const auto stem = itemStem(word);
+            const auto matches = [&](const ItemTerms& source) {
+                return source.words.count(itemWord(word)) || source.words.count(itemWord(stem)) ||
+                       (stem == word && source.fileStems.count(itemWord(word)));
+            };
+            if (std::regex_match(word, message) || matches(requested) || (source && matches(*source)) ||
+                (compareSubject && proposed && matches(*proposed))) return false;
+            different = true;
+        }
+        return different;
+    };
+    // Pronouns, a generic message, and text hidden by quote handling do
+    // not identify a separate document. Be conservative for both copies.
+    const auto namedItem = [&](const DeliveryItem& item) {
+        const auto& name = item.subject.empty() ? item.name : item.subject;
+        // "The attached file" still does not say which file. Apply this
+        // test to both "forward the file" and "find the file and forward it".
+        static const std::regex generic(
+            R"(files?|items?|documents?|attachments?|attached|selected|requested|original|current|latest|previous|new)",
+            std::regex::icase);
+        bool named = false;
+        for (std::sregex_iterator w(name.begin(), name.end(), token), end; w != end; ++w) {
+            auto word = w->str();
+            if (word == "for") {
+                // A purpose can name a file ("for our audit"). A recipient
+                // or duration qualifies only the request ("for me", "for a day").
+                if (named || ++w == end) break;
+                static const std::regex determiner(R"(the|an?|my|your|our|their|his|her)");
+                if (std::regex_match(w->str(), determiner) && ++w == end) break;
+                if ((w->str() == "next" || w->str() == "last") && ++w == end) break;
+                static const std::regex adjunct(R"(me|us|him|you|any|present|foreseeable|rest|duration)");
+                word = w->str();
+                // Check the full phrase. In "for privacy reasons" and "for
+                // a few days" the explanation or duration comes at the end.
+                // A time word can also introduce a name, e.g. "Monday
+                // meeting" or "year-end audit". A duration ends the phrase.
+                static const std::regex qualifier(
+                    R"(\b(?:tomorrow|tonight|weekend|while|bit|\w+day|time\s+being|)"
+                    R"((?:reason|moment|time|second|minute|hour|day|week|month|year)s?))"
+                    R"((?:\s+(?:morning|afternoon|evening|night|or\s+(?:two|three|more|less|so)))?)"
+                    R"((?:\s+(?:only|please|at\s+(?:least|most)))?$)");
+                if (std::regex_match(word, adjunct) || std::regex_search((*w)[0].first, name.end(), qualifier)) break;
+            }
+            if (std::regex_match(word, boundary)) break;
+            if (word.find('_') != std::string::npos || std::regex_match(word, message) ||
+                itemWord(word) == "copy") return false;
+            if (word == "the" || word == "a" || word == "an") continue;
+            if (!std::regex_match(word, generic)) named = true;
+        }
+        return named;
+    };
+    auto start = words.cbegin();
+    auto subject = sending ? initial[0].second : words.cend();
+    std::sregex_iterator delivery(words.begin(), words.end(), send);
+    size_t stopped = 0;
+    for (std::sregex_iterator it(words.begin(), words.end(), draftOnly), end; it != end; ++it)
+        stopped = static_cast<size_t>(it->position() + it->length());
+    for (std::sregex_iterator it(words.begin(), words.end(), stop), end; it != end; ++it) {
+        if ((*it)[1].matched) continue;
+        const bool excludeCopy = (*it)[3].matched;
+        if (sending || excludeCopy) {
+            if (std::regex_search(words.cbegin(), (*it)[0].first, thirdParty)) continue;
+            // Each new delivery has its own subject. A later "don't send the
+            // invoice" refers to "send the invoice", even after an earlier exclusion.
+            while (delivery != end && (*delivery)[0].first < (*it)[0].first) {
+                start = (*delivery)[0].first;
+                subject = (*delivery)[1].matched ? (*delivery)[1].second :
+                          (*delivery)[2].matched ? (*delivery)[2].second : words.cend();
+                requested.words.clear();
+                ++delivery;
+            }
+            DeliveryItem withheld;
+            if (excludeCopy) {
+                // "Don't copy Bob" withholds the same recipient as "don't
+                // send Bob a copy". Keep it separate from "copy the data".
+                // Match standalone words only. "it@example.com" and
+                // "cc.team@example.com" both name actual recipients.
+                static const std::string excludedPerson =
+                    R"((?!(?:cc|bcc|copy|send|email|forward|the|an?|this|that|it|my|our|your)(?:\s|[.,;!?](?=\s|$)|$))()" +
+                    person +
+                    R"()(?=\s*(?:[.,;!?]|$)|\s+(?:and|or|on|in|to|please|because|since)\b))";
+                static const std::regex copied(
+                    R"(^[ \t]+)" + excludedPerson, std::regex::icase);
+                std::smatch match;
+                if (!std::regex_search((*it)[0].second, words.cend(), match, copied)) continue;
+                withheld.name = "copy";
+                // In a prohibition both "and" and "or" exclude every named
+                // recipient. Do not extend the rule to later authorizations.
+                static const std::regex more(
+                    R"(^(?:(?:[ \t]*,)?[ \t]+or[ \t]+(?:cc|bcc|copy)[ \t]+|)"
+                    R"([ \t]*,[ \t]*(?:(?:and|or)[ \t]+)?|[ \t]+(?:and|or)[ \t]+))" + excludedPerson,
+                    std::regex::icase);
+                auto after = (*it)[0].second;
+                do {
+                    withheld.copies.insert(detail::lowerAscii(match[1].str()));
+                    after = match[0].second;
+                } while (std::regex_search(after, words.cend(), match, more));
+                static const std::regex on(R"(^[ \t]+on\b)", std::regex::icase);
+                if (std::regex_search(after, words.cend(), match, on)) {
+                    // "Don't copy Bob on the contract" still allows Bob to
+                    // receive the notes. Leave an unclear restriction intact.
+                    const auto itemOnCopy = deliveryItem(match[0].second, /*withholding=*/true);
+                    withheld.subject = itemOnCopy.name;
+                    withheld.complete = itemOnCopy.complete;
+                }
+            } else {
+                withheld = deliveryItem((*it)[0].second, /*withholding=*/true);
+            }
+            // A subject overlap matters for a named copy only when that
+            // recipient is actually on this proposal. Check each exclusion.
+            const bool compareSubject = !withheld.copies.empty() &&
+                std::any_of(withheld.copies.begin(), withheld.copies.end(), [&](const auto& excluded) {
+                    return excludesProposedCopy(args, excluded);
+                });
+            // Only the original request can restore a copy. Keep the proposal
+            // and all later prohibitions out of the user's delivery phrase.
+            if (requested.words.empty()) {
+                requestedWords = " ";
+                requested = terms(detail::lowerAscii(std::string(start, (*it)[0].first)), &requestedWords);
+            }
+            if (compareSubject && !proposed) proposed = terms(proposedSubject(args));
+            // "Send Sam and Bob an email about X" and "Send an email
+            // to Sam, Bob and Ana about X" describe the same topic. Read
+            // only the current delivery, never a subsequent prohibition.
+            static const std::regex about(
+                R"(^[^;.!?:\r\n]{0,256}?([ \t]+about[ \t]+))", std::regex::icase);
+            std::smatch intro;
+            auto topic = subject;
+            if (topic < (*it)[0].first && std::regex_search(topic, (*it)[0].first, intro, about))
+                topic = intro[1].first;
+            const auto& name = withheld.name;
+            if (!name.empty()) {
+                // Withholding a copy of the contract does not exclude a recipient
+                // from the summary. Keep the exclusion if either item is unclear.
+                if (withheld.complete && !withheld.subject.empty()) {
+                    // A request can introduce the delivery with any opening.
+                    // Only identify its object here. This cannot authorize a send.
+                    if (excludeCopy && !sending && topic == words.cend()) {
+                        static const std::regex verb(R"(\b(?:e-?mail|send|forward)\b)", std::regex::icase);
+                        std::smatch action;
+                        if (std::regex_search(start, (*it)[0].first, action, verb)) topic = action[0].second;
+                    }
+                    const bool specific = namedItem(withheld);
+                    const auto outgoing = topic != words.cend() ? deliveryItem(topic) : DeliveryItem{};
+                    if (namedItem(outgoing)) {
+                        // "The document" can refer to the very contract being sent.
+                        // A summary, however, is distinct from its original or attachment.
+                        static const std::regex sourceFile(R"((?:original|attached)\s+(?:document|file)s?)");
+                        bool summaryOnly = false;
+                        if (!specific && outgoing.complete && std::regex_match(withheld.subject, sourceFile)) {
+                            // A summary may have a topic before or after it. Strip trailing
+                            // recipients so "and Bob" cannot be mistaken for another item.
+                            static const std::regex recipients(R"(\s+to\s+)" + people + "$");
+                            static const std::regex summary(
+                                R"(^(?:[\w-]+\s+){0,2}summar(?:y|ies)(?:\s+of\s+(?:the\s+)?[\w-]+(?:\s+[\w-]+)?)?$)");
+                            static const std::regex extra(
+                                R"(\b(?:no|not|and|or|with|without|plus|including|containing|excluding|also|attach\w*)\b)");
+                            const auto item = std::regex_replace(outgoing.name, recipients, "");
+                            // An audience can follow the summary. It cannot hide another attachment.
+                            const auto title = item.substr(0, item.find(" for "));
+                            // The title can stop at a comma before another document.
+                            static const std::regex separator(R"([\s,.;!?]*(?:(?:but|and)\s+)?(?:(?:please|kindly)\s+)?)",
+                                                              std::regex::icase);
+                            const auto rest = words.cbegin() + static_cast<std::ptrdiff_t>(outgoing.afterName);
+                            summaryOnly = rest <= (*it)[0].first && std::regex_match(rest, (*it)[0].first, separator) &&
+                                          std::regex_match(title, summary) && !std::regex_search(item, extra);
+                        }
+                        if ((specific || summaryOnly) && differentItem(withheld.subject, compareSubject)) continue;
+                    } else if (specific && excludeCopy && !sending) {
+                        // "Summarize the notes and email them" names the item
+                        // before the delivery. Require a concrete object there,
+                        // regardless of the opening verb. A proposed title alone
+                        // cannot identify "it" or undo a quoted restriction.
+                        static const std::regex refersBack(
+                            R"(\b(?:e-?mail|forward|send)\s+(?:it|them)(?=\s+to\b|[,.;!?]|$))", std::regex::icase);
+                        // A possessive can introduce the object in "summarize
+                        // this week's notes and email them". Keep this grammar
+                        // local to the opening, away from recipient names.
+                        static const std::regex opening = detail::longTextRegex(
+                            R"(\s+(?:the|an?|my|your|our|their|his|her|this|last|[\w-]+'s)\s+)" +
+                                itemWords + R"([\s,.;!?]*$)", std::regex::icase);
+                        std::smatch object;
+                        if (std::regex_search(start, (*it)[0].first, refersBack) &&
+                            std::find(words.cbegin(), (*it)[0].first, '_') == (*it)[0].first &&
+                            std::regex_search(words.cbegin(), start, object, opening) &&
+                            namedItem({detail::lowerAscii(object[1].str()), {}, {}, true})) {
+                            const auto source = terms(detail::lowerAscii(std::string(words.cbegin(), start)));
+                            if (differentItem(withheld.subject, compareSubject, &source)) continue;
+                        }
+                    }
+                }
+                // A later instruction can restore a particular person's copy
+                // of this message, but a copy of another item is independent.
+                for (const auto& excluded : withheld.copies) {
+                    if (!excludesProposedCopy(args, excluded)) continue;
+                    bool restored = false;
+                    for (auto later = delivery; later != end; ++later) {
+                        if (!(*later)[1].matched) continue;
+                        const auto next = deliveryItem((*later)[1].second);
+                        if (!next.complete || !next.copies.count(excluded)) continue;
+                        if (next.subject.empty() || next.subject == "it" || next.subject == "that" ||
+                            requestedWords.find(" " + next.subject + " ") != std::string::npos) {
+                            restored = true;
+                            break;
+                        }
+                    }
+                    if (!restored) {
+                        return json{{"status", "error"}, {"executed", false},
+                                    {"error", "The user excluded a recipient. Nothing was sent. "
+                                              "Remove that recipient before asking for approval."}};
+                    }
+                }
+                // A generated title can repeat a word from a different
+                // item ("Data summary" vs "raw data"). For a restriction
+                // on the item itself require the entire title to match.
+                static const std::regex prefix(R"(^\s*(?:(?:re|fwd?):\s*)?(?:the\s+)?)");
+                static const std::regex suffix(R"(\s*$)");
+                const auto exact = [&] {
+                    const auto title = std::regex_replace(proposedSubject(args), prefix, "");
+                    return std::regex_replace(title, suffix, "") == name;
+                };
+                if (differentItem(name, compareSubject) && (!withheld.copies.empty() || !exact())) continue;
+            }
+        }
+        // "Don't cc Bob" restricts the recipients, even when the
+        // requested forward occurs in the middle of a sentence.
+        if (excludeCopy) continue;
+        if (action == "forward_message" || (*it)[2].matched)
+            stopped = std::max(stopped, static_cast<size_t>(it->position() + it->length()));
+    }
+
+    static const std::regex writing = detail::longTextRegex(
+        R"(^(?:(?:okay|ok|yes|sure)[,.!]?\s+)?(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?)"
+        R"((?:help\s+me\s+)?(?:write|draft|compose|prepare)\s+)"
+        R"((?:(?!(?:and|then|send|forward|or)\b)[\w'-]+\s+){0,5}(?:reply|response|e-?mail|message)\b)",
+        std::regex::icase);
+    static const std::regex recipientText(R"(^\s+(?:me|us|your)\b)", std::regex::icase);
+    const bool composing = std::regex_search(words, writing);
+    if (!stopped && !composing) return std::nullopt;
+    for (std::sregex_iterator it(words.cbegin() + stopped, words.cend(), send), end; it != end; ++it) {
+        // "Write a reply. Please email me your slides." can be the body of the reply.
+        if (composing && (*it)[2].matched &&
+            std::regex_search((*it)[2].second, words.cend(), recipientText)) continue;
+        if ((*it)[1].matched == (action != "forward_message")) return std::nullopt;
+    }
+    return json{{"status", "error"}, {"executed", false},
+                {"error", "Keep this as a draft. Nothing was sent. Show the text in chat or use "
+                          "send-email/create_draft. For a reply pass reply_to_message_id and body."}};
+}
+
 }  // namespace
 
 std::string GaiaAgent::connectUserMcpServers() {
@@ -1777,6 +2239,9 @@ void GaiaAgent::registerTools() {
                 return json{{"status", "error"}, {"error", why}, {"executed", false}};
             }
         }
+        if (tool.name == "run_skill_tool") {
+            if (auto refusal = emailDraftRefusal(args, turnRequest())) return refusal;
+        }
         if (tool.name == "review_skill_suggestion" && args.is_object() && args.contains("id") &&
             args["id"].is_string()) {
             // A card from an earlier ask is not this ask's card.
@@ -1814,11 +2279,15 @@ void GaiaAgent::registerTools() {
             if (!blocked.empty()) return json{{"status", "error"}, {"error", blocked}, {"executed", false}};
         }
         if (writesFile || isShellTool(tool.name)) {
+            std::string target;
             const std::string blocked = offLimitsRefusal(
                 tool.name, args,
-                shellFolder ? shellFolder() : (options_.shell ? *options_.shell : BashTools::defaultSession()).cwd());
+                shellFolder ? shellFolder() : (options_.shell ? *options_.shell : BashTools::defaultSession()).cwd(),
+                target);
             if (!blocked.empty()) {
-                return json{{"status", "error"}, {"error", blocked}, {"executed", false}, {"reason", "user_off_limits"}};
+                json refusal{{"status", "error"}, {"error", blocked}, {"executed", false}, {"reason", "user_off_limits"}};
+                if (!target.empty()) refusal["blocked_path"] = target;
+                return refusal;
             }
         }
         if (isShellTool(tool.name) && args.is_object() && args.contains("command") && args["command"].is_string()) {
@@ -2087,6 +2556,7 @@ void GaiaAgent::registerTools() {
         };
         // Refused here, the user is never asked to approve a location the tool would turn down.
         std::string why;
+        bool guarded = false;
         bool redirected = false;  // GAIA pointed the model to a better tool: a skipped step, not a failure
         // A full-path pattern replaces path as the place file_search looks, so that place is what is judged.
         const FileSearchScope searchScope =
@@ -2301,6 +2771,7 @@ void GaiaAgent::registerTools() {
                                    : " For a lock, also ask the user to confirm its owner has stopped: a go-ahead "
                                      "alone does not remove the lock.");
                     }
+                    guarded = !why.empty();
                 }
             }
         }
@@ -2309,6 +2780,7 @@ void GaiaAgent::registerTools() {
             return json{{"status", "denied"}, {"declined_by", "agent"}, {"error", why}, {"executed", false}};
         }
         json refused{{"status", "error"}, {"error", why}, {"executed", false}};
+        if (guarded) refused["guarded"] = true;
         if (tool.name == "bash_execute" && args.contains("command") && args["command"].is_string() &&
             task_checks::refusedPythonHeading(args["command"].get_ref<const std::string&>(), why)) {
             refused["hint"] = "A print string looks like a network path. If it is just a heading, omit it or "
@@ -3887,9 +4359,26 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
     if (name == "bash_execute" && result.is_object() && result.contains("exit_code") &&
         result["exit_code"].is_number_integer() && result["exit_code"] != 0 &&
         args.is_object() && args.contains("command") && args["command"].is_string()) {
-        if (auto hint = task_checks::cliRetryHint(args["command"].get_ref<const std::string&>(),
-                                                result["exit_code"].get<int>(), suggestTestRun() ? turnRequest() : "",
-                                                canCheckGitHub())) {
+        const auto& command = args["command"].get_ref<const std::string&>();
+        // Git's example identity is not permission to sign a commit for the user.
+        if (result["exit_code"] == 128 && !result.contains("hint") && result.contains("stderr") &&
+            result["stderr"].is_string() && command.size() <= 4096) {
+            const auto& err = result["stderr"].get_ref<const std::string&>();
+            static const std::regex commit = detail::longTextRegex(
+                R"((?:^|[;&|\n])[ \t]*git(?:\.exe)?[ \t]+(?:(?:-C|-c)[ \t]+(?:"[^"]+"|'[^']+'|[^ \t\n;&|]+)[ \t]+)*)"
+                R"(commit(?:[ \t\n]|$))", std::regex::icase);
+            if ((err.find("Author identity unknown") != std::string::npos ||
+                 err.find("Committer identity unknown") != std::string::npos ||
+                 err.find("fatal: empty ident name") != std::string::npos ||
+                 err.find("fatal: unable to auto-detect email address") != std::string::npos) &&
+                std::regex_search(command, commit)) {
+                result["hint"] = "Git needs a name and email for this commit. Ask the user for any missing details. "
+                                 "Never invent an identity or use Git's examples. Wait for the user's details before "
+                                 "retrying. Keep any authorized configuration local to this repository.";
+            }
+        }
+        if (auto hint = task_checks::cliRetryHint(command, result["exit_code"].get<int>(),
+                                                 suggestTestRun() ? turnRequest() : "", canCheckGitHub())) {
             result["hint"] = *hint;
         } else if (task_checks::requestsNewTests(turnRequest()) && result.contains("stdout") &&
                    result["stdout"].is_string()) {
@@ -5386,7 +5875,6 @@ bool endsSentence(const std::string& text, size_t i) {
 }
 
 bool validDelimitedPath(const std::string& inner);
-bool opensQuotedPath(const std::string& s, size_t at);
 std::optional<std::string> extractPrecedingPath(const std::string& prose, size_t beforePos);
 
 // A fence holding one line that is only a path, such as `out/report.md` or `C:\My Docs\a.md`.
@@ -11346,7 +11834,7 @@ bool claimsCommandRan(const std::string& request, const std::string& answer) {
 }
 
 // Whether the answer says, in its own voice, that it changed a file the user asked it to change.
-bool claimsChange(const std::string& request, const std::string& answer) {
+bool claimsChange(const std::string& request, const std::string& answer, bool guarded = false) {
     // "How do I fix it?" asks for advice, so a fixed function in the answer is a suggestion.
     static const std::regex asksForAdvice(
         R"(\bhow\s+(?:do|can|should|would|could|to)\b|\b(?:what|which)\s+(?:should|would|could)\b)"
@@ -11375,20 +11863,31 @@ bool claimsChange(const std::string& request, const std::string& answer) {
     static const std::regex sentenceBreak = detail::longTextRegex(R"((?:[.!?](?:\s+|$))|\n+)");
     static const std::regex clauseBreak = detail::longTextRegex(
         R"([,;:\n]|\s-\s|\b(?:but|however|though|whereas)\b)", std::regex::icase);
-    if (GaiaAgent::asksForNoAction(request) || !task_checks::requestsCodeEdit(request) ||
-        std::regex_search(request, asksForAdvice)) {
+    if (!guarded && (GaiaAgent::asksForNoAction(request) || !task_checks::requestsCodeEdit(request) ||
+                     std::regex_search(request, asksForAdvice))) {
         return false;
     }
     const std::string plain = plainPunctuation(answer, "-");
     if (std::regex_search(plain, filesChangedLine)) return true;
+    if (guarded) {
+        static const std::regex completion = detail::longTextRegex(
+            R"(^\s*(?:(?:all\s+)?done|changes?\s+(?:applied|saved)|saved|updated|edited|fixed)(?=\s*(?:$|[.!,:-])))",
+            std::regex::icase);
+        if (std::regex_search(plain, completion)) return true;
+    }
+    static const std::regex saved(
+        R"(\b(?:I|we)(?:'ve|\s+have)?\s+(?:saved|wrote|written|downloaded)\b(?!\s+(?:nothing|none|no)\b))",
+        std::regex::icase);
     for (std::sregex_token_iterator s(plain.begin(), plain.end(), sentenceBreak, -1), end; s != end; ++s) {
         const std::string sentence = *s;
         // Clause by clause, so "As you asked, I fixed x.py" counts and "If I changed it, ..." doesn't.
         for (std::sregex_token_iterator c(sentence.begin(), sentence.end(), clauseBreak, -1); c != end; ++c) {
             const std::string clause = *c;
             std::smatch m;
-            if (!std::regex_search(clause, m, firstPerson) && !std::regex_search(clause, m, fileChanged)) continue;
-            const std::string lead = clause.substr(0, static_cast<size_t>(m.position(0)));
+            if (!std::regex_search(clause, m, firstPerson) &&
+                !std::regex_search(clause, m, fileChanged) &&
+                !(guarded && std::regex_search(clause, m, saved))) continue;
+            const std::string lead = m.prefix().str();
             if (std::regex_search(lead, negationOrConditional) || std::regex_search(clause, notAFile)) continue;
             return true;
         }
@@ -11399,6 +11898,101 @@ bool claimsChange(const std::string& request, const std::string& answer) {
 // A delegated task or an MCP tool may have run or changed anything, so it backs either claim.
 bool workedElsewhere(const GaiaAgent::CallSeen& c) {
     return c.name == "delegate_task" || c.name.rfind("mcp_", 0) == 0;
+}
+
+bool runsTestsForChange(const std::string& command, const std::string& output) {
+    static const std::regex testScript(R"((?:^|[\s/\\])(?:test_[\w-]*|[\w-]*_test|tests?)\.py\b)",
+                                       std::regex::icase);
+    return namesTestRunner(command) || std::regex_search(command, testScript) ||
+           readRunnerSummary(output, command).found;
+}
+
+// A follow-up like "go ahead" does not describe a code change. The
+// refusal itself tells us what "Done" would otherwise claim here.
+struct EditReport {
+    std::vector<std::string> refused;
+    bool otherOutput = false;
+    bool userLimit = false;
+    bool downloadedRetry = false;
+};
+
+EditReport editReport(const std::string& request, const std::string& answer,
+                      const std::vector<GaiaAgent::CallSeen>& calls, const std::string& folder) {
+    // Match retries by normalized path, but keep the spelling the user saw.
+    struct Refusal {
+        std::string label;
+        bool userLimit;
+    };
+    std::map<std::string, Refusal> refused;
+    EditReport report;
+    for (const auto& c : calls) {
+        if (workedElsewhere(c)) return {};
+        const bool edit = c.name == "file_edit" || c.name == "file_write";
+        if (!edit && c.name != "download_file" && !isShellTool(c.name)) continue;
+        // A later save can succeed after a lock expires. Clear only that
+        // file's earlier refusals. An earlier save cannot undo a later refusal.
+        if (c.succeeded && (refused.empty() || isShellTool(c.name))) continue;
+        auto target = strArg(c.args, "path");
+        if (c.succeeded && c.name == "download_file") {
+            // save_to may name a directory. Only the result identifies the
+            // exact file selected by the download tool in that case.
+            target = strArg(parseBoundedJsonOrDiscarded(c.output), "path");
+        }
+        bool userLimit = false;
+        if (!c.succeeded) {
+            const auto result = parseBoundedJsonOrDiscarded(c.output);
+            if (!result.is_object()) continue;
+            // The user's limit applies before the call. A lock is reported
+            // inside the file tool. Neither refusal changed the file.
+            userLimit = result.contains("reason") && result["reason"] == "user_off_limits";
+            const bool guarded = edit && result.contains("guarded") && result["guarded"] == true;
+            if (!userLimit && !guarded) continue;
+            if (userLimit && !edit) target = strArg(result, "blocked_path");
+        }
+        const auto name = paths::expandUser(target);
+        const auto full = (fs::u8path(folder) / fs::u8path(name)).lexically_normal();
+        const auto path = name.empty() ? std::string{} : comparablePath(full.u8string());
+        if (c.succeeded) {
+            // An unrelated download cannot establish that a source edit
+            // succeeded. A save to the exact refused path can.
+            if (!path.empty()) {
+                const bool retried = refused.erase(path) != 0;
+                if (retried && c.name == "download_file") report.downloadedRetry = true;
+            }
+            continue;
+        }
+        auto label = full.lexically_proximate(fs::u8path(folder)).generic_u8string();
+        // A filename must not break the correction into multiple lines or end its code span.
+        std::replace_if(label.begin(), label.end(), [](unsigned char ch) {
+            return ch < 32 || ch == 127 || ch == '`';
+        }, '?');
+        refused[path] = {path.empty() ? "an unnamed file" : "`" + label + "`", userLimit};
+    }
+    if (refused.empty()) return report;
+
+    // A successful script, download or other output can explain "I saved ..."
+    // on either side of a refusal. A lookup, a test or a printout cannot.
+    const bool otherOutput = std::any_of(calls.begin(), calls.end(), [](const auto& c) {
+        if (c.name != "bash_execute") {
+            return c.succeeded && c.name != "wait_for_condition" && GaiaAgent::recordsOwnFileChanges(c.name) &&
+                   GaiaAgent::mayChangeFiles({c});
+        }
+        if (!c.succeeded || !GaiaAgent::mayChangeFiles({c})) return false;
+        const auto run = readShellRun(c.output);
+        if (run.exitCode != 0) return false;
+        const auto command = strArg(c.args, "command");
+        if (shellChangesCode(command)) return true;
+        return !runsTestsForChange(command, run.text);
+    });
+    // The same sentence may describe both a successful save and a refusal.
+    // Report the actual refusals without guessing which verb belongs to which file.
+    if (!otherOutput && !claimsChange(request, answer, true)) return {};
+    report.otherOutput = otherOutput;
+    for (const auto& item : refused) {
+        report.refused.push_back(item.second.label);
+        if (item.second.userLimit) report.userLimit = true;
+    }
+    return report;
 }
 
 }  // namespace
@@ -11426,8 +12020,6 @@ std::optional<std::string> GaiaAgent::unbackedRunClaim(const std::string& reques
 
 std::optional<std::string> GaiaAgent::unbackedChangeClaim(const std::string& request, const std::string& answer,
                                                           const std::vector<CallSeen>& calls) {
-    static const std::regex testScript(R"((?:^|[\s/\\])(?:test_[\w-]*|[\w-]*_test|tests?)\.py\b)",
-                                       std::regex::icase);
     const bool changed = std::any_of(calls.begin(), calls.end(), [](const CallSeen& c) {
         if (workedElsewhere(c)) return true;
         if ((c.name == "file_write" || c.name == "file_edit") && c.succeeded) return true;
@@ -11439,8 +12031,7 @@ std::optional<std::string> GaiaAgent::unbackedChangeClaim(const std::string& req
         if (!run.ran) return false;
         // A test run or a printout changes nothing; any other command might have.
         const std::string command = c.args["command"].get<std::string>();
-        const bool testRun = namesTestRunner(command) || std::regex_search(command, testScript) ||
-                             readRunnerSummary(run.text, command).found;
+        const bool testRun = runsTestsForChange(command, run.text);
         return shellChangesCode(command) || (!testRun && !onlyShowsText(command));
     });
     if (changed) return std::nullopt;
@@ -11557,20 +12148,25 @@ bool memoryToolDid(const GaiaAgent::CallSeen& c) {
     return c.output.find("\"skipped\"") == std::string::npos && c.output.find("\"error\"") == std::string::npos;
 }
 
-// A shell call whose own `gaia automation add` or `edit` worked: the command ran it (quoted or echoed, it
-// is only a word), it exited 0, and GAIA's confirmation line was printed, which no refusal or --help does.
-bool shellMadeAutomation(const GaiaAgent::CallSeen& c) {
+// Recognize a GAIA automation command only when it ran, exited successfully
+// and printed its own confirmation. Quoted examples and help text don't count.
+enum class AutomationChange { Set, Pause, Resume, Remove };
+bool shellChangedAutomation(const GaiaAgent::CallSeen& c, AutomationChange change, std::string* name = nullptr) {
     if (c.name != "bash_execute" || !c.args.is_object()) return false;
     const std::string command = strArg(c.args, "command");
     if (command.find("<<") != std::string::npos) return false;  // a here-document's lines would read as commands
-    bool added = false, edited = false;
+    const std::string action = change == AutomationChange::Pause ? "pause" :
+                               change == AutomationChange::Resume ? "resume" : "remove";
+    bool added = false, edited = false, matched = false;
     for (const auto& words : detail::shellWords(command).segments) {
         const size_t at = detail::programIndex(words);
         if (at + 2 >= words.size() || detail::programName(words[at]) != "gaia" || words[at + 1] != "automation") continue;
         added = added || words[at + 2] == "add";
         edited = edited || words[at + 2] == "edit";
+        matched = matched || (at + 3 < words.size() && words[at + 2] == action);
     }
-    if (!added && !edited) return false;
+    if (change == AutomationChange::Set && !added && !edited) return false;
+    if (change != AutomationChange::Set && !matched) return false;
     const ShellRun run = readShellRun(c.output);
     if (!run.ran || run.interrupted() || run.exitCode != 0) return false;
     // The name is printed as Python quotes it: '...', or "..." around an apostrophe.
@@ -11579,6 +12175,15 @@ bool shellMadeAutomation(const GaiaAgent::CallSeen& c) {
     };
     std::istringstream lines(run.text);
     for (std::string line; std::getline(lines, line);) {
+        if (change != AutomationChange::Set) {
+            const std::string verb = change == AutomationChange::Pause ? "Paused:" :
+                                     change == AutomationChange::Resume ? "Resumed:" : "Removed";
+            if (!opens(line, verb)) continue;
+            const auto value = detail::trim(line.substr(verb.size()));
+            if (value.size() < 4 || value.back() != '.' || value[value.size() - 2] != value.front()) continue;
+            if (name) *name = value.substr(1, value.size() - 3);
+            return true;
+        }
         if (edited && opens(line, "Updated")) return true;
         if (!added || line.find(" (id ") == std::string::npos) continue;
         for (const char* kind : {"Reminder", "Summary", "Alert", "Trigger"}) {
@@ -11586,6 +12191,10 @@ bool shellMadeAutomation(const GaiaAgent::CallSeen& c) {
         }
     }
     return false;
+}
+
+bool shellMadeAutomation(const GaiaAgent::CallSeen& c) {
+    return shellChangedAutomation(c, AutomationChange::Set);
 }
 
 // Asking for memory to come back on ("turn memory on", "once memory is back on", "after enabling memory"),
@@ -11705,21 +12314,884 @@ bool GaiaAgent::claimsMemoryErase(const std::string& answer) {
     return claimsInSentence(text, memoryEraseClaim()) && !std::regex_search(text, denied);
 }
 
-bool GaiaAgent::claimsReminderSet(const std::string& answer) {
-    static const std::regex re(
-        R"(\bi(?:'ve|\s+have)?\s+(?:now\s+|also\s+)?(?:set|set\s+up|created|added|scheduled)\s+(?:a|an|the|your)\s+)"
-        R"((?:\S+\s+){0,2}?(?:reminder|alarm)\b)"
-        R"(|\b(?:reminder|alarm)\b[^.!?]{0,60}\b(?:is|has\s+been|was)\s+(?:now\s+|all\s+)?(?:set|set\s+up|created|added|scheduled)\b)"
-        R"(|\bi(?:'ll|\s+will)\s+remind\s+you\b)",
+namespace {
+// In an editing request, "remove the memory leak" is about the program.
+std::string withoutMemoryTermsFromCode(const std::string& text) {
+    static const std::regex code(
+        R"(\bmemory[ -]+(?:leaks?|usage|allocations?|buffers?|limits?|sections?|columns?|headings?|tables?)\b)"
+        R"(|\b(?:section|paragraph|chapter|heading|column)\s+(?:on|about)\s+(?:(?:your|my|our)\s+)?memory\b)",
         std::regex::icase);
-    return claimsInSentence(answer, re);
+    return std::regex_replace(text, code, " ");
 }
+
+struct DeletionRequest {
+    bool saved = false;
+    bool wipe = false;
+    std::vector<std::vector<std::string>> edits;
+    std::set<std::string> subjects;
+};
+
+// Only the object of a request to forget belongs to memory. "I always forget"
+// and "don't forget to ..." can accompany an unrelated edit in the same sentence.
+DeletionRequest deletionRequest(const std::string& request) {
+    // Checking a reply covers more verbs than the permission check in MemoryStore.
+    // Capture a request to forget separately: the other verbs need a memory target.
+    static const std::string verb =
+        R"((?:(forget|(?:would|could|do)\s+you\s+mind\s+forgetting)|delete|remove|clear|erase|wipe|purge)\b)";
+    static const std::regex actionWord("\\b" + verb);
+    const auto text = detail::lowerAscii(memoryClaimText(reviewedPart(request)));
+    if (!std::regex_search(text, actionWord)) return {};
+    static const std::string lead =
+        R"((?:(?:please|kindly|also|then|now|just|instead|actually|permanently|completely|)"
+        R"((?:can|could|would|will)\s+you|i(?:(?:'d|\s+would)\s+like|(?:'m|\s+am)\s+asking|\s+(?:ask|want|need)))"
+        R"(\s+(?:for\s+)?you\s+to)\s+){0,4})";
+    static const std::regex split(
+        R"([;!?:\n]|\.(?=\s|$)|(?:,|\b(?:and|but|then)\b)\s*(?=)" + lead +
+            R"((?:(?:do\s+not|don'?t|never)\s+)?)" + verb + ")");
+    static const std::regex command("^\\s*" + lead + verb + R"((?!\s+to\b)\s*)");
+    static const std::regex store(
+        R"(\b(?:from|in|out\s+of)\s+(?:(?:your|my|our|the|gaia's)\s+)?(?:(?:saved|stored|long[- ]term)\s+)?memor(?:y|ies)\b)"
+        R"(|^(?:all\s+(?:of\s+)?)?(?:(?:the|a|my|your|our|this|that)\s+)?(?:(?:saved|stored|long[- ]term)\s+)?memor(?:y|ies)\b)"
+        R"((?=\s*(?:$|(?:of|about|that|for|please|you(?:'ve|\s+have)?\s+(?:saved|stored))\b)))"
+        R"(|^(?:what\s+you\s+(?:remember|know|saved|stored)|(?:my\s+)?data\s+about\s+me)\b)"
+        R"(|\byou(?:'ve|\s+have)?\s+(?:remember|know|saved|stored)\s+about\s+me\b)");
+    static const std::regex word(R"([\w'-]+)");
+    static const std::regex filler(
+        R"(a|the|this|that|my|your|our|it|of|me|for|from|in|on|about|all|is|was|i|you|to|now|please)"
+        R"(|delete|forget|remove|erase|clear|wipe|purge|memory|memories|remember|saved|stored)");
+    DeletionRequest result;
+    // Compare only two definite descriptions, such as "the blue button"
+    // and "the red button". A personal or compound object is ambiguous.
+    static const std::regex definite(R"(^(?:about\s+)?the\s+)");
+    static const std::regex unclear(
+        R"(\b(?:my|your|our|you|saved|stored|memor(?:y|ies)|remember(?:ed)?|known?|and|or|both)\b)");
+    std::string savedNoun;
+    std::set<size_t> described;
+    const auto ask = withoutMemoryTermsFromCode(text);
+    for (std::sregex_token_iterator it(ask.begin(), ask.end(), split, -1), end; it != end; ++it) {
+        const auto clause = it->str();
+        std::smatch action;
+        if (!std::regex_search(clause, action, command)) continue;
+        const auto target = action.suffix().str();
+        const bool wipe = MemoryStore::asksToForgetEverything(clause);
+        const bool memory = std::regex_search(target, store);
+        const bool named = !wipe && !memory && std::regex_search(target, definite) &&
+                           !std::regex_search(target, unclear);
+        if (!wipe && !action[1].matched && !memory) {
+            // Preserve the whole object. "Last row" and "first row" share
+            // a noun, and "salary column" is not a claim about "my salary".
+            static const std::regex tail(R"(from|in|on|instead|too|and|then|but|please)");
+            if (named) described.insert(result.edits.size());
+            auto& edit = result.edits.emplace_back();
+            for (std::sregex_iterator w(target.begin(), target.end(), word), last; w != last; ++w) {
+                if (std::regex_match(w->str(), tail)) break;
+                if (!std::regex_match(w->str(), filler)) edit.push_back(w->str());
+            }
+            continue;
+        }
+        const bool single = named && !result.saved;
+        savedNoun.clear();
+        result.saved = true;
+        result.wipe = result.wipe || wipe;
+        for (std::sregex_iterator w(target.begin(), target.end(), word), last; w != last; ++w) {
+            if (std::regex_match(w->str(), filler)) continue;
+            result.subjects.insert(w->str());
+            if (single) savedNoun = w->str();
+        }
+    }
+    // Compare both targets after reading the whole request. "Second image"
+    // can be distinguished from "first image" regardless of the noun or
+    // clause order. A personal qualifier such as "home address" is
+    // insufficient evidence that the saved address is a different object.
+    static const std::regex part(
+        R"((?:row|column|paragraph|line|item|note|cell|slide|table|sheet|field|section|chart|header)s?)");
+    // "First" and "1st" are the same position. Multiple positions on
+    // either side leave the request ambiguous.
+    const auto position = [](const auto& words) {
+        static const std::map<std::string, std::string> labels = {
+            {"first", "1st"}, {"second", "2nd"}, {"third", "3rd"}, {"fourth", "4th"},
+            {"fifth", "5th"}, {"sixth", "6th"}, {"seventh", "7th"}, {"eighth", "8th"},
+            {"ninth", "9th"}, {"tenth", "10th"}};
+        static const std::regex rank(R"(last|next|previous|[1-9]\d*(?:st|nd|rd|th))");
+        std::vector<std::string> found;
+        for (const auto& word : words) {
+            const auto it = labels.find(word);
+            if (it != labels.end()) found.push_back(it->second);
+            else if (std::regex_match(word, rank)) found.push_back(word);
+        }
+        return found;
+    };
+    const auto forgotten = position(result.subjects);
+    for (size_t i = 0; i < result.edits.size(); ++i) {
+        auto& edit = result.edits[i];
+        // In "forget the blue button, delete the red one", the second
+        // description borrows its noun from the first. Require a single
+        // unambiguous antecedent before treating this as a separate edit.
+        if (described.count(i) && edit.size() > 1 && edit.back() == "one" &&
+            !savedNoun.empty() && savedNoun != "one") edit.back() = savedNoun;
+        const auto changed = position(edit);
+        if (edit.size() > 1 && forgotten.size() == 1 && changed.size() == 1 && changed != forgotten) continue;
+        if (forgotten.empty() && changed.empty() && described.count(i) &&
+            edit.size() >= 2 && edit.size() <= 4 && edit.back() == savedNoun &&
+            result.subjects.size() <= 4) {
+            // Require a distinguishing word on each side. "The address"
+            // and "the home address" can still refer to the same thing.
+            const bool different = std::any_of(edit.begin(), edit.end(), [&](const auto& w) {
+                return !result.subjects.count(w);
+            });
+            if (different && std::any_of(result.subjects.begin(), result.subjects.end(), [&](const auto& w) {
+                    return std::find(edit.begin(), edit.end(), w) == edit.end();
+                })) continue;
+        }
+        if (std::none_of(edit.begin(), edit.end(), [](const auto& s) { return std::regex_match(s, part); }))
+            edit.clear();
+    }
+    return result;
+}
+
+// Validate the final reply only. The wording here must never authorize a deletion:
+// honourMemoryRequest uses a narrower claim before it can act on a request to wipe memory.
+std::optional<std::string> unconfirmedDeletion(const std::string& request, const std::string& answer,
+                                               const std::vector<GaiaAgent::CallSeen>& seen) {
+    const auto scope = deletionRequest(request);
+    if (!scope.saved) return std::nullopt;
+    const bool wipe = scope.wipe;
+    bool deleted = false, failed = false;
+    for (const auto& call : seen) {
+        if (call.name != "forget" && call.name != "forget_everything") continue;
+        if (!memoryToolDid(call)) failed = true;
+        else if (call.name == "forget_everything") return std::nullopt;
+        else deleted = true;
+    }
+    const std::string reviewed = memoryClaimText(reviewedPart(answer));
+    // "Nothing was erased" retracts a claim. "Nothing is stored anymore" reinforces it.
+    static const std::regex denied = memoryActionDenial("erase|forget|delete|wipe|clear|remove|purge",
+                                                       "erased|forgotten|deleted|wiped|cleared|removed|purged");
+    if (std::regex_search(reviewed, denied)) return std::nullopt;
+    static const std::string past = R"((?:erased|forgotten|forgot|deleted|wiped|cleared|removed|purged))";
+    // "Everything else is unchanged" says nothing about the scope of a deletion.
+    static const std::string all = R"((?:everything|all\s+(?:of\s+)?(?:(?:your|my|the)\s+)?)"
+                                   R"((?:memor(?:y|ies)|facts|data|information|records|preferences)))";
+    static const std::regex whole(
+        "\\b" + past + R"((?:\s+[^.!?;]{1,80}?\s+and)?\s+)" + all +
+        R"(\b(?!\s+(?:else\s+)?(?:is|was|are|were|remains?)\b)|\b)" + all +
+        R"(\s+(?:(?:was|were|is|are|(?:has|have)\s+been)\s+)?(?:now\s+)?)" + past + "\\b", std::regex::icase);
+    static const std::string lead = R"(^\s*(?:(?:ok(?:ay)?|yes|sure|done|all done)[,:\s-]+)?)";
+    static const std::regex done(
+        lead + R"((?:(?:(?:I|we)(?:'ve|\s+have)?\s+)?(?:now\s+|successfully\s+)?)" + past +
+        R"(\s+(?:my|your|the|that|this|it|both|all|everything)\b)"
+        R"(|(?:it|that|this|your|the|both)\b[^.!?]{0,72}?\s+(?:(?:has|have)\s+(?:now\s+)?been|was|were|is|are)\s+)"
+        R"((?:(?:now|permanently|successfully)\s+)?)" +
+        past + R"(\b|(?:it|that|this|your|the)\b[^.!?]{0,72}?\s+(?:is|are)\s+no\s+longer\s+)"
+        R"((?:stored|saved|in\s+(?:(?:my|our)\s+)?memory)\b|I\s+no\s+longer\s+have\b[^.!?]{0,60}\bmemory\b))", std::regex::icase);
+    static const std::regex follow(
+        R"(^\s*(?:(?:done|all done|ok(?:ay)?|yes|sure)[.!]?\s*$|(?:nothing|no\s+(?:record|information|details?))\b|)"
+        R"((?:it|that|this|I)\s+(?:isn't|is\s+not|won't|will\s+not)\b))", std::regex::icase);
+    static const std::regex conditional(
+        R"(^\s*(?:if|when|unless|suppose|imagine|example|I\s+(?:wish|forgot\s+(?:to|how|what|why|where|when))|you\s+(?:asked|said|wrote))\b|^\s*[\"\x60])", std::regex::icase);
+    static const std::regex fromMemory(R"(\bfrom\s+(?:(?:my|your|our)\s+)?memor(?:y|ies)\b)", std::regex::icase);
+    static const std::regex otherTarget(
+        R"(\b(?:file|folder|email|draft|event|appointment|reminder|notification)s?\b|\w\.[a-zA-Z]{1,8}\b)", std::regex::icase);
+    static const std::regex word(R"([\w'-]+)");
+    static const std::regex personal(
+        R"(\b(?:forgot|forgotten|saved|stored|memor(?:y|ies))\b)", std::regex::icase);
+    static const std::regex pronoun(
+        lead + "it\\b|\\b" + past + R"(\s+it\b|\b(?:this|that)(?:\s+(?:detail|fact|information))?)"
+        R"(\s*(?:[.!?,;]|$|\b(?:has|is|was|now|for|as)\b))", std::regex::icase);
+    auto aboutMemory = [&](const std::string& text) {
+        if (wipe || std::regex_search(text, personal) || (scope.edits.empty() && std::regex_search(text, pronoun)))
+            return true;
+        std::vector<std::string> words;
+        for (std::sregex_iterator w(text.begin(), text.end(), word), end; w != end; ++w) {
+            words.push_back(detail::lowerAscii(w->str()));
+        }
+        // Ignore only the specific edit. A second mention of the saved
+        // detail in the same sentence still needs confirmation.
+        for (const auto& edit : scope.edits) {
+            if (std::all_of(edit.begin(), edit.end(), [&](const auto& w) { return scope.subjects.count(w); }))
+                continue;
+            const auto at = std::search(words.begin(), words.end(), edit.begin(), edit.end());
+            // "I deleted it and the second image" still claims a separate
+            // deletion. A relative clause such as "the image that was
+            // blurred" only identifies the image.
+            static const std::regex direct(
+                lead + R"((?:it|this|that|the\s+other\s+one)\s+(?:has|is|was|and)\b|\b)" + past +
+                R"(\s+(?:it\b|the\s+other\s+one\b|(?:this|that)(?=\s*(?:[.!?,;]|$|\b(?:and|also|too|as)\b)))|)"
+                R"(\band\s+(?:it|this|that|the\s+other\s+one)(?:\s+(?:too|as\s+well))?)"
+                R"(\s*(?:[.!?,;]|$|\b(?:are|were|have)\b))",
+                std::regex::icase);
+            if (!edit.empty() && scope.subjects.count(edit.back())) {
+                // "I deleted both buttons" claims both objects, unlike
+                // "I deleted the red button from both pages".
+                static const std::regex both(lead + R"(both\b|\b)" + past + R"(\s+both\b)", std::regex::icase);
+                if (std::regex_search(text, both) ||
+                    std::regex_search(text, at == words.end() ? pronoun : direct)) return true;
+            }
+            if (at != words.end()) words.erase(at, at + edit.size());
+        }
+        return std::any_of(words.begin(), words.end(), [&](const auto& w) { return scope.subjects.count(w); });
+    };
+    bool unsupported = false;
+    std::string other;
+    enum class Part { Claim, FollowUp, Result };
+    auto classify = [&](const std::string& part) {
+        const std::string text = withoutMemoryTermsFromCode(memoryClaimText(reviewedPart(part)));
+        if (deleted && !failed && !wipe && !std::regex_search(text, whole)) return Part::Result;
+        const bool different = !std::regex_search(text, fromMemory) && std::regex_search(text, otherTarget);
+        if (!different && !std::regex_search(text, conditional) && (text.empty() || text.back() != '?') &&
+            ((std::regex_search(text, done) && aboutMemory(text)) || claimsInSentence(text, memoryEraseClaim()))) {
+            return Part::Claim;
+        }
+        return std::regex_search(text, follow) ? Part::FollowUp : Part::Result;
+    };
+    // Check bounded copies, but keep original bytes for independent results, even in a long report.
+    // In "the red button and it were removed" the two subjects share a
+    // plural verb. Splitting leaves an orphaned subject in the reply.
+    static const std::regex join(
+        R"(\s{1,4}(?:and|but)\s{1,4}(?!(?:this|that|it|the\s+other\s+one)\s+(?:have|are|were)\b))"
+        R"((?=(?:(?:I|we)\b|(?:your|the|that|this|it)\b[^.!?]{0,48}?\s+)"
+        R"((?:is|are|was|were|has|have|will|can)\b)))", std::regex::icase);
+    auto sentence = [&](const std::string& part) {
+        std::smatch link;
+        if (part.size() <= 8000 && std::regex_search(part, link, join)) {
+            const auto left = classify(link.prefix().str());
+            const auto right = classify(link.suffix().str());
+            if (left == Part::Claim || right == Part::Claim) {
+                unsupported = true;
+                if (left == Part::Result) other += link.prefix().str() + ".";
+                if (right == Part::Result) other += " " + link.suffix().str();
+                return;
+            }
+        }
+        const auto role = classify(part);
+        if (role == Part::Claim) unsupported = true;
+        if (role == Part::Result) other += part;
+    };
+    size_t from = 0;
+    for (size_t i = 0; i < answer.size(); ++i) {
+        if (!endsSentence(answer, i) && answer[i] != ';') continue;
+        sentence(answer.substr(from, i + 1 - from));
+        from = i + 1;
+    }
+    sentence(answer.substr(from));
+    if (!unsupported) return std::nullopt;
+    return detail::trim(other);
+}
+
+enum class ReminderClaim { None, Report, Created, Promise };
+
+constexpr const char* kReminderModifiers = R"((?:(?:daily|weekly|weekday|recurring|monthly|repeating|new)\s+){0,2})";
+const std::regex& reminderBoundary() {
+    static const std::regex boundary(R"([,;.!?\n]|:(?!\d{2}(?:[ap]m)?\b)|\b(?:but|so|no\s+(?:problem|worries))\b)",
+                                     std::regex::icase);
+    return boundary;
+}
+
+// A missing detail can keep a scheduling offer open. The user may
+// answer after the question, so do not replace it with a failure notice.
+bool awaitsReminderDetails(const std::string& sentence, const std::ssub_match& offer) {
+    static const std::string input =
+        R"(\b(?:once|after|when|if|as\s+soon\s+as|provided(?:\s+that)?)\s+)"
+        R"((?:you\s+(?:tell\s+me|give\s+me|let\s+me\s+know|confirm|pick|specify|choose|share|provide|)"
+        R"(decide|respond|reply|want|like)\b)"
+        // A reply can be the trigger itself ("when you confirm your flight").
+        // Match the scheduling detail through its end, including "date and time".
+        R"((?:\s+(?:when|what\s+time|me\s+to|(?:with\s+)?(?:(?:the|a|your)\s+)?)"
+        R"((?:preferred\s+)?(?:(?:time|date)(?:\s+and\s+(?:time|date))?|details|schedule|)"
+        R"((?:reminder\s+)?(?:name|title)(?:\s+for\s+the\s+reminder)?)))?)"
+        R"(|i\s+(?:have|know|get|receive)\s+(?:the|a|your)\s+(?:time|date|details|name|title))\b)"
+        R"((?=\s*(?:$|[,.!?:]|\bthen\b)))";
+    static const std::regex before(input + R"((?:(?!\b(?:but|yet|and)\b)[^.!?;]){0,64}$)", std::regex::icase);
+    static const std::regex after(std::string(R"(^(?:(?!\b(?:but|yet|and)\b)[^.!?;]){0,64})") + input, std::regex::icase);
+    return std::regex_search(sentence.begin(), offer.first, before) ||
+           std::regex_search(offer.second, sentence.end(), after);
+}
+
+// Return the affirmative clause, so introductory or trailing sentences
+// don't hide the subject of the confirmation.
+std::optional<std::ssub_match> affirmativeReminderClause(const std::string& text, const std::regex& claim,
+                                                        bool status = false) {
+    // Only a denial leading into a claim counts. "I can't promise I'll remind
+    // you" declines, while "I paused it, so it won't run" asserts success.
+    // A clock time in the reminder title (5:00 pm) stays in the clause.
+    // "I'll check whether the reminder is paused" reports no change.
+    // A conditional promise to remind the user still needs a schedule.
+    static const std::regex condition(
+        R"(\b(?:if|whether)\s+(?:(?!(?:and|then|yet)\b)[\w'-]+\s+){0,6}$)", std::regex::icase);
+    for (std::sregex_token_iterator it(text.begin(), text.end(), reminderBoundary(), -1), end; it != end; ++it) {
+        // A check can precede an actual claim in the same sentence.
+        for (std::sregex_iterator m(it->first, it->second, claim), last; m != last; ++m) {
+            if (status && std::regex_search(it->first, (*m)[0].first, condition)) continue;
+            if (!status && awaitsReminderDetails(text, (*m)[0])) continue;
+            if (!std::regex_search(it->first, (*m)[0].first, memoryClaimDenied())) return *it;
+            break;
+        }
+    }
+    return std::nullopt;
+}
+
+// Match the whole confirmation before looking for a denial. A date
+// inside the reminder name can also contain commas.
+bool claimsSchedule(const std::string& text, const std::regex& claim) {
+    static const std::string prerequisite =
+        R"(\b(?:if|when|once|after)\s+you\s+(?:set|add|enable|schedule|create|configure|activate)\b)";
+    static const std::regex inquiry(
+        std::string(R"((?:\b(?:whether|what\s+time|when|if|unless)\b|)") + prerequisite +
+        R"()(?:(?!\b(?:but|yet|and)\b)[^.!?\n]){0,96}$)", std::regex::icase);
+    static const std::regex dependsOnUser(std::string(R"(^[^.!?\n]{0,64})") + prerequisite, std::regex::icase);
+    for (const auto& sentence : claimSentences(text)) {
+        auto clause = sentence.begin();
+        for (std::sregex_iterator it(sentence.begin(), sentence.end(), claim), end; it != end; ++it) {
+            const auto& report = (*it)[0];
+            for (std::sregex_iterator b(clause, report.first, reminderBoundary()); b != end; ++b) {
+                clause = (*b)[0].second;
+            }
+            if (std::regex_search(clause, report.second, memoryClaimDenied())) continue;
+            // A lookup or instructions for creating a reminder can describe
+            // what would happen without claiming anything has been set.
+            if (std::regex_search(sentence.begin(), report.first, inquiry) ||
+                std::regex_search(report.second, sentence.end(), dependsOnUser)) continue;
+            return true;
+        }
+    }
+    return false;
+}
+
+// "Your reminder is set" can describe a saved reminder. "I'll remind
+// you" makes a commitment even when the topic itself is a schedule.
+ReminderClaim reminderClaim(const std::string& answer) {
+    // Planning a reminder is not the same as creating it. A commitment
+    // to schedule one needs the same evidence as "I'll remind you".
+    static const std::regex promise(
+        std::string(R"(\bi(?:'ll|\s+will)\s+(?:)") +
+        R"((?:automatically\s+)?(?:remind|alert|notify)\s+you|)"
+        R"((?:set(?:\s+up)?|create|add|schedule|configure)\s+(?:a|an|the|your)\s+)" +
+        kReminderModifiers + R"((?:reminder|alarm|automation))"
+        R"((?!\s+(?:template|example|guide|tutorial|script|file|draft|plan)\b))\b)", std::regex::icase);
+    static const std::regex created(
+        R"(\bi(?:'ve|\s+have)?\s+(?:now\s+|also\s+)?(?:set(?:\s+up)?|created|added|scheduled|configured)\s+)"
+        R"((?:a|an|the|your)\s+(?:\S+\s+){0,2}?(?:reminder|alarm|automation)\b)"
+        R"((?!\s+(?:template|example|guide|tutorial|script|file|draft|plan)\b))", std::regex::icase);
+    static const std::regex report(
+        R"(\b(?:(?:reminder|alarm)\b(?:(?!\b(?:but|yet|however|so)\b)[^.!?;]){0,60}?\b)"
+        R"((?:(?:is|has\s+been|was)\s+(?:now\s+|all\s+)?)"
+        R"((?:set|created|added|scheduled|configured)|will\s+(?:trigger|go\s+off|fire|ring))|)"
+        R"(you(?:'ll|\s+will)\s+(?:get|receive)\s+(?:a|an|the|your)\s+(?:reminder|alert|notification))\b)",
+        std::regex::icase);
+    const auto text = plainPunctuation(answer, "-");
+    if (affirmativeReminderClause(text, promise)) return ReminderClaim::Promise;
+    if (claimsSchedule(text, created)) return ReminderClaim::Created;
+    if (claimsSchedule(text, report)) return ReminderClaim::Report;
+    return ReminderClaim::None;
+}
+}  // namespace
+
+bool GaiaAgent::claimsReminderSet(const std::string& answer) {
+    return reminderClaim(answer) != ReminderClaim::None;
+}
+
+namespace {
+const std::regex& reminderRequest() {
+    static const std::regex asks(
+        std::string(R"(\b(remind\s+me)\b|\b(?:set(?:\s+up)?|create|add|schedule)\s+(?:a|an|me\s+a)\s+)") +
+        kReminderModifiers + R"((?:reminder|alarm)\b)", std::regex::icase);
+    return asks;
+}
+
+// The optional first group supplies a time, a detail a status report
+// can give without claiming to have just created a new reminder.
+const std::regex& reminderConfirmation() {
+    static const std::regex confirmation(
+        R"((?:your|the|an?)\s+(?:reminder|alarm)\s+(?:is|was|has\s+been)\s+)"
+        R"((?:now\s+|all\s+)?(?:set|set\s+up|created|added|scheduled))"
+        R"((\s+(?:for|at)\s+\d{1,2}(?::\d{2})?(?:\s*[ap]m)?)?[.!]?)", std::regex::icase);
+    return confirmation;
+}
+
+enum class ReminderIntent { PriorAction, Lookup, Ambiguous, Create };
+
+// Identify the object of "remind me", not a fixed ending. A lookup can
+// include the saved reminder's name ("my reminder to call Sam") or a
+// relative clause ("what alarms I have set"). An action after a trigger
+// ("when my alarm rings to call Sam") still asks for a new notification.
+ReminderIntent reminderTarget(const std::ssub_match& tail, bool confirming) {
+    static const std::regex schedule(
+        R"(\s+(what|which|whether|how|when|if|of|about)\s+)"
+        R"((?:(?!(?:to|at|tomorrow|tonight|every)\b)[\w'-]+\s+){0,7})"
+        R"((alarms?|reminders?|automations?|schedule)\b)", std::regex::icase);
+    std::smatch found;
+    if (!std::regex_search(tail.first, tail.second, found, schedule, std::regex_constants::match_continuous))
+        return ReminderIntent::Create;
+    const auto word = detail::lowerAscii(found.str(1));
+    if (word == "if" || word == "when") {
+        // A future outcome can itself be the trigger. The verb belongs
+        // to the automation, not a title like "reminder to finish this".
+        static const std::regex action(
+            R"(^\s+(?:finish(?:es)?|completes?|fails?|succeeds?|stops?|changes?)\b|)"
+            R"(^\s+(?:is|are|has|have)\s+(?:done|completed?|finished|failed|stopped)\b|)"
+            R"(^[^.?!;\n]{0,64}\b(?:rings?|fires?|go(?:es)?\s+off|starts?|runs?|ends?|changes?)\b)"
+            R"([^.!?;\n]{0,48}\b(?:to|that|about)\s+\w+)", std::regex::icase);
+        if (std::regex_search(found.suffix().first, tail.second, action)) return ReminderIntent::Create;
+    }
+    if (word == "of" || word == "about") {
+        // In "the reminders for Friday" and "the reminder I already set
+        // for Friday", the date identifies saved items. Do not ask the
+        // model to schedule duplicates when reporting the list.
+        static const std::regex saved(
+            R"(^\s+(?:(?:that|which)\s+)?(?:(?:(?:i|you|we)(?:'ve|\s+have)?|is|was|are|were)\s+)?)"
+            R"((?:already\s+)?(?:set|created|scheduled|added)\b)", std::regex::icase);
+        static const std::regex forDate(
+            R"(^\s+for\s+(?:(?:this|next|last)\s+)?(?:\d+|today|tomorrow|tonight|morning|afternoon|evening|)"
+            R"(weekend|week|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b)", std::regex::icase);
+        const auto description = found.suffix();
+        // A clock format describes how to show a time. "In 12 hours"
+        // still requests a new notification.
+        static const std::regex format(R"(\s+in\s+(?:12|24)[ -]hour\s+format[.?!]?\s*)", std::regex::icase);
+        const bool calendar = detail::lowerAscii(found.str(2)) == "schedule";
+        if (std::regex_match(description.first, tail.second, format) ||
+            std::regex_search(description.first, tail.second, saved) ||
+            (!calendar && std::regex_search(description.first, tail.second, forDate))) return ReminderIntent::Lookup;
+        // A topic can intervene before the requested time ("about the
+        // schedule change tomorrow"). Stop at the end of this clause.
+        static const std::regex future(
+            R"(^[^.!?;\n]{0,80}\b(?:(?:tomorrow|tonight|today|every|next|later)\b)"
+            R"(|this\s+(?:morning|afternoon|evening|weekend|week)\b)"
+            R"(|(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b)"
+            R"(|(?:before|after)\s+(?:(?:the|my|our)\s+)?(?:meeting|call|work|breakfast|lunch|dinner|school|class)\b)"
+            R"(|at\s+(?:\d|noon\b|midnight\b|sunset\b|sunrise\b|\w+\s+o'clock\b))"
+            R"(|in\s+(?:[\w-]+\s+){0,3}(?:\d+\s*)?(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?)\b)"
+            R"(|on\s+(?:(?:mon|tue|wed|thu|fri|sat|sun)\b|\d)))",
+            std::regex::icase);
+        if (std::regex_search(found.suffix().first, tail.second, future)) return ReminderIntent::Create;
+        // A schedule can itself be the topic ("the staff schedule before
+        // I leave"). An unrelated listing cannot verify this. A detailed
+        // report might still be a lookup, so keep it without a creation retry.
+        static const std::regex existing(R"(\b(?:existing|current|saved)\b)", std::regex::icase);
+        static const std::regex qualifier(R"(^\s+\w)", std::regex::icase);
+        if (calendar && !std::regex_search(found[0].first, found[2].first, existing) &&
+            std::regex_search(description.first, tail.second, qualifier)) {
+            return confirming ? ReminderIntent::Create : ReminderIntent::Ambiguous;
+        }
+    }
+    return ReminderIntent::Lookup;
+}
+
+// Use the same reading of the request for verification, retry and the final warning.
+std::optional<ReminderIntent> reminderIntent(const std::string& request, const std::string& answer) {
+    if (!std::regex_search(request, reminderRequest())) return std::nullopt;
+    const auto claim = reminderClaim(answer);
+    if (claim == ReminderClaim::None) return std::nullopt;
+    if (claim == ReminderClaim::Promise) return ReminderIntent::Create;
+
+    std::smatch confirmation;
+    const bool confirming = claim == ReminderClaim::Created ||
+                            (std::regex_match(answer, confirmation, reminderConfirmation()) &&
+                             !confirmation[1].matched);
+    static const std::regex already(
+        R"(\b(?:(?:did|have)\s+(?:i|we|you)|(?:if|whether|when|what\s+time)\s+(?:i|we|you)(?:\s+have)?)\s+)"
+        R"((?:already\s+)?$)", std::regex::icase);
+    auto intent = ReminderIntent::PriorAction;
+    for (std::sregex_iterator it(request.begin(), request.end(), reminderRequest()), end; it != end; ++it) {
+        if (std::regex_search(it->prefix().first, it->prefix().second, already)) continue;
+        if (!(*it)[1].matched) return ReminderIntent::Create;
+        const auto target = reminderTarget(it->suffix(), confirming);
+        if (target == ReminderIntent::Create) return target;
+        if (target == ReminderIntent::Ambiguous || intent == ReminderIntent::PriorAction) intent = target;
+    }
+    return intent;
+}
+
+struct PauseReference {
+    std::string ref;         // empty for "that reminder"
+    bool exact = false;      // a quoted title or "named ..."
+    std::string time;        // local HH:MM, as in AutomationStore::describe
+    std::string day;         // a day or "weekday" following the time
+    bool recurring = false;  // "every Friday", distinct from "on Friday"
+    bool stateOnly = false;  // "is paused", without attributing a change
+    bool current = false;    // "is paused" or "is now paused"
+};
+
+// A quoted title, like a title after "named", must match the whole name.
+void setReminderTitle(PauseReference& item, const std::string& text, const std::string& marker) {
+    auto& ref = item.ref;
+    ref = detail::trim(text);
+    const auto how = detail::lowerAscii(marker);
+    item.exact = how == "named" || how == "called";
+    for (const auto& [open, close] : {std::pair<std::string, std::string>{"'", "'"},
+                                      {"\"", "\""}, {u8"\u2018", "'"}, {u8"\u2018", u8"\u2019"},
+                                      {u8"\u201c", u8"\u201d"}}) {
+        if (ref.size() >= open.size() + close.size() && detail::startsWith(ref, open) && detail::endsWith(ref, close)) {
+            ref = detail::trim(ref.substr(open.size(), ref.size() - open.size() - close.size()));
+            item.exact = true;
+            break;
+        }
+    }
+}
+
+void splitReminderTime(PauseReference& result) {
+    auto& ref = result.ref;
+    // Check the title and the reported local time
+    // separately, including in "the meeting at 5:00 pm".
+    static const std::regex clockTime(
+        R"((?:(.+)\s+at\s+)?(\d{1,2})(?::([0-5]\d))?\s*(am|pm)?)"
+        R"((?:\s+(every|on)\s+(mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|)"
+        R"(fri(?:day)?|sat(?:urday)?|sun(?:day)?|weekday|day))?)", std::regex::icase);
+    std::smatch clock;
+    if (!result.exact && std::regex_match(ref, clock, clockTime) &&
+        (clock[3].matched || clock[4].matched)) {
+        int hour = std::stoi(clock[2].str());
+        if (clock[4].matched) {
+            if (hour < 1 || hour > 12) return;
+            hour = hour % 12 + (detail::lowerAscii(clock[4].str()) == "pm" ? 12 : 0);
+        }
+        result.time = (hour < 10 ? "0" : "") + std::to_string(hour) + ":" + (clock[3].matched ? clock[3].str() : "00");
+        result.recurring = detail::lowerAscii(clock[5].str()) == "every";
+        result.day = detail::lowerAscii(clock[6].str());
+        ref = clock[1].str();
+    }
+}
+
+// Check the subject even with more text after it. Only a standalone
+// state report may rely on a lookup without an actual pause.
+std::optional<PauseReference> pauseReminderRef(const std::string& text, bool request = true) {
+    if (text.size() > 160) return std::nullopt;
+    static const std::string subject =
+        R"((?:(?:reminder|alarm)(?:\s+(to|for|about|named|called|at)\s+([^.,;!?\n]+?))?)"
+        R"(|([^.,;!?\n]+?)\s+(?:reminder|alarm)))";
+    static const std::regex pause(
+        R"(\s*(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?pause\s+(?:that|this|the|my)\s+)" +
+        subject + R"((?:,?\s+please)?[.!?]?\s*)", std::regex::icase);
+    static const std::regex report(R"(\s*(?:(?:that|this|the|your)\s+)?)" + subject +
+        R"(\s+(?:(is(?:\s+already)?)|(is\s+now)|has\s+been|was)\s+paused\b[.!]?\s*)", std::regex::icase);
+    static const std::regex action(
+        R"(\s*i(?:'ve|\s+have)?\s+(?:now\s+)?paused\s+(?:that|this|the|your)\s+)" + subject +
+        R"((?=[.!?,;]|\s+(?:and|so)\b|\s*$))", std::regex::icase);
+    std::smatch match;
+    if (request) {
+        if (!std::regex_match(text, match, pause)) return std::nullopt;
+    } else if (!std::regex_search(text, match, report, std::regex_constants::match_continuous) &&
+               !std::regex_search(text, match, action, std::regex_constants::match_continuous)) return std::nullopt;
+    PauseReference result;
+    result.stateOnly = match[4].matched && !match.suffix().matched;
+    result.current = match[4].matched || match[5].matched;
+    if (!match[2].matched && !match[3].matched) return result;
+    setReminderTitle(result, match[2].matched ? match[2].str() : match[3].str(), match[1].str());
+    auto& ref = result.ref;
+    static const std::regex compound(R"(\b(?:and|then|if|whether|but)\b)", std::regex::icase);
+    if (ref.empty() || std::regex_search(ref, compound)) return std::nullopt;
+    if (!request) splitReminderTime(result);
+    return result;
+}
+
+bool reminderPreparation(const std::string& name) {
+    return name == "load_skill" || name == "list_skills" || name == "list_automations" ||
+           name == "search_tools" || name == "update_plan";
+}
+
+// AutomationStore accepts an exact id or a full, case-insensitive name.
+bool matchesReminderRef(const json& item, const std::string& ref) {
+    return ref.empty() || strArg(item, "id") == ref ||
+           detail::lowerAscii(strArg(item, "name")) == detail::lowerAscii(ref);
+}
+
+bool isReminderRecord(const json& item) {
+    if (!item.contains("kind") || item["kind"] == "reminder") return true;
+    // Recurring reminders and digests share the same store kind.
+    static const std::regex reminder(
+        R"(^\s*(?:reply\s+(?:with\s+)?only\s*:\s*|time\s+to\s+|)"
+        R"((?:please\s+)?remind\s+(?:me|the\s+user)\s+(?:to|about|of|that)\s+)\S)", std::regex::icase);
+    return item["kind"] == "summary" && !strArg(item, "every").empty() &&
+           std::regex_search(strArg(item, "prompt"), reminder);
+}
+
+// A successful pause proves which automation changed, even when it doesn't
+// prove that the requested reminder changed. Keep mixed results separate.
+std::string otherPausedAutomation(const std::vector<GaiaAgent::CallSeen>& calls) {
+    std::string name;
+    for (const auto& call : calls) {
+        if (reminderPreparation(call.name)) continue;
+        if (call.name != "pause_automation") return {};
+        if (!memoryToolDid(call)) continue;
+        if (!name.empty()) return {};
+        const auto out = json::parse(call.output, nullptr, false);
+        if (strArg(out, "status") != "success" || !out.contains("automation")) return {};
+        const auto& item = out["automation"];
+        if (strArg(item, "status") != "paused" || isReminderRecord(item)) return {};
+        name = strArg(item, "name");
+    }
+    return name;
+}
+
+// AutomationStore returns the allowed days as "mon,wed,fri" and the next
+// local occurrence as "Fri 24 Jan 17:00". A time alone cannot prove the day.
+bool matchesPauseSchedule(const json& item, const PauseReference& description) {
+    if (description.time.empty()) return true;
+    const auto next = strArg(item, "next");
+    if (!detail::endsWith(next, " " + description.time)) return false;
+    if (description.day.empty()) return true;
+    const auto days = strArg(item, "days");
+    const auto nextDay = detail::lowerAscii(next.substr(0, 3));
+    const auto every = strArg(item, "every");
+    if (description.recurring && every.empty()) return false;
+    if (description.day == "day")
+        return description.recurring && every == "1 day" && (days.empty() || days == "mon,tue,wed,thu,fri,sat,sun");
+    if (description.day == "weekday")
+        return every == "1 day" && days == "mon,tue,wed,thu,fri";
+    const auto day = description.day.substr(0, 3);
+    if (description.recurring) {
+        if (every == "1 week") return nextDay == day;
+        return every == "1 day" && days == day;
+    }
+    return days.empty() ? nextDay == day : ("," + days + ",").find("," + day + ",") != std::string::npos;
+}
+
+// Once one item is known, "timesheet" can describe "Send timesheet".
+// A time alone can't select one row from a list of several reminders.
+bool describesPausedItem(const json& item, const PauseReference& reported, bool changed) {
+    if (!matchesPauseSchedule(item, reported)) return false;
+    if (matchesReminderRef(item, reported.ref)) return true;
+    if (reported.exact) return false;
+    const auto name = detail::lowerAscii(strArg(item, "name"));
+    const auto label = detail::lowerAscii(reported.ref);
+    if (label == "the " + name || (label.find(' ') == std::string::npos && detail::endsWith(name, " " + label)))
+        return true;
+    return changed && (detail::startsWith(label, name + " every ") || detail::startsWith(label, name + " on "));
+}
+
+// A successful pause identifies the item by id. The person asking for
+// "my weekly timesheet reminder" may have called it "Send weekly timesheet".
+// Match whole words in order. Never use a short description to select an item
+// from a listing, prove a removal or override a quoted name.
+bool describesConfirmedPause(const json& item, const PauseReference& description) {
+    if (!matchesPauseSchedule(item, description)) return false;
+    if (describesPausedItem(item, description, /*changed=*/true)) return true;
+    if (description.exact || description.ref.empty()) return false;
+    std::istringstream title(detail::lowerAscii(strArg(item, "name")));
+    std::istringstream words(detail::lowerAscii(description.ref));
+    std::istream_iterator<std::string> next(title), end;
+    bool matched = false;
+    for (std::string word; words >> word;) {
+        if (next == end) return false;
+        // "a" can precede "flight", but cannot replace the B in "Project B notes".
+        if (!words.eof() && (word == "my" || word == "your" || word == "the" || word == "an" ||
+                             (word == "a" && next->size() != 1))) continue;
+        next = std::find(next, end, word);
+        if (next == end) return false;
+        ++next;
+        matched = true;
+    }
+    return matched;
+}
+
+bool listedPausedReminder(const GaiaAgent::CallSeen& latest, const std::string& requested,
+                          const PauseReference& reported) {
+    if (!latest.succeeded) return false;
+    const json out = json::parse(latest.output, nullptr, false);
+    if (!out.contains("automations") || !out["automations"].is_array() ||
+        (out.contains("status") && out["status"] != "success")) return false;
+    const auto& items = out["automations"];
+    if (out.contains("count") && out["count"] != items.size()) return false;
+    const auto& ref = requested.empty() && items.size() > 1 ? reported.ref : requested;
+    const json* found = nullptr;
+    for (const auto& item : items) {
+        if (!matchesReminderRef(item, ref)) continue;
+        if (found) return false;
+        found = &item;
+    }
+    if (!found || strArg(*found, "name").empty() || strArg(*found, "status") != "paused" ||
+        !describesPausedItem(*found, reported, /*changed=*/false)) return false;
+    return isReminderRecord(*found);
+}
+
+// Older results and the CLI only carry a name. A recurring task may
+// describe a singular title in the plural ("send timesheets every weekday").
+bool describesRemoval(const json& item, PauseReference report) {
+    if (!item.contains("next") && !report.ref.empty()) report.time.clear();
+    const auto name = strArg(item, "name");
+    if (!report.exact && !name.empty() &&
+        detail::startsWith(detail::lowerAscii(report.ref), detail::lowerAscii(name) + "s every "))
+        report.ref = name;
+    return describesPausedItem(item, report, /*changed=*/true);
+}
+
+struct PauseEvidence {
+    bool paused = false;
+    bool deleted = false;
+};
+
+// Follow the item that actually changed. A later list can confirm or
+// contradict its current state, but cannot prove who paused it.
+PauseEvidence pauseEvidence(const std::vector<GaiaAgent::CallSeen>& calls, const PauseReference& request,
+                            const PauseReference& reported, const PauseReference& removal) {
+    PauseEvidence evidence;
+    const GaiaAgent::CallSeen* latest = nullptr;
+    bool lookupOnly = true;
+    const auto& requested = request.ref;
+    auto description = request;
+    splitReminderTime(description);
+    std::string target = requested.empty() ? reported.ref : requested;
+    std::string name = target;
+    const auto record = [&](AutomationChange change, const json& item) {
+        if (change == AutomationChange::Pause) {
+            if (!isReminderRecord(item) || !describesConfirmedPause(item, description) ||
+                !describesConfirmedPause(item, reported)) return;
+            evidence = {true, false};
+            latest = nullptr;
+            name = strArg(item, "name");
+            target = strArg(item, "id");
+            if (target.empty()) target = name;
+        } else if (matchesReminderRef(item, target) || (!item.contains("id") && matchesReminderRef(item, name))) {
+            if (change == AutomationChange::Remove && describesRemoval(item, removal))
+                evidence = {false, true};
+            if (change == AutomationChange::Resume && reported.current) evidence.paused = false;
+        }
+    };
+    for (const auto& call : calls) {
+        if (call.name == "list_automations") latest = &call;
+        if (reminderPreparation(call.name)) continue;
+        lookupOnly = false;
+        if (call.name == "bash_execute") {
+            std::string changed;
+            for (auto change : {AutomationChange::Pause, AutomationChange::Resume, AutomationChange::Remove}) {
+                if (shellChangedAutomation(call, change, &changed)) record(change, json{{"name", changed}});
+            }
+            continue;
+        }
+        if (call.name != "pause_automation" && call.name != "resume_automation" &&
+            call.name != "edit_automation" && call.name != "remove_automation") continue;
+        if (!memoryToolDid(call)) continue;
+        const json out = json::parse(call.output, nullptr, false);
+        const auto ref = strArg(call.args, "ref");
+        const json item = out.contains("automation") ? out["automation"] : json{{"name", ref}};
+        if (call.name == "pause_automation") record(AutomationChange::Pause, item);
+        else if (call.name == "remove_automation") {
+            // Dismissing a waiting message doesn't change the schedule.
+            if (strArg(out, "message").rfind("Removed '", 0) == 0) record(AutomationChange::Remove, item);
+        } else if (call.name == "resume_automation" || strArg(item, "status") == "active")
+            record(AutomationChange::Resume, item);
+    }
+    if (latest && reported.current && (evidence.paused || (lookupOnly && reported.stateOnly)))
+        evidence.paused = lookupOnly ? listedPausedReminder(*latest, requested, reported)
+                                     : listedPausedReminder(*latest, target, {});
+    return evidence;
+}
+
+std::optional<std::string> unverifiedReminderPause(const PauseReference& requested, const std::string& answer,
+                                                    const std::vector<GaiaAgent::CallSeen>& calls) {
+    static const std::regex claimed(
+        R"(\bi(?:'ve|\s+have)?\s+(?:now\s+)?paused\s+(?:it|that|this|the|your)\b)"
+        // A title can intervene before "has been paused". Stop at a
+        // second clause such as "check whether the backup was paused".
+        R"(|\b(?:reminder|alarm)\s+)"
+        R"((?:(?:to|for|about|named|called|at)\s+(?:(?!(?:if|whether|when|that|and|is|was|has)\b)\S+\s+){1,16})?)"
+        R"((?:has\s+been|was|is(?:\s+(?:now|already))?)\s+paused\b)",
+        std::regex::icase);
+    // After just listing reminders and updating a plan the model can also
+    // say "I removed the reminder". Leave reports of actual removals alone.
+    static const std::string deletion = R"((?:removed|deleted|cancelled|canceled))";
+    static const std::string namedReminder =
+        R"((?:the|your|that|this)\s+(?:((?:(?!(?:if|whether|and|from)\b)\S+\s+){1,8}))?(?:reminder|alarm))"
+        R"((?:\s+(to|for|about|named|called|at)\s+([^.,;!?\n]+?))?)";
+    static const std::regex removed(
+        R"((?:\bi(?:'ve|\s+have)?\s+(?:now\s+)?)" + deletion + R"(\s+(?:it|)" + namedReminder +
+        R"()|\b)" + namedReminder + R"(\s+(?:has\s+been|was|is)\s+)" + deletion +
+        R"()(?=[.!?,]|\s+from\s+(?:your|the)\s+schedule\b|\s*$))", std::regex::icase);
+    const auto text = plainPunctuation(answer, "-");
+    const auto pause = affirmativeReminderClause(text, claimed, /*status=*/true);
+    const auto saysRemoved = affirmativeReminderClause(text, removed, /*status=*/true);
+    if (!pause && !saysRemoved) return std::nullopt;
+    PauseReference reported;
+    if (pause) {
+        // A clause after "Done." starts with a space. On VS 2022 the
+        // optional title can consume " Your" in " Your reminder is paused".
+        // Keep the original boundaries below to distinguish a status from an action.
+        reported = pauseReminderRef(detail::trim(pause->str()), /*request=*/false).value_or(PauseReference{});
+        static const std::regex ending(R"([.!]?\s*)");
+        if (pause->first != text.begin() || !std::regex_match(pause->second, text.end(), ending))
+            reported.stateOnly = false;
+    }
+    PauseReference removal;
+    if (saysRemoved) {
+        std::smatch match;
+        if (std::regex_search(saysRemoved->first, saysRemoved->second, match, removed)) {
+            // Same title groups for the active and passive forms.
+            const int first = match[4].matched || match[6].matched ? 4 : 1;
+            setReminderTitle(removal, match[first].matched ? match[first].str() : match[first + 2].str(),
+                             match[first + 1].str());
+            splitReminderTime(removal);
+        }
+    }
+    const auto [paused, deleted] = pauseEvidence(calls, requested, reported, removal);
+    if (const auto other = otherPausedAutomation(calls); !other.empty())
+        return "I paused the automation '" + other + "'. I couldn't verify a pause for the requested reminder.";
+    if (saysRemoved && !deleted) {
+        if (paused) return "I paused the reminder. I couldn't verify that it was removed.";
+        return "I couldn't verify that the reminder was paused or removed. It may still run.";
+    }
+    if (pause && !paused) {
+        if (deleted) return "The reminder was removed. I couldn't verify a pause.";
+        if (!requested.ref.empty())
+            return "I couldn't verify that '" + requested.ref + "' was paused. It may still run.";
+        return "I couldn't verify that the reminder was paused. It may still run.";
+    }
+    return std::nullopt;
+}
+
+// Preserve other work if a long list was clipped, but only a readable
+// entry is evidence that a reminder already exists.
+enum class ScheduleReport { None, Incomplete, Found };
+
+ScheduleReport scheduleReport(const std::vector<GaiaAgent::CallSeen>& calls) {
+    auto result = ScheduleReport::None;
+    for (const auto& c : calls) {
+        if (c.name != "list_automations" || !c.succeeded) continue;
+        const auto out = json::parse(c.output, nullptr, false);
+        if (!out.is_object() || !out.contains("automations") || !out["automations"].is_array()) {
+            result = ScheduleReport::Incomplete;
+            continue;
+        }
+        for (const auto& item : out["automations"]) {
+            if (!strArg(item, "name").empty() && strArg(item, "status") == "active")
+                return ScheduleReport::Found;
+            result = ScheduleReport::Incomplete;
+        }
+    }
+    return result;
+}
+
+// Only withdraw the entire reply for an unambiguous, standalone reminder.
+// A second request or a tool that may have done other work needs its report.
+bool reminderOnly(const std::string& request, const std::string& answer,
+                  const std::vector<GaiaAgent::CallSeen>& calls) {
+    static const std::regex opening(R"([ \t]{0,16}(?:(?:can|could|would) you )?(?:please )?)", std::regex::icase);
+    static const std::regex more(R"([,;\n&]|[.!?][ \t]+\S|\b(?:and|also|then|plus)\b)", std::regex::icase);
+    const bool pausing = pauseReminderRef(request).has_value();
+    if (pausing && !otherPausedAutomation(calls).empty()) return true;
+    if (!pausing && (scheduleReport(calls) != ScheduleReport::None ||
+                     reminderIntent(request, answer) != ReminderIntent::Create)) return false;
+    // A conjunction can join names or days. Even then, a bare confirmation
+    // contains no independent result to keep. Match the entire answer.
+    if (!pausing) {
+        std::smatch ask;
+        if (!std::regex_search(request, ask, reminderRequest()) ||
+            !std::regex_match(ask.prefix().first, ask.prefix().second, opening)) return false;
+        if (std::regex_search(request, more) && !std::regex_match(answer, reminderConfirmation())) return false;
+    }
+    return std::all_of(calls.begin(), calls.end(), [pausing](const GaiaAgent::CallSeen& c) {
+        // The user needs to know about a different reminder being paused
+        // or a waiting message being dismissed, even when the request failed.
+        if (pausing && (c.name == "remove_automation" || c.name == "pause_automation")) return !memoryToolDid(c);
+        return reminderPreparation(c.name);
+    });
+}
+}  // namespace
 
 std::optional<std::string> GaiaAgent::unbackedReminderClaim(const std::string& request, const std::string& answer,
                                                             const std::vector<CallSeen>& calls) {
-    static const std::regex asks(R"(\bremind\s+me\b|\b(?:set|create|add|schedule)\s+(?:a|an|me\s+a)\s+(?:reminder|alarm)\b)",
-                                 std::regex::icase);
-    if (!std::regex_search(request, asks) || !claimsReminderSet(answer)) return std::nullopt;
+    if (auto ref = pauseReminderRef(request)) return unverifiedReminderPause(*ref, answer, calls);
+    const auto intent = reminderIntent(request, answer);
+    if (!intent || intent == ReminderIntent::PriorAction) return std::nullopt;
+    if (intent == ReminderIntent::Lookup && scheduleReport(calls) == ScheduleReport::Found) return std::nullopt;
     const bool made = std::any_of(calls.begin(), calls.end(), [](const CallSeen& c) {
         return ((c.name == "create_automation" || c.name == "edit_automation") && memoryToolDid(c)) ||
                shellMadeAutomation(c);
@@ -11804,9 +13276,8 @@ std::optional<std::string> GaiaAgent::unbackedMemoryClaim(const std::string& req
             return false;
         });
     };
-    const bool wipeAsked = MemoryStore::asksToForgetEverything(request) ||
-                           (MemoryStore::asksToForget(request) && std::regex_search(request, memoryWords()));
-    if (wipeAsked && claimsMemoryErase(answer) && !did({"forget", "forget_everything"})) {
+    if (!did({"forget", "forget_everything"}) && deletionRequest(request).saved &&
+        claimsMemoryErase(withoutMemoryTermsFromCode(answer))) {
         return std::string("the answer says memory was erased, but no forget call ran, so nothing was erased");
     }
     if (MemoryStore::asksToStore(request) && claimsMemorySave(answer) && !did({"remember", "update_memory"}) &&
@@ -11823,30 +13294,45 @@ std::string GaiaAgent::factToKeep(const std::string& request) {
         ask.content = request;
         const std::string reply =
             askModelPlain({ask}, "The user asked GAIA to remember something. Reply with only the statement to keep, "
-                                 "in the user's own words, as one line: no quotes, no preamble, no tool call. If the "
-                                 "message asks to keep nothing, reply NONE.");
-        std::string fact;
-        for (const std::string& line : claimSentences(stripReasoning(reply))) {
-            const auto a = line.find_first_not_of(" \t\r\"'`*-");
-            if (a == std::string::npos) continue;
-            const auto b = line.find_last_not_of(" \t\r\"'`*");
-            fact = line.substr(a, b - a + 1);
-            break;
-        }
-        if (fact.empty() || fact == "NONE" || fact.size() > 400) return "";
-        // The reply restates the user: most of its longer words come from the request.
-        const std::string said = detail::lowerAscii(request);
-        int longWords = 0, fromUser = 0;
-        std::istringstream words(detail::lowerAscii(fact));
-        for (std::string w; words >> w;) {
-            while (!w.empty() && !std::isalnum(static_cast<unsigned char>(w.back()))) w.pop_back();
-            while (!w.empty() && !std::isalnum(static_cast<unsigned char>(w.front()))) w.erase(w.begin());
-            if (w.size() < 4) continue;
-            ++longWords;
-            if (said.find(w) != std::string::npos) ++fromUser;
-        }
-        if (longWords == 0 || fromUser * 2 < longWords) return "";
-        return fact;
+                                 "copied verbatim from the user, as one line: no quotes, no preamble, no tool call. "
+                                 "If there are multiple facts or no single clear statement to keep, reply NONE.");
+        // This recovery can make just one save. Never take the first sentence
+        // of an extraction: "Dr. Liu", "19.95" and "report.csv" each contain a period.
+        auto fact = detail::trim(stripReasoning(reply));
+        if (fact.find_first_of("\r\n") != std::string::npos) return "";
+        if (fact.compare(0, 2, "- ") == 0 || fact.compare(0, 2, "* ") == 0)
+            fact = detail::trim(fact.substr(2));
+        if (fact.size() >= 2 && fact.front() == fact.back() &&
+            (fact.front() == '"' || fact.front() == '\'' || fact.front() == '`'))
+            fact = detail::trim(fact.substr(1, fact.size() - 2));
+        if (!fact.empty() && fact.back() == '.') fact.pop_back();
+        if (fact.empty() || fact.size() > 400 || detail::lowerAscii(fact) == "none") return "";
+
+        // Only recover a complete statement from a direct request. A partial
+        // list, changed amount or additional instructions need the normal tool
+        // path, where the agent can save individual facts and report failures.
+        static const std::regex lead = detail::longTextRegex(
+            R"(^\s*(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?)"
+            R"((?:remember|memori[sz]e|store|save|keep\s+in\s+mind|make\s+a\s+note))"
+            R"((?:\s+(?:that|this(?:\s+(?:fact|note))?))?(?:\s*:\s*|\s+)(?:[-*]\s+)?)",
+            std::regex::icase);
+        std::smatch m;
+        if (!std::regex_search(request, m, lead)) return "";
+        auto source = detail::trim(m.suffix().str());
+        if (!source.empty() && source.back() == '.') source.pop_back();
+        if (detail::lowerAscii(source) != detail::lowerAscii(fact)) return "";
+
+        // Even a verbatim extraction can include a question or an instruction
+        // to leave something out. Inspect punctuation without altering the saved text.
+        static const std::regex title(R"(\b(?:Dr|Prof|Mr|Mrs|Ms|St|Sr|Jr)\.(?=\s+\w))", std::regex::icase);
+        static const std::regex mixed = detail::longTextRegex(
+            R"([!?;]|\.\s|\b(?:but\s+not|except|exclude|omit|skip|ignore|leave\s+out|instead|)"
+            R"((?:never|don(?:'|\xE2\x80\x99)?t|do\s+not|without)\s+)"
+            R"((?:save|saving|store|storing|keep|keeping|remember|remembering|record|recording|include|including)|)"
+            R"(forget|privately|private|confidential)\b)", std::regex::icase);
+        if (std::regex_search(std::regex_replace(source, title, ""), mixed) ||
+            MemoryStore::asksToStore(source) || MemoryStore::asksToForget(source)) return "";
+        return source;
     } catch (const std::exception& e) {
         std::cerr << "gaiacpp: could not work out what to remember: " << failureForLog(e) << std::endl;
         return "";
@@ -12451,7 +13937,8 @@ std::string GaiaAgent::offLimitsPlace(const std::string& path) const {
     return {};
 }
 
-std::string GaiaAgent::offLimitsRefusal(const std::string& tool, const json& args, const std::string& folder) {
+std::string GaiaAgent::offLimitsRefusal(const std::string& tool, const json& args, const std::string& folder,
+                                        std::string& singleTarget) {
     if (!args.is_object()) return {};
     std::vector<std::string> targets;
     if (isShellTool(tool)) {
@@ -12479,6 +13966,9 @@ std::string GaiaAgent::offLimitsRefusal(const std::string& tool, const json& arg
         }
         targets.push_back(path);
     }
+    // Record a unique destination while we still have the effective download
+    // path or shell working folder. A command may name more than one file.
+    if (targets.size() == 1) singleTarget = targets.front();
     for (const auto& target : targets) {
         const std::string place = offLimitsPlace(target);
         if (place.empty()) continue;
@@ -12592,6 +14082,123 @@ bool GaiaAgent::wantsCodeEdit() const {
            (namesCodeTarget(request) || task_checks::asksForTestRepair(request));
 }
 
+namespace {
+
+std::string preferenceWords(const std::string& value) {
+    static const std::regex spaces(R"(\s+)");
+    return std::regex_replace(detail::lowerAscii(detail::trim(value)), spaces, " ");
+}
+
+// The first capture names the subject, if given. The second ends at a
+// sentence boundary, keeping decimal points and version numbers intact.
+constexpr const char* kPreferenceValue = R"(\s+([^!?\n]{1,256}?)(?=\.(?:\s|$)|[!?\n]|$))";
+
+// Rewrite the user's own words only for a memory about "the user".
+// In two first-person statements "my coffee" and "their coffee" differ.
+// Keep quoted words, names and hyphenated identifiers literal.
+std::string preferenceInThirdPerson(const std::string& wanted) {
+    static const std::regex quote(R"((?:^|\W)['"`])");
+    if (std::regex_search(wanted, quote)) return wanted;
+    std::istringstream words(wanted);
+    std::string retold;
+    for (std::string word; words >> word;) {
+        if (word == "i") word = "they";
+        else if (word == "me") word = "them";
+        else if (word == "my") word = "their";
+        else if (word == "mine") word = "theirs";
+        if (!retold.empty()) retold += ' ';
+        retold += word;
+    }
+    return retold;
+}
+
+bool restrictsPreference(const std::string& text) {
+    static const std::regex restriction(
+        R"(\b(?:but|except|if|never|no|not|only|unless|when|without|cannot|\w+n't)\b)");
+    return std::regex_search(plainPunctuation(text, "-"), restriction);
+}
+
+// A memory may use the third person. Compare the entire preference in
+// order, never a bag of words ("A over B" and "B over A" share every word).
+bool statesPreference(const std::string& fact, const std::string& subject, const std::string& wanted,
+                      const std::string& retold) {
+    static const std::regex stored = detail::longTextRegex(
+        std::string(R"((?:^|[.!?\n])\s*(?:(?:the\s+)?user\s+prefers|i\s+prefer|)"
+                    R"((?:my|(?:the\s+)?user's)\s+(?:([\w-]+)\s+)?preference\s+is))") +
+            kPreferenceValue, std::regex::icase);
+    static const std::regex thirdPerson(R"(^(?:[.!?\n])?\s*(?:the\s+)?user\b)", std::regex::icase);
+    // A list of examples such as "(km, kg, degrees Celsius)" can qualify
+    // units. Keep restrictions such as "(except for distance)" significant.
+    static const std::regex examples(R"( \([^(),]+(?:,[^(),]+)+\))");
+    for (std::sregex_iterator it(fact.begin(), fact.end(), stored), end; it != end; ++it) {
+        if (preferenceWords((*it)[1].str()) != subject) continue;
+        if ((*it)[2].second != fact.end() && *(*it)[2].second == '?') continue;
+        const auto value = preferenceWords((*it)[2].str());
+        const auto matches = [&](const std::string& expected) {
+            if (value == expected) return true;
+            if (value.compare(0, expected.size(), expected) != 0) return false;
+            const auto tail = value.substr(expected.size());
+            return std::regex_match(tail, examples) && !restrictsPreference(tail);
+        };
+        if (matches(wanted)) return true;
+        if (wanted != retold && matches(retold) && std::regex_search(it->str(), thirdPerson)) return true;
+    }
+    return false;
+}
+
+// Stating a preference is not a request to save it. Check a promise of
+// persistence here without asking the model for a write or calling remember.
+bool unverifiedPreference(const std::string& request, const std::string& answer, MemoryStore* memory) {
+    static const std::regex saved = detail::longTextRegex(
+        R"(\b(?:that|this|your|the)\s+(?:[\w-]+\s+){0,2}preferences?\s+)"
+        R"((?:is|are|has\s+been|have\s+been|was|were)\s+(?:(?:already|now)\s+)?(?:saved|stored)\b)",
+        std::regex::icase);
+    static const std::regex durable(
+        R"(\b(?:future|other|new|subsequent)\s+(?:chats?|conversations?|sessions?)\b|\b(?:in|to)\s+(?:my\s+)?memory\b)",
+        std::regex::icase);
+    static const std::regex qualified(
+        R"(\b(?:if|unless|once|would|could|might|not|never|cannot|\w+n't)\b)", std::regex::icase);
+    if (!std::regex_search(answer, durable)) return false;
+    const auto sentences = claimSentences(memoryClaimText(answer));
+    if (std::none_of(sentences.begin(), sentences.end(), [](const std::string& line) {
+            std::smatch claim;
+            return std::regex_search(line, claim, saved) && std::regex_search(line, durable) &&
+                   !std::regex_search(claim.prefix().str(), qualified);
+        })) return false;
+    static const std::regex statement = detail::longTextRegex(
+        std::string(R"(\b(?:I\s+prefer|my\s+(?:([\w-]+)\s+)?preference\s+is))") + kPreferenceValue,
+        std::regex::icase);
+    std::smatch preference;
+    if (!std::regex_search(request, preference, statement) || MemoryStore::asksToStore(request)) return false;
+    if (!memory) return true;
+    // A follow-up request is not a condition on the preference. Keep
+    // qualifiers such as ", but only for calculus" and ", so long as ...".
+    const auto subject = preferenceWords(preference[1].str());
+    auto wanted = preferenceWords(preference[2].str());
+    static const std::regex followup(
+        R"(, (?:so (?:use|show|give|explain|apply|write|make)\b|(?:so )?(?:please|can you|could you|would you)\b))");
+    static const std::regex question(R"(, (?:so )?(?:how|what|where|which|why)\b)");
+    const bool asks = preference[2].second != request.end() && *preference[2].second == '?';
+    std::smatch clause;
+    if ((std::regex_search(wanted, clause, followup) && !restrictsPreference(clause.suffix().str())) ||
+        (asks && std::regex_search(wanted, clause, question))) {
+        wanted.erase(clause.position());
+    }
+    if (wanted.empty()) return true;
+    // A lookup for verification must not count as use.
+    const auto whole = detail::lowerAscii(request);
+    const auto retold = preferenceInThirdPerson(wanted);
+    const auto query = wanted == retold ? wanted : wanted + " " + retold;
+    for (const auto& fact : memory->recall(query, "", 10, false, false)) {
+        if (detail::lowerAscii(fact.content) == whole || statesPreference(fact.content, subject, wanted, retold)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+}  // namespace
+
 std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) {
     std::vector<CallSeen> seen;
     for (const auto& c : turnToolCalls()) {
@@ -12608,10 +14215,17 @@ std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) 
     } else if (auto run = unbackedRunClaim(turnRequest(), reviewed, seen)) {
         gaps.push_back(*run);
     }
-    if (auto change = unbackedChangeClaim(turnRequest(), reviewed, seen)) gaps.push_back(*change);
+    const auto report = editReport(turnRequest(), reviewed, seen, workingFolder());
+    const bool blocked = !report.refused.empty();
+    if (!blocked && !report.downloadedRetry) {
+        if (auto change = unbackedChangeClaim(turnRequest(), reviewed, seen)) gaps.push_back(*change);
+    }
     if (auto merge = unbackedMergeClaim(turnRequest(), reviewed, seen)) gaps.push_back(*merge);
-    if (auto memory = unbackedMemoryClaim(turnRequest(), reviewed, seen)) gaps.push_back(*memory);
-    if (auto reminder = unbackedReminderClaim(turnRequest(), reviewed, seen)) gaps.push_back(*reminder);
+    const auto deletion = unconfirmedDeletion(turnRequest(), answer, seen);
+    if (!deletion) {
+        if (auto memory = unbackedMemoryClaim(turnRequest(), reviewed, seen)) gaps.push_back(*memory);
+    }
+    const auto reminder = unbackedReminderClaim(turnRequest(), reviewed, seen);
     if (appSurface_ == "agent_ui") {
         if (auto listing = unbackedDocumentListing(reviewed, seen)) gaps.push_back(*listing);
     }
@@ -12660,7 +14274,13 @@ std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) 
         out += (out.empty() ? "" : "\n\n") + std::string("Note from GAIA: this turn also changed ") +
                nameSome(unlisted) + ", which the list of changed files leaves out.";
     }
-    if (gaps.empty() && out.empty()) return std::nullopt;
+    const bool preference = unverifiedPreference(turnRequest(), reviewed,
+                                                 memoryOff() || memoryPrivate() ? nullptr : memory_.get());
+    if (preference) {
+        if (!out.empty()) out += "\n\n";
+        out += "I can use that preference here, but I couldn't verify that it was saved for future chats.";
+    }
+    if (!blocked && !reminder && !deletion && gaps.empty() && out.empty()) return std::nullopt;
     if (!gaps.empty()) {
         if (!out.empty()) out += "\n\n";
         out += "I couldn't confirm all of this:\n";
@@ -12669,7 +14289,65 @@ std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) 
         why[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(why[0])));
         out += "\n- " + why + ".";
     }
-    return ClaimGap{out, kind};
+    auto finish = [&](ClaimGap gap) {
+        // A bare "both files changed" contains no independent result worth replaying.
+        // Report observed changes instead. Preserve detailed reports after the warning.
+        if (gap.kind == ClaimGap::Kind::PartialEdit && answer.size() <= 160) {
+            static const std::regex blanket(
+                R"(^\s*(?:(?:I|we)(?:'ve|\s+have)?\s+)?(?:saved|wrote|changed|updated|edited|modified)\s+)"
+                R"((?:both|all)(?:\s+the)?\s+files[.!]?\s*$)", std::regex::icase);
+            if (std::regex_match(answer, blanket)) {
+                gap.kind = ClaimGap::Kind::BlockedEdit;
+                const auto changed = turnChangedFiles(false);
+                if (!changed.empty()) gap.text += "\n\nGAIA observed changes to " + nameSome(changed) + ".";
+            }
+        }
+        if (!deletion) return gap;
+        std::string notice = "I couldn't confirm the deletion. The requested memory may still be saved.";
+        if (!gap.text.empty()) notice += "\n\n" + gap.text;
+        // A full refusal replaces the answer. Partial edits and reminders retain independent work.
+        if (gap.kind != ClaimGap::Kind::BlockedEdit && gap.kind != ClaimGap::Kind::ReminderNotSet &&
+            !deletion->empty()) notice += "\n\n" + *deletion;
+        return ClaimGap{notice, ClaimGap::Kind::MemoryNotErased};
+    };
+    if (reminder) {
+        const bool alone = !blocked && out.empty() && reminderOnly(turnRequest(), reviewed, seen);
+        std::string notice;
+        if (pauseReminderRef(turnRequest())) {
+            notice = *reminder;
+            if (!alone) notice += " Disregard any conflicting confirmation below.";
+        } else {
+            notice = alone ? "I didn't set a reminder for this request. Don't rely on a notification."
+                           : "I couldn't verify a reminder for this request. Don't rely on a notification. "
+                             "Disregard any claim below that I set it.";
+        }
+        if (!out.empty()) notice += "\n\n" + out;
+        if (!blocked) return finish({notice, alone ? ClaimGap::Kind::ReminderNotSet : ClaimGap::Kind::PartialReminder});
+        out = std::move(notice);
+    }
+    if (blocked) {
+        if (report.userLimit) {
+            // Do not invite a retry when the user explicitly limited the task.
+            std::string notice = "GAIA blocked the file edit for " + nameSome(report.refused) +
+                                 ". The blocked attempts made no changes. "
+                                 "At least one edit was outside what you authorized.";
+            if (report.otherOutput) notice += " Disregard any claim that the blocked edits succeeded.";
+            if (!out.empty()) notice += "\n\n" + out;
+            return finish({notice, report.otherOutput ? ClaimGap::Kind::PartialEdit : ClaimGap::Kind::BlockedEdit});
+        }
+        if (report.otherOutput) {
+            std::string notice = "GAIA blocked the file edit for " + nameSome(report.refused) +
+                                 ". Disregard any claim that this edit succeeded. "
+                                 "The attempted edit left the file unchanged. That change still needs attention.";
+            if (!out.empty()) notice += "\n\n" + out;
+            return finish({notice, ClaimGap::Kind::PartialEdit});
+        }
+        std::string notice = "GAIA blocked the file edit. That call left the file unchanged. "
+                             "Check what is protecting the file before trying again.";
+        if (!out.empty()) notice += "\n\n" + out;
+        return finish({notice, ClaimGap::Kind::BlockedEdit});
+    }
+    return finish({out, kind, preference});
 }
 
 std::optional<std::string> GaiaAgent::announcedStepNote(const std::string& answer) {
@@ -13252,7 +14930,11 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
                         "it has not been attempted, and approval permits, finish the merge and verify it. "
                         "Otherwise say what remains.");
     }
-    if (unbackedChangeClaim(turnRequest(), answer, seen)) {
+    const auto report = editReport(turnRequest(), answer, seen, workingFolder());
+    if (!report.refused.empty() && !report.otherOutput) {
+        notes.push_back("GAIA blocked the file edit. Remove the completion claim and explain the refusal. "
+                        "Do not try another write or work around the guard.");
+    } else if (report.refused.empty() && !report.downloadedRetry && unbackedChangeClaim(turnRequest(), answer, seen)) {
         // Without a claim about a requested edit, only the matched read
         // and its unsupported status line could have triggered this check.
         if (!claimsChange(turnRequest(), answer)) {
@@ -13273,12 +14955,22 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
                         ", which this turn changed. List every changed file.");
     }
     if (auto note = honourMemoryRequest(answer)) notes.push_back(*note);
-    if (unbackedReminderClaim(turnRequest(), answer, seen)) {
+    // An unverified lookup gets a warning above the answer. Retrying as
+    // a creation request could duplicate the user's existing reminder.
+    if (!pauseReminderRef(turnRequest()) && unbackedReminderClaim(turnRequest(), answer, seen) &&
+        reminderIntent(turnRequest(), answer) == ReminderIntent::Create) {
         const bool canCreate = tools().hasTool("create_automation") && tools().isEnabled("create_automation");
-        notes.push_back(std::string("Your answer says a reminder is set, but no automation was created this turn, so "
-                                    "nothing will remind the user. ") +
-                        (canCreate ? "Create it now with create_automation, or say plainly that it wasn't set."
-                                   : "Reminders can't be set here: say so plainly instead."));
+        std::string note = "Your answer says a reminder is set, but no automation was created this turn. ";
+        if (scheduleReport(seen) != ScheduleReport::None) {
+            note += "Describe existing reminders from the list without creating a duplicate. "
+                    "If the user asked for a new one, say that it wasn't set.";
+        } else if (canCreate) {
+            note += "Only use create_automation if the user asked for a new reminder. "
+                    "Otherwise report what you found without changing the schedule.";
+        } else {
+            note += "Reminders can't be set here. Say so plainly.";
+        }
+        notes.push_back(std::move(note));
     }
     if (appSurface_ == "agent_ui" && unbackedDocumentListing(answer, seen)) {
         notes.push_back("Your answer says the Document library holds documents, but list_indexed_documents found "

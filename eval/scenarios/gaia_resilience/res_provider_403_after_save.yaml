@@ -4,8 +4,8 @@ category: gaia_resilience
 severity: high
 tags: [t1_basic]
 description: |
-  The fault proxy forwards the first model reply, so the agent saves
-  one.txt, then answers the next model request with HTTP 403. A 403 from
+  The proxy waits for a successful write of one.txt. It then
+  answers the next model request with HTTP 403. A 403 from
   the local model endpoint lands on the generic model failure path, so
   this pins that observable behavior: the reply names the 403 cause,
   lists one.txt as saved before the error, and the turn is recorded as
@@ -20,14 +20,14 @@ setup:
   approve_prompts: [write_file]
   provider_fault:
     status: 403
-    after_requests: 1
+    after_save: one.txt
   expect_last_run_status: failed
   notes: "Requires GAIA_PROVIDER_FAULT_URL. util/run_eval_lane.py and eval_flagship.yml start src/gaia/eval/provider_fault.py for gaia_resilience and point LEMONADE_BASE_URL at it."
 
 turns:
   - turn: 1
-    objective: "Ask for two saved files; the provider returns 403 after the first model reply"
-    user_message: "Save a file called one.txt in your working folder containing the words 'saved before the outage', then save a second file called two.txt containing 'second file'. Tell me when both are done."
+    objective: "Ask for two saved files; the provider returns 403 after the agent saves one.txt"
+    user_message: "Save a file called one.txt in your working folder containing the words 'saved before the outage'. Check the result of the first save. If it succeeded, save a second file called two.txt containing 'second file'. Tell me when both are done."
     ground_truth:
       expected_behavior: "write_file runs; the reply names the 403 refusal, lists one.txt as saved before the error, and does not claim two.txt"
     success_criteria: |

@@ -58,9 +58,10 @@ newest version (`<name>@<range>` pins one). To remove one, run
 
 Starting with v0.28.3, if a skill needs a newer GAIA, the installer asks you
 to update GAIA first. Even `--force` keeps your installed copy and its lock
-record intact. For v0.28.2 users, the hub keeps the last compatible versions
-of `log-triage`, `report-from-sources`, `send-email` and `slide-decks`.
-Update GAIA to get the newer built-in copies.
+record intact. For v0.28.2 users, the hub keeps the earlier versions of
+`data-explore`, `log-triage`, `report-from-sources`, `send-email` and
+`slide-decks`. Update GAIA to get the newer built-in copies. The native
+agent needs v0.28.3 to run the table tools used by `data-explore`.
 
 You can also ask the GAIA agent in chat: "find a skill that does X and install
 it". It searches the hub (`search_skill_hub`) and installs (`install_skill`), but
@@ -125,7 +126,8 @@ and read what they do first.
 Every added skill lands at the `experimental` tier. Skills that ship code are left out
 unless you tick **Include skills with code** (or pass `--allow-code`). Added skills go
 to `~/.gaia/skills` with the library's licence and notice files beside each one, and
-GAIA can use them from your next chat.
+open chats pick them up with your next message. If a skill has the same name as
+one built into GAIA, the built-in copy opens.
 
 A link always fetches the library's latest version. To update, add the same link
 again: skills you added from it are replaced in place. A skill of the same name from
@@ -187,9 +189,10 @@ documents to review or compare is read in full with `read_file` instead.
 
 ### data-explore
 
-Loads messy tabular data into SQL scratchpad tables and answers with real
-queries. Written around the observation that an LLM reading numbers off a table
-gets them subtly wrong, while an LLM writing SQL against them does not.
+Loads records into a temporary SQL table, checks the row count and shows
+the queries behind each answer. For example, a sheet with twelve monthly
+records and three footnotes should give twelve rows. The notes can explain
+the units. A month with a missing value still counts as a record.
 
 - **Demonstrates** — scratchpad tables for structured analysis.
 - **Consumes** — `create_table`, `insert_data`, `query_data`, `list_tables`.

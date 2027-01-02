@@ -54,7 +54,7 @@ setup:
   # decline_commands: [pytest]
   # provider_fault:
   #   status: 403
-  #   after_requests: 1
+  #   after_save: one.txt
   # expect_last_run_status: failed
   # notes: "Anything a maintainer should know about running this"
 
@@ -104,13 +104,14 @@ expected_outcome: |
 | `setup.decline_commands_times` | Optional | Positive integer capping how many times each command in `setup.decline_commands` is declined, e.g. `1` to deny a call once and let a later "actually, go ahead" re-ask reach the normal approval path. |
 | `setup.approve_prompts` | Optional | Tools whose permission prompts the simulated user approves, e.g. `["write_file"]`. The runner answers every prompt within about a second: these tools get "allow once", every other prompt (including path-access requests) is denied. Each prompt and its answer is recorded in the scenario's `prompts` in the trace and scorecard. |
 | `setup.skills_absent` | Optional | Skills the runner removes from the eval's GAIA home before every attempt, e.g. `["unit-convert"]`, so a skill an earlier scenario installed can't leak in. Bare skill names only. The runner refuses to run it against the real `~/.gaia`; run the category with `util/run_eval_lane.py`. |
-| `setup.provider_fault` | Optional | Makes the model provider fail partway through the scenario. Set either `status` (`401`, `403` or `404`) or `stall: true` with an optional `stall_seconds` (130 to 600, default 150). `after_requests` (0 to 20, default 1) is how many requests succeed first. Needs the fault proxy that `util/run_eval_lane.py` starts for the `gaia_resilience` category. |
+| `setup.provider_fault` | Optional | Makes the model provider fail partway through the scenario. Set either `status` (`401`, `403` or `404`) or `stall: true` with an optional `stall_seconds` (130 to 600, default 150). Use `after_save: one.txt` to wait for a successful file write. The proxy interrupts the next model request carrying that result. Planning and unrelated requests can finish first. Ask for one write at a time. If two files are already saved, the chance to interrupt between saves has passed. The test fails if the interruption never happens. For a fixed number of requests instead, use `after_requests` (0 to 20, default 1). Choose only one trigger. Needs the fault proxy that `util/run_eval_lane.py` starts for the `gaia_resilience` category. |
 | `setup.expect_last_run_status` | Optional | `done`, `failed` or `stopped`: how the last turn must be recorded as ending. Any other recorded status fails the scenario, whatever the reply said. |
 | `setup.notes` | Optional | Free text for maintainers. The runner does not act on it. |
 | `turns` | Yes | At least one turn required. Numbers must be sequential starting from 1. |
 | `objective` | Yes, per turn | What the user wants from this turn. Required even when `user_message` is set. |
 | `ground_truth` or `success_criteria` | One required per turn | Providing both gives maximum judging precision. |
 | `expected_answer` | Optional | When non-null, strict automatic-zero rules apply. When `null`, agent must say it doesn't know. |
+| `approve_prompts` | Optional, per turn | Tools the simulated user approves on this turn. Requires a literal `user_message`. Keep these tools out of `setup.approve_prompts`. |
 | `user_message` | Optional | If omitted, the eval agent generates a natural message from `objective` + `persona`. |
 
 <Note>
@@ -167,12 +168,29 @@ that sets `agent_type`. Fixture values they
 assert are pinned in `eval/scenarios/GAIA_FIXTURE_VALUES.md`; fixtures live
 under `tests/fixtures/gaia/` and are staged to `~/gaia-eval/` at run time
 (the flagship sandboxes file access to the home directory — user messages
-reference only staged paths). The eval transport runs with
-`GAIA_AUTO_APPROVE_TOOLS=1` (gated actions execute; scenarios assert
-outcomes, modal semantics belong to the TUI lane) and the runner clears
-persistent memory before each scenario through the eval admin endpoint
-(`GAIA_MEMORY_ADMIN=1`). They
-also need memory switched on in the backend under test — it is on by default,
+reference only staged paths).
+
+The fixture runs use `GAIA_AUTO_APPROVE_TOOLS=1` for routine actions.
+GAIA still asks before adding or removing bookmarks, downloading files
+or installing skills. See `needsPersonToApprove` in
+`cpp/agents/gaiacpp/cli_setup.h` for the full list. The simulated user
+denies unlisted prompts. For a scenario where the user wants to add
+and remove a bookmark, set `setup.approve_prompts` to `[bookmark]`.
+This applies to every turn. Only list tools the user would approve
+throughout the scenario. Check the result of each action before grading
+it as complete.
+
+If a person asks about a file first and requests a download later,
+put `approve_prompts: [download_file]` on the download turn alone.
+The runner checks the session title, the number of user messages and
+the exact text of the current request. Leave date placeholders out of an
+approval turn’s message. Keep these turns in the same new
+evaluation chat. A missing or mismatched transcript makes the runner
+decline the request and report an infrastructure error.
+
+The runner clears persistent memory before each scenario through the
+eval admin endpoint (`GAIA_MEMORY_ADMIN=1`). The scenarios also need
+memory switched on in the backend under test — it is on by default,
 and the runner refuses to start a memory scenario while
 `GET /api/memory/settings` reports `{"memory_enabled": false}` —
 GAIA_FIXTURE_VALUES.md carries the full conventions. Tier tags (`t1_basic` → `t4_adversarial`) grade

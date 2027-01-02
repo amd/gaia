@@ -21,6 +21,7 @@ import argparse
 import hashlib
 import http.client
 import json
+import re
 import threading
 import time
 from collections import deque
@@ -47,7 +48,7 @@ DEFAULT_STALL_SECONDS = 150
 #: after the faulted turn cannot stall forever.
 MAX_STALL_FAULTS = 4
 
-_ALLOWED_KEYS = {"status", "stall", "after_requests", "stall_seconds"}
+_ALLOWED_KEYS = {"status", "stall", "after_requests", "after_save", "stall_seconds"}
 
 _STATUS_FAULTS = {
     401: ("Unauthorized: the API key was rejected", 401),
@@ -75,7 +76,7 @@ def validate_provider_fault(
     if unknown:
         return (
             f"{prefix} has unknown key(s) {unknown}; use status or stall, "
-            "plus after_requests and stall_seconds"
+            "plus after_requests or after_save and optional stall_seconds"
         )
     has_status = "status" in value
     has_stall = "stall" in value
@@ -113,6 +114,18 @@ def validate_provider_fault(
                 f"and {MAX_STALL_SECONDS} seconds (it has to outlast the "
                 f"120 s stream idle limit, and stay bounded), got {seconds}"
             )
+    if "after_save" in value:
+        if "after_requests" in value:
+            return f"{prefix} must choose either after_requests or after_save"
+        name = value["after_save"]
+        if (
+            not isinstance(name, str)
+            or not name.strip()
+            or name in (".", "..")
+            or any(c in name for c in "/\\:")
+        ):
+            return f"{prefix}.after_save must be a filename without a directory"
+        return None
     after = value.get("after_requests", 1)
     if isinstance(after, bool) or not isinstance(after, int):
         return f"{prefix}.after_requests must be an integer, got {after!r}"
@@ -129,12 +142,16 @@ def fault_spec(value, *, enforce_stall_bounds: bool = True) -> dict:
     error = validate_provider_fault(value, enforce_stall_bounds=enforce_stall_bounds)
     if error:
         raise ValueError(error)
-    after = value.get("after_requests", 1)
+    trigger = (
+        {"after_save": value["after_save"]}
+        if "after_save" in value
+        else {"after_requests": value.get("after_requests", 1)}
+    )
     if "status" in value:
-        return {"kind": "status", "status": value["status"], "after_requests": after}
+        return {"kind": "status", "status": value["status"], **trigger}
     return {
         "kind": "stall",
-        "after_requests": after,
+        **trigger,
         "stall_seconds": value.get("stall_seconds", DEFAULT_STALL_SECONDS),
     }
 
@@ -142,6 +159,48 @@ def fault_spec(value, *, enforce_stall_bounds: bool = True) -> dict:
 def _is_chat_completion(method: str, path: str) -> bool:
     clean = path.split("?", 1)[0].rstrip("/")
     return method == "POST" and clean.endswith("/chat/completions")
+
+
+def _saved_file(body: bytes, filename: str) -> bool:
+    """Match the only successful save in this turn without reading the file."""
+    try:
+        payload = json.loads(body)
+    except (ValueError, RecursionError):
+        return False
+    messages = payload.get("messages") if isinstance(payload, dict) else None
+    if not isinstance(messages, list):
+        return False
+    saved = None
+    for message in reversed(messages):
+        if not isinstance(message, dict):
+            continue
+        role = message.get("role")
+        if role == "user":
+            break
+        # The model sees gaiacpp's file_write before the UI calls it write_file.
+        if role != "tool" or message.get("name") not in ("file_write", "write_file"):
+            continue
+        content = message.get("content")
+        if not isinstance(content, str):
+            continue
+        # gaiacpp::lengthened appends this marker when retrying a cut stream.
+        try:
+            result = json.loads(content.removesuffix("\n\u200b"))
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(result, dict) or result.get("error"):
+            continue
+        if message["name"] == "file_write":
+            ok, path = result.get("success") is True, result.get("path")
+        else:
+            ok, path = result.get("status") == "success", result.get("file_path")
+        if ok and isinstance(path, str):
+            # Native tools can run together. Once both files have been
+            # written, failing the next request would test the wrong outcome.
+            if saved is not None:
+                return False
+            saved = path.replace("\\", "/").rsplit("/", 1)[-1]
+    return saved == filename
 
 
 def _wants_stream(body: bytes) -> bool:
@@ -217,6 +276,7 @@ class ProviderFaultProxy:
         self._requests = deque(maxlen=256) if recording_id else None
         self._request_seq = 0
         self._spec: Optional[dict] = None
+        self._triggered = False
         self._forwarded = 0
         self._stall_faults = 0
         self._httpd: Optional[ThreadingHTTPServer] = None
@@ -295,6 +355,7 @@ class ProviderFaultProxy:
         spec = fault_spec(value, enforce_stall_bounds=False)
         with self._lock:
             self._spec = spec
+            self._triggered = False
             self._forwarded = 0
             self._stall_faults = 0
         return spec
@@ -302,6 +363,7 @@ class ProviderFaultProxy:
     def disarm(self) -> None:
         with self._lock:
             self._spec = None
+            self._triggered = False
             self._forwarded = 0
             self._stall_faults = 0
 
@@ -309,6 +371,7 @@ class ProviderFaultProxy:
         with self._lock:
             state = {
                 "armed": self._spec is not None,
+                "triggered": self._triggered,
                 "spec": self._spec,
                 "forwarded": self._forwarded,
                 "stall_faults": self._stall_faults,
@@ -322,14 +385,18 @@ class ProviderFaultProxy:
                 )
             return state
 
-    def _fault_for(self, method: str, path: str) -> Optional[dict]:
+    def _fault_for(self, method: str, path: str, body: bytes) -> Optional[dict]:
         """The armed spec to fault this request with, or None to forward."""
         if not _is_chat_completion(method, path):
             return None
         with self._lock:
             if self._spec is None:
                 return None
-            if self._forwarded < self._spec["after_requests"]:
+            if "after_save" in self._spec:
+                ready = _saved_file(body, self._spec["after_save"])
+            else:
+                ready = self._forwarded >= self._spec["after_requests"]
+            if not ready:
                 self._forwarded += 1
                 return None
             if self._spec["kind"] == "stall":
@@ -337,6 +404,12 @@ class ProviderFaultProxy:
                     return None
                 self._stall_faults += 1
             return self._spec
+
+    def _trigger(self, spec: dict) -> None:
+        # A delayed upstream response can arrive after the next scenario arms.
+        with self._lock:
+            if self._spec is spec:
+                self._triggered = True
 
     # -- HTTP handling ---------------------------------------------------------
 
@@ -348,21 +421,18 @@ class ProviderFaultProxy:
         length = int(handler.headers.get("Content-Length") or 0)
         body = handler.rfile.read(length) if length else b""
         method = handler.command
-        spec = self._fault_for(method, path)
+        spec = self._fault_for(method, path, body)
         if spec is not None and spec["kind"] == "status":
+            self._trigger(spec)
             self._send_status_fault(handler, spec["status"])
             return
-        stall_seconds = None
-        if spec is not None and spec["kind"] == "stall":
-            if _wants_stream(body):
-                stall_seconds = float(spec["stall_seconds"])
-            else:
-                # No response headers ever reach a non-streaming client, so
-                # silence then a drop is the bounded stall it can observe.
-                time.sleep(float(spec["stall_seconds"]))
-                handler.close_connection = True
-                return
-        self._forward(handler, method, path, body, stall_seconds)
+        if spec is not None and not _wants_stream(body):
+            # A non-streaming client sees silence before the first headers.
+            self._trigger(spec)
+            time.sleep(float(spec["stall_seconds"]))
+            handler.close_connection = True
+            return
+        self._forward(handler, method, path, body, spec)
 
     def _control(self, handler: BaseHTTPRequestHandler) -> None:
         action = handler.path.split("?", 1)[0][len(CONTROL_PREFIX) :].strip("/")
@@ -390,7 +460,7 @@ class ProviderFaultProxy:
             return
         self._send_json(handler, 404, {"error": f"unknown control path {action!r}"})
 
-    def _forward(self, handler, method, path, body, stall_seconds) -> None:
+    def _forward(self, handler, method, path, body, stall_spec) -> None:
         headers = {
             name: value
             for name, value in handler.headers.items()
@@ -467,16 +537,23 @@ class ProviderFaultProxy:
         handler.end_headers()
         # A stall only makes sense once the upstream is actually streaming;
         # an upstream error is forwarded whole and fails on its own terms.
-        stall = stall_seconds if response.status == 200 else None
+        stall = stall_spec if response.status == 200 else None
         try:
             while True:
                 chunk = response.read1(65536)
                 if not chunk:
                     break
+                if stall is not None:
+                    # A single network read can contain the entire answer.
+                    # Never deliver the following events or [DONE] before stalling.
+                    boundary = re.search(rb"\r?\n\r?\n", chunk)
+                    if boundary:
+                        chunk = chunk[: boundary.end()]
                 handler.wfile.write(f"{len(chunk):x}\r\n".encode() + chunk + b"\r\n")
                 handler.wfile.flush()
                 if stall is not None:
-                    time.sleep(stall)
+                    self._trigger(stall)
+                    time.sleep(float(stall["stall_seconds"]))
                     handler.close_connection = True
                     return
             handler.wfile.write(b"0\r\n\r\n")

@@ -3074,7 +3074,13 @@ private:
                     if (r.contains("telemetry") && r["telemetry"].is_object()) {
                         terminal["performance"] = turnRecord(r["telemetry"]);
                     }
-                    if (r.value("status", "success") == "error") {
+                    const auto reason = r.value("stop_reason", "");
+                    if (r.value("status", "") == "incomplete" &&
+                        (reason == "blocked_edit" || reason == "reminder_not_set" || reason == "memory_not_erased")) {
+                        // Keep the correction and the failed state together in the app and saved turn.
+                        terminal["failed"] = true;
+                        terminal["failure"] = terminal["answer"];
+                    } else if (r.value("status", "success") == "error") {
                         terminal["failed"] = true;
                         terminal["failure"] = r.value("error", r.value("result", "The turn failed"));
                         const json cut = r.value("reply_cut", json());

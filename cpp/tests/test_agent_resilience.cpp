@@ -3579,6 +3579,40 @@ TEST(AgentStreaming, AServerThatHoldsNoKeyForTheProviderSaysToReconnectIt) {
                     "send your message again.");
 }
 
+TEST(AgentResilience, AnUnnamedModelCanReportAProviderKeyRejection) {
+    // A proxy can pass on a provider's error even when the model name gives no provider.
+    for (const bool streaming : {false, true}) {
+        for (const char* body : {
+                 R"({"error":{"message":"Unauthorized: the API key was rejected for sample_value","code":401}})",
+                 R"({"error":{"code":"invalid_api_key","message":"sample_value"}})",
+             }) {
+            bench::MockLlmServer mock;
+            pushRefusals(mock, body, 401);
+            const json r = runCloud(mock, kModel, streaming);
+            const std::string answer = r.at("result");
+            EXPECT_EQ(r.at("status"), "error");
+            EXPECT_EQ(r.value("error_kind", ""), "auth");
+            EXPECT_NE(answer.find("rejected the API key (HTTP 401)"), std::string::npos) << answer;
+            EXPECT_NE(answer.find("Run /provider in the TUI"), std::string::npos) << answer;
+            EXPECT_EQ(r.dump().find("sample_value"), std::string::npos);
+            EXPECT_EQ(mock.requestCount(), 1);
+        }
+    }
+}
+
+TEST(AgentResilience, AnUnnamedModelsOtherErrorsKeepTheirOwnExplanation) {
+    for (const char* body : {
+             R"({"error":"Invalid or missing API key"})",
+             R"({"error":{"message":"Sign in to this server"},"request":{"message":"invalid API key"}})",
+         }) {
+        bench::MockLlmServer mock;
+        pushRefusals(mock, body, 401);
+        const std::string answer = runCloud(mock, kModel).at("result");
+        EXPECT_NE(answer.find("401"), std::string::npos);
+        EXPECT_EQ(answer.find("/provider"), std::string::npos) << answer;
+    }
+}
+
 TEST(AgentStreaming, AModelServersOwnKeyCheckIsNotBlamedOnTheProvider) {
     // Lemonade's own refusal is a bare string; one it forwards from a provider is an object.
     bench::MockLlmServer mock;

@@ -107,17 +107,20 @@ def test_nothing_that_holds_an_answer_is_staged(staged):
     assert not (staged / "README.md").exists()
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="drives the POSIX gh shim")
 def test_staged_fake_gh_answers_ahead_of_any_real_gh(staged):
     bin_dir = staged[0] / ".gaia-eval-bin"
     path = os.pathsep.join([str(bin_dir), os.environ.get("PATH", "")])
 
-    assert shutil.which("gh", path=path) == str(bin_dir / "gh")
+    name = "gh.exe" if sys.platform == "win32" else "gh"
+    launcher = bin_dir / name
+    assert shutil.which(name, path=path) == str(launcher)
+    # On Windows CreateProcess resolves the executable before it applies the
+    # child's PATH. Launch the exact fixture selected above.
     proc = subprocess.run(
-        ["gh", "--version"],
+        [str(launcher) if sys.platform == "win32" else name, "--version"],
         env={**os.environ, "PATH": path},
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         check=False,
     )
     assert proc.returncode == 0, proc.stderr

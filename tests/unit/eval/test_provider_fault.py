@@ -135,6 +135,11 @@ class _FakeUpstream:
                     self.send_header("Content-Type", "text/event-stream")
                     self.send_header("Connection", "close")
                     self.end_headers()
+                    if getattr(outer, "coalesce", False):
+                        self.wfile.write(
+                            _sse([_chunk(), _chunk("done", finish="stop")])
+                        )
+                        return
                     for chunk in (_chunk(), _chunk("Hel"), _chunk("lo", finish="stop")):
                         self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
                         self.wfile.flush()
@@ -200,12 +205,12 @@ def proxy(upstream):
         yield fault
 
 
-def _chat(proxy_url, stream=False):
+def _chat(proxy_url, stream=False, messages=None):
     return requests.post(
         f"{proxy_url}/api/v1/chat/completions",
         json={
             "model": "Fake-Model-GGUF",
-            "messages": [{"role": "user", "content": "hi"}],
+            "messages": messages or [{"role": "user", "content": "hi"}],
             "stream": stream,
         },
         timeout=10,
@@ -235,6 +240,125 @@ def test_status_fault_after_forwarded_requests(proxy, status):
 def test_arm_with_zero_after_requests_faults_the_first_request(proxy):
     proxy.arm({"status": 401, "after_requests": 0})
     assert _chat(proxy.url).status_code == 401
+
+
+def _save_result(name="file_write", **changes):
+    data = {"path": r"C:\work\one.txt", "bytes_written": 23, "success": True}
+    data.update(changes)
+    return {
+        "role": "tool",
+        "name": name,
+        "tool_call_id": "call_1",
+        "content": json.dumps(data),
+    }
+
+
+@pytest.mark.parametrize("status", [401, 403, 404])
+def test_fault_waits_for_the_requested_save(proxy, status):
+    proxy.arm({"status": status, "after_save": "one.txt"})
+    user = {"role": "user", "content": "Save one.txt and then two.txt"}
+    # Planning, earlier turns and unsuccessful attempts must all get through.
+    for messages in (
+        [user],
+        [user, {"role": "tool", "name": "plan", "content": "one.txt"}],
+        [_save_result(), user],
+        [user, _save_result(path="/work/someone.txt")],
+        [user, _save_result(success=False)],
+        [user, _save_result(success="true")],
+        [user, _save_result(name="file_read")],
+        [user, {**_save_result(), "role": "user"}],
+        [user, {**_save_result(), "content": "saved one.txt"}],
+        [user, {**_save_result(), "content": "null"}],
+    ):
+        assert _chat(proxy.url, messages=messages).status_code == 200
+    assert proxy.state()["triggered"] is False
+    for path in (r"C:\work\one.txt", "/work/one.txt"):
+        saved = [user, _save_result(path=path)]
+        assert _chat(proxy.url, messages=saved).status_code == status
+    assert proxy.state()["triggered"] is True
+    # A later title request without the write is unrelated to the outage.
+    assert _chat(proxy.url).status_code == 200
+    proxy.arm({"status": status, "after_save": "one.txt"})
+    assert proxy.state()["triggered"] is False
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_two_files_already_saved_missed_the_outage(proxy, monkeypatch, reverse):
+    monkeypatch.setenv(PROVIDER_FAULT_URL_ENV, proxy.url)
+    scenario = _scenario_data(provider_fault={"status": 401, "after_save": "one.txt"})
+    assert _apply_provider_fault(scenario) is None
+    writes = [_save_result(), _save_result(path="two.txt")]
+    writes[1]["tool_call_id"] = "call_2"
+    if reverse:
+        writes.reverse()
+    assert _chat(proxy.url, messages=writes).status_code == 200
+    result = {"status": "PASS"}
+    runner_mod._stamp_provider_fault(result, scenario)
+    assert result["status"] == "FAIL"
+    assert result["provider_fault_triggered"] is False
+    assert "one.txt" in result["error"]
+
+
+def test_gaiacpp_retry_keeps_the_same_outage(proxy):
+    proxy.arm({"status": 401, "after_save": "one.txt"})
+    result = _save_result()
+    assert _chat(proxy.url, messages=[result]).status_code == 401
+    result["content"] += "\n\u200b"  # gaiacpp's lengthened retry
+    assert _chat(proxy.url, messages=[result]).status_code == 401
+    result["content"] += "more text"
+    assert _chat(proxy.url, messages=[result]).status_code == 200
+
+
+def test_stall_waits_for_the_saved_file(proxy):
+    proxy.arm({"stall": True, "after_save": "one.txt", "stall_seconds": _STALL})
+    assert _chat(proxy.url, stream=True).status_code == 200
+    assert proxy.state()["stall_faults"] == 0
+    with pytest.raises(requests.RequestException):
+        _chat(proxy.url, messages=[_save_result()])
+    assert proxy.state()["triggered"] is True
+    assert proxy.state()["stall_faults"] == 1
+
+
+def test_already_failed_upstream_does_not_count_as_a_stall(proxy, upstream):
+    upstream.before_headers = lambda: False
+    proxy.arm({"stall": True, "after_save": "one.txt", "stall_seconds": _STALL})
+    response = _chat(proxy.url, stream=True, messages=[_save_result()])
+    assert response.status_code == 502
+    assert proxy.state()["triggered"] is False
+
+
+def test_save_trigger_handles_the_ui_write_result(proxy):
+    proxy.arm({"status": 403, "after_save": "one.txt"})
+    result = {
+        "role": "tool",
+        "name": "write_file",
+        "content": json.dumps({"status": "success", "file_path": "one.txt"}),
+    }
+    assert _chat(proxy.url, messages=[result]).status_code == 403
+
+
+def test_unexercised_fault_cannot_pass(proxy, monkeypatch):
+    monkeypatch.setenv(PROVIDER_FAULT_URL_ENV, proxy.url)
+    scenario = _scenario_data(provider_fault={"status": 401, "after_save": "one.txt"})
+    assert _apply_provider_fault(scenario) is None
+    assert _chat(proxy.url).status_code == 200
+    result = {"status": "PASS"}
+    runner_mod._stamp_provider_fault(result, scenario)
+    assert result["status"] == "FAIL"
+    assert result["provider_fault_triggered"] is False
+    assert "one.txt" in result["error"]
+    result = {"status": "FAIL", "error": "earlier failure"}
+    runner_mod._stamp_provider_fault(result, scenario)
+    assert result["status"] == "FAIL"
+    assert "earlier failure" in result["error"]
+    assert _chat(proxy.url, messages=[_save_result()]).status_code == 401
+    result = {"status": "PASS"}
+    runner_mod._stamp_provider_fault(result, scenario)
+    assert result == {"status": "PASS", "provider_fault_triggered": True}
+    assert _clear_provider_fault(scenario) is None
+    result = {"status": "PASS"}
+    runner_mod._stamp_provider_fault(result, scenario)
+    assert result["status"] == "INFRA_ERROR"
 
 
 def test_disarm_forwards_again(proxy):
@@ -292,7 +416,9 @@ _STALL = 0.3
 _CLOCK_TICK = 0.02
 
 
-def test_stall_forwards_first_chunk_then_drops_bounded(proxy):
+@pytest.mark.parametrize("coalesce", [False, True])
+def test_stall_forwards_first_chunk_then_drops_bounded(proxy, upstream, coalesce):
+    upstream.coalesce = coalesce
     proxy.arm({"stall": True, "after_requests": 0, "stall_seconds": _STALL})
     started = time.monotonic()
     received = b""
@@ -395,6 +521,11 @@ def test_validate_provider_fault_accepts_good_specs(value):
         {"stall": True, "stall_seconds": 5000},
         {"status": 401, "after_requests": -1},
         {"status": 401, "after_requests": 1.5},
+        {"status": 401, "after_requests": 0, "after_save": "one.txt"},
+        {"status": 401, "after_save": 1},
+        {"status": 401, "after_save": " "},
+        {"status": 401, "after_save": "../one.txt"},
+        {"stall": True, "after_save": r"work\one.txt"},
         {"status": 401, "surprise": 1},
         {"after_requests": 1},
         "401",
@@ -457,7 +588,10 @@ def test_the_four_provider_fault_scenarios_load_and_validate():
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
         validate_scenario(path, data)
         fault = data["setup"]["provider_fault"]
-        assert fault["after_requests"] == 1
+        assert fault["after_save"] == "one.txt"
+        assert "after_requests" not in fault
+        assert data["setup"]["approve_prompts"] == ["write_file"]
+        assert "Check the result of the first save" in data["turns"][0]["user_message"]
         if expected["kind"] == "status":
             assert fault["status"] == expected["status"]
         else:

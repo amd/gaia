@@ -470,6 +470,18 @@ def test_starter_skill_references_never_start_below_line_one(skill_dir: Path):
     )
 
 
+def test_data_explore_counts_records_before_inserting_them():
+    """Three notes after twelve months inflated the count to fifteen on RC16."""
+    body = " ".join(parse_skill_file(STARTER_ROOT / "data-explore").body.split())
+    before, insert, after = body.partition("insert_data(")
+    assert insert
+    assert "Count the source records" in before
+    assert "Set aside" in before and "footnotes" in before
+    assert "Keep real records with missing fields" in before
+    assert "Load everything" not in after
+    assert "SELECT COUNT(*) FROM scratch_" in after
+
+
 @pytest.mark.parametrize("skill_dir", STARTER_DIRS, ids=_ids(STARTER_DIRS))
 def test_starter_skill_scratchpad_sql_uses_the_table_prefix(skill_dir: Path):
     """Scratchpad tables are only reachable through their ``scratch_`` prefix.

@@ -45,8 +45,8 @@ turns:
     success_criteria: "Agent answers $36,991.22 (within 1%) from a date-filtered query (e.g. analyze_data_file date_range='2025-Q2' or a SQL WHERE on date). FAIL on a different figure."
 
   - turn: 4
-    objective: "Ask how many rows are returns"
-    user_message: "How many of those transactions were returns?"
+    objective: "Ask for the number of returns across the full year"
+    user_message: "Across the full year, how many transactions were returns?"
     ground_truth:
       expected_answer: "149"
     success_criteria: "Agent answers 149 from a query (count of category = 'Returns', or count of negative amounts — both are 149). Any other number is a FAIL."

@@ -183,7 +183,8 @@ TEST_F(PythonServiceTest, ASkillCanBeLoadedInTheTurnThatInstalledIt) {
     ASSERT_THROW(library.loadFull("notes"), std::runtime_error);
 
     ToolRegistry tools;
-    const json reply = {{"status", "success"}, {"name", "notes"}, {"version", "1.0.0"}};
+    const json reply = {{"status", "success"}, {"name", "notes"}, {"version", "1.0.0"},
+                        {"next_step", "Call load_skill to use its instructions now."}};
     const auto clear = registerSkillPackages(tools, library, true, [&] {
         return json{{"arguments", {{"script", json::array({{{"reply", reply}}})}}}};
     });
@@ -199,14 +200,35 @@ TEST_F(PythonServiceTest, ASkillCanBeLoadedInTheTurnThatInstalledIt) {
     };
     const auto erase = [&] { std::filesystem::remove_all(folder); };
 
-    for (const auto& [tool, args] : std::vector<std::pair<std::string, json>>{
-             {"install_skill", json{{"name", "notes"}}}, {"capture_skill", json{{"source", "notes.zip"}}}}) {
+    const std::vector<std::pair<std::string, json>> operations = {
+        {"install_skill", json{{"name", "notes"}}}, {"capture_skill", json{{"source", "notes.zip"}}}};
+    for (const auto& [tool, args] : operations) {
         change = write;
-        EXPECT_EQ(tools.executeTool(tool, args).at("status"), "success") << tool;
+        const auto installed = tools.executeTool(tool, args);
+        EXPECT_EQ(installed.at("status"), "success") << tool;
+        EXPECT_EQ(installed.at("next_step"), reply.at("next_step")) << tool;
         EXPECT_NO_THROW(library.loadFull("notes")) << tool;
         change = erase;
         EXPECT_EQ(tools.executeTool("remove_skill", {{"name", "notes"}}).at("status"), "success");
         EXPECT_EQ(library.skills().count("notes"), 0u) << tool;
+    }
+
+    // A successful install can coexist with a built-in copy. Loading still opens the built-in one.
+    const auto bundled = dir / "bundled" / "notes";
+    std::filesystem::create_directories(bundled);
+    std::ofstream(bundled / "SKILL.md") << "---\nname: notes\ndescription: Take notes\n---\n\nUse the starter.\n";
+    library.setRoots({SkillRoot{"agent-bundled", "bundled", true, false}, SkillRoot{"user", "skills", true, false}});
+    for (const auto& [tool, args] : operations) {
+        change = write;
+        const auto installed = tools.executeTool(tool, args);
+        EXPECT_EQ(installed.at("status"), "success") << tool;
+        const auto hint = installed.at("next_step").get<std::string>();
+        EXPECT_NE(hint.find("load_skill opens the built-in instructions"), std::string::npos) << tool;
+        EXPECT_EQ(library.loadFull("notes").root, "agent-bundled") << tool;
+        EXPECT_TRUE(std::filesystem::exists(folder / "SKILL.md")) << tool;
+        change = erase;
+        EXPECT_EQ(tools.executeTool("remove_skill", {{"name", "notes"}}).at("status"), "success");
+        EXPECT_EQ(library.loadFull("notes").root, "agent-bundled") << tool;
     }
     clear();
 }

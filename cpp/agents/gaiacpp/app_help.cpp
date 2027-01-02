@@ -307,7 +307,14 @@ std::vector<std::string> ranked(const std::vector<Item>& items, const std::strin
     return out;
 }
 
-std::vector<std::string> controlsFor(const std::string& topic) {
+std::vector<std::string> controlsFor(const std::string& topic, bool mixedGuides) {
+    // In a search across both guides, a desktop setting can identify its
+    // own section even when the caller cannot show a settings card.
+    if (mixedGuides) {
+        const auto words = wordSet(topic);
+        if (words.count("terminal") || words.count("tui") || words.count("cli") || words.count("shell") ||
+            words.count("console") || (words.count("command") && words.count("line"))) return {};
+    }
     auto found = ranked(catalog().controls, topic);
     if (found.size() > kMaxControls) found.resize(kMaxControls);
     return found;
@@ -445,9 +452,9 @@ json appHelp(const json& topicArg, const std::string& surface) {
         : surface == "tui"    ? std::vector<std::string>{"tui"}
                               : std::vector<std::string>{"agent_ui", "tui"};
     const bool inApp = surface == "agent_ui";
-    const std::vector<std::string> controls = inApp ? controlsFor(topic) : std::vector<std::string>{};
-    const std::vector<std::string> named = contains(apps, std::string("agent_ui")) ? namedPlaces(topic)
-                                                                                   : std::vector<std::string>{};
+    const bool desktopGuide = contains(apps, std::string("agent_ui"));
+    const auto controls = desktopGuide ? controlsFor(topic, !inApp) : std::vector<std::string>{};
+    const auto named = desktopGuide ? namedPlaces(topic) : std::vector<std::string>{};
     std::vector<std::string> prefer;
     for (const auto& cid : controls) prefer.push_back(catalog().control(cid).place);
     prefer.insert(prefer.end(), named.begin(), named.end());

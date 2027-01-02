@@ -950,13 +950,14 @@ bool relayedWithoutReason(const HttpError& e) {
 /// key for; returns otherwise. The provider's own words are left out: they can quote the key.
 void throwCloudAccountRefusal(const std::exception& e, const std::string& provider, const AgentConfig& cfg) {
     const std::string server = cloudServerName(cfg.baseUrl);  // the provider's own address, with no Lemonade between
-    if (provider.empty() && server.empty()) return;
     const auto* http = dynamic_cast<const HttpError*>(&e);
+    const bool unnamed = provider.empty() && server.empty();
+    if (unnamed && (!http || http->status() != 401)) return;
     std::string who = !server.empty()        ? (server == "Fireworks" ? cloudProviderPhrase("fireworks") : server)
                       : provider == "cloud" ? "the cloud provider"
                                             : cloudProviderPhrase(provider);
     const std::string said = detail::lowerAscii(http ? errorFieldsText(http->body()) : e.what());
-    if (server.empty() && said.find("no api key for cloud provider") != std::string::npos) {
+    if (!unnamed && server.empty() && said.find("no api key for cloud provider") != std::string::npos) {
         throw ModelNotListed("GAIA's AI engine lost its connection to " + who + " (it may have restarted), so `" +
                              cfg.modelId + "` isn't available. Reconnect " + who +
                              " in the TUI provider settings, then send your message again.");
@@ -969,6 +970,14 @@ void throwCloudAccountRefusal(const std::exception& e, const std::string& provid
         // Lemonade's own key check answers with a bare string; a provider's refusal it forwards is an object.
         const json body = json::parse(http->body(), nullptr, false);
         if (server.empty() && body.is_object() && body.contains("error") && body["error"].is_string()) return;
+        if (unnamed) {
+            // A relay can forward an API key rejection without identifying the provider.
+            // Don't interpret a server login challenge or echoed request as a key error.
+            if (!body.is_object() || !body.contains("error") || !body["error"].is_object()) return;
+            if (said.find("api key") == std::string::npos && said.find("api_key") == std::string::npos &&
+                said.find("api-key") == std::string::npos) return;
+            who = "The model server";
+        }
         // The hint is TUI_PROVIDER_AUTH_HINT, which the Agent UI and the CLI swap for their own (surface_hints.py).
         throw ProviderRefusal(who + " rejected the API key" + code + "it may be wrong, expired or revoked. " +
                                   (server.empty()
@@ -6817,13 +6826,23 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         const std::optional<ClaimGap> unconfirmed =
             checked("unconfirmedClaims", [&] { return unconfirmedClaims(answer); });
         if (unconfirmed && !unconfirmed->text.empty()) {
-            notes += (notes.empty() ? "" : "\n\n") + unconfirmed->text;
+            const bool blocked = unconfirmed->kind == ClaimGap::Kind::BlockedEdit ||
+                                 unconfirmed->kind == ClaimGap::Kind::PartialEdit;
+            const bool reminder = unconfirmed->kind == ClaimGap::Kind::ReminderNotSet ||
+                                  unconfirmed->kind == ClaimGap::Kind::PartialReminder;
+            const bool erasure = unconfirmed->kind == ClaimGap::Kind::MemoryNotErased;
+            if (blocked || reminder || erasure) {
+                stopReason = blocked ? "blocked_edit" : reminder ? "reminder_not_set" : "memory_not_erased";
+                notes = unconfirmed->text + (notes.empty() ? "" : "\n\n" + notes);
+            } else {
+                notes += (notes.empty() ? "" : "\n\n") + unconfirmed->text;
+            }
             // A result the turn never showed is not a finished task.
             incomplete = true;
-            // A failure only on a fact: a test run after the last change that failed. What is only
+            // Failed tests, refused edits and missing reminders contradict the claimed result. What is only
             // inferred (no run seen, a result that can't be read, a run elsewhere or before the last
             // change) is a caveat on a finished turn: a nonzero exit reads as a harness failure.
-            if (unconfirmed->kind == ClaimGap::Kind::Contradicted) {
+            if (blocked || reminder || erasure || unconfirmed->kind == ClaimGap::Kind::Contradicted) {
                 caveated = false;
                 unresolvedNoted = true;
             } else {
@@ -6832,9 +6851,28 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         }
         if (notes.empty()) return answer;
         if (stepLogger_) stepLogger_({{"kind", "review"}, {"step", stepsTaken}, {"unresolved", notes}});
-        // Streamed text is already on screen; otherwise the note prints with the answer.
+        // The app replaces streamed text with the final answer. A terminal may
+        // have already printed the claim, so withdraw it explicitly there too.
+        // Preserve other outputs on mixed turns. Put a missing reminder first
+        // so a user reading only the beginning knows not to expect a notification.
+        if (unconfirmed && (unconfirmed->kind == ClaimGap::Kind::BlockedEdit ||
+                            unconfirmed->kind == ClaimGap::Kind::ReminderNotSet ||
+                            unconfirmed->kind == ClaimGap::Kind::MemoryNotErased)) {
+            if (cfg.streaming && !cfg.structuredEvents) console_->printAnswerRetracted(notes);
+            return notes;
+        }
         if (cfg.streaming && !cfg.structuredEvents) console_->printWarning(notes);
-        return answer + "\n\n" + notes;
+        if (unconfirmed && (unconfirmed->kind == ClaimGap::Kind::PartialReminder ||
+                            unconfirmed->kind == ClaimGap::Kind::PartialEdit)) return notes + "\n\n" + answer;
+        answer += "\n\n" + notes;
+        if (unconfirmed && unconfirmed->keepInHistory && messages.size() > turnStart) {
+            auto& last = messages.back();
+            if (last.role == MessageRole::ASSISTANT && last.toolCalls.empty()) {
+                last.content = answer;
+                last.parts.reset();
+            }
+        }
+        return answer;
     };
     auto keepCheckedAnswer = [&] {
         // A review tool can move or delete an output the earlier answer correctly reported.
@@ -8265,6 +8303,25 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             m.content = std::move(it->second);
             // Consume one entry per result. Repeated reads can share a stub and output id.
             evictedOriginals.erase(it);
+        }
+    }
+
+    // Withdraw rejected drafts in the transcript without breaking native tool pairs.
+    if (stopReason == "blocked_edit" || stopReason == "reminder_not_set" || stopReason == "memory_not_erased") {
+        const char* withdrawn = stopReason == "blocked_edit" ? "[Answer withdrawn after a blocked edit.]"
+                              : stopReason == "reminder_not_set" ? "[Answer withdrawn after an unconfirmed reminder.]"
+                              : "[Answer withdrawn after an unconfirmed deletion.]";
+        for (size_t i = turnStart; i < messages.size(); ++i) {
+            auto& message = messages[i];
+            if (message.role != MessageRole::ASSISTANT || !message.toolCalls.empty()) continue;
+            const bool last = i + 1 == messages.size();
+            if (!last) {
+                const auto& next = messages[i + 1];
+                if (next.role != MessageRole::USER || (next.content.rfind("[Check before finishing] ", 0) != 0 &&
+                                                       next.content.rfind("[Not done yet] ", 0) != 0)) continue;
+            }
+            message.content = last ? finalAnswer : withdrawn;
+            message.parts.reset();
         }
     }
 

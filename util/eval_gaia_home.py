@@ -50,6 +50,7 @@ def env_for(home: Path) -> dict[str, str]:
         "GAIA_CONFIG_DIR": str(home),
         "GAIA_MEMORY_DB": str(home / "memory.db"),
         "GAIA_DAEMON_HOME": str(home / "host"),
+        "GAIA_EVAL_GH_COMMENTS": str(home / "fake-gh-comments.jsonl"),
     }
 
 

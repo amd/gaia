@@ -2,9 +2,10 @@
 name: data-explore
 description: Load messy tabular data into SQL scratchpad tables and answer questions with real queries instead of eyeballing. Use when the user has a CSV, spreadsheet, export, or pasted table and asks for totals, trends, outliers, or a breakdown.
 license: MIT
-version: 1.0.2
+version: 1.0.3
 metadata:
   gaia:
+    min_gaia_version: 0.28.3
     security_tier: community
     tools_required:
       - create_table
@@ -17,24 +18,26 @@ metadata:
 
 # Data Explore
 
-An LLM reading numbers off a table gets them subtly wrong. An LLM writing SQL
-against those numbers does not. Always move the data into a table first.
+Move the records into a table first. Use queries for calculations so the user
+can check how you got each answer.
 
 ## Procedure
 
-1. **Look before you load.** Read the first few rows. Identify the columns, their
-   types, and which one is the key. Say out loud what you think each column
-   means and let the user correct you — a misread column poisons every later
-   answer.
+1. **Look before you load.** Inspect the beginning and end of the source.
+   Identify the header, column types and key. Explain what each row represents
+   and let the user correct you. Count the source records before loading.
+   Set aside titles, repeated headers, footnotes and summary totals that
+   describe the records. Use notes to interpret units and limits. Keep real
+   records with missing fields. If a row is ambiguous, ask before excluding it.
 2. **Create the table** with `create_table(table_name, columns)`. Use explicit
    types. Store money as a number, not a string with a currency symbol; store
    dates as ISO `YYYY-MM-DD`.
-3. **Insert with `insert_data(table_name, data)`.** Load everything, not a
-   sample — the outliers are usually the point.
+3. **Insert with `insert_data(table_name, data)`.** Load every record,
+   including outliers. Report which rows you set aside and why.
 4. **Verify the load.** `list_tables()` to confirm the schema landed as you
    intended, then `query_data("SELECT COUNT(*) FROM scratch_<table>")` and
-   compare to the source row count. If they differ, find out why before
-   answering anything.
+   compare the result with the record count in step 1. Resolve any
+   difference before answering.
 5. **Answer with `query_data(sql)`.** One query per question. Show the SQL you
    ran alongside the result so the user can check your reasoning.
 6. **Say what the data cannot tell you.** Missing rows, nulls, and a single

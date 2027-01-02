@@ -105,7 +105,11 @@ SERVE_FIXTURES = REPO_ROOT / "tests" / "fixtures" / "gaia" / "serve_fixtures.py"
 STAGE_TIMEOUT_S = 1800
 MCP_STUB = "tests/fixtures/gaia/mcp_stub/stage_mcp_stub.py"
 #: Modules whose origin proves which checkout the backend and eval run.
-ANCHOR_MODULES = ("gaia", "gaiapy")
+# A venv or another worktree can be inside REPO_ROOT. Match the source files.
+ANCHOR_MODULES = {
+    "gaia": "src/gaia/__init__.py",
+    "gaiapy": "hub/agents/gaia/python/gaiapy/__init__.py",
+}
 #: The gaia CLI of the interpreter checked above, not whichever ``gaia`` is on PATH.
 GAIA_CLI = (sys.executable, "-m", "gaia.cli")
 _ORIGINS_SCRIPT = """
@@ -152,7 +156,7 @@ def require_checkout_imports(env: dict) -> None:
     for name, origin in json.loads(out.strip().splitlines()[-1]).items():
         if not origin or origin.startswith("ImportError"):
             strays.append(f"{name} -> {origin or 'no __file__'}")
-        elif REPO_ROOT not in Path(origin).resolve().parents:
+        elif Path(origin).resolve() != (REPO_ROOT / ANCHOR_MODULES[name]).resolve():
             strays.append(f"{name} -> {Path(origin).resolve()}")
     if strays:
         raise SystemExit(

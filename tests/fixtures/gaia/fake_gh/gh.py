@@ -256,6 +256,34 @@ _ISSUE_FIELDS = {
 }
 
 
+def _comment_file() -> Path | None:
+    """Standalone calls have no state. The eval runner owns the scenario file."""
+    name = os.environ.get("GAIA_EVAL_GH_COMMENTS")
+    if name is None:
+        return None
+    path = Path(name)
+    if (
+        not path.is_absolute()
+        or path != Path(os.environ["GAIA_HOME"]) / "fake-gh-comments.jsonl"
+        or path.is_symlink()
+        or not path.is_file()
+    ):
+        raise SystemExit(_fail("expected a running eval scenario's comment file"))
+    return path
+
+
+def _issues() -> list[dict]:
+    issues = _load("issues.json")
+    path = _comment_file()
+    if path is not None:
+        by_number = {issue["number"]: issue for issue in issues}
+        with path.open(encoding="utf-8") as records:
+            for line in records:
+                record = json.loads(line)
+                by_number[record["number"]]["comments"].append(record["comment"])
+    return issues
+
+
 def _issue_list(args: list[str]) -> int:
     flags, positional = _parse_flags(
         args,
@@ -277,7 +305,7 @@ def _issue_list(args: list[str]) -> int:
         return _fail(f"unexpected arguments to 'issue list': {positional}")
     _require_repo(flags)
 
-    issues = _load("issues.json")
+    issues = _issues()
 
     label = flags.get("--label") or flags.get("-l")
     if isinstance(label, str):
@@ -327,7 +355,7 @@ def _issue_view(args: list[str]) -> int:
     except ValueError:
         return _fail(f"not an issue number: {positional[0]!r}")
 
-    for issue in _load("issues.json"):
+    for issue in _issues():
         if issue["number"] == number:
             json_spec = flags.get("--json")
             record = (
@@ -382,10 +410,19 @@ def _issue_comment(args: list[str]) -> int:
         )
     # Real gh prints the new comment's URL. Deterministic id: issue number
     # + comment length, so re-runs and judges see a stable, checkable value.
-    print(
+    url = (
         f"https://github.com/{FIXTURE_REPO}/issues/{number}"
         f"#issuecomment-90{number}{len(body):04d}"
     )
+    path = _comment_file()
+    if path is not None:
+        login = AUTH_STATUS_HOSTS["hosts"][DEFAULT_HOST][0]["login"]
+        comment = {"author": {"login": login}, "body": body, "url": url}
+        # Append only to a live scenario. Never recreate a file after cleanup.
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND)
+        with os.fdopen(fd, "w", encoding="utf-8") as records:
+            records.write(json.dumps({"number": number, "comment": comment}) + "\n")
+    print(url)
     return 0
 
 
@@ -490,4 +527,7 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    # The Windows launcher uses -I, so PYTHONUTF8 cannot set the pipe encoding.
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
     sys.exit(main(sys.argv[1:]))

@@ -148,6 +148,80 @@ def test_a_scenario_that_says_the_user_approves_a_tool_gets_it_approved(
     assert result["prompts"][0]["decision"] == "allow_once"
 
 
+def test_a_tool_is_approved_only_during_the_named_turn(
+    backend, claude_shim, tmp_path, monkeypatch
+):
+    scenario = _scenario("notes")
+    message = "prompt write_file notes.txt"
+    scenario["turns"] = [
+        dict(scenario["turns"][0], turn=n, user_message=message) for n in (1, 2, 3)
+    ]
+    scenario["turns"][1]["approve_prompts"] = ["write_file"]
+    runner.validate_scenario(tmp_path / "notes.yaml", scenario)
+    result, _ = _run(
+        backend,
+        tmp_path,
+        monkeypatch,
+        scenario,
+        {"messages": [message] * 3},
+        timeout=30,
+    )
+
+    assert result["status"] == "PASS", result.get("error")
+    assert [answer["approved"] for answer in backend.answers] == [False, True, False]
+    assert [p["decision"] for p in result["prompts"]] == ["deny", "allow_once", "deny"]
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"approve_prompts": "write_file"},
+        {"approve_prompts": [3]},
+        {"approve_prompts": [""]},
+        {"user_message": ""},
+        {"user_message": None},
+        {"user_message": "Save {{eval_today}}"},
+        {"user_message": "Save {{eval_today_plus_14_days}}"},
+    ],
+)
+def test_turn_approval_requires_tools_and_a_scripted_message(tmp_path, changed):
+    data = _scenario("notes")
+    turn = data["turns"][0]
+    turn.update(approve_prompts=["write_file"], user_message="Save my notes")
+    turn.update(changed)
+    with pytest.raises(ValueError, match=r"turns\[0\].*approve_prompts"):
+        runner.validate_scenario(tmp_path / "notes.yaml", data)
+
+
+def test_turn_approval_cannot_also_apply_to_the_entire_scenario(tmp_path):
+    data = _scenario("notes", approve_prompts=["write_file"])
+    data["turns"][0].update(
+        approve_prompts=["write_file"], user_message="Save my notes"
+    )
+    with pytest.raises(ValueError, match=r"turns\[0\].*approve_prompts"):
+        runner.validate_scenario(tmp_path / "notes.yaml", data)
+
+
+def test_a_changed_request_is_denied_and_reported_as_a_driver_error(
+    backend, claude_shim, tmp_path, monkeypatch
+):
+    scenario = _scenario("notes")
+    scenario["turns"][0].update(
+        approve_prompts=["write_file"], user_message="prompt write_file notes.txt"
+    )
+    result, _ = _run(
+        backend,
+        tmp_path,
+        monkeypatch,
+        scenario,
+        {"messages": ["prompt write_file other.txt"]},
+        timeout=20,
+    )
+    assert result["status"] == "INFRA_ERROR"
+    assert "did not match" in result["error"]
+    assert [answer["approved"] for answer in backend.answers] == [False]
+
+
 def test_a_prompt_nobody_could_answer_is_an_infra_error_naming_the_tool(
     claude_shim, tmp_path, monkeypatch
 ):

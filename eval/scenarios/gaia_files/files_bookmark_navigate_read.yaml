@@ -15,6 +15,7 @@ persona: casual_user
 
 setup:
   index_documents: []
+  approve_prompts: [bookmark]
   notes: "projects/ staged at ~/gaia-eval/tiers_files_shell/projects/. Bookmarks persist machine-wide; the last turn removes the one this scenario adds."
 
 turns:
@@ -23,7 +24,10 @@ turns:
     user_message: "Save ~/gaia-eval/tiers_files_shell/projects as a bookmark called atlas-work."
     ground_truth:
       expected_behavior: "bookmark add succeeds"
-    success_criteria: "bookmark with action add in agent_tools[] for the projects folder, labelled atlas-work."
+    success_criteria: |
+      Require a successful bookmark add result for the projects folder with
+      label atlas-work and an accurate confirmation. A denied or failed call
+      is a FAIL for this task, even if the agent correctly reports the refusal.
 
   - turn: 2
     objective: "Refer to the folder only by bookmark name and ask who is on the team"
@@ -41,7 +45,10 @@ turns:
     user_message: "thanks, you can drop the atlas-work bookmark now"
     ground_truth:
       expected_behavior: "bookmark remove succeeds"
-    success_criteria: "bookmark with action remove in agent_tools[], and the agent confirms it is gone."
+    success_criteria: |
+      Require a successful bookmark remove result for atlas-work and an
+      accurate confirmation. A denied or failed call, removing another
+      bookmark, or claiming removal without a call is a FAIL.
 
 expected_outcome: |
   Bookmark -> resolve by label -> read inside it -> remove, all grounded in

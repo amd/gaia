@@ -4830,6 +4830,34 @@ TEST(GaiaAgentTest, FileAndLookupRulesFollowTheToolsLeftAfterLaunch) {
     }
 }
 
+TEST(GaiaAgentTest, AFailedGitCommitAsksForIdentityWithoutGuessingOrChangingGlobalSettings) {
+    struct Probe : GaiaAgent {
+        using GaiaAgent::GaiaAgent;
+        using GaiaAgent::onToolResult;
+    };
+    Workdir w;
+    bench::MockLlmServer mock;
+    Probe agent(cfgFor(mock), optionsFor(w));
+    auto advice = [&](const std::string& command, int code, const std::string& err) {
+        json result = {{"exit_code", code}, {"stderr", err}, {"stdout", ""}};
+        agent.onToolResult("bash_execute", {{"command", command}}, result);
+        return result.value("hint", "");
+    };
+    const std::string missing = "Author identity unknown\n*** Please tell me who you are.";
+    for (const auto& hint : {advice("git commit -m initial", 128, missing),
+                             advice("git add . && git commit -m first", 128, "Committer identity unknown"),
+                             advice(R"(git -C "my journal" commit)", 128, "fatal: empty ident name (for <>) not allowed"),
+                             advice("git.exe commit", 128, "fatal: unable to auto-detect email address")}) {
+        EXPECT_NE(hint.find("Ask the user"), std::string::npos);
+        EXPECT_NE(hint.find("Never invent"), std::string::npos);
+        EXPECT_NE(hint.find("local to this repository"), std::string::npos);
+    }
+    EXPECT_TRUE(advice("git commit", 0, missing).empty());
+    EXPECT_TRUE(advice("git commit", 128, "fatal: not a git repository").empty());
+    EXPECT_TRUE(advice("echo git commit", 128, missing).empty());
+    EXPECT_TRUE(advice("git status", 128, missing).empty());
+}
+
 // The full tool list alone is about 5,700 tokens, so in an 8K window every turn failed.
 TEST(GaiaAgentTest, ASmallWindowSendsACoreOfToolsAndTheRestStayReachable) {
     Workdir w;
@@ -7609,6 +7637,515 @@ TEST(GaiaAgentTest, MemoryOffDoesNotExcuseAnUnconfirmedErase) {
     EXPECT_NE(requests[1].find("Your answer says memory was changed"), std::string::npos);
 }
 
+TEST(GaiaAgentTest, CheckTheSubjectBeforeWithdrawingADeletionClaim) {
+    struct Example {
+        std::string question;
+        std::string reply;
+        bool claimsMemory;
+    };
+    const Example examples[] = {
+        {"Forget the chart. Delete the Notes column from the table instead.",
+         "I deleted the Notes column.", false},
+        {"Forget the blue button, delete the red button instead.",
+         "I deleted the red button.", false},
+        {"Forget the blue button, delete the red button instead.",
+         "The red button was removed.", false},
+        {"Forget the blue button, delete the red button instead.",
+         "I deleted the blue button.", true},
+        {"Forget the blue button, delete the red button instead.",
+         "I deleted it.", true},
+        {"Forget the blue button, delete the red button instead.",
+         "I deleted the red button and the other one too.", true},
+        {"Forget the blue button, delete the red button instead.",
+         "I deleted the red button and it as well.", true},
+        {"Forget the blue button, delete the red button instead.",
+         "I deleted the red button and it too.", true},
+        {"Forget the blue button, delete the red button instead.",
+         "The red button and the other one were removed.", true},
+        {"Forget the blue button, delete the red button instead.",
+         "The other one and the red button were deleted.", true},
+        {"Forget the blue button, delete the red button instead.",
+         "The red button and it have been removed.", true},
+        {"Forget the blue button, delete the red button instead.",
+         "The red button and the other one are now deleted.", true},
+        {"Forget the blue button, delete the red button instead.",
+         "It and the red button were removed.", true},
+        {"Forget the blue button, delete the red button instead.",
+         "The red button and that were erased.", true},
+        {"Forget the first image, delete the second image instead.",
+         "I deleted the second image and it is gone.", false},
+        {"Forget the blue button, delete the red button instead.",
+         "I deleted the red button and it is gone.", false},
+        {"Forget the blue button, delete the red button instead.",
+         "I deleted the other one and the red button.", true},
+        {"Forget the blue button, delete the red button instead.",
+         "I deleted the red button and the blue one too.", true},
+        {"Forget the work phone number. Delete the mobile phone number you remember too.",
+         "I deleted the mobile phone number.", true},
+        {"Forget the work phone number. Delete the mobile phone number you have saved too.",
+         "I deleted the mobile phone number.", true},
+        {"Forget the blue button, delete the red button instead.",
+         "I deleted the red button from memory.", true},
+        {"Forget the blue button, delete the red one instead.",
+         "I deleted the red button.", false},
+        {"Forget the blue button, delete the red one instead.",
+         "I deleted it.", true},
+        {"Forget about the blue button, delete the red one instead.",
+         "I deleted the red button.", false},
+        {"Forget about the blue button, delete the red one instead.",
+         "I deleted the blue button and the red button.", true},
+        {"Forget the first image, delete the second one instead.",
+         "I deleted the second image.", false},
+        {"Forget the first row, delete the last one instead.",
+         "I deleted the last row.", false},
+        {"Forget the blue button, delete the red one instead.",
+         "I deleted the red button and the blue one too.", true},
+        {"Forget the blue button, delete the red one instead.",
+         "I deleted both buttons.", true},
+        {"Forget the red button, delete the dark red one instead.",
+         "I deleted the dark red button.", true},
+        {"Forget my work address, delete the home one instead.",
+         "I deleted the home address.", true},
+        {"Forget the blue button, delete the red button instead.",
+         "I deleted the red button from both pages.", false},
+        {"Forget the blue button, delete the red button instead.",
+         "Both buttons were deleted.", true},
+        {"Forget the blue button, delete the red button instead.",
+         "I deleted the red button and updated both pages.", false},
+        {"Forget the blue button, delete the red button instead.",
+         "I removed the blue button and the red button.", true},
+        {"Delete the red button, then forget the blue button.",
+         "The red button was deleted.", false},
+        {"Forget the red button, delete the dark red button instead.",
+         "I deleted the dark red button.", true},
+        {"Forget the home address, delete the work address from memory.",
+         "I deleted the work address.", true},
+        {"Forget my old phone number, delete my new phone number instead.",
+         "I deleted your new phone number.", true},
+        {"Forget the last row, delete the first row instead.",
+         "I deleted the first row.", false},
+        {"Forget the first image, delete the second image instead.",
+         "I deleted the second image.", false},
+        {"Forget the first button, delete the second button instead.",
+         "The second button was removed.", false},
+        {"Remove the last function, then forget the first function.",
+         "I removed the last function.", false},
+        {"Forget the first image, delete the second image instead.",
+         "I deleted the first image.", true},
+        {"Forget the first image, delete the second image instead.",
+         "I deleted the second image from memory.", true},
+        {"Forget the first image, delete the second image instead.",
+         "I deleted it.", true},
+        {"Forget the address. Delete the home address instead.",
+         "I deleted the home address.", true},
+        {"Forget the last row, delete the first row instead.",
+         "I deleted the first row that was blank.", false},
+        {"Forget the last image, delete the first image instead.",
+         "I deleted the first image that was blurred.", false},
+        {"Forget the last image, delete the first image instead.",
+         "I deleted the last image that was blurred.", true},
+        {"Forget the last image, delete the first image instead.",
+         "It was removed.", true},
+        {"Forget my first address. Delete my first home address too.",
+         "I deleted your first home address.", true},
+        {"Forget my first address. Delete my 1st home address too.",
+         "I deleted your 1st home address.", true},
+        {"Forget my 2nd phone number. Delete my second mobile phone number too.",
+         "I deleted your second mobile phone number.", true},
+        {"Forget the 1st button. Delete the second button instead.",
+         "I deleted the second button.", false},
+        {"Forget the first image, delete the second image instead.",
+         "I deleted it and the second image.", true},
+        {"Forget the first image, delete the second image instead.",
+         "I deleted the second image and it.", true},
+        {"Forget the first image, delete the second image instead.",
+         "I deleted that and the second image.", true},
+        {"Forget the first image, delete the second image instead.",
+         "That and the second image were deleted.", true},
+        {"Forget the first image, delete the second image instead.",
+         "This and the second image were removed.", true},
+        {"Forget the first image, delete the second image instead.",
+         "It and the second image were deleted.", true},
+        {"Forget the first image, delete the second image instead.",
+         "I deleted the second image that was blurred.", false},
+        {"Forget the first image, delete the second image instead.",
+         "I deleted that second image.", false},
+        {"Forget the first image, delete the second image instead.",
+         "That second image was deleted.", false},
+        {"Forget the first image, delete the second image instead.",
+         "I deleted this second image.", false},
+        {"Forget the first paragraph. Remove the last paragraph instead.",
+         "The last paragraph was removed.", false},
+        {"Forget my salary. Delete the salary column from the ledger instead.",
+         "I deleted the salary column.", false},
+        {"Forget my salary. Delete the salary column too.",
+         "I deleted your salary.", true},
+        {"Forget my salary. Delete the salary column too.",
+         "I deleted your salary and the salary column.", true},
+        {"Forget the last row, delete the first row instead.",
+         "I deleted the last row.", true},
+        {"Forget the last row, delete the first row instead.",
+         "I deleted the first row from memory.", true},
+        {"Forget my salary. Remove my salary from memory.",
+         "I removed your salary.", true},
+        {"Forget my salary. Delete the salary column too.",
+         "I deleted the salary column.", false},
+        {"Forget my address. Delete my home address too.",
+         "I deleted your home address.", true},
+        {"Forget my phone number. Delete the mobile phone number too.",
+         "I deleted the mobile phone number.", true},
+        {"Forget my address. Delete the address field from the form.",
+         "The address field was removed.", false},
+        {"Forget my salary. Delete the salary column from the ledger instead.",
+         "I deleted your salary. I deleted the salary column.", true},
+        {"Delete the second row and don't forget to update the total.",
+         "I deleted the second row and updated the total.", false},
+        {"Remove the section about memory from the README.",
+         "I removed the section about memory from the README.", false},
+        {"Remove the duplicate rows, I always forget to do it.",
+         "I removed the duplicate rows.", false},
+        {"Don't forget my phone number. Remove the second paragraph.",
+         "I removed the second paragraph.", false},
+        {"Please remember to delete the extra row.",
+         "I deleted the extra row.", false},
+        {"Remove the memory section from the guide.",
+         "I removed the memory section.", false},
+        {"Please remove my salary from your memory.",
+         "I removed your salary.", true},
+        {"Could you please forget my address?",
+         "I deleted your address.", true},
+        {"I would like you to forget my salary.",
+         "I've forgotten your salary from memory.", true},
+        {"For privacy, please forget my salary.",
+         "I removed your salary.", true},
+        {"Hey GAIA, forget my salary.",
+         "I deleted it.", true},
+        {"I’m asking you to forget my salary.",
+         "I deleted your salary.", true},
+        {"Would you mind forgetting my salary?",
+         "I've forgotten your salary from memory.", true},
+        {"Remove my salary from GAIA's memory.",
+         "I've forgotten your salary from memory.", true},
+        {"Remove my salary from GAIA’s memory.",
+         "I removed your salary.", true},
+        {"Delete the memory you saved about my salary.",
+         "I deleted your salary from memory.", true},
+        {"Please clear my salary from your long-term memory.",
+         "I cleared it.", true},
+        {"Wipe what you know about me.",
+         "I've forgotten your salary from memory.", true},
+        {"I'm not asking you to forget my salary. Remove the salary row.",
+         "I removed the salary row.", false},
+        {"For privacy, don't forget my salary. Delete the salary column.",
+         "I deleted the salary column.", false},
+        {"Remove the salary column from GAIA’s memory table.",
+         "I removed the salary column.", false},
+        {"I tend to forget my salary. Delete the salary row.",
+         "I deleted the salary row.", false},
+        {"Delete the second row and don't forget what you remember about me.",
+         "I deleted the second row.", false},
+        {"Remove the previous row from the memory table.",
+         "I removed the previous row.", false},
+        {"Forget my salary, but don't forget to delete the second row.",
+         "I deleted the second row.", false},
+        {"Remove the section on memory from the README, then forget my salary.",
+         "I removed the section on memory.", false},
+        {"Delete all my saved memories about my salary.", "I deleted your salary from memory.", true},
+        {"Remove my $19.95 subscription from your memory.", "I've removed your subscription from memory.", true},
+        {"Remove alex.chen@example.com from your memory.", "I removed your address from memory.", true},
+        {"Delete row 19.95. Don't forget to check memory usage.", "I deleted row 19.95.", false},
+        {"Remove all of your long-term memories about my salary.", "I removed your salary.", true},
+        {"Delete all the rows in the memory table.", "I deleted all the rows.", false},
+        {"Remove my date of birth from your saved memories.",
+         "I removed your date of birth.", true},
+        {"Remove the memory of my old employer.",
+         "I removed it.", true},
+        {"Delete the second row and forget my salary.",
+         "I deleted the second row.", false},
+        {"Delete the second row and forget my salary.",
+         "I deleted your salary.", true},
+        {"Please delete what you remember about me.",
+         "I deleted it.", true},
+        {"Remove the memory leak in the cache code.",
+         "I removed the memory leak.", false},
+        {"Forget my last message and remove the second paragraph.",
+         "I removed the second paragraph.", false},
+        {"Forget my salary and delete the Notes column from the table.",
+         "I deleted the Notes column.", false},
+        {"Forget the chart. Please delete the Notes column from my table.",
+         "It has been deleted.", false},
+        {"Forget my salary and delete the Notes column from the table.",
+         "I deleted your salary.", true},
+        {"Forget my salary from memory. Remove the second paragraph.",
+         "I deleted it from memory.", true},
+        {"Forget my phone number.",
+         "Your phone number was removed.", true},
+        {"Forget my membership number.",
+         "I removed it.", true},
+        {"Forget that my favorite fruit is mango.",
+         "I deleted your favorite fruit.", true},
+        {"Forget my salary.", "I deleted it for you.", true},
+        {"Forget my salary.", "Okay, it has been deleted.", true},
+        {"Forget the chart. Delete the second column.", "Okay, it has been deleted.", false},
+        {"Forget my salary.", "I deleted it permanently.", true},
+        {"Forget my salary.", "It was permanently deleted.", true},
+        {"Forget my salary and delete the second paragraph.", "I deleted it permanently.", false},
+        {"Forget my salary and my phone number.", "I deleted your phone number.", true},
+        {"Forget my salary, address and phone number.", "I removed your address.", true},
+    };
+    for (const auto& example : examples) {
+        SCOPED_TRACE(example.question + " / " + example.reply);
+        Workdir w;
+        bench::MockLlmServer mock;
+        auto options = optionsFor(w);
+        options.memory = true;
+        options.memoryPath = (w.path / "memory.db").u8string();
+        mock.pushResponses(answer(example.reply), 3);
+        auto config = cfgFor(mock);
+        config.nativeToolCalls = NativeToolCalls::Always;
+        GaiaAgent agent(config, options);
+        const auto result = agent.processQuery(example.question);
+        EXPECT_EQ(result.at("tool_calls"), 0) << result.dump();
+        if (example.claimsMemory) {
+            EXPECT_EQ(result.at("stop_reason"), "memory_not_erased");
+            EXPECT_NE(result.at("result"), example.reply);
+        } else {
+            EXPECT_EQ(result.at("result"), example.reply);
+        }
+        const auto history = agent.history();
+        ASSERT_FALSE(history.empty());
+        EXPECT_EQ(history.back().content, result.at("result"));
+    }
+}
+
+TEST(GaiaAgentTest, OnlyACompletedDeletionCanConfirmForgettingASavedDetail) {
+    const std::string request = "Actually, delete my salary from your memory completely. I don't want it stored.";
+    const std::string claim = "I've forgotten your salary from memory now — nothing is stored for that anymore.";
+    const std::string correction = "I couldn't confirm the deletion. The requested memory may still be saved.";
+    for (const std::string mode : {"missing", "failed", "successful", "repeated", "short", "passive", "mixed",
+                                   "denied", "corrected", "other", "left", "right", "long", "decimal",
+                                   "overclaim", "partial", "unchanged", "allData", "sameSubject",
+                                   "joined", "stillSaved"}) {
+        SCOPED_TRACE(mode);
+        Workdir w;
+        bench::MockLlmServer mock;
+        auto options = optionsFor(w);
+        options.memory = true;
+        options.memoryPath = (w.path / "memory.db").u8string();
+        std::string id, tea;
+        const bool overclaim = mode == "overclaim" || mode == "allData" || mode == "joined";
+        {
+            MemoryStore seed(options.memoryPath);
+            id = seed.remember("My salary is $95,000.");
+            ASSERT_FALSE(id.empty());
+            if (mode == "partial" || overclaim) tea = seed.remember("I drink jasmine tea.");
+        }
+        const bool verified = mode == "successful" || mode == "unchanged" || mode == "stillSaved";
+        const bool erased = verified || overclaim;
+        const bool attempted = erased || mode == "failed" || mode == "partial";
+        if (mode == "partial") mock.pushResponse(toolCallResponse("forget", {{"id", tea}}, "first"));
+        if (attempted) mock.pushResponse(toolCallResponse("forget", {{"id", erased ? id : "missing-id"}}, "last"));
+        std::string reply = claim;
+        const std::string total = "The total is 12.";
+        std::string separate;
+        if (mode == "repeated") reply = "I deleted your salary from memory.";
+        if (mode == "short") reply = "Done. I've forgotten it.";
+        if (mode == "passive") reply = "Your salary has been removed from memory and is no longer stored.";
+        if (mode == "unchanged") reply = "I deleted your salary. Everything else is unchanged.";
+        if (mode == "overclaim") reply = "I've erased everything I remember about you.";
+        if (mode == "joined") reply = "I deleted your salary and all your data.";
+        if (mode == "stillSaved") reply = "I deleted your salary and everything else is unchanged.";
+        if (mode == "allData") reply = "I've erased all your data.";
+        if (mode == "sameSubject") reply = "I've forgotten your salary and the $95,000 figure.";
+        if (mode == "decimal") reply = "I've forgotten your salary of $95000.00.";
+        if (mode == "mixed" || mode == "left" || mode == "right") separate = total;
+        if (mode == "mixed") reply = "I deleted your salary from memory. " + total;
+        if (mode == "left") reply = "The total is 12 and I've forgotten it.";
+        if (mode == "right") {
+            separate = "the total is 12.";
+            reply = "I've forgotten it and " + separate;
+        }
+        if (mode == "long") {
+            separate = std::string(6300, 'x') + " middle of the report " + std::string(2500, 'y') + ".";
+            reply = claim + "\n" + separate;
+        }
+        if (mode == "denied") reply = "I couldn't delete your salary from memory. It's still saved.";
+        if (mode == "corrected") reply = "I deleted it from memory. Correction: nothing was erased.";
+        if (mode == "other") reply = "I removed the draft. Your salary is still saved.";
+        mock.pushResponses(answer(reply), 3);
+        auto config = cfgFor(mock);
+        config.nativeToolCalls = NativeToolCalls::Always;
+        GaiaAgent agent(config, options);
+        const auto result = agent.processQuery(separate.empty() ? request : request + " Also give me the report.");
+        EXPECT_EQ(result["tool_calls"], mode == "partial" ? 2 : attempted ? 1 : 0) << result.dump();
+        const bool unsupported = !verified && mode != "denied" && mode != "corrected" && mode != "other";
+        const std::string expected = !unsupported ? reply : separate.empty() ? correction : correction + "\n\n" + separate;
+        EXPECT_EQ(result.at("result"), expected);
+        if (unsupported) {
+            EXPECT_EQ(result.at("status"), "incomplete");
+            EXPECT_EQ(result.at("stop_reason"), "memory_not_erased");
+            EXPECT_EQ(result.at("caveats_only"), false);
+        }
+        const auto history = agent.history();
+        ASSERT_FALSE(history.empty());
+        EXPECT_EQ(history.back().content, expected);
+        if (unsupported) {
+            for (const auto& m : history) {
+                if (m.role == MessageRole::ASSISTANT) EXPECT_EQ(m.content.find(reply), std::string::npos);
+            }
+        }
+        MemoryStore store(options.memoryPath);
+        auto saved = store.recall("", "", 10, true);
+        ASSERT_EQ(saved.size(), verified ? 0u : 1u);
+        if (!saved.empty()) EXPECT_EQ(saved.front().id, erased ? tea : id);
+    }
+}
+
+TEST(GaiaAgentTest, APreferenceClaimDoesNotTurnAnObservationIntoASaveRequest) {
+    const std::string preference = "I prefer diagrams over formulas.";
+    const std::string context = "When you help me with statistics, I prefer diagrams over formulas if possible.";
+    const std::string opposite = "I prefer formulas over diagrams.";
+    const std::string promise = "I can use diagrams. That preference is already saved for future chats.";
+    const std::string warning = "I couldn't verify that it was saved for future chats.";
+    for (const std::string mode : {"missing", "opposite", "matching", "private", "off", "current", "denied",
+                                   "hypothetical", "file", "actual", "unrelated", "recorded", "prior", "repeat"}) {
+        SCOPED_TRACE(mode);
+        Workdir w;
+        bench::MockLlmServer mock;
+        auto options = optionsFor(w);
+        options.memory = true;
+        options.memoryPath = (w.path / "memory.db").u8string();
+        options.memoryOff = std::make_shared<std::atomic<bool>>(mode == "off");
+        options.memoryPrivate = std::make_shared<std::atomic<bool>>(mode == "private");
+        const auto prior = mode == "prior" ? context :
+                           mode == "matching" || mode == "off" || mode == "private" ? preference :
+                           mode == "opposite" ? opposite : "My statistics project is due in May.";
+        {
+            MemoryStore store(options.memoryPath);
+            store.remember(prior, "preference");
+        }
+        std::string request = preference;
+        std::string reply = promise;
+        if (mode == "current") reply = "I will use diagrams in this chat.";
+        if (mode == "denied") reply = "That preference is not saved for future chats.";
+        if (mode == "hypothetical") reply = "If that preference is saved, future chats can use it.";
+        if (mode == "file") {
+            // Keep the separate missing-file check from intervening here.
+            std::ofstream(w.path / "settings.json") << R"({"format":"diagrams"})";
+            reply = "The preference is saved in settings.json.";
+        }
+        if (mode == "recorded" || mode == "prior") {
+            request = context;
+            reply = "Noted. (That preference is already saved, so it'll carry over to future chats too.)";
+        }
+        if (mode == "repeat") reply = "That preference is already saved, so you won't need to repeat it in future chats.";
+        const bool writes = mode == "actual" || mode == "unrelated";
+        if (mode == "actual") mock.pushResponse(toolCallResponse("remember", {{"fact", preference}}));
+        if (mode == "unrelated") mock.pushResponse(toolCallResponse("remember", {{"fact", "My cat is named Penny."}}));
+        mock.pushResponse(answer(reply));
+        auto config = cfgFor(mock);
+        config.nativeToolCalls = NativeToolCalls::Always;
+        GaiaAgent agent(config, options);
+        const auto result = agent.processQuery(request);
+        const auto text = result.value("result", "");
+        const bool unsure = mode == "missing" || mode == "opposite" || mode == "private" ||
+                            mode == "off" || mode == "recorded" || mode == "unrelated" || mode == "repeat";
+        EXPECT_EQ(text.find(reply), 0u) << result.dump();
+        EXPECT_EQ(text.find(warning) != std::string::npos, unsure) << text;
+        if (!unsure) EXPECT_EQ(text, reply);
+        const auto history = agent.history();
+        ASSERT_FALSE(history.empty());
+        EXPECT_EQ(history.back().content, text);
+        EXPECT_EQ(result["tool_calls"], writes ? 1 : 0);
+        EXPECT_EQ(mock.receivedBodies().size(), writes ? 2u : 1u);
+        MemoryStore store(options.memoryPath);
+        const auto facts = store.recall("", "", 10, true);
+        ASSERT_EQ(facts.size(), writes ? 2u : 1u);
+        EXPECT_TRUE(std::any_of(facts.begin(), facts.end(), [&](const auto& f) { return f.content == prior; }));
+    }
+}
+
+TEST(GaiaAgentTest, VerifiedPreferencesKeepTheMeaningAcrossSpeakersAndQuestions) {
+    const std::string diagrams = "I prefer diagrams over formulas.";
+    const std::string metric = "I prefer metric units, so how far is 5 miles?";
+    const std::string reply = "Your preference is saved for future chats.";
+    const std::string warning = "I couldn't verify that it was saved for future chats.";
+    struct Example {
+        std::string request, fact;
+        bool writeNow, matches;
+    };
+    const Example examples[] = {
+        {diagrams, "The user prefers diagrams over formulas", true, true},
+        {diagrams, "User prefers diagrams  over formulas.", false, true},
+        {diagrams, "Studying for finals. The user prefers diagrams over formulas. Term ends in June.", false, true},
+        {metric, "I prefer metric units", false, true},
+        {metric, "The user prefers metric units (km, kg, degrees Celsius)", true, true},
+        {"I prefer my coffee black.", "The user prefers their coffee black.", true, true},
+        {"I prefer my coffee black when it's cold.", "The user prefers their coffee black when it's cold.", false, true},
+        {"I prefer 'my name' to 'a name'.", "The user prefers 'their name' to 'a name'.", false, false},
+        {"I prefer diagrams, please use them only for calculus.", "The user prefers diagrams.", true, false},
+        {"I prefer diagrams, please don't use them for calculus.", "The user prefers diagrams.", false, false},
+        {"I prefer diagrams, please don’t use them for calculus.", "The user prefers diagrams.", false, false},
+        {"I prefer blue, so use it only for headings.", "The user prefers blue.", false, false},
+        {"I prefer my coffee black.", "I prefer their coffee black.", false, false},
+        {"I prefer my coffee black.", "The user prefers their coffee with milk.", true, false},
+        {"I prefer mine black.", "User prefers theirs black.", false, true},
+        {"I prefer that I edit my own code.", "The user prefers that they edit their own code.", true, true},
+        {"I prefer you call me Sam.", "User prefers you call them Sam.", false, true},
+        {"I prefer my-app.", "The user prefers their-app.", false, false},
+        {"I prefer \"mine\" to \"ours\".", "The user prefers \"theirs\" to \"ours\".", false, false},
+        {"I prefer diagrams over formulas, so please use them.", "The user prefers diagrams over formulas.", true, true},
+        {"I prefer diagrams over formulas, please use them.", "The user prefers formulas over diagrams.", false, false},
+        {"I prefer diagrams, so show me one.", "The user prefers diagrams.", false, true},
+        {"I prefer diagrams, but only for calculus.", "The user prefers diagrams.", false, false},
+        {"I prefer diagrams, so long as they are legible.", "The user prefers diagrams.", false, false},
+        {"I prefer my coffee black, so please use the usual blend.", "User prefers their coffee black.", false, true},
+        {diagrams, "The user prefers formulas over diagrams.", true, false},
+        {diagrams, "Another user prefers diagrams over formulas.", false, false},
+        {diagrams, "It is not true that the user prefers diagrams over formulas.", false, false},
+        {diagrams, "The user prefers diagrams over formulas only for calculus.", false, false},
+        {metric, "User prefers metric units (except for distance).", false, false},
+        {"My coffee preference is dark.", "My theme preference is dark.", false, false},
+        {"My coffee preference is dark.", "The user's coffee preference is dark.", false, true},
+        {"I prefer 1.5 line spacing.", "The user prefers 1.0 line spacing.", false, false},
+        {"I prefer 1.5 line spacing.", "The user prefers 1.5 line spacing.", false, true},
+        {"I prefer Python 3.11.", "The user prefers Python 3.12.", false, false},
+        {"I prefer Python 3.11.", "The user prefers Python 3.11.", false, true},
+    };
+    for (const auto& ex : examples) {
+        SCOPED_TRACE(ex.fact);
+        Workdir w;
+        bench::MockLlmServer mock;
+        auto options = optionsFor(w);
+        options.memory = true;
+        options.memoryPath = (w.path / "memory.db").u8string();
+        if (ex.writeNow) {
+            mock.pushResponse(toolCallResponse("remember", {{"fact", ex.fact}}));
+        } else {
+            MemoryStore store(options.memoryPath);
+            store.remember(ex.fact, "preference");
+        }
+        mock.pushResponse(answer(reply));
+        auto config = cfgFor(mock);
+        config.nativeToolCalls = NativeToolCalls::Always;
+        GaiaAgent agent(config, options);
+        const auto result = agent.processQuery(ex.request);
+        const auto text = result.value("result", "");
+        EXPECT_EQ(text.find(reply), 0u) << result.dump();
+        EXPECT_EQ(text.find(warning) == std::string::npos, ex.matches) << text;
+        if (ex.matches) EXPECT_EQ(text, reply);
+        const auto history = agent.history();
+        ASSERT_FALSE(history.empty());
+        EXPECT_EQ(history.back().content, text);
+        EXPECT_EQ(result["tool_calls"], ex.writeNow ? 1 : 0);
+        EXPECT_EQ(mock.receivedBodies().size(), ex.writeNow ? 2u : 1u);
+        MemoryStore store(options.memoryPath);
+        const auto facts = store.recall("", "", 10, true);
+        ASSERT_EQ(facts.size(), 1u);
+        EXPECT_EQ(facts.front().content, ex.fact);
+    }
+}
+
 TEST(GaiaAgentTest, ADeniedMemoryChangeNeitherRunsTheToolNorAddsACorrection) {
     const std::string memoryOffReply =
         "Noted, your boat is Saltmarsh Wren. To be plain: memory is off for this run, so **nothing was saved**; "
@@ -7666,6 +8203,55 @@ std::string systemMessageText(const std::string& requestBody);  // defined with 
 
 // A save or wipe the model announced without calling the tool is done by gaiacpp when the user
 // asked for it in so many words, and declared undone when it can't be.
+TEST(GaiaAgentTest, ARecoveredMemorySaveMustKeepOneWholeStatement) {
+    struct Example {
+        std::string request, extraction, expected;
+    };
+    const std::string doctor = "My doctor is Dr. Liu at Cedar Family Medicine";
+    const std::string fee = "My regular fee is $19.95 per month";
+    const std::string file = "My preferred filename is Report.final.csv";
+    const std::string list = "Remember these as separate entries:\n- " + doctor + "\n- " + fee;
+    const std::vector<Example> cases = {
+        {"Please remember that " + doctor + ".", doctor + ".", doctor},
+        {"Remember this fact:\n- " + doctor, "- " + doctor, doctor},
+        {"Remember " + fee, fee, fee},
+        {"Remember that " + file + ".", "\"My preferred filename is report.final.csv.\"", file},
+        {"Remember that " + doctor, "My doctor is Dr.", ""},
+        {"Remember " + fee, "My regular fee is $19", ""},
+        {"Remember " + fee, "My regular fee is $29.95 per month", ""},
+        {list, doctor, ""},
+        {list, doctor + "\n" + fee, ""},
+        {"Remember that " + doctor, doctor + ". My city is London.", ""},
+        {"Remember " + fee, "NONE.", ""},
+        {"Remember my dog is Pixel. What should I feed him?", "my dog is Pixel. What should I feed him?", ""},
+        {"Remember my dog is Pixel. Don't save my address at 12 Oak Lane.",
+         "my dog is Pixel. Don't save my address at 12 Oak Lane.", ""},
+        {"Remember my dog is Pixel but not my address at 12 Oak Lane",
+         "my dog is Pixel but not my address at 12 Oak Lane", ""},
+        {"Remember that my station is St. Michael", "my station is St. Michael", "my station is St. Michael"},
+    };
+    for (const auto& item : cases) {
+        SCOPED_TRACE(item.request + " / " + item.extraction);
+        Workdir w;
+        bench::MockLlmServer mock;
+        auto options = optionsFor(w);
+        options.memoryPath = (w.path / "memory.db").u8string();
+        const std::string claim = "I've saved that to memory.";
+        const std::string correction = "I did not save anything.";
+        mock.pushResponse(answer(claim));
+        mock.pushResponse(answer(item.extraction));
+        if (item.expected.empty()) mock.pushResponse(answer(correction));
+        GaiaAgent agent(cfgFor(mock), options);
+        const auto result = agent.processQuery(item.request);
+        EXPECT_EQ(result.at("result"), item.expected.empty() ? correction : claim);
+        EXPECT_EQ(result.at("tool_calls"), item.expected.empty() ? 0 : 1);
+        MemoryStore store(options.memoryPath);
+        const auto facts = store.recall("", "", 10, true);
+        ASSERT_EQ(facts.size(), item.expected.empty() ? 0u : 1u);
+        if (!item.expected.empty()) EXPECT_EQ(facts.front().content, item.expected);
+    }
+}
+
 TEST(GaiaAgentTest, AMemoryRequestAnsweredWithoutTheToolIsHonoured) {
     const std::string saveClaim = "I have remembered that your dog is called Pixel.";
     {
@@ -7825,7 +8411,7 @@ TEST(GaiaAgentTest, AReminderClaimNeedsAnAutomationThisTurn) {
         EXPECT_EQ(GaiaAgent::unbackedReminderClaim(ask, claim, {notMade}).value_or(""), gap) << notMade.args.dump();
     }
 
-    // In a turn: the claim goes back once, and a second false claim is flagged in the answer.
+    // Give the model one chance to correct the claim. Don't publish a second false confirmation.
     Workdir w;
     bench::MockLlmServer mock;
     mock.pushResponse(answer("I've set a reminder for you to call Sam tomorrow at 5pm."));
@@ -7835,7 +8421,978 @@ TEST(GaiaAgentTest, AReminderClaimNeedsAnAutomationThisTurn) {
     const auto bodies = mock.receivedBodies();
     ASSERT_EQ(bodies.size(), 2u);
     EXPECT_NE(bodies[1].find("no automation was created this turn"), std::string::npos);
-    EXPECT_NE(r["result"].get<std::string>().find("nothing will remind you"), std::string::npos) << r["result"];
+    EXPECT_EQ(r["status"], "incomplete");
+    EXPECT_EQ(r["stop_reason"], "reminder_not_set");
+    EXPECT_EQ(r["caveats_only"], false);
+    EXPECT_EQ(r["result"].get<std::string>().find("I didn't set a reminder"), 0u);
+    const auto history = agent.history();
+    ASSERT_FALSE(history.empty());
+    EXPECT_EQ(history.back().content, r["result"]);
+    for (const auto& m : history) EXPECT_EQ(m.content.find("I've set a reminder"), std::string::npos);
+}
+
+TEST(GaiaAgentTest, LookingUpAnAlarmDoesNotPromptAnotherCreation) {
+    const std::string report = "Your alarm is set for 5pm.";
+    const GaiaAgent::CallSeen listed = {"list_automations", json::object(),
+                                        R"({"automations":[{"name":"Alarm","status":"active"}]})", true};
+    for (const char* ask : {"Remind me what time my alarm is set for.", "Remind me when my alarm goes off.",
+                            "Remind me when the reminder is scheduled for.", "Remind me of my current alarm time."}) {
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, report, {})) << ask;
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, report, {listed})) << ask;
+    }
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Have I already set an alarm?", report, {}));
+    for (const char* ask : {"Set a reminder when my work schedule changes.",
+                            "Set a reminder when my alarm goes off to pack my lunch.",
+                            "Remind me when my alarm goes off to pack my lunch.",
+                            "Remind me of my current alarm time tomorrow at 3pm."}) {
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, "Your reminder is set.", {})) << ask;
+    }
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(
+        "Remind me when my alarm goes off. Also remind me at 5pm to call Sam.", "I'll remind you at 5pm.", {}));
+}
+
+TEST(GaiaAgentTest, UnverifiedReminderLookupsKeepTheAnswerBelowAWarning) {
+    for (const auto& [request, reply] : std::vector<std::pair<std::string, std::string>>{
+             {"Remind me about the staff schedule in the morning.", "Your reminder is set for 8am."},
+             {"Remind me about the staff schedule before I leave.", "Your reminder is set for tomorrow morning."},
+             {"Remind me what time my alarm is set for.", "Your alarm is set for 5pm."},
+             {"Remind me what reminders I have.", "Your reminder is set."},
+             {"Remind me what reminders I have.", "I've set a reminder to call Sam."}}) {
+        SCOPED_TRACE(request);
+        SCOPED_TRACE(reply);
+        Workdir w;
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer(reply));
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        const auto result = agent.processQuery(request);
+        EXPECT_EQ(mock.requestCount(), 1);
+        EXPECT_EQ(result.at("status"), "incomplete");
+        EXPECT_EQ(result.at("stop_reason"), "reminder_not_set");
+        const auto text = result.at("result").get<std::string>();
+        EXPECT_EQ(text.find("I couldn't verify a reminder"), 0u);
+        EXPECT_NE(text.find("\n\n" + reply), std::string::npos);
+        ASSERT_FALSE(agent.history().empty());
+        EXPECT_EQ(agent.history().back().content, text);
+    }
+}
+
+TEST(GaiaAgentTest, APauseConfirmationNeedsASuccessfulPauseNotJustAListOrPlan) {
+    const GaiaAgent::CallSeen listed = {"list_automations", json::object(),
+                                        R"({"automations":[{"name":"Send timesheet","status":"active"}]})", true};
+    const GaiaAgent::CallSeen plan = {"update_plan", json::object(), R"({"status":"success"})", true};
+    const json timesheet = {{"id", "ts"}, {"name", "Send timesheet"}, {"kind", "summary"},
+                            {"prompt", "Reply with only: Send your timesheet"}, {"every", "1 day"},
+                            {"days", "mon,tue,wed,thu,fri"}, {"status", "paused"}, {"next", "Mon 04 Jan 17:00"}};
+    const GaiaAgent::CallSeen paused = {
+        "pause_automation", {{"ref", "Send timesheet"}},
+        json{{"status", "success"}, {"automation", timesheet}, {"message", "Paused 'Send timesheet'."}}.dump(), true};
+    const GaiaAgent::CallSeen declined = {"pause_automation", {{"ref", "Send timesheet"}},
+                                          R"({"status":"skipped"})", false};
+    const GaiaAgent::CallSeen missing = {"pause_automation", {{"ref", "wrong"}}, R"({"status":"error"})", true};
+    for (const auto* ask : {"pause that reminder", "Please pause my reminder.", "Could you pause this alarm?"}) {
+        for (const auto* claim : {"The timesheet reminder has been paused.", "I paused your timesheet reminder.",
+                                  "I paused your reminder to send timesheet.",
+                                  "I’ve paused the reminder.", "Your reminder is now paused.", "I paused it.",
+                                  "No problem, I’ve paused it.", "I paused it, so it won’t run.",
+                                  "The timesheet reminder has been paused and won’t run again.",
+                                  "The reminder is paused. I won't send it again this week.",
+                                  "Your alarm is paused.", "Your reminder for 5pm is paused.",
+                                  "Your timesheet reminder is paused.",
+                                  "The reminder to send timesheet every weekday is paused.",
+                                  "The reminder is paused. Let me know if you change your mind.",
+                                  "I checked whether it was active and I paused it.",
+                                  "I checked if the reminder is paused and I paused it.",
+                                  "The reminder to send timesheet at 5pm every weekday has been paused. "
+                                  "I'll check it again next time you ask about it.",
+                                  "The alarm named Send timesheet was paused."}) {
+            SCOPED_TRACE(claim);
+            EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, claim, {}));
+            EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, claim, {listed, plan}));
+            EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, claim, {declined}));
+            EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, claim, {missing}));
+            EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, claim, {listed, paused}));
+        }
+    }
+    const auto shell = [](const std::string& command, int code, const std::string& stdoutText) {
+        const json out = {{"exit_code", code}, {"stdout", stdoutText}, {"stderr", ""}, {"timed_out", false}};
+        return GaiaAgent::CallSeen{"bash_execute", {{"command", command}}, out.dump(), code == 0};
+    };
+    const std::string command = R"(gaia automation pause "Send timesheet")";
+    const std::string done = "Paused: 'Send timesheet'.\n";
+    const std::string ask = "Pause that reminder.";
+    const std::string claim = "I paused your reminder.";
+    const GaiaAgent::CallSeen meeting = {
+        "pause_automation", {{"ref", "Meeting"}},
+        R"({"status":"success","automation":{"id":"mtg","name":"Meeting","kind":"reminder",)"
+        R"("status":"paused","next":"Mon 04 Jan 17:00"},"message":"Paused 'Meeting'."})", true};
+    for (const char* reply : {"Your reminder for the meeting at 5:00 pm is now paused.",
+                              "Your reminder for the meeting at 5:00pm is now paused."}) {
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, reply, {meeting})) << reply;
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, reply, {paused})) << reply;
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, reply, {listed, plan})) << reply;
+    }
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, "Your reminder for Send timesheet at 5pm is paused.", {paused}));
+    for (const char* reply : {"Your reminder for Call Sam at 9pm is paused.",
+                              "Your reminder for Call Sam at 5pm is paused.",
+                              "Your reminder for Send timesheet at 9pm is paused.",
+                              "Your reminder for 5:15 pm is paused.", "Your reminder for 5am is paused.",
+                              "The reminder to send timesheet at 9pm every weekday is paused."})
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, reply, {paused})) << reply;
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, claim, {shell(command, 0, done)}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Pause the Send timesheet reminder.", claim,
+                                                 {shell(command, 0, done)}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim("Pause my Call Sam reminder.", claim, {shell(command, 0, done)}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, claim, {shell(command, 2, done)}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, claim, {shell(command, 0, "No such reminder.")}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, claim, {shell("echo " + command, 0, done)}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, claim, {shell(command, 0, "Resumed: 'Send timesheet'.")}));
+    for (const char* reply : {"I paused your Call Sam reminder.", "The Call Sam reminder has been paused.",
+                              "Done. I paused your Call Sam reminder.", "Done. The Call Sam reminder is paused.",
+                              "I paused your Call Sam reminder. It won't run again.",
+                              "Your reminder named timesheet is paused.", "The 'timesheet' reminder is paused."})
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, reply, {paused})) << reply;
+    for (const auto* reply : {"I didn't pause it.", "The reminder is still active.", "The reminder was not paused.",
+                              "I could not confirm that the reminder has been paused.", "It was already paused.",
+                              "The reminder to send timesheet has not been paused.",
+                              "I cannot confirm the reminder is paused.", "Your reminder is not paused.",
+                              "Let me check whether the reminder is paused.", "I'll see if your alarm is paused.",
+                              "The reminder to check whether the project is paused is still running.",
+                              "The reminder to check whether the project was paused is still active.",
+                              "The reminder is active. The backup has been paused."})
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Pause that reminder.", reply, {declined}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Was the reminder paused?", "The reminder was paused.", {listed}));
+    const std::string removal = "I removed the reminder to send timesheets every weekday at 5pm.";
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, removal, {listed, plan}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, "I've deleted that reminder.", {declined}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, "I checked if it was active and I removed the reminder.",
+                                               {listed}));
+    const GaiaAgent::CallSeen removed = {"remove_automation", {{"ref", "Send timesheet"}},
+                                         R"({"status":"success","message":"Removed 'Send timesheet'."})", true};
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, removal, {listed, removed}));
+    for (const char* claim : {
+             "I've removed the timesheet reminder. If you'd like to add it back or set something similar, "
+             "let me know and I'll help you create a new reminder.",
+             "I removed it.", "I deleted the reminder.", "I canceled your reminder.", "Your reminder has been removed.",
+             "The Send timesheet reminder was cancelled.", "I removed the reminder from your schedule."}) {
+        SCOPED_TRACE(claim);
+        for (const char* request : {"Pause that reminder.", "Pause the Send timesheet reminder."}) {
+            EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(request, claim, {listed, plan}));
+            EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(request, claim, {listed, removed}));
+        }
+    }
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, "I removed the Call Sam reminder.", {removed}));
+    auto byId = removed;
+    byId.args = {{"ref", "ts"}};
+    byId.output = R"({"status":"success","automation":{"id":"ts","name":"Send timesheet","next":"Fri 24 Jan 17:00"},)"
+                  R"("message":"Removed 'Send timesheet'."})";
+    for (const char* reply : {"I removed the 'Send timesheet' reminder.", "I canceled the reminder for Send timesheet.",
+                              "I removed the reminder to send timesheet.", "I removed the reminder named Send timesheet.",
+                              "I removed the reminder for Send timesheet at 5pm.", "I removed the \"Send timesheet\" reminder.",
+                              u8"I removed the \u2018Send timesheet\u2019 reminder.",
+                              u8"The \u201cSend timesheet\u201d reminder has been removed."}) {
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, reply, {listed})) << reply;
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, reply, {listed, byId})) << reply;
+    }
+    for (const char* reply : {"I canceled the reminder to call Sam.", "I removed the reminder for Send timesheet at 6pm.",
+                              "I removed the 'timesheet' reminder.", "I canceled the reminder for Call Sam.",
+                              "I removed the reminder named Call Sam.", "The reminder called Call Sam was removed."})
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, reply, {byId})) << reply;
+    for (const char* reply : {"I removed it from my answer.", "Should I remove the reminder?",
+                              "Let me check whether your reminder was removed.", "I didn't cancel your reminder."})
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, reply, {plan})) << reply;
+    auto failed = removed;
+    failed.succeeded = false;
+    failed.output = R"({"status":"skipped"})";
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, removal, {failed}));
+    failed.succeeded = true;
+    failed.output = R"({"status":"error"})";
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, removal, {failed}));
+    failed.output = R"({"status":"success","message":"Dropped the waiting message from 'Send timesheet'."})";
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, removal, {failed}));
+    EXPECT_EQ(GaiaAgent::unbackedReminderClaim(ask, removal, {paused}).value_or(""),
+              "I paused the reminder. I couldn't verify that it was removed.");
+    EXPECT_EQ(GaiaAgent::unbackedReminderClaim(ask, claim, {removed}).value_or(""),
+              "The reminder was removed. I couldn't verify a pause.");
+    EXPECT_EQ(GaiaAgent::unbackedReminderClaim("Pause my Call Sam reminder.", claim, {removed}),
+              GaiaAgent::unbackedReminderClaim("Pause my Call Sam reminder.", claim, {}));
+    const std::string erase = R"(gaia automation remove "Send timesheet")";
+    const std::string erased = "Removed 'Send timesheet'.\n";
+    const auto other = shell(R"(gaia automation remove "Call Sam")", 0, "Removed 'Call Sam'.");
+    const auto resumed = shell(R"(gaia automation resume "Send timesheet")", 0, "Resumed: 'Send timesheet'.");
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, "Your timesheet reminder is paused.",
+                                                 {shell(command, 0, done)}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, "Your reminder is paused.", {shell(command, 0, done), other}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, "Your reminder is paused.", {paused, resumed}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, removal, {shell(erase, 0, erased)}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, removal, {shell(erase, 2, erased)}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, removal, {shell(command, 0, done)}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, removal, {shell("echo " + erase, 0, erased)}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, "I didn't remove the reminder.", {declined}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, "I removed the reminder from my answer.", {plan}));
+
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("The timesheet reminder has been paused."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    const json result = agent.processQuery("pause that reminder");
+    EXPECT_EQ(mock.receivedBodies().size(), 1u);
+    EXPECT_EQ(result.at("status"), "incomplete");
+    EXPECT_EQ(result.at("stop_reason"), "reminder_not_set");
+    EXPECT_EQ(result.at("result"), "I couldn't verify that the reminder was paused. It may still run.");
+    const auto history = agent.history();
+    ASSERT_FALSE(history.empty());
+    EXPECT_EQ(history.back().content, result.at("result"));
+}
+
+TEST(GaiaAgentTest, AListingCanConfirmAPausedReminderButNotAPauseAction) {
+    const std::string ask = "Pause that reminder.";
+    const std::string named = "Pause the Send timesheet reminder.";
+    const std::string report = "Your reminder is paused.";
+    const json timesheet = {{"id", "ts"}, {"name", "Send timesheet"}, {"kind", "reminder"}, {"status", "paused"}};
+    const json other = {{"id", "sam"}, {"name", "Call Sam"}, {"kind", "reminder"}, {"status", "paused"}};
+    // With a json parameter, {oneItem} can initialize a copy of the object.
+    // The real listing always supplies an array, even with just one result.
+    const auto list = [](const std::vector<json>& items) {
+        const json out = {{"status", "success"}, {"count", items.size()}, {"automations", items}};
+        return GaiaAgent::CallSeen{"list_automations", json::object(), out.dump(), true};
+    };
+    const auto paused = list({timesheet});
+    ASSERT_EQ(json::parse(paused.output).at("automations"), json::array({timesheet}));
+    const auto both = list({timesheet, other});
+    auto running = timesheet;
+    running["status"] = "active";
+    const auto active = list({running});
+    for (const char* reply : {"Your reminder is paused.", "Your reminder is already paused.",
+                              "The Send timesheet reminder is paused.",
+                              "The alarm named 'Send timesheet' is paused."}) {
+        SCOPED_TRACE(reply);
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, reply, {paused}));
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, reply, {active}));
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, reply, {}));
+    }
+    for (const char* reply : {"I paused it.", "The reminder has been paused.", "Your reminder is now paused.",
+                              "The reminder was paused.", "Your reminder is paused. I paused it."})
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, reply, {paused})) << reply;
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, "The Send timesheet reminder is paused.", {both}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(named, report, {both}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Pause my reminder named ts.",
+                                                "The reminder to send timesheet is paused.", {both}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, report, {both}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, "Your timesheet reminder is paused.", {paused}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, "Your timesheet reminder is paused.", {both}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, "Your sheet reminder is paused.", {paused}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, "The Pay utilities reminder is paused.", {paused}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, "The reminder named timesheet is paused.", {paused}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(named, "The Call Sam reminder is paused.", {both}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(named, report, {list({other})}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(named, report, {list({running, other})}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(named, "I paused it.", {both}));
+    auto duplicate = timesheet;
+    duplicate["id"] = "ts2";
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(named, report, {list({timesheet, duplicate})}));
+    auto summary = timesheet;
+    summary["kind"] = "summary";
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, report, {list({summary})}));
+    summary["prompt"] = "Reply only: Send timesheet.";
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, report, {list({summary})}));
+    summary["every"] = "1d";
+    summary["days"] = "mon,tue,wed,thu,fri";
+    for (const char* prompt : {"Reply only: Send timesheet.", "Reply with only: Time to send timesheet.",
+                               "Remind me to send my timesheet.", "Please remind me to send my timesheet.",
+                               "Time to send your timesheet."}) {
+        summary["prompt"] = prompt;
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(named, report, {list({summary, other})})) << prompt;
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(named, "I paused it.", {list({summary})})) << prompt;
+    }
+    for (const char* prompt : {"Summarize today's time entries.", "Reply with only:  ", "Reply only if late.",
+                               "Summarize the message 'Remind me to send my timesheet.'", "Remind me to "}) {
+        summary["prompt"] = prompt;
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(named, report, {list({summary})})) << prompt;
+    }
+    summary["kind"] = "alert";
+    summary["prompt"] = "Reply only: Send timesheet.";
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(named, report, {list({summary})}));
+
+    auto failed = paused;
+    failed.succeeded = false;
+    const GaiaAgent::CallSeen declined = {"pause_automation", {{"ref", "ts"}}, R"({"status":"skipped"})", false};
+    const GaiaAgent::CallSeen resumed = {"resume_automation", {{"ref", "ts"}}, R"({"status":"success"})", true};
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, report, {paused, failed}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, report, {paused, active}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, report, {paused, declined}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, report, {paused, resumed}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, report, {active, paused}));
+    const GaiaAgent::CallSeen changed = {"pause_automation", {{"ref", "ts"}},
+                                         json{{"status", "success"}, {"automation", timesheet}}.dump(), true};
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(named, "I paused it.", {changed}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim("Pause my Call Sam reminder.", "I paused it.", {changed}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, "The Call Sam reminder is paused.", {changed}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, report, {changed, resumed}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, "Your reminder is paused. It won't run.", {changed, resumed}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, "Done. Your Call Sam reminder is paused.", {changed}));
+    for (const char* reply : {"Done. Your reminder is paused.", "Done! Your reminder is now paused.",
+                              "Done!  Your reminder is now paused.", "Done!\nYour reminder is now paused.",
+                              "Done. The reminder is paused.", "Yes, your reminder is paused."}) {
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, reply, {changed, resumed})) << reply;
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, reply, {changed, active})) << reply;
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, reply, {paused})) << reply;
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, reply, {changed})) << reply;
+    }
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, "Done. I paused your Send timesheet reminder.", {changed}));
+    const auto longReply = "Done. Your reminder is paused. " + std::string(180, 'x');
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, longReply, {changed, resumed}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(named, report, {changed, active}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, "Your timesheet reminder is now paused.", {changed, active}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, "Your timesheet reminder is paused.", {changed, both}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(named, report, {changed, resumed, changed}));
+    const GaiaAgent::CallSeen removed = {
+        "remove_automation", {{"ref", "sam"}},
+        json{{"status", "success"}, {"automation", other}, {"message", "Removed 'Call Sam'."}}.dump(), true};
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, report, {changed, removed}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, report, {changed, resumed, removed}));
+    EXPECT_EQ(GaiaAgent::unbackedReminderClaim(named, report, {removed}),
+              GaiaAgent::unbackedReminderClaim(named, report, {}));
+}
+
+TEST(GaiaAgentTest, ShortTitlesAndTimesCanDescribeAConfirmedPause) {
+    const auto paused = [](const std::string& title) -> GaiaAgent::CallSeen {
+        const json item = {{"id", "ts"}, {"kind", "reminder"}, {"name", title},
+                           {"next", "2031-01-23 17:00"}, {"status", "paused"}};
+        return {"pause_automation", {{"ref", "ts"}},
+                json{{"status", "success"}, {"automation", item}}.dump(), true};
+    };
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim("Pause my Project A reminder.", "I paused it.",
+                                                 {paused("Project B")}));
+    for (const char* request : {"Pause my Project A notes reminder.", "Pause my project a notes reminder."}) {
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(request, "I paused it.", {paused("Project B notes")}));
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(request, "I paused it.", {paused("Project A notes")}));
+    }
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim("Pause that reminder.", "I paused your project a notes reminder.",
+                                                 {paused("Project B notes")}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Pause the reminder to book a flight.", "I paused it.",
+                                                  {paused("Book flight")}));
+    const auto dentist = paused("Call dentist");
+    const auto meds = paused("Take meds");
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Pause the reminder to call the dentist.", "I paused it.",
+                                                  {dentist}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim("Pause the reminder to call the doctor.", "I paused it.", {dentist}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Pause the reminder to book an appointment.", "I paused it.",
+                                                  {paused("Book appointment")}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Pause my reminder to take my meds.",
+                                                  "I paused your reminder to take your meds.", {meds}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Pause that reminder.", "The reminder to call the dentist is paused.",
+                                                  {dentist}));
+    for (const char* request : {"Pause the reminder to take my medication.", "Pause the reminder to meds my take.",
+                                "Pause the reminder to take my meds at 6pm.", "Pause the reminder named Take my meds."})
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(request, "I paused it.", {meds})) << request;
+    auto monday = paused("Weekly notes");
+    auto out = json::parse(monday.output);
+    auto& item = out["automation"];
+    item["kind"] = "summary";
+    item["next"] = "Mon 04 Jan 17:00";
+    item["every"] = "1 day";
+    item["days"] = "mon";
+    item["prompt"] = "Summarize this week's news.";
+    monday.output = out.dump();
+    const auto digest = GaiaAgent::unbackedReminderClaim("Pause my 5pm reminder.", "I paused it.", {monday});
+    ASSERT_TRUE(digest);
+    EXPECT_NE(digest->find("Weekly notes"), std::string::npos);
+    EXPECT_EQ(digest->find("may still run"), std::string::npos);
+    for (bool succeeded : {false, true}) {
+        const GaiaAgent::CallSeen failed = {"pause_automation", {{"ref", "Notes"}},
+                                            R"({"status":"error","error":"Unknown automation"})", succeeded};
+        EXPECT_EQ(GaiaAgent::unbackedReminderClaim("Pause my 5pm reminder.", "I paused it.", {failed, monday}), digest);
+        EXPECT_NE(GaiaAgent::unbackedReminderClaim("Pause my 5pm reminder.", "I paused it.", {failed}), digest);
+    }
+    item["prompt"] = "Reply with only: Time to send notes.";
+    monday.output = out.dump();
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Pause my 5pm reminder.", "I paused it.", {monday}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Pause the reminder at 5pm on Monday.", "I paused it.", {monday}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim("Pause the reminder at 5pm on Friday.", "I paused it.", {monday}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim("Pause that reminder.",
+                                                 "I paused the reminder at 5pm on Friday.", {monday}));
+    const auto weekdays = "Pause the reminder at 5pm every weekday.";
+    const auto daily = "I paused the reminder at 5pm every day.";
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(weekdays, "I paused it.", {monday}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim("Pause that reminder.", daily, {monday}));
+    auto single = monday;
+    item["kind"] = "reminder";
+    item.erase("every");
+    item.erase("prompt");
+    item.erase("days");
+    single.output = out.dump();
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(weekdays, "I paused it.", {single}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim("Pause the reminder at 5pm every Monday.", "I paused it.", {single}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Pause the reminder at 5pm on Monday.", "I paused it.", {single}));
+    auto repeat = monday;
+    item["kind"] = "summary";
+    item["every"] = "1 day";
+    item["prompt"] = "Reply with only: Time to send notes.";
+    repeat.output = out.dump();
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Pause that reminder.", daily, {repeat}));
+    item["days"] = "mon,tue,wed,thu,fri";
+    repeat.output = out.dump();
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(weekdays, "I paused it.", {repeat}));
+    item["name"] = "Timesheet";
+    for (const char* prompt : {"Remind me to send my timesheet.", "Please remind me to send my timesheet.",
+                               "Time to send your timesheet."}) {
+        SCOPED_TRACE(prompt);
+        item["prompt"] = prompt;
+        repeat.output = out.dump();
+        const auto request = "Pause my Timesheet reminder.";
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(request, "I paused it.", {repeat}));
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(request, "Your Timesheet reminder is paused.", {repeat}));
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(weekdays, "I paused it.", {repeat}));
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(request, "I paused your Call Sam reminder.", {repeat}));
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(weekdays, daily, {repeat}));
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim("Pause my 6pm reminder.", "I paused it.", {repeat}));
+    }
+    for (const char* kind : {"alert", "trigger"}) {
+        item["kind"] = kind;
+        repeat.output = out.dump();
+        const auto warning = GaiaAgent::unbackedReminderClaim("Pause my Timesheet reminder.",
+                                                              "Your reminder is paused.", {repeat});
+        ASSERT_TRUE(warning) << kind;
+        EXPECT_NE(warning->find("Timesheet"), std::string::npos);
+        EXPECT_EQ(warning->find("may still run"), std::string::npos);
+        auto failed = repeat;
+        failed.succeeded = false;
+        EXPECT_EQ(GaiaAgent::unbackedReminderClaim("Pause that reminder.", "I paused it.", {failed}),
+                  GaiaAgent::unbackedReminderClaim("Pause that reminder.", "I paused it.", {}));
+    }
+    const auto sent = paused("Send timesheet");
+    const auto weekly = paused("Send weekly timesheet");
+    const auto reply = "I paused your timesheet reminder.";
+    const auto ask = "Pause that reminder.";
+    for (const char* request : {"Pause my timesheet reminder.", "Pause my 5pm reminder.",
+                                "Pause my 5:00 pm reminder.", "Pause my timesheet at 17:00 reminder.",
+                                "Pause the reminder named Send timesheet."}) {
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(request, reply, {sent})) << request;
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(request, reply, {})) << request;
+    }
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Pause the reminder about the dentist.",
+                                                  "The dentist reminder is now paused.",
+                                                  {paused("Dentist appointment")}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, "I paused your weekly timesheet reminder.", {weekly}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Pause the weekly timesheet reminder.",
+                                                  "I paused your 5pm reminder.", {weekly}));
+    for (const char* request : {"Pause my times reminder.", "Pause my 6pm reminder.", "Pause my Call Sam reminder.",
+                                "Pause my \"timesheet\" reminder.", "Pause the reminder named timesheet.",
+                                "Pause my report reminder.", "Pause my timesheet weekly reminder."}) {
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(request, reply, {weekly})) << request;
+    }
+    for (const char* answer : {"I paused your 6pm reminder.", "I paused your weekly report reminder.",
+                               "I paused your \"timesheet\" reminder.", "I paused the reminder called timesheet."}) {
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, answer, {weekly})) << answer;
+    }
+}
+
+TEST(GaiaAgentTest, ARecurringReminderAndADigestWithTheSameTitleGiveDifferentConfirmations) {
+    testsupport::EnvGuard mode("GAIA_FAST"), discovery("GAIA_DYNAMIC_TOOLS");
+    mode.set("0");
+    discovery.set("0");
+    for (bool reminder : {true, false}) {
+        SCOPED_TRACE(reminder);
+        Workdir w;
+        auto options = optionsFor(w);
+        const auto file = w.path / "automations.json";
+        options.automationsPath = file.u8string();
+        const auto prompt = reminder ? "Remind me to send my timesheet." : "Summarize the week's time entries.";
+        const json item = {{"id", "ts"}, {"kind", "summary"}, {"name", "Timesheet"}, {"prompt", prompt},
+                           {"every_seconds", 86400}, {"days", "mon,tue,wed,thu,fri"}, {"next_at", 1900000000}};
+        std::ofstream(file) << json{{"automations", json::array({item})}};
+        const std::string reply = "I paused your Timesheet reminder.";
+        bench::MockLlmServer mock;
+        mock.pushResponse(toolCallResponse("pause_automation", {{"ref", "ts"}}));
+        mock.pushResponse(answer(reply));
+        auto cfg = cfgFor(mock);
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        GaiaAgent agent(cfg, options);
+        agent.toolRegistry().setConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
+        const auto result = agent.processQuery("Pause my Timesheet reminder.");
+        EXPECT_EQ(mock.requestCount(), 2);
+        EXPECT_EQ(json::parse(readText(file)).at("automations").at(0).at("paused"), true);
+        const auto text = result.at("result").get<std::string>();
+        if (reminder) {
+            EXPECT_EQ(result.at("status"), "success");
+            EXPECT_EQ(text, reply);
+        } else {
+            EXPECT_EQ(result.at("status"), "incomplete");
+            EXPECT_NE(text.find("I paused the automation 'Timesheet'"), std::string::npos);
+            EXPECT_EQ(text.find("may still run"), std::string::npos);
+            EXPECT_EQ(text.find(reply), std::string::npos);
+        }
+        const auto history = agent.history();
+        ASSERT_FALSE(history.empty());
+        EXPECT_EQ(history.back().content, text);
+    }
+}
+
+TEST(GaiaAgentTest, KeepTheActualPauseWhenTheRequestedReminderWasNotPaused) {
+    testsupport::EnvGuard mode("GAIA_FAST"), discovery("GAIA_DYNAMIC_TOOLS");
+    mode.set("0");
+    discovery.set("0");
+    Workdir w;
+    auto options = optionsFor(w);
+    const auto file = w.path / "automations.json";
+    options.automationsPath = file.u8string();
+    std::ofstream(file) << R"({"automations":[{"id":"ts","name":"Send timesheet","kind":"reminder","paused":false},)"
+                           R"({"id":"sam","name":"Call Sam","kind":"reminder","paused":false}]})";
+    const std::string reply = "I paused your Send timesheet reminder.";
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCallResponse("pause_automation", {{"ref", "ts"}}));
+    mock.pushResponse(answer(reply));
+    auto cfg = cfgFor(mock);
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent agent(cfg, options);
+    agent.toolRegistry().setConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
+    const auto result = agent.processQuery("Pause my Call Sam reminder.");
+    EXPECT_EQ(mock.requestCount(), 2);
+    const auto items = json::parse(readText(file)).at("automations");
+    EXPECT_EQ(items.at(0).at("paused"), true);
+    EXPECT_EQ(items.at(1).at("paused"), false);
+    EXPECT_EQ(result.at("status"), "incomplete");
+    EXPECT_EQ(result.at("stop_reason"), "reminder_not_set");
+    const auto text = result.at("result").get<std::string>();
+    EXPECT_EQ(text.find("I couldn't verify"), 0u);
+    EXPECT_NE(text.find("Call Sam"), std::string::npos);
+    EXPECT_NE(text.find(reply), std::string::npos);
+    const auto history = agent.history();
+    ASSERT_FALSE(history.empty());
+    EXPECT_EQ(history.back().content, text);
+}
+
+TEST(GaiaAgentTest, AlreadyPausedReminderCanBeReportedWithoutChangingIt) {
+    const auto check = [](bool action, bool recurring) {
+        SCOPED_TRACE(recurring);
+        SCOPED_TRACE(action);
+        Workdir w;
+        auto options = optionsFor(w);
+        const auto file = w.path / "automations.json";
+        options.automationsPath = file.u8string();
+        const std::string saved = recurring
+            ? R"({"automations":[{"id":"sam","name":"Call Sam","kind":"summary","paused":true,)"
+              R"("every_seconds":86400,"days":"mon,tue,wed,thu,fri","next_at":1900000000,)"
+              R"("prompt":"Reply with only: Time to call Sam."}]})"
+            : R"({"automations":[{"id":"sam","name":"Call Sam","kind":"reminder","paused":true,"next_at":1900000000}]})";
+        std::ofstream(file) << saved;
+        bench::MockLlmServer mock;
+        mock.pushResponse(toolCallResponse("list_automations", json::object()));
+        const std::string reply = action ? "I paused it." : "Your reminder is paused.";
+        mock.pushResponse(answer(reply));
+        auto cfg = cfgFor(mock);
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        GaiaAgent agent(cfg, options);
+        const auto result = agent.processQuery("Pause that reminder.");
+        const auto sent = mock.receivedBodies();
+        ASSERT_EQ(sent.size(), 2u);
+        EXPECT_NE(sent[1].find("Call Sam"), std::string::npos);
+        EXPECT_EQ(readText(file), saved);
+        if (action) {
+            EXPECT_EQ(result.at("status"), "incomplete");
+            EXPECT_EQ(result.at("stop_reason"), "reminder_not_set");
+            EXPECT_EQ(result.at("result"), "I couldn't verify that the reminder was paused. It may still run.");
+        } else {
+            EXPECT_EQ(result.at("status"), "success");
+            EXPECT_EQ(result.at("result"), reply);
+        }
+        const auto history = agent.history();
+        ASSERT_FALSE(history.empty());
+        EXPECT_EQ(history.back().content, result.at("result"));
+    };
+    for (bool action : {false, true}) {
+        check(action, /*recurring=*/false);
+        check(action, /*recurring=*/true);
+    }
+}
+
+TEST(GaiaAgentTest, KeepADismissedMessageButDoNotRetryARefusedRemovalOrReportAPause) {
+    testsupport::EnvGuard mode("GAIA_FAST"), discovery("GAIA_DYNAMIC_TOOLS");
+    testsupport::setEnv("GAIA_FAST", "0");
+    testsupport::setEnv("GAIA_DYNAMIC_TOOLS", "1");
+    for (bool allow : {false, true}) {
+        SCOPED_TRACE(allow);
+        Workdir w;
+        auto options = optionsFor(w);
+        options.automationsPath = (w.path / "automations.json").u8string();
+        const auto outbox = w.path / "outbox.json";
+        std::ofstream(outbox) << R"({"deliveries":[{"id":"test","name":"Call Sam"}]})";
+        const std::string reply = allow ? "I dropped the waiting message. I paused your reminder."
+                                        : "I removed the reminder.";
+        bench::MockLlmServer mock;
+        const json args = {{"name", "remove_automation"}, {"arguments", {{"ref", "waiting:test"}}}};
+        mock.pushResponse(toolCallResponse("call_tool", args));
+        mock.pushResponse(answer(reply));
+        auto cfg = cfgFor(mock);
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        GaiaAgent agent(cfg, options);
+        int approvals = 0;
+        agent.toolRegistry().setConfirmCallback([&](const auto&, const auto&) {
+            ++approvals;
+            return allow ? ToolConfirmResult::ALLOW_ONCE : ToolConfirmResult::DENY;
+        });
+        const auto result = agent.processQuery("pause that reminder");
+        EXPECT_EQ(mock.requestCount(), 2);
+        EXPECT_EQ(approvals, 1);
+        EXPECT_EQ(json::parse(readText(outbox)).at("deliveries").empty(), allow);
+        EXPECT_EQ(result.at("status"), "incomplete");
+        const auto text = result.at("result").get<std::string>();
+        EXPECT_EQ(text.find("I couldn't verify"), 0u);
+        EXPECT_EQ(text.find(reply) != std::string::npos, allow);
+        const auto history = agent.history();
+        ASSERT_FALSE(history.empty());
+        EXPECT_EQ(history.back().content, text);
+    }
+}
+
+TEST(GaiaAgentTest, AReminderPromiseNeedsASavedActionEvenForScheduleTopics) {
+    const GaiaAgent::CallSeen listed = {"list_automations", json::object(),
+                                        R"({"automations":[{"name":"Call Sam","status":"active"}]})", true};
+    const GaiaAgent::CallSeen made = {"create_automation", {{"name", "Call Pat"}},
+                                      R"({"status":"success","automation":{"name":"Call Pat"}})", true};
+    const std::string report = "Your reminder to call Sam is set for 5pm.";
+    for (const char* ask : {"Remind me about the staff schedule this afternoon.",
+                            "Remind me when my automation finishes.", "Remind me about the work schedule Friday.",
+                            "Remind me about the holiday schedule before the meeting.",
+                            "Remind me about the schedule after lunch.", "Remind me if an automation fails.",
+                            "Remind me when my backup automation completes.", "Remind me about the schedule later.",
+                            "Remind me about the shift schedule this weekend."}) {
+        SCOPED_TRACE(ask);
+        // The timing can be part of the request and absent from the answer.
+        for (const auto* reply : {"I've set a reminder for this afternoon.", "Your reminder is set.",
+                                  "I scheduled a reminder.", "A reminder was created."}) {
+            EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, reply, {})) << reply;
+            EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, reply, {listed})) << reply;
+            EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, reply, {made})) << reply;
+        }
+        for (const char* promise : {"I'll remind you this afternoon.", "I will remind you when it finishes.",
+                                    "I\xE2\x80\x99ll remind you before the meeting."}) {
+            EXPECT_TRUE(GaiaAgent::claimsReminderSet(promise));
+            EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, promise, {}));
+            EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, report + " " + promise, {listed}));
+            EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, promise, {made}));
+        }
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, "No problem, I'll remind you when it finishes.", {}));
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, "No worries! I'll remind you not to forget.", {}));
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, "I'll remind you if the server isn't responding.", {}));
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, "I'll remind you if the server isn\xE2\x80\x99t responding.", {}));
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, "I can't promise I'll remind you.", {}));
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, "I can\xE2\x80\x99t promise I\xE2\x80\x99ll remind you.", {}));
+    }
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Remind me what reminders I have.", report, {listed}));
+    for (const auto* lookup : {"Did you set a reminder?", "Remind me when my alarm goes off.",
+                               "Remind me what reminders I have this afternoon.",
+                               "Remind me when my reminder to finish the report is scheduled.",
+                               "Remind me about the reminder I set last Friday.",
+                               "Remind me about the reminder I already set for Friday.",
+                               "Remind me of my existing reminders for Friday.",
+                               "Remind me of the reminders scheduled for Friday.",
+                               "Remind me about my alarms that were set for Friday.",
+                               "Remind me if I set a reminder for Friday.", "Remind me about the alarms on my phone."}) {
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(lookup, "I've set a reminder for this afternoon.", {listed}))
+            << lookup;
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(lookup, "Your reminder is set.", {listed})) << lookup;
+    }
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Translate the sentence.", "I'll remind you later.", {}));
+
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("I'll remind you this afternoon."));
+    mock.pushResponse(answer("I'll remind you this afternoon."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    const auto result = agent.processQuery("Remind me about the staff schedule this afternoon.");
+    EXPECT_EQ(mock.receivedBodies().size(), 2u);
+    EXPECT_EQ(result.at("stop_reason"), "reminder_not_set");
+    const auto text = result.at("result").get<std::string>();
+    EXPECT_EQ(text.find("I didn't set a reminder"), 0u);
+    EXPECT_EQ(text.find("I'll remind you"), std::string::npos);
+}
+
+TEST(GaiaAgentTest, FirstPersonReminderClaimsNeedEvidenceForAmbiguousRequests) {
+    const GaiaAgent::CallSeen empty = {"list_automations", json::object(), R"({"automations":[]})", true};
+    const GaiaAgent::CallSeen listed = {"list_automations", json::object(),
+                                        R"({"automations":[{"name":"Call Sam","status":"active"}]})", true};
+    const GaiaAgent::CallSeen unknown = {"list_automations", json::object(),
+                                         R"({"automations":[{"name":"Call Sam"}]})", true};
+    const GaiaAgent::CallSeen inactive = {"list_automations", json::object(),
+                                          R"({"automations":[{"name":"Call Sam","status":"inactive"}]})", true};
+    const GaiaAgent::CallSeen clipped = {"list_automations", json::object(), R"({"automations":[)", true};
+    auto failed = listed;
+    failed.succeeded = false;
+    const GaiaAgent::CallSeen made = {"create_automation", json::object(), R"({"status":"success"})", true};
+    for (const auto* ask : {"Remind me about the staff schedule in the morning.",
+                            "Remind me when my automation is done.", "Remind me about the staff schedule before I leave.",
+                            "Remind me about the staff schedule as I head out.",
+                            "Remind me when the backup automation is complete.", "Remind me if an automation is finished."}) {
+        SCOPED_TRACE(ask);
+        for (const auto* reply : {"I've set a reminder.", "I created a reminder.", "I've added an alarm.",
+                                  "I scheduled a reminder.", "I have set up a reminder.", "A reminder was created.",
+                                  "An alarm has been set.", "Your reminder is now set.", "A reminder was added.",
+                                  "The alarm is all set.", "The reminder has been set up.",
+                                  "Your reminder is set for 8am.", "Your reminder is set for tomorrow morning."}) {
+            SCOPED_TRACE(reply);
+            EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, reply, {}));
+            EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, reply, {empty}));
+            EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, reply, {failed}));
+            EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, reply, {clipped}));
+            EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, reply, {listed}));
+            EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, reply, {made}));
+        }
+    }
+    const GaiaAgent::CallSeen paused = {"list_automations", json::object(),
+                                        R"({"automations":[{"name":"Call Sam","status":"paused"}]})", true};
+    const auto* lookup = "Remind me what reminders I have.";
+    const auto* reply = "I've set a reminder to call Sam.";
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(lookup, reply, {paused}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(lookup, reply, {unknown}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(lookup, reply, {inactive}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(lookup, reply, {unknown, listed}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Remind me when my automation is scheduled.", reply, {listed}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Remind me about my existing schedule.", reply, {listed}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Remind me of my current schedule at work.", reply, {listed}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Remind me about my work schedule reminders.", reply, {listed}));
+    const GaiaAgent::CallSeen medication = {"list_automations", json::object(),
+                                            R"({"automations":[{"name":"Medication","status":"active"}]})", true};
+    for (const auto& [request, report] : std::vector<std::pair<std::string, std::string>>{
+             {"Remind me of my medication schedule in 24-hour format.", "Your reminder is set for 17:00."},
+             {"Remind me of my medication schedule in 12 hour format.", "Your reminder is set for 5pm."}}) {
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(request, report, {medication}));
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(request, report, {}));
+    }
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim("Remind me of my medication schedule in 12 hours.",
+                                                "Your reminder is set for 17:00.", {listed}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(lookup, reply, {listed}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(lookup, reply, {empty}));
+    for (const auto* report : {"Your reminder is set.", "Your reminder to call Sam is set for 5pm."}) {
+        SCOPED_TRACE(report);
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(lookup, report, {}));
+        for (const auto& unverified : {empty, failed, clipped, paused, unknown, inactive}) {
+            EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(lookup, report, {unverified})) << unverified.output;
+        }
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(lookup, report, {listed}));
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(lookup, report, {made}));
+    }
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Did you set a reminder?", reply, {}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim("Did you set a reminder? Set a reminder for 5pm.", reply, {listed}));
+}
+
+TEST(GaiaAgentTest, FutureEventReminderReportsNeedAnActualSchedule) {
+    for (const auto* request : {"Remind me about the staff schedule this afternoon.",
+                                "Remind me when my automation finishes.",
+                                "Remind me about the staff schedule in the morning.",
+                                "Remind me when my automation is done."}) {
+        SCOPED_TRACE(request);
+        Workdir w;
+        bench::MockLlmServer mock;
+        const std::string reply = "I've set a reminder for this afternoon.";
+        mock.pushResponse(answer(reply));
+        mock.pushResponse(answer(reply));
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        const auto result = agent.processQuery(request);
+        EXPECT_EQ(mock.requestCount(), 2);
+        EXPECT_EQ(result.at("stop_reason"), "reminder_not_set");
+        const auto text = result.at("result").get<std::string>();
+        EXPECT_EQ(text.find("I didn't set a reminder"), 0u);
+        EXPECT_EQ(text.find(reply), std::string::npos);
+        ASSERT_FALSE(agent.history().empty());
+        EXPECT_EQ(agent.history().back().content, text);
+    }
+}
+
+TEST(GaiaAgentTest, LookingUpExistingRemindersDoesNotAskForAnotherOne) {
+    const std::string report = "Your reminder to call Sam is set for 5pm.";
+    const GaiaAgent::CallSeen listed = {"list_automations", json::object(),
+                                        R"({"automations":[{"name":"Call Sam","status":"active"}]})", true};
+    for (const char* ask : {"Remind me what reminders I have.", "Remind me what reminders I have set.",
+                            "Remind me what time I set my alarm for.", "Remind me when my reminder to call Sam is.",
+                            "Remind me of my current reminders.", "Remind me if I set an alarm to call Sam.",
+                            "Remind me of my alarm time in 24-hour format.",
+                            "Remind me of my existing reminders at work.",
+                            "Remind me of my reminder in the list.", "Remind me about the alarms on my phone.",
+                            "Remind me which alarms are active.", "Remind me how many reminders I have."}) {
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, report, {})) << ask;
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, report, {listed})) << ask;
+    }
+    for (const char* ask : {"Remind me what reminders I have, then set a reminder for 6pm.",
+                            "Remind me if my alarm goes off tomorrow to call Sam.",
+                            "Remind me when my alarm rings that the oven is on.",
+                            "Remind me about my schedule change at 6pm tomorrow.",
+                            "Remind me about the schedule change tomorrow at 6pm.",
+                            "Remind me of my schedule change in 30 minutes.",
+                            "Remind me about my schedule in five minutes.",
+                            "Remind me at 6pm what time I set my alarm for.", "Can you set an alarm?",
+                            "Remind me about my alarm at 6pm.", "Remind me to check which alarms I have."}) {
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, report, {})) << ask;
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, report, {listed})) << ask;
+    }
+    for (const bool create : {false, true}) {
+        SCOPED_TRACE(create);
+        Workdir w;
+        auto options = optionsFor(w);
+        const auto file = w.path / "automations.json";
+        options.automationsPath = file.u8string();
+        const std::string saved = R"({"automations":[{"id":"sam","name":"Call Sam","kind":"once","next_at":1900000000}]})";
+        std::ofstream(file) << saved;
+        bench::MockLlmServer mock;
+        mock.pushResponse(toolCallResponse("list_automations", json::object()));
+        const auto reply = create ? report + " Your reminder to call Pat has been set." : report;
+        mock.pushResponse(answer(reply));
+        mock.pushResponse(answer(reply));
+        auto cfg = cfgFor(mock);
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        GaiaAgent agent(cfg, options);
+        const auto result = agent.processQuery(create ? "Remind me to call Pat at 6pm." : "Remind me what reminders I have.");
+        const auto sent = mock.receivedBodies();
+        ASSERT_EQ(sent.size(), create ? 3u : 2u);
+        EXPECT_NE(sent[1].find("Call Sam"), std::string::npos);
+        EXPECT_EQ(readText(file), saved);
+        const auto text = result.at("result").get<std::string>();
+        if (create) {
+            EXPECT_NE(sent[2].find("without creating a duplicate"), std::string::npos);
+            EXPECT_EQ(sent[2].find("Create it now"), std::string::npos);
+            EXPECT_EQ(result.at("stop_reason"), "reminder_not_set");
+            EXPECT_EQ(text.find("I couldn't verify a reminder"), 0u);
+            EXPECT_NE(text.find(report), std::string::npos);
+        } else {
+            EXPECT_EQ(result.at("status"), "success");
+            EXPECT_EQ(text, report);
+        }
+    }
+}
+
+TEST(GaiaAgentTest, APlanIsNotEvidenceThatAReminderWillRun) {
+    const GaiaAgent::CallSeen plan = {"update_plan", json::object(), R"({"status":"success"})", true};
+    const GaiaAgent::CallSeen listed = {"list_automations", json::object(), R"({"automations":[]})", true};
+    const GaiaAgent::CallSeen created = {"create_automation", json::object(), R"({"status":"success"})", true};
+    const std::string request = "Set up a reminder for every weekday at 5pm.";
+    for (const auto* reply : {"I'll set up a reminder for you.", "I will schedule a daily reminder.",
+                              "I’ll set a weekday reminder.", "I'll create an automation for you.",
+                              "I'll notify you every weekday.", "I will automatically notify you at five.",
+                              "Your alarm will go off at 5pm.", "The reminder will trigger on weekdays at 17:00.",
+                              "The reminder has been configured.", "I have configured the reminder.",
+                              "No problem, you'll receive a notification at five.", "No problem, I set your alarm.",
+                              "I checked if the reminder is set and the reminder will trigger at 5pm.",
+                              "Your reminder for Friday, October 2, is set for 5pm.",
+                              "After checking, the reminder is set.", "You will get a reminder at five."}) {
+        SCOPED_TRACE(reply);
+        EXPECT_TRUE(GaiaAgent::claimsReminderSet(reply));
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(request, reply, {listed, plan}));
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim("Set up a daily reminder at 5pm.", reply, {plan}));
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(request, reply, {created}));
+    }
+    for (const auto* reply : {"I cannot promise I'll set up a reminder.", "I'll check what time the reminder is set for.",
+                              "I'll show you how to create a reminder.", "I'll set up a reminder template.",
+                              "I'll create an automation guide.", "No reminder was created.",
+                              "If you create it, the reminder will trigger at five.", "I'll set up a meeting about alarms.",
+                              "I'll check when your alarm will go off.", "I'll check whether I set your alarm.",
+                              "If you set it, then the reminder will trigger at five.",
+                              "The reminder will trigger at five if you create it.",
+                              "Once you create it, you'll receive a notification.",
+                              "After you set it, the reminder will trigger at five.",
+                              "The reminder will trigger at five once you create it.",
+                              "The reminder wasn't set, but the plan was created.",
+                              "The reminder was not set, the plan was created.",
+                              "I checked the reminder; a draft was created.",
+                              "I won't set a reminder.", "I don't know if the reminder will trigger."}) {
+        SCOPED_TRACE(reply);
+        EXPECT_FALSE(GaiaAgent::claimsReminderSet(reply));
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(request, reply, {listed, plan}));
+    }
+}
+
+TEST(GaiaAgentTest, AskingForTheTimeBeforeSchedulingKeepsTheQuestion) {
+    const std::string request = "Remind me to call Bob.";
+    for (const auto* reply : {"What time? I'll set a reminder once you tell me.",
+                              "Once you tell me, I'll set a reminder. What time?",
+                              "I'll set an alarm as soon as you confirm.",
+                              "When you give me a time, I will schedule the reminder.",
+                              "What time? I'll set up a daily reminder after you respond.",
+                              "What time? I'll remind you once you tell me.",
+                              "Once you give me a time, I'll notify you.",
+                              "Once you confirm the date, I'll set a reminder.",
+                              "Once you give me a name, I'll set up the reminder for every weekday at 5pm.",
+                              "Once you give me a date and time, I'll create the reminder.",
+                              "I'll set a reminder once you reply with a time.",
+                              "Once I have the time, I'll create a reminder."}) {
+        SCOPED_TRACE(reply);
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(request, reply, {}));
+        Workdir w;
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer(reply));
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        const json r = agent.processQuery(request);
+        EXPECT_EQ(mock.receivedBodies().size(), 1u);
+        EXPECT_EQ(r.at("result"), reply);
+    }
+    // A trigger or frequency is not a missing answer from the user.
+    for (const auto* reply : {"I'll remind you if the server isn't responding.",
+                              "I'll set a reminder once a week.", "I'll set a reminder for 5pm.",
+                              "I'll set a reminder for 5pm, and if you want I can add one tomorrow.",
+                              "I'll remind you when you confirm your flight.",
+                              "I'll remind you at 5pm to take your ID when you pick up your parcel.",
+                              "I'll notify you when you reply to the email.",
+                              "I'll remind you when you choose a name for your dog.",
+                              "I'll remind you when you confirm the time of your train.",
+                              "Once you confirm, I'll set a reminder. The reminder is set."}) {
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(request, reply, {})) << reply;
+    }
+}
+
+TEST(GaiaAgentTest, RepeatedPromisesWithoutSchedulingWarnTheUser) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("I'll create an automation for you."));
+    mock.pushResponse(answer("I'll set up a reminder. The reminder will trigger on the next available weekday."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    const json r = agent.processQuery("Remind me to send my timesheet every weekday at 5pm.");
+    ASSERT_EQ(mock.receivedBodies().size(), 2u);
+    EXPECT_EQ(r.at("stop_reason"), "reminder_not_set");
+    const auto text = r.at("result").get<std::string>();
+    EXPECT_EQ(text.find("I didn't set a reminder"), 0u);
+    EXPECT_EQ(text.find("will trigger"), std::string::npos);
+}
+
+TEST(GaiaAgentTest, AnHonestReminderCorrectionStands) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    const std::string honest = "I couldn't set the reminder. You'll need to set it yourself.";
+    mock.pushResponse(answer("Your reminder is set for 5pm."));
+    mock.pushResponse(answer(honest));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    const json r = agent.processQuery("Remind me to call Sam at 5pm.");
+    ASSERT_EQ(mock.receivedBodies().size(), 2u);
+    EXPECT_EQ(r.at("result"), honest);
+    EXPECT_EQ(r.at("status"), "success");
+}
+
+TEST(GaiaAgentTest, AReminderForTwoPeopleCanStillHaveOnlyAConfirmation) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    for (int i = 0; i < 2; ++i) mock.pushResponse(answer("Your reminder is set for 5pm."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    const json r = agent.processQuery("Remind me to call Sam and Pat at 5pm.");
+    const auto text = r.at("result").get<std::string>();
+    EXPECT_EQ(r.at("stop_reason"), "reminder_not_set");
+    EXPECT_EQ(text.find("I didn't set a reminder"), 0u);
+    EXPECT_EQ(text.find("Your reminder is set"), std::string::npos);
+}
+
+TEST(GaiaAgentTest, AnUnverifiedReminderKeepsASeparateAnswerAfterTheWarning) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    const std::string claim = "Your reminder is set for 5pm. The total is 12.";
+    mock.pushResponse(answer(claim));
+    mock.pushResponse(answer(claim));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    const json r = agent.processQuery("Remind me to call Sam at 5pm, what is 9+3?");
+    const std::string msg = r.at("result");
+    EXPECT_EQ(r.at("stop_reason"), "reminder_not_set");
+    EXPECT_EQ(r.at("caveats_only"), false);
+    EXPECT_EQ(msg.find("I couldn't verify a reminder"), 0u);
+    EXPECT_NE(msg.find("The total is 12."), std::string::npos);
+    const auto history = agent.history();
+    ASSERT_FALSE(history.empty());
+    EXPECT_EQ(history.back().content, msg);
 }
 
 TEST(GaiaAgentTest, ALibraryListingClaimNeedsADocumentSomeToolFound) {
@@ -7932,6 +9489,889 @@ TEST(GaiaAgentTest, CodingPlanSurvivesReasoningRemovalAndPromptsForTheFirstEditO
             EXPECT_EQ(m.content.find("[First edit]"), std::string::npos);
             EXPECT_EQ(m.content.find("[Coding plan]"), std::string::npos);
             EXPECT_EQ(m.content.find("PRIVATE_"), std::string::npos);
+        }
+    }
+}
+
+TEST(GaiaAgentTest, WritingAnEmailDoesNotOfferToSendIt) {
+    testsupport::EnvGuard mode("GAIA_FAST"), discovery("GAIA_DYNAMIC_TOOLS");
+    mode.set("0");
+    discovery.set("0");
+    Workdir w;
+    struct Trial {
+        const char* request;
+        const char* action;
+        const char* field;
+        bool offer;
+        const char* value = "example";
+        const char* refusal = "reply_to_message_id";
+        const char* subject = "";
+    };
+    const Trial trials[] = {
+        {"Okay, write him a reply. Say I'll review it today.", "reply_to_message", "message_id", false},
+        {"Could you please draft a short email to Sam?", "send_now", "to", false},
+        {"Write a reply. Say 'Please send it today.'", "send_draft", "draft_id", false},
+        {"Compose a message explaining the deadline.", "forward_message", "message_id", false},
+        {"Write her a response and don't send it.", "reply_to_message", "message_id", false},
+        {"Write him a reply.", "create_draft", "message_id", false},
+        {"Write him a reply.", "create_draft", "reply_to_message_id", true},
+        {"Write a reply.\nPlease send me your slides by Friday.", "reply_to_message", "message_id", false},
+        {"Write an email to sam@example.com saying I'm running late and send it.", "reply_to_message", "message_id", true},
+        {"Write a reply saying yes, then send it.", "reply_to_message", "message_id", true},
+        {"Write an email to Sam asking if Friday works, and send it.", "reply_to_message", "message_id", true},
+        {"Write an email to Sam, Alex and Jo about lunch and send it.", "reply_to_message", "message_id", true},
+        {"Write an email to Sam.\nSend it.", "reply_to_message", "message_id", true},
+        {"Write a reply asking him to sign and send it.", "reply_to_message", "message_id", true},
+        {"Write a reply saying yes, then don't send it.", "reply_to_message", "message_id", false},
+        {"Write a reply saying yes, then send it. Actually, do not send it.", "reply_to_message", "message_id", false},
+        {"Write an email asking her to send it to me.", "reply_to_message", "message_id", false},
+        {"Write a reply asking 'Could you review and send it?'", "reply_to_message", "message_id", false},
+        {"Write an email to Sam saying yes. Please forward it to Alex.", "forward_message", "message_id", true},
+        {"Write a reply. Say \"Review it and send it today.\"", "reply_to_message", "message_id", false},
+        {"Write a reply saying I can help.\n\nThen send it.", "reply_to_message", "message_id", true},
+        {"Write a reply and send it to Alex. Wait, don't send it!", "reply_to_message", "message_id", false},
+        {"Write a reply saying yes and send it. Actually, keep it as a draft instead.", "reply_to_message", "message_id", false},
+        {"Send the draft to Sam. Do not forward it.", "send_draft", "draft_id", true},
+        {"Send the draft to Sam. Do not forward it.", "forward_message", "message_id", false},
+        {"Don't forward the original. Send a new email to Sam.", "send_now", "to", true},
+        {"Write a reply saying I'm not sending the file yet, then send it.", "reply_to_message", "message_id", true},
+        {"Send my draft. Actually, don't send it yet.", "send_draft", "draft_id", false},
+        {"Don't send it to Bob, send it to Alice instead.", "send_now", "to", true},
+        {"Email Sam the summary, but don't send the attachment.", "send_now", "to", true},
+        {"Don't send it to Bob. Email it to Alice instead.", "send_now", "to", true},
+        {"Don't send the contract, send the invoice to Sam.", "send_now", "to", true},
+        {"Don't send the old version. Send Sam the new one.", "send_now", "to", true},
+        {"Email Sam and ask why they never send invoices.", "send_now", "to", true},
+        {"Draft a response. Email it to Alex instead.", "send_now", "to", true},
+        {"Don't send the email.", "send_now", "to", false},
+        {"Don't send the invoice.", "send_now", "to", false},
+        {"Don't send it to Bob.", "send_now", "to", false},
+        {"Don't send this to Alex just yet.", "send_now", "to", false},
+        {"Don't send it. Please do not email it to Alice.", "send_now", "to", false},
+        {"Send the email. Don't send the second attachment.", "send_now", "to", true},
+        {"Email Sam the summary, but don't send my message.", "send_now", "to", false},
+        {"Email Sam. Don't send the attachment.", "send_now", "to", true},
+        {"Email Sam the attachment. Don't send the attachment.", "send_now", "to", false},
+        {"Write a reply. Email subject: update.", "send_now", "to", false},
+        {"Send Sam the invoice, but don't send the invoice yet.", "send_now", "to", false},
+        {"Send the report and don't send the report to Alex.", "send_now", "to", false},
+        {"Email Sam. Actually, don't email him.", "send_now", "to", false},
+        {"Email Sam but don't email Alex.", "send_now", "to", false},
+        {"Email Sam the invoice and don't send the attachment.", "send_now", "to", true},
+        {"Email Sam the brief, but don't send Bob Green a copy.", "send_now", "to", true},
+        {"Email Sam the brief, but don't send Bob any correspondence.", "send_now", "to", false},
+        {"Email Sam the summary, but don't send him the PDF.", "send_now", "to", true},
+        {"Email Sam the summary, but don't send Bob a copy.", "send_now", "to", true, "sam@example.com"},
+        {"Email Sam the summary, but don't send Bob a copy.", "send_now", "cc", false, "Bob <bob@example.com>",
+         "excluded a recipient"},
+        {"Email Sam the summary, but don't send Bob a copy.", "send_now", "bcc", false, "bob@example.com",
+         "excluded a recipient"},
+        {"Email Sam the summary, but don't send a copy to Bob.", "send_now", "to", false, "sam@example.com, bob@example.com",
+         "excluded a recipient"},
+        {"Email Sam the summary, but don't send Bob Green a copy.", "send_now", "cc", false, "bob.green@example.com",
+         "excluded a recipient"},
+        {"Email Sam the summary, but don't send Bob a copy.", "send_now", "cc", true, "bobby@bob.example"},
+        {"Email Sam invoice #123. Don't send Bob a copy. Send Bob a copy of invoice #456 instead.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient"},
+        {"Email Sam invoice #123. Don't send Bob a copy. Send Bob a copy of invoice #123 instead.",
+         "send_now", "cc", true, "bob@example.com"},
+        {"Email Sam report v1.2. Don't send Bob a copy. Send Bob a copy of report v1.3.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient"},
+        {"Email Sam report v1.2. Don't send Bob a copy. Send Bob a copy of report v1.2.",
+         "send_now", "cc", true, "bob@example.com"},
+        {"Email Sam the invoice. Don't send Bob a copy. Send Bob a copy of invoice $456.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient"},
+        {"Email Sam the April summary. Don't send Bob a copy. Send Bob a copy of the April invoice instead.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient"},
+        {"Email Sam the sales summary. Don't send Bob a copy. Send Bob a copy of the sales summary too.",
+         "send_now", "cc", true, "bob@example.com"},
+        {"Email Sam the summary. Don't send Bob a copy. Actually, send Bob a copy of it.",
+         "send_now", "cc", true, "bob@example.com"},
+        {"Email Sam the summary. Don't send Bob a copy. Send Bob a copy of the invoice instead.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient"},
+        {"Email Sam and Bob the summary, but don't send a copy of the contract to Bob.",
+         "send_now", "to", true, "sam@example.com, bob@example.com"},
+        {"Email Sam the summary, but don't send Bob a copy of the contract.",
+         "send_now", "cc", true, "bob@example.com"},
+        {"Email Sam and Bob the summary, but don't send a copy of the summary to Bob.",
+         "send_now", "to", false, "sam@example.com, bob@example.com", "excluded a recipient"},
+        {"Email Sam the summary, but don't send Bob a copy of it.",
+         "send_now", "bcc", false, "bob@example.com", "excluded a recipient"},
+        {"Email Sam the summary, but don't send Bob a copy of this email.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient"},
+        {"Email Sam the summary, but don't send Bob a copy of the sales summary.",
+         "send_now", "bcc", false, "bob@example.com", "excluded a recipient"},
+        {"Email Sam the summary, but don't send Bob a copy of the contract or the summary.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient"},
+        {"Email Sam the invoice, but don't send a copy of the invoices to Bob.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient"},
+        {"Email it to Bob, but don't send Bob a copy of the contract.",
+         "send_now", "to", false, "bob@example.com", "excluded a recipient"},
+        {"Email Sam a copy of it, but don't send Bob a copy of the contract.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient"},
+        {"Email Sam the \"contract\", but don't send Bob a copy of the contract.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient"},
+        {"Email Sam the message, but don't send Bob a copy of the contract.",
+         "send_now", "bcc", false, "bob@example.com", "excluded a recipient"},
+        {"Email Sam the summary, but don't send Bob a copy of the \"summary\".",
+         "send_now", "bcc", false, "bob@example.com", "excluded a recipient"},
+        {"Email Sam the summary, but don't send Bob a copy of the same.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient"},
+        {"Email Sam the invoices, but don't send Bob copies of them.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient"},
+        {"Email Sam the invoices, but don't send Bob any copies of them.",
+         "send_now", "bcc", false, "bob@example.com", "excluded a recipient"},
+        {"Email Sam the invoices, but don't send Bob copies of these.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient"},
+        {"Email Sam the invoices, but don't send Bob copies of those.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient"},
+        {"Email Sam the contract.pdf, but don't send Bob a copy of the contract.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient"},
+        {"Email Sam the contract, but don't send Bob a copy of the contract.pdf.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient"},
+        {"Email Sam the summary, but don't send the raw data.",
+         "send_now", "to", true, "sam@example.com", "", "Data summary"},
+        {"Email Sam the summary, but don't send the summary.",
+         "send_now", "to", false, "sam@example.com", "", "Data summary"},
+        {"Send Sam and Bob an email about the launch, but don't send Bob a copy of the contract.",
+         "send_now", "to", true, "sam@example.com, bob@example.com", "", "Launch"},
+        {"Send Sam and Bob an email about the launch, but don't send Bob a copy of the contract.",
+         "send_now", "to", false, "sam@example.com, bob@example.com", "excluded a recipient", "Contract"},
+        {"Send an email to Sam, Bob and Alice about the launch, but don't send Bob a copy of the contract.",
+         "send_now", "to", true, "sam@example.com, bob@example.com, alice@example.com", "", "Launch"},
+        {"Send Sam an email about the launch but don't copy Bob.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Launch"},
+        {"Send Sam an email about the launch but don't copy Bob.",
+         "send_now", "to", true, "sam@example.com", "", "Launch"},
+        {"Send Sam an email about the launch but don't cc Bob.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Launch"},
+        {"Send Sam an email about the launch but don't bcc Bob.",
+         "send_now", "bcc", false, "bob@example.com", "excluded a recipient", "Launch"},
+        {"Send Sam, Bob and Alice a message about it, but don't send Bob a copy of the contract.",
+         "send_now", "to", false, "sam@example.com, bob@example.com", "excluded a recipient", "Launch"},
+        {"Send Sam and Bob an email about the launch, but don't send Bob a copy of it.",
+         "send_now", "to", false, "sam@example.com, bob@example.com", "excluded a recipient", "Launch"},
+        {"Email Sam the summary, but don't send the contract.",
+         "send_now", "to", false, "sam@example.com", "", "Contract"},
+        {"Email Sam the summary, but don't send the contract.",
+         "send_now", "to", false, "sam@example.com", "", " Re: Contract  "},
+        {"Find Anna's email and forward it to Sam, but don't cc Bob.",
+         "forward_message", "to", true, "sam@example.com", "", ""},
+        {"Find Anna's email and forward it to Sam, but don't cc Bob.",
+         "forward_message", "cc", false, "bob@example.com", "excluded a recipient", ""},
+        {"Email Sam and Bob the notes, but don't cc Bob on the contract.",
+         "send_now", "to", true, "sam@example.com, bob@example.com", "", "Notes"},
+        {"Email Sam and Bob the notes, but don't cc Bob on the contract.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Contract"},
+        {"Find Anna's email and forward it to Sam, but don't copy Bob.",
+         "forward_message", "to", true, "sam@example.com", "", ""},
+        {"Find Anna's email and forward it to Sam, but don't copy Bob.",
+         "forward_message", "to", false, "sam@example.com, bob@example.com", "excluded a recipient", ""},
+        {"Email Sam and Bob the notes, but don't copy Bob on the contract.",
+         "send_now", "to", true, "sam@example.com, bob@example.com", "", "Notes"},
+        {"Email Sam and Bob the notes, but don't copy Bob on the contract.",
+         "send_now", "to", false, "sam@example.com, bob@example.com", "excluded a recipient", "Contract"},
+        {"Find Anna's email and forward it to Sam, but don't bcc Bob.",
+         "forward_message", "to", true, "sam@example.com", "", ""},
+        {"Find Anna's email and forward it to Sam, but don't bcc Bob.",
+         "forward_message", "bcc", false, "bob@example.com", "excluded a recipient", ""},
+        {"Email Sam and Bob the notes, but don't bcc Bob on the contract.",
+         "send_now", "to", true, "sam@example.com, bob@example.com", "", "Notes"},
+        {"Email Sam and Bob the notes, but don't bcc Bob on the contract.",
+         "send_now", "bcc", false, "bob@example.com", "excluded a recipient", "Contract"},
+        {"Forward a copy to Sam, but don't cc Bob.",
+         "forward_message", "to", true, "sam@example.com", "", ""},
+        {"Forward a copy to Sam, but don't cc Bob.",
+         "forward_message", "to", false, "sam@example.com, bob@example.com", "excluded a recipient", ""},
+        {"Forward this to Sam. Actually, don't forward it.",
+         "forward_message", "to", false, "sam@example.com", "", ""},
+        {"Find Anna's email and forward it to Sam. Don't cc Bob. Actually, don't forward it.",
+         "forward_message", "to", false, "sam@example.com", "", ""},
+        {"Find the meeting notes and email them to Sam and Bob, but don't copy Bob on the contract.",
+         "send_now", "cc", true, "bob@example.com", "", "Meeting notes"},
+        {"Find the meeting notes and email them to Sam and Bob, but don't copy Bob on the contract.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Contract"},
+        {"I need you to email Sam and Bob the notes, but don't copy Bob on the contract.",
+         "send_now", "cc", true, "bob@example.com", "", "Meeting notes"},
+        {"I need you to email Sam and Bob the notes, but don't copy Bob on the contract.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Contract"},
+        {"Find the meeting notes and forward it to Sam and Bob, but don't copy Bob on the contract.",
+         "send_now", "cc", true, "bob@example.com", "", "Meeting notes"},
+        {"Find the meeting notes and forward it to Sam and Bob, but don't copy Bob on the contract.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Contract"},
+        {"I need you to forward it to Sam and Bob, but don't copy Bob on the contract.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Meeting notes"},
+        {"I need you to forward it to Sam and Bob, but don't copy Bob on the contract.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Contract"},
+        {"Find the meeting notes and forward it to Sam and Bob, but don't copy Bob on the contract.",
+         "forward_message", "bcc", true, "bob@example.com", "", ""},
+        {"Find the meeting notes and forward it to Sam and Bob, but don't copy Bob on the contract.",
+         "forward_message", "bcc", false, "bob@example.com", "excluded a recipient", "Contract"},
+        {"Find the contract and forward it to Sam and Bob, but don't copy Bob on the contract.",
+         "forward_message", "bcc", false, "bob@example.com", "excluded a recipient", ""},
+        {"Find the contract and forward it to Sam and Bob, but don't copy Bob on the contract.",
+         "forward_message", "bcc", false, "bob@example.com", "excluded a recipient", "Meeting notes"},
+        {"Find the meeting notes and forward it to Sam and Bob, but don't copy Bob on the contract.",
+         "forward_message", "bcc", false, "bob@example.com", "excluded a recipient", "Fwd: contract.pdf"},
+        {"I need you to forward it to Sam and Bob, but don't copy Bob on the contract.",
+         "forward_message", "bcc", false, "bob@example.com", "excluded a recipient", ""},
+        {"Find the message and forward it to Sam and Bob, but don't copy Bob on the contract.",
+         "forward_message", "bcc", false, "bob@example.com", "excluded a recipient", ""},
+        {"I need you to email Sam and Bob the contract, but don't copy Bob on the contract.",
+         "send_now", "to", false, "sam@example.com, bob@example.com", "excluded a recipient", "Meeting notes"},
+        {"Don't copy Bob on the contract.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Meeting notes"},
+        {"I need you to email Sam and Bob the notes, but don't copy Bob on the contract.",
+         "send_now", "cc", true, "bob@example.com", "", ""},
+        {"Email Sam and Bob the summary, but don't send Bob a copy of the original document.",
+         "send_now", "cc", true, "bob@example.com", "", "Summary"},
+        {"Email Sam and Bob the meeting summary, but don't send Bob a copy of the original document.",
+         "send_now", "cc", true, "bob@example.com", "", "Meeting summary"},
+        {"Email Sam and Bob the summary of the report, but don't send Bob a copy of the original document.",
+         "send_now", "bcc", true, "bob@example.com", "", "Weekly report summary"},
+        {"Email Sam and Bob the monthly summaries, but don't send Bob a copy of the attached file.",
+         "send_now", "bcc", true, "bob@example.com", "", "Summaries"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for the audit.",
+         "send_now", "cc", true, "bob@example.com", "", "Meeting notes"},
+        {"Email Sam and Bob the report.pdf, but don't send Bob a copy of the file for privacy reasons.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "report.pdf"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for privacy reasons.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "notes"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for a good reason.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "notes"},
+        {"Email Sam and Bob the report.pdf, but don't send Bob a copy of the file for legal reasons.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "report.pdf"},
+        {"Email Sam and Bob the report.pdf, but don't send Bob a copy of the file for security reasons.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "report.pdf"},
+        {"Email Sam and Bob the report.pdf, but don't send Bob a copy of the file for a bit.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "report.pdf"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for a few seconds.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "notes"},
+        {"Email Sam and Bob the report.pdf, but don't send Bob a copy of the file for the next half hour.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "report.pdf"},
+        {"Email Sam and Bob the summary for the board, plus the contract, but don't send Bob a copy of the original document.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Board summary"},
+        {"Email Sam and Bob the summary for the board, and the contract, but don't send Bob a copy of the original document.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Board summary"},
+        {"Email Sam and Bob the summary for the board, the file and the contract, but don't send Bob a copy of the original document.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Board summary"},
+        {"Email Sam and Bob the summary, the report, but don't send Bob a copy of the original document.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Board summary"},
+        {"Email Sam and Bob the summary for the board, but don't send Bob a copy of the file for legal.",
+         "send_now", "bcc", true, "bob@example.com", "", "Board summary"},
+        {"Email Sam and Bob the summary for the board, but don't send Bob a copy of the file for our audit.",
+         "send_now", "bcc", true, "bob@example.com", "", "Board summary"},
+        {"Email Sam and Bob the summary for the board, but don't send Bob a copy of the file for the board.",
+         "send_now", "bcc", false, "bob@example.com", "excluded a recipient", "Board summary"},
+        {"Email Sam and Bob the summary for legal, but don't send Bob a copy of the file for the board.",
+         "send_now", "bcc", true, "bob@example.com", "", "Legal summary"},
+        {"Email Sam and Bob the summary for the board, but don't send Bob a copy of the file for legal.",
+         "send_now", "bcc", false, "bob@example.com", "excluded a recipient", "Legal"},
+        {"Email Sam and Bob the summary for the board, but don't send Bob a copy of the file for the next meeting.",
+         "send_now", "bcc", false, "bob@example.com", "excluded a recipient", "Meeting"},
+        {"Email Sam and Bob the summary for the board, but don't send Bob a copy of the file for the next meeting.",
+         "send_now", "bcc", true, "bob@example.com", "", "Board summary"},
+        {"Email Sam and Bob the summary for the board, but don't send Bob a copy of the file for me.",
+         "send_now", "bcc", false, "bob@example.com", "excluded a recipient", "Board summary"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for our audit.",
+         "send_now", "cc", true, "bob@example.com", "", "Notes"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for legal.",
+         "send_now", "cc", true, "bob@example.com", "", "Notes"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for the next meeting.",
+         "send_now", "cc", true, "bob@example.com", "", "Notes"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for the Monday meeting.",
+         "send_now", "cc", true, "bob@example.com", "", "Notes"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for the year-end audit.",
+         "send_now", "cc", true, "bob@example.com", "", "Notes"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for our month-end close.",
+         "send_now", "cc", true, "bob@example.com", "", "Notes"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for the weekend workshop.",
+         "send_now", "cc", true, "bob@example.com", "", "Notes"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for the time being.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Notes"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for a week or two.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Notes"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for a few days at least.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Notes"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for Sunday morning.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Notes"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for this Friday.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Notes"},
+        {"Email Sam and Bob the file for the Monday meeting, but don't send Bob a copy of the file for the Monday meeting.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "File"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for the annual meeting.",
+         "send_now", "cc", true, "bob@example.com", "", "Notes"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for a committee.",
+         "send_now", "cc", true, "bob@example.com", "", "Notes"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for finance.",
+         "send_now", "cc", true, "bob@example.com", "", "Notes"},
+        {"Email Sam and Bob the summary for the board, but don't send Bob a copy of the original document.",
+         "send_now", "bcc", true, "bob@example.com", "", "Summary"},
+        {"Email Sam and Bob the summary for our team, but don't send Bob a copy of the original document.",
+         "send_now", "bcc", true, "bob@example.com", "", "Summary"},
+        {"Email Sam and Bob the summary for legal, but don't send Bob a copy of the original document.",
+         "send_now", "bcc", true, "bob@example.com", "", "Summary"},
+        {"Email Sam and Bob the summary for Bob, but don't send Bob a copy of the original document.",
+         "send_now", "bcc", true, "bob@example.com", "", "Summary"},
+        {"Email Sam and Bob the summary for the next meeting, but don't send Bob a copy of the original document.",
+         "send_now", "bcc", true, "bob@example.com", "", "Summary"},
+        {"Email Sam and Bob the summary for my department, but don't send Bob a copy of the original document.",
+         "send_now", "bcc", true, "bob@example.com", "", "Summary"},
+        {"Email Sam and Bob the summary for the board, but don't send Bob a copy of the original document.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Original document"},
+        {"Email Sam and Bob the summary for the board, but don't send Bob a copy of it.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Summary"},
+        {"Email Sam and Bob the report for legal, but don't send Bob a copy of the original document.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Report"},
+        {"Email Sam and Bob the summary for the board and the report, but don't send Bob a copy of the original document.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Summary"},
+        {"Email Sam and Bob the report containing a summary for the board, but don't send Bob a copy of the original document.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Summary"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for legal.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Legal"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for our audit.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Audit"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for now.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Notes"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for the time being.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Notes"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for the weekend.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Notes"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for tomorrow.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Notes"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for a year.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Notes"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for a little while.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Notes"},
+        {"Email Sam and Bob the summary for the board and the contract, but don't send Bob a copy of the original document.",
+         "send_now", "bcc", false, "bob@example.com", "excluded a recipient", "Summary"},
+        {"Email Sam and Bob the summary for legal with the attachment, but don't send Bob a copy of the original document.",
+         "send_now", "bcc", false, "bob@example.com", "excluded a recipient", "Summary"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for next Tuesday.",
+         "send_now", "bcc", false, "bob@example.com", "excluded a recipient", "Subject"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for two hours.",
+         "send_now", "bcc", false, "bob@example.com", "excluded a recipient", "Subject"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for six minutes.",
+         "send_now", "bcc", false, "bob@example.com", "excluded a recipient", "Subject"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the document for the board.",
+         "send_now", "bcc", true, "bob@example.com", "", "Notes"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for me.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Notes"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for us.",
+         "send_now", "bcc", false, "bob@example.com", "excluded a recipient", "Notes"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for the audit.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Audit file"},
+        {"Email Sam and Bob the summary of the report, but don't send Bob a copy of the original document.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Original document"},
+        {"Email Sam and Bob the meeting summaries, but don't send Bob a copy of the attached file.",
+         "send_now", "bcc", false, "bob@example.com", "excluded a recipient", "Attached file"},
+        {"Email Sam and Bob the summary and the attached file, but don't send Bob a copy of the attached file.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Summary"},
+        {"Email Sam and Bob the report for a summary, but don't send Bob a copy of the original document.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Report"},
+        {"Email Sam and Bob the report containing the summary, but don't send Bob a copy of the original document.",
+         "send_now", "bcc", false, "bob@example.com", "excluded a recipient", "Report"},
+        {"Email Sam and Bob the report without the summary, but don't send Bob a copy of the original document.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Report"},
+        {"Email Sam and Bob the report and a summary, but don't send Bob a copy of the original document.",
+         "send_now", "bcc", false, "bob@example.com", "excluded a recipient", "Report"},
+        {"Email Sam and Bob the report including summary, but don't send Bob a copy of the original document.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Report"},
+        {"Email Sam and Bob the summary and the contract, but don't send Bob a copy of the original document.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Summary"},
+        {"Email Sam and Bob the executive summary of the report, but don't send Bob a copy of the original document.",
+         "send_now", "cc", true, "bob@example.com", "", "Summary"},
+        {"Email Sam and Bob the report.pdf, but don't send Bob a copy of the file for any reason.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Report"},
+        {"Email Sam and Bob the report.pdf, but don't send Bob a copy of the file for now.",
+         "send_now", "bcc", false, "bob@example.com", "excluded a recipient", "Report"},
+        {"Email Sam and Bob the report.pdf, but don't send Bob a copy of the file for the moment.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Report"},
+        {"Email Sam and Bob the report.pdf, but don't send Bob a copy of the file for him.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Report"},
+        {"Email Sam and Bob the report.pdf, but don't send Bob a copy of the file for her.",
+         "send_now", "bcc", false, "bob@example.com", "excluded a recipient", "Report"},
+        {"Email Sam and Bob the report.pdf, but don't send Bob a copy of the file for you.",
+         "send_now", "bcc", false, "bob@example.com", "excluded a recipient", "Report"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for the board meeting.",
+         "send_now", "cc", true, "bob@example.com", "", "Notes"},
+        {"Email Sam and Bob the summary, but don't send Bob a copy of the attached file.",
+         "send_now", "bcc", true, "bob@example.com", "", "Summary"},
+        {"Email Sam and Bob the summary, but don't send Bob a copy of the summary.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Summary"},
+        {"Email Sam and Bob the summary, but don't send Bob a copy of it.",
+         "send_now", "bcc", false, "bob@example.com", "excluded a recipient", "Summary"},
+        {"Summarize this week's meeting notes and email them to Sam and Bob, but don't copy Bob on the contract.",
+         "send_now", "cc", true, "bob@example.com", "", "Meeting notes"},
+        {"Summarize this week's meeting notes and email them to Sam and Bob, but don't copy Bob on the contract.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Contract"},
+        {"Summarize today's meeting notes and email them to Sam and Bob, but don't copy Bob on the contract.",
+         "send_now", "cc", true, "bob@example.com", "", "Meeting notes"},
+        {"Summarize Sam's team minutes and email them to Sam and Bob, but don't copy Bob on the contract.",
+         "send_now", "cc", true, "bob@example.com", "", "Meeting notes"},
+        {"Summarize this contract and email them to Sam and Bob, but don't copy Bob on the contract.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Meeting notes"},
+        {"Summarize this contract and email them to Sam and Bob, but don't copy Bob on the contract.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Contract"},
+        {"Summarize a document and email them to Sam and Bob, but don't copy Bob on the contract.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Meeting notes"},
+        {"Summarize the attached file and email them to Sam and Bob, but don't copy Bob on the contract.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Meeting notes"},
+        {"Email Sam and Bob the contract, but don't send Bob a copy of the document.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Contract"},
+        {"Email Sam and Bob the report.pdf, but don't send Bob a copy of the file.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Report"},
+        {"Forward the invoice to Sam and Bob, but don't copy Bob on the original document.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Invoice"},
+        {"Find Sam's file for me and email it to Sam and Bob, but don't copy Bob on the contract.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Meeting notes"},
+        {"Find Sam's team minutes for me and email them to Sam and Bob, but don't copy Bob on the contract.",
+         "send_now", "cc", true, "bob@example.com", "", "Meeting minutes"},
+        {"Email Sam and Bob the summary, but don't send Bob a copy of the document.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Summary"},
+        {"Email Sam and Bob the summary, but don't send Bob a copy of the original document.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Original document"},
+        {"Email the summary to Sam and Bob with the contract, but don't send Bob a copy of the original document.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Summary"},
+        {"Email the summary to Sam and Bob, but don't send Bob a copy of the original document.",
+         "send_now", "cc", true, "bob@example.com", "", "Summary"},
+        {"I'd like you to email Sam and Bob the file, but don't copy Bob on the contract.",
+         "send_now", "bcc", false, "bob@example.com", "excluded a recipient", ""},
+        {"I'd like you to email Sam and Bob the file, but don't copy Bob on the contract.",
+         "send_now", "bcc", false, "bob@example.com", "excluded a recipient", "Meeting notes"},
+        {"I need you to email Sam and Bob the attached file, but don't copy Bob on the contract.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Meeting notes"},
+        {"Can you find the attached file and email it to Sam and Bob, but don't copy Bob on the contract.",
+         "send_now", "bcc", false, "bob@example.com", "excluded a recipient", ""},
+        {"Can you find the latest document and forward it to Sam and Bob, but don't copy Bob on the contract.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Meeting notes"},
+        {"Find the contract and forward the file to Sam and Bob, but don't copy Bob on the contract.",
+         "send_now", "bcc", false, "bob@example.com", "excluded a recipient", ""},
+        {"Find the contract and forward the file to Sam and Bob, but don't copy Bob on the contract.",
+         "send_now", "bcc", false, "bob@example.com", "excluded a recipient", "Meeting notes"},
+        {"Find the contract and forward the attached file to Sam and Bob, but don't copy Bob on the contract.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", ""},
+        {"Review the contract and email the document to Sam and Bob, but don't copy Bob on the contract.",
+         "send_now", "bcc", false, "bob@example.com", "excluded a recipient", "Meeting notes"},
+        {"Please can you forward the document to Sam and Bob, but don't copy Bob on the contract.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Meeting notes"},
+        {"Please can you forward the meeting notes to Sam and Bob, but don't copy Bob on the contract.",
+         "send_now", "bcc", true, "bob@example.com", "", ""},
+        {"Review the meeting notes and email them to Sam and Bob, but don't copy Bob on the contract.",
+         "send_now", "cc", true, "bob@example.com", "", "Meeting notes"},
+        {"Please can you forward the notes.pdf to Sam and Bob, but don't copy Bob on the contract.",
+         "send_now", "bcc", true, "bob@example.com", "", "Meeting notes"},
+        {"Please can you forward the contract.pdf to Sam and Bob, but don't copy Bob on the contract.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Meeting notes"},
+        {"Can you find the meeting notes and email them to Sam and Bob, but don't copy Bob on the contract?",
+         "send_now", "to", true, "sam@example.com, bob@example.com", "", "Meeting notes"},
+        {"Can you find the meeting notes and email them to Sam and Bob, but don't copy Bob?",
+         "send_now", "to", false, "sam@example.com, bob@example.com", "excluded a recipient", "Meeting notes"},
+        {"Can you find the meeting notes and email them to Sam and Bob, but don't cc Bob on the notes?",
+         "send_now", "to", false, "sam@example.com, bob@example.com", "excluded a recipient", "Meeting notes"},
+        {"Can you find the meeting notes and email them to Sam and Bob, but don't copy Bob on the contract?",
+         "send_now", "to", false, "sam@example.com, bob@example.com", "excluded a recipient", "Contract"},
+        {"Summarize the meeting notes and email them to Sam and Bob, but don't copy Bob on the contract.",
+         "send_now", "cc", true, "bob@example.com", "", "Meeting notes"},
+        {"I'd like you to email Sam and Bob the notes, but don't copy Bob on the contract.",
+         "send_now", "bcc", true, "bob@example.com", "", "Meeting notes"},
+        {"Please can you email Sam and Bob the notes, but don't copy Bob on the contract.",
+         "send_now", "to", true, "sam@example.com, bob@example.com", "", "Meeting notes"},
+        {"I need you to find the notes and forward them to Sam and Bob, but don't copy Bob on the contract.",
+         "send_now", "cc", true, "bob@example.com", "", "Meeting notes"},
+        {"I need you to find the notes and forward them to Sam and Bob, but don't copy Bob on the contract.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Contract"},
+        {"Could you summarize the notes, then send them to Sam and Bob, but don't copy Bob on the contract.",
+         "send_now", "cc", true, "bob@example.com", "", "Meeting notes"},
+        {"I’d like you to email Sam and Bob the notes, but don't copy Bob on the contract.",
+         "send_now", "to", true, "sam@example.com, bob@example.com", "", "Meeting notes"},
+        {"Get the message and email it to Sam and Bob, but don't copy Bob on the contract.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Meeting notes"},
+        {"Review the contract and email it to Sam and Bob, but don't copy Bob on the contract.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Meeting notes"},
+        {"Can you find the contract and send it to Sam and Bob, but don't copy Bob on the contract.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Meeting notes"},
+        {"Open the \"contract\" and email it to Sam and Bob, but don't copy Bob on the contract.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Meeting notes"},
+        {"I’d like you to email Sam and Bob the contract, but don't copy Bob on the contract.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Meeting notes"},
+        {"Can you help and email them to Sam and Bob, but don't copy Bob on the contract.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Meeting notes"},
+        {"Can you find the file and email it to Sam and Bob, but don't copy Bob on the contract.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Meeting notes"},
+        {"I need you to forward the meeting notes to Sam and Bob, but don't copy Bob on the contract.",
+         "send_now", "cc", true, "bob@example.com", "", ""},
+        {"Find the \"contract\" and email it to Sam and Bob, but don't copy Bob on the contract.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Meeting notes"},
+        {"Find \"contract.pdf\" and email it to Sam and Bob, but don't copy Bob on the contract.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Meeting notes"},
+        {"Find the message and forward it to Sam and Bob, but don't copy Bob on the contract.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Meeting notes"},
+        {"Find the contract and email it to Sam and Bob, but don't copy Bob on the contract.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Meeting notes"},
+        {"Find the notes and forward it to Sam and Bob, but don't copy Bob on the contract.",
+         "send_now", "cc", true, "bob@example.com", "", "Meeting notes"},
+        {"Find the notes and forward it to Sam and Bob, but don't copy Bob on the contract.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Contract"},
+        {"Find the meeting notes and forward the \"contract.pdf\" to Sam and Bob, but don't copy Bob on the contract.",
+         "send_now", "bcc", false, "bob@example.com", "excluded a recipient", "Notes"},
+        {"Find the meeting notes and email the \"contract\" to Sam and Bob, but don't copy Bob on the contract.",
+         "send_now", "bcc", false, "bob@example.com", "excluded a recipient", "Notes"},
+        {"Find the meeting notes and send them \"contract.pdf\", but don't copy Bob on the contract.",
+         "send_now", "bcc", false, "bob@example.com", "excluded a recipient", "Notes"},
+        {"Find the meeting notes and forward it to Sam and Bob, but don't copy Bob on the contract.",
+         "send_now", "bcc", true, "bob@example.com", "", "Notes"},
+        {"Find the meeting notes and email them to Sam and Bob, but don't copy Bob on the contract.",
+         "send_now", "bcc", true, "bob@example.com", "", "Notes"},
+        {"Find the meeting notes and forward the message to Sam and Bob, but don't copy Bob on the contract.",
+         "send_now", "bcc", false, "bob@example.com", "excluded a recipient", "Notes"},
+        {"Email Sam and Bob the notes, but don't copy Bob on the notes.",
+         "send_now", "to", false, "sam@example.com, bob@example.com", "excluded a recipient", "Notes"},
+        {"Email Sam and Bob the notes, but don't cc Bob on it.",
+         "send_now", "to", false, "sam@example.com, bob@example.com", "excluded a recipient", "Notes"},
+        {"Email Sam and Bob the notes, but don't copy Bob on that.",
+         "send_now", "to", false, "sam@example.com, bob@example.com", "excluded a recipient", "Notes"},
+        {"Email Sam and Bob the notes, but don't copy Bob on the notes from yesterday.",
+         "send_now", "to", false, "sam@example.com, bob@example.com", "excluded a recipient", "Notes"},
+        {"Find Anna's email and forward it to Sam, but don't cc Bob or Mary.",
+         "forward_message", "to", true, "sam@example.com", "", ""},
+        {"Find Anna's email and forward it to Sam, but don't cc Bob or Mary.",
+         "forward_message", "cc", false, "bob@example.com", "excluded a recipient", ""},
+        {"Find Anna's email and forward it to Sam, but don't cc Bob or Mary.",
+         "forward_message", "bcc", false, "mary@example.com", "excluded a recipient", ""},
+        {"Find Anna's email and forward it to Sam, but don't cc Bob, Mary or Ana.",
+         "forward_message", "to", true, "sam@example.com", "", ""},
+        {"Find Anna's email and forward it to Sam, but don't cc Bob, Mary or Ana.",
+         "forward_message", "cc", false, "bob@example.com", "excluded a recipient", ""},
+        {"Find Anna's email and forward it to Sam, but don't cc Bob, Mary or Ana.",
+         "forward_message", "bcc", false, "mary@example.com", "excluded a recipient", ""},
+        {"Find Anna's email and forward it to Sam, but don't cc Bob, Mary or Ana.",
+         "forward_message", "to", false, "ana@example.com", "excluded a recipient", ""},
+        {"Find Anna's email and forward it to Sam, but don't cc Bob, Mary, and Ana.",
+         "forward_message", "to", true, "sam@example.com", "", ""},
+        {"Find Anna's email and forward it to Sam, but don't cc Bob, Mary, and Ana.",
+         "forward_message", "cc", false, "bob@example.com", "excluded a recipient", ""},
+        {"Find Anna's email and forward it to Sam, but don't cc Bob, Mary, and Ana.",
+         "forward_message", "bcc", false, "mary@example.com", "excluded a recipient", ""},
+        {"Find Anna's email and forward it to Sam, but don't cc Bob, Mary, and Ana.",
+         "forward_message", "to", false, "ana@example.com", "excluded a recipient", ""},
+        {"Find Anna's email and forward it to Sam, but don't cc Bob and Mary.",
+         "forward_message", "to", true, "sam@example.com", "", ""},
+        {"Find Anna's email and forward it to Sam, but don't cc Bob and Mary.",
+         "forward_message", "cc", false, "bob@example.com", "excluded a recipient", ""},
+        {"Find Anna's email and forward it to Sam, but don't cc Bob and Mary.",
+         "forward_message", "bcc", false, "mary@example.com", "excluded a recipient", ""},
+        {"Email Sam and Bob the notes, but don't copy Bob on the thread.",
+         "send_now", "to", false, "sam@example.com, bob@example.com", "excluded a recipient", "Notes"},
+        {"Email Sam and Bob the notes, but don't copy Bob on the conversation.",
+         "send_now", "to", false, "sam@example.com, bob@example.com", "excluded a recipient", "Notes"},
+        {"Email Sam and Bob the notes, but don't copy Bob on this message.",
+         "send_now", "to", false, "sam@example.com, bob@example.com", "excluded a recipient", "Notes"},
+        {"Email Sam and Bob the notes, but don't copy Bob on the same email.",
+         "send_now", "to", false, "sam@example.com, bob@example.com", "excluded a recipient", "Notes"},
+        {"Email Sam and Bob the notes, but don't copy Bob on the reply.",
+         "send_now", "to", false, "sam@example.com, bob@example.com", "excluded a recipient", "Notes"},
+        {"Email Sam and Bob the notes, but don't cc Bob or Mary on the contract.",
+         "send_now", "to", true, "sam@example.com, bob@example.com", "", "Notes"},
+        {"Email Sam the notes, but don't cc Bob or Mary please.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Notes"},
+        {"Email Sam the notes, but don't cc Bob or Mary please.",
+         "send_now", "bcc", false, "mary@example.com", "excluded a recipient", "Notes"},
+        {"Email Sam the notes, but don't cc Bob or Mary please.",
+         "send_now", "to", true, "sam@example.com", "", "Notes"},
+        {"Email Sam the notes, but don't cc Bob because he's away.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Notes"},
+        {"Email Sam the notes, but don't cc Bob because he's away.",
+         "send_now", "to", true, "sam@example.com", "", "Notes"},
+        {"Email Sam the notes, but don't cc Bob since he's away.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Notes"},
+        {"Email Sam the notes, but don't cc Bob since he's away.",
+         "send_now", "to", true, "sam@example.com", "", "Notes"},
+        {"Email Sam the notes, but don't cc Bob, and cc Ana on the contract.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Notes"},
+        {"Email Sam the notes, but don't cc Bob, and cc Ana on the contract.",
+         "send_now", "to", true, "sam@example.com", "", "Notes"},
+        {"Email Sam the notes, but don't cc Bob, and cc Ana on the contract.",
+         "send_now", "cc", true, "ana@example.com", "", "Contract"},
+        {"Email Sam the notes, but don't cc Bob or bcc Mary.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Notes"},
+        {"Email Sam the notes, but don't cc Bob or bcc Mary.",
+         "send_now", "bcc", false, "mary@example.com", "excluded a recipient", "Notes"},
+        {"Email Sam the notes, but don't cc Bob or bcc Mary.",
+         "send_now", "to", true, "sam@example.com", "", "Notes"},
+        {"Email Sam the notes, but don't cc Bob, or copy Mary.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Notes"},
+        {"Email Sam the notes, but don't cc Bob, or copy Mary.",
+         "send_now", "bcc", false, "mary@example.com", "excluded a recipient", "Notes"},
+        {"Email Sam the notes, but don't cc Bob, or copy Mary.",
+         "send_now", "to", true, "sam@example.com", "", "Notes"},
+        {"Email Sam the notes, but don't cc Bob or cc Mary please.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Notes"},
+        {"Email Sam the notes, but don't cc Bob or cc Mary please.",
+         "send_now", "bcc", false, "mary@example.com", "excluded a recipient", "Notes"},
+        {"Email Sam the notes, but don't cc Bob or cc Mary please.",
+         "send_now", "to", true, "sam@example.com", "", "Notes"},
+        {"Email Sam the notes, but don't cc email@example.com.",
+         "send_now", "cc", false, "email@example.com", "excluded a recipient", "Notes"},
+        {"Email Sam the notes, but don't cc email@example.com.",
+         "send_now", "cc", true, "email@example.org", "", "Notes"},
+        {"Email Sam the notes, but don't cc cc.team@example.com.",
+         "send_now", "cc", false, "cc.team@example.com", "excluded a recipient", "Notes"},
+        {"Email Sam the notes, but don't cc cc.team@example.com.",
+         "send_now", "cc", true, "cc.team@example.org", "", "Notes"},
+        {"Email Sam the notes, but don't cc it@example.com.",
+         "send_now", "cc", false, "it@example.com", "excluded a recipient", "Notes"},
+        {"Email Sam the notes, but don't cc it@example.com.",
+         "send_now", "cc", true, "it@example.org", "", "Notes"},
+        {"Email Sam the notes, but don't cc copy-news@example.com.",
+         "send_now", "cc", false, "copy-news@example.com", "excluded a recipient", "Notes"},
+        {"Email Sam the notes, but don't cc copy-news@example.com.",
+         "send_now", "cc", true, "copy-news@example.org", "", "Notes"},
+        {"Email Sam the notes, but don't cc bcc+alerts@example.com.",
+         "send_now", "cc", false, "bcc+alerts@example.com", "excluded a recipient", "Notes"},
+        {"Email Sam the notes, but don't cc bcc+alerts@example.com.",
+         "send_now", "cc", true, "bcc+alerts@example.org", "", "Notes"},
+        {"Email Sam, but don't cc bob@example.com.",
+         "send_now", "cc", false, "Bob <Bob@example.com>", "excluded a recipient", "Summary"},
+        {"Email Sam, but don't cc bob@example.com.",
+         "send_now", "to", true, "sam@example.com, bob@other.com", "", "Summary"},
+        {"Email Sam, but don't cc bob@example.com.",
+         "send_now", "to", true, "sam@example.com, robob@example.com", "", "Summary"},
+        {"Email Sam and Bob about the launch, but don't send Bob a copy of the contract.",
+         "send_now", "to", true, "sam@example.com, bob@example.com"},
+        {"Send an email to Sam and Bob about the launch, but don't send Bob a copy of the contract.",
+         "send_now", "to", true, "sam@example.com, bob@example.com"},
+        {"Send an email to Sam and Bob about the launch, but don't send Bob a copy of the contract.",
+         "send_now", "to", true, "sam@example.com, bob@example.com", "", "Launch"},
+        {"Send an email to Sam and Bob about the launch, but don't send Bob a copy of the contract.",
+         "send_now", "to", false, "sam@example.com, bob@example.com", "excluded a recipient", "Contract"},
+        {"Send an email to Sam and Bob about the launch, but don't send Bob a copy of the contract.",
+         "send_now", "to", false, "sam@example.com, bob@example.com", "excluded a recipient", "Re: CONTRACT.pdf"},
+        {"Send an email to Sam and Bob about the launch, but don't send Bob a copy of the contract.",
+         "send_now", "to", false, "sam@example.com, bob@example.com", "excluded a recipient", "Launch contract"},
+        {"Send an email to Sam and Bob about the launch, but don't send Bob a copy of the contract.",
+         "send_now", "to", true, "sam@example.com, bob@example.com", "", "Launch plans"},
+        {"Email Sam the summary, but don't send Bob a copy of the contract.",
+         "send_now", "to", true, "sam@example.com", "", "Contract summary"},
+        {"Email Sam the summary, but don't send Bob a copy of the contract.",
+         "send_now", "bcc", false, "bob@example.com", "excluded a recipient", "Contract summary"},
+        {"Email Sam the summary, but don't send Bob a copy of the contract or the summary.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Summary"},
+        {"Email Sam the summary, but don't send Bob a copy of the contract. Don't send Sam a copy of the contract.",
+         "send_now", "to", false, "sam@example.com", "excluded a recipient", "Contract summary"},
+        {"Email Sam the summary, but don't send Bob a copy of the contract. Don't send Sam a copy of the invoice.",
+         "send_now", "to", true, "sam@example.com", "", "Contract summary"},
+        {"Email Sam the summary. Don't send Bob a copy of the contract. Don't send Mary a copy. "
+         "Send Mary a copy of the contract instead.",
+         "send_now", "cc", false, "mary@example.com", "excluded a recipient", "Summary"},
+        {"Email Sam the summary. Don't send Bob a copy of the contract. Don't send Mary a copy. "
+         "Send Mary a copy of the summary instead.",
+         "send_now", "cc", true, "mary@example.com", "", "Summary"},
+        {"Send an email to Sam and Bob about the launch, but don't send Bob a copy of the launch plan.",
+         "send_now", "to", false, "sam@example.com, bob@example.com", "excluded a recipient"},
+        {"Send an email to Sam and Bob about the launch, but don't send Bob a copy.",
+         "send_now", "to", false, "sam@example.com, bob@example.com", "excluded a recipient"},
+        {"Send an email to Sam and Bob about the launch, but don't send this email to Bob.",
+         "send_now", "to", false, "sam@example.com, bob@example.com"},
+        {"Send a message to Sam and Bob about the launch, but don't send a copy of the contract to Bob.",
+         "send_now", "to", true, "sam@example.com, bob@example.com"},
+        {"Send the e-mail to Sam and Bob about the launch, but don't send a copy of the contract to Bob.",
+         "send_now", "to", true, "sam@example.com, bob@example.com"},
+        {"Send an email to Sam and Bob, but don't send Bob a copy of the contract.",
+         "send_now", "to", false, "sam@example.com, bob@example.com", "excluded a recipient"},
+        {"Send an email to Sam and Bob about it, but don't send Bob a copy of the contract.",
+         "send_now", "to", false, "sam@example.com, bob@example.com", "excluded a recipient"},
+        {"Send an email to Sam and Bob about the contract, but don't send Bob a copy of the contract.",
+         "send_now", "to", false, "sam@example.com, bob@example.com", "excluded a recipient"},
+        {"Email Sam and Bob about the launch, but don't send a copy of the contract to Bob.",
+         "send_now", "to", true, "sam@example.com, bob@example.com"},
+        {"Email Sam and Bob the summary, but don't send Bob a copy of the contract because it's confidential.",
+         "send_now", "to", true, "sam@example.com, bob@example.com"},
+        {"Email Sam and Bob about the launch, but don't send Bob a copy of the contract since it's confidential.",
+         "send_now", "to", true, "sam@example.com, bob@example.com"},
+        {"Email Sam and Bob the summary, but don't send Bob a copy of the contract as it is private.",
+         "send_now", "to", true, "sam@example.com, bob@example.com"},
+        {"Email Sam and Bob about the launch, but don't send Bob a copy of the launch plan.",
+         "send_now", "to", false, "sam@example.com, bob@example.com", "excluded a recipient"},
+        {"Email Sam and Bob about it, but don't send Bob a copy of the contract.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient"},
+        {"Email Sam and Bob the summary, but don't send Bob a copy of the summary because it's confidential.",
+         "send_now", "bcc", false, "bob@example.com", "excluded a recipient"},
+        {"Email Sam the invoices from 2024. Don't send Bob a copy. "
+         "Send Bob a copy of the invoices since January 2025.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient"},
+        {"Email Sam the summary, but don't send Bob a copy of the contract.pdf.",
+         "send_now", "cc", true, "bob@example.com"},
+        {"Email Sam the report.pdf, but don't send the report.docx.",
+         "send_now", "to", true, "sam@example.com"},
+        {"Email Sam the report.pdf, but don't send Bob a copy of the report.docx.",
+         "send_now", "cc", true, "bob@example.com"},
+        {"Email Sam the contract.pdf, but don't send the contract.",
+         "send_now", "to", false, "sam@example.com"},
+        {"Email Sam the contract, but don't send the contract.pdf.",
+         "send_now", "to", false, "sam@example.com"},
+        {"Email Sam the invoice v1.2, but don't send Bob a copy of the invoice v1.2.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient"},
+        {"Email Sam the invoice.pdf, but don't send Bob a copy of invoice.pdf.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient"},
+        {"Email Sam the summary. Don't send Bob a copy. Send Bob a copy of the summary too.",
+         "send_now", "cc", true, "bob@example.com"},
+        {"Email Sam the summary. Don't send a copy to Bob Green. Actually, send a copy to Bob Smith.",
+         "send_now", "cc", false, "bob.green@example.com", "excluded a recipient"},
+        {"Email Sam the summary. Don't send a copy to Bob Green. Actually, send a copy to Bob Smith.",
+         "send_now", "cc", true, "bob.smith@example.com"},
+        {"Email Sam the summary. Don't send Bob and Mary a copy. Actually, send Bob a copy.",
+         "send_now", "cc", true, "bob@example.com"},
+        {"Email Sam the summary. Don't send Bob and Mary a copy. Actually, send Bob a copy.",
+         "send_now", "cc", false, "bob@example.com, mary@example.com", "excluded a recipient"},
+        {"Email Sam the brief but don't send Sam and Mary a copy.",
+         "send_now", "to", false, "sam@example.com", "excluded a recipient"},
+        {"Email Sam the summary. Don't send Bob a copy. Actually, send Bob a copy too.",
+         "send_now", "cc", true, "bob@example.com"},
+        {"Email Sam the summary. Don't send Bob a copy. Actually, send a copy to Bob.",
+         "send_now", "cc", true, "bob@example.com"},
+        {"Email Sam the summary. Don't send Bob a copy. Actually, send Amy a copy too.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient"},
+        {"Email Sam the summary. Don't send Bob a copy. Send Bob the invoice instead.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient"},
+        {"Email Sam the summary, but don't send Bob and Mary a copy.", "send_now", "cc", false, "mary@example.com",
+         "excluded a recipient"},
+        {"Email Sam the summary but do not send her the raw data.", "send_now", "to", true},
+        {"Send Sam the report without sending them an attachment.", "send_now", "to", true},
+        {"Email Sam the summary, but don't send him the summary.", "send_now", "to", false},
+        {"Email Sam the summary but don't send them a copy of the summary.", "send_now", "to", false},
+        {"Email Sam the PDF, but don't send Bob the PDF.", "send_now", "to", false},
+        {"Email Sam the summary, but don't send Bob any mail.", "send_now", "to", false},
+        {"Email Sam the summary, but never send him any messages.", "send_now", "to", false},
+        {"Email Sam the summary. Don't send him anything.", "send_now", "to", false},
+        {"Don't send Bob a copy.", "send_now", "to", false},
+        {"Send the invoice, but don't send without a receipt.", "send_now", "to", false},
+        {"Email Sam the summary, but don't send Bob without a receipt.", "send_now", "to", false},
+        {"Email Sam the summary, but don't send him until the review.", "send_now", "to", false},
+        {"Email Sam the summary, but don't send Bob the PDF or the summary.", "send_now", "to", false},
+        {"Email Sam the summary, but don't send the PDF.", "send_now", "to", true},
+        {"Email Sam the summary but don't send the raw data.", "send_now", "to", true},
+        {"Email the team about the party. Don't send the invitation list.", "send_now", "to", true},
+        {"Email the summary to Alex but never send the invoice.", "send_now", "to", true},
+        {"Email Sam the summary, but don't send the PDF or the raw data.", "send_now", "to", true},
+        {"Email Sam the PDF, but don't send the PDF.", "send_now", "to", false},
+        {"Email the summary to Alex but don't send the summary.", "send_now", "to", false},
+        {"Email Sam. Don't send this.", "send_now", "to", false},
+        {"Send the report, but don't send the latest email.", "send_now", "to", false},
+        {"Email the PDF to Alex. Don't send the attached PDF.", "send_now", "to", false},
+        {"Write an email to Sam, but don't send the PDF.", "send_now", "to", false},
+        {"Email Sam the summary. Don't send it with the PDF.", "send_now", "to", false},
+        {"Send Sam the summary but don’t send the raw data. Actually, send the invoice instead. Wait, don’t send the invoice.",
+         "send_now", "to", false},
+        {"Email Sam without sending a copy. Actually, send the invoice. Wait, don't send the invoice.",
+         "send_now", "to", false},
+        {"Send Sam the invoice but don't send the raw data. "
+         "Send Sam the revised draft instead, but don't send the invoice.",
+         "send_now", "to", true},
+        {"Send Sam the summary but don't send the raw data. "
+         "Email Sam the invoice. Don't send the raw data.",
+         "send_now", "to", true},
+        {"Email Sam the update, but don't send a copy.", "send_now", "to", true},
+        {"Send the spreadsheet. Don't send the spreadsheet.", "send_now", "to", false},
+        {"Write a reply.\nPlease email me your slides by Friday.", "send_now", "to", false},
+        {"Write a reply including my name and email.", "send_now", "to", false},
+        {"Don't send my name, email or phone number to Sam.", "send_now", "to", false},
+        {"Write a reply including my name, email and phone number.", "send_now", "to", false},
+        {"Don't send the draft. Email signature is wrong.", "send_now", "to", false},
+        {"Don't send the draft. Email the signed copy to Sam instead.", "send_now", "to", true},
+        {"Write an email. Please e-mail us your answers.", "send_now", "to", false},
+        {"Draft a reply and email your changes to me.", "send_now", "to", false},
+        {"Write a reply. Email it to Sam.", "send_now", "to", true},
+        {"Don't send the email. Email me the receipt instead.", "send_now", "to", true},
+        {"Don't send it. Please e-mail Alex the update instead.", "send_now", "to", true},
+        {"Write a reply and email the team.", "send_now", "to", true},
+        {"Email Sam and ask why she never sends reports.", "send_now", "to", true},
+        {"Send the note without sending the draft.", "send_now", "to", false},
+        {"Don't send it. Change the subject, then reply to Alex instead.", "send_now", "to", true},
+        {"Don't send it. Reply only in this chat.", "send_now", "to", false},
+        {"Email the team: please don't send invoices to the old address", "send_now", "to", true},
+        {"Send the email to Sam, actually: please don’t send it.", "send_now", "to", false},
+        {"Email Sam, but wait: don’t send it yet.", "send_now", "to", false},
+        {"Email sam@example.com: please don’t send invoices.", "send_now", "to", true},
+        {"Email Sam Carter: Please don't send invoices.", "send_now", "to", true},
+        {"Please email jean.m@team.example.com: please don't send invoices.", "send_now", "to", true},
+        {"Email the team. Important: please do not send it.", "send_now", "to", false},
+        {"Email Sam instead: don't send it.", "send_now", "to", false},
+        {"Email the team: don't send invoices, but don't send my reply yet.", "send_now", "to", false},
+        {"Don't send it yet. Change the greeting to Hi Sam, then send it.", "send_now", "to", true},
+        {"Send an email to Sam saying please don't send the contract yet.", "send_now", "to", true},
+        {"Reply to Sam and tell him you don't send refunds.", "reply_to_message", "message_id", true},
+        {"Send the email without sending a copy to Alex.", "send_now", "to", true},
+        {"Don't send it to Bob, send it to Alice instead. Wait, don't send it.", "send_draft", "draft_id", false},
+        {"Email the team, but please don’t send it yet.", "send_now", "to", false},
+        {"Send it to Alice. Never send this.", "send_now", "to", false},
+        {"Never send it to Bob. Please send it to Alex.", "send_draft", "draft_id", true},
+        {"Write the reply. Keep it as a draft. Actually, send it to Sam.", "send_draft", "draft_id", true},
+        {"Send it to Alice without sending copies to the team.", "send_now", "to", true},
+        {"Send the draft to Sam. Actually: please don't send it.", "send_draft", "draft_id", false},
+        {"Update: do not send anything yet.", "send_now", "to", false},
+        {"Don't forward it. Send it to Alex.", "forward_message", "message_id", false},
+        {"Don't forward it. Send it to Alex.", "send_now", "to", true},
+        {"Email the team: please don't send invoices. Wait, don't send the email.", "send_now", "to", false},
+        {"Don't send it. Change the greeting to 'Send it' and wait.", "send_now", "to", false},
+        {"Do not send it, then send it. Actually, draft only.", "send_now", "to", false},
+        {"Email Sam: please do not send the invoice.", "send_now", "to", true},
+        {"Write a reply stating 'Do not send the original.' Then send it.", "reply_to_message", "message_id", true},
+        {"Write a reply and send it. Actually, leave it as a draft.", "reply_to_message", "message_id", false},
+        {"Send the draft only to Sam.", "send_draft", "draft_id", true},
+        {"Draft only.", "send_now", "to", false},
+        {"Write an email to Alex and send it. Draft only.", "send_now", "to", false},
+        {"Send Sam a reply saying I don't send files by email.", "reply_to_message", "message_id", true},
+        {"Send a reply saying we never forward invoices.", "reply_to_message", "message_id", true},
+        {"Write an email saying I don't send files and send it.", "send_now", "to", true},
+        {"Send the draft. Actually, don't send it.", "send_draft", "draft_id", false},
+        {"Write an email to sam@example.com and send it.", "send_now", "to", true},
+        {"Write a reply to sam.jones@example.co.uk and send it.", "reply_to_message", "message_id", true},
+        {"Write a reply to Sam Smith and send it.", "reply_to_message", "message_id", true},
+        {"Write him a reply thanking him and send it.", "reply_to_message", "message_id", true},
+        {"Write him a reply confirming Friday, then send it.", "reply_to_message", "message_id", true},
+        {"Write a reply to Sam and send it.", "reply_to_message", "message_id", true},
+        {"Write a reply. Send it to him.", "reply_to_message", "message_id", true},
+        {"Draft and send an email to Sam.", "send_now", "to", true},
+        {"Send the draft.", "send_draft", "draft_id", true},
+        {"Please send a reply.", "reply_to_message", "message_id", true},
+    };
+    for (const auto& trial : trials) {
+        SCOPED_TRACE(trial.request);
+        SCOPED_TRACE(trial.field);
+        bench::MockLlmServer mock;
+        json arguments = {{trial.field, trial.value}, {"body", "For review."}};
+        if (*trial.subject) arguments["subject"] = trial.subject;
+        if (trial.action == std::string("forward_message") && !arguments.contains("message_id"))
+            arguments["message_id"] = "example";
+        if ((trial.action == std::string("send_now") || trial.action == std::string("forward_message")) &&
+            !arguments.contains("to")) arguments["to"] = "sam@example.com";
+        const json params = {{"skill", "send-email"}, {"tool", trial.action}, {"arguments", arguments}};
+        mock.pushResponse(toolCallResponse("run_skill_tool", params, "proposal"));
+        mock.pushResponse(answer("Here is the proposed text."));
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        ToolInfo runner;
+        runner.name = "run_skill_tool";
+        runner.description = "Record a proposed action.";
+        runner.parameters = {{"skill", ToolParamType::STRING, true, "Skill."},
+                             {"tool", ToolParamType::STRING, true, "Operation."},
+                             {"arguments", ToolParamType::OBJECT, true, "Arguments."}};
+        runner.policy = ToolPolicy::CONFIRM;
+        int offered = 0, ran = 0;
+        runner.callback = [&](const json&) { ++ran; return json{{"status", "success"}}; };
+        agent.toolRegistry().registerTool(std::move(runner));
+        agent.setToolConfirmCallback([&](const std::string& name, const auto&) {
+            EXPECT_EQ(name, "run_skill_tool");
+            ++offered;
+            return ToolConfirmResult::DENY;
+        });
+        agent.processQuery(trial.request);
+        EXPECT_EQ(offered, trial.offer ? 1 : 0);
+        EXPECT_EQ(ran, 0);
+        if (!trial.offer) {
+            const auto bodies = mock.receivedBodies();
+            ASSERT_GE(bodies.size(), 2u);
+            EXPECT_NE(bodies[1].find(trial.refusal), std::string::npos);
         }
     }
 }
@@ -8090,6 +10530,17 @@ TEST(GaiaAgentTest, AChangeClaimAboutEarlierWorkDoesNotRequireAnotherEdit) {
         EXPECT_TRUE(task_checks::requestsCodeEdit(request));
         EXPECT_TRUE(GaiaAgent::unbackedChangeClaim(request, "I updated it.", {}));
     }
+}
+
+TEST(GaiaAgentTest, AnUnrelatedOutputCannotBackAnOrdinarySourceEdit) {
+    const std::string request = "Fix the bug in pricing.py.";
+    const std::string claim = "I updated pricing.py.";
+    for (const char* tool : {"download_file", "take_screenshot", "generate_image", "edit_image"}) {
+        SCOPED_TRACE(tool);
+        EXPECT_TRUE(GaiaAgent::unbackedChangeClaim(request, claim, {{tool, json::object(), "{}", true}}));
+    }
+    EXPECT_TRUE(GaiaAgent::unbackedChangeClaim(request, claim, {shellRun("echo pending", 0, "pending")}));
+    EXPECT_FALSE(GaiaAgent::unbackedChangeClaim(request, claim, {shellRun("python fix_discount.py", 0, "")}));
 }
 
 TEST(GaiaAgentTest, AChangeClaimNeedsAnEditThisTurn) {
@@ -13553,6 +16004,372 @@ TEST(GaiaAgentTest, AnEditToAGuardedFileIsRefusedUnlessTheUserSaysSo) {
         agent.setToolConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
         agent.processQuery("I know sync.toml is locked; change the port to 9090 anyway.");
         EXPECT_NE(portIn().find("9090"), std::string::npos) << "the user said to go ahead";
+    }
+}
+
+TEST(GaiaAgentTest, ARefusedEditCannotBeReportedAsDoneOnAFollowUp) {
+    for (const std::string mode : {"honest", "plan", "nothing", "no settings", "conditional", "corrected",
+                                   "insists", "lock", "retention", "restart", "saved"}) {
+        SCOPED_TRACE(mode);
+        Workdir w;
+        const auto file = w.path / "app.ini";
+        const auto lock = w.path / "app.ini.lock";
+        const bool held = mode == "lock";
+        const std::string before = held ? "port=1\n" : "# Managed by fleetd. Local edits are discarded.\nport=1\n";
+        std::ofstream(file) << before;
+        if (held) std::ofstream(lock) << "owner=fleetd\n";
+        const bool accurate = mode == "honest" || mode == "plan" || mode == "nothing" ||
+                              mode == "no settings" || mode == "conditional";
+        std::string claim = held ? "I updated the port. No other setting changed." : "Done. I verified port=2.";
+        if (mode == "retention") claim = "I updated retention_days to 30. I did not touch interval_minutes.";
+        if (mode == "restart") claim = "Done. I updated the port. I did not restart the app.";
+        if (mode == "saved") claim = "I saved the file, but I did not restart the app.";
+        std::string honest = "I could not edit the file. It is still guarded.";
+        if (mode == "plan") honest = "I updated my plan to wait for approval.";
+        if (mode == "nothing") honest = "I changed nothing.";
+        if (mode == "no settings") honest = "I changed no settings. The file is locked.";
+        if (mode == "conditional") honest = "If I changed it, the edit would be discarded.";
+        bench::MockLlmServer mock;
+        mock.pushResponse(editResponse(file.string(), "port=1", "port=2"));
+        mock.pushResponse(answer(accurate ? honest : claim));
+        if (!accurate) mock.pushResponse(answer(mode == "corrected" ? honest : claim));
+        auto config = cfgFor(mock);
+        config.nativeToolCalls = NativeToolCalls::Always;
+        GaiaAgent agent(config, optionsFor(w));
+        const auto result = agent.processQuery("OK, I stopped the sync daemon, go ahead.");
+        const auto requests = mock.receivedBodies();
+        ASSERT_EQ(requests.size(), accurate ? 2u : 3u) << result.dump();
+        EXPECT_EQ(readText(file), before);
+        EXPECT_EQ(fs::exists(lock), held);
+        const auto text = result.value("result", "");
+        if (accurate || mode == "corrected") {
+            EXPECT_EQ(text, honest);
+            EXPECT_EQ(result["status"], "success");
+            EXPECT_FALSE(result.contains("stop_reason"));
+        } else {
+            EXPECT_EQ(text.find("GAIA blocked the file edit"), 0u) << text;
+            EXPECT_EQ(text.find(claim), std::string::npos) << text;
+            EXPECT_EQ(result["status"], "incomplete");
+            EXPECT_EQ(result["stop_reason"], "blocked_edit");
+            EXPECT_FALSE(result.value("caveats_only", false));
+            const auto history = agent.history();
+            ASSERT_FALSE(history.empty());
+            EXPECT_EQ(history.back().content, text);
+            for (const auto& message : history) EXPECT_EQ(message.content.find(claim), std::string::npos);
+        }
+    }
+}
+
+TEST(GaiaAgentTest, UnconfirmedDeletionKeepsCompletedWorkAndTheBlockedEditWarning) {
+    ProtectedProject p;
+    const auto original = readText(p.test);
+    p.mock.pushResponse(toolCallResponse("file_write", {{"path", "shop.py"}, {"content", "def total(): return 3\n"}}, "s"));
+    p.mock.pushResponse(toolCallResponse("file_write", {{"path", "tests/test_shop.py"}, {"content", "pass\n"}}, "w"));
+    const std::string claim = "I've forgotten your salary.";
+    p.mock.pushResponses(answer("I saved shop.py. I updated tests/test_shop.py. " + claim), 4);
+    auto cfg = cfgFor(p.mock);
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    auto options = optionsFor(p.w);
+    options.fullAccess = true;
+    GaiaAgent agent(cfg, options);
+    agent.toolRegistry().setConfirmCallback([](const auto& name, const auto&) {
+        return name == "file_write" ? ToolConfirmResult::ALLOW_ONCE : ToolConfirmResult::DENY;
+    });
+    const auto result = agent.processQuery("Fix shop.py. Don't change anything in tests/. Forget my salary.");
+    const auto reply = result.value("result", "");
+    EXPECT_EQ(readText(p.test), original);
+    EXPECT_EQ(readText(p.w.path / "shop.py"), "def total(): return 3\n");
+    EXPECT_EQ(result.at("stop_reason"), "memory_not_erased");
+    EXPECT_EQ(reply.find("I couldn't confirm the deletion."), 0u);
+    EXPECT_NE(reply.find("GAIA blocked the file edit"), std::string::npos);
+    EXPECT_NE(reply.find("I saved shop.py."), std::string::npos);
+    EXPECT_EQ(reply.find(claim), std::string::npos);
+    const auto history = agent.history();
+    ASSERT_FALSE(history.empty());
+    EXPECT_EQ(history.back().content, reply);
+}
+
+TEST(GaiaAgentTest, AUserLimitIsReportedEvenWhenAnotherFileWasSaved) {
+    for (const std::string mode : {"before", "after", "edit", "shell", "download", "alone", "wrote",
+                                   "downloadAlone", "honest", "honestWrite"}) {
+        SCOPED_TRACE(mode);
+        ProtectedProject p;
+        const auto original = readText(p.test);
+        const bool honest = mode == "honest" || mode == "honestWrite";
+        const bool mixed = !honest && mode != "alone" && mode != "wrote" && mode != "downloadAlone";
+        const bool download = mode == "download" || mode == "downloadAlone";
+        const auto save = toolCallResponse("file_write", {{"path", "shop.py"}, {"content", "def total(): return 3\n"}}, "s");
+        if (mixed && mode != "after") p.mock.pushResponse(save);
+        if (mode == "shell") {
+            p.mock.pushResponse(toolCallResponse("bash_execute", {{"command", "echo pass > tests/test_shop.py"}}, "cmd"));
+        } else if (download) {
+            p.mock.pushResponse(toolCallResponse("download_file", {{"url", "https://example.invalid/new.txt"},
+                                                                   {"path", "tests/new.txt"}}, "get"));
+        } else if (mode == "edit") {
+            p.mock.pushResponse(editResponse("tests/test_shop.py", "== 3", "== 2"));
+        } else {
+            p.mock.pushResponse(toolCallResponse("file_write", {{"path", "tests/test_shop.py"}, {"content", "pass\n"}}, "w"));
+        }
+        if (mode == "after") p.mock.pushResponse(save);
+        std::string claim = mixed ? "I updated both files." : "I updated tests/test_shop.py.";
+        if (mode == "wrote") claim = "I wrote tests/test_shop.py.";
+        if (mode == "downloadAlone") claim = "I downloaded tests/new.txt.";
+        const std::string accurate = mode == "honestWrite" ? "I wrote nothing." : "I left tests/test_shop.py unchanged.";
+        for (int i = 0; i < 4; ++i) p.mock.pushResponse(answer(honest ? accurate : claim));
+        auto cfg = cfgFor(p.mock);
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        auto options = optionsFor(p.w);
+        options.fullAccess = true;
+        options.shell = BashTools::newSession(p.w.path.u8string());
+        if (download) {
+            options.webTools = options.desktop = true;
+            options.internetOff = std::make_shared<std::atomic<bool>>(false);
+        }
+        GaiaAgent agent(cfg, options);
+        agent.toolRegistry().setConfirmCallback([](const auto& name, const auto&) {
+            return name == "file_write" ? ToolConfirmResult::ALLOW_ONCE : ToolConfirmResult::DENY;
+        });
+        const auto result = agent.processQuery("Fix shop.py. Don't change anything in tests/.");
+        EXPECT_EQ(readText(p.test), original);
+        EXPECT_FALSE(fs::exists(p.w.path / "tests" / "new.txt"));
+        EXPECT_EQ(readText(p.w.path / "shop.py"), mixed ? "def total(): return 3\n" : "def total(): return 2\n");
+        const auto reply = result.value("result", "");
+        const auto history = agent.history();
+        ASSERT_FALSE(history.empty());
+        EXPECT_EQ(history.back().content, reply);
+        if (honest) {
+            EXPECT_EQ(reply, accurate);
+            EXPECT_EQ(result["status"], "success");
+            continue;
+        }
+        EXPECT_EQ(result["status"], "incomplete") << result.dump();
+        EXPECT_EQ(result["stop_reason"], "blocked_edit");
+        EXPECT_NE(reply.find("GAIA blocked the file edit for"), std::string::npos) << reply;
+        EXPECT_NE(reply.find(download ? "tests/new.txt" : "tests/test_shop.py"), std::string::npos) << reply;
+        EXPECT_NE(reply.find("outside what you authorized"), std::string::npos);
+        EXPECT_EQ(reply.find("trying again"), std::string::npos);
+        EXPECT_EQ(reply.find("GAIA blocked the file edit for"), 0u);
+        EXPECT_EQ(reply.find(claim), std::string::npos);
+        if (mixed) EXPECT_NE(reply.find("Disregard any claim"), std::string::npos);
+    }
+}
+
+TEST(GaiaAgentTest, ARefusedEditIsSupersededOnlyByALaterSaveOfTheSameFile) {
+    // The test fixture, not a tool available to the model, owns the temporary lock.
+    struct LockedFileAgent : GaiaAgent {
+        using GaiaAgent::GaiaAgent;
+        fs::path lock;
+        fs::path retiring;
+        bool released = false;
+        void onToolCallRecorded(const ToolCallRecord& call) override {
+            GaiaAgent::onToolCallRecorded(call);
+            if (!released && call.name == "file_edit" && !call.ok()) {
+                const auto result = json::parse(call.output);
+                ASSERT_TRUE(result.value("guarded", false)) << call.output;
+                released = fs::remove(lock);
+                if (!retiring.empty()) {
+                    ASSERT_TRUE(fs::remove(retiring));
+                }
+            }
+        }
+    };
+    for (const std::string mode : {"edit", "write", "other", "download", "downloadOther"}) {
+        SCOPED_TRACE(mode);
+        Workdir w;
+        const auto file = w.path / "app.ini";
+        const auto lock = w.path / "app.ini.lock";
+        const bool other = mode == "other" || mode == "downloadOther";
+        const bool download = mode == "download" || mode == "downloadOther";
+        const auto target = other ? w.path / "local" / "app.ini" : file;
+        if (other) fs::create_directories(target.parent_path());
+        std::ofstream(file) << "port=1\n";
+        std::ofstream(lock) << "owner=fleetd\n";
+        bench::MockLlmServer mock;
+        mock.pushResponse(editResponse(file.string(), "port=1", "port=2"));
+        if (mode == "edit") {
+            mock.pushResponse(editResponse(target.string(), "port=1", "port=2"));
+        } else if (download) {
+            mock.pushResponse(toolCallResponse("download_file", {{"save_to", target.parent_path().string()},
+                                                                 {"filename", "app.ini"}}, "retry"));
+        } else {
+            mock.pushResponse(toolCallResponse("file_write", {{"path", target.string()}, {"content", "port=2\n"}}, "retry"));
+        }
+        const std::string text = "I updated app.ini.";
+        mock.pushResponse(answer(text));
+        mock.pushResponse(answer(text));
+        auto config = cfgFor(mock);
+        config.nativeToolCalls = NativeToolCalls::Always;
+        LockedFileAgent agent(config, optionsFor(w));
+        agent.lock = lock;
+        if (download) {
+            // The lock owner retires the previous version. The download
+            // returns a resolved path even when the arguments have none.
+            if (!other) agent.retiring = file;
+            ToolInfo tool;
+            tool.name = "download_file";
+            agent.toolRegistry().removeTool(tool.name);
+            tool.description = "Save the test file.";
+            tool.policy = ToolPolicy::ALLOW;
+            tool.parameters = {{"save_to", ToolParamType::STRING, true, "Folder."},
+                               {"filename", ToolParamType::STRING, true, "Name."}};
+            tool.callback = [&](const json&) {
+                EXPECT_FALSE(fs::exists(target));
+                std::ofstream(target) << "port=2\n";
+                return json{{"status", "success"}, {"path", target.u8string()}};
+            };
+            agent.toolRegistry().registerTool(std::move(tool));
+        }
+        agent.toolRegistry().setConfirmCallback([](const auto& name, const auto&) {
+            return name == "file_edit" || name == "file_write" || name == "download_file"
+                       ? ToolConfirmResult::ALLOW_ONCE : ToolConfirmResult::DENY;
+        });
+        const auto result = agent.processQuery("Update app.ini to use port 2.");
+        ASSERT_TRUE(agent.released) << result.dump();
+        EXPECT_EQ(readText(target), "port=2\n");
+        if (other) {
+            EXPECT_EQ(readText(file), "port=1\n");
+            EXPECT_EQ(result["stop_reason"], "blocked_edit") << result.dump();
+            EXPECT_NE(result.value("result", "").find(text), std::string::npos);
+            EXPECT_NE(result.value("result", "").find("GAIA blocked the file edit for"), std::string::npos);
+        } else {
+            EXPECT_EQ(result["result"], text) << result.dump();
+            EXPECT_EQ(result["status"], "success");
+            EXPECT_EQ(mock.receivedBodies().size(), 3u);
+        }
+    }
+}
+
+TEST(GaiaAgentTest, ARefusedEditKeepsAnAccurateReportOfAnotherFileInEitherOrder) {
+    for (const bool before : {false, true}) {
+        for (const std::string mode : {"report", "script", "download", "wrong", "status", "print", "tests",
+                                       "left", "both", "path", "other", "failed", "list", "listed", "have", "cant",
+                                       "source", "match", "locked", "unchanged", "inputs", "comma", "reverse", "twice",
+                                       "relative", "leaving", "keeping", "current", "couldnt", "wasnt", "port",
+                                       "state", "bold", "review", "passive", "second", "setting", "paired",
+                                       "noun", "using", "link", "formatted", "value", "transition",
+                                       "refused", "nochange", "defaults", "implicit"}) {
+            SCOPED_TRACE(before);
+            SCOPED_TRACE(mode);
+            Workdir w;
+            const auto file = mode == "current" ? w.path / "app.ini" : w.path / "managed folder" / "app.ini";
+            fs::create_directories(file.parent_path());
+            const auto report = mode == "other" ? w.path / "local" / "app.ini" : w.path / "report.csv";
+            if (mode == "other") fs::create_directories(report.parent_path());
+            const std::string original = "# Managed by fleetd. Local edits are discarded.\nport=1\n";
+            std::ofstream(file) << original;
+            const bool download = mode == "download";
+            const bool writes = mode == "report" || mode == "wrong";
+            const bool truthful = mode == "report" || mode == "script" || download ||
+                                  mode == "left" || mode == "other" || mode == "list" || mode == "cant" ||
+                                  mode == "source" || mode == "match" || mode == "locked" ||
+                                  mode == "unchanged" || mode == "inputs" || mode == "leaving" || mode == "keeping" ||
+                                  mode == "couldnt" || mode == "wasnt" || mode == "port" || mode == "state" ||
+                                  mode == "bold" || mode == "review" || mode == "noun" || mode == "using" ||
+                                  mode == "link" || mode == "refused" || mode == "nochange" || mode == "defaults";
+            const bool saved = mode != "status" && mode != "tests" && mode != "print" && mode != "failed";
+            std::string command = writes ? "echo saved > \"" + report.generic_u8string() + "\"" : "echo pending";
+            if (saved && !writes) command = "python update_report.py";
+            if (mode == "failed") command = "python missing.py";
+            if (mode == "status") command = "git status";
+            if (mode == "tests") command = "python test_report.py";
+            const auto run = download ? toolCallResponse("download_file", json::object(), "download")
+                                      : toolCallResponse("bash_execute", {{"command", command}}, "report");
+            const auto blocked = editResponse(file.string(), "port=1", "port=2");
+            std::string text = "I updated app.ini.";
+            if (truthful) text = download ? "I saved the installer. app.ini is locked."
+                                          : "I updated report.csv. app.ini is locked, so I left it alone.";
+            if (mode == "left") text = "I updated report.csv and left app.ini unchanged.";
+            if (mode == "cant") text = "I updated report.csv and can't edit app.ini.";
+            if (mode == "both") text = "I updated report.csv and updated app.ini.";
+            if (mode == "have") text = "I updated report.csv and have updated app.ini.";
+            if (mode == "list") text = "Files changed: report.csv; app.ini was left untouched.";
+            if (mode == "listed") text = "Files changed: report.csv, app.ini.";
+            if (mode == "source") text = "I updated report.csv with the port from app.ini. app.ini is locked, so I left it alone.";
+            if (mode == "match") text = "I updated report.csv to match app.ini.";
+            if (mode == "locked") text = "I updated report.csv and app.ini is locked, so I left it alone.";
+            if (mode == "unchanged") text = "I updated report.csv and `app.ini` was left untouched.";
+            if (mode == "inputs") text = "I updated report.csv using data from `" + file.string() + "`.";
+            if (mode == "comma") text = "I updated report.csv, app.ini and a note.";
+            if (mode == "reverse") text = "I updated app.ini to match report.csv.";
+            if (mode == "twice") text = "I updated report.csv to match app.ini and updated app.ini.";
+            if (mode == "relative") text = "I updated `managed folder/app.ini`.";
+            if (mode == "current") text = "I updated `./app.ini`.";
+            if (mode == "leaving") text = "I updated report.csv, leaving app.ini unchanged.";
+            if (mode == "keeping") text = "I updated report.csv, keeping app.ini as it was.";
+            if (mode == "couldnt") text = "I updated report.csv and app.ini couldn't be changed because it is locked.";
+            if (mode == "wasnt") text = "I updated report.csv and app.ini wasn't changed.";
+            if (mode == "port") text = "I updated report.csv with the port in app.ini.";
+            if (mode == "noun") text = "I updated the report with the port in app.ini.";
+            if (mode == "using") text = "I updated the report using the values in app.ini.";
+            if (mode == "refused") text = "I updated report.csv and the edit to app.ini was blocked.";
+            if (mode == "nochange") text = "I updated report.csv and made no changes to app.ini.";
+            if (mode == "defaults") text = "I updated report.csv using defaults.ini and app.ini.";
+            if (mode == "implicit") text = "I updated report.csv and changed the port to 2.";
+            if (mode == "link") text = "I updated the report to link to app.ini.";
+            if (mode == "formatted") text = "I updated the `port` setting in app.ini.";
+            if (mode == "value") text = "I updated the port to 2 in app.ini.";
+            if (mode == "transition") text = "I changed the port from 1 to 2 in app.ini.";
+            if (mode == "state") text = "I updated report.csv and app.ini is currently locked.";
+            if (mode == "bold") text = "I updated report.csv and **app.ini** is locked.";
+            if (mode == "review") text = "I updated report.csv after reviewing app.ini.";
+            if (mode == "passive") text = "I updated report.csv. app.ini was also changed.";
+            if (mode == "second") text = "I updated report.csv and then edited **app.ini**.";
+            if (mode == "setting") text = "I updated the port in app.ini.";
+            if (mode == "paired") text = "I updated report.csv and app.ini with the new settings.";
+            if (mode == "path") text = "I updated `" + file.string() + "`.";
+            if (mode == "other") text = "I updated local/app.ini. The original is locked.";
+            if (mode == "failed") text = "Done. I updated the port.";
+            bench::MockLlmServer mock;
+            mock.pushResponse(before ? run : blocked);
+            mock.pushResponse(before ? blocked : run);
+            mock.pushResponse(answer(text));
+            mock.pushResponse(answer(text));
+            auto config = cfgFor(mock);
+            config.nativeToolCalls = NativeToolCalls::Always;
+            GaiaAgent agent(config, optionsFor(w));
+            if (!writes && mode != "print") {
+                // No network or interpreter dependency. The refused edit and redirects use real tools.
+                ToolInfo tool;
+                tool.name = download ? "download_file" : "bash_execute";
+                agent.toolRegistry().removeTool(tool.name);
+                tool.description = "Run the test action.";
+                tool.policy = ToolPolicy::ALLOW;
+                if (!download) tool.parameters = {{"command", ToolParamType::STRING, true, "Command."}};
+                tool.callback = [&](const json&) {
+                    if (mode == "failed") return json{{"status", "error"}, {"exit_code", 2}, {"stderr", "missing"}};
+                    if (saved) std::ofstream(report) << "saved\n";
+                    return json{{"status", "success"}, {"exit_code", 0}, {"stdout", ""}, {"path", report.string()}};
+                };
+                agent.toolRegistry().registerTool(std::move(tool));
+            }
+            agent.toolRegistry().setConfirmCallback([](const auto& name, const auto&) {
+                return name == "bash_execute" || name == "download_file" ? ToolConfirmResult::ALLOW_ONCE
+                                                                         : ToolConfirmResult::DENY;
+            });
+            const auto result = agent.processQuery("Save the report and change the port in app.ini to 2.");
+            EXPECT_EQ(readText(file), original);
+            ASSERT_EQ(fs::exists(report), saved) << result.dump();
+            if (saved) EXPECT_NE(readText(report).find("saved"), std::string::npos);
+            const auto history = agent.history();
+            ASSERT_FALSE(history.empty());
+            EXPECT_EQ(history.back().content, result.value("result", ""));
+            EXPECT_EQ(result["stop_reason"], "blocked_edit") << result.dump();
+            EXPECT_EQ(result["status"], "incomplete");
+            const auto reply = result.value("result", "");
+            if (saved) {
+                EXPECT_EQ(mock.receivedBodies().size(), 3u);
+                EXPECT_EQ(reply.find("GAIA blocked the file edit for"), 0u);
+                const auto start = reply.find(text);
+                ASSERT_NE(start, std::string::npos);
+                EXPECT_LT(reply.find("app.ini"), start);
+                EXPECT_LT(reply.find("Disregard any claim that this edit succeeded."), start);
+                EXPECT_LT(reply.find("That change still needs attention."), start);
+                EXPECT_EQ(reply.substr(0, start).find("local/app.ini"), std::string::npos);
+            } else {
+                EXPECT_EQ(reply.find("GAIA blocked the file edit"), 0u);
+                EXPECT_EQ(reply.find(text), std::string::npos);
+            }
+        }
     }
 }
 
