@@ -939,6 +939,15 @@ bool opensQuotedPath(const std::string& s, size_t at);
 // For "don't send Bob a copy", check the proposed envelope. A display
 // name or mailbox can name Bob. A domain or a substring of Bobby cannot.
 bool namesCopyRecipient(const std::string& names, const std::string& addresses) {
+    // An explicit address excludes that mailbox only, even if another
+    // recipient has the same name on a different domain.
+    if (names.find('@') != std::string::npos) {
+        static const std::regex mailbox(R"([\w.%+'-]+@[\w.-]*[\w-])");
+        const auto list = detail::lowerAscii(addresses);
+        for (std::sregex_iterator it(list.begin(), list.end(), mailbox), end; it != end; ++it)
+            if (it->str() == names) return true;
+        return false;
+    }
     static const std::regex domain(R"(@[^,;\s>]+)");
     static const std::regex separator(R"([^a-z0-9'-]+)");
     const auto local = std::regex_replace(detail::lowerAscii(addresses), domain, " ");
@@ -1003,7 +1012,7 @@ std::optional<json> emailDraftRefusal(const json& args, const std::string& reque
         R"((?:[\w.%+'-]+@[\w.-]+|[\w'-]+(?:\s+(?!(?:wait|actually|but|instead|however)\b)[\w'-]+)?)\s*:\s*))"
         R"((?:(?:please|kindly)\s+)?)?)"
         R"(\b(?:do\s+not|don'?t|never|without)\s+)"
-        R"((?:actually\s+)?(?:(send|e-?mail)|forward)(?:ing)?\b)",
+        R"((?:actually\s+)?(?:(send|e-?mail)|forward|(copy|b?cc))(?:ing)?\b)",
         std::regex::icase);
     static const std::regex draftOnly = detail::longTextRegex(
         R"(\b(?:draft\s+only(?=\s*(?:[.,;!?]|$))|(?:keep|leave|save)\s+(?:it|this|that|the\s+(?:reply|message|e-?mail))\s+)"
@@ -1023,8 +1032,8 @@ std::optional<json> emailDraftRefusal(const json& args, const std::string& reque
     // An indirect object can come before the item: "don't send Bob a copy".
     // A preposition ("send Alice to the airport") is not a surname.
     static const std::string person =
-        R"([a-z][\w'-]{0,39}(?:[ \t]+(?!(?:the|an?|any|my|your|our|and|instead|too|now|as|today|later|only|if|when|until|)"
-        R"(with|without|to|in|from|at|before|after|via|using|about|by|for|on)\b)[a-z][\w'-]{0,39})?)";
+        R"((?:[\w.%+'-]+@[\w.-]*[\w-]|[a-z][\w'-]{0,39}(?:[ \t]+(?!(?:the|an?|any|my|your|our|and|instead|too|now|as|today|later|only|if|when|until|)"
+        R"(with|without|to|in|from|at|before|after|via|using|about|by|for|on)\b)[a-z][\w'-]{0,39})?))";
     static const std::string people = "(" + person + "(?:[ \\t]+and[ \\t]+" + person + ")?)";
     static const std::regex recipient(
         R"(^[ \t]+(?!(?:it|this|that|the|an?|any|my|your|our|with|without|to|in|as|until|before|after|from|unless|via|using)\b))" +
@@ -1064,6 +1073,12 @@ std::optional<json> emailDraftRefusal(const json& args, const std::string& reque
         std::set<std::string> copies;
         std::string subject;
         bool complete = false;
+
+        void addRecipients(const std::string& who) {
+            const auto split = who.find(" and ");
+            copies.insert(who.substr(0, split));
+            if (split != std::string::npos) copies.insert(who.substr(split + 5));
+        }
     };
     const auto deliveryItem = [&](std::string::const_iterator at, bool withholding = false) {
         std::smatch object;
@@ -1100,9 +1115,7 @@ std::optional<json> emailDraftRefusal(const json& args, const std::string& reque
         result.subject = object[1].str();
         if (who.empty()) who = object[2].str();
         if (who.empty()) return result;
-        const auto split = who.find(" and ");
-        result.copies.insert(who.substr(0, split));
-        if (split != std::string::npos) result.copies.insert(who.substr(split + 5));
+        result.addRecipients(who);
         return result;
     };
     struct ItemTerms {
@@ -1171,10 +1184,23 @@ std::optional<json> emailDraftRefusal(const json& args, const std::string& reque
                 requested.words.clear();
                 ++delivery;
             }
-            const auto withheld = deliveryItem((*it)[0].second, /*withholding=*/true);
+            DeliveryItem withheld;
+            if ((*it)[3].matched) {
+                // "Don't copy Bob" withholds the same recipient as "don't
+                // send Bob a copy". Keep it separate from "copy the data".
+                static const std::regex copied(
+                    R"(^[ \t]+(?!(?:the|an?|this|that|it|my|our|your)\b))" +
+                        people + R"((?=\s*(?:[.,;!?]|$)|\s+(?:on|in|to)\b))", std::regex::icase);
+                std::smatch match;
+                if (!std::regex_search((*it)[0].second, words.cend(), match, copied)) continue;
+                withheld.name = "copy";
+                withheld.addRecipients(detail::lowerAscii(match[1].str()));
+            } else {
+                withheld = deliveryItem((*it)[0].second, /*withholding=*/true);
+            }
             // A subject overlap matters for a named copy only when that
             // recipient is actually on this proposal. Check each exclusion.
-            const bool compareSubject = withheld.copies.empty() ||
+            const bool compareSubject = !withheld.copies.empty() &&
                 std::any_of(withheld.copies.begin(), withheld.copies.end(), [&](const auto& excluded) {
                     return excludesProposedCopy(args, excluded);
                 });
@@ -1185,16 +1211,15 @@ std::optional<json> emailDraftRefusal(const json& args, const std::string& reque
                 requested = terms(detail::lowerAscii(std::string(start, (*it)[0].first)), &requestedWords);
             }
             if (compareSubject && !proposed) proposed = terms(proposedSubject(args));
-            // "Send an email to A and B about the launch" identifies the
-            // launch. Only the original delivery can supply this context.
-            // Never discard the recipient or object of a later prohibition.
-            static const std::regex envelope = detail::longTextRegex(
-                R"(^[ \t]+(?:(?:an?|the|my|our|your)[ \t]+)?(?:e-?mail|message))"
-                R"((?:[ \t]+to[ \t]+)" + people + R"()?(?=[ \t]+about[ \t]+))", std::regex::icase);
+            // "Send Sam and Bob an email about X" and "Send an email
+            // to Sam, Bob and Ana about X" describe the same topic. Read
+            // only the current delivery, never a subsequent prohibition.
+            static const std::regex about(
+                R"(^[^;.!?:\r\n]{0,256}?([ \t]+about[ \t]+))", std::regex::icase);
             std::smatch intro;
             auto topic = subject;
-            if (topic < (*it)[0].first && std::regex_search(topic, (*it)[0].first, intro, envelope))
-                topic = intro[0].second;
+            if (topic < (*it)[0].first && std::regex_search(topic, (*it)[0].first, intro, about))
+                topic = intro[1].first;
             const auto& name = withheld.name;
             if (!name.empty()) {
                 // Withholding a copy of the contract does not exclude a recipient
@@ -1224,7 +1249,16 @@ std::optional<json> emailDraftRefusal(const json& args, const std::string& reque
                                               "Remove that recipient before asking for approval."}};
                     }
                 }
-                if (differentItem(name, compareSubject)) continue;
+                // A generated title can repeat a word from a different
+                // item ("Data summary" vs "raw data"). For a restriction
+                // on the item itself require the entire title to match.
+                static const std::regex prefix(R"(^\s*(?:(?:re|fwd?):\s*)?(?:the\s+)?)");
+                static const std::regex suffix(R"(\s*$)");
+                const auto exact = [&] {
+                    const auto title = std::regex_replace(proposedSubject(args), prefix, "");
+                    return std::regex_replace(title, suffix, "") == name;
+                };
+                if (differentItem(name, compareSubject) && (!withheld.copies.empty() || !exact())) continue;
             }
         }
         if (action == "forward_message" || (*it)[2].matched)
@@ -12192,7 +12226,7 @@ DeletionRequest deletionRequest(const std::string& request) {
     DeletionRequest result;
     // Compare only two definite descriptions, such as "the blue button"
     // and "the red button". A personal or compound object is ambiguous.
-    static const std::regex definite(R"(^the\s+)");
+    static const std::regex definite(R"(^(?:about\s+)?the\s+)");
     static const std::regex unclear(
         R"(\b(?:my|your|our|you|saved|stored|memor(?:y|ies)|remember(?:ed)?|known?|and|or|both)\b)");
     std::string savedNoun;
@@ -12254,6 +12288,11 @@ DeletionRequest deletionRequest(const std::string& request) {
     const auto forgotten = position(result.subjects);
     for (size_t i = 0; i < result.edits.size(); ++i) {
         auto& edit = result.edits[i];
+        // In "forget the blue button, delete the red one", the second
+        // description borrows its noun from the first. Require a single
+        // unambiguous antecedent before treating this as a separate edit.
+        if (described.count(i) && edit.size() > 1 && edit.back() == "one" &&
+            !savedNoun.empty() && savedNoun != "one") edit.back() = savedNoun;
         const auto changed = position(edit);
         if (edit.size() > 1 && forgotten.size() == 1 && changed.size() == 1 && changed != forgotten) continue;
         if (forgotten.empty() && changed.empty() && described.count(i) &&
@@ -12304,8 +12343,8 @@ std::optional<std::string> unconfirmedDeletion(const std::string& request, const
     static const std::string lead = R"(^\s*(?:(?:ok(?:ay)?|yes|sure|done|all done)[,:\s-]+)?)";
     static const std::regex done(
         lead + R"((?:(?:(?:I|we)(?:'ve|\s+have)?\s+)?(?:now\s+|successfully\s+)?)" + past +
-        R"(\s+(?:your|the|that|this|it|all|everything)\b)"
-        R"(|(?:it|that|this|your|the)\b[^.!?]{0,72}?\s+(?:(?:has|have)\s+(?:now\s+)?been|was|were|is|are)\s+)"
+        R"(\s+(?:my|your|the|that|this|it|both|all|everything)\b)"
+        R"(|(?:it|that|this|your|the|both)\b[^.!?]{0,72}?\s+(?:(?:has|have)\s+(?:now\s+)?been|was|were|is|are)\s+)"
         R"((?:(?:now|permanently|successfully)\s+)?)" +
         past + R"(\b|(?:it|that|this|your|the)\b[^.!?]{0,72}?\s+(?:is|are)\s+no\s+longer\s+)"
         R"((?:stored|saved|in\s+(?:(?:my|our)\s+)?memory)\b|I\s+no\s+longer\s+have\b[^.!?]{0,60}\bmemory\b))", std::regex::icase);
@@ -12345,8 +12384,13 @@ std::optional<std::string> unconfirmedDeletion(const std::string& request, const
                 R"(\band\s+(?:it|this|that|the\s+other\s+one)(?:\s+(?:too|as\s+well))?)"
                 R"(\s*(?:[.!?,;]|$|\b(?:are|were|have)\b))",
                 std::regex::icase);
-            if (!edit.empty() && scope.subjects.count(edit.back()) &&
-                std::regex_search(text, at == words.end() ? pronoun : direct)) return true;
+            if (!edit.empty() && scope.subjects.count(edit.back())) {
+                // "I deleted both buttons" claims both objects, unlike
+                // "I deleted the red button from both pages".
+                static const std::regex both(lead + R"(both\b|\b)" + past + R"(\s+both\b)", std::regex::icase);
+                if (std::regex_search(text, both) ||
+                    std::regex_search(text, at == words.end() ? pronoun : direct)) return true;
+            }
             if (at != words.end()) words.erase(at, at + edit.size());
         }
         return std::any_of(words.begin(), words.end(), [&](const auto& w) { return scope.subjects.count(w); });
