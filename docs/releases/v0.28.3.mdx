@@ -12,7 +12,7 @@ description: "One agent for every GAIA app, Send feedback, better document readi
 - GAIA reads past the start of long web pages and doesn't repeat an order it already placed.
 - A crash of the local model server no longer costs you the message or the reply so far.
 - Deleting a memory, goal or message can be undone.
-- 17 contributors merged 446 PRs and closed 205 issues since v0.28.2.
+- 17 contributors merged 449 PRs and closed 206 issues since v0.28.2.
 
 ## Breaking Changes
 
@@ -163,7 +163,8 @@ description: "One agent for every GAIA app, Send feedback, better document readi
 - **Telegram says why it couldn't read a photo or document** — and what to do next, instead of answering without having read it. (PRs [#12273](https://github.com/amd/gaia/pull/12273), [#12283](https://github.com/amd/gaia/pull/12283))
 - **The data analysis tool keeps values on separate lines of a CSV cell apart** — `10` and `20` on separate lines used to count as 1020; such a cell is now left out of the total. (PR [#12294](https://github.com/amd/gaia/pull/12294))
 - **The data analysis tool leaves payment IDs out of spending totals** — it also combines separate debit and credit columns. (PR [#12292](https://github.com/amd/gaia/pull/12292))
-- **"Don't save my phone number" keeps that detail out of memory** — so does "never remember …", and "don't save my home phone 555-2222 please" no longer blocks your work phone. (PRs [#12227](https://github.com/amd/gaia/pull/12227), [#12308](https://github.com/amd/gaia/pull/12308))
+- **CSV totals include "Amount Paid" columns and leave out network addresses** — an impossible time in one row no longer moves other rows to the wrong month. (PR [#12321](https://github.com/amd/gaia/pull/12321))
+- **"Don't save my phone number" keeps that detail out of memory** — so does "never remember …", and "don't save my home phone 555-2222 please" no longer blocks your work phone. A declined number is recognized when you write it another way. (PRs [#12227](https://github.com/amd/gaia/pull/12227), [#12308](https://github.com/amd/gaia/pull/12308), [#12321](https://github.com/amd/gaia/pull/12321))
 - **The hardware advisor example reads GPU memory correctly on Windows** — and its guide sets up only what the example needs. (PRs [#12287](https://github.com/amd/gaia/pull/12287), [#12286](https://github.com/amd/gaia/pull/12286))
 
 ## Contributors
@@ -183,12 +184,12 @@ Thanks to the community members who contributed to this release:
 - [@arsalanghogari](https://github.com/arsalanghogari) — `gaia eval tasks` runs on your saved default model, skills checked before the install question, full earlier turns in the terminal app, images read with your chosen model, Python chat settings that are kept, tests on Python 3.13, and fixes for `gaia talk`, Telegram and the hardware advisor example; a first contribution. (PRs [#11928](https://github.com/amd/gaia/pull/11928), [#12001](https://github.com/amd/gaia/pull/12001), [#12064](https://github.com/amd/gaia/pull/12064), [#12216](https://github.com/amd/gaia/pull/12216), [#12230](https://github.com/amd/gaia/pull/12230), [#12231](https://github.com/amd/gaia/pull/12231), [#12233](https://github.com/amd/gaia/pull/12233), [#12267](https://github.com/amd/gaia/pull/12267), [#12273](https://github.com/amd/gaia/pull/12273), [#12275](https://github.com/amd/gaia/pull/12275), [#12286](https://github.com/amd/gaia/pull/12286), [#12287](https://github.com/amd/gaia/pull/12287))
 - [@sujalmallick](https://github.com/sujalmallick) — no duplicate entries for models Lemonade already lists, and accurate messages for refused skills; a first contribution. (PRs [#12257](https://github.com/amd/gaia/pull/12257), [#12258](https://github.com/amd/gaia/pull/12258))
 - [@naslouby-salahe](https://github.com/naslouby-salahe) — which settings apply only to Python agents, in the command-line reference; a first contribution. (PR [#11908](https://github.com/amd/gaia/pull/11908))
-- [@ChinmayShringi](https://github.com/ChinmayShringi) — a corrected file access guide; a first contribution. (PR [#12108](https://github.com/amd/gaia/pull/12108))
+- [@ChinmayShringi](https://github.com/ChinmayShringi) — a corrected file access guide, and what the desktop app downloads on first launch; a first contribution. (PRs [#12108](https://github.com/amd/gaia/pull/12108), [#12323](https://github.com/amd/gaia/pull/12323))
 - [@nabeelbaghoor](https://github.com/nabeelbaghoor) — right totals in data files that mix decimal commas and points. (PR [#12291](https://github.com/amd/gaia/pull/12291))
 - [@yyydddkkk](https://github.com/yyydddkkk) — line breaks inside CSV cells that no longer join amounts or names. (PR [#12294](https://github.com/amd/gaia/pull/12294))
 
 ## Full Changelog
 
-**447 commits** since v0.28.2. The PR links above are the changelog.
+**450 commits** since v0.28.2. The PR links above are the changelog.
 
 Full Changelog: [v0.28.2...v0.28.3](https://github.com/amd/gaia/compare/v0.28.2...v0.28.3)
