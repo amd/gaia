@@ -3503,6 +3503,39 @@ int Agent::resultCharLimit(const std::string& tool, const AgentConfig& cfg) cons
     return cfg.toolResultCharLimit();
 }
 
+void Agent::filterStoredOutputs(const std::function<void(std::vector<Message>&)>& filter) {
+    // Don't duplicate the entire output cache on a large turn. The filter
+    // may read the database, so release the cache lock before each check.
+    std::vector<int> ids;
+    {
+        std::lock_guard<std::mutex> lock(toolOutputsMutex_);
+        for (const auto& entry : toolOutputs_) ids.push_back(entry.first);
+    }
+    for (size_t start = 0; start < ids.size();) {
+        std::vector<Message> pages;
+        std::vector<int> batch;
+        {
+            std::lock_guard<std::mutex> lock(toolOutputsMutex_);
+            size_t bytes = 0;
+            while (start < ids.size() && bytes < 1024 * 1024) {
+                const auto it = toolOutputs_.find(ids[start++]);
+                if (it == toolOutputs_.end()) continue;
+                batch.push_back(it->first);
+                pages.push_back({MessageRole::TOOL, it->second});
+                bytes += it->second.size();
+            }
+        }
+        if (pages.empty()) continue;
+        filter(pages);
+        std::lock_guard<std::mutex> lock(toolOutputsMutex_);
+        for (size_t i = 0; i < batch.size(); ++i) {
+            // Output IDs are never reused. An old stub can no longer be opened.
+            const auto it = toolOutputs_.find(batch[i]);
+            if (it != toolOutputs_.end() && it->second != pages.at(i).content) dropToolOutput(batch[i]);
+        }
+    }
+}
+
 std::set<int> Agent::discardDocumentOutputs(const std::function<bool(const std::string&)>& stale) {
     // Matching a spelling to its target may touch the filesystem. Snapshot
     // only source names under the lock. Output ids are never recycled.
@@ -5754,6 +5787,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
     // Build conversation
     std::vector<Message> messages;
+    size_t turnStart = 0;
+    std::optional<size_t> userOffset;
     detail::VisibleFileReads fileReads;
     detail::CodingProgress coding;
     if (!cfg.stepBudgetNotices || stepsLimit < 16) coding.stop();
@@ -5820,6 +5855,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             }
         }
         messages.push_back(std::move(msg));
+        // Trimming older history moves turnStart. A tool result or a
+        // follow-up note can itself have the user role.
+        auto currentRequest = userOffset;
+        if (currentRequest) *currentRequest += turnStart;
+        filterTurnHistory(messages, &call, currentRequest);
         return repeatedErrorStopped;
     };
 
@@ -5870,9 +5910,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     prepareTurnHistory(messages);
     prepareTurnMessages(turnMessages);
 
-    size_t turnStart = messages.size();
+    turnStart = messages.size();
     // Append caller-supplied user messages verbatim (may contain image parts).
     for (const auto& m : turnMessages) {
+        if (m.role == MessageRole::USER && !m.toolCallId) userOffset = messages.size() - turnStart;
         messages.push_back(m);
     }
 
@@ -7024,6 +7065,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                     R"(Respond with {"thought": "...", "goal": "...", "tool": "...", "tool_args": {...}})";
             }
             messages.push_back(errorMsg);
+            // This note quotes both the original user input and the failing tool.
+            filterTurnHistory(messages);
 
             executionState_ = AgentState::PLANNING;
         }
@@ -8266,6 +8309,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             // Consume one entry per result. Repeated reads can share a stub and output id.
             evictedOriginals.erase(it);
         }
+        filterTurnHistory(messages);
     }
 
     // Store conversation history for session persistence.

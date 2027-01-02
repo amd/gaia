@@ -819,6 +819,13 @@ protected:
     /// Called once after each tool execution finishes and is added to turnToolCalls().
     virtual void onToolCallRecorded(const ToolCallRecord& /*call*/) {}
 
+    /// Recheck text added to the model's working history. A completed call
+    /// identifies a newly appended tool reply. Recovery notes and restored
+    /// results have no new call. Keep positions and call IDs intact.
+    /// currentRequest is the caller's active user input, never a tool or retry note.
+    virtual void filterTurnHistory(std::vector<Message>& /*messages*/, const ToolCallRecord* /*completed*/ = nullptr,
+                                   std::optional<size_t> /*currentRequest*/ = std::nullopt) {}
+
     /// Count `seconds` the running tool spent waiting on a person to answer a prompt.
     void addApprovalWait(double seconds) { toolApprovalWait_ += seconds; }
 
@@ -835,6 +842,9 @@ protected:
     /// Keep text for read_tool_output and return its output_id. The same result of the same call keeps its id.
     int storeToolOutput(const std::string& text, const std::set<std::string>& files = {}, const std::string& callId = "");
     void dropToolOutput(int id);  // toolOutputsMutex_ held
+
+    /// Invalidate cached pages containing text newly withheld from the model.
+    void filterStoredOutputs(const std::function<void(std::vector<Message>&)>& filter);
 
     /// Between turns, invalidate every cached page derived from one of the named sources.
     std::set<int> discardDocumentOutputs(const std::function<bool(const std::string&)>& stale);

@@ -16,6 +16,7 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -26,6 +27,7 @@
 #include "gaia/export.h"
 #include "gaia/skill_overlay.h"
 #include "gaia/tool_registry.h"
+#include "gaia/types.h"
 
 namespace gaia {
 
@@ -104,9 +106,15 @@ public:
     /// false when there is no such memory. Throws std::invalid_argument for a
     /// credential, model tool-call markup, or a memory the user set up under Memory › Profile setup.
     bool update(const std::string& id, const std::string& content);
+    /// Opaque comparisons for tools in this turn, keyed by the exact deletion.
+    /// Cleared at turn end. Never sent to the model or written to the database.
+    struct TurnProvider;
+    using TurnProviders = std::map<std::int64_t, std::shared_ptr<const TurnProvider>>;
+
     /// The memory as it was before it was deleted; nullopt when there is no such memory.
     /// Supply the chat that ran the tool, or leave it empty for a deletion outside a chat.
-    std::optional<MemoryEntry> forget(const std::string& id, const std::string& sessionId = {});
+    std::optional<MemoryEntry> forget(const std::string& id, const std::string& sessionId = {},
+                                      TurnProviders* providers = nullptr, const std::string& request = {});
     /// Erases all of memory as Python's clear_all does: every knowledge row
     /// (sensitive and profile included), tool history and conversations, the
     /// forgotten list, staged skill deltas and synthesis goals; approved
@@ -131,10 +139,24 @@ public:
                      const std::string& error = "", std::optional<int> durationMs = std::nullopt,
                      std::optional<std::int64_t> eraseCount = std::nullopt);
 
+    /// Highest deletion id at the start of a turn, or zero if none.
+    std::int64_t latestForgetId();
+
+    /// Keep forgotten facts out of the model's copy of earlier messages, including tool calls
+    /// and their replies. Does not change the stored chat, message positions or call IDs.
+    // When present, askedAt[i] dates the request that produced history[i], including in a private chat.
+    // Only the current request can retain unrelated instructions from a matching message.
+    // A later tool may see an already-redacted request. Use only names confirmed during this turn.
+    void filterForgottenHistory(const std::string& sessionId, std::vector<Message>& history,
+                                const std::vector<std::string>& askedAt = {}, std::int64_t afterForgetId = 0,
+                                std::optional<size_t> currentRequest = std::nullopt,
+                                const TurnProviders& providers = {});
+
     /// Turns matching every word of `query` (else any word), newest-first
     /// when there is no query; `days` and the ISO bounds narrow by time. Turns that repeat
     /// something the user has since forgotten are left out, unless the user told GAIA again;
-    /// `forgottenHidden` gets how many of the matches read were.
+    /// `forgottenHidden` counts those matches. Ordinary searches also
+    /// leave out turns that repeat a saved private fact.
     std::vector<ConversationTurn> searchConversations(const std::string& query, int days, int limit,
                                                       const std::string& timeFrom = "",
                                                       const std::string& timeTo = "",
@@ -189,7 +211,7 @@ public:
     void registerTools(ToolRegistry& registry, std::function<std::string()> userText = {},
                        std::function<std::string()> material = {},
                        std::function<bool()> writesAllowed = {},
-                       std::function<std::string()> sessionId = {});
+                       std::function<std::string()> sessionId = {}, TurnProviders* providers = nullptr);
 
     /// Whether the user's message asks to keep something ("remember that...", "note this down").
     static bool asksToStore(const std::string& userText);
@@ -232,6 +254,10 @@ public:
     static std::string normalizeDueAt(const std::string& iso);
 
 private:
+    std::vector<ConversationTurn> searchConversationsFor(const std::string& userText, const std::string& query,
+                                                        int days, int limit, const std::string& timeFrom,
+                                                        const std::string& timeTo, size_t* forgottenHidden,
+                                                        size_t& sensitiveWithheld);
     void importOldStore(const std::string& path);
     size_t sensitiveCount(const std::string& category);
     size_t sensitiveCount(const std::string& query, const std::string& category);

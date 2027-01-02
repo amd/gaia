@@ -3891,6 +3891,7 @@ def _dispatch_sidecar_query(
     max_steps: int | None = None,
     turns: list | None = None,
     document_status: list | None = None,
+    asked_at: list[str | None] | None = None,
 ) -> None:
     """Relay one chat turn to *agent_type*'s daemon sidecar (#2109, #4161).
 
@@ -4231,6 +4232,21 @@ def _dispatch_sidecar_query(
                 history_pairs, model_id, query, sse_handler, session_id
             )
         else:
+            if (
+                asked_at
+                and profile.agent_id == FLAGSHIP_AGENT_ID
+                and proxy.capabilities().get("replay_dates") is True
+            ):
+                # Add the local date only on the wire, before fitting may drop
+                # nonconsecutive turns. Never change the stored model messages.
+                relayed_turns = [
+                    (
+                        [{**turn[0], "gaia_asked_at": date}, *turn[1:]]
+                        if turn and turn[0].get("role") == "user"
+                        else turn
+                    )
+                    for turn, date in zip(relayed_turns, asked_at, strict=True)
+                ]
             relayed_turns = _relayed_turns(
                 relayed_turns,
                 model_id,
@@ -6420,7 +6436,8 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
         from gaia.agents.base.history import transcript_turns
 
         history_pairs = _build_history_pairs(relay_messages)
-        relay_turns = transcript_turns(relay_messages)
+        relay_dates: list[str | None] = []
+        relay_turns = transcript_turns(relay_messages, asked_at=relay_dates)
 
         attached = attached_upload_paths(request.message)
         document_ids, listed_uploads = await asyncio.to_thread(
@@ -6652,6 +6669,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                         ),
                         recording=recording,
                         turns=relay_turns,
+                        asked_at=relay_dates,
                     )
                     result_holder["model_messages"] = getattr(
                         sse_handler, "relayed_model_messages", None

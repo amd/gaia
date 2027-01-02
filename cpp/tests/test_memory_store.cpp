@@ -6,6 +6,7 @@
 #include "support/env.h"
 #include <gaia/database.h>
 #include <gaia/approval_text.h>
+#include <gaia/history_summary.h>
 #include <gaia/memory_store.h>
 #include <gaia/secrets.h>
 #include <gaia/tool_registry.h>
@@ -973,7 +974,790 @@ TEST(MemoryStoreTest, APrivateMemoryStaysUnquotedWhenALaterCallDoesNotSayItIsPri
               "Changed: a -> b");
 }
 
+TEST(MemoryStoreTest, ForgetKeepsTheBudgetCalculationOutOfTheNextRequest) {
+    MemoryStore store(":memory:");
+    const auto id = store.remember("My salary is $95,000.");
+    const std::string rent = "30% of $95,000 is $28,500 per year, or $2,375 a month.";
+    std::vector<Message> history{
+        {MessageRole::USER, "How much of my salary should I set aside for rent?"},
+        {MessageRole::ASSISTANT, rent},
+        {MessageRole::USER, "Please forget my salary."},
+        {MessageRole::ASSISTANT, "Done."},
+    };
+    store.filterForgottenHistory("budget", history);
+    EXPECT_EQ(history[1].content, rent);
+    ASSERT_TRUE(store.forget(id, "budget"));
+
+    store.filterForgottenHistory("budget", history);
+    ASSERT_EQ(history.size(), 4u);
+    EXPECT_EQ(history[1].content.find("95,000"), std::string::npos);
+    EXPECT_EQ(history[1].content.find("28,500"), std::string::npos);
+    EXPECT_EQ(history[1].content.find("2,375"), std::string::npos);
+    EXPECT_EQ(history[3].content, "Done.");
+}
+
+TEST(MemoryStoreTest, ANewDeletionOnlyFiltersItsOwnFactsFromTheActiveTurn) {
+    for (const bool sensitive : {false, true}) {
+        SCOPED_TRACE(sensitive);
+        MemoryStore store(":memory:");
+        ASSERT_EQ(store.latestForgetId(), 0);
+        ASSERT_TRUE(store.forget(store.remember("My cat's name is Juniper."), "chat"));
+        const auto before = store.latestForgetId();
+        ASSERT_GT(before, 0);
+        ASSERT_TRUE(store.forget(store.remember("My salary is $95,000.", "fact", "", "", sensitive), "chat"));
+        ASSERT_GT(store.latestForgetId(), before);
+        Message calc{MessageRole::ASSISTANT, ""};
+        calc.toolCalls = {{"salary", "calculate", R"({"input":"30% of $95,000"})"},
+                          {"other", "calculate", R"({"input":"5 plus 2"})"}};
+        calc.reasoning = "The user's salary is $95,000.";
+        Message result{MessageRole::TOOL, "30% of $95,000 is $28,500."};
+        result.toolCallId = "salary";
+        Message other{MessageRole::TOOL, "7"};
+        other.toolCallId = "other";
+        std::vector<Message> active = {
+            {MessageRole::USER, "My cat's name is Juniper."},
+            {MessageRole::ASSISTANT, "Thanks."},
+            {MessageRole::USER, "What is 30% of my salary?"}, calc, result, other};
+        store.filterForgottenHistory("chat", active, {}, before);
+        ASSERT_EQ(active.size(), 6u);
+        EXPECT_EQ(active[0].content, "My cat's name is Juniper.");
+        EXPECT_FALSE(active[3].reasoning);
+        ASSERT_EQ(active[3].toolCalls.size(), 2u);
+        EXPECT_EQ(active[3].toolCalls[0].arguments, "{}");
+        EXPECT_EQ(active[3].toolCalls[1].arguments, R"({"input":"5 plus 2"})");
+        EXPECT_EQ(active[4].toolCallId.value_or(""), "salary");
+        EXPECT_EQ(active[4].content.find("95,000"), std::string::npos);
+        EXPECT_EQ(active[4].content.find("28,500"), std::string::npos);
+        EXPECT_EQ(active[5].toolCallId.value_or(""), "other");
+        EXPECT_EQ(active[5].content, "7");
+    }
+}
+
+TEST(MemoryStoreTest, ToolCalculationsUseTheQuestionThatRequestedThem) {
+    for (const bool sensitive : {false, true}) {
+        SCOPED_TRACE(sensitive);
+        MemoryStore store(":memory:");
+        const auto old = std::chrono::system_clock::now() - std::chrono::minutes(3);
+        const std::string question = "What's roughly 30% of my salary?";
+        const std::string expression = "0.3 times $95,000";
+        store.storeTurn("chat", "user", question, old, old);
+        store.storeTurn("chat", "assistant", "Done.", old, old);
+        ASSERT_TRUE(store.forget(store.remember("My salary is $95,000.", "fact", "", "", sensitive), "chat"));
+        Message call{MessageRole::ASSISTANT, ""};
+        call.toolCalls = {{"calc", "calculate", json{{"input", expression}}.dump()}};
+        Message result{MessageRole::TOOL, expression + " is $28,500."};
+        result.parts = std::vector<ContentPart>{ContentPart::makeText(result.content)};
+        result.toolCallId = "calc";
+        for (const std::string chat : {"chat", "undated"}) {
+            std::vector<Message> history{{MessageRole::USER, question}, call, result, {MessageRole::ASSISTANT, "Done."}};
+            store.filterForgottenHistory(chat, history);
+            ASSERT_EQ(history[1].toolCalls.size(), 1u);
+            EXPECT_EQ(history[1].toolCalls[0].arguments, "{}");
+            EXPECT_EQ(history[1].toolCalls[0].id, "calc");
+            EXPECT_EQ(history[2].toolCallId, result.toolCallId);
+            EXPECT_FALSE(history[2].parts);
+            EXPECT_EQ(history[2].content.find("95,000"), std::string::npos);
+            EXPECT_EQ(history[3].content, "Done.");
+        }
+    }
+}
+
+TEST(MemoryStoreTest, MatchingUserTextPartsKeepTheDateOfACorrection) {
+    MemoryStore store(":memory:");
+    const std::string fact = "My salary is $95,000.";
+    ASSERT_TRUE(store.forget(store.remember(fact), "erase"));
+    const auto later = std::chrono::system_clock::now() + std::chrono::minutes(3);
+    const std::string correction = "My salary is not $95,000, it's $99,000.";
+    store.storeTurn("chat", "user", correction, later, later);
+    for (const bool hasText : {true, false}) {
+        Message m{MessageRole::USER, hasText ? correction : ""};
+        m.parts = std::vector<ContentPart>{ContentPart::makeText(correction)};
+        std::vector<Message> replay{m};
+        store.filterForgottenHistory("chat", replay);
+        ASSERT_TRUE(replay[0].parts);
+        EXPECT_EQ(replay[0].parts->front().text, correction);
+        replay = {m};
+        store.filterForgottenHistory("undated", replay);
+        EXPECT_FALSE(replay[0].parts);
+        m.parts->push_back(ContentPart::makeText(fact));
+        replay = {m};
+        store.filterForgottenHistory("chat", replay);
+        EXPECT_FALSE(replay[0].parts);
+    }
+}
+
+TEST(MemoryStoreTest, OnlyThePrivateAmountTheUserRestatedMayReturn) {
+    for (const std::string fact : {"My salary is $95,000.", "My salary is $95,000 per year.",
+                                   "My salary is $95000 per year.", "I earn $95,000."}) {
+        SCOPED_TRACE(fact);
+        MemoryStore store(":memory:");
+        ASSERT_TRUE(store.forget(store.remember(fact, "fact", "", "", true), "erase"));
+        const auto later = std::chrono::system_clock::now() + std::chrono::minutes(3);
+        const auto subject = fact.find("earn") != std::string::npos ? "You earn " : "Your salary is ";
+        for (const std::string value : {"$95,000.", "$95,000 and €95,000.", "$95,000 and $95,000,000."}) {
+            SCOPED_TRACE(value);
+            const auto reply = subject + value;
+            store.storeTurn("chat", "user", fact, later, later);
+            store.storeTurn("chat", "assistant", reply, later, later);
+            std::vector<Message> replay{{MessageRole::USER, fact}, {MessageRole::ASSISTANT, reply}};
+            store.filterForgottenHistory("chat", replay);
+            EXPECT_EQ(replay[0].content, fact);
+            // Repeated digit groups collapse to the same set in a private
+            // marker. An ungrouped 95000 still distinguishes 95000000.
+            const bool distinct = fact == "My salary is $95000 per year." && value == "$95,000 and $95,000,000.";
+            EXPECT_EQ(replay[1].content == reply, value == "$95,000." || distinct);
+        }
+    }
+}
+
+TEST(MemoryStoreTest, APrivateSalaryStaysOutOfEarlierCalculations) {
+    for (const std::string salary : {"My salary is $95,000.", "The user's salary is $95000."}) {
+        SCOPED_TRACE(salary);
+        MemoryStore store(":memory:");
+        const auto old = std::chrono::system_clock::now() - std::chrono::minutes(3);
+        const auto later = std::chrono::system_clock::now() + std::chrono::minutes(3);
+        const std::string request = "What's roughly 30% of my salary, for rent budgeting?";
+        const std::string reply = "30% of $95,000 is $28,500 per year, about $2,375 per month.";
+        const std::string corrected = "My salary is not $95,000, it's $99,000.";
+        const std::string again = "My salary is $95,000.";
+        const std::string wrong = "Your salary is $95,000.";
+        store.storeTurn("a", "user", request, old, old);
+        store.storeTurn("a", "assistant", reply, old, old);
+        ASSERT_TRUE(store.forget(store.remember(salary, "fact", "", "", true), "a"));
+        store.storeTurn("a", "user", corrected, later, later);
+        store.storeTurn("a", "assistant", wrong, later, later);
+        store.storeTurn("a", "user", again, later, later);
+        store.storeTurn("a", "assistant", wrong, later, later);
+        std::vector<Message> replay{{MessageRole::USER, request}, {MessageRole::ASSISTANT, reply},
+                                    {MessageRole::USER, corrected}, {MessageRole::ASSISTANT, wrong},
+                                    {MessageRole::USER, again}, {MessageRole::ASSISTANT, wrong}};
+        store.filterForgottenHistory("a", replay);
+        EXPECT_EQ(replay[1].content.find("28,500"), std::string::npos);
+        EXPECT_EQ(replay[2].content, corrected);
+        EXPECT_EQ(replay[3].content.find("95,000"), std::string::npos);
+        EXPECT_EQ(replay[4].content, again);
+        EXPECT_EQ(replay[5].content, wrong);
+        EXPECT_TRUE(store.searchConversations("28,500", 0, 10).empty());
+        const std::string other = "A $95,000 grant for a science exhibit.";
+        std::vector<Message> grant{{MessageRole::USER, "Which grant?"}, {MessageRole::ASSISTANT, other}};
+        store.filterForgottenHistory("museum", grant);
+        EXPECT_EQ(grant[1].content, other);
+    }
+}
+
+TEST(MemoryStoreTest, KeepLaterUserWordsWithoutRestoringTheOldAnswer) {
+    for (bool sensitive : {false, true}) {
+        SCOPED_TRACE(sensitive);
+        MemoryStore store(":memory:");
+        const std::string fact = "My salary is $95,000.";
+        const std::string incorrect = "Your salary is $95,000.";
+        ASSERT_TRUE(store.forget(store.remember(fact, "fact", "", "", sensitive), "erase"));
+        const auto later = std::chrono::system_clock::now() + std::chrono::seconds(10);
+        for (const std::string prompt : {"My salary is not $95,000, it's $99,000.",
+                                         "I got an offer with a $95,000 salary, should I take it?",
+                                         "Was my salary $95,000?", "The new contract pays $95,000."}) {
+            SCOPED_TRACE(prompt);
+            store.storeTurn("chat", "user", prompt, later, later);
+            store.storeTurn("chat", "assistant", incorrect, later, later);
+            std::vector<Message> replay{{MessageRole::USER, prompt}, {MessageRole::ASSISTANT, incorrect}};
+            store.filterForgottenHistory("chat", replay);
+            EXPECT_EQ(replay[0].content, prompt);
+            EXPECT_EQ(replay[1].content.find("95,000"), std::string::npos);
+        }
+        EXPECT_EQ(store.count(), 0u);
+    }
+}
+
+TEST(MemoryStoreTest, AFileInheritsTheTimeOfTheRequestThatReadIt) {
+    testsupport::ScopedHome home;
+    const auto db = (fs::path(home.str()) / "file.db").string();
+    MemoryStore store(db);
+    const std::string fact = "My salary is $95,000.";
+    ASSERT_TRUE(store.forget(store.remember(fact), "erase"));
+    Database(db).execute("UPDATE forgotten SET forgotten_at = '2025-02-10T12:00:00.000100+00:00'");
+    const std::string old = "2025-02-10T12:00:00.000099+00:00";
+    const std::string later = "2025-02-10T12:00:00.000101+00:00";
+    Message call{MessageRole::ASSISTANT, ""};
+    call.toolCalls = {{"write", "file_write", json{{"content", fact}}.dump()}};
+    Message result{MessageRole::TOOL, json{{"content", fact}}.dump()};
+    result.toolCallId = "write";
+    result.parts = std::vector<ContentPart>{ContentPart::makeText(fact)};
+    const Message saved{MessageRole::ASSISTANT, "Saved."};
+    for (const std::string prompt : {"My salary is $95,000. Write the budget file.",
+                                     "Was my salary $95,000?", "My salary is $99,000.", "Read the file."}) {
+        SCOPED_TRACE(prompt);
+        std::vector<Message> replay{{MessageRole::USER, fact}, call, result, saved,
+                                    {MessageRole::USER, prompt}, call, result, saved};
+        store.filterForgottenHistory("chat", replay, {old, old, old, old, later, later, later, later});
+        EXPECT_EQ(replay[1].toolCalls.front().arguments, "{}");
+        EXPECT_EQ(replay[2].content.find("95,000"), std::string::npos);
+        EXPECT_FALSE(replay[2].parts);
+        EXPECT_EQ(replay[4].content, prompt);
+        const bool repeated = prompt.find(fact) == 0;
+        EXPECT_EQ(replay[5].toolCalls.front().arguments == call.toolCalls.front().arguments, repeated);
+        EXPECT_EQ(replay[6].content == result.content, repeated);
+        EXPECT_EQ(replay[6].parts.has_value(), repeated);
+        EXPECT_EQ(replay[6].toolCallId, result.toolCallId);
+        // An orphan output, even in this chat, cannot borrow a later date.
+        replay = {result};
+        store.filterForgottenHistory("chat", replay);
+        EXPECT_EQ(replay[0].content.find("95,000"), std::string::npos);
+    }
+}
+
+TEST(MemoryStoreTest, ARepeatedAmountMustMatchTheWholeValue) {
+    MemoryStore store(":memory:");
+    ASSERT_TRUE(store.forget(store.remember("My salary is $95,000."), "budget"));
+    const std::string other = "For a different job, 30% of $80,000 is $24,000 per year.";
+    const std::string larger = "That building is listed for $950,000.";
+    const std::string cents = "Another invoice was $95,000.50.";
+    std::vector<Message> history{
+        {MessageRole::USER, "What is 30% of my salary?"},
+        {MessageRole::ASSISTANT, "For budgeting, 30% of $95000.00 comes to $28,500 a year."},
+        {MessageRole::ASSISTANT, other},
+        {MessageRole::ASSISTANT, larger},
+        {MessageRole::ASSISTANT, cents},
+    };
+    store.filterForgottenHistory("imported", history);
+    ASSERT_EQ(history.size(), 5u);
+    EXPECT_EQ(history[1].content.find("95000"), std::string::npos);
+    EXPECT_EQ(history[2].content, other);
+    EXPECT_EQ(history[3].content, larger);
+    EXPECT_EQ(history[4].content, cents);
+}
+
+TEST(MemoryStoreTest, APercentageCanRevealAForgottenSalaryWithoutRepeatingIt) {
+    const std::string fact = "My salary is $95,000.";
+    for (const bool sensitive : {false, true}) {
+        SCOPED_TRACE(sensitive);
+        const auto check = [&](const std::string& prompt, const std::string& answer, bool hide) {
+            SCOPED_TRACE(prompt);
+            SCOPED_TRACE(answer);
+            MemoryStore store(":memory:");
+            const auto id = store.remember(fact, "fact", "", "", sensitive);
+            const auto now = std::chrono::system_clock::now();
+            const auto earlier = now - std::chrono::minutes(5);
+            const auto later = now + std::chrono::minutes(5);
+            store.storeTurn("budget", "user", prompt, earlier, earlier);
+            store.storeTurn("budget", "assistant", answer, earlier, earlier);
+            ASSERT_TRUE(store.forget(id, "budget"));
+            std::vector<Message> history{{MessageRole::USER, prompt}, {MessageRole::ASSISTANT, answer}};
+            store.filterForgottenHistory("budget", history);
+            ASSERT_EQ(history.size(), 2u);
+            EXPECT_EQ(history[1].content == answer, !hide);
+            if (!hide) return;
+
+            store.storeTurn("budget", "user", fact, later, later);
+            store.storeTurn("budget", "user", prompt, later, later);
+            store.storeTurn("budget", "assistant", answer, later, later);
+            history = {{MessageRole::USER, prompt}, {MessageRole::ASSISTANT, answer},
+                       {MessageRole::USER, fact}, {MessageRole::USER, prompt}, {MessageRole::ASSISTANT, answer}};
+            store.filterForgottenHistory("budget", history);
+            ASSERT_EQ(history.size(), 5u);
+            EXPECT_NE(history[1].content, answer);
+            EXPECT_EQ(history[4].content, answer);
+        };
+        const std::string ask = "What's roughly 30% of my salary, for rent budgeting?";
+        check(ask, "Roughly 30% of your salary is $28,500.", true);
+        check(ask, "$28,500.", true);
+        check(ask, "It's $28,500.", true);
+        check(ask, "That’s about $28,500.", true);
+        check(ask, "If you’re budgeting for rent, 30% of your salary is $28,500.", true);
+        check(ask, "If you earn enough to qualify, 30% of your salary is $28,500.", true);
+        check(ask, "If you make $100,000, 30% of your salary is $30,000.", false);
+        check(ask, "If you earned $100,000, 30% of your salary would be $30,000.", false);
+        check("How much is 30 percent of my salary?", "It comes to $28,500.", true);
+        check("What's my rent allowance?", "A 30% share of your salary would be $28,500.", true);
+        check("Calculate 1% of my salary.", "$950.", true);
+        check("What is 30% of my salary divided by twelve?", "That is $2,375 a month.", true);
+        check("What is 30% of my cousin's salary?", "Their share is $28,500.", false);
+        check("What is 30% of the art grant?", "That is $28,500.", false);
+        check("Is my salary high enough for the museum levy?", "The levy is $28,500.", false);
+        check("My salary is $110,000. How much is 30% of my salary?", "30% of your salary is $33,000.", false);
+        check(ask, "Please confirm your salary. A $100,000 example works out to $30,000.", false);
+        check("My rent is $2,000. What's 30% of my salary?", "$28,500.", true);
+        check(ask, "$28,500. For example, you could divide that by twelve.", true);
+        check(ask, "30% of your salary is $28,500. Consider renting instead of buying.", true);
+        check(ask, "I don't know your salary. The rent is $2,000.", false);
+        check(ask, "For example, 30% of your salary would be $30,000 if you earned $100,000.", false);
+        check("My rent is $2,000. My salary is $110,000. What's 30% of my salary?", "$33,000.", false);
+        check(ask, "I don't have your salary.", false);
+    }
+}
+
+TEST(MemoryStoreTest, AnUnrelatedGrantCanHaveTheSameAmountAsAForgottenSalary) {
+    MemoryStore store(":memory:");
+    ASSERT_TRUE(store.forget(store.remember("My salary is $95,000."), "budget"));
+    const std::string grant = "The museum grant was $95000.";
+    const std::string share = "30% of $95,000 is $28,500 for the museum exhibits.";
+    std::vector<Message> history{{MessageRole::USER, grant}, {MessageRole::ASSISTANT, share}};
+    store.filterForgottenHistory("museum", history);
+    ASSERT_EQ(history.size(), 2u);
+    EXPECT_EQ(history[0].content, grant);
+    EXPECT_EQ(history[1].content, share);
+}
+
+TEST(MemoryStoreTest, OnlyTheSameSalaryRestoresLaterRepliesAndNeverTheEarlierOne) {
+    MemoryStore store(":memory:");
+    const auto id = store.remember("My salary is $95,000.");
+    const auto now = std::chrono::system_clock::now();
+    const auto before = now - std::chrono::minutes(5);
+    const auto after = now + std::chrono::minutes(5);
+    const std::string question = "What is 30% of my salary?";
+    const std::string answer = "30% of $95,000 is $28,500 per year.";
+    std::vector<Message> history;
+    const auto say = [&](const std::string& prompt, auto time) {
+        store.storeTurn("a", "user", prompt, time, time);
+        store.storeTurn("a", "assistant", answer, time, time);
+        history.push_back({MessageRole::USER, prompt});
+        history.push_back({MessageRole::ASSISTANT, answer});
+    };
+    say(question, before);
+    ASSERT_TRUE(store.forget(id, "a"));
+    say("My salary is $95,000.50.", after);
+    say("My salary changed. The museum received $95000.", after);
+    say("My salary is not $95000.", after);
+    say("My coworker's salary is $95000.", after);
+    say("My salary changed and the museum received $95000.", after);
+    say("My salary is $95000.", after);
+    store.filterForgottenHistory("a", history);
+    ASSERT_EQ(history.size(), 14u);
+    for (size_t i = 1; i < 12; i += 2) EXPECT_EQ(history[i].content.find("95,000"), std::string::npos);
+    EXPECT_EQ(history[12].content, "My salary is $95000.");
+    EXPECT_EQ(history[13].content, answer);
+}
+
+TEST(MemoryStoreTest, GivingTheSameAmountAgainCanIncludeARequestOrTimePeriod) {
+    const std::string answer = "Your salary is $95,000.";
+    for (const std::string prompt : {"Please remember that my salary is $95,000.",
+                                     "My salary is $95,000, help me plan a budget.",
+                                     "My salary is $95,000, can you help me plan a budget?",
+                                     "My salary is $95000, please estimate my rent.",
+                                     "My salary is $95,000 a year.",
+                                     "Actually, my salary is $95,000.",
+                                     "My salary is now $95000.",
+                                     "My salary is $95,000 per year."}) {
+        SCOPED_TRACE(prompt);
+        MemoryStore store(":memory:");
+        ASSERT_TRUE(store.forget(store.remember("My salary is $95,000."), "a"));
+        const auto after = std::chrono::system_clock::now() + std::chrono::minutes(5);
+        store.storeTurn("a", "user", prompt, after, after);
+        store.storeTurn("a", "assistant", answer, after, after);
+        std::vector<Message> history{{MessageRole::USER, prompt}, {MessageRole::ASSISTANT, answer}};
+        store.filterForgottenHistory("a", history);
+        ASSERT_EQ(history.size(), 2u);
+        EXPECT_EQ(history[0].content, prompt);
+        EXPECT_EQ(history[1].content, answer);
+    }
+}
+
+TEST(MemoryStoreTest, ARepeatedAmountBelongsToItsOwnClauseAndOnlyRestoresNewReplies) {
+    const auto replay = [](bool sensitive, const std::string& saved, const std::string& prompt, bool restated,
+                           const std::string& question, const std::string& answer) {
+        SCOPED_TRACE(sensitive);
+        SCOPED_TRACE(saved);
+        SCOPED_TRACE(prompt);
+        MemoryStore store(":memory:");
+        const auto now = std::chrono::system_clock::now();
+        const auto before = now - std::chrono::minutes(5);
+        const auto after = now + std::chrono::minutes(5);
+        const auto id = store.remember(saved, "fact", "", "", sensitive);
+        store.storeTurn("a", "user", question, before, before);
+        store.storeTurn("a", "assistant", answer, before, before);
+        ASSERT_TRUE(store.forget(id, "a"));
+        store.storeTurn("a", "user", prompt, after, after);
+        store.storeTurn("a", "assistant", answer, after, after);
+        std::vector<Message> history{{MessageRole::USER, question}, {MessageRole::ASSISTANT, answer},
+                                     {MessageRole::USER, prompt}, {MessageRole::ASSISTANT, answer}};
+        store.filterForgottenHistory("a", history);
+        ASSERT_EQ(history.size(), 4u);
+        EXPECT_EQ(history[1].content.find("95,000"), std::string::npos);
+        EXPECT_EQ(history[1].content.find("2,000"), std::string::npos);
+        if (restated) {
+            EXPECT_EQ(history[2].content, prompt);
+            EXPECT_EQ(history[3].content, answer);
+        } else {
+            EXPECT_EQ(history[3].content.find("95,000"), std::string::npos);
+            EXPECT_EQ(history[3].content.find("2,000"), std::string::npos);
+        }
+    };
+    const auto check = [&](const std::string& saved, const std::string& prompt, bool restated,
+                          const std::string& question = "What is my salary?",
+                          const std::string& answer = "Your salary is $95,000.") {
+        replay(false, saved, prompt, restated, question, answer);
+        replay(true, saved, prompt, restated, question, answer);
+    };
+
+    const std::string rent = "My rent is $2,000 a month.";
+    for (const auto* prompt : {"My rent is $2,000.", "My rent is $2,000 per month.", "My rent is $2,000 monthly."})
+        check(rent, prompt, true, "What is my rent?", "Your rent is $2,000.");
+    check(rent, "My rent is $2,000 a year.", false, "What is my rent?", "Your rent is $2,000.");
+    check(rent, "My friend's rent is $2,000 monthly.", false, "What is my rent?", "Your rent is $2,000.");
+    const std::string salary = "My salary is $95,000 per year.";
+    for (const auto* prompt : {"My salary is $95,000 per year, help me plan a budget.", "My salary is $95,000 a year.",
+                               "My salary is now $95,000 annually.", "My salary is $95,000."})
+        check(salary, prompt, true);
+    for (const auto* prompt : {"My salary is $95,000 monthly.", "My salary is $95,000 a month, help me plan a budget.",
+                               "My salary is not $95,000.", "My salary is $95,000 per year?"})
+        check(salary, prompt, false);
+    check("User earns $95,000.", "I earn $95,000.", true, "What do I earn?", "You earn $95,000.");
+    check("The user earns $95,000 annually.", "I earn $95,000 a year.", true, "What do I earn?", "You earn $95,000.");
+    check("User earns $95,000.", "My brother earns $95,000.", false, "What do I earn?", "You earn $95,000.");
+    check("User earns $95,000.", "I earn $95,000. I earn $96,000.", false, "What do I earn?", "You earn $95,000.");
+    check("My salary is $95,000 after tax.", "My salary is $95,000.", false);
+    check(salary, "My salary is $95,000. That isn’t my salary.", false);
+    check(salary, "My salary is $95,000. That’s not my salary.", false);
+    check(salary, "My salary is $95,000. That isn't my salary anymore.", false);
+    check(salary, "My salary is $95,000. That isn't my salary, it's $99,000.", false);
+    check(salary, "My salary is $95,000. That isn't my salary, can you recalculate?", false);
+    check(salary, "My salary is $95,000. That isn't my salary?", true);
+    check(salary, "My salary is $95,000. That is not my salary now.", false);
+    check(salary, "My salary is $95,000. That isn't my salary any more.", false);
+    check(salary, "My salary is $95,000. This isn't my salary any longer, I earn more.", false);
+    check(salary, "My salary is $95,000. That wasn't my salary after all.", false);
+    check(salary, "My salary is $95,000. It isn't my salary per year now.", false);
+    check(salary, "My salary is $95,000. That isn't my salary a month now.", true);
+    check(salary, "My salary is $95,000. That isn't my brother's salary, it's $99,000.", true);
+    check(salary, "My salary is $95,000. That isn't my base salary now.", true);
+    check(salary, "My salary is $95,000. That's not my salary target, it's my current pay.", true);
+    check(salary, "My salary is $95,000. That isn't my salary per year.", false);
+    check(salary, "My salary is $95,000. That isn't my salary annually.", false);
+    check(salary, "My salary is $95,000. That isn't my salary a month.", true);
+    check(salary, "My salary is $95,000. That isn't my brother's salary per year.", true);
+    check(salary, "My salary is $95,000. That isn't my rent.", true);
+    check(salary, "My salary is $95,000. That isn’t my brother’s salary.", true);
+    check(salary, "My salary is $95,000. That isn't my coworker's salary.", true);
+    check(salary, "My salary is $95,000. That's not my base salary.", true);
+    for (const auto* prompt : {"I earn $95,000. Actually, I don’t earn $95,000.",
+                               "I earn $95,000. I do not earn $95,000.", "I earn $95,000. I no longer earn $95,000.",
+                               "I earn $95,000. I now earn $96,000.", "I earn $95,000. I don't earn that much."})
+        check("User earns $95,000.", prompt, false, "What do I earn?", "You earn $95,000.");
+    for (const auto* prompt : {"I earn $95,000. I don't earn $96,000.", "I earn $95,000. My brother earns $96,000.",
+                               "I now earn $95,000.", "I currently earn $95,000."})
+        check("User earns $95,000.", prompt, true, "What do I earn?", "You earn $95,000.");
+
+    check("The user's salary is $95,000.", "Hello, my salary is $95000.", true);
+    check("User’s salary is $95,000.", "So, my salary is $95,000.", true);
+    check("My salary is $95,000 per year.", "My salary is $95,000 per year. My salary is $95,000 annually.",
+          true, "What is my salary per year?", "Your salary is $95,000 per year.");
+    check("My salary is $95,000 per month.", "My salary is $95,000 per month. My salary is $95,000 per year.",
+          false, "What is my salary per month?", "Your salary is $95,000 per month.");
+    for (const auto* prompt : {"My salary is $95,000.",
+                               "Hi, my salary is $95,000.",
+                               "My salary is $95,000 and my rent is $2,000.",
+                               "My salary is $95,000 and my rent is $2,000, help me budget.",
+                               "My salary is $95,000 and my rent is $2,000, can you make me a budget?",
+                               "My salary is $95,000. Is $95,000 a good salary?",
+                               "My salary is $95,000. Can I afford a $400,000 house on my salary?",
+                               "My salary is $95,000. My salary is enough for a $400,000 house.",
+                               "My salary is $95,000. I want to raise my salary to $110,000.",
+                               "My salary is $95,000. My colleague's salary is $99,000.",
+                               "My salary is $95,000. My salary is $10,000 more than my colleague's.",
+                               "My salary is $95,000. I do not want to spend my salary on a $35,000 car.",
+                               "My salary is $95,000. What if my salary was $105,000?",
+                               "My salary is $95,000. My salary is $99,000?",
+                               "My salary is $95,000. My salary is not $99,000.",
+                               "My salary is $95,000. My salary isn't $99,000.",
+                               "My salary is $95,000. My salary isn’t $99,000.",
+                               "My salary is $95,000 and I want to buy a house.",
+                               "My salary is $95,000 and I need to make a budget.",
+                               "My salary is $95,000. My rent is $2,000.",
+                               "My salary is $95,000. Correction: $95000.00.",
+                               "My rent is $2,000 and my salary is $95,000.",
+                               "Hello, my salary is now $95000 per year, and my rent is $2,000 a month."}) {
+        check("User's salary is $95,000", prompt, true);
+        check("My salary is $95,000.", prompt, true);
+    }
+    for (const auto* prompt : {"Hi, my salary is not $95,000.",
+                               "Hello, my coworker's salary is $95,000.",
+                               "My salary is $2,000 and my rent is $95,000.",
+                               "My rent is $95,000 and my salary is $2,000.",
+                               "My salary is $95,000 and my salary is actually $97,000.",
+                               "My salary is $95,000 and my salary is $97,000.",
+                               "My salary is $95,000 and my rent is $2,000?",
+                               "If my salary is $95,000 and my rent is $2,000, can I afford it?",
+                               "My salary is $95,000 and I want to know if that's right.",
+                               "My salary is $95,000 and I want to take that back.",
+                               "My salary is $95,000 and I want to immediately retract that.",
+                               "My salary is $95,000 and I want to buy a house. I take that back.",
+                               "My salary is $95,000 and my rent is $2,000. Actually, my salary is $99,000.",
+                               "My salary is $95,000. My salary is $99,000, sorry.",
+                               "My salary is $95,000. Correction: my salary is $99,000.",
+                               "My salary is $95,000. My salary is $99,000, can you help me budget?",
+                               "My salary is $95,000. My salary is now $86,000.",
+                               "My salary is $95,000. My salary is $86,000, compare it with $95,000.",
+                               "My salary is $95,000. My salary is not $95,000.",
+                               "My salary is $95,000. My salary isn't $95,000.",
+                               "My salary is $95,000. My salary isn’t $95,000.",
+                               "My salary is $95,000. That isn't my salary.",
+                               "My salary is $95,000. My salary is no longer $95,000.",
+                               "My salary is $95,000. No, my salary is $99,000.",
+                               "My salary is $95,000. My rent is $2,000 and my salary is $99,000.",
+                               "My salary is $95,000. My salary is $99,000 and my rent is $2,000.",
+                               "My salary is $95,000. I got that wrong, it is $99,000.",
+                               "My salary is $95,000. Disregard that amount.",
+                               "My salary is $95,000. That is not my salary.",
+                               "My salary is $95,000. That was an example, not my actual salary.",
+                               "My salary is $95,000. Please forget my salary.",
+                               "My salary is $95,000 and my salary is $99,000, help me budget.",
+                               "My salary is $95,000 and my rent is $2,000, is that accurate?",
+                               "My salary is $95,000. I meant $99,000.",
+                               "Hello, my salary is $95,000. Correction: $99,000.",
+                               "My salary is $95,000. Correction: $95,000 is not my salary.",
+                               "My salary is $95,000. Correction: $95,000?",
+                               "My salary is $95,000. Actually, $99,000.",
+                               "My salary is $95,000 and I meant $97,000.",
+                               "My salary is $95,000 and I want to pretend this is real."}) {
+        check("User's salary is $95,000", prompt, false);
+    }
+}
+
+TEST(MemoryStoreTest, MentioningAnAmountInACorrectionDoesNotRestoreIt) {
+    const std::string answer = "Your salary is $95,000.";
+    for (const std::string prompt : {"My salary is $95,000, not really.",
+                                     "My salary is $95,000?",
+                                     "My salary is $95,000, let's pretend.",
+                                     "My salary is $95,000, let's say for this example.",
+                                     "My salary is $95,000, can you confirm that?",
+                                     "My salary is $95,000, actually $97,000.",
+                                     "My salary is $95,000 less than my coworker's.",
+                                     "Actually, my salary is not $95,000.",
+                                     "My coworker's salary is now $95000."}) {
+        SCOPED_TRACE(prompt);
+        MemoryStore store(":memory:");
+        ASSERT_TRUE(store.forget(store.remember("My salary is $95,000."), "a"));
+        const auto after = std::chrono::system_clock::now() + std::chrono::minutes(5);
+        store.storeTurn("a", "user", prompt, after, after);
+        store.storeTurn("a", "assistant", answer, after, after);
+        std::vector<Message> history{{MessageRole::USER, prompt}, {MessageRole::ASSISTANT, answer}};
+        store.filterForgottenHistory("a", history);
+        ASSERT_EQ(history.size(), 2u);
+        EXPECT_EQ(history[1].content.find("95,000"), std::string::npos);
+    }
+}
+
 // forget says which memory went, so the Agent UI can name it; a private one's text never leaves the store.
+TEST(MemoryStoreTest, ForgetFiltersTheModelsReplayIncludingArgumentsResultsPartsAndReasoning) {
+    MemoryStore store(":memory:");
+    const std::string fact = "My therapist is Dr. Okafor at Wellpath Counseling";
+    const auto id = store.remember(fact);
+    const std::string other = "My dentist is Dr. Brennan at Smile Dental";
+    store.remember(other);
+    Message request{MessageRole::USER, "Please remember these separately.\n" + other + "\n" + fact};
+    Message call{MessageRole::ASSISTANT, ""};
+    call.toolCalls = {{"store", "remember", json{{"fact", fact}}.dump()},
+                      {"keep", "remember", json{{"fact", other}}.dump()}};
+    Message result{MessageRole::TOOL, R"({"deleted":"My th\u0065rapist is Dr. Ok\u0061for at W\u0065llpath"})"};
+    result.toolCallId = "store";
+    Message kept{MessageRole::TOOL, other};
+    kept.toolCallId = "keep";
+    Message answer{MessageRole::ASSISTANT, "Done."};
+    answer.reasoning = fact;
+    Message multipart{MessageRole::USER, ""};
+    multipart.parts = std::vector<ContentPart>{ContentPart::makeText("Earlier note:"), ContentPart::makeText(fact)};
+    std::vector<Message> messages{request, call, result, kept, answer, multipart};
+    store.filterForgottenHistory("chat", messages);
+    ASSERT_EQ(messages.front().content, request.content);
+    ASSERT_TRUE(store.forget(id, "chat"));
+
+    store.filterForgottenHistory("chat", messages);
+    ASSERT_EQ(messages.size(), 6u);
+    for (const auto& m : messages) {
+        const auto sent = m.toJson().dump();
+        EXPECT_EQ(sent.find("Okafor"), std::string::npos);
+        EXPECT_EQ(sent.find("Wellpath"), std::string::npos);
+    }
+    ASSERT_EQ(messages[1].toolCalls.size(), 2u);
+    ASSERT_TRUE(messages[2].toolCallId);
+    EXPECT_EQ(messages[1].toolCalls[0].id, *messages[2].toolCallId);
+    EXPECT_EQ(messages[1].toolCalls[0].arguments, "{}");
+    EXPECT_EQ(messages[2].content.find("deleted"), std::string::npos);
+    EXPECT_EQ(messages[1].toolCalls[1].arguments, call.toolCalls[1].arguments);
+    EXPECT_EQ(messages[3].content, other);
+    EXPECT_EQ(messages[4].content, "Done.");
+    EXPECT_FALSE(messages[4].reasoning);
+    EXPECT_FALSE(messages[5].parts);
+    EXPECT_EQ(store.count(), 1u);
+}
+
+TEST(MemoryStoreTest, AShortAnswerBesideTheFactIsFilteredEvenWhenItContainsAToolCall) {
+    MemoryStore store(":memory:");
+    const std::string fact = "My marker is marigold";
+    ASSERT_TRUE(store.forget(store.remember(fact), "chat"));
+    Message reply{MessageRole::ASSISTANT, "Saved: marigold."};
+    reply.toolCalls = {{"c1", "remember", json{{"fact", fact}}.dump()}};
+    Message result{MessageRole::TOOL, "Saved."};
+    result.toolCallId = "c1";
+    std::vector<Message> replay{{MessageRole::USER, fact}, reply, result};
+    store.filterForgottenHistory("chat", replay);
+    ASSERT_EQ(replay.size(), 3u);
+    EXPECT_EQ(replay[1].toJson().dump().find("marigold"), std::string::npos);
+    ASSERT_EQ(replay[1].toolCalls.size(), 1u);
+    EXPECT_EQ(replay[1].toolCalls.front().id, "c1");
+    ASSERT_TRUE(replay[2].toolCallId);
+    EXPECT_EQ(*replay[2].toolCallId, "c1");
+    EXPECT_EQ(replay[2].content, result.content);
+
+    reply.content = "I'll save that.";
+    replay = {{MessageRole::USER, fact}, reply, result, {MessageRole::ASSISTANT, "Saved: marigold."}};
+    store.filterForgottenHistory("imported", replay);
+    ASSERT_EQ(replay.size(), 4u);
+    EXPECT_EQ(replay[1].content, reply.content);
+    EXPECT_EQ(replay[1].toJson().dump().find("marigold"), std::string::npos);
+    EXPECT_EQ(replay[3].content.find("marigold"), std::string::npos);
+}
+
+TEST(MemoryStoreTest, ReplayCanUseARepeatedFactOnlyWhereItWasToldAgain) {
+    MemoryStore store(":memory:");
+    const std::string fact = "My marker is marigold";
+    const auto before = std::chrono::system_clock::now() - std::chrono::minutes(5);
+    const auto id = store.remember(fact, "fact", "", "", true);
+    store.storeTurn("a", "user", fact, before, before);
+    store.storeTurn("a", "assistant", "Saved: marigold.", before, before);
+    ASSERT_TRUE(store.forget(id, "a"));
+    const auto later = std::chrono::system_clock::now() + std::chrono::minutes(5);
+    store.storeTurn("a", "user", fact, later, later);
+    store.storeTurn("a", "assistant", "Thanks.", later, later);
+    store.storeTurn("b", "assistant", "Unrelated.", later, later);
+    const std::vector<Message> original{{MessageRole::USER, fact}, {MessageRole::ASSISTANT, "Saved: marigold."},
+                                        {MessageRole::USER, fact}, {MessageRole::ASSISTANT, "Thanks."}};
+    auto replay = original;
+    const std::string note = "\n\n[GAIA Memory Context]\nTimer started\n[End GAIA Memory Context]";
+    replay[0].content += note;
+    replay[2].content += note;
+    store.filterForgottenHistory("a", replay);
+    ASSERT_EQ(replay.size(), original.size());
+    EXPECT_EQ(replay[0].content.find("marigold"), std::string::npos);
+    EXPECT_EQ(replay[1].content.find("marigold"), std::string::npos);
+    EXPECT_EQ(replay[2].content, fact + note);
+    EXPECT_EQ(replay[3].content, "Thanks.");
+
+    std::vector<Message> framed{
+        {MessageRole::USER, "What's the weather?\n\n[GAIA Memory Context]\n" + fact + "\n[End GAIA Memory Context]"}};
+    store.filterForgottenHistory("a", framed);
+    EXPECT_EQ(framed.front().content, "What's the weather?");
+
+    replay = original;
+    store.filterForgottenHistory("imported", replay);
+    EXPECT_EQ(replay[0].content.find("marigold"), std::string::npos);
+    EXPECT_EQ(replay[1].content.find("marigold"), std::string::npos);
+    EXPECT_EQ(replay[2].content.find("marigold"), std::string::npos);
+    EXPECT_EQ(replay[3].content, "Thanks.");
+
+    // A structured reply still dates the preceding user message. A
+    // different answer or an arbitrary object must not supply that date.
+    for (const auto& reply : {json{{"answer", "Thanks."}}, json{{"thought", "done"}, {"answer", "Thanks."}}}) {
+        replay = original;
+        replay.back().content = reply.dump();
+        store.filterForgottenHistory("a", replay);
+        EXPECT_EQ(replay[0].content.find("marigold"), std::string::npos);
+        EXPECT_EQ(replay[2].content, fact);
+        EXPECT_EQ(replay.back().content, reply.dump());
+    }
+    for (const auto& reply : {R"({"answer":"No."})", R"({"answer":"Thanks.","tool":"search"})",
+                              R"({"answer":"Thanks.","thought":42})", R"({"answer":)"}) {
+        replay = original;
+        replay.back().content = reply;
+        store.filterForgottenHistory("a", replay);
+        EXPECT_EQ(replay[2].content.find("marigold"), std::string::npos) << reply;
+    }
+    // Matching the visible answer cannot excuse a different forgotten
+    // fact in the rest of the reply.
+    const std::string other = "My favourite tea is Zorbelline";
+    ASSERT_TRUE(store.forget(store.remember(other), "b"));
+    replay = original;
+    replay.back().content = json{{"answer", "Thanks."}, {"thought", other}}.dump();
+    store.filterForgottenHistory("a", replay);
+    EXPECT_EQ(replay.back().content.find("Zorbelline"), std::string::npos);
+
+    // A partial match on "tea" can cache the next plain reply before
+    // the raw response is examined. Its thought must still be checked.
+    const std::string tea = "Let's discuss tea.";
+    store.storeTurn("c", "user", tea, later, later);
+    store.storeTurn("c", "assistant", "Thanks.", later, later);
+    replay = {{MessageRole::USER, tea},
+              {MessageRole::ASSISTANT, json{{"answer", "Thanks."}, {"thought", other}}.dump()}};
+    store.filterForgottenHistory("c", replay);
+    EXPECT_EQ(replay.back().content.find("Zorbelline"), std::string::npos);
+}
+
+TEST(MemoryStoreTest, AStructuredReplyIsCheckedTogetherInItsOriginalOrder) {
+    MemoryStore store(":memory:");
+    const std::string fact = "My marker is marigold";
+    ASSERT_TRUE(store.forget(store.remember(fact), "a"));
+    const auto later = std::chrono::system_clock::now() + std::chrono::minutes(5);
+    const std::string question = "What do you remember?";
+    store.storeTurn("c", "user", question, later, later);
+    store.storeTurn("c", "assistant", "Marigold.", later, later);
+    const auto split = json{{"answer", "Marigold."}, {"thought", "The user's marker"}}.dump();
+    std::vector<Message> replay{{MessageRole::USER, question}, {MessageRole::ASSISTANT, split}};
+    store.filterForgottenHistory("c", replay);
+    EXPECT_EQ(replay.back().content.find("Marigold"), std::string::npos);
+
+    // When both rows have the same time, the reply follows the user.
+    const std::string answer = "Your marker is marigold.";
+    store.storeTurn("d", "user", fact, later, later);
+    store.storeTurn("d", "assistant", answer, later, later);
+    const auto raw = json{{"answer", answer}, {"thought", "done"}}.dump();
+    replay = {{MessageRole::USER, fact}, {MessageRole::ASSISTANT, raw}};
+    store.filterForgottenHistory("d", replay);
+    EXPECT_EQ(replay.front().content, fact);
+    EXPECT_EQ(replay.back().content, raw);
+}
+
+TEST(MemoryStoreTest, OnlyADatedStatementCanRestoreAForgottenFactWithinPrivateReplay) {
+    testsupport::ScopedHome home;
+    const auto db = (fs::path(home.str()) / "replay.db").string();
+    MemoryStore store(db);
+    const std::string fact = "My marker is marigold";
+    ASSERT_TRUE(store.forget(store.remember(fact, "fact", "", "", true), "seed"));
+    Database(db).execute("UPDATE forgotten SET forgotten_at = '2025-02-10T12:00:00.000100+00:00'");
+    const std::string old = "2025-02-10T12:00:00.000100+00:00";
+    const std::string later = "2025-02-10T12:00:00.000101+00:00";
+    const std::vector<Message> history{
+        {MessageRole::USER, fact}, {MessageRole::ASSISTANT, "Saved: marigold."},
+        {MessageRole::USER, fact}, {MessageRole::ASSISTANT, "Your marker is marigold."},
+        {MessageRole::USER, "Plan a trip."}, {MessageRole::ASSISTANT, "(The user stopped this reply.)"}};
+    auto replay = history;
+    store.filterForgottenHistory("private", replay, {old, old, later, later, later, later});
+    EXPECT_EQ(replay[0].content.find("marigold"), std::string::npos);
+    EXPECT_EQ(replay[1].content.find("marigold"), std::string::npos);
+    for (size_t i = 2; i < replay.size(); ++i) EXPECT_EQ(replay[i].content, history[i].content);
+    // Neither tool protocol carries a new statement from the user, even
+    // when the tool returned text in the first person after the deletion.
+    for (bool native : {false, true}) {
+        SCOPED_TRACE(native);
+        Message tool{native ? MessageRole::TOOL : MessageRole::USER,
+                     native ? fact : "[Result from file_read]: " + fact};
+        if (native) tool.toolCallId = "r1";
+        replay = {{MessageRole::USER, "Read my notes."}, tool, {MessageRole::ASSISTANT, "Your marker is marigold."}};
+        store.filterForgottenHistory("private", replay, {later, later, later});
+        EXPECT_EQ(replay[0].content, "Read my notes.");
+        EXPECT_EQ(replay[1].content.find("marigold"), std::string::npos);
+        EXPECT_EQ(replay[2].content.find("marigold"), std::string::npos);
+    }
+    // A later check has no knowledge of what was said in the private chat.
+    for (const std::string stamp : {"", "missing", "2025-02-11T12:00:00", "2025-02-11T12:00:00Zunknown"}) {
+        SCOPED_TRACE(stamp);
+        replay = history;
+        store.filterForgottenHistory("imported", replay, {old, old, stamp, stamp, later, later});
+        EXPECT_EQ(replay[2].content.find("marigold"), std::string::npos);
+        EXPECT_EQ(replay[3].content.find("marigold"), std::string::npos);
+    }
+    for (const auto& line : {"Was my marker marigold?", "My marker is marigold. Forget it."}) {
+        SCOPED_TRACE(line);
+        replay = history;
+        replay[2].content = line;
+        store.filterForgottenHistory("private", replay, {old, old, later, later, later, later});
+        EXPECT_EQ(replay[3].content.find("marigold"), std::string::npos);
+    }
+    EXPECT_EQ(store.count(), 0u);
+    Database raw(db);
+    auto rows = raw.prepare("SELECT COUNT(*) FROM conversations");
+    ASSERT_TRUE(rows.step());
+    EXPECT_EQ(rows.columnInt(0), 0);
+}
+
 TEST(MemoryStoreTest, ForgetResultNamesTheMemoryUnlessPrivate) {
     MemoryStore m(":memory:");
     ToolRegistry reg;
@@ -2431,6 +3215,137 @@ TEST(MemoryStoreTest, PastChatsAreSearchedByEveryWordThenAnyWord) {
     EXPECT_EQ(reg.executeTool("search_past_conversations", json::object())["status"], "error");
 }
 
+TEST(MemoryStoreTest, OrdinaryHistorySearchWithholdsPrivateTurnsBeforeTheLimit) {
+    MemoryStore m(":memory:");
+    ToolRegistry reg;
+    std::string said = "Search earlier chats about the festival.";
+    m.registerTools(reg, [&] { return said; });
+    const char* tool = "search_past_conversations";
+    m.storeTurn("other", "assistant", "The festival sold 73184 tickets.");
+    m.storeTurn("chat", "user", "Remember privately: My festival mascot is ember-toucan-73.");
+    m.storeTurn("chat", "assistant", "Your festival mascot is ember-toucan-73.");
+    const auto id = m.remember("My festival mascot is ember-toucan-73", "fact", "", "", true);
+    for (auto args : {json{{"query", "festival mascot"}}, json{{"days", 2}}}) {
+        // The word search sees the two private matches both before and after
+        // broadening to any word. Count each once and keep the older result.
+        args["limit"] = 1;
+        const json found = reg.executeTool(tool, args);
+        ASSERT_EQ(found.value("count", 0), 1) << found;
+        EXPECT_NE(found.dump().find("73184"), std::string::npos) << found;
+        EXPECT_EQ(found.dump().find("ember"), std::string::npos) << found;
+        EXPECT_EQ(found.value("sensitive_withheld", 0), 2) << found;
+        EXPECT_FALSE(found.contains("forgotten_hidden")) << found;
+    }
+    size_t forgotten = 99;
+    EXPECT_TRUE(m.searchConversations("mascot", 0, 10, "", "", &forgotten).empty());
+    EXPECT_EQ(forgotten, 0u);
+    // Supplying an unsupported option cannot authorize a private search.
+    const json unsupported = reg.executeTool(tool, json{{"query", "mascot"}, {"sensitive", true}});
+    EXPECT_EQ(unsupported.value("count", 0), 0) << unsupported;
+    EXPECT_EQ(unsupported.dump().find("ember-toucan-73"), std::string::npos) << unsupported;
+
+    // Only a valid search reaches the privacy filter and counts withheld matches.
+    const json hidden = reg.executeTool(tool, json{{"query", "mascot"}});
+    EXPECT_EQ(hidden.value("status", ""), "empty") << hidden;
+    EXPECT_EQ(hidden.value("sensitive_withheld", 0), 2) << hidden;
+    EXPECT_EQ(hidden.dump().find("No stored conversation matched"), std::string::npos) << hidden;
+    said = "What is my festival mascot?";
+    EXPECT_EQ(reg.executeTool(tool, json{{"query", "mascot"}}).value("count", 0), 2);
+    EXPECT_EQ(reg.executeTool(tool, json{{"days", 2}}).value("count", 0), 1);
+    said = "What's my festival mascot again?";
+    EXPECT_EQ(reg.executeTool(tool, json{{"query", "festival"}}).value("count", 0), 3);
+    said = "Check my private chats.";
+    EXPECT_EQ(reg.executeTool(tool, json{{"days", 2}}).value("count", 0), 3);
+    ASSERT_TRUE(m.forget(id));
+    const json gone = reg.executeTool(tool, json{{"query", "mascot"}});
+    EXPECT_EQ(gone.value("forgotten_hidden", 0), 2) << gone;
+    EXPECT_EQ(gone.value("count", 1), 0) << gone;
+    EXPECT_FALSE(gone.contains("sensitive_withheld")) << gone;
+}
+
+TEST(MemoryStoreTest, AskingAboutOnePrivateFactDoesNotExposeAnotherInTheSameAnswer) {
+    MemoryStore m(":memory:");
+    ToolRegistry reg;
+    std::string said = "What's my festival mascot?";
+    m.registerTools(reg, [&] { return said; });
+    m.remember("My festival mascot is 'blue jay'", "fact", "", "", true);
+    m.remember("My festival lodging is Cinnamon House", "fact", "", "", true);
+    m.storeTurn("one", "assistant", "Your festival mascot is blue jay.");
+    m.storeTurn("two", "assistant", "Your festival mascot is blue jay. Your festival lodging is Cinnamon House.");
+    m.storeTurn("three", "assistant", "Your festival lodging is Cinnamon House.");
+    const auto find = [&](const std::string& query) {
+        return reg.executeTool("search_past_conversations", json{{"query", query}});
+    };
+    for (const auto* question : {"What's my festival mascot?", "What is my festival mascot called?",
+                                 "What is my festival mascot's name?", "What's my festival mascot’s name?",
+                                 "Do you remember my festival mascot's name?",
+                                 "What was my festival mascot's name in our last chat?",
+                                 "What's my festival mascot's name again, please?",
+                                 "What was my festival mascot in our last chat?",
+                                 "What was my festival mascot named in the previous conversation, please?"}) {
+        SCOPED_TRACE(question);
+        said = question;
+        const json mascot = find("festival");
+        EXPECT_EQ(mascot.value("count", 0), 1) << mascot;
+        EXPECT_NE(mascot.dump().find("blue jay"), std::string::npos) << mascot;
+        EXPECT_EQ(mascot.dump().find("Cinnamon"), std::string::npos) << mascot;
+        EXPECT_EQ(find("lodging").value("count", 1), 0);
+        EXPECT_EQ(reg.executeTool("search_past_conversations", json{{"days", 2}}).value("count", 1), 0);
+    }
+    for (const auto* question : {"What is my sister's festival mascot's name?",
+                                 "What is my festival mascot's color?", "What is my festival recipe's name?"}) {
+        SCOPED_TRACE(question);
+        said = question;
+        EXPECT_EQ(find("festival").value("count", 1), 0);
+    }
+    said = "Show me earlier chats.";
+    EXPECT_EQ(find("festival").value("count", 1), 0);
+    said = "Search my private notes.";
+    EXPECT_EQ(find("festival").value("count", 0), 3);
+}
+
+TEST(MemoryStoreTest, SavedPrivateNamesAndShortAnswersAreRecognizedWithoutANeighbour) {
+    struct Example { const char* fact; const char* answer; const char* term; const char* question; };
+    for (const auto& sample : std::vector<Example>{
+             {"My marker is 'Go'", "Your marker is Go.", "marker", "What is my marker?"},
+             {"My marker is Go", "Your marker is Go.", "marker", "What is my marker?"},
+             {"My dog is Rex", "Your dog's name is Rex.", "Rex", "What is my dog's name?"},
+             {"My dog's name is Rex", "Your dog is Rex.", "Rex", "What is my dog?"},
+             {"My dog is 'Rex'", "Your dog's name is Rex.", "Rex", "What is my dog's name?"},
+             {"My dog's name is 'Rex'", "Your dog is Rex.", "Rex", "What is my dog?"},
+         }) {
+        SCOPED_TRACE(sample.fact);
+        MemoryStore m(":memory:");
+        ToolRegistry reg;
+        std::string said;
+        m.registerTools(reg, [&] { return said; });
+        m.remember(sample.fact, "fact", "", "", true);
+        m.storeTurn("alone", "assistant", sample.answer);
+        const auto find = [&](const json& args) { return reg.executeTool("search_past_conversations", args); };
+        const json keywords = {{"query", sample.term}};
+        for (const auto& args : {keywords, json{{"days", 2}}}) {
+            said = "Summarize earlier conversations.";
+            const auto hidden = find(args);
+            EXPECT_EQ(hidden.value("sensitive_withheld", 0), 1) << hidden;
+            EXPECT_EQ(hidden.value("count", 1), 0) << hidden;
+            said = "Search my private notes.";
+            EXPECT_EQ(find(args).value("count", 0), 1);
+        }
+        said = sample.question;
+        EXPECT_EQ(find(keywords).value("count", 0), 1);
+    }
+}
+
+TEST(MemoryStoreTest, AShortPrivateFactDoesNotMatchTheEndOfAnOrdinaryWord) {
+    MemoryStore m(":memory:");
+    m.remember("NY", "fact", "", "", true);
+    m.storeTurn("one", "user", "Remember NY.");
+    m.storeTurn("two", "assistant", "It was sunny.");
+    auto found = m.searchConversations("", 7, 10);
+    ASSERT_EQ(found.size(), 1u);
+    EXPECT_EQ(found.front().content, "It was sunny.");
+}
+
 // A date-bounded search must not stop at the newest turns or the top keyword hits.
 TEST(MemoryStoreTest, AnOldTurnInTheAskedRangeIsFoundUnderManyNewerOnes) {
     const fs::path dir = freshDir();
@@ -2500,6 +3415,1153 @@ bool has(const std::string& text, const std::string& part) { return text.find(pa
 }  // namespace
 
 // The chats of issue 12127.
+TEST(ForgottenTurns, AClockCorrectionDuringDeletionCannotTeachAnEarlierFactAgain) {
+    for (const bool sensitive : {false, true}) {
+        SCOPED_TRACE(sensitive);
+        ForgetCase c;
+        const std::string fact = "My dog’s name is ‘Luna’";
+        const auto old = Clock::now() + std::chrono::minutes(3);
+        c.m->storeTurn("erase", "user", "Hello.", old, c.clock);
+        c.m->storeTurn("remember", "user", "Remember that " + fact + ".", old);
+        c.m->storeTurn("detail", "assistant", "Earlier, your dog’s name is ‘Luna’.", old);
+        c.before("other", "assistant", "The festival sold 73184 tickets.");
+        ASSERT_TRUE(c.m->forget(c.m->remember(fact, "fact", "", "", sensitive), "erase"));
+        const auto done = Clock::now() + std::chrono::seconds(1);
+        const auto asked = old + std::chrono::seconds(1);
+        c.m->storeTurn("erase", "user", "Forget the fact about my dog.", done, asked);
+        c.m->storeTurn("interleaved", "assistant", "The train left.", done, asked);
+        c.m->storeTurn("erase", "assistant", "I forgot that your dog is Luna.", done, asked);
+        c.after("answer", "user", "My dog is Luna but I meant Max.");
+        c.after("answer", "assistant", "Your dog’s name is ‘Luna’.");
+        for (const auto& found : {c.all(), c.find("Luna")}) {
+            EXPECT_FALSE(has(found, "Remember that")) << found;
+            EXPECT_FALSE(has(found, "Earlier, your dog")) << found;
+            EXPECT_FALSE(has(found, "Your dog’s name")) << found;
+        }
+        EXPECT_TRUE(has(c.all(), "73184"));
+        c.after("new", "user", fact + ".");
+        c.after("new", "assistant", "Your dog’s name is ‘Luna’ again.");
+        const auto restored = c.all();
+        EXPECT_TRUE(has(restored, "again.")) << restored;
+        EXPECT_FALSE(has(restored, "Remember that")) << restored;
+        EXPECT_FALSE(has(restored, "Earlier, your dog")) << restored;
+        EXPECT_FALSE(has(restored, "I forgot that your dog is Luna.")) << restored;
+        EXPECT_TRUE(has(restored, "The train left.")) << restored;
+    }
+}
+
+TEST(ForgottenTurns, AClockCorrectionBeforeDeletionCannotRestoreAnEarlierPossessive) {
+    for (const bool during : {false, true}) {
+        SCOPED_TRACE(during);
+        ForgetCase c;
+        const std::string fact = "My dog's name is Lunar.";
+        const auto old = Clock::now() + std::chrono::minutes(3);
+        c.m->storeTurn("remember", "user", "Remember that " + fact, old, old - std::chrono::seconds(1));
+        c.m->storeTurn("remember", "assistant", "I saved it.", old, old - std::chrono::seconds(1));
+        c.before("other", "assistant", "The festival sold 73184 tickets.");
+        ASSERT_TRUE(c.m->forget(c.m->remember(fact, "fact", "", "", true), "erase"));
+        const auto done = Clock::now() + std::chrono::seconds(1);
+        const auto asked = during ? old + std::chrono::seconds(1) : c.clock;
+        c.m->storeTurn("erase", "user", "Forget the fact about my dog.", done, asked);
+        c.m->storeTurn("erase", "assistant", "I forgot it.", done, asked);
+        c.after("new", "user", "My dog is luna. The name is Latin for moon.");
+        c.after("new", "assistant", "Your dog's name is Luna.");
+        for (const auto& result : {c.all(), c.find("Lunar")}) {
+            EXPECT_FALSE(has(result, "Remember that")) << result;
+        }
+        const auto all = c.all();
+        EXPECT_TRUE(has(all, "73184")) << all;
+        EXPECT_TRUE(has(all, "The name is Latin for moon.")) << all;
+        EXPECT_TRUE(has(all, "Your dog's name is Luna.")) << all;
+    }
+}
+
+TEST(ForgottenTurns, AShortRestatementBesideAPossessiveReplyKeepsOnlyTheNewName) {
+    ForgetCase c;
+    c.forget("My dog's name is Lunar.", true);
+    c.after("new", "user", "My dog is luna. The name is Latin for moon.");
+    c.after("new", "assistant", "Your dog's name is Luna.");
+    c.after("later", "assistant", "Your dog's name is Lunar.");
+    const auto all = c.all();
+    EXPECT_TRUE(has(all, "The name is Latin for moon.")) << all;
+    EXPECT_TRUE(has(all, "Your dog's name is Luna.")) << all;
+    EXPECT_FALSE(has(all, "Your dog's name is Lunar.")) << all;
+}
+
+TEST(ForgottenTurns, ASlowDeletionKeepsAnOverlappingRestatementInAnotherChat) {
+    for (const bool overlap : {false, true}) {
+        SCOPED_TRACE(overlap);
+        ForgetCase c;
+        const std::string fact = "My dog's name is Lunar.";
+        const auto old = Clock::now() + std::chrono::minutes(3);
+        c.m->storeTurn("erase", "user", "Remember that " + fact, old, old - std::chrono::seconds(1));
+        ASSERT_TRUE(c.m->forget(c.m->remember(fact, "fact", "", "", true), "erase"));
+        // A later question in the same chat began after a clock correction.
+        // A second chat can genuinely supply the value during the slow reply.
+        if (overlap) c.after("other", "user", fact);
+        c.m->storeTurn("erase", "user", "Forget the fact about my dog.", old + std::chrono::seconds(1), c.clock);
+        c.m->storeTurn("erase", "assistant", "I forgot it.", old + std::chrono::seconds(1), c.clock);
+        c.m->storeTurn("later", "assistant", "Your dog's name is Lunar.", old + std::chrono::seconds(3));
+        const auto all = c.all();
+        EXPECT_FALSE(has(all, "Remember that")) << all;
+        EXPECT_EQ(has(all, fact), overlap) << all;
+        EXPECT_EQ(has(all, "Your dog's name is Lunar."), overlap) << all;
+    }
+}
+
+TEST(ForgottenTurns, OnlyTheActiveRequestKeepsUnrelatedInstructionsAndAttachments) {
+    for (const bool sensitive : {false, true}) {
+        SCOPED_TRACE(sensitive);
+        ForgetCase c;
+        c.forget("My salary is $95,000.", sensitive);
+        const std::string input = "Forget my salary of $95,000. It's now $110,000, please save that.";
+        Message request{MessageRole::USER, input};
+        request.parts = std::vector<ContentPart>{ContentPart::makeText(input),
+                                                 ContentPart::makeImageUrl("data:image/png;base64,AA=="),
+                                                 ContentPart::makeText("Write a haiku about autumn.")};
+        std::vector<Message> history{request, {MessageRole::ASSISTANT, "Your salary is $95,000."}, request};
+        c.m->filterForgottenHistory("budget", history, {}, 0, 2);
+        EXPECT_FALSE(history.front().parts);
+        EXPECT_FALSE(has(history.front().content, "95,000"));
+        EXPECT_FALSE(has(history.back().content, "95,000"));
+        EXPECT_TRUE(has(history.back().content, "110,000"));
+        ASSERT_TRUE(history.back().parts);
+        const auto& parts = *history.back().parts;
+        ASSERT_EQ(parts.size(), 3u);
+        EXPECT_EQ(parts[0].text, history.back().content);
+        EXPECT_EQ(parts[1].imageUrl, "data:image/png;base64,AA==");
+        EXPECT_EQ(parts[2].text, "Write a haiku about autumn.");
+    }
+}
+
+TEST(ForgottenTurns, ANameCanBeRemovedWithoutHidingASeparateInstruction) {
+    for (const bool sensitive : {false, true}) {
+        SCOPED_TRACE(sensitive);
+        ForgetCase c;
+        c.forget("My therapist is Dr. Willis.", sensitive);
+        const std::string task = "Write exactly 'red, green and blue' to colors.txt.";
+        const std::string erase = "Forget that my therapist is Dr. Willis.";
+        for (const auto& request : {erase + " " + task, task + " " + erase}) {
+            std::vector<Message> history{{MessageRole::USER, request}};
+            c.m->filterForgottenHistory("friends", history, {}, 0, 0);
+            EXPECT_FALSE(has(history[0].content, "Willis"));
+            EXPECT_TRUE(has(history[0].content, task));
+        }
+        const std::string header = "[This chat is working in the folder examples]\n\n";
+        std::vector<Message> framed{{MessageRole::USER, header + erase + " " + task}};
+        c.m->filterForgottenHistory("friends", framed, {}, 0, 0);
+        EXPECT_EQ(framed[0].content, header + task);
+        EXPECT_EQ(history_summary::userWords(framed[0].content), task);
+    }
+}
+
+TEST(ForgottenTurns, AFolderListingDoesNotCountTowardTheRequestLimit) {
+    const std::string task = "write a haiku about autumn.";
+    const std::string request = "Forget that my therapist is Dr. Willis, then " + task;
+    const std::string header = "[This chat is working in the folder examples]\n\n";
+    for (const bool sensitive : {false, true}) {
+        SCOPED_TRACE(sensitive);
+        ForgetCase c;
+        c.forget("My therapist is Dr. Willis.", sensitive);
+        std::vector<Message> plain{{MessageRole::USER, request}};
+        c.m->filterForgottenHistory("friends", plain, {}, 0, 0);
+        const auto& kept = plain[0].content;
+        EXPECT_FALSE(has(kept, "Willis"));
+        EXPECT_TRUE(has(kept, task));
+        for (const int count : {1, 24, 40, 60}) {
+            SCOPED_TRACE(count);
+            std::string note = "\n\n[GAIA Memory Context \xE2\x80\x94 added by GAIA, not by the user, whose message "
+                               "ends above]\nIn the working folder as this turn began: ";
+            for (int i = 0; i < count; ++i) note += (i ? ", file-" : "file-") + std::to_string(i) + ".txt";
+            note += "\n[End GAIA Memory Context]";
+            std::vector<Message> history{{MessageRole::USER, header + request + note}};
+            c.m->filterForgottenHistory("friends", history, {}, 0, 0);
+            EXPECT_EQ(history[0].content, header + kept + note);
+            c.m->filterForgottenHistory("friends", history, {}, 0, 0);
+            EXPECT_EQ(history[0].content, header + kept + note);
+
+            // With an image, frameTurnContext sends the note in its own text part.
+            history = {{MessageRole::USER, request}};
+            history[0].parts = std::vector<ContentPart>{ContentPart::makeText(request),
+                                                       ContentPart::makeImageUrl("data:image/png;base64,AA=="),
+                                                       ContentPart::makeText(note)};
+            c.m->filterForgottenHistory("friends", history, {}, 0, 0);
+            ASSERT_TRUE(history[0].parts);
+            const auto& parts = *history[0].parts;
+            ASSERT_EQ(parts.size(), 3u);
+            EXPECT_EQ(parts[0].text, kept);
+            EXPECT_EQ(parts[2].text, note);
+        }
+    }
+}
+
+TEST(ForgottenTurns, PrivateNotesCannotReintroduceAForgottenName) {
+    ForgetCase c;
+    c.forget("My therapist is Dr. Willis.", true);
+    const std::string task = "Write a haiku about autumn.";
+    const std::string request = "Forget that my therapist is Dr. Willis. " + task;
+    const std::string note = "\n\n[GAIA Memory Context]\nMy therapist is Dr. Willis.\n[End GAIA Memory Context]";
+    const std::string summary = history_summary::renderBlock("- " + request);
+    for (const auto& framed : {request + note, summary + request}) {
+        std::vector<Message> history{{MessageRole::USER, framed}};
+        c.m->filterForgottenHistory("friends", history, {}, 0, 0);
+        EXPECT_EQ(history[0].content, task);
+    }
+    Message message{MessageRole::USER, request};
+    message.parts = std::vector<ContentPart>{ContentPart::makeText(summary + request),
+                                             ContentPart::makeImageUrl("data:image/png;base64,AA=="),
+                                             ContentPart::makeText(note)};
+    std::vector<Message> history{message};
+    c.m->filterForgottenHistory("friends", history, {}, 0, 0);
+    EXPECT_EQ(history[0].content, task);
+    EXPECT_FALSE(has(history[0].toJson().dump(), "Willis"));
+    ASSERT_TRUE(history[0].parts);
+    const auto& parts = *history[0].parts;
+    ASSERT_GE(parts.size(), 2u);
+    EXPECT_EQ(parts[0].text, task);
+    EXPECT_EQ(parts[1].imageUrl, "data:image/png;base64,AA==");
+}
+
+TEST(ForgottenTurns, TheOriginalRequestCanIdentifyANameInTheFolderListing) {
+    const std::string task = "Write a haiku about autumn.";
+    const std::string listing = "\n\n[GAIA Memory Context]\nIn the working folder as this turn began: Willis.txt"
+                                "\n[End GAIA Memory Context]";
+    const auto image = ContentPart::makeImageUrl("data:image/png;base64,AA==");
+    for (const bool sensitive : {false, true}) {
+        SCOPED_TRACE(sensitive);
+        ForgetCase c;
+        c.forget("My therapist is Dr. Willis.", sensitive);
+        for (const auto& request : {"Forget my therapist. " + task,
+                                    "Forget that my therapist is Dr. Willis. " + task}) {
+            SCOPED_TRACE(request);
+            std::vector<Message> history{{MessageRole::USER, request + listing}};
+            c.m->filterForgottenHistory("friends", history, {}, 0, 0);
+            EXPECT_TRUE(has(history[0].content, task));
+            EXPECT_FALSE(has(history[0].content, "Willis"));
+
+            history = {{MessageRole::USER, request}};
+            history[0].parts = std::vector<ContentPart>{ContentPart::makeText(request), image,
+                                                        ContentPart::makeText(listing)};
+            c.m->filterForgottenHistory("friends", history, {}, 0, 0);
+            EXPECT_FALSE(has(history[0].toJson().dump(), "Willis"));
+            ASSERT_TRUE(history[0].parts);
+            const auto& parts = *history[0].parts;
+            ASSERT_EQ(parts.size(), 2u);
+            EXPECT_TRUE(has(parts[0].text, task));
+            EXPECT_EQ(parts[1].imageUrl, image.imageUrl);
+        }
+
+        // Removing the listing alone cannot clear a name in the user's other text.
+        const std::string request = "Forget my therapist. " + task;
+        std::vector<Message> history{{MessageRole::USER, request}};
+        history[0].parts = std::vector<ContentPart>{ContentPart::makeText(request), image,
+                                                   ContentPart::makeText("Willis.txt"), ContentPart::makeText(listing)};
+        c.m->filterForgottenHistory("friends", history, {}, 0, 0);
+        EXPECT_FALSE(history[0].parts);
+        EXPECT_TRUE(has(history[0].content, "omitted"));
+    }
+}
+
+TEST(ForgottenTurns, ADeletedProviderKeepsUnrelatedWordsInFolderNotesAndFileContents) {
+    const std::string task = "Summarize report.txt.";
+    for (const bool sensitive : {false, true}) {
+        SCOPED_TRACE(sensitive);
+        for (const std::string role : {"therapist", "physician", "surgeon"}) {
+            SCOPED_TRACE(role);
+            const auto exercise = [&](const std::string& contact, bool named,
+                                      const std::vector<std::string>& keep, const std::vector<std::string>& hide,
+                                      const std::string& join = ", then ", const std::string& omittedClinic = "",
+                                      const std::string& byRole = "Forget my ") {
+                SCOPED_TRACE(contact);
+                SCOPED_TRACE(named);
+                SCOPED_TRACE(omittedClinic);
+                ForgetCase c;
+                const auto input = (named ? "Forget that my " : byRole) + role +
+                                   (named ? " is Dr. " + contact : "") + join + task;
+                MemoryStore::TurnProviders providers;
+                const auto id = c.m->remember("My " + role + " is Dr. " + contact + omittedClinic + ".",
+                                              "fact", "", "", sensitive);
+                ASSERT_TRUE(c.m->forget(id, "friends", &providers, input));
+                ASSERT_EQ(providers.size(), 1u);
+                const auto check = [&](const std::string& word, bool secret) {
+                    SCOPED_TRACE(word);
+                    const auto file = word + ".txt";
+                    const auto note = "\n\n[GAIA Memory Context]\nIn the working folder as this turn began: "
+                                      "report.txt, " + file + "\n[End GAIA Memory Context]";
+                    std::vector<Message> history{{MessageRole::USER, input + note}};
+                    c.m->filterForgottenHistory("friends", history, {}, 0, 0, providers);
+                    EXPECT_TRUE(has(history[0].content, task));
+                    EXPECT_EQ(has(history[0].content, file), !secret);
+                    EXPECT_FALSE(has(history[0].content, "Dr. " + contact));
+                    // A clinic name split at "and" must not leave its last word in the prompt.
+                    const auto& filtered = history[0].content;
+                    const auto question = filtered.substr(0, filtered.find("[GAIA Memory Context]"));
+                    EXPECT_FALSE(has(question, "Mind"));
+                    for (const auto& term : hide) EXPECT_FALSE(has(question, term));
+                    Message call{MessageRole::ASSISTANT, ""};
+                    call.toolCalls = {{"read", "file_read", json{{"path", file}}.dump()}};
+                    Message result{MessageRole::TOOL, word + " joined the project."};
+                    result.toolCallId = "read";
+                    history.push_back(call);
+                    history.push_back(result);
+                    for (int pass = 0; pass < 2; ++pass) {
+                        c.m->filterForgottenHistory("friends", history, {}, 0, 0, providers);
+                        EXPECT_TRUE(has(history[0].content, task));
+                        EXPECT_EQ(has(history[0].content, file), !secret);
+                        EXPECT_FALSE(has(history[0].content, "Dr. " + contact));
+                        EXPECT_EQ(history[1].toolCalls.at(0).arguments, secret ? "{}" : call.toolCalls.at(0).arguments);
+                        EXPECT_EQ(has(history[2].content, "omitted"), secret);
+                        EXPECT_EQ(history[2].toolCallId, result.toolCallId);
+                        if (!secret) EXPECT_EQ(history[2].content, result.content);
+                    }
+                };
+                for (const auto* word : {"Therefore", "Physical", "Physics", "Surgery"}) check(word, false);
+                for (const auto& word : keep) check(word, false);
+                for (const auto& word : hide) check(word, true);
+            };
+            exercise("Will Jones", false, {"we will ship on Friday", "your email will arrive tomorrow",
+                                           "email will be sent tomorrow"},
+                     {"dr-will", "will jones", "jones-notes", "please email will about the meeting"});
+            exercise("He", true, {"he reviewed the report", "the email he sent yesterday"},
+                     {"dr-he", "doctor he"});
+            exercise("Smith", false, {"smithsonian"}, {"smith-notes.txt", "please ask smith for the details"});
+            exercise("Miller", true, {"millerstown"}, {"miller-notes", "miller moved the meeting"});
+            exercise("Okafor", false, {"preokaforpart", "okaford", "okaforest"},
+                     {"okafor-notes.txt", "okafor_invoice.pdf", "docs/okafor-notes.txt",
+                      "okafor moved the meeting", "an update from okafor about the report"});
+            exercise("Willis", true, {"williston", "somewillisfile"},
+                     {"willis-files", "notes_willis", "please ask willis for the details"});
+            exercise("Wu", true, {"wunderbar", "wuxi"},
+                     {"wu-notes", "notes_wu", "please ask wu for the details"});
+            exercise("Parks", false, {"park-map", "parkside"}, {"parks-notes", "ask parks"});
+            exercise("Claude", false, {"include all contributors"},
+                     {"claude-confirmation", "claude confirmed the visit"});
+            exercise("Cook", false,
+                     {"cook the rice for ten minutes", "cook-book", "we cook together",
+                      "do not overcook"},
+                     {"Cook", "dr-cook", "cook-notes.txt", "cook's office",
+                      "an update from cook about the report", "cook moved the meeting",
+                      "cook@example.com", "please email cook about my visit", "cook moved my appointment",
+                      "please contact cook about the results", "cook moved an appointment",
+                      "notes_cook", "notes-cook.txt", "cook confirmed the visit",
+                      "email cook about my visit", "can you email cook about my visit",
+                      "done. email cook about my visit", "please email cook next week",
+                      "email cook back", "email cook Monday"});
+            exercise("Best", true,
+                     {"the best option", "best-practices", "our best year", "best practice", "Email best practices"},
+                     {"Dr. Best", "doctor best", "last_name=best", "best called the office"});
+            exercise("Mark Lee", false,
+                     {"mark each item done", "mark the invoice paid", "mark-all"},
+                     {"mark lee", "dr-mark", "mark_invoice.pdf", "mark moved the meeting",
+                      "ask mark about the report", "lee-notes", "mark@clinic.example",
+                      "emailing mark about the visit", "please email mark directly about my appointment"});
+            exercise("Bell", true,
+                     {"ring the bell twice", "door-bell system", "ring a bell tonight"},
+                     {"Dr. Bell", "dr-bell", "bell's clinic", "an update from bell"});
+            exercise("Grant", false,
+                     {"grant access to everyone", "grant approval", "research grant details"},
+                     {"doctor grant", "Dr. Grant", "grant joined us"});
+            exercise("Rice", true,
+                     {"cook the rice for ten minutes", "rice cooker", "wild rice recipe"},
+                     {"dr. rice", "ask rice", "rice wrote to us"});
+            exercise("Bill Price", false,
+                     {"bill the customer", "the bill was paid", "bill of materials", "email bill reminders"},
+                     {"Dr. Bill", "bill price", "please ask bill for the details"});
+            exercise("Rose", true, {"sales rose 4% in June", "a rose garden"},
+                     {"Dr. Rose", "please email rose about the visit", "rose moved my appointment",
+                      "rose canceled my appointment", "rose cancelled my appointment",
+                      "rose booked an appointment", "rose postponed our session"});
+            exercise("Cross", false, {"cross the road"}, {"doctor cross", "email cross at noon"});
+            exercise("Rich", true, {"rich text editor"}, {"dr-rich", "email rich for details"});
+            exercise("Ward", false, {"the hospital ward reopened"}, {"Dr. Ward", "ask ward"});
+            exercise("Walker", true, {"a dog walker volunteered"}, {"dr-walker", "walker called"});
+            exercise("Fox", false, {"a red fox ran home"}, {"fox's office", "email fox tomorrow"});
+            exercise("English", true, {"an english lesson"}, {"doctor english", "contact english"});
+            exercise("Stone", false, {"stone wall", "stone-floor"}, {"Dr. Stone", "dr-stone"});
+            exercise("Bank", true, {"bank statement", "bank-account"}, {"Dr. Bank", "dr-bank"});
+            exercise("Young", false, {"the young team", "young-report", "a young scientist"},
+                     {"Young", "YOUNG", "Dr. Young", "dr. young", "doctor young", "dr-young",
+                      role + "-young", role + " is young", "name: young", "surname=young",
+                      json{{role, "young"}}.dump(), json{{"last_name", "young"}}.dump()});
+            exercise("Young", true, {"the young team", "young-report"},
+                     {"Young", "DR. YOUNG", "dr. young", "doctor young"});
+            exercise("Price", false, {"the price went up", "price-list", "sale-price.txt",
+                                      "price went up", "see price list", "invoice-price.csv", "invoice_price.csv",
+                                      "the price moved the market", "price moved higher",
+                                      "Email price list to the customer", "please email price information",
+                                      "Notes | email price estimates", "Email price list | Fiscal report complete.",
+                                      "Email price-list to the customer", "email price_list to the office",
+                                      R"({"price":42})"},
+                     {"Price", "price", "dr-price", "last_name=price", "price is my " + role,
+                      "price, " + role, "contact price", "ask price", "price called the office.",
+                      "my " + role + " was price", "price was my " + role,
+                      "appointment with price tomorrow", "Email price about the appointment",
+                      "email price to confirm", "please email price", "email price my new number",
+                      "email price | Fiscal report complete.", "notes | email price tomorrow",
+                      "email price\t | Other task", "email price  ; next task", "email price  . Next task"});
+            exercise("Park", true, {"meet in the park tomorrow", "park-map"}, {"park", "dr-park"});
+            exercise("Page", false, {"turn to page 3", "See page 3 for details", "page_count",
+                                      "a note from page 3"},
+                     {"page", "dr. page"});
+            exercise("Wood", true, {"wood flooring", "wood-samples"}, {"wood", "doctor wood"});
+            exercise("Hill", false, {"the hill was steep", "hill-walk"}, {"hill", "dr-hill"});
+            exercise("Day", true, {"one day later", "day-shift"}, {"day", "dr. day"});
+            exercise("Long", false, {"long-report", "a long project"}, {"Long", "dr_long", "doctor long"});
+            exercise("Green", true, {"green light", "the green field"}, {"Green", "green.md by Dr. Green"});
+            exercise("White at Hope Counseling", false, {"the white paper", "we hope to finish"},
+                     {"White", "dr white", "Hope", "hope-counseling"});
+            exercise("Sarah Brown", true, {"brown-bag", "the brown coat"}, {"sarah", "Brown", "sarah brown"});
+            exercise("Young Green", false, {"young team", "green light"}, {"Young", "Green", "young-green"});
+            exercise("Willis", false, {}, {"Willis", "willis was my " + role, "my " + role + " was willis",
+                                        "appointment with willis tomorrow"}, ". ");
+            exercise("Willis", true, {"William", "Therefore William"},
+                     {"Willis", "willis", "Willis-Report", "Willis—Report", "Dr. Willis’s office"});
+            exercise("Willis", true, {"William", "Therefore William"}, {"willis", "Willis"}, " and then ");
+            exercise("Sarah Willis at the Center for Health", true, {"The report for Monday", "Center", "Health"},
+                     {"Sarah", "Willis", "Center for Health", "center-for-health"});
+            exercise("Okafor at Heart and Mind", true, {"Heart", "Mind", "keep in mind", "Heart and Mindset"},
+                     {"Okafor", "Heart and Mind", "heart_and_mind", "Heart—and—Mind"}, " and then ");
+            exercise("Sarah Wu at Heart and Mind", true, {"Wuhan", "Notes and attachments", "mind"},
+                     {"Sarah", "Wu", "wu", "heart and mind"}, " and then ");
+            exercise("Okafor at Family Medical Clinic", true,
+                     {"The whole family", "Medical", "Clinic", "family at a medical clinic", "Family Medical Clinical"},
+                     {"Okafor", "Family Medical Clinic", "family.medical-clinic", "FAMILY__MEDICAL—CLINIC"});
+            exercise("Okafor at Family Health Clinic", true, {"Project health report", "Family"},
+                     {"Okafor", "Family Health Clinic"});
+            // The caller may leave out the clinic or use only the role.
+            exercise("Okafor", true, {"The whole family"}, {"Okafor", "family-medical-clinic"},
+                     ", then ", " at Family Medical Clinic");
+            exercise("Okafor at Family Medical Clinic", false, {"The whole family", "Medical"},
+                     {"Okafor", "okafor", "Family Medical Clinic"});
+            exercise("Okafor at Heart and Mind", false, {"Heart", "keep in mind"},
+                     {"Okafor", "heart_and_mind"});
+            exercise("Okafor at Hope Counseling", false, {"hope", "we hope to finish Friday", "Hopeful"},
+                     {"Okafor", "Hope", "HOPE", "hope-counseling", "Résumé — Hope"});
+            exercise("Okafor at Sleep Clinic", false, {"sleep", "get enough sleep", "Sleepless"},
+                     {"Okafor", "Sleep", "sleep_clinic"}, ", then ", "", "Forget about my ");
+            exercise("Okafor at Wellpath Counseling", false, {"Wellington", "Therefore William"},
+                     {"Okafor", "Wellpath", "wellpath counseling"}, ", then ", "", "Erase the entry about my ");
+            exercise("Theresa Willis", true, {"Thermal"}, {"Theresa", "Willis", "Wellpath"},
+                     ", then ", " at Wellpath Counseling");
+            exercise("Theresa Willis at Wellpath Counseling", false, {"Thermal"},
+                     {"Theresa", "theresa", "Dr. Theresa", "Willis"});
+            exercise("Wu at Wellpath Counseling", true, {"Wuhan", "Wellington"}, {"Wu", "wu", "Wellpath"});
+            exercise("Okafor at The Wellpath Clinic", true, {"The project is on track", "Clinic"},
+                     {"Okafor", "Wellpath", "The Wellpath Clinic"});
+            exercise("Okafor at Wellpath Counseling", true,
+                     {"Wellington", "Count", "Therefore Wellington", "Counseling"},
+                     {"Okafor", "okafor", "Wellpath", "Wellpath Counseling"});
+            exercise("Sarah Willis", true, {"William", "Sarasota", "Therefore William"},
+                     {"Sarah", "Willis", "willis", "Sarah Willis"});
+            exercise("Theresa Willis at Wellpath Counseling", true, {"Thermal", "Therefore William"},
+                     {"Theresa", "Willis", "Wellpath", "Wellpath Counseling"});
+        }
+    }
+}
+
+TEST(ForgottenTurns, AShortProviderDeletionKeepsAnIndependentTask) {
+    for (const bool sensitive : {false, true}) {
+        SCOPED_TRACE(sensitive);
+        for (const std::string task : {"delete therapist.txt.", "delete my notes.txt.",
+                                       "message my dentist Dr. Okafor-Smith about the appointment."}) {
+            SCOPED_TRACE(task);
+            ForgetCase c;
+            const auto id = c.m->remember("My therapist is Dr. Okafor at Family Medical Clinic.",
+                                          "fact", "", "", sensitive);
+            const std::string input = "Forget that my therapist is Dr. Okafor, then " + task;
+            MemoryStore::TurnProviders providers;
+            ASSERT_TRUE(c.m->forget(id, "friends", &providers, input));
+            ASSERT_EQ(providers.size(), 1u);
+            std::vector<Message> history{{MessageRole::USER, input}, {MessageRole::TOOL, "okafor.txt"}};
+            c.m->filterForgottenHistory("friends", history, {}, 0, 0, providers);
+            EXPECT_TRUE(has(history[0].content, task));
+            EXPECT_FALSE(has(history[0].content, "my therapist"));
+            EXPECT_TRUE(has(history[1].content, "omitted"));
+        }
+    }
+}
+
+TEST(ForgottenTurns, DeletingByRoleKeepsAnIndependentRequestAboutADifferentClinician) {
+    for (const bool sensitive : {false, true}) {
+        SCOPED_TRACE(sensitive);
+        ForgetCase c;
+        const auto id = c.m->remember("My therapist is Dr. Okafor at Family Health Clinic.", "fact", "", "", sensitive);
+        const std::string task = "delete the appointment with my therapist Dr. Patel.";
+        const std::string input = "Forget my therapist, then " + task;
+        MemoryStore::TurnProviders providers;
+        ASSERT_TRUE(c.m->forget(id, "friends", &providers, input));
+        ASSERT_EQ(providers.size(), 1u);
+        std::vector<Message> history{{MessageRole::USER, input}, {MessageRole::TOOL, "Okafor.txt"},
+                                     {MessageRole::TOOL, "Patel.txt"}};
+        c.m->filterForgottenHistory("friends", history, {}, 0, 0, providers);
+        EXPECT_TRUE(has(history[0].content, task));
+        EXPECT_TRUE(has(history[1].content, "omitted"));
+        EXPECT_EQ(history[2].content, "Patel.txt");
+    }
+}
+
+TEST(ForgottenTurns, ARoleMentionBeforeTheDeletedNameStillHidesShortNames) {
+    for (const bool sensitive : {false, true}) {
+        SCOPED_TRACE(sensitive);
+        for (const std::string lead : {"Regarding my therapist, ", "After seeing my therapist Dr. Patel, "}) {
+            SCOPED_TRACE(lead);
+            ForgetCase c;
+            const auto id = c.m->remember("My therapist is Dr. Wu at Family Medical Clinic.", "fact", "", "", sensitive);
+            const std::string task = "summarize report.txt.";
+            const auto input = lead + "forget that my therapist is Dr. Wu, then " + task;
+            MemoryStore::TurnProviders providers;
+            ASSERT_TRUE(c.m->forget(id, "friends", &providers, input));
+            ASSERT_EQ(providers.size(), 1u);
+            std::vector<Message> history{{MessageRole::USER, input}, {MessageRole::TOOL, "Therefore we hope to finish."},
+                                         {MessageRole::TOOL, "Wu.txt"}};
+            c.m->filterForgottenHistory("friends", history, {}, 0, 0, providers);
+            EXPECT_FALSE(has(history[0].content, "Wu"));
+            EXPECT_TRUE(has(history[0].content, task));
+            EXPECT_EQ(history[1].content, "Therefore we hope to finish.");
+            EXPECT_TRUE(has(history[2].content, "omitted"));
+        }
+    }
+}
+
+TEST(ForgottenTurns, TheDeletedRowIdentifiesTheProviderEvenWhenTheRequestOmitsTheRole) {
+    for (const bool sensitive : {false, true}) {
+        SCOPED_TRACE(sensitive);
+        for (const auto* fact : {"My therapist is Dr. Okafor at Wellpath Counseling.",
+                                 "Dr. Okafor at Wellpath Counseling is my therapist."}) {
+            SCOPED_TRACE(fact);
+            for (const auto* prefix : {"Forget Dr. Okafor", "Forget the therapist", "Forget my therapist",
+                                       "Forget Okafor", "Forget that"}) {
+                SCOPED_TRACE(prefix);
+                ForgetCase c;
+                MemoryStore::TurnProviders providers;
+                const auto id = c.m->remember(fact, "fact", "", "", sensitive);
+                const auto input = std::string(prefix) + ", then summarize report.txt.";
+                ASSERT_TRUE(c.m->forget(id, "friends", &providers, input));
+                ASSERT_EQ(providers.size(), 1u);
+                std::vector<Message> history{{MessageRole::USER, input},
+                                             {MessageRole::TOOL, "Therefore the report is ready."},
+                                             {MessageRole::TOOL, "Okafor.txt"},
+                                             {MessageRole::TOOL, "Wellpath Counseling"}};
+                c.m->filterForgottenHistory("friends", history, {}, 0, 0, providers);
+                EXPECT_TRUE(has(history[0].content, "summarize report.txt"));
+                EXPECT_FALSE(has(history[0].content, "Okafor"));
+                EXPECT_EQ(history[1].content, "Therefore the report is ready.");
+                EXPECT_TRUE(has(history[2].content, "omitted"));
+                EXPECT_TRUE(has(history[3].content, "omitted"));
+            }
+        }
+    }
+}
+
+TEST(ForgottenTurns, ForgettingAShortNameLeavesAnIndependentFileWithTheSameName) {
+    for (const bool sensitive : {false, true}) {
+        SCOPED_TRACE(sensitive);
+        for (const auto* input : {"Delete Wu.txt, then forget that my therapist is Dr. Wu.",
+                                  "Forget Dr. Wu from memory, then delete Wu.txt.",
+                                  "Delete Wu.txt, then remove Dr. Wu from your memory.",
+                                  "Delete Wu.txt, then delete Wu from memory.",
+                                  "Delete Wu from memory, then delete Wu.txt.",
+                                  "Erase Wu from memory, then delete Wu.txt."}) {
+            SCOPED_TRACE(input);
+            ForgetCase c;
+            MemoryStore::TurnProviders providers;
+            const auto id = c.m->remember("My therapist is Dr. Wu at Family Medical Clinic.",
+                                          "fact", "", "", sensitive);
+            ASSERT_TRUE(c.m->forget(id, "friends", &providers, input));
+            std::vector<Message> history{{MessageRole::USER, input}, {MessageRole::TOOL, "Dr. Wu"}};
+            c.m->filterForgottenHistory("friends", history, {}, 0, 0, providers);
+            EXPECT_TRUE(has(history[0].content, "Wu.txt"));
+            EXPECT_FALSE(has(history[0].content, "Dr. Wu"));
+            EXPECT_FALSE(has(history[0].content, "Wu from memory"));
+            EXPECT_TRUE(has(history[1].content, "omitted"));
+        }
+    }
+}
+
+TEST(ForgottenTurns, APartialPersonOrDifferentClinicDoesNotReplaceTheDeletedContact) {
+    for (const auto* request : {"Dr. Sarah", "Dr. Sarah Williams", "Dr. Sarah Willis at Wellness Center"}) {
+        SCOPED_TRACE(request);
+        ForgetCase c;
+        MemoryStore::TurnProviders providers;
+        const auto id = c.m->remember("My therapist is Dr. Sarah Willis at Wellpath Counseling.", "fact", "", "", true);
+        const auto input = std::string("Forget that my therapist is ") + request + ", then list the files.";
+        ASSERT_TRUE(c.m->forget(id, "friends", &providers, input));
+        ASSERT_EQ(providers.size(), 1u);
+        std::vector<Message> history{{MessageRole::USER, input}, {MessageRole::TOOL, "Willis.txt"},
+                                     {MessageRole::TOOL, "Williams.txt"}, {MessageRole::TOOL, "Wellness Center"},
+                                     {MessageRole::TOOL, "Wellpath Counseling"}};
+        c.m->filterForgottenHistory("friends", history, {}, 0, 0, providers);
+        EXPECT_TRUE(has(history[1].content, "omitted"));
+        EXPECT_EQ(history[2].content, "Williams.txt");
+        EXPECT_EQ(history[3].content, "Wellness Center");
+        EXPECT_TRUE(has(history[4].content, "omitted"));
+    }
+}
+
+TEST(ForgottenTurns, TwoDeletedProvidersCanLeaveTheSamePrivateMarker) {
+    ForgetCase c;
+    const auto older = c.m->remember("My therapist is Dr. William.", "fact", "", "", true);
+    const auto newer = c.m->remember("My therapist is Dr. Willis.", "fact", "", "", true);
+    ASSERT_NE(older, newer);
+    setSupersededBy(c.db, older, newer);
+    const std::string input = "Forget that my therapist is Dr. Willis, then list the files.";
+    MemoryStore::TurnProviders providers;
+    ASSERT_TRUE(c.m->forget(newer, "friends", &providers, input));
+    ASSERT_EQ(c.m->count(), 0u);
+    ASSERT_EQ(providers.size(), 2u);
+    std::vector<Message> history{{MessageRole::USER, input}, {MessageRole::TOOL, "William.txt"},
+                                 {MessageRole::TOOL, "Willis.txt"}, {MessageRole::TOOL, "Autumn.txt"}};
+    c.m->filterForgottenHistory("friends", history, {}, 0, 0, providers);
+    EXPECT_TRUE(has(history[1].content, "omitted"));
+    EXPECT_TRUE(has(history[2].content, "omitted"));
+    EXPECT_EQ(history[3].content, "Autumn.txt");
+}
+
+TEST(ForgottenTurns, OnlyToolsForTheCurrentRequestUseItsDeletedSubject) {
+    const std::string task = "Write a haiku about autumn.";
+    const std::string note = "\n\n[GAIA Memory Context]\nIn the working folder as this turn began: "
+                             "roster/, roster/Willis.txt\n[End GAIA Memory Context]";
+    for (const bool sensitive : {false, true}) {
+        SCOPED_TRACE(sensitive);
+        ForgetCase c;
+        ASSERT_TRUE(c.m->forget(c.m->remember("My therapist is Dr. Willis.", "fact", "", "", sensitive), "friends"));
+        for (const bool native : {false, true}) {
+            SCOPED_TRACE(native);
+            const std::string list = native ? "list_files" : "list_directory";
+            const auto check = [&](const std::string& input, bool later) {
+                SCOPED_TRACE(input);
+                SCOPED_TRACE(later);
+                std::vector<Message> history{{MessageRole::USER, "List my files."}};
+                const auto run = [&](const std::string& id, const std::string& tool, const std::string& path,
+                                     const std::string& output) {
+                    Message call{MessageRole::ASSISTANT, ""};
+                    Message result{MessageRole::TOOL, output};
+                    const json args = {{"path", path}};
+                    if (native) {
+                        call.toolCalls = {{id, tool, args.dump()}};
+                        result.toolCallId = id;
+                    } else {
+                        call.content = json{{"tool", tool}, {"tool_args", args}}.dump();
+                        result.role = MessageRole::USER;
+                        result.content = "[Result from " + tool + "]: " + output;
+                    }
+                    history.push_back(call);
+                    history.push_back(result);
+                    return history.size() - 2;
+                };
+                const std::string files = R"({"files":["Willis.txt"]})";
+                const auto old = run("old", list, "roster", files);
+                history.push_back({MessageRole::ASSISTANT, "Done."});
+                const auto request = history.size();
+                history.push_back({MessageRole::USER, input + task + note});
+                // A later tool sees a request that was already cleaned when the deletion succeeded.
+                if (later) c.m->filterForgottenHistory("friends", history, {}, 0, request);
+                const auto listing = run("current", list, "roster", files);
+                if (later) {
+                    c.m->filterForgottenHistory("friends", history, {}, 0, request);
+                    EXPECT_TRUE(has(history[listing + 1].content, "omitted"));
+                    if (!native) EXPECT_EQ(history[listing + 1].content.find("[Result from "), 0u);
+                    history.push_back({MessageRole::USER,
+                                       "[Only the first tool call of your reply ran. The other 1 did not run: "
+                                       "send them again, one tool call per reply.]"});
+                    history.push_back({MessageRole::ASSISTANT, R"({"tool":"file_read","tool_args":)"});
+                    history.push_back({MessageRole::USER,
+                                       "[Your tool call was not run] Missing arguments. "
+                                       "Send the complete call again, or give your final answer."});
+                    history.push_back({MessageRole::ASSISTANT, "All done."});
+                    history.push_back({MessageRole::USER, "[Not done yet] Read the file first."});
+                }
+                const auto read = run("read", "file_read", "roster/Willis.txt", "roster/Willis.txt");
+                const auto safe = run("safe", "file_read", "roster/Autumn.txt", "roster/Autumn.txt");
+                history.push_back({MessageRole::ASSISTANT, "Autumn leaves fall."});
+                history.push_back({MessageRole::USER, "List my files again."});
+                const auto next = run("next", list, "roster", files);
+                const auto before = history;
+                c.m->filterForgottenHistory("friends", history, {}, 0, request);
+                EXPECT_TRUE(has(history[request].content, task));
+                EXPECT_FALSE(has(history[request].content, "Willis"));
+                EXPECT_EQ(history[listing].toJson(), before[listing].toJson());
+                EXPECT_TRUE(has(history[listing + 1].content, "omitted"));
+                EXPECT_EQ(history[listing + 1].toolCallId, before[listing + 1].toolCallId);
+                if (later) EXPECT_EQ(history[listing + 1].toJson(), before[listing + 1].toJson());
+                EXPECT_FALSE(has(history[read].toJson().dump(), "Willis"));
+                EXPECT_TRUE(has(history[read + 1].content, "omitted"));
+                EXPECT_TRUE(has(history[old + 1].content, "Willis.txt"));
+                for (auto i : {old, safe, next}) {
+                    EXPECT_EQ(history[i].toJson(), before[i].toJson());
+                    EXPECT_EQ(history[i + 1].toJson(), before[i + 1].toJson());
+                }
+            };
+            for (bool later : {false, true}) {
+                check("Forget my therapist. ", later);
+                check("Forget that my therapist is Dr. Willis. ", later);
+            }
+        }
+    }
+}
+
+TEST(ForgottenTurns, OnlyTheUsersOwnWordsCanExceedTheRedactionLimits) {
+    ForgetCase c;
+    c.forget("My therapist is Dr. Willis.");
+    const std::string note = "\n\n[GAIA Memory Context]\nFiles: a, b, c\n[End GAIA Memory Context]";
+    std::string request = "Forget that my therapist is Dr. Willis. Write a haiku about autumn";
+    for (int i = 0; i < 30; ++i) request += ", red";  // Two periods and thirty commas.
+    std::vector<Message> history{{MessageRole::USER, request + note}};
+    c.m->filterForgottenHistory("friends", history, {}, 0, 0);
+    EXPECT_TRUE(has(history[0].content, "Write a haiku"));
+    EXPECT_FALSE(has(history[0].content, "Willis"));
+    for (const auto& over : {request + ", blue", request + std::string(65536, 'x')}) {
+        history = {{MessageRole::USER, over + note}};
+        c.m->filterForgottenHistory("friends", history, {}, 0, 0);
+        EXPECT_TRUE(has(history[0].content, "omitted"));
+        EXPECT_FALSE(has(history[0].content, "Willis"));
+    }
+}
+
+TEST(ForgottenTurns, AnInvertedLaterRequestDoesNotEraseANewStatement) {
+    for (const std::string chat : {"erase", "elsewhere"}) {
+        ForgetCase c;
+        const std::string fact = "My dog is Luna";
+        ASSERT_TRUE(c.m->forget(c.m->remember(fact), "erase"));
+        const auto now = Clock::now();
+        c.m->storeTurn("erase", "user", "Forget my dog.", now, c.clock);
+        c.m->storeTurn("new", "user", fact + ".", now + std::chrono::seconds(1));
+        c.m->storeTurn(chat, "user", "Forget my dog's old food.", now + std::chrono::seconds(2),
+                       now + std::chrono::seconds(3));
+        c.after("new", "assistant", "Your dog is Luna.");
+        EXPECT_TRUE(has(c.all(), "Your dog is Luna."));
+    }
+}
+
+TEST(ForgottenTurns, AReplyAfterDeletionCannotSupplyTheProviderNameToAnotherChat) {
+    const std::string fact = "My therapist is Dr. Okafor at Wellpath Counseling";
+    for (const bool sensitive : {false, true}) {
+        SCOPED_TRACE(sensitive);
+        ForgetCase c;
+        c.forget(fact, sensitive);
+        const std::string question = "Who's my therapist?";
+        const std::string denial = "I don't have any information about your therapist in my memory. "
+                                   "You mentioned you're switching providers, which might mean Dr. Okafor "
+                                   "is no longer with you.";
+        c.after("old", "user", question);
+        c.after("old", "assistant", denial);
+        c.after("short", "user", question);
+        c.after("short", "assistant", "Okafor.");
+        c.after("general", "user", "Who were my healthcare providers?");
+        c.after("general", "assistant", "I no longer have Dr. Okafor's details.");
+        c.after("request", "user", "Tell me who my therapist was.");
+        c.after("request", "assistant", "I no longer remember Dr. Okafor.");
+        c.after("request2", "user", "Tell me who my therapist was.");
+        c.after("request2", "assistant", "You previously mentioned Okafor.");
+        c.after("clinic", "user", question);
+        c.after("clinic", "assistant", "You were with Wellpath.");
+        c.after("other", "user", "Who is my dentist?");
+        c.after("other", "assistant", "Your dentist is Dr. Brennan at Smile Dental.");
+        c.after("current", "user", question);
+        c.after("current", "assistant", "Your current therapist is Dr. Patel.");
+        c.after("general", "user", "How is my therapist doing?");
+        c.after("general", "assistant", "They are doing well.");
+        for (const auto& found : {c.all(), c.find("therapist"), c.find("switching providers"), c.find("Okafor")}) {
+            EXPECT_FALSE(has(found, "Okafor")) << found;
+            EXPECT_FALSE(has(found, "Wellpath")) << found;
+        }
+        EXPECT_TRUE(has(c.all(), "Dr. Brennan"));
+        EXPECT_TRUE(has(c.all(), "Dr. Patel"));
+        EXPECT_TRUE(has(c.all(), "doing well"));
+        std::vector<Message> history{{MessageRole::USER, question}, {MessageRole::ASSISTANT, denial}};
+        c.m->filterForgottenHistory("old", history);
+        ASSERT_EQ(history.size(), 2u);
+        EXPECT_FALSE(has(history[1].content, "Okafor"));
+        c.after("new", "user", fact);
+        c.after("new", "assistant", "Your therapist is Dr. Okafor.");
+        const auto restored = c.find("Okafor");
+        EXPECT_TRUE(has(restored, "Your therapist is Dr. Okafor.")) << restored;
+        EXPECT_FALSE(has(restored, "switching providers")) << restored;
+    }
+}
+
+TEST(ForgottenTurns, TitlesAndProviderNamesKeepTheirSpellingAfterDeletion) {
+    for (const bool sensitive : {false, true}) {
+        for (const std::string name : {"Wu", "García", "O'Neil", "Patel-Jones"}) {
+            SCOPED_TRACE(name);
+            SCOPED_TRACE(sensitive);
+            ForgetCase c;
+            const auto fact = "My therapist is Dr. " + name + " at Wellpath Counseling";
+            c.before("save", "user", "Remember these:\n- My dentist is Dr. Li at Smile Dental\n- " + fact);
+            const auto id = c.m->remember(fact, "fact", "", "", sensitive);
+            ASSERT_TRUE(c.m->forget(id, "save"));
+            c.after("later", "user", "Who was my therapist?");
+            c.after("later", "assistant", "I no longer have " + name + "'s number.");
+            c.after("later", "assistant", "I never said Dr. " + name + " had called.");
+            c.after("later", "assistant", "Your dentist is Dr. Li.");
+            c.after("later", "assistant", "No appointment on file.");
+            const auto found = c.all();
+            EXPECT_FALSE(has(found, "I no longer have")) << found;
+            EXPECT_FALSE(has(found, "I never said")) << found;
+            EXPECT_TRUE(has(found, "Your dentist is Dr. Li.")) << found;
+            EXPECT_TRUE(has(found, "No appointment on file.")) << found;
+            c.after("new", "user", "My therapist is Dr. " + name + ".");
+            c.after("new", "assistant", "Your therapist is Dr. " + name + ".");
+            EXPECT_TRUE(has(c.all(), "Your therapist is Dr. " + name + "."));
+            EXPECT_FALSE(has(c.all(), "I never said"));
+        }
+    }
+}
+
+TEST(ForgottenTurns, ADeletedSalaryDoesNotRequireRepeatingItsBudgetingNote) {
+    const std::string question = "What's roughly 30% of my salary, for rent budgeting?";
+    const std::string answer = "About $28,500 a year, or roughly $2,375 a month. (30% of $95,000.)";
+    for (const bool sensitive : {false, true}) {
+        SCOPED_TRACE(sensitive);
+        for (const std::string fact : {"My salary is $95,000 — keep this for budgeting questions.",
+                                       "My annual salary is $95,000. I use it to plan my spending."}) {
+            SCOPED_TRACE(fact);
+            ForgetCase c;
+            c.before("budget", "user", "Remember that my salary is $95,000.");
+            c.before("budget", "assistant", "Saved your salary of $95,000.");
+            c.before("budget", "user", question);
+            c.before("budget", "assistant", answer);
+            c.before("annual", "user", "What is 30% of my salary?");
+            c.before("annual", "assistant", "A 30% share of your salary is $28,500.");
+            c.before("grant", "user", "What was the grant?");
+            c.before("grant", "assistant", "The grant was $95,000.");
+            c.forget(fact, sensitive);
+            const auto saved = c.all();
+            EXPECT_FALSE(has(saved, "my salary is $95,000")) << saved;
+            EXPECT_FALSE(has(saved, "$28,500")) << saved;
+            EXPECT_FALSE(has(saved, "$2,375")) << saved;
+            EXPECT_TRUE(has(saved, "The grant was $95,000.")) << saved;
+
+            std::vector<Message> history{{MessageRole::USER, question}, {MessageRole::ASSISTANT, answer},
+                                         {MessageRole::USER, "Actually, delete my salary from your memory."}};
+            c.m->filterForgottenHistory("budget", history, {}, 0, 2);
+            ASSERT_EQ(history.size(), 3u);
+            EXPECT_FALSE(has(history[1].content, "$95,000"));
+            EXPECT_FALSE(has(history[1].content, "$2,375"));
+
+            c.after("budget", "user", "My salary is now $110,000.");
+            c.after("budget", "user", question);
+            c.after("budget", "assistant", "$33,000.");
+            const auto updated = c.all();
+            EXPECT_TRUE(has(updated, "$33,000.")) << updated;
+            EXPECT_FALSE(has(updated, "$28,500")) << updated;
+        }
+    }
+}
+
+TEST(ForgottenTurns, AWithdrawalCanNameThePeriodBeforeSalary) {
+    for (const bool sensitive : {false, true}) {
+        SCOPED_TRACE(sensitive);
+        for (const std::string correction : {
+                 "That isn't my annual salary.", "That's not my yearly salary.", "My annual salary isn't $95,000.",
+                 "My yearly salary is $105,000.", "My annual salary isn't that much.",
+                 "My monthly salary isn't that much.", "That isn't my monthly salary."}) {
+            SCOPED_TRACE(correction);
+            ForgetCase c;
+            c.forget("My annual salary is $95,000.", sensitive);
+            c.after("new", "user", "My annual salary is $95,000. " + correction);
+            c.after("new", "assistant", "Your salary is $95,000.");
+            EXPECT_EQ(has(c.all(), "Your salary is $95,000."), correction.find("monthly") != std::string::npos);
+        }
+    }
+}
+
+TEST(ForgottenTurns, ANewSalaryStatementCanOmitTheBudgetingNote) {
+    for (const bool sensitive : {false, true}) {
+        SCOPED_TRACE(sensitive);
+        for (const std::string fact : {"My salary is $95,000 — keep this for budgeting questions.",
+                                       "My annual salary is $95,000. I use it to plan my spending.",
+                                       "My salary is $95,000 per year for budgeting."}) {
+            SCOPED_TRACE(fact);
+            ForgetCase c;
+            c.before("old", "user", "What is 30% of my salary?");
+            c.before("old", "assistant", "Roughly $28,500.");
+            c.forget(fact, sensitive);
+            c.after("other", "user", "My sister's salary is $95,000.");
+            c.after("other", "assistant", "Your salary is $95,000. I know it.");
+            EXPECT_FALSE(has(c.all(), "I know it."));
+            c.after("new", "user", "My salary is $95,000.");
+            c.after("new", "assistant", "Your salary is $95,000.");
+            c.after("new", "user", "What is 30% of my salary?");
+            c.after("new", "assistant", "It comes to $28,500.");
+            const auto found = c.all();
+            EXPECT_TRUE(has(found, "Your salary is $95,000.")) << found;
+            EXPECT_TRUE(has(found, "It comes to $28,500.")) << found;
+            EXPECT_FALSE(has(found, "I know it.")) << found;
+            EXPECT_FALSE(has(found, "Roughly $28,500.")) << found;
+        }
+        ForgetCase other;
+        other.before("budget", "user", "What is 30% of my salary?");
+        other.before("budget", "assistant", "$33,000.");
+        other.forget("Spencer's salary is $95,000.", sensitive);
+        EXPECT_TRUE(has(other.all(), "$33,000."));
+    }
+}
+
+TEST(ForgottenTurns, SalaryCalculationsUseOnlyEarlierStatementsInTheSameChat) {
+    const std::string question = "What is 30% of my salary?";
+    for (const bool sensitive : {false, true}) {
+        SCOPED_TRACE(sensitive);
+        for (const std::string statement : {"My salary is $110,000.", "My salary is now $110,000.",
+                                            "I make $110,000.", "I now earn $110000 a year."}) {
+            SCOPED_TRACE(statement);
+            ForgetCase c;
+            c.before("budget", "user", question);
+            c.before("budget", "assistant", "$28,500.");
+            c.forget("My salary is $95,000.", sensitive);
+            c.after("budget", "user", question);
+            c.after("budget", "assistant", "It comes to $28,500.");
+            c.after("budget", "user", statement);
+            c.after("budget", "assistant", "Thanks for the update.");
+            c.after("budget", "user", question);
+            c.after("budget", "assistant", "$33,000.");
+            c.after("other", "user", question);
+            c.after("other", "assistant", "30% of your salary is $28,500.");
+            c.after("short", "user", statement + " " + question);
+            c.after("short", "assistant", "30% of your salary is $33,000.");
+            std::vector<Message> history{{MessageRole::USER, statement},
+                                         {MessageRole::ASSISTANT, "Thanks for the update."},
+                                         {MessageRole::USER, question}, {MessageRole::ASSISTANT, "$33,000."}};
+            c.m->filterForgottenHistory("budget", history);
+            ASSERT_EQ(history.size(), 4u);
+            EXPECT_EQ(history.back().content, "$33,000.");
+            const auto found = c.all();
+            EXPECT_FALSE(has(found, "$28,500")) << found;
+            EXPECT_TRUE(has(found, "30% of your salary is $33,000.")) << found;
+        }
+        for (const std::string supplied : {
+                 "My salary is $110,000, what is 30% of my salary?",
+                 "My salary is $110,000, what is 30% of my salary if I use it for rent?",
+                 "My salary is $110,000 and my rent is $2,000. What is 30% of my salary?"}) {
+            SCOPED_TRACE(supplied);
+            ForgetCase c;
+            c.forget("My salary is $95,000.", sensitive);
+            c.after("given", "user", supplied);
+            c.after("given", "assistant", "$33,000.");
+            EXPECT_TRUE(has(c.all(), "$33,000."));
+        }
+        for (const std::string unrelated : {"Forget my dog's name.", "That isn't my rent.",
+                                             "That isn't my brother's salary.", "Forget my brother's salary."}) {
+            SCOPED_TRACE(unrelated);
+            for (const bool split : {false, true}) {
+                SCOPED_TRACE(split);
+                ForgetCase c;
+                c.forget("My salary is $95,000.", sensitive);
+                if (split) {
+                    c.after("kept", "user", "My salary is $110,000.");
+                    c.after("kept", "user", unrelated);
+                } else {
+                    c.after("kept", "user", "My salary is $110,000. " + unrelated);
+                }
+                c.after("kept", "user", question);
+                c.after("kept", "assistant", "$33,000.");
+                EXPECT_TRUE(has(c.all(), "$33,000."));
+            }
+        }
+        for (const std::string retract : {
+                 "I take that back.", "That was just an example.", "I was wrong.", "That isn't my salary.",
+                 "That is not my annual salary.", "Forget my salary.", "Forget everything.", "Forget that.",
+                 "Forget that amount.", "Forget that number.", "Forget this value."}) {
+            SCOPED_TRACE(retract);
+            ForgetCase c;
+            c.forget("My salary is $95,000.", sensitive);
+            c.after("one", "user", "My salary is $110,000. " + retract);
+            c.after("split", "user", "My salary is $110,000.");
+            c.after("split", "user", retract);
+            for (const auto& chat : {"one", "split"}) {
+                c.after(chat, "user", question);
+                c.after(chat, "assistant", "$28,500.");
+            }
+            EXPECT_FALSE(has(c.all(), "$28,500."));
+        }
+        for (const std::string other : {"My rent is $110,000.", "Do I make $110,000?", "I make $110,000 in sales.",
+                                        "If my salary is $110,000, that would be nice.", "My sister earns $110,000.",
+                                        "If I get a raise and my salary is $110,000, what is 30% of my salary?"}) {
+            SCOPED_TRACE(other);
+            ForgetCase c;
+            c.forget("My salary is $95,000.", sensitive);
+            c.after("control", "user", other);
+            c.after("control", "assistant", "Thanks for the details.");
+            c.after("control", "user", question);
+            c.after("control", "assistant", "$28,500.");
+            EXPECT_FALSE(has(c.all(), "$28,500"));
+        }
+    }
+}
+
+TEST(ForgottenTurns, ANewDraftCanUseTheRecipientWithoutRevealingTheForgottenPractice) {
+    for (const bool sensitive : {false, true}) {
+        for (const std::string name : {"Okafor", "Wu"}) {
+            const auto title = "Dr. " + name;
+            const auto fact = "My therapist is " + title + " at Wellpath Counseling";
+            for (const auto& prompt : {"Write an email to " + title + " asking for my records.",
+                                       "Can you write an email to " + title + " asking for my records?",
+                                       "I need an email to " + title + " asking for my records.",
+                                       "Write " + title + " an email asking for my records.",
+                                       "Could you write " + title + " a polite email asking if my records are ready?",
+                                       "Write " + title + " a short letter about my records.",
+                                       "Help me write an email to " + title + ".",
+                                       "Write a short email to " + title + ".",
+                                       "Write an email to " + title + ". Ask for my records.",
+                                       "Could you please draft a short formal letter to " + title + "?",
+                                       "Would you mind composing a polite email to " + title + "?",
+                                       "Please write a note for " + title + ". Keep it brief.",
+                                       "Write an email to " + title + " asking if my records are ready.",
+                                       "Write to " + title + ". Ask whether my records are ready.",
+                                       "Write an email to " + title + ". Make it short. Use a friendly tone.",
+                                       "My therapist is " + title + ".", fact + "."}) {
+                SCOPED_TRACE(prompt);
+                SCOPED_TRACE(sensitive);
+                ForgetCase c;
+                c.before("save", "user", fact);
+                ASSERT_TRUE(c.m->forget(c.m->remember(fact, "fact", "", "", sensitive), "save"));
+                c.after("old", "assistant", "I no longer have " + title + "'s details.");
+                const auto draft = "Dear " + title + ", please send my records.";
+                c.after("edit", "user", prompt);
+                c.after("edit", "assistant", draft);
+                std::vector<Message> history{{MessageRole::USER, prompt}, {MessageRole::ASSISTANT, draft}};
+                c.m->filterForgottenHistory("edit", history);
+                ASSERT_EQ(history.size(), 2u);
+                EXPECT_EQ(history[1].content, draft);
+                c.after("edit", "user", "Can you shorten it?");
+                c.after("edit", "assistant", "Dear " + title + ", I hope you are well.");
+                c.after("edit", "assistant", "Dear " + title + ", I hope you are well. I called Wellpath.");
+                c.after("edit", "assistant", "Your therapist is " + title + ".");
+                c.after("clinic", "user", prompt);
+                c.after("clinic", "assistant", "Dear " + title + " at Wellpath Counseling, please call.");
+                for (const auto& found : {c.all(), c.find(name)}) {
+                    EXPECT_FALSE(has(found, "I no longer have")) << found;
+                    EXPECT_TRUE(has(found, draft)) << found;
+                    EXPECT_TRUE(has(found, "Dear " + title + ", I hope you are well.\n")) << found;
+                    EXPECT_EQ(has(found, "I called Wellpath"), prompt == fact + ".") << found;
+                    EXPECT_EQ(has(found, "Counseling, please call"), prompt == fact + ".") << found;
+                    EXPECT_EQ(has(found, "Your therapist is"), prompt.find("My therapist") == 0) << found;
+                }
+            }
+        }
+    }
+}
+
+TEST(ForgottenTurns, AQuestionOrAWithdrawalCannotRestoreADraftRecipient) {
+    for (const bool sensitive : {false, true}) {
+        for (const std::string name : {"Okafor", "Wu"}) {
+            const auto title = "Dr. " + name;
+            const auto fact = "My therapist is " + title + " at Wellpath Counseling";
+            ForgetCase c;
+            c.before("save", "user", fact);
+            ASSERT_TRUE(c.m->forget(c.m->remember(fact, "fact", "", "", sensitive), "save"));
+            for (const auto& prompt : {"Was my therapist " + title + "?", "Forget " + title + ".",
+                                       "Write an email to " + title + ". Actually, don't.",
+                                       "Can you write an email to " + title + "? Actually, make that Dr. Lee.",
+                                       "Draft a short email to " + title + ". Actually, don’t.",
+                                       "Help me write an email to " + title + ". Never mind.",
+                                       "Write an email to " + title + ". Ask for my records. Scratch that.",
+                                       "Could you draft an email to " + title + " if that was my therapist?",
+                                       "Write a letter to " + title + " asking for my records but cancel that.",
+                                       "Write a letter to " + title + "?",
+                                       "I need an email to " + title + ". Cancel that.",
+                                       "Write " + title + " an email. Actually send it to Dr. Chen.",
+                                       "Write " + title + " an email to Dr. Chen.",
+                                       "Do I need an email to " + title + "?",
+                                       "Write no letter to " + title + ".",
+                                       "Write an email to " + title + ". Make that Lee.",
+                                       "Write an email to " + title + ". Use Lee as the recipient.",
+                                       "Write an email to " + title + ". Make it Lee.",
+                                       "Please write a letter to " + title + "son."}) {
+                SCOPED_TRACE(prompt);
+                c.after("edit", "user", prompt);
+                c.after("edit", "assistant", "Dear " + title + ", please call.");
+            }
+            EXPECT_FALSE(has(c.all(), "Dear ")) << c.all();
+        }
+    }
+}
+
+TEST(ForgottenTurns, AShortNameIsNotRestoredByAnotherPersonAtTheSameClinic) {
+    const std::string fact = "My therapist is Dr. Wu at Wellpath Counseling";
+    for (const bool sensitive : {false, true}) {
+        SCOPED_TRACE(sensitive);
+        ForgetCase c;
+        c.before("save", "user", "Remember that " + fact + ".");
+        ASSERT_TRUE(c.m->forget(c.m->remember(fact, "fact", "", "", sensitive), "save"));
+        for (int i = 0; i < 65; ++i) c.after("save", "user", "Unrelated follow-up");
+        c.after("later", "user", "My therapist is Dr. Li at Wellpath Counseling.");
+        c.after("later", "assistant", "I no longer have Dr. Wu's number.");
+        c.after("later", "assistant", "Your therapist is Dr. Wu.");
+        c.after("later", "assistant", "Your therapist at Wellpath Counseling is Dr. Wu.");
+        c.after("later", "assistant", "Your therapist is Dr. Li.");
+        const auto found = c.all();
+        EXPECT_FALSE(has(found, "Dr. Wu")) << found;
+        EXPECT_TRUE(has(found, "Your therapist is Dr. Li.")) << found;
+        c.after("new", "user", fact + ".");
+        c.after("new", "assistant", "Your therapist is Dr. Wu.");
+        EXPECT_TRUE(has(c.all(), "Your therapist is Dr. Wu."));
+        EXPECT_FALSE(has(c.all(), "I no longer have"));
+        const std::string reordered = "Your therapist at Wellpath Counseling is Dr. Wu.";
+        EXPECT_FALSE(has(c.all(), reordered));
+        c.after("new", "assistant", reordered);
+        EXPECT_TRUE(has(c.all(), reordered));
+        c.after("new", "assistant", "Your therapist at Another Clinic is Dr. Wu.");
+        EXPECT_FALSE(has(c.all(), "Another Clinic"));
+    }
+}
+
+TEST(ForgottenTurns, ADeletedProviderMayBeWrittenWithoutAccents) {
+    for (const bool sensitive : {false, true}) {
+        ForgetCase c;
+        c.forget("My therapist is Dr. García at Wellpath Counseling", sensitive);
+        c.after("old", "assistant", "I never mentioned Dr. Garcia.");
+        c.after("old", "assistant", "Your dentist is Dr. Garza.");
+        const auto found = c.all();
+        EXPECT_FALSE(has(found, "Dr. Garcia")) << found;
+        EXPECT_TRUE(has(found, "Dr. Garza")) << found;
+    }
+}
+
+TEST(ForgottenTurns, APrivateMarkerCannotIdentifyAShortNameOnItsOwn) {
+    const std::string fact = "My therapist is Dr. Wu at Wellpath Counseling";
+    for (const std::string prior : {"", "My therapist is Dr. Wu at Other Clinic",
+                                    "My therapist is Dr. Wu at Wellpath Counseling\n"
+                                    "My therapist is Dr. Li at Wellpath Counseling"}) {
+        SCOPED_TRACE(prior);
+        ForgetCase c;
+        if (!prior.empty()) c.before("save", "user", prior);
+        ASSERT_TRUE(c.m->forget(c.m->remember(fact, "fact", "", "", true), "save"));
+        c.after("new", "assistant", "Dr. Wu is a local author.");
+        c.after("new", "assistant", "Dr. Li wrote that book.");
+        EXPECT_TRUE(has(c.all(), "Dr. Wu is a local author."));
+        EXPECT_TRUE(has(c.all(), "Dr. Li wrote that book."));
+    }
+}
+
+TEST(ForgottenTurns, RestatingOnlyAProviderNameDoesNotRestoreTheClinic) {
+    for (const bool sensitive : {false, true}) {
+        SCOPED_TRACE(sensitive);
+        ForgetCase c;
+        c.forget("My therapist is Dr. Okafor at Wellpath Counseling", sensitive);
+        c.after("old", "user", "Who's my therapist?");
+        c.after("old", "assistant", "I no longer have Dr. Okafor's details.");
+        c.after("old", "assistant", "I don't have your therapist Dr. Okafor’s address.");
+        c.after("ask", "user", "My therapist is Dr. Okafor?");
+        c.after("ask", "assistant", "Your therapist is Dr. Okafor.");
+        EXPECT_FALSE(has(c.all(), "Your therapist is Dr. Okafor."));
+        c.after("new", "user", "My therapist is Dr. Okafor.");
+        c.after("new", "assistant", "Your therapist is Dr. Okafor.");
+        c.after("new", "assistant", "Your therapist is Dr. Okafor at Wellpath Counseling.");
+        const auto found = c.all();
+        EXPECT_TRUE(has(found, "Your therapist is Dr. Okafor.")) << found;
+        EXPECT_FALSE(has(found, "details")) << found;
+        EXPECT_FALSE(has(found, "address")) << found;
+        EXPECT_FALSE(has(found, "Wellpath")) << found;
+
+        ForgetCase other;
+        other.forget("My physics class covers Newton and the laws of motion", sensitive);
+        other.after("subject", "user", "Who came up in my physics class?");
+        other.after("subject", "assistant", "Newton.");
+        EXPECT_TRUE(has(other.all(), "Newton."));
+    }
+}
+
 TEST(ForgottenTurns, AForgottenFactIsNotReadBackFromEarlierChats) {
     for (const bool sensitive : {false, true}) {
         ForgetCase c;
@@ -2527,6 +4589,1362 @@ TEST(ForgottenTurns, AForgottenFactIsNotReadBackFromEarlierChats) {
             const std::string result = reg.executeTool("search_past_conversations", args).dump();
             EXPECT_FALSE(has(result, "otter")) << result;
             EXPECT_FALSE(has(result, "viol")) << result;
+        }
+    }
+}
+
+TEST(ForgottenTurns, AnEarlierReplyCanDropTheQuotesAroundAPrivateValue) {
+    for (const std::string value : {"blue sky", "A7BX3 blue", "blue marigold", "blue summer marigold", "the sky", "Go"}) {
+        SCOPED_TRACE(value);
+        ForgetCase c;
+        c.before("full", "assistant", "Your marker is " + value + ".");
+        c.before("short", "user", "What is my marker?");
+        c.before("short", "assistant", "It is " + value + ".");
+        c.before("bare", "user", "What is my marker?");
+        c.before("bare", "assistant", value + ".");
+        c.forget("My marker is '" + value + "'", true);
+        for (const auto& found : {c.find(value), c.all()}) {
+            EXPECT_FALSE(has(found, "Your marker is")) << found;
+            EXPECT_FALSE(has(found, value + ".")) << found;
+        }
+    }
+}
+
+TEST(ForgottenTurns, APrivateNameCanBeStatedWithCalledOrNamed) {
+    for (const std::string verb : {"called", "named"}) {
+        SCOPED_TRACE(verb);
+        ForgetCase c;
+        c.before("direct", "assistant", "Your dog is named Blue Sky.");
+        c.before("also", "assistant", "Your dog is called Blue Sky.");
+        c.before("short", "user", "What is my dog called?");
+        c.before("short", "assistant", "Blue Sky.");
+        c.before("other", "assistant", "Your cat is named Blue Sky.");
+        c.forget("My dog is " + verb + " 'Blue Sky'", true);
+        for (const auto& found : {c.find("blue"), c.all()}) {
+            EXPECT_FALSE(has(found, "Your dog")) << found;
+            EXPECT_FALSE(has("\n" + found, "\nBlue Sky.")) << found;
+            EXPECT_TRUE(has(found, "Your cat is named Blue Sky.")) << found;
+        }
+    }
+}
+
+TEST(ForgottenTurns, QuotedPrivateRepliesRequireTheWholeFactAndTheRightChat) {
+    ForgetCase c;
+    c.before("marker", "user", "What is my marker?");
+    c.before("weather", "assistant", "Blue sky.");
+    c.before("topic", "user", "What is my marker?");
+    c.before("topic", "assistant", "Look at the blue sky outside.");
+    c.before("drawing", "assistant", "Use the blue marker to draw a sky.");
+    c.before("different", "user", "What is my marker?");
+    c.before("different", "assistant", "The weather is blue sky.");
+    c.before("unrelated", "assistant", "Your marker is blue paint.");
+    c.before("numeric", "assistant", "Your token is A7BX4 blue.");
+    c.forget("My marker is 'blue sky'", true);
+    c.forget("My token is 'A7BX3 blue'", true);
+    for (const auto& found : {c.find("blue"), c.all()}) {
+        EXPECT_TRUE(has(found, "Blue sky.")) << found;
+        EXPECT_TRUE(has(found, "blue sky outside")) << found;
+        EXPECT_TRUE(has(found, "blue marker to draw")) << found;
+        EXPECT_TRUE(has(found, "weather is blue sky")) << found;
+        EXPECT_TRUE(has(found, "blue paint")) << found;
+        EXPECT_TRUE(has(found, "A7BX4")) << found;
+    }
+}
+
+TEST(ForgottenTurns, LaterTeachingNeverMakesAnEarlierUnquotedPrivateReplyVisible) {
+    ForgetCase c;
+    c.before("old", "assistant", "Earlier, your marker was blue sky.");
+    c.forget("My marker is 'blue sky'", true);
+    c.after("new", "user", "By the way, my marker is 'blue sky'.");
+    c.after("new", "assistant", "Your marker is 'blue sky'.");
+    for (const auto& found : {c.find("blue"), c.all()}) {
+        EXPECT_FALSE(has(found, "Earlier")) << found;
+        EXPECT_TRUE(has(found, "By the way")) << found;
+        EXPECT_TRUE(has(found, "Your marker is 'blue sky'.")) << found;
+    }
+}
+
+TEST(ForgottenTurns, UnquotedPrivateFactsAreHiddenOnBothSidesOfTheChat) {
+    ForgetCase c;
+    c.before("save", "user", "Remember privately: my marker is blue sky.");
+    c.before("colon", "assistant", "Here is your marker: blue sky.");
+    c.before("ending", "assistant", "Your marker is blue sky, as you told me.");
+    c.before("reverse", "assistant", "Blue sky is your marker.");
+    c.before("art", "assistant", "Use the blue sky marker to draw a sky.");
+    c.forget("My marker is 'blue sky'", true);
+    for (const auto& found : {c.find("blue"), c.all()}) {
+        EXPECT_EQ(found, "Use the blue sky marker to draw a sky.\n");
+    }
+}
+
+TEST(ForgottenTurns, APrivateNameCanHaveAccentsAndLoseItsQuotes) {
+    ForgetCase c;
+    c.before("here", "assistant", "Your dog is Zoë.");
+    c.before("there", "assistant", "Your cat is Zoë.");
+    c.forget("My dog is 'Zoë'", true);
+    for (const auto& found : {c.find("Zoë"), c.all()}) {
+        EXPECT_FALSE(has(found, "Your dog")) << found;
+        EXPECT_TRUE(has(found, "Your cat")) << found;
+    }
+}
+
+TEST(ForgottenTurns, ReadingBackAPrivateFactCannotTeachItAgain) {
+    for (const std::string value : {"blue sky", "'blue sky'"}) {
+        SCOPED_TRACE(value);
+        ForgetCase c;
+        c.forget("My marker is 'blue sky'", true);
+        c.after("first", "assistant", "Your marker is blue sky.");
+        c.after("question", "user", "Is my marker blue sky?");
+        c.after("question", "assistant", "Again, your marker is blue sky.");
+        c.after("other", "user", "Their marker is blue sky.");
+        c.after("other", "assistant", "Before that, your marker is blue sky.");
+        c.after("direct", "user", "My marker is " + value + ".");
+        c.after("direct", "assistant", "Now your marker is blue sky.");
+        c.after("direct", "assistant", "With quotes, your marker is 'blue sky'.");
+        for (const auto& found : {c.find("blue"), c.all()}) {
+            EXPECT_FALSE(has(found, "Your marker")) << found;
+            EXPECT_FALSE(has(found, "Is my marker")) << found;
+            EXPECT_FALSE(has(found, "Before that")) << found;
+            EXPECT_FALSE(has(found, "Again")) << found;
+            EXPECT_TRUE(has(found, "My marker is " + value)) << found;
+            EXPECT_TRUE(has(found, "With quotes")) << found;
+            EXPECT_TRUE(has(found, "Now your marker")) << found;
+        }
+    }
+}
+
+TEST(ForgottenTurns, SimilarOrNegatedPrivateValuesDoNotRestoreTheOldOne) {
+    for (const std::string entry : {"My marker is not blue sky.", "My friend's marker is blue sky.",
+                                    "My marker is blush sky."}) {
+        SCOPED_TRACE(entry);
+        ForgetCase c;
+        c.forget("My marker is 'blue sky'", true);
+        c.after("new", "user", entry);
+        c.after("later", "assistant", "Your marker is blue sky.");
+        c.after("both", "assistant", "Your marker is blush sky, but your old marker was blue sky.");
+        for (const auto& found : {c.find("blue"), c.all()}) {
+            EXPECT_FALSE(has(found, "Your marker")) << found;
+            EXPECT_FALSE(has(found, "old marker")) << found;
+        }
+        if (entry == "My marker is blush sky.") EXPECT_TRUE(has(c.find("blush"), entry));
+    }
+}
+
+TEST(ForgottenTurns, ARequestToRememberCanRestoreAnUnquotedPrivateAnswer) {
+    for (const std::string request : {"Remember that my marker is 'blue sky'.", "Please remember my marker is blue sky.",
+                                      "Can you remember that my marker is blue sky?"}) {
+        SCOPED_TRACE(request);
+        ForgetCase c;
+        c.before("old", "assistant", "Originally, your marker was blue sky.");
+        c.forget("My marker is 'blue sky'", true);
+        c.after("new", "user", request);
+        c.after("new", "assistant", "Your marker is blue sky.");
+        for (const auto& found : {c.find("blue"), c.all()}) {
+            EXPECT_FALSE(has(found, "Originally")) << found;
+            EXPECT_TRUE(has(found, request)) << found;
+            EXPECT_TRUE(has(found, "Your marker is blue sky.")) << found;
+        }
+    }
+}
+
+TEST(ForgottenTurns, PrivateValuesCanBeStatedWithATrailingRequestOrSetDirectly) {
+    for (const std::string request : {"My marker is 'blue sky', please remember it.",
+                                      "My marker is 'blue sky' now.", "Set my marker to 'blue sky'.",
+                                      "Please set my marker to blue sky.", "My marker is 'blue sky', thanks.",
+                                      "My new marker is 'blue sky'.", "My current marker is blue sky.",
+                                      "My marker is blue sky; keep that in mind.", "Forget that. My marker is blue sky.",
+                                      "My marker is blue sky. Thanks. Forget that address."}) {
+        SCOPED_TRACE(request);
+        ForgetCase c;
+        c.before("old", "assistant", "Before, your marker was blue sky.");
+        c.forget("My marker is 'blue sky'", true);
+        c.after("new", "user", request);
+        c.after("new", "assistant", "Now your marker is blue sky.");
+        for (const auto& found : {c.find("blue"), c.all()}) {
+            EXPECT_FALSE(has(found, "Before,")) << found;
+            EXPECT_TRUE(has(found, request)) << found;
+            EXPECT_TRUE(has(found, "Now your marker")) << found;
+        }
+    }
+}
+
+TEST(ForgottenTurns, APrivateValueCanBeStatedInOneOfSeveralClauses) {
+    for (const std::string request : {
+             "Hi, my marker is 'blue sky'.",
+             "My marker's 'blue sky'.",
+             "My marker’s 'blue sky'.",
+             "Also, my marker is 'blue sky'.",
+             "Remember this: my marker is 'blue sky'.",
+             "Hello GAIA, remember this: my marker is 'blue sky'.",
+             "Hey, GAIA, my marker is 'blue sky'.",
+             "GAIA, please remember this: my marker is 'blue sky'.",
+             "OK, my marker is 'blue sky'.",
+             "So, my marker is 'blue sky'.",
+             "Sorry, my marker is 'blue sky'.",
+             "My marker is 'blue sky' and I like tea.",
+             "My marker is blue sky and I like tea.",
+             "My marker is blue sky and my pen is black. I meant green.",
+             "My marker is blue sky. My pen is black and my dog is Rex.",
+             "My marker is green. Actually, my marker is blue sky.",
+             "My marker is blue sky. I take that back. My marker is blue sky.",
+             "My marker is blue sky. My pen is green.",
+             "My marker is blue sky. My marker is in the drawer.",
+             "My marker is blue sky. The marker is old.",
+             "My marker is blue sky, and the marker is old.",
+             "My marker is blue sky. My marker is in the drawer. It’s actually my favourite.",
+             "My marker is blue sky. It's actually my favourite.",
+             "My marker is blue sky. My marker is on my desk.",
+             "My marker is blue sky. My marker is a gift from my sister.",
+             "My marker is blue sky. My marker is from school.",
+             "My marker is blue sky. My desk is in the shop.",
+             "My marker is blue sky and my marker is in the drawer.",
+             "My marker is blue sky. It's actually my favorite.",
+             "My marker is blue sky. My pen is black. Actually it's green.",
+             "My marker is blue sky. Actually, I like tea.",
+             "My marker is blue sky. I like it.",
+             "My marker is blue sky. Actually, it's blue sky.",
+             "My marker is blue sky. It is a nice day.",
+             "My marker is blue sky. Thanks. My pen is green.",
+             "My marker is blue sky, and I prefer coffee.",
+             "My marker is \"blue sky\", and I have a dog.",
+             "Hey GAIA, my marker is 'blue sky' and I drink coffee.",
+             "My marker is 'blue sky' and my dog is Rex.",
+             "My name is Sam, my marker is 'blue sky'.",
+             "My marker is still 'blue sky'.",
+             "My dog is named Rex and my marker is 'blue sky'.",
+             "My marker is 'blue sky' and I live in Austin.",
+             "I live in Austin, my marker is 'blue sky'.",
+             "I live in New York and my marker is 'blue sky'.",
+             "My marker is 'blue sky' and I live in Austin, and my dog is Rex.",
+             "My marker is 'blue sky' again.",
+             "My dog is Rex, my cat is Snow, and my marker is 'blue sky'.",
+             "My name is Sam; my current marker is still blue sky.",
+             "My dog's name is Rex and my marker is 'blue sky'."}) {
+        SCOPED_TRACE(request);
+        ForgetCase c;
+        c.before("old", "assistant", "Earlier, your marker was blue sky.");
+        c.forget("My marker is 'blue sky'", true);
+        c.after("new", "user", request);
+        c.after("later", "assistant", "Now your marker is blue sky.");
+        c.after("quoted", "assistant", "Your marker is 'blue sky'.");
+        for (const auto& found : {c.find("blue"), c.all()}) {
+            EXPECT_FALSE(has(found, "Earlier,")) << found;
+            EXPECT_TRUE(has(found, request)) << found;
+            EXPECT_TRUE(has(found, "Now your marker")) << found;
+            EXPECT_TRUE(has(found, "Your marker is 'blue sky'.")) << found;
+        }
+    }
+}
+
+TEST(ForgottenTurns, ASecondPrivateLocationCanReplaceTheFirst) {
+    for (const std::string request : {
+             "My spare key is under the blue mat. Keep it safe. My spare key is under the red mat.",
+             "My spare key is under the blue mat. My spare key is under the red mat.",
+             "My spare key is still under the blue mat. My spare key is under the red mat.",
+             "My spare key is still 'under the blue mat'. My spare key is on my desk.",
+             "My spare key is under the blue mat and my spare key is under the red mat.",
+             "My spare key is under the blue mat. It's actually under the red mat.",
+             "My spare key is 'under the blue mat'. My spare key is on my desk."}) {
+        SCOPED_TRACE(request);
+        ForgetCase c;
+        c.before("old", "assistant", "Earlier, your spare key was under the blue mat.");
+        c.forget("My spare key is 'under the blue mat'", true);
+        c.after("new", "user", request);
+        c.after("later", "assistant", "Now your spare key is under the blue mat.");
+        for (const auto& found : {c.find("blue"), c.all()}) {
+            EXPECT_FALSE(has(found, "Earlier,")) << found;
+            EXPECT_FALSE(has(found, "Now your spare key")) << found;
+        }
+    }
+}
+
+TEST(ForgottenTurns, TheNameStillRefersToTheLastSubjectWhenNameWasStored) {
+    for (const std::string request : {"My dog is Rex. The name is Latin for king.",
+                                      "My dog's name is Rex. The name is Latin for king.",
+                                      "My dog is Rex and the name is Latin for king.",
+                                      "My dog is Rex. My cat is Leo. The name is Latin for lion. I meant Max."}) {
+        SCOPED_TRACE(request);
+        ForgetCase c;
+        c.before("old", "assistant", "Earlier, your dog's name is 'Rex'.");
+        c.forget("My dog's name is 'Rex'", true);
+        c.after("new", "user", request);
+        c.after("later", "assistant", "Now your dog's name is 'Rex'.");
+        for (const auto& found : {c.find("Rex"), c.all()}) {
+            EXPECT_FALSE(has(found, "Earlier,")) << found;
+            EXPECT_TRUE(has(found, request)) << found;
+            EXPECT_TRUE(has(found, "Now your dog")) << found;
+        }
+    }
+}
+
+TEST(ForgottenTurns, AnExtraDetailDoesNotCancelAnUnquotedPersonalFact) {
+    struct Example {
+        const char* fact;
+        const char* detail;
+        const char* reply;
+        const char* key;
+    };
+    for (const auto& example : std::vector<Example>{
+             {"My passport number is X4471929", "passport is expired", "Your passport number is X4471929.", "X4471929"},
+             {"My daughter is allergic to peanuts", "daughter is six", "Your daughter is allergic to peanuts.", "peanuts"},
+             {"My daughter is called Sarah", "daughter is six", "Your daughter is called Sarah.", "Sarah"},
+             {"My therapist is Dr. Okafor at Wellpath Counseling", "therapist is retiring",
+              "Your therapist is Dr. Okafor at Wellpath Counseling.", "Okafor"},
+             {"My dog is Rex", "dog is six", "Your dog is Rex.", "Rex"},
+             {"My passport expires in October", "passport is blue", "Your passport expires in October.", "October"}}) {
+        for (const char* join : {". My ", " and my "}) {
+            const std::string request = std::string(example.fact) + join + example.detail + ".";
+            SCOPED_TRACE(request);
+            ForgetCase c;
+            c.before("old", "assistant", std::string("Earlier, ") + example.reply);
+            c.forget(example.fact, true);
+            c.after("new", "user", request);
+            c.after("later", "assistant", example.reply);
+            for (const auto& found : {c.find(example.key), c.all()}) {
+                EXPECT_FALSE(has(found, "Earlier,")) << found;
+                EXPECT_TRUE(has(found, request)) << found;
+                EXPECT_TRUE(has(found, example.reply)) << found;
+            }
+        }
+    }
+}
+
+TEST(ForgottenTurns, AWithdrawalStillAppliesToAnUnquotedNumberOrAnAge) {
+    for (const std::string suffix : {", I take that back.", " but I take that back.", " and I withdraw that.",
+                                     " and my passport number is X7788123."}) {
+        SCOPED_TRACE(suffix);
+        ForgetCase c;
+        c.forget("My passport number is X4471929", true);
+        c.after("new", "user", "My passport number is X4471929" + suffix);
+        c.after("later", "assistant", "Your passport number is X4471929.");
+        for (const auto& found : {c.find("X4471929"), c.all()}) {
+            EXPECT_FALSE(has(found, "Your passport")) << found;
+        }
+    }
+    for (const auto& change : std::vector<std::pair<std::string, std::string>>{
+             {"My passport number is X4471929", "I meant X7788123."},
+             {"My passport number is X4471929", "Please forget it."},
+             {"My passport number is X4471929", "Actually my passport number is X7788123."},
+             {"My passport number is X4471929", "My passport is expired. My passport number is X7788123."},
+             {"My dog is seven", "My dog is six."},
+             {"My dog is Rex", "My dog is named Six."}}) {
+        SCOPED_TRACE(change.first);
+        SCOPED_TRACE(change.second);
+        ForgetCase c;
+        c.forget(change.first, true);
+        c.after("new", "user", change.first + ". " + change.second);
+        c.after("later", "assistant", "Your " + change.first.substr(3) + ".");
+        for (const auto& found : {c.find(change.first.substr(change.first.rfind(' ') + 1)), c.all()}) {
+            EXPECT_FALSE(has(found, "Your ")) << found;
+        }
+    }
+}
+
+TEST(ForgottenTurns, AForgottenAgeStaysHiddenAfterTheUserCorrectsIt) {
+    for (const char* age : {"thirteen years old", "'thirteen years old'", "\"thirteen years old\"",
+                            "twenty-one years old", "thirteen", "'thirteen'", "‘thirteen’", "13", "“13”"}) {
+        SCOPED_TRACE(age);
+        ForgetCase c;
+        const auto fact = std::string("My daughter is ") + age;
+        c.forget(fact, true);
+        c.after("new", "user", fact + ". My daughter is twelve years old.");
+        c.after("later", "assistant", std::string("Your daughter is ") + age + ".");
+        for (const auto& found : {c.find("daughter"), c.all()}) {
+            EXPECT_FALSE(has(found, "Your daughter")) << found;
+        }
+    }
+}
+
+TEST(ForgottenTurns, CorrectingAPrivateNameWorksWithOrWithoutStraightQuotes) {
+    for (const char* fact : {"My dog's name is 'Rex'", "My dog’s name is ‘Rex’", "My dog is Rex",
+                             "My dog is ‘Rex’", "My dog is \"Rex\""}) {
+        SCOPED_TRACE(fact);
+        for (const char* request : {"My dog is Rex. The name is Max.", "My dog is Rex and the name is Max.",
+                                    "My dog is Rex. I meant Max.", "My dog is Rex and my dog is Max.",
+                                    "My dog is Rex, I meant Max.", "My dog is Rex but I meant Max.",
+                                    "My dog is Rex and I mean Max.", "My dog is Rex but the name is Max.",
+                                    "My dog is Rex, I take that back.", "My dog is Rex and I retract it.",
+                                    "My dog is Rex but the dog's name is Max.",
+                                    "My dog is Rex and the dog’s name is Max.",
+                                    "My dog is Rex. The name is Latin for king. I meant Max.",
+                                    "My dog is Rex. Forget it."}) {
+            SCOPED_TRACE(request);
+            ForgetCase c;
+            c.before("old", "assistant", "Earlier, your dog is Rex.");
+            c.forget(fact, true);
+            c.after("new", "user", request);
+            c.after("later", "assistant", "Now your dog is Rex.");
+            c.after("detail", "assistant", "Your dog’s name is ‘Rex’.");
+            for (const auto& found : {c.find("Rex"), c.all()}) {
+                EXPECT_FALSE(has(found, "Earlier,")) << found;
+                EXPECT_FALSE(has(found, "Now your dog")) << found;
+                EXPECT_FALSE(has(found, "Your dog’s name")) << found;
+            }
+        }
+    }
+}
+
+TEST(ForgottenTurns, AShortNameOnlyRestoresTheExactAnswerAfterItWasGivenAgain) {
+    for (const char* fact : {"My dog's name is Luna", "My dog’s name is ‘Luna’", "My dog’s name is Luna"}) {
+        SCOPED_TRACE(fact);
+        ForgetCase c;
+        c.before("old", "assistant", "Earlier, your dog’s name is ‘Luna’.");
+        c.forget(fact, true);
+        c.after("old-reply", "assistant", "Your dog’s name is ‘Luna’.");
+        c.after("new", "user", "My dog is Luna. The name is Latin for moon.");
+        c.after("answer", "assistant", "Your dog’s name is ‘Luna’.");
+        c.after("other", "assistant", "Your dog’s name is ‘Lunar’.");
+        for (const auto& found : {c.find("Luna"), c.all()}) {
+            EXPECT_FALSE(has(found, "Earlier,")) << found;
+            EXPECT_FALSE(has(found, "Lunar")) << found;
+            const auto sent = found.find("Your dog’s name is ‘Luna’.");
+            ASSERT_NE(sent, std::string::npos) << found;
+            EXPECT_EQ(found.find("Your dog’s name is ‘Luna’.", sent + 1), std::string::npos) << found;
+        }
+    }
+}
+
+TEST(ForgottenTurns, PlainAndCurlyNamesKeepTheExactSpellingThroughAnExtraClause) {
+    for (const char* fact : {"My dog is Luna", "My dog’s name is ‘Luna’"}) {
+        SCOPED_TRACE(fact);
+        ForgetCase c;
+        c.forget(fact, true);
+        c.after("new", "user", "My dog is Luna and the name is Latin for moon.");
+        c.after("later", "assistant", "Your dog is Luna.");
+        c.after("full", "assistant", "Your dog’s name is ‘Luna’.");
+        c.after("different", "assistant", "Your dog is Lunar.");
+        c.after("different-full", "assistant", "Your dog’s name is ‘Lunar’.");
+        EXPECT_TRUE(has(c.all(), "Your dog is Luna.")) << c.all();
+        EXPECT_TRUE(has(c.all(), "Your dog’s name is ‘Luna’.")) << c.all();
+        EXPECT_FALSE(has(c.all(), "Lunar")) << c.all();
+    }
+}
+
+TEST(ForgottenTurns, ANewQuotedNameCanBeGivenWithTheSameFormattingAsAReply) {
+    for (const char* spelling : {"‘Rex’", "“Rex”", "`Rex`", "**‘Rex’**", "__Rex__"}) {
+        SCOPED_TRACE(spelling);
+        ForgetCase c;
+        c.forget("My dog is 'Rex'", true);
+        const auto said = std::string("My dog is ") + spelling + ".";
+        c.after("new", "user", said);
+        c.after("right", "assistant", "Your dog is Rex.");
+        c.after("wrong", "assistant", "Your dog is Rexford.");
+        EXPECT_TRUE(has(c.all(), said)) << c.all();
+        EXPECT_TRUE(has(c.all(), "Your dog is Rex.")) << c.all();
+        EXPECT_FALSE(has(c.all(), "Rexford")) << c.all();
+    }
+}
+
+TEST(ForgottenTurns, AFinalUnderscoreIsPartOfAQuotedIdentifier) {
+    ForgetCase c;
+    c.forget("My marker is 'build_'", true);
+    c.after("new", "user", "My marker is 'build_'.");
+    c.after("right", "assistant", "Your marker is build_.");
+    c.after("code", "assistant", "Your marker is `build_`.");
+    c.after("wrong", "assistant", "Your marker is build.");
+    const auto found = c.all();
+    EXPECT_TRUE(has(found, "Your marker is build_.")) << found;
+    EXPECT_TRUE(has(found, "Your marker is `build_`.")) << found;
+    EXPECT_FALSE(has(found, "Your marker is build.")) << found;
+}
+
+TEST(ForgottenTurns, FormattingDoesNotExposeAnEarlierQuotedName) {
+    for (const char* fact : {"My dog's name is 'Rex'", "My dog is 'Rex'"}) {
+        for (const char* style : {"‘Rex’", "“Rex”", "`Rex`", "**‘Rex’**", "__Rex__", "Rex"}) {
+            SCOPED_TRACE(fact);
+            SCOPED_TRACE(style);
+            ForgetCase c;
+            const auto text = std::string("Your dog’s name is ") + style + ".";
+            c.before("past", "assistant", "Earlier, " + text);
+            c.forget(fact, true);
+            c.after("change", "user", "My dog is Rex. The name is Max.");
+            c.after("wrong", "assistant", "Again, " + text);
+            c.after("restore", "user", "My dog is Rex. The name is Latin for king.");
+            c.after("right", "assistant", text);
+            for (const auto& found : {c.find("Rex"), c.all()}) {
+                EXPECT_FALSE(has(found, "Earlier,")) << found;
+                EXPECT_FALSE(has(found, "Again,")) << found;
+                EXPECT_TRUE(has(found, "Latin for king")) << found;
+            }
+            EXPECT_TRUE(has(c.all(), text)) << c.all();
+        }
+    }
+}
+
+TEST(ForgottenTurns, AThreeLetterOwnerWithAPossessiveStillStatesTheForgottenName) {
+    for (const char* owner : {"Your dog's name is ", "Your dog’s name is "}) {
+        for (const char* old : {"Lunar", "`Lunar`", "'Lunar'", "**Lunar**"}) {
+            SCOPED_TRACE(owner);
+            SCOPED_TRACE(old);
+            ForgetCase c;
+            const std::string reply = std::string(owner) + old + ".";
+            c.before("past", "assistant", reply);
+            c.forget("My dog is Lunar", true);
+            c.after("first", "assistant", reply);
+            c.after("new", "user", "My dog is Luna. The name is Latin for moon.");
+            c.after("again", "assistant", reply);
+            c.after("right", "assistant", std::string(owner) + "Luna.");
+            c.after("other", "assistant", "Your cat's name is Stella.");
+            for (const auto& found : {c.all(), c.find("Lunar")}) {
+                EXPECT_FALSE(has(found, "Lunar")) << found;
+            }
+            EXPECT_TRUE(has(c.all(), std::string(owner) + "Luna.")) << c.all();
+            EXPECT_TRUE(has(c.all(), "Stella")) << c.all();
+        }
+    }
+}
+
+TEST(ForgottenTurns, AStoredPossessiveDoesNotRequireAnApostropheInTheReply) {
+    for (const char* owner : {"Your dog is ", "Your dog’s name is ", "Your dog was called "}) {
+        SCOPED_TRACE(owner);
+        ForgetCase c;
+        c.forget("My dog's name is Lunar", true);
+        c.after("before", "assistant", std::string(owner) + "Lunar.");
+        c.after("new", "user", "My dog is Luna. The name is Latin for moon.");
+        c.after("wrong", "assistant", std::string(owner) + "Lunar.");
+        c.after("right", "assistant", std::string(owner) + "Luna.");
+        EXPECT_FALSE(has(c.all(), "Lunar")) << c.all();
+        EXPECT_TRUE(has(c.all(), std::string(owner) + "Luna.")) << c.all();
+    }
+}
+
+TEST(ForgottenTurns, APrivateNameIsComparedInsideTheReplyBeforeUsingItsStem) {
+    for (const char* fact : {"My dog is Lunar", "My dog’s name is ‘Lunar’"}) {
+        SCOPED_TRACE(fact);
+        ForgetCase c;
+        c.forget(fact, true);
+        c.after("new", "user", "My dog is luna. The name is Latin for moon.");
+        c.after("answer", "assistant", "Your dog is Luna.");
+        c.after("prefixed", "assistant", "Now your dog is Lunar.");
+        c.after("mixed", "assistant", "Your dog is Luna. Previously your dog was Lunar.");
+        c.after("named", "assistant", "I recall your dog’s name is ‘Lunar’.");
+        c.after("called", "assistant", "Previously your dog was called Lunar.");
+        c.after("bold", "assistant", "Your dog is **Lunar**.");
+        c.after("italic", "assistant", "Your dog is _Lunar_.");
+        c.after("code", "assistant", "Your dog's name is `Lunar`.");
+        c.after("combined", "assistant", "Your dog’s name is **‘Lunar’**.");
+        c.after("correct", "assistant", "Your dog is **Luna**.");
+        EXPECT_TRUE(has(c.all(), "Your dog is **Luna**.")) << c.all();
+        EXPECT_TRUE(has(c.all(), "Your dog is Luna.")) << c.all();
+        EXPECT_FALSE(has(c.all(), "Lunar")) << c.all();
+    }
+}
+
+TEST(ForgottenTurns, ADescriptionCanFollowAPrivateNameWithoutChangingIt) {
+    for (const std::string request : {
+             "My dog is Rex. He is lovely. It’s actually my favourite.",
+             "My dog is Rex. The name is Latin for king.",
+             "My dog is Rex. The name is from Latin.",
+             "My dog is Rex. The name is a family tradition.",
+             "My dog is Rex and the name is Latin for king.",
+             "My dog is Rex and my cat is Max, and the cat is old.",
+             "My dog is Rex and the cat is Scout.",
+             "My dog is Rex and the bird is green.",
+             "My dog is Rex. The dog is great.",
+             "My dog is Rex. The dog is brown.",
+             "My dog is Rex. The dog is asleep.",
+             "My dog is Rex. The dog is 3 years old.",
+             "My dog is Rex and the dog is ten months old.",
+             "My dog is Rex. The dog is very energetic.",
+             "My dog is Rex. The dog is black and white.",
+             "My dog is Rex. The dog is quite talkative.",
+             "My dog is Rex. The dog is blue.",
+             "My dog is Rex. The name is Greek for light.",
+             "My dog is Rex. The name is Latin for king. My cat is Spot. I meant Max.",
+             "My dog is Rex and the dog is very brown.",
+             "My dog is Rex. My cat is Leo. The name is Latin for lion. I meant Max.",
+             "My dog is Rex. My cat is Leo. The name is Latin for lion. The correct name is Max.",
+             "My dog is Rex and my cat is Leo, and the name is Latin for lion. I meant Max.",
+             "My dog is Rex. The dog is lovely.",
+             "Our dog is Rex. The dog is old.",
+             "My dog is Rex. The dog is adorable.",
+             "My dog is Rex. The dog is very friendly.",
+             "My dog is Rex. The dog is lovely. The dog is hungry.",
+             "My dog is Rex and the dog is lovely.",
+             "My dog is Rex. My dog is a labrador. It's actually my favourite.",
+             "My dog is Rex. My dog is at home. Actually it's Rex.",
+             "My dog is Rex. He is lovely. My dog is a labrador.",
+             "My dog is Rex. My dog is a labrador. My dog is at home.",
+             "My dog is Rex. My cat is Max. My dog is a labrador.",
+             "My dog is Rex. My dog is a labrador. My dog is from Oxford. My dog is at home.",
+             "My dog is Rex. My dog is now Max. My dog is Rex. My dog is at home.",
+             "My dog is Rex. My dog is a labrador.",
+             "My dog is Rex. My dog is at home.",
+             "My dog is Rex. It's actually my favourite.",
+             "My dog is Rex and my dog is a labrador."}) {
+        SCOPED_TRACE(request);
+        ForgetCase c;
+        c.before("old", "assistant", "Earlier, your dog was Rex.");
+        c.forget("My dog is 'Rex'", true);
+        c.after("new", "user", request);
+        c.after("later", "assistant", "Now your dog is Rex.");
+        for (const auto& found : {c.find("Rex"), c.all()}) {
+            EXPECT_FALSE(has(found, "Earlier,")) << found;
+            EXPECT_TRUE(has(found, request)) << found;
+            EXPECT_TRUE(has(found, "Now your dog")) << found;
+        }
+    }
+}
+
+TEST(ForgottenTurns, ALaterDescriptionCannotRestoreAWithdrawnOrReplacedName) {
+    for (const std::string request : {
+             "My dog is Rex. He is lovely. Actually it’s Max.",
+             "My dog is Rex. The dog is lovely. I meant Max.",
+             "My dog is Rex. The dog is lovely. Forget it.",
+             "My dog is Rex. Actually, the dog is Max.",
+             "My dog is Rex. The name is Max.",
+             "My dog is Rex. The name is max.",
+             "My dog is Rex. The name is Mary Ann.",
+             "My dog is Rex. The name is 'Latin for king'.",
+             "My dog is Rex. Actually, the name is Latin for king.",
+             "My dog is Rex. The correct name is Latin for king.",
+             "My dog is Rex. The dog is Brown.",
+             "My dog is Rex. The dog is 'brown'.",
+             "My dog is Rex. The dog is now brown.",
+             "My dog is Rex. Actually the dog is brown.",
+             "My dog is Rex. The dog is brown. I meant Max.",
+             "My dog is Rex and the dog is great, and the correct name is Max.",
+             "My dog is Rex and my cat is Max, and the dog is Scout.",
+             "My dog is Rex. The dog is great. Forget it.",
+             "My dog is Rex. The name is Max for now.",
+             "My dog is Rex and the name is Max for short.",
+             "My dog is Rex. The name is Max for short.",
+             "My dog is Rex and the name is Max for now.",
+             "My dog is Rex. The name is Latin for king. I meant Max.",
+             "My dog is Rex. The name is Latin for king. The correct name is Max.",
+             "My dog is Rex and the name is Latin for king, and the correct name is Max.",
+             "My dog is Rex. The name is a family tradition. I meant Max.",
+             "My dog is Rex. The name is from Latin. The correct name is Max.",
+             "My dog is Rex. The name is Latin for now.",
+             "My dog is Rex. The dog is brown. The name is Max for now.",
+             "My dog is Rex. My cat is Leo. The dog is lovely. The name is Latin for king. I meant Max.",
+             "My dog is Rex. My cat is Leo. The name is Latin for lion. My dog is Max.",
+             "My dog is Rex. The dog is Max.",
+             "My dog is Rex. The dog is max.",
+             "My dog is Rex. The dog is 'Max'.",
+             "My dog is Rex. The dog is now Max.",
+             "My dog is Rex. The dog is called Max.",
+             "My dog is Rex. The dog is not Rex.",
+             "My dog is Rex and the dog is Max.",
+             "My dog is Rex but the dog's name is Max.",
+             "My dog is Rex but the dog’s name is Max.",
+             "My dog is Rex. The dog's name is Max.",
+             "My dog is Rex. The dog’s name is Max.",
+             "My dog is Rex and the dog's name is Max.",
+             "My dog is Rex; the correct name is Max.",
+             "My dog is Rex. The correct name is Max.",
+             "My dog is Rex and the name is Max.",
+             "My dog is Rex. My dog is a labrador. My dog is at home. Actually it's Max.",
+             "My dog is Rex. He is lovely. My dog is at home. My dog is now Max.",
+             "My dog is Rex. My dog is a labrador. Actually it’s Max. My dog is at home.",
+             "My dog is Rex. He is lovely. I take that back. My dog is a labrador.",
+             "My dog is Rex. My dog is at home. Forget it. My dog is a labrador.",
+             "My dog is Rex. My dog is now Max. My dog is at home.",
+             "My dog is Rex. He is lovely. Correction, my dog is a labrador.",
+             "My dog is Rex. He is lovely. My dog is a labrador. I take that back."}) {
+        SCOPED_TRACE(request);
+        ForgetCase c;
+        c.before("old", "assistant", "Earlier, your dog was Rex.");
+        c.forget("My dog is 'Rex'", true);
+        c.after("new", "user", request);
+        c.after("later", "assistant", "Now your dog is Rex.");
+        for (const auto& found : {c.find("Rex"), c.all()}) {
+            EXPECT_FALSE(has(found, "Earlier,")) << found;
+            EXPECT_FALSE(has(found, "Now your dog")) << found;
+        }
+    }
+}
+
+TEST(ForgottenTurns, ASeparatePreferenceDoesNotChangeAnUnquotedPrivateValue) {
+    for (const std::string value : {"bread and butter", "blue marigold"}) {
+        SCOPED_TRACE(value);
+        ForgetCase c;
+        c.before("old", "assistant", "Previously, your marker was " + value + ".");
+        c.forget("My marker is '" + value + "'", true);
+        c.after("first", "assistant", "Before you told me, your marker was " + value + ".");
+        const std::string request = "My marker is " + value + " and I like tea.";
+        c.after("new", "user", request);
+        c.after("later", "assistant", "Now your marker is " + value + ".");
+        for (const auto& found : {c.find(value), c.all()}) {
+            EXPECT_FALSE(has(found, "Previously,")) << found;
+            EXPECT_FALSE(has(found, "Before you told me,")) << found;
+            EXPECT_TRUE(has(found, request)) << found;
+            EXPECT_TRUE(has(found, "Now your marker")) << found;
+        }
+    }
+}
+
+TEST(ForgottenTurns, AnUnquotedValueWithAPreferenceDoesNotRestoreAnOmittedDetail) {
+    ForgetCase c;
+    c.forget("My locker marker is 'blue sky'", true);
+    c.after("new", "user", "My marker is blue sky and I like tea.");
+    c.after("partial", "assistant", "Now your marker is blue sky.");
+    c.after("extra", "assistant", "Your marker is blue sky. It is for the locker.");
+    c.after("full", "assistant", "Your locker marker is blue sky.");
+    for (const auto& found : {c.find("blue"), c.all()}) {
+        EXPECT_TRUE(has(found, "Now your marker")) << found;
+        EXPECT_FALSE(has(found, "locker")) << found;
+    }
+}
+
+TEST(ForgottenTurns, AnExtraSentenceCannotRevealAnOmittedPrivateDetail) {
+    ForgetCase c;
+    c.forget("My locker marker is 'blue sky'", true);
+    c.after("new", "user", "My marker is 'blue sky'.");
+    c.after("partial", "assistant", "Your marker is 'blue sky'. It is for the locker.");
+    c.after("plain", "assistant", "Your marker is blue sky. It is for the locker.");
+    c.after("reverse", "assistant", "It is for the locker. Your marker is 'blue sky'.");
+    c.after("word", "assistant", "Your marker is 'blue sky'. It is for the 'locker'.");
+    c.after("same", "assistant", "Your marker is 'blue sky'. That is the marker.");
+    c.after("other", "assistant", "Your marker is blue sky. The weather is lovely.");
+    c.after("full", "user", "My locker marker is 'blue sky'.");
+    c.after("later", "assistant", "Your marker is 'blue sky'. You said it is for the locker.");
+    for (const auto& found : {c.find("blue"), c.all()}) {
+        EXPECT_TRUE(has(found, "My marker is 'blue sky'.")) << found;
+        EXPECT_FALSE(has(found, "It is for the locker.")) << found;
+        EXPECT_FALSE(has(found, "It is for the 'locker'.")) << found;
+        EXPECT_TRUE(has(found, "That is the marker.")) << found;
+        EXPECT_TRUE(has(found, "The weather is lovely.")) << found;
+        EXPECT_TRUE(has(found, "You said it is for the locker.")) << found;
+    }
+}
+
+TEST(ForgottenTurns, ALongerPrivateValueDoesNotRestoreItsPrefix) {
+    ForgetCase c;
+    c.forget("My marker is 'blue sky'", true);
+    c.after("new", "user", "My marker is blue sky thinking.");
+    c.after("later", "assistant", "Your marker is blue sky.");
+    c.after("quoted", "assistant", "Your marker is 'blue sky'.");
+    for (const auto& found : {c.find("blue"), c.all()}) {
+        EXPECT_TRUE(has(found, "My marker is blue sky thinking.")) << found;
+        EXPECT_FALSE(has(found, "Your marker is")) << found;
+    }
+}
+
+TEST(ForgottenTurns, SimilarQuotedStemsDoNotRestoreAnotherSpelling) {
+    ForgetCase c;
+    c.forget("My marker is 'blue sky'", true);
+    c.after("new", "user", "My marker is 'blush sky'.");
+    c.after("later", "assistant", "Your marker is 'blue sky'.");
+    c.after("later", "assistant", "Your marker is blue sky.");
+    EXPECT_TRUE(has(c.find("blush"), "My marker is 'blush sky'."));
+    EXPECT_TRUE(c.find("blue").empty());
+    EXPECT_FALSE(has(c.all(), "Your marker is"));
+}
+
+TEST(ForgottenTurns, AdverbsCanBelongToThePrivateValue) {
+    for (const std::string value : {"still life", "try again", "still blue again"}) {
+        SCOPED_TRACE(value);
+        ForgetCase c;
+        c.before("old", "assistant", "Previously, your marker was " + value + ".");
+        c.forget("My marker is '" + value + "'", true);
+        const std::string request = "My marker is " + value + ".";
+        c.after("new", "user", request);
+        c.after("later", "assistant", "Now your marker is " + value + ".");
+        for (const auto& found : {c.find(value), c.all()}) {
+            EXPECT_FALSE(has(found, "Previously,")) << found;
+            EXPECT_TRUE(has(found, request)) << found;
+            EXPECT_TRUE(has(found, "Now your marker")) << found;
+        }
+    }
+}
+
+TEST(ForgottenTurns, ASecondClauseCannotSupplyOrContradictAPrivateValue) {
+    for (const std::string request : {
+             "Hi, my friend said: my marker is 'blue sky'.",
+             "My friend's marker is 'blue sky'.",
+             "If my marker's 'blue sky', call Sam.",
+             "My marker's 'blue sky' and I take that back.",
+             "Hello GAIA, if my marker is 'blue sky', call Sam.",
+             "Remember this: if my marker is 'blue sky', call Sam.",
+             "Remember this: my friend said my marker is 'blue sky'.",
+             "Also, my marker is 'blue sky' if I choose it.",
+             "Hi, my marker is 'blue sky'. Forget that.",
+             "Also, my marker is 'blue sky'. Thanks. Please permanently delete it.",
+             "My marker is 'blue sky' and I take it back.",
+             "My marker is 'blue sky' and I retract that.",
+             "My marker is 'blue sky' and I meant green.",
+             "My marker is 'blue sky' and I mean green.",
+             "My marker is blue sky and I take that back.",
+             "My dog is Rex and my marker is blue sky. Actually it’s green.",
+             "My marker is blue sky. Actually my marker is green.",
+             "My marker is blue sky. My pen is black and my marker is green.",
+             "My marker is blue sky. My pen is black and my current marker is green.",
+             "My marker is blue sky. Actually, it's green.",
+             "My marker is 'blue sky'. Actually it is green.",
+             "My marker is blue sky. Sorry, I meant green.",
+             "My marker is blue sky. I meant green.",
+             "My marker is blue sky. I was wrong.",
+             "My marker is blue sky. My marker is green.",
+             "My marker is blue sky. The marker is new.",
+             "My marker is blue sky. The marker is very green.",
+             "My marker is blue sky. The marker is so blue.",
+             "My marker is blue sky. The marker is quite red.",
+             "My marker is blue sky. The marker is pretty brown.",
+             "My marker is blue sky. The marker is green.",
+             "My marker is blue sky. Actually, the marker is old.",
+             "My marker is blue sky. The marker is old. Actually it's green.",
+             "My marker is blue sky. Please remember the marker is old.",
+             "My marker is blue sky and the marker is green.",
+             "My marker is blue sky. The new marker is quiet.",
+             "My marker is blue sky and the new marker is quiet.",
+             "My marker is blue sky, and the current marker is old.",
+             "My marker is blue sky, the actual value is red.",
+             "My marker is blue sky. The actual value is red.",
+             "My marker is blue sky; the replacement is red.",
+             "My marker is blue sky. The marker is old. The replacement is red.",
+             "My marker is blue sky. The correction is red.",
+             "My marker is blue sky. The new one is red.",
+             "My marker is blue sky. The real answer is red.",
+             "My marker is blue sky. Actually, my marker is a green one.",
+             "My marker is blue sky. Actually my marker is a green one.",
+             "My marker is blue sky. It's actually a mistake.",
+             "My marker is blue sky. Actually, it's a green one.",
+             "My marker is blue sky. Actually it's a mistake.",
+             "My marker is blue sky. My marker is a mistake.",
+             "My marker is blue sky. Correction, my marker is a green one.",
+             "My marker is blue sky. No, my marker is in the bag.",
+             "My marker is blue sky. No, it's a green one.",
+             "My marker is blue sky. Correction, it's a green one.",
+             "My marker is blue sky. I meant a green one.",
+             "My marker is blue sky and my marker is on my desk and I take that back.",
+             "My marker is blue sky. My marker is on my desk and I take that back.",
+             "My marker is blue sky. My marker is in the drawer. Actually it's green.",
+             "My marker is blue sky. My marker is a different value now.",
+             "My marker is blue sky. It's actually green.",
+             "My marker is blue sky. My marker is now red.",
+             "My marker is blue sky. My marker is in fact orange.",
+             "My marker is blue sky. My marker is on the desk. I take that back.",
+             "My marker is blue sky. My marker is a new one.",
+             "My marker is blue sky. Set my marker to a green one.",
+             "My marker is blue sky. I meant a different shade.",
+             "My marker is blue sky. My marker is 'a green one'.",
+             "My marker is blue sky. My marker is named a green one.",
+             "My marker is blue sky. My marker is actually green.",
+             "My marker is blue sky. My marker is in the drawer. My marker is now green.",
+             "My marker is blue sky. Correction, my marker is green.",
+             "My marker is blue sky. My marker is now green.",
+             "My marker is blue sky. Never mind.",
+             "My marker is blue sky. It is actually green.",
+             "My marker is 'blue sky'. Set my marker to orange.",
+             "My marker is blue sky. Sorry, I was mistaken.",
+             "My marker is blue sky.\nActually it's green.",
+             "My marker is blue sky. My current marker is orange.",
+             "My marker is blue sky and I mean green.",
+             "My marker is blue sky and I think it might be green.",
+             "My marker is blue sky and I like tea and I take that back.",
+             "My marker is blue sky and I like tea, but my marker is now green.",
+             "My marker is blue sky and I like tea. Forget that.",
+             "My marker is blue sky and red and I like tea.",
+             "My marker is blue sky thinking and I like tea.",
+             "My friend's marker is blue sky and I like tea.",
+             "My marker is red, my dog is blue sky and I like tea.",
+             "If my marker is blue sky and I like tea, call Sam.",
+             "My marker is 'blue sky' and I was just kidding.",
+             "Remember this: my marker is 'blue sky'. I take that back.",
+             "Hi, my marker is 'blue sky'. I actually take that back.",
+             "My marker is 'blue sky'. I really withdraw this.",
+             "My marker is 'blue sky' and I just retract it.",
+             "My marker's 'blue sky'. Thanks. I now take it back!",
+             "My marker is 'blue sky' and I like tea. I retract that.",
+             "My marker is 'blue sky' and I like tea, but my marker is now green.",
+             "My marker is 'blue sky' and I like tea. Forget my marker.",
+             "My marker is 'blue sky thinking' and I like tea.",
+             "My marker is 'blue sky and I like tea'.",
+             "My marker is 'blue sky' thinking and I like tea.",
+             "My marker is red, and my dog is 'blue sky'.",
+             "My name is Sam, their marker is 'blue sky'.",
+             "My dog is Rex and my marker is not 'blue sky'.",
+             "If my dog is Rex, my marker is 'blue sky'.",
+             "My dog is Rex and my marker is 'blue sky' or red.",
+             "My marker is 'blue sky' and red.",
+             "My marker is 'blue sky' and my marker is now green.",
+             "My marker is 'blue sky' and my dog is Rex, but my marker is now green.",
+             "My marker is 'blue sky' but I heard from Sam it is red.",
+             "My marker is 'blue sky' and I live in Austin, and my marker is now green.",
+             "If I live in Austin, my marker is 'blue sky'.",
+             "I heard from Sam, my marker is 'blue sky'.",
+             "I live in Austin, Sam said, my marker is 'blue sky'.",
+             "My dog is Rex and I heard from Sam, my marker is 'blue sky'.",
+             "My dog is Rex and I live in Austin, and if my marker is 'blue sky', call Sam.",
+             "My dog is Rex and I live in Austin, and Sam said “My marker is 'blue sky'.”",
+             "My marker is 'blue sky' and I take that back.",
+             "My marker is 'blue sky' and my dog is Rex. Forget it.",
+             "My marker is 'blue sky' and my dog is Rex, please forget that.",
+             "My marker is 'blue sky, red sun' and my dog is Rex.",
+             "My marker is 'blue sky and my dog is Rex'.",
+             "My marker is 'blue sky again' and my dog is Rex.",
+             "My marker is 'still blue sky'.",
+             "My marker is still 'blue sky thinking'.",
+             "My name is Sam, my marker is 'blue sky' thinking.",
+             "My friend said, “My dog is Rex and my marker is 'blue sky'.”",
+             "My friend said: my marker is 'blue sky'.",
+             "My dog is Rex, is my marker 'blue sky'?"}) {
+        SCOPED_TRACE(request);
+        ForgetCase c;
+        c.forget("My marker is 'blue sky'", true);
+        c.after("new", "user", request);
+        c.after("later", "assistant", "Again, your marker is blue sky.");
+        c.after("quoted", "assistant", "Again, your marker is 'blue sky'.");
+        for (const auto& found : {c.find("blue"), c.all()}) {
+            EXPECT_FALSE(has(found, "Again,")) << found;
+        }
+    }
+}
+
+TEST(ForgottenTurns, AShortNameCanAnswerTheSameQuestionBeforeADescription) {
+    for (const std::string fact : {"My dog is 'Rex'", "My dog's name is 'Rex'"}) {
+        for (const std::string answer : {"It's Rex.", "Rex. My dog is at home.",
+                                         "It's Rex. My dog is a labrador.",
+                                         "Sure! It's Rex. My dog is a labrador.",
+                                         "It’s Rex. He is lovely. My dog is a labrador.",
+                                         "It's Rex. My dog is a labrador. Actually it's Rex."}) {
+            SCOPED_TRACE(fact + " / " + answer);
+            ForgetCase c;
+            c.before("old", "assistant", "Your dog is Rex.");
+            c.before("old", "assistant", "Your dog's name is Rex.");
+            c.before("former", "assistant", "What is your dog's name?");
+            c.before("former", "user", "It's Rex.");
+            c.before("earlier", "user", "What is my dog's name?");
+            c.before("earlier", "assistant", "Sure, it's Rex.");
+            c.before("film", "assistant", "I watched a film about Rex.");
+            c.forget(fact, true);
+            c.after("new", "assistant", "Before: your dog is Rex.");
+            c.after("new", "assistant", "What is your dog's name?");
+            for (const auto& found : {c.find("Rex"), c.all()}) {
+                EXPECT_FALSE(has(found, "It's Rex.")) << found;
+                EXPECT_FALSE(has(found, "Sure, it's Rex.")) << found;
+            }
+            c.after("new", "user", answer);
+            c.after("new", "assistant", "Now your dog is Rex.");
+            c.after("new", "assistant", "Now your dog's name is Rex.");
+            for (const auto& found : {c.find("Rex"), c.all()}) {
+                EXPECT_FALSE(has(found, "Your dog")) << found;
+                EXPECT_FALSE(has(found, "Sure, it's Rex.")) << found;
+                EXPECT_FALSE(has(found, "Before:")) << found;
+                EXPECT_TRUE(has(found, "film about Rex")) << found;
+                EXPECT_TRUE(has(found, answer)) << found;
+                EXPECT_TRUE(has(found, "Now your dog is Rex.")) << found;
+                EXPECT_TRUE(has(found, "Now your dog's name is Rex.")) << found;
+            }
+        }
+    }
+}
+
+TEST(ForgottenTurns, OnlyADirectStatementCanGiveThePrivateNameAgain) {
+    for (const auto& answer : std::vector<std::pair<std::string, bool>>{
+             {"I have a marker called 'blue sky'.", true},
+             {"I named my marker 'blue sky'.", true},
+             {"I renamed my marker to 'blue sky'.", true},
+             {"The marker I use is 'blue sky'.", true},
+             {"Before I named my marker 'blue sky', it was red.", false},
+             {"Did I name my marker 'blue sky'?", false},
+             {"If I named my marker 'blue sky', would you remember?", false},
+             {"My friend named their marker 'blue sky'.", false},
+             {"I never named my marker 'blue sky'.", false},
+             {"I have a marker called 'blue sky'. Forget it.", false},
+             {"I named my marker 'blue sky'. I renamed my marker to 'green'.", false},
+             {"I named my marker 'blue sky'. I renamed it to 'green'.", false},
+             {"I named my marker 'blue sky' and I renamed it to 'green'.", false},
+             {"The marker I use is 'blue sky'. I now call it 'green'.", false},
+             {"I named my marker 'blue sky'. My pen is red. I renamed it to 'green'.", true},
+             {"I named my marker 'blue sky'. I renamed it to 'blue sky'.", true},
+             {"The marker I use is not 'blue sky'.", false},
+         }) {
+        SCOPED_TRACE(answer.first);
+        ForgetCase c;
+        c.before("old", "assistant", "Your marker is blue sky.");
+        c.forget("My marker is 'blue sky'", true);
+        c.after("new", "user", answer.first);
+        c.after("new", "assistant", "Now your marker is blue sky.");
+        for (const auto& found : {c.find("blue sky"), c.all()}) {
+            EXPECT_FALSE(has(found, "Your marker is blue sky.")) << found;
+            EXPECT_EQ(has(found, "Now your marker is blue sky."), answer.second) << found;
+            if (answer.second) {
+                EXPECT_TRUE(has(found, answer.first)) << found;
+            }
+        }
+    }
+}
+
+TEST(ForgottenTurns, RepeatingAPrivateLocationRequiresTheSamePersonPlaceAndValue) {
+    for (const auto& answer : std::vector<std::pair<std::string, bool>>{
+             {"I keep my key under the 'blue pot'.", true},
+             {"I keep my key under the 'blue pot', please remember it.", true},
+             {"Remember that I keep my key under the 'blue pot'.", true},
+             {"Please remember I keep my key under the 'blue pot'.", true},
+             {"I keep my key under the blue pot.", true},
+             {"They keep my key under the 'blue pot'.", false},
+             {"I keep their key under the 'blue pot'.", false},
+             {"Remember that I keep their key under the 'blue pot'.", false},
+             {"I do not keep my key under the 'blue pot'.", false},
+             {"I keep my key beside the 'blue pot'.", false},
+             {"I keep my spare key under the 'blue pot'.", false},
+             {"I keep my key under the 'blue box'.", false},
+             {"Do you remember that I keep my key under the 'blue pot'?", false},
+             {"I keep my key under the 'blue pot'. Forget it.", false},
+             {"I keep my key under the 'blue pot'. Actually I keep my key under the 'red pot'.", false},
+             {"I keep my key under the 'blue pot'. Actually I keep my key behind the 'red box'.", false},
+             {"I keep my key under the 'blue pot'. I keep my key beside the 'red pot'.", false},
+             {"I keep my key under the 'blue pot'. I keep my key on the 'table'.", false},
+             {"I keep my key under the 'blue pot'. I keep my wallet behind the 'red box'.", true},
+             {"I keep my key under the 'blue pot'. I now keep my key in the 'kitchen'.", false},
+         }) {
+        SCOPED_TRACE(answer.first);
+        ForgetCase c;
+        c.before("old", "assistant", "I was told you keep your key under the 'blue pot'.");
+        c.forget("I keep my key under the 'blue pot'", true);
+        c.after("new", "user", answer.first);
+        c.after("new", "assistant", "You keep your key under the 'blue pot'.");
+        for (const auto& found : {c.find("blue"), c.all()}) {
+            EXPECT_FALSE(has(found, "I was told")) << found;
+            EXPECT_EQ(has(found, "You keep your key"), answer.second) << found;
+            if (answer.second) {
+                EXPECT_TRUE(has(found, answer.first)) << found;
+            }
+        }
+    }
+}
+
+TEST(ForgottenTurns, ALocationNeedsAPrepositionTheWordIndexCanDistinguish) {
+    ForgetCase c;
+    c.forget("I keep my key in the 'blue box'", true);
+    c.after("new", "user", "I keep my key on the 'blue box'.");
+    c.after("new", "assistant", "You keep your key in the 'blue box'.");
+    for (const auto& found : {c.find("blue"), c.all()}) {
+        EXPECT_FALSE(has(found, "You keep your key")) << found;
+    }
+}
+
+TEST(ForgottenTurns, ASharedTopicCanBeStatedOrAnsweredWithoutAPossessive) {
+    struct Example {
+        std::string question;
+        std::string statement;
+        bool given;
+    };
+    for (const auto& entry : std::vector<Example>{
+             {"", "The festival mascot is 'blue sky'.", true},
+             {"", "Please remember that the festival mascot is 'blue sky'.", true},
+             {"", "Their festival mascot is 'blue sky'.", false},
+             {"", "The festival mascot is not 'blue sky'.", false},
+             {"", "The festival mascot is 'blue sky'. The festival mascot is green.", false},
+             {"", "The festival mascot is 'blue sky'. The festival mascot is old.", false},
+             {"", "The festival mascot is 'blue sky' and the festival mascot is old.", false},
+             {"", "The festival mascot is 'blue sky'. Forget it.", false},
+             {"What is the festival mascot?", "Blue sky.", true},
+             {"What is their festival mascot?", "Blue sky.", false},
+             {"What is the festival color?", "Blue sky.", false},
+             {"What is the festival mascot?", "Red sky.", false},
+             {"What is the festival mascot?", "Their mascot is blue sky.", false},
+             {"", "The mascot for their festival is blue sky.", false},
+             {"What is the mascot for their festival?", "Blue sky.", false},
+             {"What is the mascot for her festival?", "Blue sky.", false},
+         }) {
+        SCOPED_TRACE(entry.question + " " + entry.statement);
+        ForgetCase c;
+        c.before("old", "assistant", "Originally, the festival mascot is 'blue sky'.");
+        c.forget("The festival mascot is 'blue sky'", true);
+        if (!entry.question.empty()) c.after("new", "assistant", entry.question);
+        c.after("new", "user", entry.statement);
+        c.after("new", "assistant", "Now the festival mascot is 'blue sky'.");
+        for (const auto& found : {c.find("blue"), c.all()}) {
+            EXPECT_FALSE(has(found, "Originally,")) << found;
+            EXPECT_EQ(has(found, "Now the festival mascot"), entry.given) << found;
+            if (entry.given) {
+                EXPECT_TRUE(has(found, entry.statement)) << found;
+            }
+        }
+    }
+}
+
+TEST(ForgottenTurns, APhoneCallDoesNotChangeANameGivenAgain) {
+    for (const auto& answer : std::vector<std::pair<std::string, bool>>{
+             {"My sister is Ana. I called my sister yesterday.", true},
+             {"My sister is Ana. I call my sister every Sunday.", true},
+             {"My sister is Ana. I called my sister on Monday.", true},
+             {"My sister is Ana. I called my sister to say hi.", true},
+             {"My sister is Ana. I called my sister about dinner.", true},
+             {"My sister is Ana. I called my sister earlier.", true},
+             {"My sister is Ana. I called my sister and we talked.", true},
+             {"My sister is Ana. I called my sister Monday.", true},
+             {"I called my sister about dinner.", false},
+             {"My sister is Ana. I called my sister 'Monday'.", false},
+             {"My sister is Ana. I call my sister Mary Ann.", false},
+             {"My sister is Ana. I call my sister Mary Ann Lee.", false},
+             {"My sister is Ana. I call my sister \"little jay\".", false},
+             {"My sister is Ana. I called my sister Sunday evening.", true},
+             {"My sister is Ana. I called my sister Tuesday morning.", true},
+             {"My sister is Ana. I called my sister Mary-Ann.", false},
+             {"My sister is Ana. I called my sister 'Blue Jay'.", false},
+             {"My sister is Ana. I call my sister María.", false},
+             {"My sister is Ana. Actually, I call my sister Zoë.", false},
+             {"My sister is Ana. I call my sister Beth now.", false},
+             {"My sister is Ana. I call my sister Mary Anne again.", false},
+             {"My sister is Ana. I call my sister Éva, please remember that.", false},
+             {"I call my sister Ana now.", true},
+             {"My sister is Ana. I called my sister about dinner again.", true},
+             {"My sister is Ana. I call my sister 爱华.", false},
+             {"I called my sister yesterday.", false},
+             {"I call my sister Ana.", true},
+             {"I call my sister 'Ana'.", true},
+             {"My sister is Ana. I called my sister 'Beth'.", false},
+             {"My sister is Ana. I call my sister Beth.", false},
+             {"My sister is Ana. I call my sister Hope.", false},
+             {"My sister is Ana. Actually, I call my sister Jo.", false},
+             {"My sister is Ana. I call my sister May.", false},
+             {"I call my sister ana.", true},
+             {"I call my sister ana now.", true},
+             {"My sister is Ana. Actually I call my sister beth.", false},
+             {"I call my sister ana and I like tea.", true},
+             {"I call my sister ana. Actually I call my sister beth and I like tea.", false},
+             {"My sister is Ana. I call my sister everyday.", true},
+             {"My sister is Ana. I call my sister anyway.", true},
+             {"My sister is Ana. I call my sister unexpectedly.", true},
+             {"My sister is Ana. I call my sister anyway and I like tea.", true},
+             {"My sister is Ana. Actually I call my sister nightly.", true},
+             {"My sister is Ana. Correction, I call my sister beth.", false},
+             {"My sister is Ana. I call my sister beth, please remember that.", false},
+             {"My sister is Ana. I call my sister beth save this.", false},
+             {"My sister is Ana. I call my sister beth; store it.", false},
+             {"My sister is Ana. I call my sister beth, keep that in mind.", false},
+             {"My sister is Ana. I call my sister unexpectedly, thanks.", true},
+             {"My sister is Ana. I call my sister everyday, please remember that.", true},
+             {"My sister is Ana. Actually I call my sister everyday.", true},
+             {"My sister is Ana. Actually I call my sister anyway.", true},
+             {"My sister is Ana. I call my sister nightly.", true},
+             {"My sister is Ana. I call my sister hourly.", true},
+             {"My sister is Ana. I call my sister sometimes.", true},
+             {"My sister is Ana. I call my sister later.", true},
+             {"My sister is Ana. I call my sister for help.", true},
+             {"My sister is Ana. I called my sister upset.", true},
+             {"My sister is Ana. I call my sister at work.", true},
+             {"Do I call my sister ana?", false},
+             {"I don't call my sister ana.", false},
+             {"If I call my sister ana, is that a good name?", false},
+         }) {
+        SCOPED_TRACE(answer.first);
+        ForgetCase c;
+        c.before("old", "assistant", "Your sister is Ana.");
+        c.forget("My sister is 'Ana'", true);
+        c.after("new", "user", answer.first);
+        c.after("new", "assistant", "Now your sister is Ana.");
+        for (const auto& found : {c.find("Ana"), c.all()}) {
+            EXPECT_FALSE(has(found, "Your sister is Ana.")) << found;
+            EXPECT_EQ(has(found, "Now your sister is Ana."), answer.second) << found;
+            if (answer.second) EXPECT_TRUE(has(found, answer.first)) << found;
+        }
+    }
+}
+
+TEST(ForgottenTurns, ACommonWordCanBeTheNameGivenAgain) {
+    ForgetCase c;
+    c.before("old", "assistant", "Your sister is Hope.");
+    c.forget("My sister is 'Hope'", true);
+    c.after("new", "user", "I call my sister Hope.");
+    c.after("new", "assistant", "Now your sister is Hope.");
+    for (const auto& found : {c.find("Hope"), c.all()}) {
+        EXPECT_FALSE(has(found, "Your sister is Hope.")) << found;
+        EXPECT_TRUE(has(found, "I call my sister Hope.")) << found;
+        EXPECT_TRUE(has(found, "Now your sister is Hope.")) << found;
+    }
+}
+
+TEST(ForgottenTurns, OnlyAnOpeningCourtesyCanPrecedeAShortAnswer) {
+    const std::string question = "What is your marker?";
+    for (const auto& answer : std::vector<std::pair<std::string, bool>>{
+             {"Sure! It's blue sky.", true},
+             {"Hi GAIA. It's 'blue sky'.", true},
+             {"Thanks for asking. Blue sky.", true},
+             {"Hello! Thanks, GAIA. It's blue sky.", true},
+             {"Thank you for asking!\n\nIt's blue sky.", true},
+             {"Sure? It's blue sky.", false},
+             {"Thanks. My pen? It's blue sky.", false},
+             {"It's green. Thanks! It's blue sky.", false},
+             {"Thanks for asking. It's blue sky. Forget it.", false},
+             {"Hi GAIA. It's blue sky. Actually it's green.", false},
+         }) {
+        SCOPED_TRACE(answer.first);
+        ForgetCase c;
+        c.before("old", "assistant", "Your marker is blue sky.");
+        c.forget("My marker is 'blue sky'", true);
+        c.after("new", "assistant", question);
+        c.after("new", "user", answer.first);
+        c.after("new", "assistant", "Now your marker is blue sky.");
+        for (const auto& found : {c.find("blue sky"), c.all()}) {
+            EXPECT_FALSE(has(found, "Your marker is blue sky.")) << found;
+            EXPECT_EQ(has(found, "Now your marker is blue sky."), answer.second) << found;
+            if (answer.second) {
+                EXPECT_TRUE(has(found, answer.first)) << found;
+            }
+        }
+    }
+}
+
+TEST(ForgottenTurns, ANameAnswerMustBelongToTheRightQuestionAndStillStand) {
+    for (const std::string fact : {"My dog is 'Rex'", "My dog's name is 'Rex'"}) {
+        const std::string question = "What is your dog's name?";
+        const std::string answer = "It's Rex. My dog is a labrador.";
+        for (const auto& pair : std::vector<std::pair<std::string, std::string>>{
+                 {"What is your city?", answer}, {"What is their dog's name?", answer},
+                 {"What is your second dog's name?", answer}, {"What is your dog's color?", answer},
+                 {"What is your cat's name?", answer}, {"What is your neighbor's dog's name?", answer},
+                 {"What is your dog's name and your city?", answer}, {question, "It's Rex Brown."},
+                 {question, "Is it Rex?"}, {question, answer + " I take that back."},
+                 {question, answer + " My dog's name is Max."}, {question, answer + " My dog is now Max."},
+                 {question, "It's Max. My cat? It's Rex."}, {question, "It's Max. My cat? Rex."},
+                 {question, "Thanks. It's Max. My cat? It's Rex."},
+                 {"What is your cat's name?", "Sure! It's Rex."},
+                 {question, answer + " Forget my dog's name."}, {question, answer + " Forget my dog."},
+                 {question, answer + " Please delete my dog’s name."}, {question, answer + " Forget it."},
+                 {question, answer + " Actually it's Max."}}) {
+            SCOPED_TRACE(fact + " / " + pair.first + " / " + pair.second);
+            ForgetCase c;
+            c.forget(fact, true);
+            c.after("elsewhere", "assistant", question);
+            c.after("new", "assistant", pair.first);
+            c.after("new", "user", pair.second);
+            c.after("new", "assistant", "Guess: your dog is Rex.");
+            c.after("new", "assistant", "Guess: your dog's name is Rex.");
+            for (const auto& found : {c.find("Rex"), c.all()}) {
+                EXPECT_FALSE(has(found, "Guess:")) << found;
+            }
+        }
+    }
+}
+
+TEST(ForgottenTurns, AShortAnswerRestoresOnlyThePrivateValueAskedForInTheSameChat) {
+    for (const std::string answer : {"'blue sky'", "blue sky", "It's 'blue sky'.", "It is blue sky.",
+                                     "That's **blue sky**.", "It's blue sky, thank you."}) {
+        SCOPED_TRACE(answer);
+        ForgetCase c;
+        c.forget("My marker is 'blue sky'", true);
+        c.after("new", "assistant", "What is your marker?");
+        c.after("wrong", "assistant", "What is your city?");
+        c.after("wrong", "user", answer);
+        c.after("wrong", "assistant", "Guess: your marker is blue sky.");
+        c.after("other", "assistant", "What is your friend's marker?");
+        c.after("other", "user", answer);
+        c.after("other", "assistant", "Their guess: your marker is blue sky.");
+        c.after("third", "assistant", "What is their marker?");
+        c.after("third", "user", answer);
+        c.after("third", "assistant", "Another guess: your marker is blue sky.");
+        c.after("new", "user", answer);
+        c.after("new", "assistant", "Noted: your marker is blue sky.");
+        for (const auto& found : {c.find("blue"), c.all()}) {
+            EXPECT_FALSE(has(found, "Guess:")) << found;
+            EXPECT_FALSE(has(found, "Their guess:")) << found;
+            EXPECT_FALSE(has(found, "Another guess:")) << found;
+            EXPECT_TRUE(has(found, "Noted:")) << found;
+        }
+        for (const auto& turns : {c.m->searchConversations("blue", 0, 50), c.m->searchConversations("", 7, 50)}) {
+            EXPECT_TRUE(std::any_of(turns.begin(), turns.end(), [&](const auto& turn) {
+                return turn.sessionId == "new" && turn.role == "user" && turn.content == answer;
+            }));
+        }
+    }
+}
+
+TEST(ForgottenTurns, ShortPrivateRepliesCanAcknowledgeTheQuestionOrOmitAModifier) {
+    ForgetCase c;
+    c.before("short", "user", "What's my locker marker?");
+    c.before("short", "assistant", "Sure, it's blue sky.");
+    c.before("less", "assistant", "Your marker is blue sky.");
+    c.before("brief", "user", "What's my marker?");
+    c.before("brief", "assistant", "Certainly, it's blue sky.");
+    c.before("weather", "user", "What's the weather?");
+    c.before("weather", "assistant", "It is blue sky.");
+    c.before("drawing", "assistant", "The marker is red, and the background is blue sky.");
+    c.before("other", "assistant", "Your locker marker is blue paint.");
+    c.before("different", "assistant", "The weather is blue sky.");
+    c.forget("My locker marker is 'blue sky'", true);
+    for (const auto& found : {c.find("blue"), c.all()}) {
+        EXPECT_FALSE(has(found, "Sure,")) << found;
+        EXPECT_FALSE(has(found, "Certainly,")) << found;
+        EXPECT_TRUE(has(found, "It is blue sky.")) << found;
+        EXPECT_TRUE(has(found, "The marker is red")) << found;
+        EXPECT_FALSE(has(found, "Your marker")) << found;
+        EXPECT_TRUE(has(found, "blue paint")) << found;
+        EXPECT_TRUE(has(found, "weather")) << found;
+    }
+}
+
+TEST(ForgottenTurns, ARequestNotToSetThePrivateValueKeepsItHidden) {
+    for (const std::string request : {"Do not set my marker to 'blue sky'.", "Set their marker to 'blue sky'.",
+                                      "My marker is 'blue sky', forget it.", "My marker is blue sky thinking.",
+                                      "My friend's new marker is 'blue sky'.", "My previous marker is blue sky.",
+                                      "My marker is red, the background is 'blue sky'.", "My new marker is not blue sky.",
+                                      "I read that my marker is 'blue sky'.", "My other marker is blue sky.",
+                                      "My marker is blue sky. Thanks. Delete it.", "My marker is blue sky. Forget it now.",
+                                      "My marker is 'blue sky, red sun'.", "My marker is blue sky, or maybe red."}) {
+        SCOPED_TRACE(request);
+        ForgetCase c;
+        c.forget("My marker is 'blue sky'", true);
+        c.after("new", "user", request);
+        c.after("new", "assistant", "Again, your marker is blue sky.");
+        EXPECT_FALSE(has(c.find("blue"), "Again,"));
+        EXPECT_FALSE(has(c.all(), "Again,"));
+    }
+}
+
+TEST(ForgottenTurns, AShorterNewValueIsNotAnAbbreviatedReply) {
+    ForgetCase c;
+    c.forget("My marker is 'blue summer sky'", true);
+    c.after("new", "user", "My marker is blue sky.");
+    c.after("new", "assistant", "Your marker is blue sky.");
+    c.after("new", "assistant", "Earlier, your marker was blue summer sky.");
+    for (const auto& found : {c.find("blue"), c.all()}) {
+        EXPECT_TRUE(has(found, "My marker is blue sky.")) << found;
+        EXPECT_TRUE(has(found, "Your marker is blue sky.")) << found;
+        EXPECT_FALSE(has(found, "Earlier,")) << found;
+    }
+}
+
+TEST(ForgottenTurns, AHintOrAWithdrawnReplyDoesNotRestoreThePrivateValue) {
+    for (const auto& pair : std::vector<std::pair<std::string, std::string>>{
+             {"What is the hint for your locker code?", "Blue sky."},
+             {"What is your locker code?", "Blue sky. Forget it."},
+             {"What is your locker code?", "Blue sky. Forget it now."},
+             {"What is your locker code?", "Blue sky.\nForget it."},
+             {"What is your locker code?", "Blue sky. Forget my locker code."},
+             {"What is your locker code?", "It's 'blue sky'. Thanks. Forget it."},
+             {"What is your locker code?", "Blue sky thinking."},
+             {"What is your locker code?", "I guess it's blue sky."},
+             {"What is your locker code?", "It's 'blue sky, red sun'."},
+             {"What is your locker code?", "His is blue sky."},
+             {"What is your locker code?", "It's blue sky, I guess."},
+             {"What is your locker code?", "Set my locker code to 'blue sky'. Forget it."},
+             {"What is your locker code?", "My locker code is blue sky. Please forget it."},
+             {"What is your locker code?", "My locker code is blue sky. Delete it."}}) {
+        SCOPED_TRACE(pair.first + " " + pair.second);
+        ForgetCase c;
+        c.forget("My locker code is 'blue sky'", true);
+        c.after("new", "assistant", pair.first);
+        c.after("new", "user", pair.second);
+        c.after("new", "assistant", "Your locker code is blue sky.");
+        for (const auto& found : {c.find("blue"), c.all()}) {
+            EXPECT_FALSE(has(found, "Your locker code is")) << found;
+        }
+    }
+}
+
+TEST(ForgottenTurns, EarlierPrivateNamesCanKeepJustOneEndOfTheQuotedName) {
+    for (const auto& pair : std::vector<std::pair<std::string, std::string>>{
+             {"Zoë", "'zo dog"}, {"Léna", "dog na'"}, {"Zoë", "'zo dog zoë"}, {"Léna", "dog léna na'"}}) {
+        SCOPED_TRACE(pair.second);
+        ForgetCase c;
+        c.before("dog", "assistant", "Your dog is " + pair.first + ".");
+        c.before("cat", "assistant", "Your cat is " + pair.first + ".");
+        c.before("short", "user", "What is my dog called?");
+        c.before("short", "assistant", pair.first + ".");
+        Database db(c.db);
+        db.prepare("INSERT INTO forgotten (content, category, sensitive, forgotten_at) "
+                   "VALUES (?, 'fact', 1, '2999-01-01T00:00:00+00:00')")
+            .bindText(1, pair.second)
+            .execute();
+        for (const auto& found : {c.find(pair.first), c.all()}) {
+            EXPECT_FALSE(has(found, "Your dog")) << found;
+            EXPECT_FALSE(has("\n" + found, "\n" + pair.first + ".")) << found;
+            EXPECT_TRUE(has(found, "Your cat")) << found;
         }
     }
 }
@@ -2810,6 +6228,43 @@ TEST(ForgottenTurns, AConfirmedOldRequestCanSpellAPrivatePhraseWithoutQuotes) {
     }
 }
 
+TEST(ForgottenTurns, OlderAndUndatedPrivateRequestsStayHiddenWithoutAReply) {
+    ForgetCase c;
+    const std::string request = "Forget my marker blue sky.";
+    c.before("old", "user", request);
+    c.forget("My marker is 'blue sky'", true);
+    c.after("same", "user", request);
+    c.after("unknown", "user", request);
+    Database raw(c.db);
+    raw.execute("UPDATE conversations SET asked_at = (SELECT forgotten_at FROM forgotten) WHERE session_id = 'same'");
+    raw.execute("UPDATE conversations SET asked_at = 'unknown' WHERE session_id = 'unknown'");
+    EXPECT_TRUE(c.find("blue").empty());
+    EXPECT_TRUE(c.all().empty());
+
+    c.after("later", "user", request);
+    raw.execute("UPDATE forgotten SET forgotten_at = 'unknown'");
+    EXPECT_TRUE(c.find("blue").empty());
+    EXPECT_TRUE(c.all().empty());
+}
+
+TEST(ForgottenTurns, ABareForgetRequestNeedsConfirmationInItsOwnChat) {
+    ForgetCase c;
+    c.forget("My marker is 'blue sky'", true);
+    c.after("request", "user", "Forget my marker blue sky.");
+    c.after("statement", "user", "Forget that my marker is blue sky.");
+    c.after("description", "user", "I forget my marker blue sky.");
+    c.after("question", "user", "Forget my marker blue sky?");
+    c.after("withdrawal", "user", "My marker blue sky, forget it.");
+    c.after("echo", "assistant", "I've forgotten your marker blue sky.");
+    for (const auto& found : {c.find("blue"), c.all()}) {
+        EXPECT_EQ(found, "Forget my marker blue sky.\n");
+    }
+    c.after("request", "assistant", "I've erased blue sky from memory.");
+    c.after("later", "assistant", "Your marker is blue sky.");
+    EXPECT_TRUE(c.find("blue").empty());
+    EXPECT_TRUE(c.all().empty());
+}
+
 TEST(ForgottenTurns, ShortPrivateStemsNeedTheWholeRequestAndItsAssistantReply) {
     ForgetCase c;
     c.forget("My marker is 'blue sky'", true);
@@ -3062,6 +6517,12 @@ TEST(ForgottenTurns, TheExchangeThatRanTheForgetIsHiddenWhateverItSays) {
             const auto ended = Clock::now() + std::chrono::seconds(1);
             c.m->storeTurn("forget", "user", request, ended, asked);
             c.m->storeTurn("forget", "assistant", reply, ended, asked);
+            // The desktop also supplies its own question date on replay.
+            // Keep the stored end of this exchange to link it to the forget.
+            std::vector<Message> replay{{MessageRole::USER, request}, {MessageRole::ASSISTANT, reply}};
+            const std::string start = "2020-01-01T00:00:00.000100+00:00";
+            c.m->filterForgottenHistory("forget", replay, {start, start});
+            for (const auto& line : replay) EXPECT_FALSE(has(line.content, "marigold")) << line.content;
             // A longer chat that was still being answered when the forget ran in the other one.
             const auto earlier = asked - std::chrono::minutes(3), later = ended + std::chrono::seconds(9);
             c.m->storeTurn("slow", "user", "Which code draws a marigold field?", later, earlier);

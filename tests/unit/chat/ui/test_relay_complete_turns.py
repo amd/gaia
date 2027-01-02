@@ -48,7 +48,9 @@ class _Proxy:
         yield {"type": "final", "answer": "ok"}
 
 
-def _dispatch(monkeypatch, version, turns, session_id="s1", *, errors=None):
+def _dispatch(
+    monkeypatch, version, turns, session_id="s1", *, errors=None, asked_at=None
+):
     proxy = _Proxy()
 
     class _Handle:
@@ -69,6 +71,7 @@ def _dispatch(monkeypatch, version, turns, session_id="s1", *, errors=None):
         "gaia",
         session_id=session_id,
         turns=turns,
+        asked_at=asked_at,
     )
     if errors is not None:
         assert proxy.bodies == []
@@ -90,6 +93,56 @@ def test_with_compaction_on_every_turn_is_sent_and_flagged(monkeypatch):
     body = _dispatch(monkeypatch, "2.34", turns)
     assert body["turns_complete"] is True
     assert body["turns"] == turns, "no turn left out: the sidecar summarizes"
+
+
+@pytest.mark.parametrize("fit", [False, True])
+def test_only_a_capable_sidecar_gets_the_times_of_the_questions_it_sees(
+    monkeypatch, fit
+):
+    monkeypatch.setenv(hc.COMPACTION_ENV_VAR, "off" if fit else "on")
+    turns = _turns(40)
+    dates = [f"2026-01-01T00:00:{n:02d}+00:00" for n in range(len(turns))]
+    older = _dispatch(monkeypatch, "2.34", turns, asked_at=dates)
+    assert all("gaia_asked_at" not in turn[0] for turn in older["turns"])
+    monkeypatch.setattr(_Proxy, "capabilities", lambda self: {"replay_dates": True})
+    body = _dispatch(monkeypatch, "2.34", turns, asked_at=dates)
+    assert body["turns"]
+    if fit:
+        assert len(body["turns"]) < len(turns)
+    for question, reply in body["turns"]:
+        index = int(question["content"].split("Question ")[-1])
+        assert question["gaia_asked_at"] == dates[index]
+        assert "gaia_asked_at" not in reply
+    assert turns == _turns(40)
+
+
+def test_stopped_chat_keeps_the_first_question_time_after_reopening(tmp_path):
+    from gaia.agents.base.history import transcript_turns
+    from gaia.ui.database import ChatDatabase
+
+    path = str(tmp_path / "chat.db")
+    db = ChatDatabase(path)
+    session = db.create_session()["id"]
+    db.add_message(session, "user", "My dog is Luna.")
+    recorded = [
+        {"role": "user", "content": "My dog is Luna."},
+        {"role": "assistant", "content": "OK"},
+    ]
+    db.add_message(session, "assistant", "OK", model_messages=recorded)
+    db.add_message(session, "user", "Suggest a walk.")
+    db.add_message(session, "user", "A short one.")
+    db.add_message(session, "assistant", "Cancelled.")
+    db.close()
+    db = ChatDatabase(path)
+    messages = chat_helpers.model_context_messages(db, session)
+    db.close()
+    dates = []
+    turns = transcript_turns(messages, asked_at=dates)
+    assert dates == [messages[0]["created_at"], messages[2]["created_at"]]
+    assert all(dates)
+    assert "stopped this reply" in turns[-1][-1]["content"]
+    assert turns[-1][0]["content"] == "Suggest a walk.\n\nA short one."
+    assert transcript_turns(messages) == turns
 
 
 def test_with_compaction_off_the_window_is_fitted_as_before(monkeypatch):

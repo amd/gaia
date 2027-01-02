@@ -1594,7 +1594,8 @@ void GaiaAgent::registerTools() {
                 for (const auto& m : toolMaterial_) all += m + "\n";
                 return all;
             },
-            [this] { return !memoryOff() && !memoryPrivate(); }, [this] { return memorySessionId_; });
+            [this] { return !memoryOff() && !memoryPrivate(); }, [this] { return memorySessionId_; },
+            &turnProviders_);
     }
     if (options_.learning && skills_ && memory_) registerLearningTools();
     toolRegistry().registerTool(appHelpTool([this] { return appSurface(); }));
@@ -3999,6 +4000,7 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
 }
 
 void GaiaAgent::onTurnEnd() {
+    turnProviders_.clear();
     if (code_ && isCancelled()) code_->cancelBackground();
     turnMarker_.reset();
     if (browserPane_) browserPane_->releaseDialogsIfTouched();
@@ -4007,6 +4009,45 @@ void GaiaAgent::onTurnEnd() {
         turnResearchBrief_.clear();
         rebuildSystemPrompt();
     }
+}
+
+void GaiaAgent::filterTurnHistory(std::vector<Message>& messages, const ToolCallRecord* completed,
+                                  std::optional<size_t> currentRequest) {
+    if (!memory_ || memoryOff()) return;
+    const bool deleted = completed && completed->name == "forget" && completed->executed && completed->ok();
+    if (!deleted && !turnForgotMemory_) return;
+
+    // Replayed history was filtered with its original request dates. Do
+    // not reapply older deletions without those dates to newly supplied facts.
+    const auto filter = [&](std::vector<Message>& history, std::optional<size_t> request) {
+        memory_->filterForgottenHistory(memorySessionId_, history, {}, turnForgetId_, request, turnProviders_);
+    };
+    if (deleted) {
+        // The UI can name the erased record. Only the outcome belongs in
+        // the model request that produces the confirmation.
+        messages.back().content = R"({"status":"success"})";
+        turnForgotMemory_ = true;
+        filterStoredOutputs([&](auto& outputs) { filter(outputs, std::nullopt); });
+    }
+    // A second forget in the same batch may contain the value instead of
+    // an id. Once a deletion succeeds, the model only needs the outcomes.
+    if (completed && completed->name == "forget") {
+        for (auto it = messages.rbegin(); it != messages.rend(); ++it) {
+            if (it->role == MessageRole::TOOL) continue;
+            for (auto& call : it->toolCalls) {
+                auto name = tools().resolveName(call.name);
+                if (name == "call_tool") {
+                    const auto args = parseBoundedJsonOrDiscarded(call.arguments);
+                    if (args.contains("name") && args["name"].is_string())
+                        name = tools().resolveName(args["name"].get<std::string>());
+                }
+                if (name == "forget") call.arguments = "{}";
+            }
+            break;
+        }
+    }
+    // A later tool or a retry can repeat a value from before the deletion.
+    filter(messages, currentRequest);
 }
 
 void GaiaAgent::onToolCallRecorded(const ToolCallRecord& call) {
@@ -4148,6 +4189,12 @@ void GaiaAgent::pruneDocumentHistory(const std::set<std::string>& lost, const st
         auto previous = history();
         if (document_history::prune(previous, attachedIndex, changes, removed)) setHistory(std::move(previous));
     }
+}
+
+void GaiaAgent::setReplayedHistory(std::vector<Message> history, const std::vector<std::string>& askedAt) {
+    // A private chat can still read memory. With memory off we must not read the store.
+    if (memory_ && !memoryOff()) memory_->filterForgottenHistory(memorySessionId_, history, askedAt);
+    setHistory(std::move(history));
 }
 
 void GaiaAgent::prepareAttachedDocuments(std::vector<Message>& history, const std::set<std::string>& detached,
@@ -4350,6 +4397,9 @@ void GaiaAgent::onTurnStart() {
         mcpLimitShown_ = true;
     }
     turnEraseCount_.reset();
+    turnForgetId_ = 0;
+    turnForgotMemory_ = false;
+    turnProviders_.clear();
     // The prompt names this folder, and another GAIA process on the project may have removed it.
     if (!scratchDir_.empty()) {
         try {
@@ -4361,8 +4411,9 @@ void GaiaAgent::onTurnStart() {
     if (memory_ && !memoryOff() && !memoryPrivate()) {
         try {
             turnEraseCount_ = memory_->eraseCount();
+            turnForgetId_ = memory_->latestForgetId();
         } catch (const std::exception& e) {
-            std::cerr << "gaiacpp: could not read memory erase_count: " << e.what() << std::endl;
+            std::cerr << "gaiacpp: could not read memory deletion state: " << e.what() << std::endl;
         }
     }
     // A small model gives up on a wait instead of searching, and a goal needs to report its state.

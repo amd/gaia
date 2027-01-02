@@ -1812,7 +1812,7 @@ class ChatDatabase:
         """Read model history separately from paginated UI activity metadata."""
         with self._lock:
             rows = self._conn.execute(
-                "SELECT role, content, model_messages, automation FROM messages "
+                "SELECT role, content, model_messages, automation, created_at FROM messages "
                 "WHERE session_id = ? ORDER BY created_at ASC, id ASC",
                 (session_id,),
             ).fetchall()
