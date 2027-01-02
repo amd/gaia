@@ -13,7 +13,7 @@
 
 import { toolArgsUpdates } from '../utils/toolEvents.core';
 import type { AgentStep, StreamEvent } from '../types';
-import { SpokenSplitter, splitSpoken } from './spoken';
+import { openTagAt, SpokenSplitter, splitSpoken } from './spoken';
 
 /** Builds a step from a tool_start event; injected so this file needs no i18n. */
 export type StepBuilder = (event: StreamEvent, stepIdRef: { current: number }) => AgentStep | null;
@@ -107,7 +107,7 @@ export class VoiceTurnTap {
             }
         }
         // A note ahead of the block: drop it, or the tags would be shown as detail.
-        const at = this.splitter.missing ? this.fed.indexOf(OPEN) : -1;
+        const at = this.splitter.missing ? openTagAt(this.fed) : -1;
         if (at < 0) return detailGrew;
         this.splitter.reset();
         this.detailText = '';
@@ -219,7 +219,7 @@ export class VoiceTurnTap {
         if (!asks) this.resume();
         if (event.type === 'commentary') {
             const line = (event.content || '').trim();
-            if (line.includes(OPEN)) {
+            if (openTagAt(line) >= 0) {
                 this.earlyAnswer(line);
                 return;
             }

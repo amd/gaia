@@ -57,9 +57,9 @@ type voiceMode struct {
 	// so the work log can find that turn's record once it is committed.
 	turn     bool
 	workFrom int
-	splitter voice.SpokenSplitter
-	// fed: the splitter has seen this answer's tokens (else final's answer
-	// is fed whole).
+	answer   voice.TurnSpeech
+	// fed: answer has seen the tokens since the last tool call (else final's
+	// answer is fed whole).
 	fed bool
 	// speech is false when the daemon can't speak (a non-English language).
 	speech   bool
@@ -286,7 +286,7 @@ func (m ChatModel) startVoiceTurn(text string) (ChatModel, tea.Cmd) {
 	v := m.voice
 	v.turn = true
 	v.workFrom = len(m.messages)
-	v.splitter.Reset()
+	v.answer = voice.TurnSpeech{}
 	v.fed = false
 	v.said = nil
 	v.notice = ""
@@ -305,10 +305,10 @@ func (m *ChatModel) observeVoiceTurn(evt interface{}) {
 	switch e := evt.(type) {
 	case event.CanonicalTokenEvent:
 		v.fed = true
-		m.speakPieces(v.splitter.Feed(e.Delta))
+		m.speakAnswer(v.answer.Feed(e.Delta))
 	case event.CanonicalToolCallEvent:
-		// What streamed before a tool call was narration, not the answer.
-		v.splitter.Reset()
+		// What streamed before a tool call is narration, unless it had a block.
+		v.answer.ToolCall()
 		v.fed = false
 		if v.status.StatusUpdates && strings.TrimSpace(e.Narration) != "" {
 			_ = v.conn.Speak(e.Narration, voice.KindStatus)
@@ -319,20 +319,18 @@ func (m *ChatModel) observeVoiceTurn(evt interface{}) {
 		_ = v.conn.Speak(voiceQuestionLine, voice.KindStatus)
 	case event.CanonicalFinalEvent:
 		if !v.fed {
-			m.speakPieces(v.splitter.Feed(e.Answer))
+			m.speakAnswer(v.answer.Feed(e.Answer))
 			v.fed = true
 		}
 	}
 }
 
-func (m *ChatModel) speakPieces(pieces []voice.Piece) {
-	for _, p := range pieces {
-		if p.Channel == voice.Spoken {
-			if err := m.voice.conn.Speak(p.Text, voice.KindSpoken); err != nil {
-				*m = m.voiceFail("session_lost", "Lost the connection to speech: "+err.Error())
-				return
-			}
-		}
+func (m *ChatModel) speakAnswer(text string) {
+	if text == "" {
+		return
+	}
+	if err := m.voice.conn.Speak(text, voice.KindSpoken); err != nil {
+		*m = m.voiceFail("session_lost", "Lost the connection to speech: "+err.Error())
 	}
 }
 
@@ -348,7 +346,7 @@ func (m *ChatModel) settleVoiceTurn() {
 	if v.conn == nil || !v.speech {
 		return
 	}
-	m.speakPieces(v.splitter.Finish())
+	m.speakAnswer(v.answer.Finish())
 	if m.voice.conn == nil {
 		return
 	}
@@ -359,7 +357,7 @@ func (m *ChatModel) settleVoiceTurn() {
 			v.notice = clean(msg.Content)
 		}
 	}
-	if !failed && v.splitter.SpokenText() == "" {
+	if !failed && !v.answer.Spoke() {
 		_ = v.conn.Speak(voice.MissingSpokenLine, voice.KindSpoken)
 	}
 	_ = v.conn.SpeakEnd()

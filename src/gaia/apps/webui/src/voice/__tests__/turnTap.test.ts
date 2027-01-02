@@ -262,6 +262,15 @@ describe('VoiceTurnTap when the answer is written beside a last call', () => {
         expect(shown(out)).toBe(last || '| a | b |');
     });
 
+    it('leaves an answer that only mentions the tags in code as detail', () => {
+        const { t, out } = tap();
+        const text = 'Wrap it in `<spoken>` tags.';
+        stream(t, text);
+        finish(t, text);
+        expect(out.spokenPiece).not.toHaveBeenCalled();
+        expect(shown(out)).toBe(text);
+    });
+
     it('still speaks untagged commentary as a status line after an early answer', () => {
         const { t, out } = tap();
         commentary(t, ANSWER);

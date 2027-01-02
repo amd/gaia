@@ -5,7 +5,7 @@
 import { readFileSync } from 'fs';
 import { resolve } from 'path';
 import { describe, expect, it } from 'vitest';
-import { leadLine, SpokenSplitter, splitSpoken } from '../spoken';
+import { leadLine, SpokenSplitter, splitSpoken, untagged } from '../spoken';
 
 interface Case {
     name: string;
@@ -71,5 +71,24 @@ describe('splitSpoken and leadLine', () => {
         expect(leadLine('<spoken>Four invoices, $3,412.50.</spoken>\n| a | b |')).toEqual({
             lead: 'Four invoices, $3,412.50.', body: '| a | b |',
         });
+    });
+});
+
+describe('untagged', () => {
+    it.each([
+        ['<spoken>Four invoices.</spoken>\n\n| a | b |', 'Four invoices.\n\n| a | b |'],
+        ['Let me check. <spoken>Four.</spoken> Table.', 'Let me check.\n\nFour.\n\nTable.'],
+        ['Checking. <spoken>Four inv', 'Checking.\n\nFour inv'],
+        ['<spoken>Four.</spo', 'Four.'],
+        ['Checking. <spo', 'Checking.'],
+        ['The `<spoken>` tag wraps it.', 'The `<spoken>` tag wraps it.'],
+        ['Use ``a ` <spoken>`` here.', 'Use ``a ` <spoken>`` here.'],
+        ['```\n<spoken>x</spoken>\n```', '```\n<spoken>x</spoken>\n```'],
+        ['~~~xml\n<spoken>', '~~~xml\n<spoken>'],
+        ['Streaming `<spoken>', 'Streaming `<spoken>'],
+        ['A stray ` then <spoken>Hi.</spoken>', 'A stray ` then\n\nHi.'],
+        ['  Nothing to do, x < y.  ', '  Nothing to do, x < y.  '],
+    ])('%j', (text, shown) => {
+        expect(untagged(text)).toBe(shown);
     });
 });

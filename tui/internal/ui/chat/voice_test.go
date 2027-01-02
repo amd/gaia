@@ -493,3 +493,82 @@ func TestVoiceCaptionKeepsAStatusLineApartFromTheAnswer(t *testing.T) {
 		t.Fatalf("a status line is a caption of its own:\n%s", caption())
 	}
 }
+
+// runVoiceTurn plays one scripted voice turn to its end.
+func runVoiceTurn(t *testing.T, script ...interface{}) (*voicetest.Server, ChatModel) {
+	t.Helper()
+	srv := useVoiceServer(t)
+	useStatus(t, readyStatus())
+	c := &voiceClient{script: script}
+	r := voiceModel(t, c)
+	r.until("listening", listening)
+	srv.Push(voice.Event{Type: "final", Text: "total the invoices"})
+	r.until("the turn to end", func(m ChatModel) bool {
+		n, _, _ := c.sent()
+		return n == 1 && !m.voice.turn && !m.streaming
+	})
+	waitFor(t, "speak_end", func() bool { return srv.Saw("speak_end") })
+	return srv, r.m
+}
+
+func voiceToken(s string) event.CanonicalTokenEvent {
+	return event.CanonicalTokenEvent{Type: "token", Delta: s}
+}
+
+func TestVoiceTurnSaysAnAnswerWrittenBesideALastCallOnce(t *testing.T) {
+	const answer = "<spoken>Found four invoices.</spoken>\n\n| a | b |"
+	noted := "Let me check that off. " + answer
+	for _, tc := range []struct {
+		name          string
+		before, after string
+		final         string
+	}{
+		{"the same tokens again", answer, answer, answer},
+		{"only the final repeats it", answer, "", answer},
+		{"an empty final", answer, "", ""},
+		{"a final with no block", answer, "", "All ticked off."},
+		{"half said at the call", "<spoken>Found fo", answer, answer},
+		{"half said in the closing tag", "<spoken>Found four invoices.</spo", answer, answer},
+		{"a note before the block", noted, noted, noted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			script := []interface{}{voiceToken(tc.before), event.CanonicalToolCallEvent{Type: "tool_call", Tool: "calendar"}}
+			for _, r := range tc.after {
+				script = append(script, voiceToken(string(r)))
+			}
+			script = append(script, event.CanonicalFinalEvent{Type: "final", Answer: tc.final})
+			srv, m := runVoiceTurn(t, script...)
+			if got := srv.Spoken(voice.KindSpoken); got != "Found four invoices." {
+				t.Fatalf("spoken = %q", got)
+			}
+			work := 0
+			for _, msg := range m.messages {
+				for _, item := range msg.Work {
+					work++
+					if strings.Contains(item.Content, "spoken>") || strings.Contains(item.Content, "</spo") {
+						t.Fatalf("work log shows tags: %q", item.Content)
+					}
+				}
+			}
+			if work == 0 {
+				t.Fatal("no work log to check")
+			}
+		})
+	}
+}
+
+func TestVoiceTurnSpeaksADifferentAnswerAfterMoreWork(t *testing.T) {
+	const second = "<spoken>Found four more.</spoken> New table."
+	script := []interface{}{
+		voiceToken("<spoken>Found four invoices.</spoken>"),
+		event.CanonicalToolCallEvent{Type: "tool_call", Tool: "calendar"},
+	}
+	for _, r := range second {
+		script = append(script, voiceToken(string(r)))
+	}
+	script = append(script, event.CanonicalFinalEvent{Type: "final", Answer: second})
+	srv, _ := runVoiceTurn(t, script...)
+	if got := srv.Spoken(voice.KindSpoken); got != "Found four invoices. Found four more." {
+		t.Fatalf("spoken = %q", got)
+	}
+}

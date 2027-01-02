@@ -148,8 +148,87 @@ export function leadLine(content: string): { lead: string; body: string } {
     return { lead: spoken, body: detail };
 }
 
-/** The same message as one plain text, without the tags. */
-export function untagged(content: string): string {
-    const { lead, body } = leadLine(content);
-    return [lead, body].filter(Boolean).join('\n\n');
+/** `text` with code spans and fenced blocks blanked, character for character. */
+function outsideCode(text: string): string {
+    const out = text.split('');
+    const blank = (from: number, to: number) => out.fill('x', from, Math.min(to, out.length));
+    for (let i = 0; i < text.length;) {
+        if (i === 0 || text[i - 1] === '\n') {
+            const end = fenceEnd(text, i);
+            if (end > i) {
+                blank(i, end);
+                i = end;
+                continue;
+            }
+        }
+        if (text[i] !== '`') {
+            i++;
+            continue;
+        }
+        const n = backticks(text, i);
+        const end = spanEnd(text, i + n, n);
+        if (end > 0) {
+            blank(i, end);
+            i = end;
+            continue;
+        }
+        // Still streaming: a tag right after a backtick is being quoted.
+        if (text.startsWith('<', i + n)) blank(i, i + n + CLOSE.length);
+        i += n;
+    }
+    return out.join('');
+}
+
+/** Where the fenced block opening at line start `i` ends, or `i`. An unclosed fence runs to the end. */
+function fenceEnd(text: string, i: number): number {
+    const fence = /^[ \t]*(```|~~~)/.exec(text.slice(i))?.[1];
+    if (!fence) return i;
+    for (let at = i; ;) {
+        const next = text.indexOf('\n', at);
+        if (next < 0) return text.length;
+        at = next + 1;
+        if (text.slice(at).replace(/^[ \t]+/, '').startsWith(fence)) {
+            const stop = text.indexOf('\n', at);
+            return stop < 0 ? text.length : stop;
+        }
+    }
+}
+
+function backticks(text: string, i: number): number {
+    let n = 0;
+    while (text[i + n] === '`') n++;
+    return n;
+}
+
+/** Where the code span opened by `n` backticks closes, or 0: the same run again, in one paragraph. */
+function spanEnd(text: string, from: number, n: number): number {
+    for (let i = from; i < text.length;) {
+        if (text.startsWith('\n\n', i)) return 0;
+        const run = backticks(text, i);
+        if (run === n) return i + run;
+        i += run || 1;
+    }
+    return 0;
+}
+
+/** Where the first open tag outside code is, or -1. */
+export function openTagAt(text: string): number {
+    return outsideCode(text).indexOf(OPEN);
+}
+
+/** `text` without its spoken tags, wherever they are, keeping every word. Tags inside code stay. */
+export function untagged(text: string): string {
+    const masked = outsideCode(text);
+    // "<" alone is ordinary text.
+    const partial = [OPEN, CLOSE].map((tag) => partialSuffix(masked, tag)).find((n) => n > 1);
+    const end = text.length - (partial ?? 0);
+    const parts: string[] = [];
+    let from = 0;
+    for (const tag of masked.slice(0, end).matchAll(/<\/?spoken>/g)) {
+        parts.push(text.slice(from, tag.index));
+        from = tag.index + tag[0].length;
+    }
+    if (from === 0 && !partial) return text;
+    parts.push(text.slice(from, end));
+    return parts.map((part) => part.trim()).filter(Boolean).join('\n\n');
 }
