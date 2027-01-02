@@ -243,6 +243,76 @@ class TestCheckPythonSyntax:
 
 
 # ---------------------------------------------------------------------------
+# check_imports
+# ---------------------------------------------------------------------------
+
+
+class TestCheckImports:
+    """Tests for static import resolution in documentation examples."""
+
+    def test_checks_dotted_paths_without_importing_modules(self, tmp_path, monkeypatch):
+        package = tmp_path / "doc_example_package"
+        package.mkdir()
+        (package / "__init__.py").write_text(
+            "raise RuntimeError('the checker must not import this package')\n",
+            encoding="utf-8",
+        )
+        (package / "api.py").write_text("", encoding="utf-8")
+        monkeypatch.syspath_prepend(str(tmp_path))
+
+        assert (
+            check_doc_code.check_imports("from doc_example_package.api import Client")
+            == []
+        )
+        assert check_doc_code.check_imports(
+            "from doc_example_package.missing import Client"
+        ) == [
+            "import doc_example_package.missing: "
+            "module path 'doc_example_package.missing' not found"
+        ]
+
+    def test_os_path_import_resolves(self):
+        assert check_doc_code.check_imports("from os.path import join") == []
+
+    def test_imports_are_checked_in_pseudocode_blocks(self, setup_docs):
+        repo = setup_docs(
+            {
+                "pseudo.mdx": (
+                    "```python\n"
+                    "from missing_doc_example_package.agent import Agent\n"
+                    "Agent() → result\n"
+                    "```\n"
+                ),
+            },
+        )
+
+        summary = check_doc_code.check_code_blocks(repo, strict_imports_flag=True)
+
+        errors = [result for result in summary.results if result.status == "error"]
+        assert any(
+            "missing_doc_example_package.agent" in error.detail for error in errors
+        )
+
+    def test_strict_imports_report_errors(self, setup_docs):
+        repo = setup_docs(
+            {
+                "broken-import.mdx": (
+                    "```python\n"
+                    "from missing_doc_example_package.agent import Agent\n"
+                    "```\n"
+                ),
+            },
+        )
+
+        summary = check_doc_code.check_code_blocks(repo, strict_imports_flag=True)
+
+        errors = [result for result in summary.results if result.status == "error"]
+        assert len(errors) == 1
+        assert "missing_doc_example_package.agent" in errors[0].detail
+        assert summary.ok_count == 0
+
+
+# ---------------------------------------------------------------------------
 # _normalize_python_source
 # ---------------------------------------------------------------------------
 
@@ -532,7 +602,7 @@ class TestFormatResults:
         )
         output = check_doc_code.format_results(summary)
         assert "FAILED" in output
-        assert "SYNTAX ERRORS" in output
+        assert "ERRORS:" in output
         assert "b.mdx:5" in output
 
     def test_title_shown(self):
@@ -581,3 +651,20 @@ class TestMain:
         )
         code = check_doc_code.main([])
         assert code == 1
+
+    def test_strict_imports_exit_one(self, setup_docs, monkeypatch):
+        repo = setup_docs(
+            {
+                "bad-import.mdx": (
+                    "```python\n"
+                    "from missing_doc_example_package import Agent\n"
+                    "```\n"
+                ),
+            },
+        )
+        monkeypatch.setattr(
+            check_doc_code.os.path,
+            "abspath",
+            lambda p: str(Path(repo) / "util" / "check_doc_code.py"),
+        )
+        assert check_doc_code.main(["--strict-imports"]) == 1
