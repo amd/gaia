@@ -1032,7 +1032,7 @@ std::optional<json> emailDraftRefusal(const json& args, const std::string& reque
     // An indirect object can come before the item: "don't send Bob a copy".
     // A preposition ("send Alice to the airport") is not a surname.
     static const std::string person =
-        R"((?:[\w.%+'-]+@[\w.-]*[\w-]|[a-z][\w'-]{0,39}(?:[ \t]+(?!(?:the|an?|any|my|your|our|and|instead|too|now|as|today|later|only|if|when|until|)"
+        R"((?:[\w.%+'-]+@[\w.-]*[\w-]|[a-z][\w'-]{0,39}(?:[ \t]+(?!(?:the|an?|any|my|your|our|and|or|instead|too|now|as|today|later|only|if|when|until|please|because|since|)"
         R"(with|without|to|in|from|at|before|after|via|using|about|by|for|on)\b)[a-z][\w'-]{0,39})?))";
     static const std::string people = "(" + person + "(?:[ \\t]+and[ \\t]+" + person + ")?)";
     static const std::regex recipient(
@@ -1049,7 +1049,7 @@ std::optional<json> emailDraftRefusal(const json& args, const std::string& reque
     static const std::regex boundary(R"(to|with|from|before|after|until|today|yet|now|later|if|when|but|instead)");
     static const std::regex message(
         R"(it|this|that|them|these|those|anything|thing|ones?|same|(?:e-?)?mails?|messages?|correspondence)"
-        R"(|reply|replies|responses?|drafts?|more)");
+        R"(|reply|replies|responses?|drafts?|threads?|conversations?|more)");
     // Compare complete filenames when both have extensions. "The contract"
     // can mean contract.pdf, but report.pdf and report.docx are separate.
     auto itemStem = [](const std::string& token) {
@@ -1173,7 +1173,8 @@ std::optional<json> emailDraftRefusal(const json& args, const std::string& reque
         stopped = static_cast<size_t>(it->position() + it->length());
     for (std::sregex_iterator it(words.begin(), words.end(), stop), end; it != end; ++it) {
         if ((*it)[1].matched) continue;
-        if (sending) {
+        const bool excludeCopy = (*it)[3].matched;
+        if (sending || excludeCopy) {
             if (std::regex_search(words.cbegin(), (*it)[0].first, thirdParty)) continue;
             // Each new delivery has its own subject. A later "don't send the
             // invoice" refers to "send the invoice", even after an earlier exclusion.
@@ -1185,16 +1186,39 @@ std::optional<json> emailDraftRefusal(const json& args, const std::string& reque
                 ++delivery;
             }
             DeliveryItem withheld;
-            if ((*it)[3].matched) {
+            if (excludeCopy) {
                 // "Don't copy Bob" withholds the same recipient as "don't
                 // send Bob a copy". Keep it separate from "copy the data".
+                // Match standalone words only. "it@example.com" and
+                // "cc.team@example.com" both name actual recipients.
+                static const std::string excludedPerson =
+                    R"((?!(?:cc|bcc|copy|send|email|forward|the|an?|this|that|it|my|our|your)(?:\s|[.,;!?](?=\s|$)|$))()" +
+                    person +
+                    R"()(?=\s*(?:[.,;!?]|$)|\s+(?:and|or|on|in|to|please|because|since)\b))";
                 static const std::regex copied(
-                    R"(^[ \t]+(?!(?:the|an?|this|that|it|my|our|your)\b))" +
-                        people + R"((?=\s*(?:[.,;!?]|$)|\s+(?:on|in|to)\b))", std::regex::icase);
+                    R"(^[ \t]+)" + excludedPerson, std::regex::icase);
                 std::smatch match;
                 if (!std::regex_search((*it)[0].second, words.cend(), match, copied)) continue;
                 withheld.name = "copy";
-                withheld.addRecipients(detail::lowerAscii(match[1].str()));
+                // In a prohibition both "and" and "or" exclude every named
+                // recipient. Do not extend the rule to later authorizations.
+                static const std::regex more(
+                    R"(^(?:(?:[ \t]*,)?[ \t]+or[ \t]+(?:cc|bcc|copy)[ \t]+|)"
+                    R"([ \t]*,[ \t]*(?:(?:and|or)[ \t]+)?|[ \t]+(?:and|or)[ \t]+))" + excludedPerson,
+                    std::regex::icase);
+                auto after = (*it)[0].second;
+                do {
+                    withheld.copies.insert(detail::lowerAscii(match[1].str()));
+                    after = match[0].second;
+                } while (std::regex_search(after, words.cend(), match, more));
+                static const std::regex on(R"(^[ \t]+on\b)", std::regex::icase);
+                if (std::regex_search(after, words.cend(), match, on)) {
+                    // "Don't copy Bob on the contract" still allows Bob to
+                    // receive the notes. Leave an unclear restriction intact.
+                    const auto itemOnCopy = deliveryItem(match[0].second, /*withholding=*/true);
+                    withheld.subject = itemOnCopy.name;
+                    withheld.complete = itemOnCopy.complete;
+                }
             } else {
                 withheld = deliveryItem((*it)[0].second, /*withholding=*/true);
             }
@@ -1261,6 +1285,9 @@ std::optional<json> emailDraftRefusal(const json& args, const std::string& reque
                 if (differentItem(name, compareSubject) && (!withheld.copies.empty() || !exact())) continue;
             }
         }
+        // "Don't cc Bob" restricts the recipients, even when the
+        // requested forward occurs in the middle of a sentence.
+        if (excludeCopy) continue;
         if (action == "forward_message" || (*it)[2].matched)
             stopped = std::max(stopped, static_cast<size_t>(it->position() + it->length()));
     }
