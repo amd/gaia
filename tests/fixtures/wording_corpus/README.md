@@ -9,7 +9,8 @@ agent has its own ports of some of these rules, including declined-memory
 matching and topic-question detection, and replaying these JSON cases against
 those ports is a separate follow-up. The declined-detail matcher itself is
 also covered in C++ through the shared `memory_tool_policy_cases.json` parity
-fixtures (#12265).
+fixtures, including the never-remember and noun-phrase declines fixed in
+#12227 (merged from #12265).
 
 Each JSON file covers one surface:
 
