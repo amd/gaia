@@ -63,7 +63,10 @@ and says in the summary what that leaves out.
 **Recent changes, read first.** The same first job writes `recent-changes-<dimension>.md`
 (`scripts/audit/recent_changes.py`) per reviewer: first-parent commits since the commit that
 reviewer last completed (exact; the run history is the state store), with PR titles, body
-excerpts and paths, capped at 30 KB. Without that commit it covers 3 days and says so. Lenses
+excerpts and paths, capped at 30 KB. Without a usable commit it covers the last 3 days and
+says so, except that a reviewer backed off from deep sweeps gets its per-reviewer `since`
+instead: floored at 7 days (`MAX_NORMAL_GAP` in `scripts/audit/audit_history.py`), it caps
+the commit list even when an exact base commit exists. Lenses
 look there first (and the job also copies the file to `recent-changes.md` for shared
 checklists); synthesis drops anything a listed PR already fixed.
 

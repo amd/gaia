@@ -92,7 +92,9 @@ completed a run, plus a whole-codebase sweep when that reviewer's last successfu
 over 8 days old (every third turn). A lens cut off by its turn ceiling fails its job after
 uploading findings, so only that reviewer rolls back next turn; synthesis still files partial
 findings. Repeated deep-sweep cutoffs back off to a capped normal window and retry deep after the
-backoff window. Fans out one **read-only** Claude job per dimension: **correctness (the "fail
+backoff window. The recent-changes commit list receives the same per-reviewer `since` bound, so a
+backed-off reviewer does not keep extending its commit list from the older completed SHA. Fans out
+one **read-only** Claude job per dimension: **correctness (the "fail
 loudly" rule), docs, tests, features**. Then files **one issue per defect**, labelled
 `weekly-audit`, deduplicated against the whole open backlog. The run summary goes to the job
 summary, not an issue. New issues marked auto-fixable go straight to the auto-fix job, up to 5 a

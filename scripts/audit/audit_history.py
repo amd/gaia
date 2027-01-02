@@ -319,10 +319,13 @@ def reviewer_records(
     reviewer counts as completed only when its job succeeded and that run's
     ``synthesize`` job succeeded, because only then were its findings filed.
     A cut-off lens fails its job (the workflow's verify step), so an
-    incomplete sweep never records completion. A failure counts only when
-    another reviewer in the same run finished, so a night everything failed
-    is the night's fault, not each reviewer's. The run's own conclusion is
-    never consulted: a red run still credits the reviewers who completed.
+    incomplete sweep never records completion. Ordinary failure streaks count
+    only when another reviewer in the same run finished, so a night everything
+    failed is the night's fault, not each reviewer's. Deep back-off is
+    different: synthesis can still file partial findings after every deep lens
+    is cut off, so a synthesized deep cut-off counts as a deep failure. The
+    run's own conclusion is never consulted: a red run still credits the
+    reviewers who completed.
     """
     records: dict[str, dict[str, Any]] = {
         d: {
@@ -376,10 +379,14 @@ def reviewer_records(
                 if dimension in deep_unresolved and effective == "deep":
                     record["deep_completed_at"] = when
                     deep_unresolved.discard(dimension)
-            elif failed and some_finished:
-                if dimension in unresolved:
+            elif failed:
+                if dimension in unresolved and some_finished:
                     record["failures"] += 1
-                if dimension in deep_unresolved and effective == "deep":
+                if (
+                    dimension in deep_unresolved
+                    and effective == "deep"
+                    and (some_finished or synthesized)
+                ):
                     record["deep_failures"] += 1
     return records
 
