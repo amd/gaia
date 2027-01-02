@@ -23,4 +23,8 @@ std::string gaiaVoicePrompt(bool skillTools);
 /// The same, from a given SKILL.md text, for tests.
 std::string gaiaVoicePromptFrom(const std::string& file, bool skillTools);
 
+/// What a voice turn adds to its turn context: a short <spoken> lead to read aloud and a status
+/// line before each tool call.
+const std::string& voiceTurnNote();
+
 } // namespace gaia

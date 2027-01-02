@@ -257,6 +257,10 @@ type SubprocessClient struct {
 	// history, and a user who is not told that is reasoning about a session the
 	// agent no longer has.
 	respawned string
+	// pinged is set by the child's first model ping, and replyStyles is what
+	// the latest one listed (gaiacpp's reply_styles), read by voice mode.
+	pinged      bool
+	replyStyles []string
 	// turnCtx is the running turn's context. Once the caller has cancelled it
 	// the turn is being torn down, and the next Send waits for that to finish.
 	turnCtx context.Context
@@ -512,6 +516,12 @@ func (s *SubprocessClient) awaitAbandonedTurn() {
 
 // Send writes a query to stdin and returns a channel of parsed events.
 func (s *SubprocessClient) Send(ctx context.Context, query string) (<-chan interface{}, error) {
+	replyStyle := ReplyStyleFrom(ctx)
+	if replyStyle != "" {
+		if err := s.CheckVoiceReplies(ctx); err != nil {
+			return nil, err
+		}
+	}
 	s.awaitAbandonedTurn()
 	s.mu.Lock()
 	st, err := s.startLocked()
@@ -527,7 +537,11 @@ func (s *SubprocessClient) Send(ctx context.Context, query string) (<-chan inter
 	// query written verbatim is split at every newline and each fragment
 	// becomes its own turn. A five-line paste asked five questions, and the
 	// agent answered the first one insisting it was all it had been sent.
-	line, err := json.Marshal(map[string]string{queryKey: query})
+	message := map[string]string{queryKey: query}
+	if replyStyle != "" {
+		message[replyStyleField] = replyStyle
+	}
+	line, err := json.Marshal(message)
 	if err != nil {
 		return nil, fmt.Errorf("failed to encode query: %w", err)
 	}
@@ -639,6 +653,12 @@ func (s *SubprocessClient) Send(ctx context.Context, query string) (<-chan inter
 					return
 				}
 				continue
+			}
+
+			if ping, ok := evt.(event.CanonicalStatusEvent); ok && ping.ModelID != "" {
+				s.mu.Lock()
+				s.pinged, s.replyStyles = true, ping.ReplyStyles
+				s.mu.Unlock()
 			}
 
 			// Skip stale "complete" status from a previous turn's trailing event
@@ -758,6 +778,35 @@ const controlKey = "gaia_control"
 // line as a query, so an older child paired with this build keeps working — it
 // just cannot carry a multi-line question.
 const queryKey = "gaia_query"
+
+// replyStyleField rides beside queryKey for one spoken query (voice mode), sent
+// only to an agent whose model ping listed the style. Pinned by the same fixture.
+const replyStyleField = "reply_style"
+
+// CheckVoiceReplies reports whether this agent takes reply_style "voice": only
+// gaiacpp does over stdio, and only once its model ping has listed it.
+func (s *SubprocessClient) CheckVoiceReplies(context.Context) error {
+	if !s.native {
+		return fmt.Errorf("%s", "Voice mode needs the GAIA agent running through the GAIA background "+
+			"service, or gaiacpp; this session talks to "+s.processName()+" directly.")
+	}
+	s.mu.Lock()
+	pinged, styles := s.pinged, s.replyStyles
+	s.mu.Unlock()
+	if !pinged {
+		return fmt.Errorf("%s hasn't finished starting, so voice mode can't tell whether it can "+
+			"answer aloud. Try /talk again in a moment", s.processName())
+	}
+	for _, style := range styles {
+		if style == ReplyStyleVoice {
+			return nil
+		}
+	}
+	return fmt.Errorf("%s", "Voice mode needs a newer "+s.processName()+": this one can't give "+
+		"spoken replies. Run gaia init to update it, then try again.")
+}
+
+var _ VoiceReplier = (*SubprocessClient)(nil)
 
 // writeControl sends one control message to the child's stdin.
 //

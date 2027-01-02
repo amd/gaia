@@ -4673,6 +4673,7 @@ std::string GaiaAgent::turnContext() const {
     if (!turnBrowserBrief_.empty()) {
         context += "\n" + turnBrowserBrief_;
     }
+    if (voiceTurn_) context += "\n" + voiceTurnNote();
     return context;
 }
 

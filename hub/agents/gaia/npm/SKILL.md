@@ -271,6 +271,11 @@ grants when `session_created: true` signals a new session. On close, if
 `capabilities.end_session` is true, call `DELETE /v1/gaia/sessions/{id}`
 once the active turn is finished or cancelled.
 
+For a spoken turn, check `capabilities.reply_style` and send
+`reply_style: "voice"`. Read the `<spoken>…</spoken>` part of the answer aloud
+and remove its tags before showing the rest. The next turn is typed again
+unless it also sends `voice`.
+
 ## 12. Ports
 
 | Service | Port |

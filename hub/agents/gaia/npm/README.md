@@ -232,6 +232,9 @@ with `failed: true` reports a failed turn even when HTTP returned 200. See
   and handle both `needs_input` and `needs_confirmation`. Return the matching
   `request_id` or `confirm_id`. An unattended turn stops at a tool requiring
   approval.
+- **Spoken replies** — Send `reply_style: "voice"` when
+  `capabilities.reply_style` is true. The answer opens with a `<spoken>`
+  summary to read aloud, and a short status line comes before each tool call.
 - **Optional features** — Check `GET /version` before using workspace
   permissions, one-shot options or session cleanup. The
   [request reference](./SPEC.md#query-request-body) lists the meanings

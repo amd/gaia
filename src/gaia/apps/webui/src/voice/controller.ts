@@ -285,7 +285,7 @@ function startTurn(text: string): void {
         resumed: own(() => set({ waiting: false })),
         toolFinished: own((result, ok, event) => {
             setAsking(false);
-            // A setting GAIA just changed is heard in this very reply.
+            // A setting saved elsewhere is heard in this very reply.
             if (ok) refreshSettings();
             const row = [...get().log].reverse().find((r) => r.kind === 'tool' && !r.done);
             const image = ok ? imageIn(result) : undefined;
@@ -325,7 +325,7 @@ function startTurn(text: string): void {
 function endTurn(outcome: TurnOutcome): void {
     if (!live) return;
     setAsking(false);
-    // GAIA may have changed her own settings during the turn.
+    // Settings may have been saved elsewhere during the turn.
     refreshSettings();
     set({ turnRunning: false, waiting: false });
     if (outcome.failed) {
@@ -742,7 +742,7 @@ export async function downloadModel(model: string): Promise<void> {
     else set({ error: failureFromStatus(status) });
 }
 
-/** Take in voice settings saved elsewhere: the menu, Settings, or GAIA herself. */
+/** Take in voice settings saved elsewhere: the menu, Settings or the terminal app. */
 function applySettings(saved: VoiceSettings): void {
     if (!live?.status) return;
     const before = live.status;

@@ -2174,7 +2174,8 @@ private:
                                          {"workspace_folders", true}, {"workspace_commands_ask", workspaceCommandsAsk()},
                                          {"document_status", true}, {"unlisted_documents", true},
                                          {"browser_pane_file", true}, {"scripted_declines", true},
-                                         {"turns_complete", true}, {"end_session", true}}; }
+                                         {"turns_complete", true}, {"end_session", true},
+                                         {"reply_style", true}}; }
 
     // What every chat's agent is built with, so a launcher can check its flags took.
     json harnessSettings() const {
@@ -2496,6 +2497,11 @@ private:
         if (!visionModel.empty() && !visionUnavailable.empty()) {
             throw BadRequest(422, "send vision_model or vision_unavailable, not both");
         }
+        // A voice turn asks for a <spoken> lead; absent or null is a typed turn.
+        const std::string replyStyle = body.contains("reply_style") && !body["reply_style"].is_null()
+                                           ? textField("reply_style", "text or voice")
+                                           : "text";
+        if (replyStyle != "text" && replyStyle != "voice") throw BadRequest(422, "reply_style must be text or voice");
         // How hard the model thinks this turn; "" = as launched.
         const std::string effort = textField("reasoning_effort", "a word such as low or high");
         if (!validReasoningEffort(effort)) {
@@ -2695,6 +2701,7 @@ private:
                       << " internet_off=" << s->internetOff->load()
                       << " model=" << dumps(model.empty() ? std::string("(chat default)") : model)
                       << " max_steps=" << (maxSteps > 0 ? std::to_string(maxSteps) : std::string("default"))
+                      << " reply_style=" << replyStyle
                       << std::endl;
         }
 
@@ -2704,7 +2711,7 @@ private:
         std::thread([this, s, run, history = std::move(history), text, model, effort, sampling, ctxSize, visionModel, visionUnavailable, maxSteps,
                      documents = hasDocuments ? documents : std::vector<std::string>(s->docRoots.begin(), s->docRoots.end()),
                      hasDocuments, attachedFiles, heldNote,
-                     reasoning, hasTurns, turnsComplete, workdir, changes]() mutable {
+                     reasoning, hasTurns, turnsComplete, workdir, changes, replyStyle]() mutable {
             // Another gaiacpp on this PC holds off its idle review while this turn has the model.
             std::optional<TurnMarker> busy;
             const auto t0 = std::chrono::steady_clock::now();
@@ -2928,6 +2935,7 @@ private:
                 s->agent->setRemovedDocuments({gone.begin(), gone.end()});
                 s->agent->setVisionReader(visionModel, visionUnavailable);
                 s->agent->prepareAttachedDocuments(history, gone, lostDocuments, refreshedDocuments, s->documentReplay);
+                s->agent->setVoiceTurn(replyStyle == "voice");
                 s->agent->rebuildSystemPrompt();  // memory or indexed documents may have changed
                 compactBrowserSnapshots(history);
                 s->agent->setHistory(history);

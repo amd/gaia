@@ -32,6 +32,7 @@
 
 #include "../agents/gaiacpp/bash_tools.h"
 #include "../agents/gaiacpp/gaia_agent.h"
+#include "../agents/gaiacpp/gaia_voice.h"
 #include <gaia/database.h>
 
 #include "../agents/gaiacpp/stdio_server.h"
@@ -277,7 +278,7 @@ std::set<std::string> allowedKeys(const json& spec) {
     std::set<std::string> keys = {"type"};
     for (const char* list : {"fields", "native_extension", "stdio_extension", "phase_extension", "history_cut_extension",
                              "retracts_answer_extension", "event_inbox_extension", "command_output_extension", "warning_extension",
-                             "keyed_warning_extension"}) {
+                             "keyed_warning_extension", "reply_styles_extension"}) {
         if (!spec.contains(list)) continue;
         for (const auto& k : spec[list]) keys.insert(k.get<std::string>());
     }
@@ -631,6 +632,10 @@ TEST_F(GaiacppStdio, StartupStatusCarriesTheModelPing) {
         if (f == "lemonade_version") continue;  // only when the server reports one
         EXPECT_TRUE(status.contains(f.get<std::string>())) << f;
     }
+    for (const auto& f : wire["events"]["status"]["reply_styles_extension"]) {
+        EXPECT_TRUE(status.contains(f.get<std::string>())) << f;
+    }
+    EXPECT_EQ(status["reply_styles"], wire["stdin"]["query_fields"]["reply_style"]);
     EXPECT_EQ(status["model_id"], "mock-model");
     EXPECT_EQ(status["model_display"], "mock-model");
     EXPECT_EQ(status["model_backend"], "lemonade");
@@ -3258,6 +3263,60 @@ TEST_F(GaiacppStdio, WarmUpLoadsALocalModel) {
     EXPECT_EQ(final["answer"], "warmed_up");
     EXPECT_EQ(cold.loadRequestCount(), 1);
     EXPECT_EQ(cold.requestCount(), 0) << "warming up asks the model nothing";
+    finish();
+}
+
+namespace {
+std::string lastUserText(const json& request) {
+    std::string last;
+    for (const auto& m : request["messages"]) {
+        if (m["role"] == "user" && m["content"].is_string()) last = m["content"].get<std::string>();
+    }
+    return last;
+}
+}  // namespace
+
+// Voice mode in the terminal UI: reply_style beside gaia_query is for that one query.
+TEST_F(GaiacppStdio, AVoiceQueryAsksForASpokenLeadAndTheNextTypedOneDoesNot) {
+    mock_.pushResponse(answer("<spoken>It's noon.</spoken>"));
+    mock_.pushResponse(answer("Tuesday."));
+    mock_.pushResponse(answer("2026."));
+    start();
+    const json status = waitFor("status");
+    ASSERT_TRUE(status.is_object());
+    EXPECT_EQ(status["reply_styles"], json::array({"text", "voice"})) << status.dump();
+    askRaw(json{{"gaia_query", "what time is it"}, {"reply_style", "voice"}}.dump());
+    const json spoken = waitTerminal(1);
+    ASSERT_TRUE(spoken.is_object());
+    EXPECT_EQ(spoken["type"], "final") << spoken.dump();
+    EXPECT_EQ(spoken["answer"], "<spoken>It's noon.</spoken>") << "the tags are the host's to strip";
+    ask("and the date?");
+    ASSERT_TRUE(waitTerminal(2).is_object());
+    askRaw(json{{"gaia_query", "and the year?"}, {"reply_style", "text"}}.dump());
+    ASSERT_TRUE(waitTerminal(3).is_object());
+
+    const auto bodies = mock_.receivedBodies();
+    ASSERT_EQ(bodies.size(), 3u);
+    const std::string voiceTurn = lastUserText(json::parse(bodies[0]));
+    EXPECT_NE(voiceTurn.find(gaia::voiceTurnNote()), std::string::npos) << voiceTurn;
+    EXPECT_LT(voiceTurn.find("[Voice turn:"), voiceTurn.find("what time is it"));
+    for (size_t i : {1u, 2u}) {
+        const std::string typed = lastUserText(json::parse(bodies[i]));
+        EXPECT_EQ(typed.find("[Voice turn:"), std::string::npos) << typed;
+    }
+    EXPECT_EQ(json::parse(bodies[0])["messages"][0], json::parse(bodies[1])["messages"][0])
+        << "a voice turn leaves the cached system prompt alone";
+    finish();
+}
+
+TEST_F(GaiacppStdio, AReplyStyleOtherThanTextOrVoiceIsAnErrorNotAQuestion) {
+    start();
+    askRaw(json{{"gaia_query", "hello"}, {"reply_style", "loud"}}.dump());
+    const json refused = waitTerminal(1);
+    ASSERT_TRUE(refused.is_object());
+    EXPECT_EQ(refused["type"], "error") << refused.dump();
+    EXPECT_NE(refused["detail"].get<std::string>().find("reply_style"), std::string::npos) << refused.dump();
+    EXPECT_EQ(mock_.requestCount(), 0);
     finish();
 }
 

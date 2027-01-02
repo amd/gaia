@@ -238,6 +238,16 @@ class QueryRequest(_Strict):
         ),
     )
 
+    reply_style: Optional[Literal["text", "voice"]] = Field(
+        default=None,
+        description=(
+            "'voice' for a spoken turn: the answer opens with a <spoken> summary "
+            "to read aloud, and a short status line comes before each tool call. "
+            "It applies to this turn only. Send it only when "
+            "`capabilities.reply_style` is true."
+        ),
+    )
+
     turns: Optional[List[List[Dict[str, Any]]]] = Field(
         default=None,
         description=(

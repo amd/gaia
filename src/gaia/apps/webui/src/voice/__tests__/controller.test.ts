@@ -214,7 +214,7 @@ describe('voice mode turn loop', () => {
         await open();
         serve({ type: 'ready', speech: true });
         serve({ type: 'final', text: 'hello' });
-        const reason = getT()('server.voiceNeedsFullFeatured');
+        const reason = getT()('server.voiceNeedsNewerAgent');
         tap!.agentEvent({ type: 'agent_error', content: reason } as StreamEvent);
         tap!.done({ type: 'done', message_id: 1, content: '', failed: true } as StreamEvent);
         expect(state().caption).toEqual({ kind: 'status', text: reason, lit: Infinity });
@@ -575,13 +575,13 @@ describe('voice mode turn loop', () => {
         expect(fx.mics[fx.mics.length - 1].resume).toHaveBeenCalled();
     });
 
-    it('a setting GAIA changes during a turn takes effect before she answers', async () => {
+    it('a setting saved elsewhere during a turn takes effect before she answers', async () => {
         await open();
         serve({ type: 'ready', speech: true });
-        serve({ type: 'final', text: 'can you be quieter' });
-        tap!.agentEvent({ type: 'tool_start', tool: 'set_voice_setting' } as StreamEvent);
+        serve({ type: 'final', text: 'what is on today' });
+        tap!.agentEvent({ type: 'tool_start', tool: 'read_file' } as StreamEvent);
         saved.value = { ...saved.value, volume: 40, captions: false };
-        tap!.agentEvent({ type: 'tool_result', summary: 'volume 40', success: true } as StreamEvent);
+        tap!.agentEvent({ type: 'tool_result', summary: 'notes.txt', success: true } as StreamEvent);
         await flushAsync();
         expect(player().setVolume).toHaveBeenLastCalledWith(0.4);
         expect(state().captions).toBe(false);

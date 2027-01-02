@@ -106,7 +106,7 @@ describe('VoiceTurnTap', () => {
 });
 
 const event = (e: object) => e as StreamEvent;
-const REFUSAL = 'Voice mode needs the Full-featured agent.';
+const REFUSAL = 'Voice mode needs a newer GAIA agent.';
 
 describe('VoiceTurnTap on a refused or failed turn', () => {
     it('reports a refused turn as failed, with the refusal as the reason', () => {

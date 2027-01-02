@@ -57,7 +57,6 @@ from gaia.disk_full import (
     says_disk_full,
     unsaved_answer_message,
 )
-from gaia.harnesses import harness
 from gaia.llm import lemonade_client as _lemonade_client_mod
 from gaia.llm.hybrid import HybridConfigError, candidate_models, is_hybrid_model
 from gaia.llm.inference_location import InferenceLocation, resolve_inference_location
@@ -93,7 +92,6 @@ from gaia.ui.security import FLAGSHIP_AGENT_ID
 from gaia.ui.sidecar.profiles import (
     _NO_PROFILE,
     SIDECAR_AGENT_IDS,
-    VOICE_NEEDS_FULL_FEATURED_MESSAGE,
     VOICE_NEEDS_NEWER_AGENT_MESSAGE,
     VOICE_UNAVAILABLE,
     api_version_supported,
@@ -108,7 +106,6 @@ from gaia.ui.sidecar.profiles import (
     memory_supported,
     profile_for,
     reasoning_supported,
-    reply_style_supported,
     scope_supported,
     session_id_supported,
     surface_supported,
@@ -2897,12 +2894,6 @@ def _memory_mode(session: dict, db) -> str:
     return "on" if memory_enabled(db) else "off"
 
 
-def _apply_reply_style(agent, request) -> None:
-    """Set the in-process agent's reply style for this turn; a cached agent
-    must not carry a voice turn's note into a typed one."""
-    agent.reply_style = getattr(request, "reply_style", "text")
-
-
 def _apply_memory_state(agent, session: dict, db) -> None:
     """Set *agent*'s memory-off state for this turn from *session* and Settings.
 
@@ -4085,23 +4076,31 @@ def _dispatch_sidecar_query(
 
     relayed_reply_style = None
     if getattr(request, "reply_style", "text") == "voice":
-        if not reply_style_supported(profile, handle.api_version):
-            logger.warning(
-                "%s agent (%s) at contract %s can't take reply_style (needs %s)",
-                agent_type,
-                handle.program,
-                handle.api_version,
-                profile.min_reply_style_api_version,
-            )
-            program = harness(handle.program) if handle.program else None
+        try:
+            speaks = handle.proxy().capabilities().get("reply_style") is True
+        except SidecarError as exc:
             sse_handler._emit(
                 {
                     "type": "agent_error",
                     "content": (
-                        VOICE_NEEDS_FULL_FEATURED_MESSAGE
-                        if program is not None and program.native
-                        else VOICE_NEEDS_NEWER_AGENT_MESSAGE
+                        f"Couldn't ask the {profile.display_name} agent whether it "
+                        "gives spoken replies, so this turn was stopped: "
+                        f"{plain_error(exc)}. Say it again; if it keeps failing, "
+                        "restart GAIA."
                     ),
+                }
+            )
+            return
+        if not speaks:
+            logger.warning(
+                "%s agent %s doesn't offer spoken replies (no reply_style capability)",
+                agent_type,
+                handle.agent_version,
+            )
+            sse_handler._emit(
+                {
+                    "type": "agent_error",
+                    "content": VOICE_NEEDS_NEWER_AGENT_MESSAGE,
                     "failure": VOICE_UNAVAILABLE,
                 }
             )
@@ -6190,7 +6189,6 @@ async def _get_chat_response(
                 _register_agent_memory_ops(agent)
 
         _apply_memory_state(agent, session, db)
-        _apply_reply_style(agent, request)
         apply_environment(agent, session_id, db)
         message = request.message
         if index_failures:
@@ -6808,7 +6806,6 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                         sse_handler._emit({"type": "mcp_status", "servers": mcp_report})
 
                 _apply_memory_state(agent, session, db)
-                _apply_reply_style(agent, request)
                 apply_environment(agent, request.session_id, db)
                 query = with_folder_note(
                     request.message, load_environment(db, session_id)["folders"]

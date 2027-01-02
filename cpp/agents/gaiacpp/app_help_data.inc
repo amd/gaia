@@ -1426,25 +1426,18 @@ constexpr SectionEntry kSections[] = {
          "  mutes you; GAIA keeps talking and working. The button beside it opens\n"
          "  volume, voice, speed and the wake word; a new voice or speed is used from\n"
          "  her next reply.\n"
-         "- **Ask her to change it.** \"Use a different voice\", \"speak slower\", \"be\n"
-         "  quieter\", \"turn off captions\": GAIA changes her voice, speed, volume,\n"
-         "  captions, the \"heard you\" tone and the wake word herself. For any other\n"
-         "  setting she tells you\n"
-         "  where it is.\n"
          "- **Pictures** a tool makes appear under that step in **What GAIA did**.\n"
          "- **The first time**, voice mode offers to download the speech models it needs,\n"
          "  with their size. Nothing downloads until you click **Download**.\n"
          "- **Spoken replies are English-only for now.** In another language, dictation\n"
-         "  works and voice mode shows GAIA's short answer as a caption instead.",
+         "  works and voice mode shows GAIA's short answer as a caption instead.\n"
+         "- **If voice mode says it needs a newer agent,** update GAIA. Dictation works\n"
+         "  either way.",
      "",
      "settings.voice"},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 Dictation and voice mode",
-     "- **Voice mode needs the Full-featured agent.** Fast and light doesn't give\n"
-         "  spoken replies yet: on it, voice mode says so instead of answering. Switch in\n"
-         "  **Settings \342\200\272 Models \342\200\272 Agent**. Dictation works on both.\n"
-         "\n"
-         "**Settings \342\206\222 Models \342\206\222 Voice** holds read-aloud's voice and speed (**Speaking**), the\n"
+     "**Settings \342\206\222 Models \342\206\222 Voice** holds read-aloud's voice and speed (**Speaking**), the\n"
          "microphone, the language you speak and the speech recognizer (**Listening**), and\n"
          "for voice mode: **Hands-free** or **Push to talk** (hold the button or Space), how\n"
          "long a pause ends your turn (300\342\200\2231200 ms), whether GAIA says what it is doing\n"
@@ -1457,7 +1450,7 @@ constexpr SectionEntry kSections[] = {
          "microphone settings for you.\n"
          "Voice works on the PC running GAIA, not over mobile access or from a paired device.",
      "",
-     "settings.agent|settings.voice"},
+     "settings.voice"},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 Private chat",
      "Click the eye button in a chat's header to make that chat private: it isn't saved to memory and can't change what is already there. Click it again to turn private off.\n"
@@ -6002,10 +5995,9 @@ constexpr SectionEntry kSections[] = {
          "cancellation; that is why a key, not your voice, interrupts it. Spoken replies\n"
          "are English-only for now: with another voice language GAIA answers on screen.\n"
          "The first time, voice mode asks to download the speech models it needs\n"
-         "(`d` downloads them). Voice mode needs Full-featured, the Python agent: Fast\n"
-         "and light doesn't give spoken replies yet, so on it `/talk` says so and\n"
-         "`/agent gaiapy` switches. An older Full-featured agent is told to update.\n"
-         "Dictation works on both. The voice and speed are `/voice`'s;\n"
+         "(`d` downloads them). If `/talk` says it needs a newer agent, run `gaia init`\n"
+         "to update it; dictation works either way.\n"
+         "The voice and speed are `/voice`'s;\n"
          "the other settings are the `voice_*` keys in Configuration,\n"
          "shared with the Agent UI.",
      "",

@@ -100,6 +100,9 @@ type CanonicalStatusEvent struct {
 	// model ping. The TUI offers workspace only to an agent that lists it;
 	// nil (an older agent, or a native one) offers none of the newer modes.
 	PermissionModes []string `json:"permission_modes,omitempty"`
+	// ReplyStyles are the reply_style values a stdio query may carry, sent with
+	// the model ping by gaiacpp. Voice mode needs "voice"; nil means none.
+	ReplyStyles []string `json:"reply_styles,omitempty"`
 	// CommandsAsk says why workspace mode's shell commands still ask on this
 	// PC ("unsupported_os", "not_installed", "blocked"); empty when they run
 	// in the sandbox, or when not reported.

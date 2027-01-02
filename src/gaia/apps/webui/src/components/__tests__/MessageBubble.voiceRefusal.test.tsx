@@ -1,7 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-/** A voice turn the server declines (Fast and light) is a notice, not a failed turn. */
+/** A voice turn the server declines is a notice, not a failed turn. */
 
 import { describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
@@ -14,7 +14,7 @@ vi.mock('../../stores/modelStore', async (importOriginal) => {
     return { ...actual, useInferencePlace: vi.fn() };
 });
 
-const REASON = "Voice mode needs the Full-featured agent: Fast and light doesn't give spoken replies yet. Switch to Full-featured in Settings › Models › Agent, then try again.";
+const REASON = 'Voice mode needs a newer GAIA agent. Update GAIA to the latest version, then try again.';
 
 const refused: Message = {
     id: 1,

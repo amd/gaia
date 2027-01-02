@@ -821,6 +821,56 @@ TEST_F(GaiacppSidecar, PlainQueryStreamsTokensThenFinalWithUsage) {
     EXPECT_EQ(unknown->status, 404);
 }
 
+namespace {
+std::string lastUserText(const json& request) {
+    std::string last;
+    for (const auto& m : request["messages"]) {
+        if (m["role"] == "user" && m["content"].is_string()) last = m["content"].get<std::string>();
+    }
+    return last;
+}
+}  // namespace
+
+// Voice mode: a voice turn asks for a spoken lead, and the next typed turn of the same chat doesn't.
+TEST_F(GaiacppSidecar, AVoiceTurnAsksForASpokenLeadAndATypedTurnAfterItDoesNot) {
+    mock().enableSseStreaming(true);
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    Turn voice(port_, queryBody("run-voice", "what time is it", {{"session_id", "chat-voice"},
+                                                                  {"reply_style", "voice"}}));
+    ASSERT_TRUE(voice.waitDone()) << voice.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(voice.events(), "final")) << voice.describe();
+    Turn typed(port_, queryBody("run-typed", "and the date?", {{"session_id", "chat-voice"}}));
+    ASSERT_TRUE(typed.waitDone()) << typed.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(typed.events(), "final")) << typed.describe();
+    Turn text(port_, queryBody("run-text", "and the year?", {{"session_id", "chat-voice"},
+                                                               {"reply_style", "text"}}));
+    ASSERT_TRUE(text.waitDone()) << text.describe();
+
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 3u);
+    const std::string spoken = lastUserText(sent[0]);
+    EXPECT_NE(spoken.find("Begin your final answer with <spoken>"), std::string::npos) << spoken;
+    EXPECT_NE(spoken.find("Before each tool call, write one short sentence"), std::string::npos) << spoken;
+    EXPECT_NE(spoken.find("what time is it"), std::string::npos) << spoken;
+    EXPECT_LT(spoken.find("[Voice turn:"), spoken.find("what time is it")) << "the note is in the turn's context";
+    for (size_t i : {1u, 2u}) {
+        EXPECT_EQ(lastUserText(sent[i]).find("[Voice turn:"), std::string::npos) << lastUserText(sent[i]);
+    }
+    EXPECT_EQ(sent[0]["messages"][0], sent[1]["messages"][0]) << "the system prompt is the same for both";
+}
+
+TEST_F(GaiacppSidecar, AReplyStyleOtherThanTextOrVoiceIsRefused) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    for (const json& bad : {json("loud"), json(""), json(true)}) {
+        auto r = send("POST", "/v1/gaia/query", bearer(),
+                      queryBody("run-bad-style", "Hello", {{"reply_style", bad}}).dump());
+        ASSERT_TRUE(r);
+        EXPECT_EQ(r->status, 422) << bad.dump() << ": " << r->body;
+        EXPECT_NE(r->body.find("reply_style"), std::string::npos) << r->body;
+    }
+    EXPECT_EQ(mock().requestCount(), 0);
+}
+
 TEST_F(GaiacppSidecar, FinalElapsedIncludesSavingTheAnswer) {
     mock().pushResponse(answerReply("Ready."));
     Hold& answer = hold();
@@ -6212,6 +6262,7 @@ TEST_F(GaiacppSidecar, VersionAdvertisesTheOneShotFieldsWithoutClaimingContract2
         EXPECT_EQ(v["capabilities"]["browser_pane_file"], true) << path;
         EXPECT_EQ(v["capabilities"]["turns_complete"], true) << path;
         EXPECT_EQ(v["capabilities"]["end_session"], true) << path;
+        EXPECT_EQ(v["capabilities"]["reply_style"], true) << path;
         EXPECT_EQ(v["capabilities"]["workspace_folders"], true) << path;
         EXPECT_EQ(v["capabilities"]["workspace_commands_ask"], gaia::workspaceCommandsAsk());
     }

@@ -413,12 +413,12 @@ runs on the phone.
 
 ## The spoken-reply contract
 
-- **Request:** `ChatRequest.reply_style: "text" | "voice"` (default `"text"`), forwarded to the
-  flagship's `QueryRequest.reply_style`. That class is `_Strict`, so the field is added
-  explicitly. The daemon's turn runner sets it on `POST /v1/gaia/query`.
-- **Prompt:** when `reply_style == "voice"`, `GaiaAgent` appends one **volatile** fragment after
-  the tools block, and turns reasoning down for the turn. The cached static prompt for text turns
-  is unchanged:
+- **Request:** `ChatRequest.reply_style: "text" | "voice"` (default `"text"`), forwarded as
+  `reply_style` on `POST /v1/gaia/query` to an agent that lists `capabilities.reply_style`.
+  The TUI sends the same field beside `gaia_query` when the agent lists `reply_styles`.
+- **Prompt:** when `reply_style == "voice"`, `gaiacpp` adds one **volatile** note to the turn's
+  context (`voiceTurnNote` in `cpp/agents/gaiacpp/gaia_voice.cpp`). The cached static prompt for
+  text turns is unchanged. In short:
 
   > This turn is spoken aloud. Before each tool call, write one short sentence (under 12 words)
   > saying what you are about to do, in plain words; vary it and don't claim a result you don't

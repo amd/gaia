@@ -168,6 +168,7 @@ class Capabilities(models._Strict):
     unlisted_documents: bool = False
     browser_pane_file: bool = False
     scripted_declines: bool = False
+    reply_style: bool = False
 
 
 class HarnessSettings(models._Strict):

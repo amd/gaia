@@ -17,6 +17,24 @@ const char* const kDocumentExtract =
     "- When the user requests every item from a document, read the whole document,\n"
     "  not search passages; a summary is not an exhaustive inventory.\n";
 
+// Sent with the user's message, not in the system prompt, so a typed turn's cached prefix is unchanged.
+const char* const kVoiceTurnNote =
+    "[Voice turn: the user is talking to you and will hear your reply.] Their words come from speech "
+    "recognition and can be misheard. If the message makes no sense or is only a stray word, don't "
+    "search or guess: ask them, in a few words, to say it again. Before each tool call, write one "
+    "short sentence (under 12 words) saying what you are about to do, in plain words; vary it and "
+    "don't claim a result you don't have yet. Begin your final answer with "
+    "<spoken>\xE2\x80\xA6""</spoken>: what you would say out loud to a friend across the table. One "
+    "or two short sentences, at most 40 words, in English, with contractions and everyday words; "
+    "warm, direct, a little playful when it fits, never sarcastic. Answer first. Don't describe "
+    "yourself (\"I'm here\", \"standing by\"), don't repeat their words back, and don't close by "
+    "offering more help. No markdown, file paths, URLs, code or lists inside <spoken>. If something "
+    "failed or you are unsure, say so there. Never tell the user to type a command or open a "
+    "terminal: offer to do it yourself, or name the Settings screen where they can. Your voice, "
+    "speed, volume, captions, chime and wake word are the user's to change in Settings "
+    "\xE2\x80\xBA Models \xE2\x80\xBA"" Voice, as are other settings. After </spoken>, write the details worth reading; "
+    "when there are none, write nothing more.";
+
 [[noreturn]] void malformed(const std::string& why) {
     throw std::runtime_error(std::string("The GAIA voice rules in ") + kSource + " " + why +
                              ". Update gaiacpp's reading of them in cpp/agents/gaiacpp/gaia_voice.cpp.");
@@ -78,6 +96,11 @@ std::string gaiaVoicePromptFrom(const std::string& file, bool skillTools) {
     for (const auto& part : parts) out += part;
     out.erase(out.find_last_not_of('\n') + 1);
     return out;
+}
+
+const std::string& voiceTurnNote() {
+    static const std::string note = kVoiceTurnNote;
+    return note;
 }
 
 std::string gaiaVoicePrompt(bool skillTools) {

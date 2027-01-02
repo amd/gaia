@@ -121,15 +121,6 @@ const (
 	workingDirectoryContractMinor = 24
 )
 
-// replyStyleContract is the contract version from which the flagship's
-// `/query` takes `reply_style` (schema 2.36): "voice" asks for a spoken
-// <spoken> summary first and a status sentence before each tool call. Gaia
-// only, like surface.
-const (
-	replyStyleContractMajor = 2
-	replyStyleContractMinor = 36
-)
-
 // turnsContract is the contract version from which the flagship's `/query` takes
 // `turns` and its `final` returns `model_messages` (schema 2.25). Gaia only,
 // like surface.
@@ -180,7 +171,9 @@ type peerContract struct {
 	supportsSurface bool
 	// supportsWorkingDirectory is true only when the peer is the gaia agent at >= 2.24.
 	supportsWorkingDirectory bool
-	// supportsReplyStyle is true only when the peer is the gaia agent at >= 2.36.
+	// supportsReplyStyle is true only when the gaia agent lists reply_style among
+	// its capabilities: "voice" asks it for a <spoken> lead and a status line
+	// before each tool call.
 	supportsReplyStyle bool
 	// supportsTurns is true only when the peer is the gaia agent at >= 2.25.
 	supportsTurns bool
@@ -299,6 +292,7 @@ func (s *SSEClient) probeContract(ctx context.Context, inst *daemon.Instance) pe
 			Workspace   bool   `json:"workspace_folders"`
 			CommandsAsk string `json:"workspace_commands_ask"`
 			AllTurns    bool   `json:"turns_complete"`
+			ReplyStyle  bool   `json:"reply_style"`
 		} `json:"capabilities"`
 		AgentVersion string `json:"agentVersion"`
 	}
@@ -317,8 +311,7 @@ func (s *SSEClient) probeContract(ctx context.Context, inst *daemon.Instance) pe
 		contractAtLeast(payload.APIVersion, surfaceContractMajor, surfaceContractMinor)
 	supportsWorkingDirectory := s.agentID == surfaceAgentID &&
 		contractAtLeast(payload.APIVersion, workingDirectoryContractMajor, workingDirectoryContractMinor)
-	supportsReplyStyle := s.agentID == surfaceAgentID &&
-		contractAtLeast(payload.APIVersion, replyStyleContractMajor, replyStyleContractMinor)
+	supportsReplyStyle := s.agentID == surfaceAgentID && payload.Capabilities.ReplyStyle
 	supportsTurns := s.agentID == surfaceAgentID &&
 		contractAtLeast(payload.APIVersion, turnsContractMajor, turnsContractMinor)
 	supportsCompleteTurns := supportsTurns &&
@@ -439,13 +432,7 @@ func noticeForMissingMemory(agentID, version string) string {
 // noticeForMissingReplyStyle is why voice mode refuses to start: the agent
 // can't be asked for a spoken reply, and voice mode without one would read
 // the whole on-screen answer aloud.
-func noticeForMissingReplyStyle(agentID, version string) string {
-	have := "an older contract"
-	if version != "" {
-		have = "contract " + version
-	}
-	return fmt.Sprintf(
-		"Voice mode needs a newer GAIA agent: the installed '%s' agent speaks %s, and "+
-			"spoken replies need %d.%d or newer. GAIA updates its agent with the next release.",
-		agentID, have, replyStyleContractMajor, replyStyleContractMinor)
+func noticeForMissingReplyStyle(agentID string) string {
+	return fmt.Sprintf("Voice mode needs a newer GAIA agent: the installed '%s' agent can't give "+
+		"spoken replies. Run gaia init to update it, then try again.", agentID)
 }
