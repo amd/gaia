@@ -466,6 +466,18 @@ TEST_F(FileToolsTest, FileRead_AGermanCsvIsTotalledByMonth) {
     EXPECT_NE(summarize("Date;Amount\n01/02/2026;1\n01/13/2026;2\n").find("(dates read month first):"),
               std::string::npos);
 
+    // Proof of both orders is reported, whichever comes first. A date that doesn't exist proves nothing.
+    for (const char* dates : {"01.03.2026;1\n13.02.2026;2\n02.14.2026;4\n", "02.14.2026;4\n13.02.2026;2\n01.03.2026;1\n"}) {
+        const std::string both = summarize(std::string("Datum;Betrag\n") + dates);
+        EXPECT_NE(both.find("(mixed day-first and month-first dates."), std::string::npos) << both;
+        EXPECT_NE(both.find("Tell the user to check them): 2026-01 1, 2026-02 2"), std::string::npos) << both;
+        EXPECT_NE(both.find("Betrag by Datum: 2026-01 1 (14.3%), 2026-02 6 (85.7%)"), std::string::npos) << both;
+    }
+    for (const char* dates : {"02.14.2026;1\n01.03.2026;2\n", "02.14.2026;1\n31.04.2026;2\n"}) {
+        const std::string clean = summarize(std::string("Datum;Betrag\n") + dates);
+        EXPECT_NE(clean.find("rows by Datum (dates read month first):"), std::string::npos) << clean;
+    }
+
     // Versions and addresses are neither dates nor amounts.
     const std::string versions = summarize("Version;Count\n1.2.10;3\n1.3.11;4\n");
     EXPECT_NE(versions.find("Count by Version: 1.3.11 4"), std::string::npos) << versions;

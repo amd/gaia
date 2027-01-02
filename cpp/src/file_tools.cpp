@@ -952,7 +952,7 @@ std::string encodingChangeReason(const std::string& path, const std::string& cur
 // src/gaia/agents/tools/file_tools.py. tests/fixtures/csv_locale_cases.json runs against both.
 namespace {
 enum class DecimalStyle { None, Point, Comma, Mixed, MostlyComma, Unclear };
-enum class DateOrder { None, DayFirst, MonthFirst, MonthAssumed };
+enum class DateOrder { None, DayFirst, MonthFirst, MonthAssumed, Mixed };
 
 /// An amount without currency and percent signs, every kind of space as ' '.
 std::string amountText(const std::string& raw) {
@@ -1169,18 +1169,22 @@ bool numericDate(const std::string& cell, NumericDate& date) {
 /// A part from 13 to 31 can only be the day. Without one, dotted dates are day-first and the others month-first.
 DateOrder dateOrder(const std::vector<std::vector<std::string>>& data, size_t c) {
     DateOrder order = DateOrder::None;
+    bool monthProven = false, dayProven = false;
     for (const auto& row : data) {
         NumericDate date;
         if (c >= row.size() || !numericDate(gaia::detail::trimAllSpace(row[c]), date)) continue;
         // A date that doesn't exist must not move other rows into a different month.
         if (date.b > 12) {
-            if (!date.month(false).empty()) return DateOrder::MonthFirst;
-        } else if (order != DateOrder::DayFirst && (date.a > 12 || date.mark == '.')) {
-            if (!date.month(true).empty()) order = DateOrder::DayFirst;
+            monthProven = monthProven || !date.month(false).empty();
+        } else if (date.a > 12 || date.mark == '.') {
+            if (date.month(true).empty()) continue;
+            order = DateOrder::DayFirst;
+            dayProven = dayProven || date.a > 12;
         } else if (order == DateOrder::None && !date.month(false).empty()) {
             order = DateOrder::MonthAssumed;
         }
     }
+    if (monthProven) return dayProven ? DateOrder::Mixed : DateOrder::MonthFirst;
     return order;
 }
 
@@ -1191,6 +1195,9 @@ std::string dateNote(DateOrder order) {
         case DateOrder::MonthAssumed:
             return " (dates read month first. Nothing in the column rules out day first. "
                    "Tell the user which reading was used)";
+        case DateOrder::Mixed:
+            return " (mixed day-first and month-first dates. Each date was read by its own order, and ones that fit "
+                   "both ('01.02.2026') month first. Tell the user to check them)";
         case DateOrder::None: break;
     }
     return "";
