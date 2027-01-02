@@ -948,38 +948,264 @@ std::string encodingChangeReason(const std::string& path, const std::string& cur
            "for example Python's open(path, encoding='cp1252').";
 }
 
+// How a CSV column writes its amounts and dates: `_decimal_style` and `_numeric_date_order` in
+// src/gaia/agents/tools/file_tools.py. tests/fixtures/csv_locale_cases.json runs against both.
+namespace {
+enum class DecimalStyle { None, Point, Comma, Mixed, MostlyComma, Unclear };
+enum class DateOrder { None, DayFirst, MonthFirst, MonthAssumed };
+
+/// An amount without currency and percent signs, every kind of space as ' '.
+std::string amountText(const std::string& raw) {
+    std::string out;
+    for (size_t i = 0; i < raw.size();) {
+        const auto at = [&](std::string_view s) { return raw.compare(i, s.size(), s) == 0; };
+        if (raw[i] == '$' || raw[i] == '%') {
+            ++i;
+        } else if (at("\xC2\xA3") || at("\xC2\xA0")) {  // pound sign, no-break space
+            if (at("\xC2\xA0")) out.push_back(' ');
+            i += 2;
+        } else if (at("\xE2\x82\xAC")) {  // euro sign
+            i += 3;
+        } else if (at("\xE2\x80\xAF") || (at("\xE2\x80") && i + 2 < raw.size() &&
+                                          static_cast<unsigned char>(raw[i + 2]) <= 0x8A)) {  // thin spaces
+            out.push_back(' ');
+            i += 3;
+        } else {
+            out.push_back(raw[i++]);
+        }
+    }
+    return gaia::detail::trimAllSpace(out);
+}
+
+struct NumberShape {
+    enum Kind { Other, CommaDecimal, PointDecimal, CommaThousands, Either };
+    Kind kind = Other;
+    bool weakComma = false;       // "12,5" may be a slip in a column of "45,000"
+    bool zeroLed = false;         // "0,750" can't be thousands
+    bool readsWithComma = false;  // a number when the column uses decimal commas
+};
+
+/// What the separators in one amount (from amountText) prove.
+NumberShape numberShape(const std::string& text) {
+    NumberShape shape;
+    const size_t from = text.find_first_not_of("()+- ");
+    if (from == std::string::npos) return shape;
+    const std::string digits = text.substr(from, text.find_last_not_of("()+- ") - from + 1);
+    std::string marks;            // the separators, in order
+    std::vector<size_t> runs{0};  // how many digits stand around them
+    for (char c : digits) {
+        if (c >= '0' && c <= '9') {
+            ++runs.back();
+        } else if (c == '.' || c == ',' || c == ' ') {
+            marks.push_back(c);
+            runs.push_back(0);
+        } else {
+            return shape;
+        }
+    }
+    const size_t n = marks.size(), last = runs.back();
+    const size_t commas = static_cast<size_t>(std::count(marks.begin(), marks.end(), ','));
+    // The first `count` separators group thousands: "1.234.567".
+    const auto thousands = [&runs](size_t count) {
+        if (runs[0] < 1 || runs[0] > 3) return false;
+        for (size_t i = 1; i <= count; ++i) {
+            if (runs[i] != 3) return false;
+        }
+        return true;
+    };
+    const bool commaEnds = commas == 1 && marks.back() == ',' && last > 0;
+    const size_t grouping = commaEnds ? n - 1 : n;
+    shape.readsWithComma = (commas == 0 || commaEnds) && (grouping == 0 || thousands(grouping));
+    if (n == 0) return shape;
+
+    if (n == 1 && marks[0] != ' ') {
+        const bool comma = marks[0] == ',';
+        const bool zeros = runs[0] > 0 && digits.find_first_not_of('0') >= runs[0];
+        if (last > 0 && (last != 3 || runs[0] > 3 || zeros)) {
+            shape.kind = comma ? NumberShape::CommaDecimal : NumberShape::PointDecimal;
+            shape.weakComma = comma && runs[0] >= 1 && runs[0] <= 3 && digits[0] != '0';
+            shape.zeroLed = comma && zeros && last == 3;
+        } else if (last == 3 && runs[0] > 0) {
+            if (comma) shape.kind = NumberShape::CommaThousands;
+            else if (digits[0] != '0') shape.kind = NumberShape::Either;
+        }
+        return shape;
+    }
+    if (commas == 0) {
+        // Four groups of up to 255 are an IP address, not thousands.
+        bool address = n == 3;
+        for (size_t i = 0, at = 0; address && i <= n; at += runs[i++] + 1) address = runs[i] < 3 || digits[at] <= '2';
+        if (n >= 2 && marks.find(' ') == std::string::npos && thousands(n) && !address) {
+            shape.kind = NumberShape::CommaDecimal;
+        }
+        return shape;
+    }
+    if (commaEnds) {
+        if (shape.readsWithComma) shape.kind = NumberShape::CommaDecimal;
+        return shape;
+    }
+    const bool pointEnds = marks.back() == '.';
+    if (commas != (pointEnds ? n - 1 : n)) return shape;
+    bool indian = commas >= 2 && (runs[0] == 1 || runs[0] == 2) && runs[commas] == 3;  // "12,34,567"
+    for (size_t i = 1; indian && i < commas; ++i) indian = runs[i] == 2;
+    if (indian || (thousands(commas) && (pointEnds || commas >= 2))) shape.kind = NumberShape::PointDecimal;
+    return shape;
+}
+
+DecimalStyle decimalStyle(const std::vector<std::vector<std::string>>& data, size_t c) {
+    size_t comma = 0, point = 0, thousands = 0;
+    bool provenComma = false, zeroLed = false, either = false;
+    for (const auto& row : data) {
+        if (c >= row.size()) continue;
+        const NumberShape shape = numberShape(amountText(row[c]));
+        if (shape.kind == NumberShape::CommaDecimal) {
+            ++comma;
+            provenComma = provenComma || !shape.weakComma;
+            zeroLed = zeroLed || shape.zeroLed;
+        }
+        point += shape.kind == NumberShape::PointDecimal;
+        thousands += shape.kind == NumberShape::CommaThousands;
+        either = either || shape.kind == NumberShape::Either;
+    }
+    if (comma && (point || (thousands && !provenComma))) {
+        // "45,000" counts for the decimal point unless a cell like "0,750" is there.
+        return comma > point + (zeroLed ? 0 : thousands) ? DecimalStyle::MostlyComma : DecimalStyle::Mixed;
+    }
+    if (comma) return DecimalStyle::Comma;
+    if (point) return DecimalStyle::Point;
+    return either ? DecimalStyle::Unclear : DecimalStyle::None;
+}
+
+/// Which reading was used, where the column alone doesn't make it obvious.
+std::string decimalNote(DecimalStyle style) {
+    const std::string perCell = "Each cell was read by its own style, and ones that fit both ('1.234', '1,234') with a ";
+    switch (style) {
+        case DecimalStyle::Comma: return "; read with a decimal comma, so '1.234,50' is 1234.50";
+        case DecimalStyle::Mixed:
+            return "; mixed decimal commas and decimal points. " + perCell +
+                   "decimal point. Tell the user to check them";
+        case DecimalStyle::MostlyComma:
+            return "; mixed decimal commas and decimal points, mostly commas. " + perCell +
+                   "decimal comma. Tell the user to check them";
+        case DecimalStyle::Unclear:
+            return "; read with a decimal point, so '1.234' is 1.234. Nothing in the column rules out 1234. "
+                   "Tell the user which reading was used";
+        case DecimalStyle::None:
+        case DecimalStyle::Point: break;
+    }
+    return "";
+}
+
+bool readNumber(const std::string& raw, bool decimalComma, double& value) {
+    std::string text = amountText(raw);
+    const NumberShape shape = numberShape(text);
+    const auto drop = [&text](char c) { text.erase(std::remove(text.begin(), text.end(), c), text.end()); };
+    if (shape.kind == NumberShape::PointDecimal || (shape.kind == NumberShape::CommaThousands && !decimalComma)) {
+        drop(',');
+    } else if (shape.readsWithComma && (decimalComma || shape.kind == NumberShape::CommaDecimal)) {
+        drop('.');
+        std::replace(text.begin(), text.end(), ',', '.');
+    }
+    // A comma left here is malformed: "1,2,3" is not 123.
+    const bool negative = text.find('(') != std::string::npos;
+    for (char c : {'(', ')', ' '}) drop(c);
+    if (text.empty()) return false;
+    char* end = nullptr;
+    value = std::strtod(text.c_str(), &end);
+    if (end != text.c_str() + text.size() || !std::isfinite(value)) return false;
+    if (negative) value = -value;
+    return true;
+}
+
+/// "10.02.2026" or "3/2/26": the day or the month comes first.
+struct NumericDate {
+    int a = 0, b = 0, year = 0;
+    char mark = 0;
+
+    /// "YYYY-MM", or "" when there is no such day.
+    std::string month(bool dayFirst) const {
+        const bool dayLeads = a > 12 || (dayFirst && b <= 12);
+        const int day = dayLeads ? a : b, m = dayLeads ? b : a;
+        static constexpr int kDays[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+        if (m < 1 || m > 12 || day < 1 || year < 1) return "";
+        const bool leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+        if (day > kDays[m - 1] + (m == 2 && leap ? 1 : 0)) return "";
+        char buf[32];
+        std::snprintf(buf, sizeof(buf), "%04d-%02d", year, m);
+        return buf;
+    }
+};
+
+bool numericDate(const std::string& cell, NumericDate& date) {
+    size_t at = 0, width = 0;
+    const auto number = [&](int& out) {
+        out = 0;
+        for (width = 0; width < 5 && at < cell.size() && cell[at] >= '0' && cell[at] <= '9'; ++width) {
+            out = out * 10 + (cell[at++] - '0');
+        }
+        return width > 0;
+    };
+    if (!number(date.a) || width > 2 || date.a > 31 || at >= cell.size()) return false;
+    const size_t widthA = width;
+    date.mark = cell[at++];
+    if (date.mark != '.' && date.mark != '/' && date.mark != '-') return false;
+    if (!number(date.b) || width > 2 || date.b > 31 || at >= cell.size() || cell[at++] != date.mark) return false;
+    const size_t widthB = width;
+    if (!number(date.year) || (width != 2 && width != 4)) return false;
+    if (at < cell.size() && cell[at] != ' ' && cell[at] != 'T' && cell[at] != ',') return false;
+    if (width == 2) {
+        // "1.2.10" is more likely a version than a date.
+        if (date.mark != '/' && (widthA < 2 || widthB < 2)) return false;
+        // The century that puts it within 50 years of now.
+        const auto now = std::chrono::system_clock::now().time_since_epoch();
+        const int thisYear = 1970 + static_cast<int>(std::chrono::duration_cast<std::chrono::hours>(now).count() / 8766);
+        date.year += thisYear / 100 * 100;
+        if (date.year >= thisYear + 50) date.year -= 100;
+        else if (date.year < thisYear - 50) date.year += 100;
+    }
+    return true;
+}
+
+/// A part from 13 to 31 can only be the day. Without one, dotted dates are day-first and the others month-first.
+DateOrder dateOrder(const std::vector<std::vector<std::string>>& data, size_t c) {
+    DateOrder order = DateOrder::None;
+    for (const auto& row : data) {
+        NumericDate date;
+        if (c >= row.size() || !numericDate(gaia::detail::trimAllSpace(row[c]), date)) continue;
+        // A date that doesn't exist must not move other rows into a different month.
+        if (date.b > 12) {
+            if (!date.month(false).empty()) return DateOrder::MonthFirst;
+        } else if (order != DateOrder::DayFirst && (date.a > 12 || date.mark == '.')) {
+            if (!date.month(true).empty()) order = DateOrder::DayFirst;
+        } else if (order == DateOrder::None && !date.month(false).empty()) {
+            order = DateOrder::MonthAssumed;
+        }
+    }
+    return order;
+}
+
+std::string dateNote(DateOrder order) {
+    switch (order) {
+        case DateOrder::DayFirst: return " (dates read day first)";
+        case DateOrder::MonthFirst: return " (dates read month first)";
+        case DateOrder::MonthAssumed:
+            return " (dates read month first. Nothing in the column rules out day first. "
+                   "Tell the user which reading was used)";
+        case DateOrder::None: break;
+    }
+    return "";
+}
+}  // namespace
+
 /// Totals a small model otherwise adds up wrongly: each numeric column, split by each
 /// short label column and by month.
 static std::string tableSummary(const std::vector<std::string>& names,
                                 const std::vector<std::vector<std::string>>& data) {
     if (data.size() < 2 || names.size() < 2 || names.size() > 12) return "";
-    auto number = [](const std::string& raw, double& value) {
-        std::string v;
-        bool negative = false;
-        std::string cell = gaia::detail::trimAllSpace(raw);
-        // 1200,50 is a decimal comma; a thousands comma is followed by three digits.
-        const size_t lastComma = cell.rfind(','), lastDot = cell.rfind('.');
-        if (lastComma != std::string::npos && lastDot != std::string::npos && lastDot < lastComma) {
-            cell.erase(std::remove(cell.begin(), cell.end(), '.'), cell.end());
-        }
-        const size_t comma = cell.find(',');
-        if (comma != std::string::npos && cell.find(',', comma + 1) == std::string::npos &&
-            cell.find('.') == std::string::npos && cell.size() - comma - 1 <= 2 && comma + 1 < cell.size()) {
-            cell[comma] = '.';
-        }
-        for (char c : cell) {
-            if (c == '(') negative = true;
-            else if (c != ')' && c != ',' && c != '$' && c != '%' && c != ' ') v.push_back(c);
-        }
-        if (v.empty()) return false;
-        char* end = nullptr;
-        value = std::strtod(v.c_str(), &end);
-        if (end != v.c_str() + v.size() || !std::isfinite(value)) return false;
-        if (negative) value = -value;
-        return true;
-    };
-    auto month = [](const std::string& raw) -> std::string {
+    auto month = [](const std::string& raw, bool dayFirst) -> std::string {
         const std::string v = gaia::detail::trimAllSpace(raw);
+        NumericDate date;
+        if (numericDate(v, date)) return date.month(dayFirst);
         auto digits = [&v](size_t from, size_t count) {
             for (size_t i = from; i < from + count; ++i) {
                 if (i >= v.size() || !std::isdigit(static_cast<unsigned char>(v[i]))) return false;
@@ -998,6 +1224,9 @@ static std::string tableSummary(const std::vector<std::string>& names,
         Kind kind{};  // Other
         bool whole = true;
         size_t notNumbers = 0;
+        DecimalStyle style = DecimalStyle::None;
+        bool decimalComma = false;
+        DateOrder order = DateOrder::None;
         std::vector<std::string> keys;         // per row; empty when the cell is
         std::map<std::string, std::string> shown;  // key -> first spelling seen
     };
@@ -1006,17 +1235,20 @@ static std::string tableSummary(const std::vector<std::string>& names,
         size_t filled = 0, numeric = 0, dated = 0;
         bool shortText = true;
         Column& col = cols[c];
+        col.style = decimalStyle(data, c);
+        col.decimalComma = col.style == DecimalStyle::Comma || col.style == DecimalStyle::MostlyComma;
+        col.order = dateOrder(data, c);
         for (const auto& row : data) {
             const std::string cell = c < row.size() ? gaia::detail::trimAllSpace(row[c]) : "";
             std::string key = gaia::detail::lowerAscii(cell);
             if (!cell.empty()) {
                 ++filled;
                 double v = 0;
-                if (number(cell, v)) {
+                if (readNumber(cell, col.decimalComma, v)) {
                     ++numeric;
                     if (v != std::floor(v)) col.whole = false;
                 }
-                const std::string m = month(cell);
+                const std::string m = month(cell, col.order == DateOrder::DayFirst);
                 if (!m.empty()) {
                     ++dated;
                     key = m;
@@ -1058,7 +1290,7 @@ static std::string tableSummary(const std::vector<std::string>& names,
         size_t count = 0;
         for (const auto& row : data) {
             double v = 0;
-            if (n >= row.size() || !number(row[n], v)) continue;
+            if (n >= row.size() || !readNumber(row[n], cols[n].decimalComma, v)) continue;
             low = count ? std::min(low, v) : v;
             high = count ? std::max(high, v) : v;
             total += v;
@@ -1070,6 +1302,7 @@ static std::string tableSummary(const std::vector<std::string>& names,
                            shown(low, cols[n].whole) + ", highest " +
                            shown(high, cols[n].whole) + ")";
         if (cols[n].notNumbers) line += "; " + std::to_string(cols[n].notNumbers) + " cells are not numbers and are left out";
+        line += decimalNote(cols[n].style);
         add(line);
     }
     for (size_t g : groups) {
@@ -1079,7 +1312,7 @@ static std::string tableSummary(const std::vector<std::string>& names,
             if (!key.empty()) ++counts[key];
         }
         if (numbers.empty() && counts.size() == data.size()) continue;  // every row its own label
-        std::string line = "rows by " + gaia::detail::trimAllSpace(names[g]) + ":";
+        std::string line = "rows by " + gaia::detail::trimAllSpace(names[g]) + dateNote(group.order) + ":";
         for (const auto& [key, count] : counts) line += " " + group.shown.at(key) + " " + std::to_string(count) + ",";
         line.pop_back();
         add(line);
@@ -1090,7 +1323,7 @@ static std::string tableSummary(const std::vector<std::string>& names,
             bool signedValues = false;
             for (size_t r = 0; r < data.size(); ++r) {
                 double v = 0;
-                if (group.keys[r].empty() || n >= data[r].size() || !number(data[r][n], v)) continue;
+                if (group.keys[r].empty() || n >= data[r].size() || !readNumber(data[r][n], cols[n].decimalComma, v)) continue;
                 sums[group.keys[r]] += v;
                 ++cells[group.keys[r]];
                 total += v;
