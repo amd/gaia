@@ -1761,6 +1761,23 @@ const std::regex& fileFollowUp() {
     return followUp;
 }
 
+// An execution step can have its own output. Track only the immediately
+// preceding clause so "save the fix" and later redirects still protect the
+// input. A .txt extension alone says nothing about what the user is saving.
+bool savesRunOutput(const std::string& step, bool& ranTests) {
+    if (step.empty()) return false;  // ", and" leaves an empty clause.
+    static const std::regex run = detail::longTextRegex(
+        R"(^(?:please\s+)?(?:(?:re-?)?run|execute)\s+(?:(?:all|the|these|our)\s+){0,2})"
+        R"((?:(?:unit|integration|regression|smoke|automated|project|full)\s+){0,2})"
+        R"((?:tests?|pytest|ctest|python3?\s+-m\s+pytest)\b)", std::regex::icase);
+    static const std::regex saveOutput = detail::longTextRegex(
+        R"(^(?:please\s+)?(?:save|write|export|store|put)\s+(?:(?:the|its|their)\s+)?)"
+        R"((?:test\s+)?(?:output|results|logs?|stdout|stderr)\s+(?:to|into|as|in|at|under)\b)", std::regex::icase);
+    const bool output = ranTests && std::regex_search(step, saveOutput);
+    ranTests = std::regex_search(step, run);
+    return output;
+}
+
 // A named destination, an unnamed copy (empty string), or no redirect.
 // "Put the result in a separate file" moves the edit. Moving a helper or
 // writing an additional report still leaves the edit in its original file.
@@ -1769,7 +1786,7 @@ std::optional<std::string> editDestination(const std::string& next, const std::v
     static const std::regex saveAs(
         R"((?:please\s+)?(?:only\s+)?(?:save|write|export|output|store|(create|produce|put))\s+)", std::regex::icase);
     static const std::regex additional(
-        R"((?:please\s+)?[a-z][\w-]*\s+(?:only\s+)?)", std::regex::icase);
+        R"((?:please\s+)?[a-z][\w-]*\s+(?:(?:only|just|exclusively)\s+)?)", std::regex::icase);
     static const std::regex exclusive(
         R"(^(?:(only|just|exclusively)\s+)?(?:in|to|on|into|as)\s+)", std::regex::icase);
     std::smatch m;
@@ -1812,18 +1829,47 @@ bool redirectsEdit(const std::string& prior, const std::string& path, bool infer
     }
     if (file == end) return true;
     const std::vector<std::string> names{path};
+    // A restriction can name several originals. Check the entire list
+    // before splitting on "and" so the last file has the same protection.
+    static const std::regex copiesOf(R"(\bcop(?:y|ies)\s+of\s+)", std::regex::icase);
+    for (std::sregex_iterator i(prior.begin(), prior.end(), copiesOf); i != end; ++i) {
+        auto rest = i->suffix().str();
+        const auto files = objectsNamed(rest);
+        if (files.size() < 2 || std::find(files.begin(), files.end(), path) == files.end()) continue;
+        const auto at = static_cast<size_t>(i->position() + i->length());
+        const auto instruction = detail::trim(lastClauseBefore(prior, at)) + " it";
+        if (editDestination(instruction, {}, names, inferCopies)) return true;
+    }
     // "Work only in a copy. Fix the bug in a.py." restricts the whole
     // task. A separate backup or a negated copy is still harmless.
     // Supply the object in "work only in a copy of a.py" without
     // interpreting the name itself as an instruction.
-    const auto prefix = file->prefix().str() + "it";
+    // An iterator match's prefix starts at the previous token, often only
+    // one space back. Include the instruction before the first mention.
+    const auto prefix = prior.substr(0, static_cast<size_t>(file->position())) + "it";
+    auto previous = prefix.cbegin();
+    bool otherFile = false;
     for (std::sregex_token_iterator part(prefix.begin(), prefix.end(), fileFollowUp(), -1), last; part != last; ++part) {
+        // A coordinated restriction belongs to the preceding file. A
+        // sentence break starts a new instruction, and "a copy of <path>"
+        // explicitly names this input even after a different one.
+        if (std::any_of(previous, part->first, [](char c) {
+                return c == '.' || c == ';' || c == '!' || c == '?' || c == '\n';
+            })) otherFile = false;
+        previous = part->second;
         const auto next = detail::trim(part->str());
+        if (!pathsNamedIn(next).empty()) {
+            otherFile = true;
+            continue;
+        }
+        if (otherFile && part->second != prefix.cend()) continue;
         if (editDestination(next, {}, names, inferCopies)) return true;
     }
     const auto tail = file->suffix().str();
+    bool ranTests = false;
     for (std::sregex_token_iterator part(tail.begin(), tail.end(), fileFollowUp(), -1), last; part != last; ++part) {
         const auto next = detail::trim(part->str());
+        if (savesRunOutput(next, ranTests)) continue;
         const auto dest = editDestination(next, pathsNamedIn(next), names, inferCopies);
         if (dest && *dest != path) return true;
     }
@@ -1847,8 +1893,16 @@ InputFiles inputFiles(const std::string& text, size_t ban, bool inferCopies) {
             if (m[1].matched && !(*i)[1].matched) continue;
             rest = m.suffix().str();
         }
-        for (const auto& name : objectsNamed(rest, &modify)) {
-            if (auto path = pathNamed(name, false); !path.empty()) inputs.edits.insert(std::move(path));
+        // Bind "only in copies" to the complete list after the edit
+        // verb. An earlier read of the same path has a different tail.
+        const auto named = objectsNamed(rest, &modify);
+        if (named.empty()) continue;
+        const std::sregex_token_iterator first(rest.begin(), rest.end(), fileFollowUp(), -1), last;
+        const auto suffix = first == last ? std::string{} : detail::trim(first->str());
+        const auto dest = editDestination(suffix, pathsNamedIn(suffix), named, inferCopies);
+        for (const auto& name : named) {
+            auto path = pathNamed(name, false);
+            if (!path.empty() && (!dest || *dest == path)) inputs.edits.insert(std::move(path));
         }
     }
 
@@ -1916,8 +1970,10 @@ InputFiles inputFiles(const std::string& text, size_t ban, bool inferCopies) {
                     // "Fix the dates, sort the rows and write clean.csv" edits a copy.
                     // A separate report or an explicit in-place edit doesn't redirect the edit.
                     if (std::regex_search(task, inPlaceModifier())) break;
+                    bool ranTests = false;
                     while (++part != last) {
                         const auto next = detail::trim(part->str());
+                        if (savesRunOutput(next, ranTests)) continue;
                         const auto targets = pathsNamedIn(next);
                         if (auto dest = editDestination(next, targets, names, inferCopies)) {
                             output = *dest;
@@ -2221,15 +2277,18 @@ std::vector<OffLimits> offLimitsPaths(const std::string& request, bool inferCopi
         if (named.empty() || !((*i)[1].matched ? matchesAtStart(rest, m, leftAlone()) : !matchesAtStart(rest, m, onlyThat))) continue;
         // "Keep a.py unchanged otherwise" preserves an edit requested for
         // a.py. It never grants an edit of a different or read-only file.
-        if ((*i)[1].matched && named.size() == 1) {
+        if ((*i)[1].matched) {
             static const std::regex otherwiseFirst(R"(^\s*otherwise\s*,?\s*$)", std::regex::icase);
             static const std::regex otherwiseLast(R"(^\s*(?:unchanged|untouched|intact)\s+otherwise\b)", std::regex::icase);
             static const std::regex unchanged(R"(^\s*(?:unchanged|untouched|intact)\b)", std::regex::icase);
             if ((std::regex_match(lead, otherwiseFirst) && std::regex_search(rest, unchanged)) ||
                 std::regex_search(rest, otherwiseLast)) {
                 const auto prior = text.substr(0, at);
-                if (inputFiles(prior, at, inferCopies).edits.count(named.front()) &&
-                    !redirectsEdit(prior, named.front(), inferCopies)) continue;
+                const auto inputs = inputFiles(prior, at, inferCopies);
+                named.erase(std::remove_if(named.begin(), named.end(), [&](const std::string& path) {
+                    return inputs.edits.count(path) && !redirectsEdit(prior, path, inferCopies);
+                }), named.end());
+                if (named.empty()) continue;
             }
         }
         std::string sentence = rest;
