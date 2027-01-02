@@ -50,7 +50,7 @@ interface Live {
     userPaused: boolean;
     /** The server said its speech for now is all sent. */
     speechSent: boolean;
-    /** Stops watching for answered questions. */
+    /** Stops watching the chat's questions. */
     unwatch: () => void;
     /** Utterances heard while a turn was still running, sent when it ends. */
     pending: string[];
@@ -623,13 +623,20 @@ function onVisibility(): void {
     }
 }
 
-/** An accepted answer ends "Waiting for you" at once, unless something else still waits on the user. */
-function watchAnswers(sessionId: string): () => void {
+/** The questions of a chat still waiting for an answer. */
+function unanswered(sessionId: string, state = useChatStore.getState()): string[] {
+    return Object.entries(state.liveQuestions)
+        .filter(([id, q]) => q.sessionId === sessionId && !(id in state.questionAnswers))
+        .map(([id]) => id);
+}
+
+/** An answered or expired question ends "Waiting for you", unless something else still waits on the user. */
+function watchQuestions(sessionId: string): () => void {
     return useChatStore.subscribe((state, before) => {
-        if (state.questionAnswers === before.questionAnswers || !get().waiting) return;
-        const stillAsked = Object.entries(state.liveQuestions)
-            .some(([id, q]) => q.sessionId === sessionId && !(id in state.questionAnswers));
-        if (!stillAsked && !selectSessionPermissionPrompt(sessionId)(useNotificationStore.getState())) set({ waiting: false });
+        if (state.liveQuestions === before.liveQuestions && state.questionAnswers === before.questionAnswers) return;
+        const open = unanswered(sessionId, state);
+        if (open.length || unanswered(sessionId, before).every((id) => open.includes(id))) return;
+        if (!selectSessionPermissionPrompt(sessionId)(useNotificationStore.getState())) set({ waiting: false });
     });
 }
 
@@ -648,7 +655,7 @@ export function openVoice(sessionId: string, host: VoiceHost, { phone = false } 
         finishSpeakingIfDone();
     };
     set({ ...VOICE_IDLE, open: true, sessionId });
-    live.unwatch = watchAnswers(sessionId);
+    live.unwatch = watchQuestions(sessionId);
     document.addEventListener('visibilitychange', onVisibility);
     if (phone) void holdWakeLock();
     void connect();

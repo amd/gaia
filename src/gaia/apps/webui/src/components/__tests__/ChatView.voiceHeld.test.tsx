@@ -180,6 +180,7 @@ const voice = () => within(screen.getByRole('dialog', { name: 'Voice mode' }));
 // The composer offers no voice button mid-turn, so the screen is reopened through its store.
 const reopen = () => act(() => useVoiceStore.setState({ open: true, sessionId: SESSION.id }));
 const cards = () => document.querySelectorAll('.render-needs-input');
+const voiceCards = () => document.querySelectorAll('.voice-screen .render-needs-input');
 
 async function askDuringVoiceTurn(extra: object = {}) {
     await openVoiceMode();
@@ -386,6 +387,28 @@ describe('voice mode: the state after a question is answered', () => {
         expect(state()).toHaveTextContent('Waiting for you');
     });
 
+    it('stops waiting when the question expires', async () => {
+        await askDuringVoiceTurn({ timeout_seconds: 0.05 });
+        expect(state()).toHaveTextContent('Waiting for you');
+        await waitFor(() => expect(voiceCards()).toHaveLength(0));
+        expect(state()).toHaveTextContent('Thinking');
+    });
+
+    it('keeps waiting when a question expires and another is still open', async () => {
+        await askDuringVoiceTurn({ timeout_seconds: 0.05 });
+        ask({ request_id: 'q2', timeout_seconds: 300 });
+        await waitFor(() => expect(voiceCards()).toHaveLength(1));
+        expect(state()).toHaveTextContent('Waiting for you');
+    });
+
+    it('keeps waiting when a question expires under an open permission', async () => {
+        await askDuringVoiceTurn({ timeout_seconds: 0.05 });
+        act(() => streams[0].callbacks.onAgentEvent(
+            { type: 'permission_request', confirm_id: 'c1', tool: 'run_python', args: {} } as unknown as StreamEvent,
+        ));
+        await waitFor(() => expect(voiceCards()).toHaveLength(0));
+        expect(state()).toHaveTextContent('Waiting for you');
+    });
 });
 
 describe('voice mode: the question card layout', () => {
