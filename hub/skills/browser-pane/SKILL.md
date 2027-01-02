@@ -2,7 +2,7 @@
 name: browser-pane
 description: Screenshots, console and network logs, keys, page boxes, screen sizes, tabs, scripts and dev servers in the browser pane beside a GAIA desktop chat.
 license: MIT
-version: 1.0.2
+version: 1.0.3
 metadata:
   gaia:
     min_gaia_version: 0.28.2
@@ -165,7 +165,16 @@ addresses that are not this chat's dev servers or an "always" site, and
 
 1. **Read the page first.** `browser_snapshot` reads the pane's page and gives
    the element refs the other tools take. Read again after anything that changes
-   the page.
+   the page. After reading, if a cookie consent box is showing and you are
+   working on the page for the task, click the choice that declines optional
+   cookies by its meaning in the page's language (Reject, Decline, Necessary
+   only, or the same meaning; open the box's settings if that choice is
+   behind them), before any other page work. Never click Accept all or an
+   equivalent to get past it unless the user has agreed to accept cookies
+   for this site. If the box offers only accepting optional cookies, leave
+   it and carry on when you can still read and use the page; stop and ask
+   the user only when the box blocks the page. Do not touch the box when
+   the user is browsing by hand.
 2. **To see how it looks**, call `browser-pane/browser_screenshot`, then
    `analyze_image` with the `image_path` it returns. Look once after opening the
    page; look again only after you change something. Use

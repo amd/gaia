@@ -92,8 +92,12 @@ inline std::function<void()> registerStandaloneBrowser(ToolRegistry& registry,
                              "Never ask for passwords or codes.", {url});
         open.push_back({"use_saved_login", ToolParamType::BOOLEAN, false, "Use this site's saved sign-in. Default false."});
     }
-    add("browser_open", "Open a page in a fresh browser and return its contents and element refs.", std::move(open));
-    add("browser_snapshot", "Read the current page and refresh element references.", {site});
+    add("browser_open", "Open a page in a fresh browser and return its contents and element refs. "
+                            "If the opened page shows a cookie consent box and you are acting on it for the task, first click the choice that declines optional cookies, by meaning in the page's language (such as Reject, Decline, or Necessary only), before other work on the page. Never click Accept all or an equivalent to get past the box unless the user has agreed to accept cookies for this site; if accepting optional cookies is the only way in and the box blocks the page, stop and ask the user. Leave the box alone when the user is browsing by hand.", std::move(open));
+    add("browser_snapshot", "Read the current page and refresh element references. "
+                            "If a cookie consent box is showing and you are acting on this page for the task, first click the choice that declines optional cookies, "
+                            "by meaning in the page's language (such as Reject, Decline, or Necessary only), before other work on the page. Never click Accept all or an "
+                            "equivalent to get past the box unless the user has agreed to accept cookies for this site; if accepting optional cookies is the only way in and the box blocks the page, stop and ask the user. If you can still read and use the page, leave it and carry on. Leave the box alone when the user is browsing by hand.", {site});
     add("browser_find", "Find text on the current page.", {site, {"text", text, true, "Search terms"}});
     add("browser_click", "Click an element on the current site.", {site, ref});
     add("browser_type", "Fill a non-sensitive field. Never enter credentials.",

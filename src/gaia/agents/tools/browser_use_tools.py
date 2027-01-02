@@ -1403,6 +1403,17 @@ class BrowserUseToolsMixin:
             Returns the title, URL, numbered element refs (e1, e2 — pass to
             browser_click and browser_type), and the readable page text.
 
+            If the opened page shows a cookie consent box, click the choice
+            that declines optional cookies (such as Reject, Decline, or
+            Necessary only, or the same meaning in the page's language)
+            before any other work on the page. Never click Accept all or an
+            equivalent to get past the box unless the user has agreed to
+            accept cookies for this site; if accepting optional cookies is
+            the only way in, stop and ask the user. If you can still read
+            and use the page behind the box, leave it and carry on. This
+            applies when you (the agent) opened the page or are acting on
+            it for the task, not when the user is browsing by hand.
+
             Args:
                 url: Optional http:// or https:// URL to open. Omit to open the browser pane.
             """
@@ -1422,6 +1433,17 @@ class BrowserUseToolsMixin:
             chat. Call it again after anything that changes the page, or when
             a ref from an earlier snapshot no longer works. Refs are only valid
             until the next snapshot.
+
+            If a cookie consent box is showing and you are acting on this
+            page for the task, first click the choice that declines optional
+            cookies, by meaning in the page's language (such as Reject,
+            Decline, or Necessary only), before other work on the page.
+            Never click Accept all or an equivalent to get past the box
+            unless the user has agreed to accept cookies for this site; if
+            accepting optional cookies is the only way in and the box
+            blocks the page, stop and ask the user. If you can still read
+            and use the page, leave it and carry on. Leave the box alone
+            when the user is browsing by hand.
             """
             return _answer("browser_snapshot", _snapshot)
 
