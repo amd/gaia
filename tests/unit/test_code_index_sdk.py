@@ -11,6 +11,8 @@ are mocked so tests run without any hardware or network.
 """
 
 import json
+import time
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -31,6 +33,13 @@ try:
 except ImportError as e:
     SDK_AVAILABLE = False
     IMPORT_ERROR = str(e)
+
+
+@contextmanager
+def _embedding_sleep():
+    """Only intercept SDK retries. Other threads share the real time module."""
+    with patch("gaia.code_index.sdk.time", spec=time, time=time.time) as clock:
+        yield clock.sleep
 
 
 def skip_if_unavailable():
@@ -402,7 +411,7 @@ class TestEmbeddingBatchSync:
 
         with (
             patch.object(sdk, "_load_embedder"),
-            patch("gaia.code_index.sdk.time.sleep") as sleep,
+            _embedding_sleep() as sleep,
         ):
             with pytest.raises(RuntimeError, match="returned 1/2 vectors"):
                 sdk._encode_texts_with_sync(texts, chunks)
@@ -593,7 +602,7 @@ class TestBatchEmbeddingRace:
         mock_enc = self._mock_embedder_with_data(np, n_per_call=0)
         sdk._embedder = mock_enc
 
-        with patch("gaia.code_index.sdk.time.sleep"):
+        with _embedding_sleep():
             with pytest.raises(RuntimeError, match="Embedding backend returned"):
                 sdk._encode_texts(["hello world"])
 
@@ -614,7 +623,7 @@ class TestBatchEmbeddingRace:
         mock_enc.embeddings.side_effect = [empty, full]
         sdk._embedder = mock_enc
 
-        with patch("gaia.code_index.sdk.time.sleep"):
+        with _embedding_sleep():
             result = sdk._encode_texts(["hello world"])
 
         assert result.shape == (1, 768)
@@ -640,7 +649,7 @@ class TestBatchEmbeddingRace:
 
         with (
             patch.object(sdk, "_load_embedder"),
-            patch("gaia.code_index.sdk.time.sleep"),
+            _embedding_sleep(),
         ):
             with pytest.raises(RuntimeError, match="Query encoding failed"):
                 sdk.search("anything")
@@ -663,13 +672,23 @@ class TestBatchEmbeddingRace:
 
         with (
             patch.object(sdk, "_load_embedder"),
-            patch("gaia.code_index.sdk.time.sleep") as sleep,
+            _embedding_sleep() as sleep,
         ):
             with pytest.raises(RuntimeError, match="returned 0/1 vectors"):
                 sdk._encode_texts_with_sync(texts, chunks)
 
         assert mock_enc.embeddings.call_count == _EMBED_WARMUP_ATTEMPTS
         assert sleep.call_count == _EMBED_WARMUP_ATTEMPTS - 1
+
+    def test_retry_waits_do_not_intercept_other_threads(self):
+        skip_if_unavailable()
+        from gaia.code_index import sdk
+
+        original = time.sleep
+        with _embedding_sleep() as sleep:
+            assert time.sleep is original
+            sdk.time.sleep(2)
+            sleep.assert_called_once_with(2)
 
     def test_a_dead_backend_fails_indexing_on_its_first_call(self, tmp_path):
         """With Lemonade down, indexing says so at once.
@@ -691,7 +710,7 @@ class TestBatchEmbeddingRace:
 
         with (
             patch.object(sdk, "_load_embedder"),
-            patch("gaia.code_index.sdk.time.sleep") as sleep,
+            _embedding_sleep() as sleep,
         ):
             with pytest.raises(RuntimeError, match="connection refused") as exc:
                 sdk.index_repository()
