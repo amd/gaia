@@ -37,7 +37,7 @@ from gaia.llm.lemonade_client import resolve_default_chat_model
 from gaia.logger import get_logger
 from gaia.mcp.ports import TELEGRAM_HEALTH_PORT
 from gaia.messaging.bridge import split_reply, turn_idle_message
-from gaia.messaging.ingest import ingest_document_to_rag, ingest_image_to_vlm
+from gaia.messaging.ingest import index_uploaded_document, ingest_image_to_vlm
 from gaia.messaging.telegram_api import (
     TELEGRAM_MESSAGE_LIMIT,
     TelegramAPIError,
@@ -153,6 +153,13 @@ FINAL_CONTENT_WARNING = (
 )
 
 
+#: The temporary file is gone, so resending only the caption cannot help.
+DOCUMENT_NOT_READ_REPLY = "I couldn't read that file, so I didn't answer. "
+DOCUMENT_NOT_READ_HINT = (
+    "Send the file again with your question, or paste the relevant text."
+)
+
+
 #: Posted instead of an answer when an upload could not be fetched.
 FILE_TOO_BIG_REPLY = (
     "That file is too big for me to download: Telegram limits bots to 20 MB. "
@@ -164,11 +171,6 @@ DOWNLOAD_FAILED_REPLY = (
 PHOTO_NOT_READ_REPLY = "I couldn't read that photo, so I didn't answer. "
 #: Used when the cause isn't one GAIA can put into words for a chat.
 PHOTO_NOT_READ_HINT = "Check that GAIA works on your PC, then send it again."
-DOCUMENT_NOT_READ_REPLY = (
-    "I couldn't read that file, so I didn't answer. It may be empty, protected "
-    "with a password, or a type I can't read. If not, check that GAIA works on "
-    "your PC, then send it again."
-)
 
 
 class EditOutcome(Enum):
@@ -478,16 +480,18 @@ class TelegramAdapter:
                 return
             try:
                 chat = await loop.run_in_executor(None, get_or_create_session, user.id)
-                indexed = await loop.run_in_executor(
-                    None, ingest_document_to_rag, tmp_path, chat
+                indexed, reason = await loop.run_in_executor(
+                    None, index_uploaded_document, tmp_path, chat
                 )
             except Exception:
                 log.exception("Could not index %s for user %s", file_name, user.id)
-                indexed = False
+                indexed, reason = False, ""
             finally:
                 _remove_download(tmp_path)
             if not indexed:
-                await update.message.reply_text(DOCUMENT_NOT_READ_REPLY)
+                await update.message.reply_text(
+                    DOCUMENT_NOT_READ_REPLY + (reason or DOCUMENT_NOT_READ_HINT)
+                )
                 return
             media_note = f"[file indexed: {file_name}]"
         elif any(

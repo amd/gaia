@@ -101,10 +101,67 @@ def ingest_document_to_rag(file_path: str, session: AgentSDK) -> bool:
 
     Returns True when the document was indexed.
     """
-    if session.rag_enabled:
-        return session.add_document(file_path)
-    from gaia.agents.registry import machine_embedding_model
+    indexed, _ = index_uploaded_document(file_path, session)
+    return indexed
 
-    return session.enable_rag(
-        documents=[file_path], embedding_model=machine_embedding_model()
-    )
+
+def index_uploaded_document(file_path: str, session: AgentSDK) -> tuple[bool, str]:
+    """Index an upload and return success plus a reason safe for a remote chat."""
+    first = not session.rag_enabled
+    indexed = False
+    try:
+        if first:
+            from gaia.agents.registry import machine_embedding_model
+
+            if not session.enable_rag(embedding_model=machine_embedding_model()):
+                return False, ""
+        result = session.index_document(file_path)
+        indexed = result.get("success") is True
+        return indexed, "" if indexed else _document_reason(result, session)
+    finally:
+        # An empty index would block even a follow-up with the text pasted in.
+        if first and not indexed and session.rag_enabled:
+            session.disable_rag()
+
+
+def _document_reason(result: dict, session: AgentSDK) -> str:
+    """Never send a local path, server address or raw diagnostic to a sender."""
+    if result.get("empty_file") is True:
+        return "The file is empty. Send a copy with content or paste the text."
+    if result.get("pdf_status") == "encrypted":
+        return "The PDF is password-protected. Send an unlocked copy or paste the text."
+    if result.get("xlsx_status") == "empty_file":
+        return (
+            "The workbook has no cell values. Send a copy with data or paste the text."
+        )
+    if result.get("pdf_status") == "empty" or result.get("error_type") == "no_text":
+        return "I found no readable text. Send a searchable copy or paste the text."
+    if result.get("error_type") != "embedding_unavailable":
+        return ""
+    if result.get("embedder_missing") is True:
+        from gaia.llm.lemonade_client import EMBEDDER_MODELS, resolve_lemonade_base_url
+        from gaia.rag.sdk import CLI_EMBEDDER_DOWNLOAD_HINT
+
+        config = session.rag.config
+        if config.embedding_model in EMBEDDER_MODELS and (
+            not config.base_url or config.base_url == resolve_lemonade_base_url()
+        ):
+            return (
+                "The document search model isn't downloaded on the PC running GAIA. "
+                f"{CLI_EMBEDDER_DOWNLOAD_HINT} Then resend the file with your question."
+            )
+        return (
+            "The document search model isn't downloaded. Download it in the "
+            "server's Model Manager, then resend the file with your question."
+        )
+    if result.get("lemonade_unreachable") is True:
+        return (
+            "I couldn't reach Lemonade Server. Check that it's running, "
+            "then resend the file with your question."
+        )
+    if result.get("embedder_busy") is True:
+        return (
+            "The document search model didn't answer in time. "
+            "Wait a moment, then resend the file with your question."
+        )
+    return "Document search failed. Check Lemonade Server or paste the relevant text."

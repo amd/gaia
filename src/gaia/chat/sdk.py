@@ -1389,10 +1389,14 @@ class AgentSDK:
         Returns:
             True if indexing succeeded
         """
+        return bool(self.index_document(document_path).get("success"))
+
+    def index_document(self, document_path: str) -> dict:
+        """Index one named file and return the RAG status, including failure details."""
         if not self.rag_enabled or not self.rag:
             raise ValueError("RAG not enabled. Call enable_rag() first.")
 
-        return bool(self._index_named_document(document_path).get("success"))
+        return self._index_named_document(document_path)
 
     def _index_named_document(self, document_path: str) -> dict:
         """Index a file the caller named, granting read access to that file only."""

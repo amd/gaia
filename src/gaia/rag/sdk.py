@@ -5240,7 +5240,7 @@ These positions indicate where to split the text."""
                 "total_chunks": int,
                 "error": str (if failed),
                 "error_type": str (some failures: "file_locked",
-                    "cache_busy" or "embedding_unavailable"),
+                    "cache_busy", "no_text" or "embedding_unavailable"),
                 "xlsx_status": str (an unreadable workbook: "corrupted",
                     "unsupported_workbook", "workbook_too_large" or
                     "empty_file"),
@@ -5678,7 +5678,7 @@ These positions indicate where to split the text."""
                     "  4. The text extraction failed\n"
                     "Try opening the file manually to verify it contains readable text"
                 )
-                stats["error"] = "No text content found"
+                stats["error_type"] = "no_text"
                 raise ValueError(error_msg)
 
             new_index, _, file_embeddings = self._create_vector_index(
