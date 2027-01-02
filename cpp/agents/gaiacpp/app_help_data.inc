@@ -27,7 +27,7 @@ constexpr SettingsTab kSettingsTabs[] = {
     {"privacy", "Privacy"},
     {"browser", "Browser"},
     {"notifications", "Notifications"},
-    {"voice", "Read aloud"},
+    {"voice", "Voice"},
     {"advanced", "Advanced"},
     {"developer", "Developer"},
     {"about", "About"},
@@ -56,7 +56,7 @@ constexpr PlaceEntry kPlaces[] = {
     {"settings.browser", "Settings \342\200\272 Abilities \342\200\272 Browser", "browser logins|browsing history|browser settings"},
     {"settings.privacy", "Settings \342\200\272 Safety and privacy \342\200\272 Privacy", "privacy|delete all chats|undo history"},
     {"settings.notifications", "Settings \342\200\272 Notifications", "notification|banner|badge|keep awake"},
-    {"settings.voice", "Settings \342\200\272 Models \342\200\272 Read aloud", "read aloud|voice|speak"},
+    {"settings.voice", "Settings \342\200\272 Models \342\200\272 Voice", "read aloud|voice|speak|microphone|dictation"},
     {"settings.advanced", "Settings \342\200\272 Advanced", "mcp|log|beta|roll back"},
     {"settings.developer", "Settings \342\200\272 Advanced \342\200\272 Developer", "developer mode|developer screen"},
     {"settings.about", "Settings \342\200\272 General \342\200\272 About", "version|what's new"},
@@ -736,6 +736,13 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"agent_ui",
+     "What you can do \342\200\272 Ask and get answers \342\200\272 Dictation and voice mode",
+     "Speak into the message box, or talk with GAIA hands-free and hear a short spoken answer. Speech stays on your PC.\n"
+         "\n"
+         "**Try:** say *\"Hey GAIA, what's on my calendar tomorrow\?\"* \302\267 Dictation and voice mode",
+     "",
+     ""},
+    {"agent_ui",
      "What you can do \342\200\272 Work with your files \342\200\272 Ask about your documents",
      "Drop in a contract, a report or a spreadsheet and ask what's in it. Answers name the document they came from, and for a PDF link to the page, so you can check them.\n"
          "\n"
@@ -1160,7 +1167,8 @@ constexpr SectionEntry kSections[] = {
          "where closing or reloading the window loses it. One typed before your chats have\n"
          "loaded is saved once they have. Close or reload the window before then and it is\n"
          "lost. If GAIA can't start, the message stays\n"
-         "and the bar at the top says why. The **+** menu turns on once GAIA is ready.",
+         "and the bar at the top says why. The **+** menu and the voice mode button turn\n"
+         "on once GAIA is ready.",
      "",
      ""},
     {"agent_ui",
@@ -1337,27 +1345,26 @@ constexpr SectionEntry kSections[] = {
          "generation folders are shown this way. While a track is made, the step reads \"Composing 30 s of\n"
          "music\" or \"Generating a 3 s sound effect\". Ask GAIA to save it into a folder of\n"
          "yours and it puts a copy there too, never replacing a file that already exists;\n"
-         "each track is listed under **Outputs** in the session panel. Speaking to GAIA through a microphone\n"
-         "is not part of this; voice input is tracked in\n"
-         "#702.\n"
+         "each track is listed under **Outputs** in the session panel. To talk to GAIA instead of typing, see\n"
+         "Dictation and voice mode.\n"
          "\n"
          "Recordings and video links can be transcribed in a chat too; see Transcription & Recording Analysis.",
      "",
      ""},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 Read aloud",
-     "Press the speaker button on a reply to hear it in a voice that runs on this PC; press it again to stop. Pick the voice and speed in **Settings \342\206\222 Models \342\206\222 Read aloud**. The speaker button isn't shown on macOS.",
+     "Press the speaker button on a reply to hear it in a voice that runs on this PC; press it again to stop. Pick the voice and speed in **Settings \342\206\222 Models \342\206\222 Voice**. The speaker button isn't shown on macOS.",
      "",
      "settings.voice"},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 Read aloud \342\200\272 Platforms, voices and the first-use download",
      "Read aloud works on Windows and Linux. On macOS the speaker button isn't shown\n"
-         "and Settings \342\206\222 Models \342\206\222 Read aloud says why: GAIA hasn't verified the voice there yet\n"
+         "and Settings \342\206\222 Models \342\206\222 Voice says why: GAIA hasn't verified the voice there yet\n"
          "(#8831).\n"
          "\n"
          "The speaker button on a reply reads it in a voice that runs on\n"
          "this PC through Lemonade; press it again to stop. Code blocks and links are\n"
-         "skipped, so you hear the words. **Settings \342\206\222 Models \342\206\222 Read aloud** picks the voice\n"
+         "skipped, so you hear the words. **Settings \342\206\222 Models \342\206\222 Voice \342\206\222 Speaking** picks the voice\n"
          "(American or British English, female or male, with **Preview**), the speed\n"
          "(0.5\303\227 to 2\303\227), and whether every reply is read when it finishes. The voices\n"
          "speak English, so a reply in another language is read with an English accent.\n"
@@ -1369,6 +1376,89 @@ constexpr SectionEntry kSections[] = {
          "The terminal app uses the same voice and speed, and so does GAIA\n"
          "when you ask it to save speech to a file or to\n"
          "dictate a document into an MP3.",
+     "",
+     "settings.voice"},
+    {"agent_ui",
+     "Chatting with GAIA \342\200\272 Dictation and voice mode",
+     "Both run on this PC: Lemonade hears you (Moonshine for English, Whisper for other\n"
+         "languages) and Kokoro speaks. Nothing goes to a cloud speech service.",
+     "",
+     ""},
+    {"agent_ui",
+     "Chatting with GAIA \342\200\272 Dictation and voice mode",
+     "- **Dictate.** The microphone button beside the send button starts\n"
+         "  dictation. Your words appear as you speak, with a level meter and a timer;\n"
+         "  pauses don't stop it. Click the button again, or press Enter or Esc, to stop.\n"
+         "  The text goes in where your cursor was, and nothing is sent until you send it.\n"
+         "  Dictation stops itself after 5 minutes.\n"
+         "- **Voice mode.** While the message box is empty, the send button is a voice\n"
+         "  button. It opens voice mode on the current chat: talk, and GAIA answers out loud\n"
+         "  in a sentence or two, then shows the detail. Each thing you say is an ordinary\n"
+         "  message in the chat, so the same tools, permissions and memory apply, and the\n"
+         "  turns stay in the chat when you close voice mode (Esc or \342\234\225). In the history,\n"
+         "  what GAIA said is the bold first line of its reply.\n"
+         "- **What you see.** One shape and one word say who has the floor: blue bars while\n"
+         "  GAIA listens, a gold core while it thinks, a gold shape while it speaks.\n"
+         "  Captions show your words and GAIA's as they are heard. **What GAIA did** lists\n"
+         "  what you said, what GAIA said it was doing, each tool it ran and the full\n"
+         "  answer. In a narrow window it opens from a bar above the big button.\n"
+         "- **\"Hey GAIA.\"** In hands-free mode GAIA answers when you say her name, and\n"
+         "  for a minute after she last spoke, so a conversation needs no\n"
+         "  name once it is going. After that the screen reads *Say \"Hey GAIA\"* and nothing you\n"
+         "  say is sent, so a conversation in the room stays yours. Say \"we're not\n"
+         "  talking to you\", \"be quiet\" or \"GAIA, go to sleep\" to send her back to waiting\n"
+         "  at once. Turn the wake",
+     "",
+     ""},
+    {"agent_ui",
+     "Chatting with GAIA \342\200\272 Dictation and voice mode",
+     "  word off in the voice screen's settings menu or in **Settings \342\206\222 Models \342\206\222 Voice**.\n"
+         "- **Talking over GAIA.** A sound only lowers her voice; about a third of a\n"
+         "  second of real speech stops it and she listens. Typing, a cough or a door\n"
+         "  never becomes a turn. While she is working, \"stop\", \"wait\" or \"actually\342\200\246\"\n"
+         "  cancels the work; anything else you say waits until she is done.\n"
+         "- **Yes or no.** When GAIA needs your OK for a tool she asks out loud, and\n"
+         "  \"yes\" or \"no\" answers the prompt. Only a plain yes allows it, such as \"yes\",\n"
+         "  \"okay, go ahead\" or \"yes please\"; if your answer is unclear, she asks again. A\n"
+         "  \"yes\" counts once she has finished asking; if you answered early, say it again.\n"
+         "  \"No\", \"stop\" and \"cancel\" count at any moment, however short. The card is on\n"
+         "  screen too. Until you answer, the screen reads **Waiting for you**.\n"
+         "- **Questions.** When GAIA asks you something in the middle of a task, the\n"
+         "  question card is on the voice screen; pick or type your answer there.\n"
+         "  If a minute passes, GAIA reminds you once that she is still waiting, unless you\n"
+         "  are talking or typing, or her wait is nearly over.\n"
+         "  A permission card is always shown on its own. A question waits behind it,\n"
+         "  with a line under the card saying how long it has left, and comes back with\n"
+         "  what you had typed once you allow or deny. If its time ran out meanwhile,\n"
+         "  the screen says so.\n"
+         "- **Mute and settings.** The microphone button at the top of the voice screen\n"
+         "  mutes you; GAIA keeps talking and working. The button beside it opens",
+     "",
+     "settings.voice"},
+    {"agent_ui",
+     "Chatting with GAIA \342\200\272 Dictation and voice mode",
+     "  volume, voice, speed and the wake word; a new voice or speed is used from\n"
+         "  her next reply.\n"
+         "- **Pictures** a tool makes appear under that step in **What GAIA did**.\n"
+         "- **The first time**, voice mode offers to download the speech models it needs,\n"
+         "  with their size. Nothing downloads until you click **Download**.\n"
+         "- **Spoken replies are English-only for now.** In another language, dictation\n"
+         "  works and voice mode shows GAIA's short answer as a caption instead.\n"
+         "- **If voice mode says it needs a newer agent,** update GAIA. Dictation works\n"
+         "  either way.\n"
+         "\n"
+         "**Settings \342\206\222 Models \342\206\222 Voice** holds read-aloud's voice and speed (**Speaking**), the\n"
+         "microphone, the language you speak and the speech recognizer (**Listening**), and\n"
+         "for voice mode: **Hands-free** or **Push to talk** (hold the button or Space), how\n"
+         "long a pause ends your turn (300\342\200\2231200 ms), whether GAIA says what it is doing\n"
+         "while it works, captions, the tone that says she heard you, and whether she\n"
+         "waits for \"Hey GAIA\". The microphone is remembered on each device; the\n"
+         "rest is shared with the terminal app.\n"
+         "\n"
+         "In the desktop app, GAIA asks for the microphone once. If you turned it down, the\n"
+         "voice screen says where to allow it, and on Windows and macOS opens the system's\n"
+         "microphone settings for you.\n"
+         "Voice works on the PC running GAIA, not over mobile access or from a paired device.",
      "",
      "settings.voice"},
     {"agent_ui",
@@ -4236,20 +4326,20 @@ constexpr SectionEntry kSections[] = {
          "| **Models** | **Agent** | The agent program, the model in use, context size, thinking level and sampling | The model in use |\n"
          "|  | **Model provider** | Where chat runs (Local, AMD LLM Gateway, Cloud), models on this PC, cloud providers and keys, this month's cloud spend | Choose where GAIA runs, Choose a model |\n"
          "|  | **Image creation** | The model, size and steps GAIA uses to make pictures | Below |\n"
-         "|  | **Read aloud** | The voice, the speed, and whether every reply is read | Read aloud |\n"
+         "|  | **Voice** | Read aloud, the microphone, and voice mode's turn-taking, captions and wake word | Read aloud, Dictation and voice mode |\n"
          "|  | **Setup** | What setup chose, and **Run setup again** | Setup in detail |\n"
          "| **Abilities** | **Features** | How much of GAIA runs: Automatic, Light, Balanced or Full | Features |\n"
          "|  | **Skills** | What GAIA can load and where each skill came from | Skills |\n"
          "|  | **Automations** | Reminders, summaries, alerts and triggers | Automations |\n"
          "|  | **Browser** (desktop app) | Logins and history imported from your browser, and **Clear browsing data** | Browser pane |\n"
          "| **Connectors** | **Connectors** | Your accounts and services | Connectors |\n"
-         "|  | **Messaging** | Discord | Discord |\n"
-         "|  | **Phones and tablets** | Phones paired with the GAIA phone app; shown only when phone pairing is on | Phone App |",
+         "|  | **Messaging** | Discord | Discord |",
      "",
      ""},
     {"agent_ui",
      "Settings and troubleshooting \342\200\272 Settings",
-     "| **Memory** | **Memory** | Turn memory on or off, and **Summarize long chats** | Memory |\n"
+     "|  | **Phones and tablets** | Phones paired with the GAIA phone app; shown only when phone pairing is on | Phone App |\n"
+         "| **Memory** | **Memory** | Turn memory on or off, and **Summarize long chats** | Memory |\n"
          "| **Notifications** | **Notifications** | A banner, a badge or nothing for each event, and keeping the PC awake | Notifications |\n"
          "| **Safety and privacy** | **Permissions** | Every chat in Workspace or Full access (and in Auto, when new chats start in Ask), the answers kept for every chat, and **New chats start in** | Permissions |\n"
          "|  | **Privacy** | Local only, where your data is kept, the troubleshooting report, undo history, **Delete all chats** and **Delete chats older than** | Privacy |\n"
@@ -4392,8 +4482,8 @@ constexpr SectionEntry kSections[] = {
      "settings.notifications",
      "settings.notifications"},
     {"agent_ui",
-     "Settings and troubleshooting \342\200\272 Settings \342\200\272 Read aloud",
-     "The voice, the speed, and whether every reply is read. See Read aloud. On macOS this tab only says read aloud isn't offered there yet; a voice or auto-read saved earlier is kept.",
+     "Settings and troubleshooting \342\200\272 Settings \342\200\272 Voice",
+     "Read-aloud's voice and speed (**Speaking**); the microphone, the language you speak and the speech recognizer (**Listening**); and voice mode's turn-taking, pause length, spoken status lines, captions, the \"heard you\" tone and the \"Hey GAIA\" wake word. See Read aloud and Dictation and voice mode. On macOS the **Speaking** group only says read aloud isn't offered there yet; a voice or auto-read saved earlier is kept.",
      "settings.voice",
      "settings.voice"},
     {"agent_ui",
@@ -5520,7 +5610,8 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"tui",
      "Terminal UI \342\200\272 The boot sequence \342\200\272 3. Chat",
-     "| `Ctrl+F` | Open the newest file a turn created: a document (spreadsheets, documents, decks, PDFs, text, images) or a generated image or audio file. Unavailable over SSH; use the displayed path on the remote machine instead |\n"
+     "| `Ctrl+R` | Dictate: speak, and what you said lands in the composer at the cursor. `Ctrl+R`, `Esc` or `Enter` stops \342\200\224 see Talking to GAIA |\n"
+         "| `Ctrl+F` | Open the newest file a turn created: a document (spreadsheets, documents, decks, PDFs, text, images) or a generated image or audio file. Unavailable over SSH; use the displayed path on the remote machine instead |\n"
          "| `Ctrl+G` | Reveal the newest generated image or audio file in its folder. Like `Ctrl+F`, this is unavailable over SSH |",
      "",
      ""},
@@ -5768,6 +5859,8 @@ constexpr SectionEntry kSections[] = {
     {"tui",
      "Terminal UI \342\200\272 The boot sequence \342\200\272 Saying something while the agent is still working",
      "| `/agents` | List agents installed on this machine and switch to one, without quitting |\n"
+         "| `/dictate` | Same as `Ctrl+R`: speak into the composer |\n"
+         "| `/talk` | Voice mode: talk with GAIA and hear a short spoken answer \342\200\224 see Talking to GAIA |\n"
          "| `/developer` | Configure developer mode and restart to apply changes. Engineering tools need Fireworks, web access and a configured Python helper. |\n"
          "| `/update` | Check for a newer GAIA. `/update now` installs the newest, `/update v0.28.0` installs and pins that exact one, `/update back` returns to the version before the last update, `/update auto on` installs new releases when you quit (off by default), `/update rc on` offers release candidates too. See Updating GAIA |\n"
          "| `/sessions` | Reopen a past session \342\200\224 see Reopening a session |\n"
@@ -5876,6 +5969,47 @@ constexpr SectionEntry kSections[] = {
          "one directly, `Enter` to answer, and the mouse works identically to the palette above.\n"
          "`Esc` cancels the turn rather than the question, since abandoning it is the only way\n"
          "out once it is up.",
+     "",
+     ""},
+    {"tui",
+     "Terminal UI \342\200\272 The boot sequence \342\200\272 Talking to GAIA",
+     "GAIA can listen and speak. The GAIA background service records this PC's\n"
+         "microphone and plays speech through its speakers, and speech recognition and\n"
+         "the voice run on your local Lemonade Server, so audio never leaves the machine.\n"
+         "Over SSH the microphone is the remote machine's, not yours.\n"
+         "\n"
+         "**Dictation** (`Ctrl+R` or `/dictate`) types for you. While it records, the line\n"
+         "above the composer reads `\342\227\217 Listening \342\200\224 Ctrl+R or Esc to stop`, with the words\n"
+         "it has heard so far. Pauses don't end it. Stopping puts the text at the cursor;\n"
+         "nothing is sent until you press `Enter`.\n"
+         "\n"
+         "**Voice mode** (`/talk`) is a full screen on the same conversation. Say\n"
+         "something, pause, and GAIA answers: it says one or two sentences out loud while\n"
+         "the full answer, and every step it took, is on screen. Before each step it\n"
+         "says what it is about to do. Each spoken turn is an ordinary turn in the chat,\n"
+         "so `Esc` returns to the conversation with your voice turns in it, the spoken\n"
+         "summary shown in bold above each answer.\n"
+         "\n"
+         "| Key, in voice mode | What it does |\n"
+         "|---|---|\n"
+         "| Any key while GAIA speaks | Stops it, and it listens again |\n"
+         "| `p` | Pause listening, and `p` again to resume |\n"
+         "| `c` | Show or hide captions: what you said and what GAIA said |\n"
+         "| `Space` | Talk, then `Space` again to send, when the Agent UI's Settings \342\200\272 Models \342\200\272 Voice sets voice mode to **Push to talk** |\n"
+         "| `Esc` | Back to the chat. A turn still running carries on there |",
+     "",
+     "settings.voice"},
+    {"tui",
+     "Terminal UI \342\200\272 The boot sequence \342\200\272 Talking to GAIA",
+     "The microphone pauses while GAIA speaks, since the service has no echo\n"
+         "cancellation; that is why a key, not your voice, interrupts it. Spoken replies\n"
+         "are English-only for now: with another voice language GAIA answers on screen.\n"
+         "The first time, voice mode asks to download the speech models it needs\n"
+         "(`d` downloads them). If `/talk` says it needs a newer agent, run `gaia init`\n"
+         "to update it; dictation works either way.\n"
+         "The voice and speed are `/voice`'s;\n"
+         "the other settings are the `voice_*` keys in Configuration,\n"
+         "shared with the Agent UI.",
      "",
      ""},
     {"tui",

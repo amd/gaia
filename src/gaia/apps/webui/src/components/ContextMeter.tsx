@@ -9,6 +9,7 @@ import { pluralKey } from '../i18n/registry';
 import { useT } from '../i18n/useT';
 import { formatTokens } from '../utils/format';
 import { formatWindow } from './modelMeta';
+import { Presence } from './motion';
 import * as api from '../services/api';
 import { log } from '../utils/logger';
 import type { ContextUsage } from '../types';
@@ -181,10 +182,11 @@ export function ContextWarning({ usage, sessionId }: { usage: ContextUsage | nul
         return () => { stale = true; };
     }, [sessionId, key]);
 
-    if (!usage || key == null || dismissed === key) return null;
-    const n = usage.at_risk.length;
+    const visible = !!usage && key != null && dismissed !== key;
+    const n = usage ? usage.at_risk.length : 0;
     return (
-        <div className="context-warning" role="status">
+        <Presence show={visible} kind="height">
+        {usage ? <div className="context-warning" role="status">
             <AlertTriangle size={13} aria-hidden="true" />
             <div className="context-warning-body">
                 <span>{summarized ? t('ctx.warning.shortSummarized') : t('ctx.warning.short')}</span>{' '}
@@ -210,6 +212,7 @@ export function ContextWarning({ usage, sessionId }: { usage: ContextUsage | nul
             >
                 <X size={12} aria-hidden="true" />
             </button>
-        </div>
+        </div> : null}
+        </Presence>
     );
 }

@@ -23,6 +23,7 @@ import type { ConnectorListEntry } from '../types';
 import { useT } from '../i18n/useT';
 import { useConnectorPoll } from '../hooks/useConnectorPoll';
 import { connectedProviderLabel, detectProvider, referencedProviderConnected } from '../utils/connectorRetry.core';
+import { Presence } from './motion';
 import './ConnectorRetryBanner.css';
 
 export { connectedProviderLabel, referencedProviderConnected };
@@ -72,11 +73,10 @@ export function ConnectorRetryBanner({
 
     useConnectorPoll(canRetry && !connected, refresh);
 
-    if (!connected || dismissed) return null;
-
     const label = connectedProviderLabel(content, connectors, providers, before ?? [], accounts);
 
     return (
+        <Presence show={connected && !dismissed} kind="height">
         <div className="connector-retry-banner" role="status">
             <CheckCircle2 size={14} className="connector-retry-banner__icon" />
             <span className="connector-retry-banner__text">
@@ -99,5 +99,6 @@ export function ConnectorRetryBanner({
                 ×
             </button>
         </div>
+        </Presence>
     );
 }

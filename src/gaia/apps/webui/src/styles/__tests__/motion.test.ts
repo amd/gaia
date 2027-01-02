@@ -7,6 +7,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import { DURATION } from '../../components/motion/spec';
 
 const CSS_SOURCES = import.meta.glob('/src/**/*.css', {
     query: '?raw',
@@ -107,6 +108,34 @@ describe('motion system', () => {
         const twice = [...defined].filter(([, files]) => files.length > 1).map(([name, files]) => `${name}: ${files.join(', ')}`);
         const unused = [...defined.keys()].filter((name) => !new RegExp(`animation(?:-name)?\\s*:[^;{}]*\\b${name}\\b`).test(all));
         expect({ twice, unused }).toEqual({ twice: [], unused: [] });
+    });
+
+    it('gives every enter and exit a short cross-fade under reduced motion, never an instant change', () => {
+        const raw = CSS_SOURCES['/src/components/motion/motion.css'];
+        expect(raw).toBeTruthy();
+        const css = stripComments(raw);
+        const block = reducedRanges(css).map(([a, b]) => css.slice(a, b)).join('\n');
+        // The global rule makes animations 0.01 ms; these rules must out-rank it and keep --duration-fast.
+        expect(block).toMatch(/\.presence\.is-entering,\s*\.presence\.is-exiting\s*\{[^}]*animation-duration:\s*var\(--duration-fast\)\s*!important/);
+        expect(block).toMatch(/\.presence\.is-entering\s*\{\s*animation-name:\s*presenceFadeIn\s*!important/);
+        expect(block).toMatch(/\.presence\.is-exiting\s*\{\s*animation-name:\s*presenceFadeOut\s*!important/);
+    });
+
+    it('defines an exit for every Presence kind, entering at --duration and leaving at --duration-fast', () => {
+        const css = stripComments(CSS_SOURCES['/src/components/motion/motion.css']);
+        for (const kind of ['Fade', 'SlideUp', 'SlideDown', 'Height']) {
+            expect(css).toMatch(new RegExp(`@keyframes presence${kind}In\\b`));
+            expect(css).toMatch(new RegExp(`@keyframes presence${kind}Out\\b`));
+        }
+        expect(css).toMatch(/\.presence\.is-entering\s*\{\s*animation:\s*presenceFadeIn var\(--duration\) var\(--ease\)/);
+        expect(css).toMatch(/\.presence\.is-exiting\s*\{\s*animation:\s*presenceFadeOut var\(--duration-fast\) var\(--ease\) forwards/);
+        expect(css).toMatch(/--presence-offset:\s*8px/);
+    });
+
+    it('keeps the JS durations equal to the tokens', () => {
+        const index = stripComments(CSS_SOURCES['/src/styles/index.css']);
+        const ms = (name: string) => Number(new RegExp(`${name}:\\s*(\\d+)ms`).exec(index)?.[1]);
+        expect({ fast: ms('--duration-fast'), standard: ms('--duration'), slow: ms('--duration-slow') }).toEqual(DURATION);
     });
 
     it('loops only on live state, never on an idle view', () => {

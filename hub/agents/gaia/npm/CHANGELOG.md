@@ -8,6 +8,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
 
+### Added
+
+- **Spoken replies.** When `/version` lists `capabilities.reply_style`, a
+  `/query` with `reply_style: "voice"` answers with a `<spoken>` summary to read
+  aloud first, and a short status line before each tool call.
+
 ### Changed
 
 - **Files that hold secrets.** `.env.staging`, `secrets.yaml`, `credentials`,

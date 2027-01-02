@@ -399,8 +399,9 @@
     background: var(--bg-secondary);
 }
 .doc-folder-notice > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.doc-folder-notice > svg { flex: none; margin-block-start: calc((1lh - 14px) / 2); }
 .doc-action-error { color: var(--danger); background: var(--danger-dim); }
-.doc-removed-notice { align-items: center; }
+.doc-removed-notice .doc-undo { align-self: center; }
 .doc-undo {
     display: inline-flex;
     align-items: center;

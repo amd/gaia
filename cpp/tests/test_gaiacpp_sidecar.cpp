@@ -821,6 +821,163 @@ TEST_F(GaiacppSidecar, PlainQueryStreamsTokensThenFinalWithUsage) {
     EXPECT_EQ(unknown->status, 404);
 }
 
+namespace {
+std::string lastUserText(const json& request) {
+    std::string last;
+    for (const auto& m : request["messages"]) {
+        if (m["role"] == "user" && m["content"].is_string()) last = m["content"].get<std::string>();
+    }
+    return last;
+}
+
+/// How many voice-turn notes a request (or a turn's saved messages) carries, in any message.
+size_t voiceNotes(const json& messages) {
+    const std::string text = messages.dump(), note = "[Voice turn:";
+    size_t n = 0;
+    for (size_t at = text.find(note); at != std::string::npos; at = text.find(note, at + note.size())) ++n;
+    return n;
+}
+}  // namespace
+
+// Voice mode: a voice turn asks for a spoken lead, and the next typed turn of the same chat doesn't.
+TEST_F(GaiacppSidecar, AVoiceTurnAsksForASpokenLeadAndATypedTurnAfterItDoesNot) {
+    mock().enableSseStreaming(true);
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    Turn voice(port_, queryBody("run-voice", "what time is it", {{"session_id", "chat-voice"},
+                                                                  {"turns", json::array()},
+                                                                  {"reply_style", "voice"}}));
+    ASSERT_TRUE(voice.waitDone()) << voice.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(voice.events(), "final")) << voice.describe();
+    // The app sends back what each turn returned, so a saved note would reach every later request.
+    json turns = json::array({voice.events().back().at("model_messages")});
+    EXPECT_EQ(voiceNotes(turns), 0u) << turns.dump(2);
+    EXPECT_NE(turns.dump().find("Current time: "), std::string::npos) << "the rest of the turn's context stays saved";
+    Turn typed(port_, queryBody("run-typed", "and the date?", {{"session_id", "chat-voice"}, {"turns", turns}}));
+    ASSERT_TRUE(typed.waitDone()) << typed.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(typed.events(), "final")) << typed.describe();
+    turns.push_back(typed.events().back().at("model_messages"));
+    Turn text(port_, queryBody("run-text", "and the year?", {{"session_id", "chat-voice"},
+                                                               {"turns", turns},
+                                                               {"reply_style", "text"}}));
+    ASSERT_TRUE(text.waitDone()) << text.describe();
+
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 3u);
+    const std::string spoken = lastUserText(sent[0]);
+    EXPECT_NE(spoken.find("Begin your final answer with <spoken>"), std::string::npos) << spoken;
+    EXPECT_NE(spoken.find("Before each tool call, write one short sentence"), std::string::npos) << spoken;
+    EXPECT_NE(spoken.find("what time is it"), std::string::npos) << spoken;
+    EXPECT_GT(spoken.find("[Voice turn:"), spoken.find("what time is it")) << "the note is in the turn's context";
+    for (size_t i : {1u, 2u}) {
+        EXPECT_NE(sent[i]["messages"].dump().find("what time is it"), std::string::npos) << "the voice turn is resent";
+        EXPECT_EQ(voiceNotes(sent[i]["messages"]), 0u) << sent[i]["messages"].dump(2);
+    }
+    EXPECT_EQ(sent[0]["messages"][0], sent[1]["messages"][0]) << "the system prompt is the same for both";
+}
+
+TEST_F(GaiacppSidecar, AVoiceTurnKeepsItsNoteOnEveryRequestAndTheNextVoiceTurnCarriesOnlyItsOwn) {
+    mock().pushResponse(toolReply("file_read", {{"path", (work_ / "note.txt").string()}}));
+    mock().pushResponse(answerReply("It says hello."));
+    mock().pushResponse(answerReply("Yes."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const json extra = {{"session_id", "chat-voice-tool"},
+                        {"allowed_paths", json::array({work_.string()})},
+                        {"turns", json::array()},
+                        {"reply_style", "voice"}};
+    Turn first(port_, queryBody("run-voice-1", "read my note", extra));
+    ASSERT_TRUE(first.waitDone()) << first.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(first.events(), "final")) << first.describe();
+    json again = extra;
+    again["turns"] = json::array({first.events().back().at("model_messages")});
+    Turn second(port_, queryBody("run-voice-2", "is that all?", again));
+    ASSERT_TRUE(second.waitDone()) << second.describe();
+
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 3u);
+    for (const auto& request : sent) EXPECT_EQ(voiceNotes(request["messages"]), 1u) << request["messages"].dump(2);
+    EXPECT_EQ(sent[0]["messages"][1], sent[1]["messages"][1]) << "the question is unchanged within the turn";
+    EXPECT_NE(lastUserText(sent[2]).find("[Voice turn:"), std::string::npos) << lastUserText(sent[2]);
+}
+
+TEST_F(GaiacppSidecar, AFastModeVoiceTurnCarriesTheNoteAndTheTypedTurnAfterItDoesNot) {
+    mock().pushResponse(answerReply("<spoken>I can run things for you.</spoken>"));
+    mock().pushResponse(answerReply("Tuesday."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_FAST", std::string("1")}}));
+    Turn voice(port_, queryBody("run-fast-voice", "what can you do?", {{"session_id", "chat-fast-voice"},
+                                                                       {"turns", json::array()},
+                                                                       {"reply_style", "voice"}}));
+    ASSERT_TRUE(voice.waitDone()) << voice.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(voice.events(), "final")) << voice.describe();
+    const json turns = json::array({voice.events().back().at("model_messages")});
+    EXPECT_EQ(voiceNotes(turns), 0u) << turns.dump(2);
+    EXPECT_NE(turns.dump().find("Current time: "), std::string::npos) << "the rest of the turn's context stays saved";
+    Turn typed(port_, queryBody("run-fast-typed", "and the date?", {{"session_id", "chat-fast-voice"}, {"turns", turns}}));
+    ASSERT_TRUE(typed.waitDone()) << typed.describe();
+
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 2u);
+    EXPECT_EQ(voiceNotes(sent[0]["messages"]), 1u) << sent[0]["messages"].dump(2);
+    // All the guidance fast mode leaves out would follow the time; only the note may.
+    const std::string spoken = lastUserText(sent[0]);
+    const size_t time = spoken.find("Current time: ");
+    ASSERT_NE(time, std::string::npos) << spoken;
+    const size_t rest = spoken.find('\n', time);
+    EXPECT_EQ(spoken.find("\n[Voice turn:"), rest) << spoken;
+    EXPECT_NE(spoken.find("Begin your final answer with <spoken>"), std::string::npos) << spoken;
+    EXPECT_EQ(spoken.substr(spoken.find('\n', rest + 1)), "\n[End GAIA Memory Context]") << spoken;
+    EXPECT_NE(sent[1]["messages"].dump().find("what can you do?"), std::string::npos) << "the voice turn is resent";
+    EXPECT_EQ(voiceNotes(sent[1]["messages"]), 0u) << sent[1]["messages"].dump(2);
+    EXPECT_EQ(sent[0]["messages"][0], sent[1]["messages"][0]) << "the system prompt is the same for both";
+}
+
+TEST_F(GaiacppSidecar, AFailedOrStoppedVoiceTurnLeavesNoNoteBehind) {
+    mock().setResponder([](const std::string&) { return answerReply("Typed answer."); });
+    mock().pushResponse(R"({"error":{"message":"bad request"}})", 400);
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    Turn failed(port_, queryBody("run-voice-fail", "what failed", {{"session_id", "chat-voice-fail"},
+                                                                     {"turns", json::array()},
+                                                                     {"reply_style", "voice"}}));
+    ASSERT_TRUE(failed.waitDone()) << failed.describe();
+    const json last = failed.events().back();
+    EXPECT_EQ(last.value("failed", false), true) << last.dump();
+    ASSERT_TRUE(last.contains("model_messages")) << last.dump();
+    EXPECT_EQ(voiceNotes(last), 0u) << last.dump(2);
+
+    const int before = mock().requestCount();
+    Hold& held = hold();
+    Turn stopped(port_, queryBody("run-voice-stop", "what stopped", {{"session_id", "chat-voice-fail"},
+                                                                       {"turns", json::array({last["model_messages"]})},
+                                                                       {"reply_style", "voice"}}));
+    ASSERT_TRUE(waitUntil([&] { return mock().requestCount() > before; }, seconds(30))) << stopped.describe();
+    auto cancel = send("POST", "/v1/gaia/query/run-voice-stop/cancel", bearer());
+    ASSERT_TRUE(cancel);
+    ASSERT_EQ(cancel->status, 200) << cancel->body;
+    held.release();
+    ASSERT_TRUE(stopped.waitDone()) << stopped.describe();
+    const json end = stopped.events().back();
+    EXPECT_EQ(voiceNotes(end), 0u) << end.dump(2);
+
+    json turns = json::array({last["model_messages"]});
+    if (end.contains("model_messages")) turns.push_back(end["model_messages"]);
+    Turn typed(port_, queryBody("run-voice-typed", "and now?", {{"session_id", "chat-voice-fail"}, {"turns", turns}}));
+    ASSERT_TRUE(typed.waitDone()) << typed.describe();
+    const json request = modelRequests().back();
+    EXPECT_NE(request["messages"].dump().find("what failed"), std::string::npos) << request["messages"].dump(2);
+    EXPECT_EQ(voiceNotes(request["messages"]), 0u) << request["messages"].dump(2);
+}
+
+TEST_F(GaiacppSidecar, AReplyStyleOtherThanTextOrVoiceIsRefused) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    for (const json& bad : {json("loud"), json(""), json(true)}) {
+        auto r = send("POST", "/v1/gaia/query", bearer(),
+                      queryBody("run-bad-style", "Hello", {{"reply_style", bad}}).dump());
+        ASSERT_TRUE(r);
+        EXPECT_EQ(r->status, 422) << bad.dump() << ": " << r->body;
+        EXPECT_NE(r->body.find("reply_style"), std::string::npos) << r->body;
+    }
+    EXPECT_EQ(mock().requestCount(), 0);
+}
+
 TEST_F(GaiacppSidecar, FinalElapsedIncludesSavingTheAnswer) {
     mock().pushResponse(answerReply("Ready."));
     Hold& answer = hold();
@@ -6212,6 +6369,7 @@ TEST_F(GaiacppSidecar, VersionAdvertisesTheOneShotFieldsWithoutClaimingContract2
         EXPECT_EQ(v["capabilities"]["browser_pane_file"], true) << path;
         EXPECT_EQ(v["capabilities"]["turns_complete"], true) << path;
         EXPECT_EQ(v["capabilities"]["end_session"], true) << path;
+        EXPECT_EQ(v["capabilities"]["reply_style"], true) << path;
         EXPECT_EQ(v["capabilities"]["workspace_folders"], true) << path;
         EXPECT_EQ(v["capabilities"]["workspace_commands_ask"], gaia::workspaceCommandsAsk());
     }

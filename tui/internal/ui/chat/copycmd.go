@@ -10,6 +10,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/amd/gaia/tui/internal/ui/cards"
+	"github.com/amd/gaia/tui/internal/voice"
 )
 
 // Keyboard copy: /copy picks any message with the arrow keys, /copy all takes
@@ -138,7 +139,7 @@ func transcriptMarkdown(msgs []Message, agentName string) string {
 		case RoleUser:
 			parts = append(parts, "## You\n\n"+msg.Content)
 		case RoleAssistant:
-			parts = append(parts, "## "+agentName+"\n\n"+msg.Content)
+			parts = append(parts, "## "+agentName+"\n\n"+voice.AnswerText(msg.Content))
 		case RoleError:
 			parts = append(parts, "> **Error:** "+strings.ReplaceAll(msg.Content, "\n", "\n> "))
 		case RoleWork:

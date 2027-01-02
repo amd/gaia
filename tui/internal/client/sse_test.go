@@ -473,6 +473,7 @@ func (f *fakeRelay) handle(w http.ResponseWriter, r *http.Request) {
 					Surface            string    `json:"surface"`
 					WorkingDirectory   string    `json:"working_directory"`
 					AllowedPaths       []string  `json:"allowed_paths"`
+					ReplyStyle         string    `json:"reply_style"`
 					WorkspaceFolders   *[]string `json:"workspace_folders"`
 					Turns              *[][]any  `json:"turns"`
 					TurnsComplete      bool      `json:"turns_complete"`

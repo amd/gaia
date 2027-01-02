@@ -120,6 +120,20 @@ def test_unknown_run_status_is_refused():
         (['data: {"type":"done","message_id":1,"cancelled":true}\n\n'], "stopped"),
         # A turn a model failure ended carries its explanation, not a result.
         (['data: {"type":"done","message_id":1,"failed":true}\n\n'], "failed"),
+        # A voice turn GAIA declined is a plain refusal, not a failure.
+        (
+            [
+                'data: {"type":"agent_error","content":"x","failure":"voice_unavailable"}\n\n',
+                'data: {"type":"done","message_id":1,"failed":true,"failure":"voice_unavailable"}\n\n',
+            ],
+            "done",
+        ),
+        (
+            [
+                'data: {"type":"done","message_id":1,"failed":true,"failure":"model_server_down"}\n\n'
+            ],
+            "failed",
+        ),
         (['data: {"type":"error","content":"boom"}\n\n'], "failed"),
         (['data: {"type":"status","message":"x"}\n\n: ' + "x" * 40 + "\n\n"], "failed"),
         ([": keepalive xxx\n\n"], "failed"),

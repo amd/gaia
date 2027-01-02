@@ -12,6 +12,8 @@ import (
 	"unicode"
 
 	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/amd/gaia/tui/internal/voice"
 )
 
 // A turn is read a step at a time: one bullet per meaningful event, drawn by
@@ -43,8 +45,8 @@ func (m *ChatModel) stashNarration() {
 		return
 	}
 	m.stashed, m.buffer = m.buffer, ""
-	content := truncateRunes(shortenPaths(text), narrationMax)
-	if m.lastNote() == content {
+	content := truncateRunes(shortenPaths(voice.Untagged(text)), narrationMax)
+	if content == "" || m.lastNote() == content {
 		return
 	}
 	m.activity = append(m.activity, ActivityItem{Kind: "note", Content: content})

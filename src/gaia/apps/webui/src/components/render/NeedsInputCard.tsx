@@ -1,7 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { QuestionText } from './QuestionText';
 import { UnsupportedCard } from './UnsupportedCard';
 import { respondToInput } from '../../services/api';
@@ -124,8 +124,13 @@ export function waitingQuestionId(live: Record<string, LiveQuestion>, sessionId:
     return found;
 }
 
+/** Time left as the card words it: whole minutes until the last one. */
+export function timeLeftText(left: number, t: ReturnType<typeof useT>): string {
+    return spokenDuration(left >= 60_000 ? Math.ceil(left / 60_000) * 60_000 : left, t.bare);
+}
+
 /** "5 min" / "40 s" left on a question with a deadline, ticking while it shows. */
-function useTimeLeft(expiresAt: number | null | undefined): number | null {
+export function useTimeLeft(expiresAt: number | null | undefined): number | null {
     const [now, setNow] = useState(() => Date.now());
     useEffect(() => {
         if (!expiresAt) return;
@@ -135,7 +140,17 @@ function useTimeLeft(expiresAt: number | null | undefined): number | null {
     return expiresAt ? Math.max(0, expiresAt - now) : null;
 }
 
-export function NeedsInputCard({ data }: { data: unknown }) {
+/**
+ * `ownField`: free text gets its own field, where no message box is in reach.
+ * `onDraft` hears what is typed there, never a hidden answer; `onTyping` only
+ * hears whether the field holds text.
+ */
+export function NeedsInputCard({ data, ownField = false, onDraft, onTyping }: {
+    data: unknown;
+    ownField?: boolean;
+    onDraft?: (text: string) => void;
+    onTyping?: (hasText: boolean) => void;
+}) {
     const t = useT();
     const [state, setState] = useState<SubmitState>({ status: 'pending' });
     const [freeText, setFreeText] = useState('');
@@ -145,6 +160,11 @@ export function NeedsInputCard({ data }: { data: unknown }) {
     const answerShown = useChatStore((s) => s.questionAnswers[requestId] ?? null);
     const closeQuestion = useChatStore((s) => s.closeQuestion);
     const left = useTimeLeft(live?.expiresAt);
+    const mounted = useRef(true);
+    useEffect(() => {
+        mounted.current = true;
+        return () => { mounted.current = false; };
+    }, []);
 
     // The backend stops waiting at its own deadline; close the card then too.
     useEffect(() => {
@@ -167,6 +187,8 @@ export function NeedsInputCard({ data }: { data: unknown }) {
     const submit = async (value: string, shown: string) => {
         if (!value.trim() || submitting || !live) return;
         setState({ status: 'submitting' });
+        // Text on its way must not also reach the message box if voice mode closes now.
+        if (!data.sensitive) onDraft?.('');
         try {
             await answerQuestion(data.session_id, data.request_id, value, data.sensitive ? null : shown);
             setState({ status: 'pending' });
@@ -175,6 +197,7 @@ export function NeedsInputCard({ data }: { data: unknown }) {
                 setState({ status: 'pending' });
                 return;
             }
+            if (!data.sensitive && mounted.current) onDraft?.(freeText);
             setState({ status: 'error', message: err instanceof Error ? err.message : t('question.sendFailed') });
         }
     };
@@ -205,8 +228,8 @@ export function NeedsInputCard({ data }: { data: unknown }) {
         );
     }
 
-    return (
-        <div className="render-needs-input render-needs-input--live">
+    const asked = (
+        <>
             <div className="render-needs-input__header">
                 <span className="render-needs-input__badge">{t('question.badge')}</span>
                 {data.sensitive && (
@@ -230,23 +253,37 @@ export function NeedsInputCard({ data }: { data: unknown }) {
                     ))}
                 </div>
             )}
-            {data.allow_free_text && data.sensitive && (
+        </>
+    );
+    const answerRow = (
+        <>
+            {data.allow_free_text && (data.sensitive || ownField) && (
                 <form
                     className="render-needs-input__free-text"
                     onSubmit={(e) => {
                         e.preventDefault();
-                        submit(freeText, freeText);
+                        // A typed option number or label picks it, as in the message box.
+                        const typed = data.sensitive ? null : resolveTypedAnswer(freeText, { options: data.options, allowFreeText: true });
+                        submit(typed?.value ?? freeText, typed?.shown ?? freeText);
                     }}
                 >
                     <input
-                        type="password"
+                        type={data.sensitive ? 'password' : 'text'}
                         className="render-needs-input__free-text-input"
                         value={freeText}
                         disabled={submitting}
-                        placeholder={t('question.hiddenPlaceholder', { mask: SENSITIVE_PLACEHOLDER })}
-                        onChange={(e) => setFreeText(e.target.value)}
+                        placeholder={data.sensitive
+                            ? t('question.hiddenPlaceholder', { mask: SENSITIVE_PLACEHOLDER })
+                            : t('question.answerPlaceholder')}
+                        aria-label={data.sensitive ? undefined : t('composer.answerQuestion')}
+                        dir={data.sensitive ? undefined : 'auto'}
+                        onChange={(e) => {
+                            setFreeText(e.target.value);
+                            onTyping?.(e.target.value !== '');
+                            if (!data.sensitive) onDraft?.(e.target.value);
+                        }}
                         autoComplete="off"
-                        autoFocus
+                        autoFocus={data.sensitive}
                     />
                     <button
                         type="submit"
@@ -257,18 +294,32 @@ export function NeedsInputCard({ data }: { data: unknown }) {
                     </button>
                 </form>
             )}
-            {data.allow_free_text && !data.sensitive && (
+            {data.allow_free_text && !data.sensitive && !ownField && (
                 <p className="render-needs-input__hint">
                     {data.options.length > 0 ? t('question.typeHint') : t('question.typeHintNoOptions')}
                 </p>
             )}
             {left !== null && left > 0 && (
                 <p className="render-needs-input__hint">
-                    {t('question.timeLeft', { time: spokenDuration(left >= 60_000 ? Math.ceil(left / 60_000) * 60_000 : left, t.bare) })}
+                    {t('question.timeLeft', { time: timeLeftText(left, t) })}
                 </p>
             )}
             {state.status === 'error' && (
                 <p className="render-needs-input__error">{state.message}</p>
+            )}
+        </>
+    );
+
+    return (
+        <div className={`render-needs-input render-needs-input--live${ownField ? ' render-needs-input--pinned' : ''}`}>
+            {ownField ? (
+                // The choices scroll; the answer row stays at the card's foot.
+                <>
+                    <div className="render-needs-input__scroll">{asked}</div>
+                    <div className="render-needs-input__foot">{answerRow}</div>
+                </>
+            ) : (
+                <>{asked}{answerRow}</>
             )}
         </div>
     );

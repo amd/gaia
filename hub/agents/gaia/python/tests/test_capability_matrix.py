@@ -297,6 +297,7 @@ def test_eval_surface_state_is_derived_not_asserted(matrix):
         "gaia_skills_tasks",
         "gaia_tool_selection",
         "gaia_voice",
+        "gaia_voice_mode",
         "gaia_web",
     ]
     assert capability_matrix.EVAL_FOLLOWUP_PLAN.strip()

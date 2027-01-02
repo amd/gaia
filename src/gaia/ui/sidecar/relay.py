@@ -1335,6 +1335,7 @@ def relay_query(
     browser_pane_file: Optional[str] = None,
     scripted_declines: Optional[List[str]] = None,
     on_followup_taken: Optional[Callable[[str], None]] = None,
+    reply_style: Optional[str] = None,
 ) -> None:
     """Drive one ``/query`` run and relay it as UI-vocabulary SSE events.
 
@@ -1490,6 +1491,8 @@ def relay_query(
         body["surface"] = surface
     if browser_pane_file:
         body["browser_pane_file"] = browser_pane_file
+    if reply_style is not None:
+        body["reply_style"] = reply_style
     if turns is not None:
         body["turns"] = turns
         body["context"] = []

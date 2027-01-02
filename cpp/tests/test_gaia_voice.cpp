@@ -196,6 +196,35 @@ TEST(GaiaVoiceTest, FastModeNamesTheWorkingFolderInPlainWords) {
     EXPECT_EQ(bodies[0].find("orking directory"), std::string::npos) << "tool descriptions count too";
 }
 
+TEST(GaiaVoiceTest, AFastVoiceTurnAddsOnlyTheVoiceNoteToTheTime) {
+    for (const std::string mode : {"0", "1"}) {
+        for (const std::string question : {"what can you do?", "What should I get my sister for her birthday?",
+                                           "Total my spending by ISO week."}) {
+            SCOPED_TRACE(mode + " " + question);
+            Workdir w;
+            testsupport::EnvGuard fast("GAIA_FAST");
+            fast.set(mode);
+            bench::MockLlmServer mock;
+            mock.pushResponse(answer("<spoken>Sure.</spoken>"));
+            GaiaAgent agent(cfgFor(mock), optionsFor(w));
+            agent.setVoiceTurn(true);
+            agent.processQuery(question);
+            const auto bodies = mock.receivedBodies();
+            ASSERT_FALSE(bodies.empty());
+            const std::string sent = json::parse(bodies[0])["messages"].back()["content"];
+            const size_t time = sent.find("Current time: ");
+            ASSERT_NE(time, std::string::npos) << sent;
+            const std::string after = sent.substr(sent.find('\n', time));
+            const std::string onlyNote = "\n" + voiceTurnNote() + "\n[End GAIA Memory Context]";
+            if (mode == "1") {
+                EXPECT_EQ(after, onlyNote);
+            } else {
+                EXPECT_GT(after.size(), onlyNote.size()) << "a full session adds its own guidance here: " << after;
+            }
+        }
+    }
+}
+
 TEST(GaiaVoiceTest, TheSkillRuleAppearsOnceTheSkillToolsDo) {
     Workdir w;
     Workdir home;

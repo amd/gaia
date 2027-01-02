@@ -222,7 +222,7 @@
 /* Where "Always allow" reaches; the button's own words follow it. */
 .perm-card-everywhere {
     display: inline-flex;
-    align-items: center;
+    align-items: flex-start;
     gap: 6px;
     align-self: flex-start;
     color: var(--text-secondary);
@@ -231,7 +231,10 @@
 }
 
 .perm-card-everywhere input {
-    margin: 0;
+    flex: none;
+    inline-size: 13px;
+    block-size: 13px;
+    margin: calc((1lh - 13px) / 2) 0 0;
     accent-color: var(--accent-solid);
 }
 

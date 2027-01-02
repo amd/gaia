@@ -120,6 +120,11 @@
             "title": "Reasoning Effort",
             "type": "boolean"
           },
+          "reply_style": {
+            "default": false,
+            "title": "Reply Style",
+            "type": "boolean"
+          },
           "sampling": {
             "default": false,
             "title": "Sampling",
@@ -928,6 +933,22 @@
             ],
             "description": "Model-specific effort such as low or high. Omit or send null to use the launch setting.",
             "title": "Reasoning Effort"
+          },
+          "reply_style": {
+            "anyOf": [
+              {
+                "enum": [
+                  "text",
+                  "voice"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "'voice' for a spoken turn: the answer opens with a <spoken> summary to read aloud, and a short status line comes before each tool call. It applies to this turn only. Send it only when `capabilities.reply_style` is true.",
+            "title": "Reply Style"
           },
           "run_id": {
             "description": "Unique run identifier. Use a UUID for compatibility with older clients.",

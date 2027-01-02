@@ -1,0 +1,14 @@
+{
+    "total": 14,
+    "files": {
+        "components/ConnectorsSection.tsx": 2,
+        "components/ExperimentalBackendsSwitch.tsx": 1,
+        "components/MessageBubble.tsx": 1,
+        "components/settings/AddCloudProvider.tsx": 1,
+        "components/settings/AddCustomModel.tsx": 1,
+        "components/settings/AdvancedSettings.tsx": 2,
+        "components/settings/LocalModelsSections.tsx": 2,
+        "components/settings/ModelServerPanel.tsx": 1,
+        "components/settings/ModelSettings.tsx": 3
+    }
+}

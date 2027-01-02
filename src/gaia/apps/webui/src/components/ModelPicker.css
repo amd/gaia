@@ -250,7 +250,7 @@
 
 .model-status-head {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: 8px;
     font-weight: var(--fw-text);
 }
@@ -260,6 +260,7 @@
     height: 8px;
     border-radius: 50%;
     flex-shrink: 0;
+    margin-block-start: calc((1lh - 8px) / 2);
     background: var(--text-muted);
 }
 

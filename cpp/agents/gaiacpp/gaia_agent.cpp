@@ -4676,6 +4676,10 @@ std::string GaiaAgent::turnContext() const {
     return context;
 }
 
+std::string GaiaAgent::turnOnlyContext() const {
+    return voiceTurn_ ? voiceTurnNote() : std::string();
+}
+
 std::string GaiaAgent::shellFolderNow() const {
     return (options_.shell ? *options_.shell : BashTools::defaultSession()).cwd();
 }

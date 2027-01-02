@@ -441,7 +441,8 @@
     cursor: pointer;
 }
 
-.render-needs-input__option:hover:not(:disabled) {
+/* Voice mode turns the hover look off under a pointer that hasn't moved. */
+.render-needs-input__option:hover:not(:disabled):where(:not(.is-still *)) {
     background: var(--accent-blue-dim);
 }
 
@@ -461,6 +462,7 @@
     border-radius: 6px;
     padding: 5px 8px;
     font-size: 12px;
+    text-overflow: ellipsis;
 }
 
 .render-needs-input__free-text-submit {
@@ -787,5 +789,30 @@
     }
     .render-needs-input__option:active:not(:disabled) {
         transform: translateY(1px);
+    }
+}
+
+/* On the voice screen the answer row is pinned and what is above it scrolls, fading where cut. */
+.render-needs-input--pinned {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+}
+.render-needs-input__scroll {
+    min-height: 0;
+    overflow-y: auto;
+}
+.render-needs-input__foot {
+    flex-shrink: 0;
+}
+/* The field's built-in width would push a narrow voice screen sideways; it grows from none. */
+.render-needs-input--pinned .render-needs-input__free-text-input {
+    width: 0;
+}
+/* The app's cut-text fade, on whichever edge has more behind it. */
+@supports (animation-timeline: scroll()) {
+    .render-needs-input__scroll {
+        animation: fade-cut-edges both;
+        animation-timeline: scroll(self);
     }
 }

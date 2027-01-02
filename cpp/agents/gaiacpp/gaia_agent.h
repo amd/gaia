@@ -278,6 +278,11 @@ public:
     }
     const std::string& appSurface() const { return appSurface_; }
 
+    /// Whether the next turn is spoken (voice mode): its requests then ask for a <spoken> lead
+    /// and a status line before each tool call. Set before every turn, so a voice turn never carries
+    /// into a typed one.
+    void setVoiceTurn(bool voice) { voiceTurn_ = voice; }
+
     /// What the approval card for a shell command must say besides the command: that GAIA can't
     /// check where it reads or writes, and why. "" when the command was checked.
     std::string shellApprovalNote(const std::string& command) const;
@@ -458,6 +463,8 @@ protected:
     void onToolCallRecorded(const ToolCallRecord& call) override;
     /// The current time, sent with the turn's message so the system prompt holds only the date.
     std::string turnContext() const override;
+    /// The voice note: a typed turn after this one must not see it.
+    std::string turnOnlyContext() const override;
     void onHistoryTrimmed(std::vector<Message>& messages, size_t turnStart) const override;
     void prepareTurnMessages(std::vector<Message>& userMessages) override;
     void onTurnEnd() override;
@@ -1008,6 +1015,7 @@ private:
     bool useAppGuidance() const { return appSurface_ == "agent_ui" || appSurface_ == "tui"; }
     std::string turnVisionModel_;        // see setVisionReader
     std::string turnVisionUnavailable_;
+    std::atomic<bool> voiceTurn_{false};  // see setVoiceTurn
     // Why MCP servers the user set up have no tools, and the copy the user was last shown.
     std::string mcpNotice_;
     std::string mcpNoticeKey_;  // the Agent UI's translation of mcpNotice_, and its fill-ins

@@ -20,6 +20,7 @@ import { SettingsDialog } from './components/settings/SettingsDialog';
 import { buildPersonalizePrompt, PERSONALIZE_EVENT, type PersonalizeRequest } from './utils/connectorPersonalize';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ConnectionBanner } from './components/ConnectionBanner';
+import { Presence, Swap } from './components/motion';
 import { UpdateIndicator } from './components/UpdateIndicator';
 import { DownloadChip } from './components/setup/DownloadChip';
 import { NotificationCenter } from './components/NotificationCenter';
@@ -1292,6 +1293,8 @@ function App() {
             clearAttachmentsRequest={newChatAttachmentsReset} agentMissing={flagshipMissing} agentRefused={heldForAgent}
             tourRequest={tourRequested ? consumeTourRequest : undefined} />
     );
+    // A page switch cross-fades; switching between chats (or to New chat) is the same page and keeps its own transition.
+    const mainPage = showMemoryDashboard ? 'memory' : showUsageDashboard ? 'usage' : 'chat';
 
     return (
         <div className="app">
@@ -1317,16 +1320,21 @@ function App() {
 
             <div className="main-content">
                 {/* The setup check can wait a minute on a hung model server; the chat shows meanwhile, so the warning must too. */}
-                {(setup.state === 'ready' || setup.state === 'checking' || (setup.state === 'serverDown' && serverHung)) && <ConnectionBanner onRetry={checkSystemStatus} backendSlow={backendSlow} backendError={backendError} />}
-                {setup.state === 'serverDown' && !serverHung && (
+                <Presence show={setup.state === 'ready' || setup.state === 'checking' || (setup.state === 'serverDown' && serverHung)}>
+                    <ConnectionBanner onRetry={checkSystemStatus} backendSlow={backendSlow} backendError={backendError} />
+                </Presence>
+                <Presence show={setup.state === 'serverDown' && !serverHung} kind="height">
+                    {setup.state === 'serverDown' ? (
                     <div className="app-notice is-warning" role="status">
                         <span>{t(setup.modelListUnread ? 'setup.modelListUnread.notice' : 'setup.serverDown.notice')}</span>
                         <button type="button" className="link-btn" onClick={() => void checkSetup(true)}>{t('setup.unknown.retry')}</button>
                         {/* Setup can't fix a list the server sends in the wrong shape. */}
                         {!setup.modelListUnread && <button type="button" className="link-btn" onClick={() => runSetupAgain(true)}>{t('setup.serverDown.setup')}</button>}
                     </div>
-                )}
-                {setup.state === 'unknown' && (setup.upgradeFailed ? (
+                    ) : null}
+                </Presence>
+                <Presence show={setup.state === 'unknown'} kind="height">
+                {setup.state !== 'unknown' ? null : setup.upgradeFailed ? (
                     <>
                         <div className="app-notice is-warning" role="status">
                             {serverInUse(setup.error) ? (
@@ -1347,17 +1355,21 @@ function App() {
                         <span>{t('setup.unknown.failed', { error: setup.error })}</span>
                         <button type="button" className="link-btn" onClick={() => void checkSetup()}>{t('setup.unknown.retry')}</button>
                     </div>
-                ))}
+                )}
+                </Presence>
                 {/* Model downloads, here when the sidebar that usually shows them is closed or collapsed. */}
                 {(!sidebarOpen || sidebarCollapsed) && <DownloadChip placement="main" />}
-                {flagshipMissing && <FlagshipAgentNotice onInstalled={loadAgents} noBuild={noAgentBuild} />}
+                <Presence show={flagshipMissing} kind="height">
+                    <FlagshipAgentNotice onInstalled={loadAgents} noBuild={noAgentBuild} />
+                </Presence>
                 <HarnessNotice ready={setup.state === 'ready'} />
                 <WhatsNew ready={setup.state === 'ready'} />
                 {/* A restore that worked is passing news: a toast, so the page doesn't shift twice. */}
                 {restoreNotice?.ok && (
                     <div className="toast app-restore-toast" role="status">{t('model.restore.done')}</div>
                 )}
-                {retiredMove && (
+                <Presence show={!!retiredMove} kind="height">
+                {retiredMove ? (
                     <div className="app-notice" role="status">
                         <span>{t('model.retired.moved', { from: isolate(retiredMove.from, 'ltr'), to: isolate(retiredMove.to, 'ltr') })}</span>
                         <button type="button" className="link-btn" onClick={() => { dismissRetiredMove(); openSettings('model'); }}>
@@ -1367,8 +1379,10 @@ function App() {
                             <X size={14} />
                         </button>
                     </div>
-                )}
-                {restoreNotice && !restoreNotice.ok && (
+                ) : null}
+                </Presence>
+                <Presence show={!!restoreNotice && !restoreNotice.ok} kind="height">
+                {restoreNotice && !restoreNotice.ok ? (
                     <div className="app-notice is-warning is-dismissible" role="status">
                         <div className="app-notice-body">
                             <span>{restoreNotice.lost ? lostModelText(t, restoreNotice.lost) : restoreFailedText(t, restoreNotice)}</span>
@@ -1386,9 +1400,13 @@ function App() {
                             <X size={14} />
                         </button>
                     </div>
-                )}
-                {storageFull && <div className="app-notice" role="alert">{t('newChat.unsavedStorage')}</div>}
-                {browserDraft && waitingForPage && browserDraft !== currentSessionId && !createError && (
+                ) : null}
+                </Presence>
+                <Presence show={storageFull} kind="height">
+                {storageFull ? <div className="app-notice" role="alert">{t('newChat.unsavedStorage')}</div> : null}
+                </Presence>
+                <Presence show={!!browserDraft && !!waitingForPage && browserDraft !== currentSessionId && !createError} kind="height">
+                {browserDraft && waitingForPage && browserDraft !== currentSessionId && !createError ? (
                     <div className="app-notice page-return" role="status">
                         <AppWindow size={18} aria-hidden="true" />
                         <span>{t('newChat.browserWaiting')}</span>
@@ -1400,13 +1418,14 @@ function App() {
                             <X size={16} aria-hidden="true" />
                         </button>
                     </div>
-                )}
+                ) : null}
+                </Presence>
                 {/* Leaving the crashed area, or New chat again, clears the crash. */}
                 <ErrorBoundary
                     resetKey={showMemoryDashboard ? 'memory' : showUsageDashboard ? 'usage' : (currentSessionId ?? `new-${newChatFocus}`)}
                     area="main"
                 >
-                    {main}
+                    <Swap keyed={mainPage} className="main-swap">{main}</Swap>
                 </ErrorBoundary>
             </div>
             {paneApi && <BrowserPane api={paneApi} />}
@@ -1415,11 +1434,9 @@ function App() {
             {showSchedules && <Suspense fallback={null}><ScheduleManager /></Suspense>}
             {showDocLibrary && <Suspense fallback={null}><DocumentLibrary /></Suspense>}
             {showFileBrowser && <Suspense fallback={null}><FileBrowser onStartChat={(prompt, ids) => startChat(prompt, undefined, ids)} /></Suspense>}
-            {showNotificationPanel && (
-                <NotificationPopover>
-                    <NotificationCenter onClose={() => setShowNotificationPanel(false)} onOpenChat={openChatFromNotification} />
-                </NotificationPopover>
-            )}
+            <NotificationPopover show={showNotificationPanel}>
+                <NotificationCenter onClose={() => setShowNotificationPanel(false)} onOpenChat={openChatFromNotification} />
+            </NotificationPopover>
             {showMobileAccess && (
                 <Suspense fallback={null}>
                     <MobileAccessModal

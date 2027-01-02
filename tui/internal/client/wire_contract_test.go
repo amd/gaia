@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -23,7 +24,8 @@ type stdioWireFixture struct {
 			Fields    []string `json:"fields"`
 			SentByTUI bool     `json:"sent_by_tui"`
 		} `json:"control_verbs"`
-		Decisions      []string `json:"decisions"`
+		Decisions      []string                   `json:"decisions"`
+		QueryFields    map[string]json.RawMessage `json:"query_fields"`
 		QuerySentinels struct {
 			ClearConversation struct {
 				Query     string `json:"query"`
@@ -88,6 +90,13 @@ func TestStdioEnvelopeKeysMatchTheSharedFixture(t *testing.T) {
 	}
 	if queryKey != f.Stdin.QueryKey {
 		t.Errorf("queryKey = %q, fixture says %q", queryKey, f.Stdin.QueryKey)
+	}
+	var styles []string
+	if err := json.Unmarshal(f.Stdin.QueryFields[replyStyleField], &styles); err != nil {
+		t.Fatalf("the fixture's query_fields has no list named %q: %v", replyStyleField, err)
+	}
+	if !slices.Contains(styles, ReplyStyleVoice) {
+		t.Errorf("the fixture's %s values %v leave out %q", replyStyleField, styles, ReplyStyleVoice)
 	}
 }
 

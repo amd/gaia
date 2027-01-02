@@ -66,7 +66,7 @@ import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { AutomationNote } from './AutomationNote';
 import { dropAnswerDrafts } from '../utils/answerDrafts';
 import { DISK_FULL, diskFullRef } from '../utils/diskFull.core';
-import { describeFailedTurn, failedTurnDetails, providerFailureText, serverMessageText } from '../utils/failedTurn';
+import { describeFailedTurn, failedTurnDetails, providerFailureText, serverMessageText, VOICE_UNAVAILABLE } from '../utils/failedTurn';
 import { localizeServerDownReply } from '../utils/serverDownReply';
 import { localizeReplyCut, splitReplyCut } from '../utils/replyCut.core';
 import { splitUploadedImages } from '../utils/messageImages';
@@ -79,6 +79,8 @@ import { WIN_PATH_ONLY_RE, findFilePaths } from '../utils/windowsPaths';
 import { isolateFilenames } from './render/filenameDirection';
 import { cleanToolCallContent } from '../utils/toolCallContent';
 export { cleanToolCallContent, escapeBareNumberLines } from '../utils/toolCallContent';
+import { leadLine, untagged } from '../voice/spoken';
+import { dominantDirection } from '../voice/direction';
 import './MessageBubble.css';
 import { visibleName, markStrayDirection } from './CalendarApproval';
 import { pageLabel } from './settings/settingsGroups';
@@ -335,12 +337,18 @@ function formatCutOffTools(
 export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActive, cards, onDelete, onResend, extraActions, onTryAgain, onContinue, onRegenerate, onEditStart, editing = false, editDraft = null, onEditDraft, onEdit, onEditCancel, laterCount = 0, latest = false, canClearCustomModel = false, latencyMs, fixShownBelow = false, liveStatus, toolStatus, awaitingUser, turnStartedAt }: MessageBubbleProps) {
     const t = useT();
     useModelNames();
+    // The agent declined a voice turn (`failure` from the backend): nothing broke, so it is a notice.
+    const declined = message.role === 'assistant' && message.failed === true && message.failure === VOICE_UNAVAILABLE;
     const echo = useMemo(() => {
         if (message.role !== 'assistant' || !agentSteps) return { steps: agentSteps, echoed: false, endedBy: null };
         const steps = dropAnswerDrafts(agentSteps, message.content);
-        return isStreaming ? { steps, echoed: false, endedBy: null } : dropErrorsEchoedInAnswer(steps, message.content);
-    }, [agentSteps, message.content, message.role, isStreaming]);
-    const isError = message.role === 'assistant'
+        const shown = declined ? steps.filter((s) => s.type !== 'error') : steps;
+        return isStreaming ? { steps: shown, echoed: false, endedBy: null } : dropErrorsEchoedInAnswer(shown, message.content);
+    }, [agentSteps, message.content, message.role, isStreaming, declined]);
+    const declinedReason = declined && !message.content.trim()
+        ? agentSteps?.find((s) => s.type === 'error' && s.detail?.trim())?.detail ?? null
+        : null;
+    const isError = message.role === 'assistant' && !declined
         && (echo.echoed || message.failed === true || message.stalled === true || isErrorContent(message.content));
     const place = useInferencePlace();
     const showServerLog = useLogsStore((s) => s.show);
@@ -415,12 +423,18 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
     // Stopped before its answer: what it had written to the user is in its notes, so Copy takes those.
     const stoppedNotes = useMemo(
         () => (stopState && !hasAnswerText && !isStreaming
-            ? (echo.steps ?? []).filter((s) => s.type === 'commentary').map((s) => s.detail?.trim() ?? '').filter(Boolean).join('\n\n')
+            ? (echo.steps ?? []).filter((s) => s.type === 'commentary').map((s) => untagged(s.detail?.trim() ?? '')).filter(Boolean).join('\n\n')
             : ''),
         [stopState, hasAnswerText, isStreaming, echo.steps],
     );
     const summaryFiles = message.turnSummary?.files;
     const writtenFiles = useMemo(() => summaryFiles?.map((f) => f.path) ?? [], [summaryFiles]);
+    // A voice turn's answer opens with its spoken summary: shown as a lead line, never as tags.
+    const { lead, body } = useMemo(
+        () => (message.role === 'assistant' ? leadLine(cleanedContent) : { lead: '', body: cleanedContent }),
+        [cleanedContent, message.role],
+    );
+    const readText = lead ? `${lead}\n\n${body}`.trim() : body;
     const readAloudId = `${message.session_id}:${message.id}`;
     const [copyState, copy] = useCopyFeedback();
     const collapsibleUser = message.role === 'user' && isLongUserMessage(message.content);
@@ -441,8 +455,8 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
     }, [userExpanded]);
 
     const handleCopy = useCallback(() => {
-        copy(message.role === 'assistant' ? plainAnswerText(hasAnswerText ? cleanedContent : stoppedNotes) : message.content);
-    }, [copy, cleanedContent, hasAnswerText, stoppedNotes, message.content, message.role]);
+        copy(message.role === 'assistant' ? plainAnswerText(hasAnswerText ? readText : stoppedNotes) : message.content);
+    }, [copy, readText, hasAnswerText, stoppedNotes, message.content, message.role]);
 
     const handleDelete = useCallback(() => onDelete?.(message.id), [message.id, onDelete]);
 
@@ -552,7 +566,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                             )}
                             {extraActions}
                             {message.role === 'assistant' && !isError && hasAnswerText && (
-                                <ReadAloudButton messageId={readAloudId} content={cleanedContent} />
+                                <ReadAloudButton messageId={readAloudId} content={readText} />
                             )}
                             {(hasAnswerText || stoppedNotes) && (
                                 <button
@@ -667,8 +681,12 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                             </details>
                         </>
                     ) : !(stopState && cleanedContent.trim() === SERVER_CANCELLED_TEXT) && (
-                        <RenderedContent content={serverDownContent !== cleanedContent ? serverDownContent : failedTurn ? serverMessageText(t, cleanedContent) : cleanedContent} sessionId={message.session_id} showCursor={isStreaming && !!cleanedContent && !agentStepsActive} isStreaming={isStreaming} writtenFiles={writtenFiles} skills={userSkills} keepIndent={message.role === 'user'} />
+                        <>
+                            {lead && <p className="msg-spoken-lead" dir={dominantDirection(lead)}>{lead}</p>}
+                            <RenderedContent content={serverDownContent !== cleanedContent ? serverDownContent : failedTurn ? serverMessageText(t, body) : body} sessionId={message.session_id} showCursor={isStreaming && !!(lead || body) && !agentStepsActive} isStreaming={isStreaming} writtenFiles={writtenFiles} skills={userSkills} keepIndent={message.role === 'user'} />
+                        </>
                     )}
+                    {declinedReason && <p className="msg-voice-refusal">{serverMessageText(t, declinedReason)}</p>}
                     {!isStreaming && (message.cards ?? cards)?.map((card, i) => card.render === CONNECT_ACCOUNT_RENDER && (
                         <RenderCard key={i} render={card.render} data={card.data} />
                     ))}
@@ -768,7 +786,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                             <ScrollText size={12} aria-hidden="true" />
                             {t('logs.agentLog')}
                         </button>
-                    ) : !refusal && (isError || (message.role === 'assistant' && isModelFailure(message.content))) && message.failure !== DISK_FULL && !diskFullRef(message.content) && !isStreaming && failedTurn?.kind !== 'memoryDamaged' && (message.turnSummary?.model?.remote ?? place?.remote) === false && (
+                    ) : !refusal && (isError || (!declined && message.role === 'assistant' && isModelFailure(message.content))) && message.failure !== DISK_FULL && !diskFullRef(message.content) && !isStreaming && failedTurn?.kind !== 'memoryDamaged' && (message.turnSummary?.model?.remote ?? place?.remote) === false && (
                         /* A local model failed: what Lemonade and its backend wrote says why. Older turns fall back to the picked model. */
                         <button type="button" className="msg-try-again" onClick={() => showServerLog('model_server')}>
                             <ScrollText size={12} aria-hidden="true" />

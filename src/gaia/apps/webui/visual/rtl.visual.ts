@@ -135,6 +135,15 @@ for (const [locale, width] of [['en', 1366], ['ar', 1024], ['en', 390]] as const
         await expect(notice).toBeVisible();
         await expect(box).toBeFocused();
         await expect(box).toHaveValue(draft);
+        if (width === 1366) {
+            // Centered and narrower than the chat column, with the card's own entrance off (Presence supplies the one).
+            const card = await notice.boundingBox();
+            const column = await page.locator('.main-content').boundingBox();
+            expect(card!.width).toBeLessThan(column!.width - 40);
+            expect(Math.abs(card!.x + card!.width / 2 - (column!.x + column!.width / 2))).toBeLessThanOrEqual(2);
+            expect(await notice.evaluate((el) => getComputedStyle(el).animationName)).toBe('none');
+            await shot(page, 'page-return-desktop');
+        }
         await expect(notice.locator('.link-btn')).toBeInViewport({ ratio: 1 });
         await expect(notice.locator('.app-notice-close')).toBeInViewport({ ratio: 1 });
         if (width < 500) await page.locator('.sidebar-toggle').click({ trial: true });
@@ -7384,6 +7393,27 @@ for (const locale of ['ar', 'en']) {
     }
 }
 
+test('Revoke all offers Undo in its chat, in view and clickable (en, dark)', async ({ page }) => {
+    await open(page, '', 'en', async (p) => {
+        await withSettingsPanes(p);
+        await p.route(`**/api/chat/permissions/${ANSWER_SESSION}/grants`, (route) =>
+            route.fulfill({ json: { session_id: ANSWER_SESSION, mode: 'full_access', grants: [] } }));
+    }, 'dark');
+    await page.getByRole('button', { name: /Settings/ }).first().click();
+    await openSection(page.getByRole('dialog'), 'permissions');
+    await page.locator('.permission-chat').first().getByRole('button', { name: 'Revoke all in this chat' }).click();
+    const bar = page.locator('.permission-chat').first().locator('.undo-bar');
+    await expect(bar).toContainText('Removed all of them');
+    const box = await bar.boundingBox();
+    expect(box && box.y >= 0 && box.y + box.height <= page.viewportSize()!.height).toBe(true);
+    const onTop = await bar.locator('.undo-bar-btn').evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    });
+    expect(onTop).toBe(true);
+    await shot(page, 'revoke-all-undo-en-dark');
+});
+
 // Settings › Advanced: one GPU row per card, memory only beside the one it was read for.
 for (const locale of ['ar', 'en']) {
     test(`settings advanced lists every GPU (${locale})`, async ({ page }) => {
@@ -10410,7 +10440,7 @@ for (const locale of ['ar', 'en']) {
         // Every notice the overlay margin covers, not only the first: a
         // setup-error notice can precede the flagship one in the DOM, and
         // each of them must keep its action clear.
-        const notice = page.locator('.main-content > .app-notice');
+        const notice = page.locator('.main-content > .app-notice, .main-content > .presence .app-notice');
         await expect(notice.first().getByRole('button')).toBeVisible();
         // The marker lands with the app's first module; measure only once it
         // is on the root, so the overlay margin above is in effect.
@@ -10849,7 +10879,9 @@ function streamThenWait(events: unknown[]): void {
         const encoder = new TextEncoder();
         const body = new ReadableStream<Uint8Array>({
             start(controller) {
-                for (const event of events) controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
+                const push = (event: unknown) => controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
+                events.forEach(push);
+                (window as unknown as { pushEvent: typeof push }).pushEvent = push;
             },
         });
         return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
@@ -10971,6 +11003,388 @@ const PYTHON_PROMPT = [{
     type: 'permission_request', tool: 'run_python', tool_label: 'running python', confirm_id: 'c-rtl',
     args: { code: 'p = r"C:\\Users\\you\\notes.txt"\nt = open(p, encoding="utf-8").read()\nprint(len(t))' },
 }];
+
+for (const locale of ['en', 'ar']) {
+    test(`voice mode keeps its state word 12px clear of the permission card at 1280x800 (${locale})`, async ({ page }) => {
+        await page.setViewportSize({ width: 1280, height: 800 });
+        await page.addInitScript(streamThenWait, PYTHON_PROMPT);
+        await page.addInitScript(() => {
+            // A silent microphone: the test never needs a real device.
+            navigator.mediaDevices.getUserMedia = async () => {
+                const ctx = new AudioContext();
+                return ctx.createMediaStreamDestination().stream;
+            };
+        });
+        await page.routeWebSocket(/\/api\/voice\/session/, (ws) => {
+            ws.onMessage((raw) => {
+                if (typeof raw !== 'string' || JSON.parse(raw).type !== 'start') return;
+                ws.send(JSON.stringify({ type: 'ready', speech: true }));
+                ws.send(JSON.stringify({ type: 'final', text: 'count the characters in my notes' }));
+            });
+        });
+        await open(page, `#${ANSWER_SESSION}`, locale, undefined, 'dark');
+        await page.getByRole('button', { name: locale === 'ar' ? 'وضع الصوت' : 'Voice mode' }).click();
+        const card = page.locator('.voice-screen .perm-card');
+        await expect(card).toBeVisible();
+        const state = page.locator('.voice-screen .vs-state');
+        await expect(state).toHaveText(locale === 'ar' ? 'بانتظارك' : 'Waiting for you');
+        const [a, b] = await Promise.all([state.boundingBox(), card.boundingBox()]);
+        const gap = b!.y - (a!.y + a!.height);
+        expect(gap, `state ${JSON.stringify(a)} is ${gap}px above card ${JSON.stringify(b)}`).toBeGreaterThanOrEqual(12);
+        await shot(page, `voice-permission-${locale}`);
+    });
+}
+
+const VOICE_QUESTION = {
+    en: {
+        question: 'I found several lists that could be the one you mean. Before I change anything, which of these should I use for this weekend, keeping in mind that I will only edit that one and leave the others as they are?',
+        options: ['The garden planting list for spring', 'The weekend shopping list', 'The packing list for the camping trip', 'The list of repairs around the house'],
+    },
+    ar: {
+        question: 'وجدت عدة قوائم قد تكون هي المقصودة. قبل أن أغيّر أي شيء، أي قائمة منها أستخدم لعطلة نهاية هذا الأسبوع، علمًا بأنني سأعدّل تلك القائمة وحدها وأترك البقية كما هي؟',
+        options: ['قائمة زراعة الحديقة لفصل الربيع', 'قائمة تسوّق نهاية الأسبوع', 'قائمة أمتعة رحلة التخييم', 'قائمة الإصلاحات في المنزل'],
+    },
+};
+const questionStream = (locale: 'en' | 'ar', timeoutSeconds = 300) => [{
+    type: 'needs_input', request_id: 'q-voice', question: VOICE_QUESTION[locale].question,
+    options: VOICE_QUESTION[locale].options.map((label, i) => ({ value: `list-${i}`, label, description: '' })),
+    allow_free_text: true, sensitive: false, timeout_seconds: timeoutSeconds,
+}];
+
+/** Voice mode with a silent microphone, hearing one request that GAIA answers with a question. */
+async function openVoiceQuestion(page: Page, locale: 'en' | 'ar', events: unknown[], besideDocument = false) {
+    await page.addInitScript(streamThenWait, events);
+    await page.addInitScript(() => {
+        navigator.mediaDevices.getUserMedia = async () => new AudioContext().createMediaStreamDestination().stream;
+    });
+    await page.routeWebSocket(/\/api\/voice\/session/, (ws) => {
+        ws.onMessage((raw) => {
+            if (typeof raw !== 'string' || JSON.parse(raw).type !== 'start') return;
+            ws.send(JSON.stringify({ type: 'ready', speech: true }));
+            ws.send(JSON.stringify({ type: 'final', text: locale === 'ar' ? 'حدّث قائمتي' : 'Update my list for the weekend' }));
+        });
+    });
+    await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+        if (besideDocument) await withDocument(p);
+        await p.route('**/api/chat/user-input', (route) => route.fulfill({ json: { status: 'ok', request_id: 'q-voice' } }));
+    }, 'dark');
+    if (besideDocument) await page.locator('.doc-card').click();
+    await page.getByRole('button', { name: locale === 'ar' ? 'وضع الصوت' : 'Voice mode' }).click();
+}
+
+for (const [locale, width, height] of [['en', 1280, 800], ['ar', 1280, 800], ['en', 390, 844]] as const) {
+    test(`voice mode shows a question between its state word and Stop (${locale}, ${width}x${height})`, async ({ page }) => {
+        await page.setViewportSize({ width, height });
+        await openVoiceQuestion(page, locale, questionStream(locale));
+        const card = page.locator('.voice-screen .render-needs-input');
+        await expect(card).toBeVisible();
+        await expect(page.locator('.render-needs-input')).toHaveCount(1);
+        const [state, prompt, stop] = await Promise.all(['.vs-state', '.vs-prompt', '.vs-big']
+            .map((selector) => page.locator(`.voice-screen ${selector}`).boundingBox()));
+        expect(prompt!.y - (state!.y + state!.height)).toBeGreaterThanOrEqual(12);
+        expect(stop!.y - (prompt!.y + prompt!.height)).toBeGreaterThanOrEqual(0);
+        await shot(page, `voice-question-${locale}-${width}`);
+    });
+}
+
+for (const [width, height] of [[390, 844], [1280, 600], [320, 568]] as const) {
+    test(`voice mode keeps Send in view under a long question (en, ${width}x${height})`, async ({ page }) => {
+        await page.setViewportSize({ width, height });
+        await openVoiceQuestion(page, 'en', questionStream('en'));
+        const card = page.locator('.voice-screen .render-needs-input');
+        const send = card.locator('.render-needs-input__free-text-submit');
+        await expect(send).toBeInViewport({ ratio: 1 });
+        await expect(card.locator('.render-needs-input__foot')).toBeInViewport({ ratio: 1 });
+        // Only the scroll area may cut anything, and it fades where it does.
+        const cut = await page.locator('.voice-screen .vs-prompt').evaluate((prompt) => {
+            const scroll = prompt.querySelector('.render-needs-input__scroll')!;
+            return {
+                prompt: prompt.scrollHeight - prompt.clientHeight,
+                unfaded: scroll.scrollHeight > scroll.clientHeight + 1 && getComputedStyle(scroll).maskImage === 'none',
+            };
+        });
+        expect(cut.prompt).toBeLessThanOrEqual(1);
+        expect(cut.unfaded).toBe(false);
+        await shot(page, `voice-question-pinned-${width}x${height}`);
+    });
+}
+
+/** Voice mode in a turn, with events for the test to send as it goes. */
+async function openVoicePermission(page: Page, locale: 'en' | 'ar', events: unknown[]) {
+    await openVoiceQuestion(page, locale, events);
+    await page.route('**/api/chat/confirm-tool', (route) => route.fulfill({ json: { status: 'ok' } }));
+    await page.waitForFunction(() => 'pushEvent' in window);
+    return (event: unknown) => page.evaluate((sent) => (window as unknown as { pushEvent: (e: unknown) => void }).pushEvent(sent), event);
+}
+const permissionEvent = (id: string) => ({ ...PYTHON_PROMPT[0], confirm_id: id });
+
+for (const touch of [false, true]) {
+    test.describe(`voice mode, a permission over a question, by ${touch ? 'touch' : 'mouse'}`, () => {
+        test.use({ hasTouch: touch });
+        for (const locale of ['en', 'ar'] as const) {
+            for (const [width, height] of [[400, 250], [533, 270], [900, 300]] as const) {
+                test(`shows the permission alone, and the question after it (${locale}, ${width}x${height})`, async ({ page }) => {
+                    await page.setViewportSize({ width, height });
+                    const push = await openVoicePermission(page, locale, questionStream(locale));
+                    const card = page.locator('.voice-screen .render-needs-input');
+                    const field = card.locator('.render-needs-input__free-text-input');
+                    await field.fill('the shed list');
+                    const perm = page.locator('.voice-screen .perm-card');
+                    for (const [id, choice] of [['c-allow', 'first'], ['c-deny', 'last']] as const) {
+                        await push(permissionEvent(id));
+                        await expect(perm).toBeVisible();
+                        await expect(card).toBeHidden();
+                        const button = choice === 'first' ? perm.locator('.perm-btn.is-primary') : perm.locator('.perm-btn').last();
+                        await (touch ? button.tap() : button.click());
+                        await expect(perm).toHaveCount(0);
+                        await expect(card).toBeVisible();
+                        await expect(field).toHaveValue('the shed list');
+                    }
+                });
+            }
+        }
+    });
+}
+
+for (const [width, height] of [[1280, 600], [390, 844], [320, 568]] as const) {
+    test(`voice mode never moves a permission card for the question behind it (en, ${width}x${height})`, async ({ page }) => {
+        await page.setViewportSize({ width, height });
+        const push = await openVoicePermission(page, 'en', []);
+        const perm = page.locator('.voice-screen .perm-card');
+        await push(permissionEvent('c1'));
+        await expect(perm).toBeVisible();
+        const boxes = async () => {
+            await page.waitForTimeout(500);
+            return Promise.all([perm, ...await perm.locator('.perm-btn').all()].map((el) => el.boundingBox()));
+        };
+        const alone = await boxes();
+        await push(questionStream('en', 8)[0]);
+        const line = page.locator('.voice-screen .vs-after-line');
+        await expect(line).toContainText('GAIA has a question after this');
+        await expect(line).toBeVisible();
+        expect(await boxes()).toEqual(alone);
+        await shot(page, `voice-permission-waiting-${width}x${height}`);
+        // The fixture's clock stands still; move it past the deadline for the wait to count as run out.
+        await page.clock.setFixedTime(await page.evaluate(() => Date.now() + 8_000));
+        await expect(line).toHaveText('', { timeout: 15_000 });
+        expect(await boxes()).toEqual(alone);
+        await perm.locator('.perm-btn.is-primary').click();
+        await expect(page.locator('.voice-screen .render-needs-input__expired-note')).toBeVisible();
+        await page.waitForTimeout(500);
+        await shot(page, `voice-permission-timed-out-${width}x${height}`);
+    });
+}
+
+for (const [width, height] of [[1280, 600], [390, 844]] as const) {
+    test(`voice mode returns a question with its text and time left (en, ${width}x${height})`, async ({ page }) => {
+        await page.setViewportSize({ width, height });
+        const push = await openVoicePermission(page, 'en', questionStream('en'));
+        const card = page.locator('.voice-screen .render-needs-input');
+        await card.locator('.render-needs-input__free-text-input').fill('the shed list');
+        await push(permissionEvent('c1'));
+        await expect(card).toBeHidden();
+        await expect(page.locator('.voice-screen .vs-after-line')).toContainText('5 min left');
+        await page.waitForTimeout(600);
+        await shot(page, `voice-permission-over-question-${width}x${height}`);
+        await page.locator('.voice-screen .perm-btn.is-primary').click();
+        await expect(card).toBeVisible();
+        await expect(card).toContainText('5 min more');
+        await page.waitForTimeout(600);
+        await shot(page, `voice-question-returned-${width}x${height}`);
+    });
+}
+
+const boxOf = async (page: Page, selector: string) => (await page.locator(selector).boundingBox())!;
+
+for (const locale of ['en', 'ar'] as const) {
+    for (const open_ of ['nothing', 'permission', 'question'] as const) {
+        test(`voice mode beside a document fits its own width, ${open_} open (${locale}, 1280x800)`, async ({ page }) => {
+            await page.setViewportSize({ width: 1280, height: 800 });
+            await openVoiceQuestion(page, locale, open_ === 'nothing' ? [] : open_ === 'permission' ? PYTHON_PROMPT : questionStream(locale), true);
+            if (open_ !== 'nothing') await expect(page.locator(open_ === 'permission' ? '.voice-screen .perm-card' : '.voice-screen .render-needs-input')).toBeVisible();
+            await expect(page.locator('.document-pane.is-docked')).toBeVisible();
+            await expect(page.locator('.voice-screen.has-log')).toBeVisible();
+            await page.waitForTimeout(600);
+            const main = await boxOf(page, '.voice-screen .vs-main');
+            for (const button of await page.locator('.voice-screen .vs-acts button').all()) {
+                const box = (await button.boundingBox())!;
+                expect(box.x).toBeGreaterThanOrEqual(main.x);
+                expect(box.x + box.width).toBeLessThanOrEqual(main.x + main.width);
+            }
+            expect((await boxOf(page, '.voice-screen .vs-pill')).height).toBeLessThan(34);
+            const log = page.locator('.voice-screen .vs-log');
+            if (open_ === 'nothing') {
+                await expect(log).toBeVisible();
+                expect((await log.boundingBox())!.y).toBeGreaterThanOrEqual(main.y + main.height - 1);
+            } else {
+                await expect(log).toBeHidden();
+            }
+            const buttons = open_ === 'permission' ? '.voice-screen .perm-btn'
+                : open_ === 'question' ? '.voice-screen .render-needs-input__free-text-submit' : '.voice-screen .vs-big';
+            for (const button of await page.locator(buttons).all()) await expect(button).toBeInViewport({ ratio: 1 });
+            await shot(page, `voice-beside-document-${open_}-${locale}`);
+        });
+    }
+
+    test(`voice mode keeps the log beside the shape when it has the width (${locale}, 1280x800)`, async ({ page }) => {
+        await page.setViewportSize({ width: 1280, height: 800 });
+        await openVoiceQuestion(page, locale, []);
+        await expect(page.locator('.voice-screen.has-log')).toBeVisible();
+        await page.waitForTimeout(600);
+        const [main, log] = [await boxOf(page, '.voice-screen .vs-main'), await boxOf(page, '.voice-screen .vs-log')];
+        expect(log.y).toBe(main.y);
+        if (locale === 'ar') expect(log.x + log.width).toBeLessThanOrEqual(main.x + 1);
+        else expect(log.x).toBeGreaterThanOrEqual(main.x + main.width - 1);
+    });
+
+    test(`voice mode keeps Stop in view in a low window (${locale}, 900x300)`, async ({ page }) => {
+        await page.setViewportSize({ width: 900, height: 300 });
+        await openVoiceQuestion(page, locale, []);
+        await expect(page.locator('.voice-screen.has-log')).toBeVisible();
+        await page.waitForTimeout(600);
+        await expect(page.locator('.voice-screen .vs-big')).toBeInViewport({ ratio: 1 });
+    });
+}
+
+for (const [width, height] of [[1280, 600], [390, 844]] as const) {
+    test(`voice mode: a double click on Allow doesn't answer the question after it (en, ${width}x${height})`, async ({ page }) => {
+        await page.setViewportSize({ width, height });
+        const answers: string[] = [];
+        page.on('request', (request) => { if (request.url().includes('/api/chat/user-input')) answers.push(request.url()); });
+        const push = await openVoicePermission(page, 'en', questionStream('en'));
+        const field = page.locator('.voice-screen .render-needs-input__free-text-input');
+        await field.fill('the shed list');
+        await push(permissionEvent('c1'));
+        const allow = page.locator('.voice-screen .perm-btn.is-primary');
+        await expect(allow).toBeVisible();
+        await page.waitForTimeout(600);
+        const box = (await allow.boundingBox())!;
+        const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+        await page.mouse.click(x, y);
+        await expect(page.locator('.voice-screen .perm-card')).toHaveCount(0);
+        // The second click of the double click.
+        await page.waitForTimeout(100);
+        await page.mouse.down({ clickCount: 2 });
+        await page.mouse.up({ clickCount: 2 });
+        await page.waitForTimeout(600);
+        expect(answers).toEqual([]);
+        await expect(field).toHaveValue('the shed list');
+        // The choice under the still pointer shows no hover until the pointer moves.
+        const look = () => page.evaluate(([px, py]) => {
+            const under = document.elementFromPoint(px, py)!.closest('.render-needs-input__option');
+            const other = Array.from(document.querySelectorAll('.voice-screen .render-needs-input__option')).find((o) => o !== under)!;
+            return under && getComputedStyle(under).backgroundColor !== getComputedStyle(other).backgroundColor ? 'hover' : under ? 'plain' : 'no choice';
+        }, [x, y]);
+        expect(await look()).toBe('plain');
+        await page.mouse.move(x + 2, y);
+        await expect.poll(look).toBe('hover');
+        // The same spot answers once the hold is over, so a choice really was under the pointer.
+        await page.mouse.click(x + 2, y);
+        await expect.poll(() => answers.length).toBe(1);
+    });
+
+    for (const key of ['Enter', 'Space']) {
+        test(`voice mode: ${key} held on Allow past the hold doesn't answer the question (en, ${width}x${height})`, async ({ page }) => {
+            await page.setViewportSize({ width, height });
+            const answers: string[] = [];
+            page.on('request', (request) => { if (request.url().includes('/api/chat/user-input')) answers.push(request.url()); });
+            const push = await openVoicePermission(page, 'en', questionStream('en'));
+            const field = page.locator('.voice-screen .render-needs-input__free-text-input');
+            await field.fill('the shed list');
+            await push(permissionEvent('c1'));
+            const allow = page.locator('.voice-screen .perm-btn.is-primary');
+            await allow.focus();
+            const perm = page.locator('.voice-screen .perm-card');
+            await page.keyboard.down(key);
+            await page.waitForTimeout(700);
+            // Enter allows on the way down, Space on the way up.
+            if (key === 'Enter') await expect(perm).toHaveCount(0);
+            await page.keyboard.down(key);
+            await page.keyboard.up(key);
+            await expect(perm).toHaveCount(0);
+            await page.waitForTimeout(700);
+            expect(await page.evaluate(() => document.activeElement?.closest('.vs-held') ?? null)).toBeNull();
+            // A held key that reaches a choice all the same sends nothing.
+            const choice = page.locator('.voice-screen .render-needs-input__option').first();
+            await page.keyboard.down(key);
+            await choice.focus();
+            await page.keyboard.down(key);
+            await page.keyboard.up(key);
+            await page.waitForTimeout(300);
+            expect(answers).toEqual([]);
+            await expect(field).toHaveValue('the shed list');
+            await choice.press('Enter');
+            await expect.poll(() => answers.length).toBe(1);
+        });
+    }
+}
+
+test('voice mode leaves a timed-out question note whole above the message box (en, 390x844)', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openVoiceQuestion(page, 'en', questionStream('en', 3));
+    const held = page.locator('.voice-screen .render-needs-input');
+    await expect(held).toBeVisible();
+    await expect(held).toHaveCount(0, { timeout: 10_000 });
+    await page.keyboard.press('Escape');
+    const note = page.locator('.render-needs-input__expired-note');
+    await expect(note).toBeVisible();
+    await expect.poll(async () => {
+        const [box, composer] = await Promise.all([note.boundingBox(), page.locator('.input-area').boundingBox()]);
+        return box!.y + box!.height - composer!.y;
+    }).toBeLessThanOrEqual(0);
+});
+
+test('voice mode sends what was said during a turn once that turn ends (en)', async ({ page }) => {
+    const FIRST = 'Please read the garden list file in my documents folder.';
+    const HELD = 'What should I do first?';
+    const sent: string[] = [];
+    await page.exposeFunction('recordVoiceSend', (message: string) => { sent.push(message); });
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.addInitScript(() => {
+        navigator.mediaDevices.getUserMedia = async () => new AudioContext().createMediaStreamDestination().stream;
+        const w = window as unknown as { recordVoiceSend: (m: string) => Promise<void>; endVoiceTurn?: () => void };
+        const fetchApi = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+            const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+            if (!url.includes('/api/chat/send')) return fetchApi(input, init);
+            await w.recordVoiceSend(JSON.parse(String(init?.body)).message);
+            const enc = new TextEncoder();
+            const line = (event: object) => enc.encode(`data: ${JSON.stringify(event)}\n\n`);
+            return new Response(new ReadableStream({
+                start(controller) {
+                    controller.enqueue(line({ type: 'status', phase: 'working' }));
+                    w.endVoiceTurn = () => {
+                        const content = '<spoken>Here it is.</spoken> The garden list.';
+                        controller.enqueue(line({ type: 'answer', content }));
+                        controller.enqueue(line({ type: 'done', message_id: 901, content }));
+                        controller.close();
+                    };
+                },
+            }), { headers: { 'Content-Type': 'text/event-stream' } });
+        };
+    });
+    const voice: { ws?: { send: (m: string) => void } } = {};
+    await page.routeWebSocket(/\/api\/voice\/session/, (ws) => {
+        voice.ws = ws;
+        ws.onMessage((raw) => {
+            if (typeof raw !== 'string' || JSON.parse(raw).type !== 'start') return;
+            ws.send(JSON.stringify({ type: 'ready', speech: true }));
+            ws.send(JSON.stringify({ type: 'final', text: FIRST }));
+        });
+    });
+    await open(page, `#${ANSWER_SESSION}`, 'en', undefined, 'dark');
+    await page.getByRole('button', { name: 'Voice mode' }).click();
+    await expect.poll(() => sent).toEqual([FIRST]);
+    voice.ws!.send(JSON.stringify({ type: 'final', text: HELD }));
+    await expect(page.locator('.voice-screen')).toContainText(HELD);
+    await page.waitForTimeout(300);
+    expect(sent, 'nothing goes while GAIA is still working').toEqual([FIRST]);
+    await page.evaluate(() => (window as unknown as { endVoiceTurn: () => void }).endVoiceTurn());
+    await expect.poll(() => sent).toEqual([FIRST, HELD]);
+    await page.waitForTimeout(300);
+    expect(sent, 'sent once').toEqual([FIRST, HELD]);
+    await shot(page, 'voice-held-sent-en');
+});
 
 for (const locale of ['ar', 'en']) {
     test(`a permission prompt's code reads left to right (${locale})`, async ({ page }) => {

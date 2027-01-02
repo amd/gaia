@@ -740,6 +740,10 @@ protected:
     /// so the system prompt stays the same from turn to turn. Empty adds nothing.
     virtual std::string turnContext() const { return ""; }
 
+    /// Guidance for this turn alone, called once after turnContext() and sent at its end with
+    /// every request of the turn. It is never kept in the history. Empty adds nothing.
+    virtual std::string turnOnlyContext() const { return ""; }
+
     /// Restore any context omitted because it was in an earlier turn that
     /// no longer fits. Only the current turn's note should change.
     virtual void onHistoryTrimmed(std::vector<Message>& /*messages*/, size_t /*turnStart*/) const {}

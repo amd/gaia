@@ -99,6 +99,12 @@ describe("isBackendUrl", () => {
     expect(isBackendUrl("not a url", 5123)).toBe(false);
   });
 
+  test("the backend's websockets, such as the voice socket, carry the token too", () => {
+    expect(isBackendUrl("ws://127.0.0.1:5123/api/voice/session", 5123)).toBe(true);
+    expect(isBackendUrl("wss://127.0.0.1:5123/api/voice/session", 5123)).toBe(false);
+    expect(isBackendUrl("ws://evil.example:5123/api/voice/session", 5123)).toBe(false);
+  });
+
   test("nothing matches before a backend is spawned", () => {
     expect(isBackendUrl("http://127.0.0.1:4200/api/x", null)).toBe(false);
   });

@@ -357,6 +357,7 @@ use 1–128 characters from `A–Z a–z 0–9 _ . : -`. A UUID works for either
 | `max_steps` | Positive integer limiting agent steps. |
 | `can_answer_questions` | Set to `true` only when the client will handle interactive events. A session is required. |
 | `reasoning` | Request separate reasoning deltas. |
+| `reply_style` | `text` (the default) or `voice`, for this turn only. Requires `capabilities.reply_style: true`. A `voice` answer opens with `<spoken>…</spoken>`, one or two sentences to read aloud, and a short status line comes before each tool call. Remove the tags before showing the answer. Any other value returns 422. |
 | `documents` | Absolute paths of the current attachments. Send the complete set each turn and an empty list after removing them. |
 | `working_directory` | An existing absolute directory for relative paths. Read access is configured separately. |
 | `allowed_paths` | The chat's file access scope, using absolute paths. |

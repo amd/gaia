@@ -11,7 +11,7 @@ import { ChatAgentRecovery } from './ChatAgentRecovery';
 import type { Comparison } from '../hooks/useAnswerComparison';
 import type { Message } from '../types';
 import { DISK_FULL } from '../utils/diskFull.core';
-import { PROVIDER_FAILURES, retryWontHelp } from '../utils/failedTurn';
+import { PROVIDER_FAILURES, retryWontHelp, VOICE_UNAVAILABLE } from '../utils/failedTurn';
 
 export interface TranscriptRowProps {
     message: Message;
@@ -50,7 +50,7 @@ export interface TranscriptRowProps {
 }
 
 /** Failure causes (`done.failure`) that are not the agent's doing. */
-const NOT_THE_AGENTS_FAULT = new Set(['model_server_down', 'model_unavailable', 'reply_cut', DISK_FULL, ...PROVIDER_FAILURES]);
+const NOT_THE_AGENTS_FAULT = new Set(['model_server_down', 'model_unavailable', 'reply_cut', DISK_FULL, VOICE_UNAVAILABLE, ...PROVIDER_FAILURES]);
 
 /** One message in the transcript; memoised so a streaming reply redraws only itself. */
 export const TranscriptRow = memo(function TranscriptRow({
@@ -63,7 +63,8 @@ export const TranscriptRow = memo(function TranscriptRow({
     const stopped = msg.role === 'assistant' && msg.stopState === 'stopped' && !msg.stopError;
     // A failed turn that cannot succeed on asking again offers no Try again (#7981):
     // the server's classification when it saved one, else what its text says.
-    const failedRetryable = msg.failed === true
+    // A declined voice turn is refused again until the setup changes.
+    const failedRetryable = msg.failed === true && msg.failure !== VOICE_UNAVAILABLE
         && (msg.retryable ?? !retryWontHelp(msg.content));
     const canTryAgain = (failedRetryable || cutOff || stopped) && !busy && !readOnly && isLast;
     const canRetry = !canTryAgain && !busy && !comparing && !readOnly

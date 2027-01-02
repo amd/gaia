@@ -14,6 +14,10 @@
     "decisions": ["allow", "deny", "always", "timeout"],
     "surface_env": "GAIA_AGENT_SURFACE",
     "surfaces": ["agent_ui", "cli", "messaging", "tui"],
+    "query_fields": {
+      "_doc": "Optional fields beside query_key, for that one query. reply_style: sent by the TUI only to an agent whose status ping lists the value in reply_styles.",
+      "reply_style": ["text", "voice"]
+    },
     "query_sentinels": {
       "clear_conversation": { "query": "\u0000gaia:clear_conversation\u0000", "ack_answer": "conversation_cleared" },
       "memory_dump": { "query": "\u0000gaia:memory_dump\u0000" },
@@ -49,7 +53,8 @@
         "skill_controls", "skill", "loaded", "skill_error", "tool_catalog", "tools_info",
         "document_controls", "document_control", "path", "ok", "document_error"
       ],
-      "event_inbox_extension": ["event_inbox"]
+      "event_inbox_extension": ["event_inbox"],
+      "reply_styles_extension": ["reply_styles"]
     },
     "token": { "fields": ["delta"] },
     "tool_call": { "fields": ["tool", "args", "narration"] },

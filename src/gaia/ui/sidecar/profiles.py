@@ -99,6 +99,17 @@ HARNESS_UNAVAILABLE_MESSAGE = (
     "Set flagship_agent to gaiacpp in your GAIA config.json file, then send your message again."
 )
 
+#: A turn's cause (``done.failure``) when the agent declines a voice turn:
+#: nothing broke, so the UI shows the reason as a notice, not an error.
+VOICE_UNAVAILABLE = "voice_unavailable"
+
+#: Voice mode on an agent without the ``reply_style`` capability. The Agent UI
+#: matches this text to translate it.
+VOICE_NEEDS_NEWER_AGENT_MESSAGE = (
+    "Voice mode needs a newer GAIA agent. Update GAIA to the latest version, "
+    "then try again."
+)
+
 #: What to tell the user when the agent can't start for a reason of GAIA's own,
 #: not the agent's, keyed by :attr:`SidecarError.kind`. These name GAIA's
 #: service log, because the agent never ran and its own log says nothing.

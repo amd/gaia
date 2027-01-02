@@ -91,6 +91,7 @@ export interface VersionResponse {
     workspace_commands_ask?: string | null;
     turns_complete?: boolean;
     end_session?: boolean;
+    reply_style?: boolean;
   };
   harness_settings?: {
     memory?: boolean;

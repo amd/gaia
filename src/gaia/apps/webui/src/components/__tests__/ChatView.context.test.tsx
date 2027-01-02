@@ -3,7 +3,7 @@
 
 /** The context meter shows once the window is past half full, tracks each turn, and names turns before they leave view. */
 
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatView } from '../ChatView';
 import { useChatStore } from '../../stores/chatStore';
@@ -144,7 +144,7 @@ describe('context meter', () => {
         expect(warning.textContent).toContain('list the owners');
 
         fireEvent.click(within(warning).getByRole('button', { name: 'Dismiss' }));
-        expect(document.querySelector('.context-warning')).toBeNull();
+        await waitFor(() => expect(document.querySelector('.context-warning')).toBeNull());
     });
 
     it('shows no meter, not a dash, when there is nothing to measure', async () => {

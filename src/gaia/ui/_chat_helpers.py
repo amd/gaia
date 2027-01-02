@@ -92,6 +92,8 @@ from gaia.ui.security import FLAGSHIP_AGENT_ID
 from gaia.ui.sidecar.profiles import (
     _NO_PROFILE,
     SIDECAR_AGENT_IDS,
+    VOICE_NEEDS_NEWER_AGENT_MESSAGE,
+    VOICE_UNAVAILABLE,
     api_version_supported,
     changes_supported,
     complete_turns_supported,
@@ -3664,7 +3666,7 @@ REPLY_CUT = "reply_cut"
 
 #: Causes outside the agent, which should offer their own recovery.
 _NOT_THE_AGENTS_FAULT = frozenset(
-    {MODEL_SERVER_DOWN, MODEL_UNAVAILABLE, REPLY_CUT, DISK_FULL}
+    {MODEL_SERVER_DOWN, MODEL_UNAVAILABLE, REPLY_CUT, DISK_FULL, VOICE_UNAVAILABLE}
 )
 
 
@@ -4071,6 +4073,39 @@ def _dispatch_sidecar_query(
             {"type": "agent_error", "content": profile.memory_upgrade_message}
         )
         return
+
+    relayed_reply_style = None
+    if getattr(request, "reply_style", "text") == "voice":
+        try:
+            speaks = handle.proxy().capabilities().get("reply_style") is True
+        except SidecarError as exc:
+            sse_handler._emit(
+                {
+                    "type": "agent_error",
+                    "content": (
+                        f"Couldn't ask the {profile.display_name} agent whether it "
+                        "gives spoken replies, so this turn was stopped: "
+                        f"{plain_error(exc)}. Say it again; if it keeps failing, "
+                        "restart GAIA."
+                    ),
+                }
+            )
+            return
+        if not speaks:
+            logger.warning(
+                "%s agent %s doesn't offer spoken replies (no reply_style capability)",
+                agent_type,
+                handle.agent_version,
+            )
+            sse_handler._emit(
+                {
+                    "type": "agent_error",
+                    "content": VOICE_NEEDS_NEWER_AGENT_MESSAGE,
+                    "failure": VOICE_UNAVAILABLE,
+                }
+            )
+            return
+        relayed_reply_style = "voice"
 
     relayed_internet_off = None
     if profile.min_internet_api_version is not None:
@@ -4523,6 +4558,7 @@ def _dispatch_sidecar_query(
                 "agent_ui" if surface_supported(profile, handle.api_version) else None
             ),
             reasoning=reasoning_supported(profile, handle.api_version),
+            reply_style=relayed_reply_style,
             vision_model=vision_model,
             vision_unavailable=vision_unavailable,
             reasoning_effort=thinking_level,
@@ -8060,7 +8096,10 @@ class _RunOutcome:
         elif kind == "done":
             self._done = True
             self._cancelled = bool(event.get("cancelled"))
-            self._failed = bool(event.get("failed"))
+            # A declined voice turn is a refusal; nothing broke.
+            self._failed = (
+                bool(event.get("failed")) and event.get("failure") != VOICE_UNAVAILABLE
+            )
 
     def status(self) -> str:
         if self._error or self._failed or not self._done:

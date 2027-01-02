@@ -23,6 +23,7 @@ type canonicalEventsFixture struct {
 		HistoryCut     []string `json:"history_cut_extension"`
 		Plan           []string `json:"plan_extension"`
 		RetractsAnswer []string `json:"retracts_answer_extension"`
+		ReplyStyles    []string `json:"reply_styles_extension"`
 	} `json:"events"`
 }
 
@@ -81,7 +82,7 @@ func TestCanonicalEventStructsMatchTheSharedFixture(t *testing.T) {
 		}
 		want := append(append(append([]string(nil), spec.Fields...), spec.StdioExtension...), spec.PhaseExtension...)
 		want = append(append(append(want, spec.HistoryCut...), spec.Plan...), spec.Warning...)
-		want = append(want, spec.RetractsAnswer...)
+		want = append(append(want, spec.RetractsAnswer...), spec.ReplyStyles...)
 		sort.Strings(want)
 		if got := jsonFields(v); strings.Join(got, ",") != strings.Join(want, ",") {
 			t.Errorf("%s decodes %v, fixture says %v", etype, got, want)

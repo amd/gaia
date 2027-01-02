@@ -61,6 +61,7 @@ import { StatusRing, type RingStatus } from './StatusRing';
 import { MoodHostContext, StepGlyph } from './StepGlyph';
 import { eyesPhase, type EyesGlyph, type EyesPhase } from '../utils/gaiaEyes';
 import { visibleName, markStrayDirection } from './CalendarApproval';
+import { untagged } from '../voice/spoken';
 import {
     ChunksView,
     CommandOutputView,
@@ -1662,7 +1663,7 @@ function FlowNote({ text, className = 'flow-note' }: { text: string; className?:
         components: NOTE_COMPONENTS,
         disallowedElements: [...SAFE_DISALLOWED_ELEMENTS],
         urlTransform: safeUrlTransform,
-        children: text,
+        children: untagged(text),
     }), [text]);
     return (
         // An English note in the Arabic UI keeps its full stop at its own end.

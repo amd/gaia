@@ -138,7 +138,7 @@ The committed SSE sequence pins under `python/eval_baselines/query_sequences/` s
 - Eval suites: **2**
   - `perf`: enforce=False, acceptance_enforce=None
   - `quality`: enforce=True, acceptance_enforce=None
-- Judged scenario categories (`eval/scenarios/gaia_*`): **20**
+- Judged scenario categories (`eval/scenarios/gaia_*`): **21**
   - `gaia_code`
   - `gaia_core`
   - `gaia_data`
@@ -158,6 +158,7 @@ The committed SSE sequence pins under `python/eval_baselines/query_sequences/` s
   - `gaia_skills_tasks`
   - `gaia_tool_selection`
   - `gaia_voice`
+  - `gaia_voice_mode`
   - `gaia_web`
 
 ## MCP Scope Decision
