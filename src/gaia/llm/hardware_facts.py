@@ -63,7 +63,7 @@ class _Request:
     error: Optional[BaseException] = None
 
 
-_REQUESTS: Dict[str, _Request] = {}
+_REQUESTS: Dict[Any, _Request] = {}
 _LOCK = threading.Lock()
 #: Held across a read-modify-write of the facts file.
 _FILE_LOCK = threading.Lock()
@@ -74,6 +74,7 @@ def read_system_info(
     fetch: Callable[..., Dict[str, Any]],
     *,
     first_wait: Optional[float] = None,
+    api_key: Optional[str] = None,
 ) -> Tuple[Dict[str, Any], bool]:
     """``(facts, live)`` for the Lemonade at *url*.
 
@@ -88,7 +89,9 @@ def read_system_info(
     """
     from gaia.llm.lemonade_client import LemonadeUnresponsiveError, _is_local_url
 
-    request = _join_or_start(url, fetch)
+    # A caller with its own key doesn't share a request, or its 401, with others.
+    own = {"slot": (url, hash(api_key))} if api_key else {}
+    request = _join_or_start(url, fetch, **own)
     if _wait_until(request, request.started + LIVE_WAIT_S):
         if request.error is None:
             return request.info, True
@@ -140,12 +143,15 @@ def _wait_until(request: _Request, deadline: float) -> bool:
     return request.done.wait(max(0.0, deadline - time.monotonic()))
 
 
-def _join_or_start(url: str, fetch: Callable[..., Dict[str, Any]]) -> _Request:
+def _join_or_start(
+    url: str, fetch: Callable[..., Dict[str, Any]], slot: Any = None
+) -> _Request:
     """The request in flight for *url*, one that just went unanswered, or a new one."""
     from gaia.llm.lemonade_client import LemonadeUnresponsiveError
 
+    slot = slot or url
     with _LOCK:
-        request = _REQUESTS.get(url)
+        request = _REQUESTS.get(slot)
         if request is not None:
             if not request.done.is_set():
                 return request
@@ -154,7 +160,7 @@ def _join_or_start(url: str, fetch: Callable[..., Dict[str, Any]]) -> _Request:
                 and time.monotonic() - request.ended < RETRY_AFTER_S
             ):
                 return request
-        request = _REQUESTS[url] = _Request()
+        request = _REQUESTS[slot] = _Request()
     threading.Thread(
         target=_run, args=(request, url, fetch), name="lemonade-facts", daemon=True
     ).start()
