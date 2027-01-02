@@ -11104,6 +11104,23 @@ for (const [width, height] of [[390, 844], [1280, 600], [320, 568]] as const) {
     });
 }
 
+test('voice mode fades both edges it cuts with a permission card and a question open (en, 1280x600)', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 600 });
+    await openVoiceQuestion(page, 'en', [...questionStream('en'), ...PYTHON_PROMPT]);
+    await expect(page.locator('.voice-screen .perm-card')).toBeVisible();
+    await expect(page.locator('.voice-screen .render-needs-input')).toBeVisible();
+    const prompt = page.locator('.voice-screen .vs-prompt');
+    const maskAt = async (top: 'start' | 'end') => {
+        await prompt.evaluate((el, to) => { el.scrollTop = to === 'start' ? 0 : el.scrollHeight; }, top);
+        await nextFrames(page);
+        return prompt.evaluate((el) => getComputedStyle(el).maskImage);
+    };
+    const [start, end] = [await maskAt('start'), await maskAt('end')];
+    expect(start).not.toBe('none');
+    expect(end).not.toBe('none');
+    expect(end).not.toBe(start);
+});
+
 test('voice mode sends what was said during a turn once that turn ends (en)', async ({ page }) => {
     const FIRST = 'Please read the garden list file in my documents folder.';
     const HELD = 'What should I do first?';
