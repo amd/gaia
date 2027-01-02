@@ -508,13 +508,14 @@ def test_deleted_account_is_not_a_bot():
     assert not ts.assess_pr(make_pr(author=None), TEAM)["bot"]
 
 
-def _held_page(sha, suites, more=False):
+def _held_page(sha, suites, more=False, commit=None):
     return {
         "headRefOid": sha,
         "commits": {
             "nodes": [
                 {
                     "commit": {
+                        "oid": commit or sha,
                         "checkSuites": {
                             "pageInfo": {"hasNextPage": more},
                             "nodes": suites,
@@ -551,3 +552,15 @@ def test_held_runs_come_from_each_open_head(monkeypatch):
     monkeypatch.setattr(ts.subprocess, "run", run)
     assert ts.awaiting_approval("gh", "amd/gaia") == {"aaa": [11], "ccc": [21, 22]}
     assert len(asked) == 1 and "head_sha=ccc&status=action_required" in asked[0]
+
+
+def test_runs_of_another_commit_are_never_filed_under_the_head(monkeypatch):
+    """Approval is pinned to the head a maintainer read, so its runs must be its own."""
+    held = {"conclusion": "ACTION_REQUIRED", "workflowRun": {"databaseId": 11}}
+    page = {
+        "pageInfo": {"hasNextPage": False, "endCursor": None},
+        "nodes": [_held_page("new", [held], commit="old")],
+    }
+    monkeypatch.setattr(ts, "graphql", lambda *a: {"pullRequests": page})
+    monkeypatch.setattr(ts, "_held_runs_of", lambda gh, repo, sha: {"new": [31]}[sha])
+    assert ts.awaiting_approval("gh", "amd/gaia") == {"new": [31]}

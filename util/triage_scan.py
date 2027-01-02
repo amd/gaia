@@ -132,6 +132,7 @@ query($owner:String!,$name:String!,$cursor:String){
       nodes{
         headRefOid
         commits(last:1){nodes{commit{
+          oid
           checkSuites(first:100){
             pageInfo{hasNextPage}
             nodes{conclusion workflowRun{databaseId}}
@@ -150,7 +151,9 @@ def awaiting_approval(gh, repo):
     for pr in fetch_all(gh, _HELD_QUERY, "pullRequests", repo):
         for node in pr["commits"]["nodes"]:
             suites = node["commit"]["checkSuites"]
-            if suites["pageInfo"]["hasNextPage"]:
+            # Never file another commit's runs under the head a maintainer read.
+            stale = node["commit"]["oid"] != pr["headRefOid"]
+            if stale or suites["pageInfo"]["hasNextPage"]:
                 held = _held_runs_of(gh, repo, pr["headRefOid"])
             else:
                 held = [
