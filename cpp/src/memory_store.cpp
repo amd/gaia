@@ -3262,19 +3262,14 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
         "says to leave out: skip it and tell them you left it out. Credentials are refused. "
         "Do not mark allergies or dietary restrictions private: save them as ordinary facts "
         "so later chats can apply them when suggesting food. "
-        "Standing interests such as 'watch for', 'keep an eye on', or 'add this to my watch list' "
-        "are durable memories: include every stated condition and mark the watch long-running. "
-        "Example: 'Austin TX land, 1+ acres, under $500K, road access, long-running watch'. "
-        "Do not ask for a URL merely to save the criteria. When a criterion changes, recall the "
-        "existing watch and update only that criterion, retaining every other condition. "
+        "Watch for/keep an eye on/add to watch list: save every stated condition, mark long-running. "
+        "Do not ask for a URL to save criteria. On a change, recall the watch and update only that criterion, retaining every other condition. "
         "If the user corrects a stored fact, remember the corrected statement: the entry it corrects "
-        "is retired for you and named in the result. When you find an environment blocker, such as a missing "
-        "tool or an unreachable service, remember it with category error.";
+        "is retired for you and named in the result. If blocked by a missing tool or unreachable service, remember it with category error.";
     remember.shortDescription =
         "Save a fact or preference for later chats, in the user's own words, one per call. Leave out what the user "
         "says to leave out. Save an allergy as an ordinary fact, not private. A correction replaces the old fact. "
-        "For 'watch for', 'keep an eye on', or 'add to my watch list' with conditions, save every condition first. "
-        "Ask for a source only if the user requests a live watch.";
+        "Save watch for/keep-an-eye criteria with every condition (no URL; only if the user requests a live watch). On change, update only that criterion.";
     remember.parameters = {
         {"fact", ToolParamType::STRING, true, "The statement to store, in the user's words."},
         {"category", ToolParamType::STRING, false,
