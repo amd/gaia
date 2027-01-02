@@ -510,7 +510,9 @@ TEST_F(FileToolsTest, FileRead_AGermanCsvIsTotalledByMonth) {
                                   " 13:30 PM UTC", " 00:30 AM -0500", " 10:15 junk",
                                   " 29:90 Uhr", " 13:00 a.m.", " 00:13 p.m.", " 12:60 P.M.",
                                   " 24:01", "T24:00:01", "T24:00:00.01Z", " 24:00 PM", " 10.60", " 25h00",
-                                  " 13:00\xE2\x80\xAFPM", "T10:15+01:60[UTC]", "T10:15+01:00[]"}) {
+                                  " 13:00\xE2\x80\xAFPM", "T10:15+01:60[UTC]", "T10:15+01:00[]",
+                                  " 1", " 0 AM", " 13 PM", " 25 Uhr", " 25h", " 10:", " 14h7", " 14h60",
+                                  " (foo)", " Friday junk", " (Fri) 25:10", " 29:00 (Fri)", " 1 PM +26:00"}) {
         for (const std::string prefix : {"13/02/2026", "2026-02-13"}) {
             const auto date = prefix + bad;
             const auto result = summarize("Date;Amount\n01/02/2026;1\n" + date + ";2\n2026-03-17;4\n");
@@ -522,7 +524,9 @@ TEST_F(FileToolsTest, FileRead_AGermanCsvIsTotalledByMonth) {
                                    " 1:30 PM UTC", " 1:30 PM -0500", " 10:15 CET", " 10:15 CEST",
                                    " 10:15 Uhr", " 1:30 p.m.", " 12:00 a.m.", " 9:30 A.M. UTC",
                                    " 10.15", " 14h30", " 24:00", "T24:00:00.000Z", " 1:30\xC2\xA0PM",
-                                   " 1:30\xE2\x80\xAFPM", "T10:15+01:00[Europe/Berlin]"}) {
+                                   " 1:30\xE2\x80\xAFPM", "T10:15+01:00[Europe/Berlin]", " 1 PM", " 10 Uhr",
+                                   " 14h", " 14 h 30", " 9am", " 12 p.m. UTC", " 1\xE2\x80\xAFPM", " (Fri)",
+                                   " Friday", ", Fri.", " (Fri) 1 PM", " 1 PM (Friday)"}) {
         const auto result = summarize("Date;Amount\n01/02/2026;1\n13/02/2026" + tail + ";2\n2026-03-17;4\n");
         EXPECT_NE(result.find("Amount by Date: 2026-02 3 (42.9%)"), std::string::npos) << tail << result;
     }
@@ -531,12 +535,33 @@ TEST_F(FileToolsTest, FileRead_AGermanCsvIsTotalledByMonth) {
     for (const std::string zoned : {"2026-02-01 10:00:00+00", "2026-02-01 10:00:00 UTC", "2026-02-01 10:00:00 -0500",
                                     "2026-02-01 10:00 Uhr", "2026-02-01 1:30 p.m.", "2026-02-01 10.15",
                                     "2026-02-01 14h30", "2026-02-28T24:00", "2026-02-01 1:30\xE2\x80\xAFPM",
-                                    "2026-02-01T00:15+01:00[Europe/Berlin]"}) {
+                                    "2026-02-01T00:15+01:00[Europe/Berlin]", "2026-02-13 1 PM",
+                                    "2026-02-13 10 Uhr", "2026-02-13 14h", "2026-02-13 (Fri)"}) {
         for (const std::string& other : {zoned, std::string("2026-02-03"), std::string("13.02.2026")}) {
             const std::string summary = summarize("Date;Amount\n" + other + ";1\n" + zoned + ";2\n2026-03-05;4\n");
             EXPECT_NE(summary.find("Amount by Date: 2026-02 3 (42.9%), 2026-03 4 (57.1%)"), std::string::npos)
                 << other << " " << zoned << "\n" << summary;
         }
+    }
+
+    for (const std::string bad : {"2026-02-29", "1900-02-29", "2100/02/29", "2026-04-31", "2026-13-01",
+                                  "2026-00-10", "2026-07-00", "0000-02-10", "2026-31-01", "2026-02-30T24:00"}) {
+        const auto result = summarize("Date;Amount\n2026-01-13;1\n" + bad + ";2\n2026-03-17;4\n");
+        EXPECT_NE(result.find(bad + " 2 "), std::string::npos) << result;
+        EXPECT_NE(result.find("2026-01 1 "), std::string::npos) << result;
+        EXPECT_NE(result.find("2026-03 4 "), std::string::npos) << result;
+    }
+    for (const std::string valid : {"2000-02-29", "2024/02/29", "2028-02-29T24:00"}) {
+        const auto result = summarize("Date;Amount\n" + valid + ";2\n2026-03-17;4\n");
+        EXPECT_NE(result.find(valid.substr(0, 4) + "-02 2 "), std::string::npos) << result;
+    }
+    for (const std::string bad : {"2026-02-13T00:99[Europe/Berlin]", "13/02/2026T10:15+25:00[America/New_York]",
+                                  "2026-02-30T10:15+01:00[Europe/Berlin]"}) {
+        const auto result = summarize("Date;Amount\n01/02/2026;1\n" + bad + ";2\n2026-03-17;4\n");
+        EXPECT_NE(result.find("2026-01 1 "), std::string::npos) << result;
+        EXPECT_NE(result.find("2026-03 4 "), std::string::npos) << result;
+        EXPECT_NE(result.find("unrecognized date 2 "), std::string::npos) << result;
+        EXPECT_NE(result.find("Amount: total 7 over 3 rows"), std::string::npos) << result;
     }
 
     // A two-digit year may stand first or last, and part codes and versions look the same, so the whole column

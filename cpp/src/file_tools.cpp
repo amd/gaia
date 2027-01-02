@@ -1184,10 +1184,9 @@ struct NumericDate {
     int year = 0;  // -1 when it has two digits
     char mark = 0;
 
-    /// "YYYY-MM", or "" when there is no such day.
-    std::string month(bool dayFirst) const {
-        const bool dayLeads = a > 12 || (dayFirst && b <= 12);
-        const int day = dayLeads ? a : b, m = dayLeads ? b : a;
+    /// "YYYY-MM", or "" when there is no such day. An ISO month is
+    /// already known, so never swap it with the day to make the date fit.
+    static std::string calendarMonth(int year, int m, int day) {
         static constexpr int kDays[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
         if (m < 1 || m > 12 || day < 1 || year < 1) return "";
         const bool leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
@@ -1196,7 +1195,23 @@ struct NumericDate {
         std::snprintf(buf, sizeof(buf), "%04d-%02d", year, m);
         return buf;
     }
+
+    std::string month(bool dayFirst) const {
+        const bool dayLeads = a > 12 || (dayFirst && b <= 12);
+        return dayLeads ? calendarMonth(year, b, a) : calendarMonth(year, a, b);
+    }
 };
+
+bool weekdayLabel(std::string_view text) {
+    if (text.size() < 3 || text.size() > 12) return false;
+    if (text.front() == '(' && text.back() == ')') text = text.substr(1, text.size() - 2);
+    if (text.back() == '.') text.remove_suffix(1);
+    const auto label = detail::lowerAscii(std::string(text));
+    for (std::string_view day : {"monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"}) {
+        if (day == label || day.substr(0, 3) == label) return true;
+    }
+    return false;
+}
 
 // A malformed clock must not establish a date order for the other rows.
 // Read only the local time and offset ranges. Never shift the day to UTC.
@@ -1223,17 +1238,43 @@ bool validTimeSuffix(std::string_view value, size_t at) {
         const int tens = value[at++] - '0';
         return digit() ? tens * 10 + value[at++] - '0' : -1;
     };
-    if (!space() && !take("T") && !take("t") && !take(",")) return false;
+    const bool isoTime = take("T") || take("t");
+    if (!isoTime && !space() && !take(",")) return false;
     while (space()) {}
+    // A weekday can stand alone or accompany a clock. Check the clock either way.
+    if (!isoTime && !digit()) {
+        const auto end = value.find_first_of(" ,", at);
+        if (!weekdayLabel(value.substr(at, end - at))) return false;
+        if (end == std::string_view::npos) return true;
+        at = end;
+        take(",");
+        while (space()) {}
+    } else {
+        const auto last = value.rfind(' ');
+        if (last != std::string_view::npos && last > at && weekdayLabel(value.substr(last + 1))) {
+            value = value.substr(0, last);
+            if (value.back() == ',') value.remove_suffix(1);
+        }
+    }
     if (!digit()) return false;
     int hour = value[at++] - '0';
     if (digit()) hour = hour * 10 + value[at++] - '0';
+    if (hour > 24) return false;
+
     const bool dotted = take(".");
-    if (hour > 24 || (!dotted && !take(":") && !take("h") && !take("H"))) return false;
-    const int minute = pair();
+    const bool separated = dotted || take(":");
+    bool hourMark = false;
+    if (!separated) {
+        while (space()) {}
+        hourMark = take("h") || take("H");
+        if (hourMark && at < value.size() && !digit() && !space()) return false;
+        while (space()) {}
+    }
+    const bool minutesGiven = separated || (hourMark && digit());
     // 24:00 denotes the end of the written day. No smaller unit may be nonzero.
-    if (minute < 0 || minute > 59 || (hour == 24 && minute)) return false;
-    if (take(":") || (dotted && take("."))) {
+    const int minute = minutesGiven ? pair() : 0;
+    if (minute < 0 || minute > 59 || (hour == 24 && (!minutesGiven || minute))) return false;
+    if (minutesGiven && (take(":") || (dotted && take(".")))) {
         const int second = pair();
         if (second < 0 || second > 59 || (hour == 24 && second)) return false;
         if (take(".") || take(",")) {
@@ -1245,15 +1286,17 @@ bool validTimeSuffix(std::string_view value, size_t at) {
         }
     }
     while (space()) {}
-    if (at == value.size()) return true;
-    // Local clocks may end in "Uhr", "a.m." or "p.m." before a zone.
+    // Without minutes an explicit hour marker distinguishes "1 PM" from a stray number.
     const auto marker = detail::lowerAscii(std::string(value.substr(at, 3)));
     if (marker == "uhr") {
+        if (hourMark && !minutesGiven) return false;
         at += 3;
     } else if (marker == "a.m" || marker == "p.m" || marker.substr(0, 2) == "am" || marker.substr(0, 2) == "pm") {
-        if (hour < 1 || hour > 12) return false;
+        if ((hourMark && !minutesGiven) || hour < 1 || hour > 12) return false;
         at += marker[1] == '.' ? 3 : 2;
         take(".");
+    } else if (!minutesGiven && !hourMark) {
+        return false;
     }
     while (space()) {}
     if (at == value.size()) return true;
@@ -1354,17 +1397,16 @@ static std::string tableSummary(const std::vector<std::string>& names,
         const std::string v = gaia::detail::trimAllSpace(raw);
         NumericDate date;
         if (numericDate(v, date)) return order == DateOrder::None ? "" : date.month(order == DateOrder::DayFirst);
-        auto digits = [&v](size_t from, size_t count) {
+        if (v.size() < 10 || (v[4] != '-' && v[4] != '/') || v[7] != v[4] || !validTimeSuffix(v, 10)) return "";
+        const auto digits = [&v](size_t from, size_t count) {
+            int value = 0;
             for (size_t i = from; i < from + count; ++i) {
-                if (i >= v.size() || !std::isdigit(static_cast<unsigned char>(v[i]))) return false;
+                if (v[i] < '0' || v[i] > '9') return -1;
+                value = value * 10 + (v[i] - '0');
             }
-            return true;
+            return value;
         };
-        if (v.size() < 10 || !digits(0, 4) || (v[4] != '-' && v[4] != '/') || !digits(5, 2) || v[7] != v[4] ||
-            !digits(8, 2) || !validTimeSuffix(v, 10)) {
-            return "";
-        }
-        return v.substr(0, 4) + "-" + v.substr(5, 2);
+        return NumericDate::calendarMonth(digits(0, 4), digits(5, 2), digits(8, 2));
     };
 
     enum class Kind { Other, Number, Label, Month };
@@ -1405,7 +1447,7 @@ static std::string tableSummary(const std::vector<std::string>& names,
                     ++dated;
                     key = m;
                 }
-                if (cell.size() > 30) shortText = false;
+                if (m.empty() && cell.size() > 30) shortText = false;
                 col.shown.emplace(key, m.empty() ? cell : m);
             }
             col.keys.push_back(key);
@@ -1423,7 +1465,17 @@ static std::string tableSummary(const std::vector<std::string>& names,
         else if (numeric * 5 >= filled * 4 && !identifier) {
             col.kind = Kind::Number;
             col.notNumbers = filled - numeric;
-        } else if (numeric == 0 && shortText && col.shown.size() <= 12) col.kind = Kind::Label;
+        } else if (numeric == 0 && shortText && col.shown.size() <= 12) {
+            col.kind = Kind::Label;
+        } else if (dated > filled / 2) {
+            // A long invalid timestamp must not hide all the valid months.
+            // Account for its value without printing long cells as labels.
+            col.kind = Kind::Month;
+            for (size_t i = 0; i < data.size(); ++i) {
+                if (!col.keys[i].empty() && month(data[i][c], col.order).empty()) col.keys[i] = "unrecognized date";
+            }
+            col.shown.emplace("unrecognized date", "unrecognized date");
+        }
     }
 
     auto shown = [](double v, bool whole) {

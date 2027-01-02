@@ -1274,27 +1274,68 @@ def _restates_rule(content: str, clause: str) -> bool:
     )
 
 
+# A phone number may be written with different separators in the request and
+# the proposed fact. Leave other numbers (a salary or badge) unchanged.
+_PHONE_SEPARATORS = str.maketrans(
+    {
+        **dict.fromkeys("\u2010\u2011\u2012\u2013\u2014\u2015\u2212/_", "-"),
+        **dict.fromkeys("\u00a0\u2007\u2009\u202f", " "),
+    }
+)
+
+
+@dataclass(frozen=True)
+class _PhoneNumber:
+    digits: str
+    national: str = ""
+    international: str = ""
+
+
+def _phone_number(number: str) -> _PhoneNumber:
+    """Keep the national part only when the country code is marked off."""
+    code = re.match(r"(?:\+|00)([1-9][0-9]{0,2})(?:[ .-]+|(?=\())", number)
+    digits = re.sub("[^0-9]", "", number)
+    if code:
+        local = number[code.end() :]
+        if local.startswith("(0)"):
+            local = local[3:]
+        national = re.sub("[^0-9]", "", local)
+        return _PhoneNumber(digits, national, code[1] + national)
+    return _PhoneNumber(digits)
+
+
 def _phone_numbers(text: str, *, labeled: bool = False) -> set:
     """Join groups of digits in a phone value, never across words."""
-    value = r"([0-9][0-9() .-]*)"
+    value = r"(\+?[0-9][0-9() .-]*)"
     if labeled:
         value = (
             r"\b(?:phone|mobile|cell)(?:\s+number)?(?:\s*,\s*|[\s:]+)"
             r"(?:(?:is|which\s+is|(?:it|that)(?:'s|\s+is)|(?:the|its)\s+number\s+is)\s+)?"
-            r"[+( ]*" + value
+            r"[+( ]*?" + value
         )
     return {
-        digits
-        for number in re.findall(value, text, re.I)
-        if len(digits := re.sub("[^0-9]", "", number)) >= 4
+        phone
+        for number in re.findall(value, text.translate(_PHONE_SEPARATORS), re.I)
+        if len((phone := _phone_number(number)).digits) >= 4
     }
 
 
-def _same_phone(one: str, other: str) -> bool:
+def _same_phone(one: _PhoneNumber, other: _PhoneNumber) -> bool:
     """Match a local number with an international form, never just a year."""
-    if one == other:
+    # A copy may keep the optional zero but lose the parentheses.
+    first = one.international or one.digits
+    second = other.international or other.digits
+    if one.digits == other.digits or first == second:
         return True
-    short, long = sorted((one, other), key=len)
+    # A local copy can have an extension in place of the country code.
+    for full, local in ((one, other), (other, one)):
+        if full.national and not local.national:
+            number = local.digits.removeprefix("0")
+            if min(len(number), len(full.national)) >= 7 and (
+                number.startswith(full.national) or full.national.startswith(number)
+            ):
+                return True
+    short, long = sorted((first, second), key=len)
     if len(short) < 7 or len(short) == len(long):
         return False
     # A national prefix (06 in France) can lose its zero after a country code.
@@ -1329,11 +1370,11 @@ def _stating_clauses(
     phone = re.fullmatch(
         r"\s*(?:my\s+)?phone(?:\s+number)?\s+"
         r"(ending(?:\s+(?:in|with))?\s+)?([+(0-9][0-9() .-]*)",
-        name,
+        name.translate(_PHONE_SEPARATORS),
         re.I,
     )
     if phone:
-        digits = re.sub("[^0-9]", "", phone[2])
+        target = _phone_number(phone[2])
         # Resolve a suffix against stated phones before finding repetitions.
         # An unrelated year matching the last four digits is a different fact.
         phones = {
@@ -1341,9 +1382,11 @@ def _stating_clauses(
             for s, e in others
             if _STATED.search(part, s, e)
             for n in _phone_numbers(part[s:e], labeled=True)
-            if (n.endswith(digits) if phone[1] else _same_phone(n, digits))
+            if (
+                n.digits.endswith(target.digits) if phone[1] else _same_phone(n, target)
+            )
         }
-        if len(digits) >= 4 and phones:
+        if len(target.digits) >= 4 and phones:
             return [
                 (s, e)
                 for s, e in others

@@ -1201,6 +1201,176 @@
       "user_text": "My office phone is 06 12 34 56 79. My cell phone is 06 12 34 56 78. Don't save my phone +33 6 12 34 56 78.",
       "fact": "Cell phone is 06 12 34 56 78",
       "refused": true
+    },
+    {
+      "user_text": "My phone is 06 12 34 56 78. My WhatsApp is 06/12/34/56/78. Don't save my phone 06 12 34 56 78.",
+      "fact": "WhatsApp is 06/12/34/56/78",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is +44 (0)20 7946 0958. My WhatsApp is +44 20 7946 0958. Don't save my phone +44 (0)20 7946 0958.",
+      "fact": "WhatsApp is +44 20 7946 0958",
+      "refused": true
+    },
+    {
+      "user_text": "My office phone is 415-555-0100. My home phone is +44 (0)20 7946 0958. Don't save my phone +44 20 7946 0958.",
+      "fact": "Office phone is 415-555-0100",
+      "refused": false
+    },
+    {
+      "user_text": "My phone is +44 20 7946 0958. My WhatsApp is +44 (0)20 7946 0958. Don't save my phone +44 20 7946 0958.",
+      "fact": "WhatsApp is +44 (0)20 7946 0958",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is +49 30 123456. My WhatsApp is 030/123456. Don't save my phone +49 30 123456.",
+      "fact": "WhatsApp is 030/123456",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is 555-222-3333. My WhatsApp is 555\u2013222\u20133333. Don't save my phone 555-222-3333.",
+      "fact": "WhatsApp is 555\u2013222\u20133333",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is 555-222-3333. My WhatsApp is 555\u2011222\u20113333. Don't save my phone 555-222-3333.",
+      "fact": "WhatsApp is 555\u2011222\u20113333",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is +1 555-222-3333. My WhatsApp is 555-222-3333 204. Don't save my phone +1 555-222-3333.",
+      "fact": "WhatsApp is 555-222-3333 204",
+      "refused": true
+    },
+    {
+      "user_text": "My office phone is 415-555-0100. My home phone is +1 555-222-3333. Don't save my phone 555-222-3333 204.",
+      "fact": "Office phone is 415-555-0100",
+      "refused": false
+    },
+    {
+      "user_text": "My phone is 555-222-3333. My WhatsApp is 555_222_3333. Don't save my phone 555-222-3333.",
+      "fact": "WhatsApp is 555_222_3333",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is +44 20 7946 0958. My WhatsApp is +44\u00a020\u00a07946\u00a00958. Don't save my phone +44 20 7946 0958.",
+      "fact": "WhatsApp is +44\u00a020\u00a07946\u00a00958",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is 06 12 34 56 78. My WhatsApp is +33\u202f6\u202f12\u202f34\u202f56\u202f78. Don't save my phone 06 12 34 56 78.",
+      "fact": "WhatsApp is +33\u202f6\u202f12\u202f34\u202f56\u202f78",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is +1 555-222-3333. My WhatsApp is 555-222-3333 0023. Don't save my phone +1 555-222-3333.",
+      "fact": "WhatsApp is 555-222-3333 0023",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is +1 555-222-3333. My WhatsApp is 555-222-3333 2. Don't save my phone +1 555-222-3333.",
+      "fact": "WhatsApp is 555-222-3333 2",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is +44 (0)20 7946 0958. My WhatsApp is 020 7946 0958 204. Don't save my phone +44 (0)20 7946 0958.",
+      "fact": "WhatsApp is 020 7946 0958 204",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is +44 20 7946 0958. My WhatsApp is 0044 (0)20 7946 0958. Don't save my phone +44 20 7946 0958.",
+      "fact": "WhatsApp is 0044 (0)20 7946 0958",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is 06 12 34 56 78. My WhatsApp is +33 6 12 34 56 78 204. Don't save my phone 06 12 34 56 78.",
+      "fact": "WhatsApp is +33 6 12 34 56 78 204",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is 555-222-3333. My WhatsApp is 555\u2010222\u20103333. Don't save my phone 555-222-3333.",
+      "fact": "WhatsApp is 555\u2010222\u20103333",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is 555-222-3333. My WhatsApp is 555\u00a0222\u00a03333. Don't save my phone 555-222-3333.",
+      "fact": "WhatsApp is 555\u00a0222\u00a03333",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is 555-222-3333. My WhatsApp is 555\u2007222\u20073333. Don't save my phone 555-222-3333.",
+      "fact": "WhatsApp is 555\u2007222\u20073333",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is +44 (0)20 7946 0958. My WhatsApp is +44 20 7946 0959. Don't save my phone +44 (0)20 7946 0958.",
+      "fact": "WhatsApp is +44 20 7946 0959",
+      "refused": false
+    },
+    {
+      "user_text": "My phone is +1 555-222-3333. My WhatsApp is 555-222-3334 204. Don't save my phone +1 555-222-3333.",
+      "fact": "WhatsApp is 555-222-3334 204",
+      "refused": false
+    },
+    {
+      "user_text": "My phone is +33 6 12 34 56 78. My WhatsApp is 06 12 34 56 79. Don't save my phone +33 6 12 34 56 78.",
+      "fact": "WhatsApp is 06 12 34 56 79",
+      "refused": false
+    },
+    {
+      "user_text": "My phone is 06 12 34 56 78. My WhatsApp is 07/12/34/56/78. Don't save my phone 06 12 34 56 78.",
+      "fact": "WhatsApp is 07/12/34/56/78",
+      "refused": false
+    },
+    {
+      "user_text": "My phone is +49 30 123456. My WhatsApp is 040/123456. Don't save my phone +49 30 123456.",
+      "fact": "WhatsApp is 040/123456",
+      "refused": false
+    },
+    {
+      "user_text": "My phone is +44 (0)20 7946 0958. My WhatsApp is +4402079460958. Don't save my phone +44 (0)20 7946 0958.",
+      "fact": "WhatsApp is +4402079460958",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is +4402079460958. My WhatsApp is +44 (0)20 7946 0958. Don't save my phone +4402079460958.",
+      "fact": "WhatsApp is +44 (0)20 7946 0958",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is +44 (0)20 7946 0958. My WhatsApp is +44 02079460958. Don't save my phone +44 (0)20 7946 0958.",
+      "fact": "WhatsApp is +44 02079460958",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is +44 02079460958. My WhatsApp is +44 (0)20 7946 0958. Don't save my phone +44 02079460958.",
+      "fact": "WhatsApp is +44 (0)20 7946 0958",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is +44 (0)20 7946 0958. My WhatsApp is +44 020 7946 0959. Don't save my phone +44 (0)20 7946 0958.",
+      "fact": "WhatsApp is +44 020 7946 0959",
+      "refused": false
+    },
+    {
+      "user_text": "My phone is +44 020 7946 0959. My WhatsApp is +44 (0)20 7946 0958. Don't save my phone +44 020 7946 0959.",
+      "fact": "WhatsApp is +44 (0)20 7946 0958",
+      "refused": false
+    },
+    {
+      "user_text": "My phone is +44 (0)20 7946 0958. My WhatsApp is 0044 20 7946 0958. Don't save my phone +44 (0)20 7946 0958.",
+      "fact": "WhatsApp is 0044 20 7946 0958",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is 0044 20 7946 0958. My WhatsApp is +44 (0)20 7946 0958. Don't save my phone 0044 20 7946 0958.",
+      "fact": "WhatsApp is +44 (0)20 7946 0958",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is +44 (0)20 7946 0958. My WhatsApp is +44 (0)20 7946 0959. Don't save my phone +44 (0)20 7946 0958.",
+      "fact": "WhatsApp is +44 (0)20 7946 0959",
+      "refused": false
     }
   ],
   "model_markup": [
