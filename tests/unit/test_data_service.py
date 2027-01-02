@@ -920,6 +920,156 @@ def test_ledger_header_group_priority_ignores_payment_id(measure):
     assert "net" not in result["spending_analysis"]
 
 
+@pytest.mark.parametrize(
+    "first,second",
+    [
+        ("Payment", "Total Interest"),
+        ("Cost", "Total Miles"),
+        ("Payment", "Amount Due"),
+        ("Payment", "Running Total"),
+        ("Gross", "Net Amount"),
+        ("Price", "Total Cost"),
+        ("Cost", "Amount"),
+    ],
+)
+def test_ledger_equivalent_payments_follow_file_order(first, second):
+    result = _analyze_text(
+        f"Date;{first};{second}\n2026-02-01;1000;295\n",
+        analysis_type="full",
+    )
+    assert result["spending_analysis"]["primary_amount_column"] == first
+    assert result["spending_analysis"]["net"] == 1000
+    assert result["trends_analysis"]["monthly"][0]["total"] == 1000
+
+
+@pytest.mark.parametrize(
+    "other,payment",
+    [
+        ("Qty", "Amount (no VAT)"),
+        ("Qty", "Amount (without Tax)"),
+        ("quantity", "totalsales"),
+        ("Menge", "Nettobetrag"),
+        ("Cantidad", "Costo"),
+        ("Qty", "totalprice"),
+        ("Payment ID", "coste"),
+        ("Total Miles", "Cost"),
+        ("Running Total", "Payment"),
+        ("Total Interest", "Payment"),
+    ],
+)
+def test_ledger_preserves_qualified_and_joined_amounts(other, payment):
+    result = _analyze_text(
+        f"Date;{other};{payment}\n2026-02-01;5;30\n2026-03-01;2;20\n",
+        analysis_type="full",
+        date_range="2026-02",
+    )
+    assert result["spending_analysis"]["primary_amount_column"] == payment
+    assert result["spending_analysis"]["net"] == 30
+    assert result["trends_analysis"]["monthly"][0]["total"] == 30
+
+
+@pytest.mark.parametrize("date", ["Reference Date", "Status Date", "REF_DATE"])
+def test_ledger_date_qualifier_is_not_an_identifier(date):
+    result = _analyze_text(
+        f"Date ID;{date};Payment No;Payment\n"
+        "19001;2026-02-01;92551;30\n19002;2026-03-01;92552;90\n",
+        analysis_type="full",
+        date_range="2026-02",
+    )
+    assert result["date_column"] == date
+    assert result["row_count"] == 1
+    assert result["spending_analysis"]["net"] == 30
+    assert result["trends_analysis"]["monthly"][0]["total"] == 30
+
+
+@pytest.mark.parametrize("heading", ["Count", "Total Orders", "Number of Items"])
+def test_ledger_count_only_table_still_has_trends(heading):
+    result = _analyze_text(
+        f"Date;Payment ID;{heading}\n2026-02-01;810;4\n2026-03-01;811;7\n",
+        analysis_type="full",
+    )
+    assert "net" not in result["spending_analysis"]
+    trends = result["trends_analysis"]
+    assert trends["amount_column"] == heading
+    assert [m["total"] for m in trends["monthly"]] == [4, 7]
+
+
+@pytest.mark.parametrize("blank", ["N/A", "n/a"])
+def test_split_statement_with_na_on_the_unused_side(blank):
+    result = _analyze_text(
+        f"Date;Debit;Credit\n2026-02-01;15;{blank}\n2026-02-02;{blank};25\n",
+        analysis_type="full",
+    )
+    spending = result["spending_analysis"]
+    assert spending["net"] == 10
+    assert spending["total_transactions"] == 2
+    assert result["trends_analysis"]["monthly"][0]["total"] == 10
+
+
+@pytest.mark.parametrize("period", ["Payment Month", "Payment Period", "Payment Year"])
+def test_payment_period_is_not_an_amount(period):
+    result = _analyze_text(
+        f"{period};Amount\n2026-02;30\n2026-03;50\n",
+        date_range="2026-02",
+        analysis_type="full",
+    )
+    assert result["date_column"] == period
+    assert result["row_count"] == 1
+    assert result["spending_analysis"]["net"] == 30
+
+
+@pytest.mark.parametrize("extra", ["Sales Rep", "Revenue Source"])
+def test_description_column_is_not_a_payment(extra):
+    result = _analyze_text(
+        f"Date;{extra};Amount\n2026-02-01;Sam;30\n", analysis_type="full"
+    )
+    assert result["spending_analysis"]["net"] == 30
+    assert result["trends_analysis"]["monthly"][0]["total"] == 30
+
+
+@pytest.mark.parametrize(
+    "header", ["Amount (USD)", "Net Amount", "Amount", "Total Amount"]
+)
+def test_ledger_signed_amount_after_split_columns(header):
+    result = _analyze_text(
+        f"Date;Debit;Credit;{header}\n"
+        "2026-02-01;100;0;-100\n2026-02-02;-10;0;10\n2026-02-03;-20;0;20\n",
+        analysis_type="full",
+    )
+    assert result["spending_analysis"]["primary_amount_column"] == header
+    assert result["spending_analysis"]["net"] == -70
+    assert result["trends_analysis"]["monthly"][0]["total"] == -70
+
+
+@pytest.mark.parametrize("other", ["Running Total", "Total Interest"])
+def test_ledger_grouping_and_monthly_payments_agree(other):
+    result = _analyze_text(
+        f"Date;Shop;{other};Payment\n2026-02-01;A;900;1\n2026-02-02;B;100;10\n",
+        analysis_type="full",
+        group_by="Shop",
+    )
+    assert result["spending_analysis"]["net"] == 11
+    assert result["group_by_sort_column"] == "Payment"
+    assert result["top_1"]["Shop"] == "B"
+
+
+@pytest.mark.parametrize("other", ["Amount Due", "Prior Amount", "Total Amount"])
+@pytest.mark.parametrize("first", [True, False])
+def test_ledger_split_uses_exact_amount_even_with_qualified_amounts(other, first):
+    headers, values = (
+        (f"{other};Debit;Credit", "900;100;0")
+        if first
+        else (f"Debit;Credit;{other}", "100;0;900")
+    )
+    result = _analyze_text(
+        f"Date;{headers};Amount\n2026-02-01;{values};-100\n",
+        analysis_type="full",
+    )
+    assert result["spending_analysis"]["primary_amount_column"] == "Amount"
+    assert result["spending_analysis"]["net"] == -100
+    assert result["trends_analysis"]["monthly"][0]["total"] == -100
+
+
 def test_ledger_monthly_totals_use_amount_not_id():
     result = _german_ledger(analysis_type="full")
     spending = result["spending_analysis"]
