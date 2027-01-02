@@ -101,10 +101,13 @@ class KokoroTTS:
 
         return " ".join(processed_lines)  # Join with spaces instead of newlines
 
-    def generate_speech(self, text: str, stream_callback=None) -> tuple:
+    def generate_speech(
+        self, text: str, stream_callback=None, *, interrupt_event=None
+    ) -> tuple:
         """Speak *text* through Lemonade, chunked by sentence for early playback.
 
-        *stream_callback* gets each chunk; returning False skips the rest.
+        *stream_callback* gets each chunk. Returning False skips the rest.
+        An interrupt prevents the next request to the speech server.
 
         Returns:
             ``(audio, stats)`` — float32 samples at ``TTS_SAMPLE_RATE`` and
@@ -115,6 +118,8 @@ class KokoroTTS:
         audio_chunks = []
 
         def speak(chunk_text):
+            if interrupt_event is not None and interrupt_event.is_set():
+                return False
             audio, rate = self.client.synthesize(chunk_text, voice=self.voice_name)
             if rate != TTS_SAMPLE_RATE:
                 raise LemonadeTTSError(
@@ -265,7 +270,7 @@ class KokoroTTS:
                         samples = np.array(audio_chunk, dtype=np.float32)
                         # In 100ms blocks, so an interrupt cuts the chunk short.
                         for start in range(0, len(samples), block):
-                            if interrupted():
+                            if stop_playback.is_set() or interrupted():
                                 break
                             stream.write(samples[start : start + block])
                     except Exception as e:
@@ -304,7 +309,9 @@ class KokoroTTS:
                             processed_text = self.preprocess_text(buffer.strip())
                             if processed_text:  # Only process if there's actual text
                                 self.generate_speech(
-                                    processed_text, stream_callback=enqueue_audio
+                                    processed_text,
+                                    stream_callback=enqueue_audio,
+                                    interrupt_event=interrupt_event,
                                 )
                         break
 
@@ -321,7 +328,9 @@ class KokoroTTS:
                             processed_text = self.preprocess_text(text_to_process)
                             if processed_text:  # Double check after preprocessing
                                 self.generate_speech(
-                                    processed_text, stream_callback=enqueue_audio
+                                    processed_text,
+                                    stream_callback=enqueue_audio,
+                                    interrupt_event=interrupt_event,
                                 )
                         buffer = sentences[-1]
 
