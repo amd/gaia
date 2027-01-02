@@ -8,15 +8,18 @@ allowlist, the DM rule, the workspace pin, and the confirmation gate do.
 """
 
 import logging
+import threading
 import time
 
 import pytest
 
 from gaia.messaging.bridge import (
+    CONTROL_CLEAR_HISTORY,
     DECISION_ALLOW,
     DECISION_ALWAYS,
     DECISION_DENY,
     WRITE_TOOLS,
+    AgentChannelError,
     Turn,
 )
 from gaia.messaging.slack import adapter as ad
@@ -87,10 +90,14 @@ class FakeChannel:
         self.turns.append(turn)
         return 0
 
+    def withdraw(self, turn):
+        turn.withdrawn = not turn.started
+        return turn.withdrawn
+
     def decide(self, decision, confirm_id=None):
         self.decisions.append((decision, confirm_id))
 
-    def cancel(self):
+    def cancel(self, turn=None):
         self.cancels += 1
 
     def close(self):
@@ -1211,3 +1218,265 @@ def test_a_stage_list_alone_posts_no_tools_used_line(adapter):
     channel.on_event(_stages(("Search", "in_progress"), ("Compare", "pending")), turn)
     channel.on_event({"type": "final", "answer": "done"}, turn)
     assert not any(p["text"].startswith("_Used") for p in web.posted)
+
+
+# ----------------------------------------------------------------------
+# Stopping, and starting over
+# ----------------------------------------------------------------------
+
+
+def _running(adapter_tuple, text="hello", ts="111.000"):
+    a, _web, channel = adapter_tuple
+    a._handle_event(dm_event(text=text, ts=ts))
+    channel.turns[-1].started = True
+    return channel.turns[-1]
+
+
+def _shown(web, turn):
+    """The last text of *turn*'s reply."""
+    edits = [u["text"] for u in web.updated if u["ts"] == turn.context.reply_ts]
+    return edits[-1] if edits else None
+
+
+@pytest.mark.parametrize("word", ["stop", "Stop!", " cancel "])
+def test_stop_ends_the_running_answer_and_is_not_asked(adapter, word):
+    a, web, channel = adapter
+    turn = _running(adapter)
+    channel.on_event({"type": "token", "delta": "The first half"}, turn)
+
+    a._handle_event(dm_event(text=word, ts="222.000"))
+    assert channel.cancels == 1
+    channel.on_event({"type": "token", "delta": " and the rest"}, turn)
+    channel.on_event({"type": "final", "answer": "ending of a cancelled turn"}, turn)
+
+    assert channel.turns == [turn]
+    assert _shown(web, turn) == "The first half\n\n_Stopped._"
+    assert web.posted[-1]["text"] == "_Stopped._"
+    assert web.posted[-1]["thread_ts"] == "222.000"
+
+
+def test_stop_drops_the_queued_messages_too(adapter):
+    a, web, channel = adapter
+    running = _running(adapter)
+    a._handle_event(dm_event(text="and this", ts="112.000"))
+    queued = channel.turns[-1]
+
+    a._handle_event(dm_event(text="stop", ts="222.000"))
+
+    assert queued.withdrawn and not running.withdrawn
+    assert channel.cancels == 1
+    assert _shown(web, queued) == "_Cancelled — not run._"
+
+
+def test_stop_with_nothing_running_says_so(adapter):
+    a, web, channel = adapter
+    turn = _running(adapter)
+    channel.on_event({"type": "final", "answer": "done"}, turn)
+
+    a._handle_event(dm_event(text="stop", ts="222.000"))
+
+    assert channel.cancels == 0
+    assert web.posted[-1]["text"] == "_Nothing is running._"
+
+
+def test_stop_drops_a_message_whose_file_is_still_downloading(adapter, monkeypatch):
+    a, web, channel = adapter
+    downloading, downloaded = threading.Event(), threading.Event()
+
+    def slow_download(_files):
+        downloading.set()
+        assert downloaded.wait(5)
+        return "[file saved]"
+
+    monkeypatch.setattr(a, "_ingest_files", slow_download)
+    event = dm_event(text="read this", files=[{"name": "big.pdf"}])
+    message = threading.Thread(target=a._handle_event, args=(event,))
+    message.start()
+    assert downloading.wait(5)
+
+    a._handle_event(dm_event(text="stop", ts="222.000"))
+    assert web.posted[-1]["text"] == "_Stopped._"
+    downloaded.set()
+    message.join(5)
+
+    assert channel.turns == []
+    assert web.updated[-1]["text"] == "_Cancelled — not run._"
+    a._handle_event(dm_event(text="stop", ts="333.000"))
+    assert web.posted[-1]["text"] == "_Nothing is running._"
+
+
+def test_a_message_that_fails_to_queue_is_not_running(adapter, monkeypatch):
+    a, web, channel = adapter
+
+    def refuse(turn):
+        raise RuntimeError("closing")
+
+    monkeypatch.setattr(channel, "submit", refuse)
+    with pytest.raises(RuntimeError):
+        a._handle_event(dm_event())
+
+    a._handle_event(dm_event(text="stop", ts="222.000"))
+
+    assert web.posted[-1]["text"] == "_Nothing is running._"
+
+
+def test_stop_closes_the_approval_the_turn_was_waiting_on(adapter):
+    a, web, channel = adapter
+    turn = _running(adapter)
+    ask = {"type": "needs_confirmation", "action": "run a shell command"}
+    channel.on_event({**ask, "confirm_id": "c1"}, turn)
+
+    a._handle_event(dm_event(text="stop", ts="222.000"))
+    a._handle_interactive(_click(value="c1"))
+    channel.on_event({**ask, "confirm_id": "c2"}, turn)
+
+    assert {"text": "*Stopped* — run a shell command", "blocks": []}.items() <= (
+        web.updated[-1].items()
+    )
+    assert channel.decisions == [(DECISION_DENY, "c2")]
+    assert sum("blocks" in p for p in web.posted) == 1
+
+
+def test_stop_while_the_agent_restarts_is_still_answered(adapter, monkeypatch):
+    a, web, channel = adapter
+    turn = _running(adapter)
+    _pending(a)
+
+    def restarting(turn=None):
+        raise AgentChannelError("The agent is not running right now.")
+
+    monkeypatch.setattr(channel, "cancel", restarting)
+    a._handle_event(dm_event(text="stop", ts="222.000"))
+
+    assert turn.context.stopped
+    assert web.posted[-1]["text"] == "_Stopped._"
+    assert web.updated[-1]["text"] == "*Stopped* — run a shell command"
+
+
+def test_a_stopped_answer_still_says_the_agent_failed(adapter):
+    a, web, channel = adapter
+    turn = _running(adapter)
+    a._handle_event(dm_event(text="stop", ts="222.000"))
+
+    crash = {"type": "error", "detail": "It forgot this chat.", "from_bridge": True}
+    channel.on_event(crash, turn)
+
+    assert _shown(web, turn) == "_Stopped._\n:warning: It forgot this chat."
+
+
+def test_a_long_stopped_answer_still_says_the_agent_failed(adapter):
+    a, web, channel = adapter
+    turn = _running(adapter)
+    channel.on_event({"type": "token", "delta": "word " * 2000}, turn)
+    a._handle_event(dm_event(text="stop", ts="222.000"))
+
+    crash = {"type": "error", "detail": "It forgot this chat.", "from_bridge": True}
+    channel.on_event(crash, turn)
+
+    assert _shown(web, turn).endswith("_Stopped._\n:warning: It forgot this chat.")
+
+
+def test_the_agents_own_error_after_a_stop_is_not_shown(adapter):
+    a, web, channel = adapter
+    turn = _running(adapter)
+    a._handle_event(dm_event(text="stop", ts="222.000"))
+
+    channel.on_event({"type": "error", "detail": "Cancelled before loading"}, turn)
+
+    assert _shown(web, turn) == "_Stopped._"
+
+
+def test_the_running_answer_is_stopped_before_queued_replies_are_edited(
+    adapter, monkeypatch
+):
+    a, web, channel = adapter
+    _running(adapter)
+    a._handle_event(dm_event(text="and this", ts="112.000"))
+    update = web.chat_update
+    cancels_at_edit = []
+
+    def slow(**kwargs):
+        cancels_at_edit.append(channel.cancels)
+        return update(**kwargs)
+
+    monkeypatch.setattr(web, "chat_update", slow)
+    a._handle_event(dm_event(text="stop", ts="222.000"))
+
+    assert cancels_at_edit == [1]
+
+
+@pytest.mark.parametrize("etype", ["status", "tool_call", "needs_input"])
+def test_a_stop_the_agent_missed_is_sent_again(adapter, etype):
+    """The agent ignores a stop that arrives before the question does."""
+    a, web, channel = adapter
+    turn = _running(adapter)
+    a._handle_event(dm_event(text="stop", ts="222.000"))
+    posts = len(web.posted)
+
+    channel.on_event({"type": etype}, turn)
+
+    assert channel.cancels == 2
+    assert len(web.posted) == posts
+
+
+def test_stop_while_the_approval_is_being_posted_closes_it(adapter, monkeypatch):
+    a, web, channel = adapter
+    turn = _running(adapter)
+    post = web.chat_postMessage
+    card = {}
+
+    def stop_before_return(**kwargs):
+        response = post(**kwargs)
+        if "blocks" in kwargs:
+            card.update(response)
+            a._handle_event(dm_event(text="stop", ts="222.000"))
+        return response
+
+    monkeypatch.setattr(web, "chat_postMessage", stop_before_return)
+    ask = {"type": "needs_confirmation", "action": "run a shell command"}
+    channel.on_event({**ask, "confirm_id": "c1"}, turn)
+
+    edit = web.updated[-1]
+    assert (edit["ts"], edit["blocks"]) == (card["ts"], [])
+    assert edit["text"] == "*Stopped* — run a shell command"
+    assert channel.decisions == []
+
+
+def test_an_approval_that_missed_the_stop_does_not_stay_open(adapter):
+    """The stop came after the event was read and before the prompt was stored."""
+    a, web, channel = adapter
+    target = ReplyTarget(channel="D1", thread_ts="111.000", stopped=True)
+    a._ask_confirmation(target, {"action": "run it", "confirm_id": "c1"})
+
+    assert web.updated[-1]["blocks"] == []
+    a._handle_interactive(_click(value="c1"))
+    assert channel.decisions == []
+
+
+def test_new_chat_clears_the_conversation_and_says_so(adapter):
+    a, web, channel = adapter
+    a._handle_event(dm_event(text="New chat"))
+    turn = channel.turns[-1]
+    assert (turn.text, turn.control) == ("", CONTROL_CLEAR_HISTORY)
+
+    channel.on_event({"type": "final", "answer": ""}, turn)
+
+    assert _shown(web, turn) == ad.NEW_CHAT_REPLY
+
+
+@pytest.mark.parametrize(
+    "text", ["stop the music at 5pm", "how do I start over in git?", "don't stop"]
+)
+def test_a_sentence_with_those_words_is_still_a_question(adapter, text):
+    a, _web, channel = adapter
+    _running(adapter)
+    a._handle_event(dm_event(text=text, ts="222.000"))
+    assert channel.turns[-1].text == text
+    assert channel.cancels == 0
+
+
+def test_stop_from_a_stranger_does_nothing(adapter):
+    a, _web, channel = adapter
+    _running(adapter)
+    a._handle_event(dm_event(user=STRANGER, text="stop"))
+    assert channel.cancels == 0

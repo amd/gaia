@@ -50,10 +50,13 @@ from gaia.messaging.bridge import (
     DECISION_ALLOW,
     DECISION_ALWAYS,
     DECISION_DENY,
+    NEW_CHAT_WORDS,
     PLAN_TOOL,
+    STOP_WORDS,
     AgentChannel,
     Turn,
     attachment_path,
+    only_words,
     split_reply,
     stage_line,
     wrapped_tool_name,
@@ -191,18 +194,10 @@ TYPED_DECISIONS = {
     ),
     **dict.fromkeys(("always", "always allow", "always allow it"), DECISION_ALWAYS),
 }
-#: A message that is only one of these stops the work instead of queuing.
-STOP_WORDS = frozenset(
-    {"stop", "cancel", "abort", "nevermind", "never mind", "stop it", "halt"}
-)
 #: Ends the first answer after a start, when the DM holds an older conversation.
 FORGOT_NOTICE = (
     "-# GAIA restarted since your last message, so it doesn't remember what was "
     "said here before. Anything you asked it to remember is still there."
-)
-#: A message that is only one of these starts a fresh conversation.
-NEW_CHAT_WORDS = frozenset(
-    {"new chat", "new conversation", "start over", "start fresh", "reset chat"}
 )
 NEW_CHAT_REPLY = (
     "-# Started a new conversation. I still remember what you've asked me to "
@@ -1145,7 +1140,7 @@ class DiscordAdapter:
             return
         if not msg.attachments and self._answer_by_text(msg):
             return
-        words = "" if msg.attachments else _only_words(msg.content)
+        words = "" if msg.attachments else only_words(msg.content)
         if words in STOP_WORDS:
             self._stop_work(msg.channel_id)
             return
@@ -1568,6 +1563,7 @@ class DiscordAdapter:
                 target,
                 f"⚠️ {event.get('detail') or 'The agent failed.'}",
                 failed=True,
+                lost=bool(event.get("from_bridge")),
             )
 
     def _ask_confirmation(self, target: ReplyTarget, event: Dict[str, Any]) -> None:
@@ -1746,14 +1742,23 @@ class DiscordAdapter:
         target.uploaded.add(key)
         return bool(self._send(target.channel_id, f"Here's {name}.", file_path=path))
 
-    def _finish(self, target: ReplyTarget, answer: str, failed: bool = False) -> None:
+    def _finish(
+        self,
+        target: ReplyTarget,
+        answer: str,
+        failed: bool = False,
+        lost: bool = False,
+    ) -> None:
         """Post the answer as new messages below everything else, then drop the
         progress placeholder. A new message notifies the phone; an edit does not."""
         with self._lock:
             if target in self._in_flight:
                 self._in_flight.remove(target)
         if target.stopped:
-            # "Stopped." already answered; the cancelled turn's ending is noise.
+            # "Stopped." already answered; the cancelled turn's ending is noise,
+            # but a crash or restart is not: the conversation may be gone.
+            if lost:
+                self._send(target.channel_id, answer)
             if target.reply_id:
                 self._delete(target.channel_id, target.reply_id)
                 target.reply_id = ""
@@ -1877,11 +1882,6 @@ def _holds_settings(path: Path, root: Path) -> bool:
         and len(parts) > 1
         and parts[0].lower() in APP_DATA_FOLDERS
     )
-
-
-def _only_words(text: str) -> str:
-    """*text* lowered and trimmed, for matching a message that is one phrase."""
-    return " ".join(text.lower().strip(" .!?").split())
 
 
 def _grant_keys(action: str, event: Dict[str, Any]) -> Tuple[str, ...]:

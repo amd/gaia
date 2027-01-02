@@ -69,7 +69,7 @@ def test_the_adapter_cannot_build_a_raw_control_message():
     assert "CONTROL_BYPASS" not in referenced
 
 
-def test_the_adapter_reaches_the_agent_only_through_decide_submit_and_cancel():
+def test_the_adapter_reaches_the_agent_only_through_known_calls():
     """Every write to the agent goes through a method that cannot carry bypass."""
     import ast
 
@@ -88,7 +88,22 @@ def test_the_adapter_reaches_the_agent_only_through_decide_submit_and_cancel():
         if on_channel or on_agent:
             calls.add(node.func.attr)
     assert {"decide", "submit"} <= calls, calls
-    assert calls <= {"decide", "start", "close", "submit", "cancel"}, calls
+    allowed = {"decide", "start", "close", "submit", "cancel", "withdraw"}
+    assert calls <= allowed, calls
+
+
+def test_the_only_control_a_slack_turn_carries_clears_the_history():
+    """A turn's ``control`` is sent to the agent as a verb, so it must be fixed."""
+    import ast
+
+    tree = ast.parse(inspect.getsource(ad))
+    values = [
+        ast.unparse(node.value)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.keyword) and node.arg == "control"
+    ]
+    assert values == ["CONTROL_CLEAR_HISTORY if new_chat else ''"]
+    assert ".control =" not in inspect.getsource(ad)
 
 
 def test_the_manifest_subscribes_to_no_channel_events():
