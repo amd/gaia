@@ -145,13 +145,19 @@ export function VoiceScreen({ phone, prompt }: { phone: boolean; prompt?: ReactN
         if (!pushToTalk) return;
         const typing = (e: KeyboardEvent) => e.target instanceof Element && e.target.matches('input[type="text"], input[type="password"], textarea');
         const down = (e: KeyboardEvent) => {
-            if (e.code !== 'Space' || e.repeat || typing(e)) return;
+            if (e.code !== 'Space') return;
+            if (e.repeat) {
+                // The focus can move into a field mid-hold; the held key must not type there.
+                if (useVoiceStore.getState().holding) e.preventDefault();
+                return;
+            }
+            if (typing(e)) return;
             e.preventDefault();
             holdStart();
         };
         const up = (e: KeyboardEvent) => {
-            if (e.code !== 'Space' || typing(e)) return;
-            e.preventDefault();
+            if (e.code !== 'Space') return;
+            if (!typing(e)) e.preventDefault();
             holdEnd();
         };
         window.addEventListener('keydown', down);

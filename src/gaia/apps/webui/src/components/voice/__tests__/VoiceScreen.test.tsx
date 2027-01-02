@@ -322,3 +322,32 @@ describe('VoiceScreen push-to-talk and a text field', () => {
         expect(controller.holdStart).not.toHaveBeenCalled();
     });
 });
+
+describe('VoiceScreen push-to-talk: a hold already started', () => {
+    const hold = (prompt?: React.ReactNode) => {
+        act(() => useVoiceStore.setState({ ...VOICE_IDLE, open: true, sessionId: 's1', status: STATUS, phase: 'ptt_idle', pushToTalk: true }));
+        const view = render(<VoiceScreen phone={false} prompt={prompt} />);
+        fireEvent.keyDown(document.body, { code: 'Space', key: ' ' });
+        expect(controller.holdStart).toHaveBeenCalledTimes(1);
+        act(() => useVoiceStore.setState({ holding: true, phase: 'listening' }));
+        return view;
+    };
+
+    it('ends when Space is released in a text field', () => {
+        hold(<input type="text" aria-label="answer" />);
+        const field = screen.getByRole('textbox', { name: 'answer' });
+        field.focus();
+        fireEvent.keyUp(field, { code: 'Space', key: ' ' });
+        expect(controller.holdEnd).toHaveBeenCalledTimes(1);
+    });
+
+    it('ends, typing no spaces, when a hidden field takes the focus by itself', () => {
+        const view = hold();
+        view.rerender(<VoiceScreen phone={false} prompt={<input type="password" aria-label="secret" autoFocus />} />);
+        const field = screen.getByLabelText('secret');
+        expect(field).toHaveFocus();
+        expect(fireEvent.keyDown(field, { code: 'Space', key: ' ', repeat: true })).toBe(false);
+        fireEvent.keyUp(field, { code: 'Space', key: ' ' });
+        expect(controller.holdEnd).toHaveBeenCalledTimes(1);
+    });
+});
