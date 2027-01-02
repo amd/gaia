@@ -2835,6 +2835,23 @@ def _plain_number(val, decimal_comma: bool) -> str:
     return text
 
 
+# Require a whole date or period. Separators also occur in item codes and paths.
+_TABLE_MONTH = (
+    r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|"
+    r"aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+)
+_TABLE_DATE_RE = re.compile(
+    r"(?:\d{4}[-/]\d{1,2}|\d{1,2}[-/]\d{4}"
+    r"|(?:\d{4}|\d{2})(?P<ymd>[-./])\d{1,2}(?P=ymd)\d{1,2}"
+    r"|\d{1,2}(?P<dmy>[-./])\d{1,2}(?P=dmy)(?:\d{2}|\d{4})"
+    rf"|(?:\d{{1,2}}[-./ ])?{_TABLE_MONTH}[-./ ](?:\d{{2}}|\d{{4}})"
+    rf"|{_TABLE_MONTH}[-./ ]\d{{1,2}},?[-./ ](?:\d{{2}}|\d{{4}})"
+    rf"|\d{{4}}[-./ ]{_TABLE_MONTH}(?:[-./ ]\d{{1,2}})?)"
+    r"(?:[ T]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?: ?[ap]m|Z|[+-]\d{2}:?\d{2})?)?",
+    re.I,
+)
+
+
 def _infer_column_type(values: list, decimal_comma: bool = False) -> str:
     """Infer the data type of a column from its values."""
     numeric_count = 0
@@ -2859,9 +2876,10 @@ def _infer_column_type(values: list, decimal_comma: bool = False) -> str:
             continue
         except (ValueError, TypeError):
             pass
-        # Check date-like
         val_str = str(val).strip()
-        if any(sep in val_str for sep in ["/", "-"]) and len(val_str) >= 6:
+        if _TABLE_DATE_RE.fullmatch(val_str) or (
+            "q" in val_str.lower() and _parse_date_value(val_str)
+        ):
             date_count += 1
 
     if total == 0:
@@ -3032,6 +3050,19 @@ def analyze_tabular_file(
                 date_orders[col] = order
         return date_orders.get(col) == "day-first"
 
+    # Match the German names as words, so Datumsformat (date format) and
+    # Betragsart (amount type) cannot displace the actual date and amount.
+    datum = re.compile(r"\bdatum\b", re.I)
+    betrag = re.compile(r"\bbetrag\b", re.I)
+
+    def _find_columns(keywords: set, alias: Optional[re.Pattern] = None) -> List[str]:
+        found = []
+        for col in all_columns:
+            lower = col.lower()
+            if (alias and alias.search(col)) or any(kw in lower for kw in keywords):
+                found.append(col)
+        return found
+
     # --- Date range filtering ---
     if date_range:
         parsed_range = parse_date_range(date_range)
@@ -3048,29 +3079,16 @@ def analyze_tabular_file(
         start_ym, end_ym = parsed_range
 
         # Find a date column
-        date_col_candidates = [
-            c
-            for c in all_columns
-            if any(
-                kw in c.lower()
-                for kw in (
-                    "date",
-                    "time",
-                    "posted",
-                    "period",
-                    "month",
-                    "year",
-                    "quarter",
-                )
-            )
-        ]
+        date_col_candidates = _find_columns(
+            {"date", "time", "posted", "period", "month", "year", "quarter"}, datum
+        )
         if not date_col_candidates:
             return {
                 "status": "error",
                 "error": (
                     f"date_range {date_range!r} given, but no date "
                     "column was found (looked for a column name "
-                    "containing date/time/posted/period/month/year/"
+                    "containing date/datum/time/posted/period/month/year/"
                     f"quarter). Available columns: {', '.join(all_columns)}"
                 ),
                 "has_errors": True,
@@ -3309,18 +3327,8 @@ def analyze_tabular_file(
             "particulars",
         }
 
-        def _find_columns(keywords: set) -> List[str]:
-            found = []
-            for col in all_columns:
-                col_lower = col.lower()
-                for kw in keywords:
-                    if kw in col_lower:
-                        found.append(col)
-                        break
-            return found
-
-        amount_cols = _find_columns(amount_keywords)
-        date_cols = _find_columns(date_keywords)
+        amount_cols = _find_columns(amount_keywords, betrag)
+        date_cols = _find_columns(date_keywords, datum)
         desc_cols = _find_columns(desc_keywords)
 
         # Also consider numeric columns as potential amount columns
@@ -3543,18 +3551,8 @@ def analyze_tabular_file(
             "payment",
         }
 
-        def _find_cols(keywords: set) -> List[str]:
-            found = []
-            for col in all_columns:
-                cl = col.lower()
-                for kw in keywords:
-                    if kw in cl:
-                        found.append(col)
-                        break
-            return found
-
-        trend_date_cols = _find_cols(date_keywords_t)
-        trend_amount_cols = _find_cols(amount_keywords_t)
+        trend_date_cols = _find_columns(date_keywords_t, datum)
+        trend_amount_cols = _find_columns(amount_keywords_t, betrag)
 
         if not trend_amount_cols:
             trend_amount_cols = [

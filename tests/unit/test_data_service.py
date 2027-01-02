@@ -395,6 +395,99 @@ def test_amounts_are_read_in_their_columns_decimal_style(cells, total):
     assert summary["count"] == len(cells)
 
 
+def _german_ledger(**options):
+    return _analyze_text(
+        "Datum;Posten;ID;Betrag\n"
+        "01.02.2026;Item-1;1001;1.234,50\n"
+        "03.02.2026;Item-2;1002;89,90\n"
+        "10.02.2026;Item-400;1003;2.500,00\n"
+        "01.03.2026;Item-401;1004;-12,50\n",
+        **options,
+    )
+
+
+def test_ledger_distinguishes_dates_and_item_labels():
+    result = _german_ledger()
+    expected = {"Datum": "date", "Posten": "text", "ID": "numeric", "Betrag": "numeric"}
+    assert result["column_types"] == expected
+    assert {k: v["type"] for k, v in result["summary"].items()} == expected
+    assert result["summary"]["Betrag"]["sum"] == 3811.90
+
+
+@pytest.mark.parametrize("month,count", [("2026-02", 3), ("2026-04", 0)])
+def test_ledger_filters_on_datum(month, count):
+    result = _german_ledger(date_range=month)
+    assert result["status"] == "success"
+    assert result["date_column"] == "Datum"
+    assert result["numeric_date_order"] == {"Datum": "day-first"}
+    assert result["row_count"] == count
+    if count:
+        assert result["summary"]["Betrag"]["sum"] == 3824.40
+
+
+@pytest.mark.parametrize(
+    "date,amount", [("Date", "Amount"), ("DATUM", "Betrag (EUR)"), ("Date", "Betrag")]
+)
+def test_ledger_ignores_format_and_amount_type(date, amount):
+    result = _analyze_text(
+        f"Datumsformat;{date};Betragsart;{amount}\n"
+        "ISO;2026-02-01;Soll;-12,50\n"
+        "ISO;2026-03-01;Haben;39,90\n",
+        date_range="2026-02",
+        analysis_type="full",
+    )
+    assert result["date_column"] == date
+    assert result["row_count"] == 1
+    spending = result["spending_analysis"]
+    assert spending["date_column"] == date
+    assert spending["primary_amount_column"] == amount
+    assert spending["net"] == -12.50
+    month = result["trends_analysis"]["monthly"][0]
+    assert (month["period"], month["total"]) == ("2026-02", -12.50)
+
+
+def test_ledger_monthly_totals_use_amount_not_id():
+    result = _german_ledger(analysis_type="full")
+    spending = result["spending_analysis"]
+    assert spending["primary_amount_column"] == "Betrag"
+    assert spending["date_column"] == "Datum"
+    assert spending["net"] == 3811.90
+    expected = [("2026-02", 3824.40), ("2026-03", -12.50)]
+    assert [(r["month"], r["net"]) for r in spending["monthly_breakdown"]] == expected
+    monthly = result["trends_analysis"]["monthly"]
+    assert [(r["period"], r["total"]) for r in monthly] == expected
+
+
+@pytest.mark.parametrize(
+    "value,kind",
+    [
+        ("ABC/123", "text"),
+        ("team-2026-02", "text"),
+        ("192.168.100.200", "text"),
+        ("2026-02", "date"),
+        ("2026-Q1", "date"),
+        ("Q1 2026", "date"),
+        ("99.02.01", "date"),
+        ("2026-02-03T10:15:30Z", "date"),
+        ("13.02.2026 10:15", "date"),
+        ("2/13/26", "date"),
+        ("03-Feb-2026", "date"),
+        ("03-February-2026", "date"),
+        ("Feb-03-2026", "date"),
+        ("Jan-2026", "date"),
+        ("2026-Feb-03", "date"),
+        ("2026-Qtr1", "date"),
+        ("first quarter of 2026", "date"),
+        ("Q1 FY26", "text"),
+        ("part-03-2026", "text"),
+        ("12.50", "numeric"),
+    ],
+)
+def test_summary_recognizes_date_shapes(value, kind):
+    result = _analyze_text(f"Item;Value\nA;{value}\nB;{value}\n")
+    assert result["column_types"]["Value"] == kind
+
+
 def test_a_decimal_comma_reaches_every_total():
     result = _analyze_text(
         "Date;Category;Amount;Debit;Credit\n"
