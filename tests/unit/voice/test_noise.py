@@ -143,6 +143,10 @@ REFUSALS = [
     "No, stop!",
     "Cancel.",
     "Don't.",
+    "Don\u2019t.",
+    "Don\u2018t.",
+    "Don\u02bct.",
+    "No, don\u2019t.",
     "Do not.",
     "No, don't.",
     "Deny",
@@ -165,7 +169,8 @@ NOT_REFUSALS = [
     "No, go ahead.",
     "Stop the music.",
     "Nobody",
-    "Don\u2019t.",  # the web client does not read a curly apostrophe as a no
+    "Don\u2019t stop.",
+    "Yes, don\u2019t.",
     "you know",
     "Thank you.",
 ]
@@ -252,7 +257,7 @@ async def test_a_bare_yes_counts_when_a_question_is_open(fake_lemonade):
     assert {"type": "final", "text": "Okay.", "after_speech": True} in events
 
 
-@pytest.mark.parametrize("text", ["No.", "No no", "Stop.", "Don't."])
+@pytest.mark.parametrize("text", ["No.", "No no", "Stop.", "Don't.", "Don\u2019t."])
 async def test_an_unmeasured_no_answers_an_open_question(fake_lemonade, text):
     events, _ = await heard(fake_lemonade, text, silence(1000), expecting=True)
     assert [e["text"] for e in events if e["type"] == "final"] == [text]

@@ -64,7 +64,8 @@ _FILLER = frozenset(
 _NO = r"no|nope|stop|cancel|deny|never ?mind"
 #: The web client's yesOrNo must read each of these as a no. "Don't" only ends one.
 _REFUSAL = re.compile(
-    rf"(?:(?:{_NO})[\s,.!]+){{0,2}}(?:{_NO}|don'?t|do not)[\s,.!]*", re.IGNORECASE
+    rf"(?:(?:{_NO})[\s,.!]+){{0,2}}(?:{_NO}|don['\u2018\u2019\u02bc]?t|do not)[\s,.!]*",
+    re.IGNORECASE,
 )
 
 

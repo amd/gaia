@@ -5,14 +5,20 @@
 
 import { tEn } from '../i18n/translator';
 
-const NO = /\b(no|nope|don'?t|do not|stop|cancel|deny|never ?mind)\b/i;
-const YES = /\b(yes|yeah|yep|yup|sure|ok|okay|go ahead|do it|go for it|allow|approve|please)\b/i;
+/** Recognizers write "don't" with a straight or a curly apostrophe. */
+const straightQuotes = (text: string) => text.replace(/[\u2018\u2019\u02BC]/g, "'");
 
-/** A spoken answer to "yes or no?": true, false, or null when it was neither. */
+const NO = /\b(no|nope|don'?t|do not|stop|cancel|deny|never ?mind)\b/i;
+const YES = /\b(?:yes|yeah|yep|yup|sure(?: thing)?|of course|al(?:l ?)?right|ok|o k|okay|go ahead|do it|go for it|(?:allow|approve)(?: it)?)\b/gi;
+/** What may come with a yes and change nothing: a filler, a courtesy, GAIA's name. */
+const BESIDE_YES = /\b(?:u+m+|u+h+|er+m*|hey|please|thanks|thank you|gaia|gaya|gaea|gaiya|gaija|kaia|kaya|guya|gyah?)\b/gi;
+
+/** A spoken answer to "yes or no?": true, false, or null when it was neither. A yes is the whole answer, never a word inside a longer one. */
 export function yesOrNo(text: string): boolean | null {
-    if (NO.test(text)) return false;
-    if (YES.test(text)) return true;
-    return null;
+    if (NO.test(straightQuotes(text))) return false;
+    const said = text.replace(/[\p{P}\s]+/gu, ' ');
+    const besides = said.replace(YES, ' ');
+    return besides !== said && besides.replace(BESIDE_YES, ' ').trim() === '' ? true : null;
 }
 
 const spokenWords = (text: string) =>
@@ -48,7 +54,7 @@ export const FOLLOW_UP_MS = 60_000;
 
 /** Whether `text` asks GAIA to stay out of the conversation. */
 export function asksForQuiet(text: string): boolean {
-    return QUIET.test(text);
+    return QUIET.test(straightQuotes(text));
 }
 
 /** What follows GAIA's name (maybe nothing); null when she was not addressed. */

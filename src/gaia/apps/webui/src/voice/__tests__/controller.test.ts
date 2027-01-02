@@ -409,6 +409,13 @@ describe('voice mode turn loop', () => {
         },
     );
 
+    it.each(['Not okay.', "I can't allow that.", 'Not sure.', 'Yes, but not that one.'])('"%s" answers nothing, and she asks again', async (text) => {
+        const h = await asked();
+        serve({ type: 'final', text, after_speech: true });
+        expect(h.answerPermission).not.toHaveBeenCalled();
+        expect(socket().speak).toHaveBeenLastCalledWith('Sorry, was that a yes or a no?', 'status');
+    });
+
     it.each(['OK', 'Yes please.', 'Yes, OK.'])('"%s" after she finished allows', async (text) => {
         const h = await asked();
         serve({ type: 'final', text, after_speech: true });
