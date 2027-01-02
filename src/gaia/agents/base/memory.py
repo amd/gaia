@@ -1183,9 +1183,7 @@ _DECLINE_FIRST_PERSON = re.compile(r"\b(?:i|we)\b[^.!?\n]*$", re.IGNORECASE)
 #: A whole number, so "555-1111" and "555-2222" share nothing.
 _NUMBER = re.compile(r"[0-9][0-9-]*")
 #: A last number that is not the declined value: "…, I'm 40", "my salary of 2026".
-_NOT_THE_VALUE = re.compile(
-    r"\b(?:i|we)\b|\b(?:19|20)[0-9]{2}\W*$", re.IGNORECASE
-)
+_NOT_THE_VALUE = re.compile(r"\b(?:i|we)\b|\b(?:19|20)[0-9]{2}\W*$", re.IGNORECASE)
 #: Where a clause starts to state a detail of the user's: "my phone is", "I have
 #: asthma". "I work at Contoso" is not one.
 _STATED = re.compile(r"\b(?:my|i\s+(?:have|take|am)|i'(?:ve|m))\b", re.IGNORECASE)
