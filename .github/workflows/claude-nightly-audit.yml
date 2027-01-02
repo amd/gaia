@@ -291,8 +291,10 @@ jobs:
       # What merged since each reviewer last completed a run, deterministically, so
       # no lens spends turns reconstructing it. Bounded (30 KB) per reviewer so five
       # sessions reading it stay cheap. Exact when the last completed run's commit is
-      # known; otherwise the last 3 days, and the summary says so. The per-reviewer
-      # since value also caps the exact range during back-off. See
+      # known, capped by the per-reviewer since when one is set. Without a usable
+      # commit, a backed-off reviewer gets commits after its per-reviewer since
+      # (floored at 7 days, MAX_NORMAL_GAP in audit_history.py); any other no-base
+      # case gets the last 3 days, and the summary says so. See
       # scripts/audit/recent_changes.py.
       - name: Collect recent changes on main
         if: steps.scope.outputs.skip != 'true'

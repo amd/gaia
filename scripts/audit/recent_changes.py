@@ -16,10 +16,13 @@ paths it touched. The prompts read the file to
 * not re-file something a recent PR just fixed.
 
 The window is exact when the last run's commit is known (audit_history.py window
-prints it as base_sha) and falls back to ``--fallback-days`` otherwise, saying so.
-An optional ``--since`` date intersects either range with the reviewer's capped
-window, which keeps a backed-off reviewer's commit list bounded. Output is capped
-at ``--max-bytes`` so it cannot eat the usage budget.
+prints it as base_sha); an optional ``--since`` date also intersects that exact
+range. Without a usable base commit, ``--since`` takes precedence over
+``--fallback-days`` (3 days in the workflow): a reviewer backed off from deep
+sweeps gets commits after its per-reviewer since, floored at seven days
+(``MAX_NORMAL_GAP`` in audit_history.py), rather than the fallback. Any other
+no-base case falls back to ``--fallback-days``, saying so. Output is capped at
+``--max-bytes`` so it cannot eat the usage budget.
 
 stdlib + git + gh only.
 """
