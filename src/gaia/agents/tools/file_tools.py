@@ -2739,6 +2739,12 @@ _GROUPED_INTEGER = r"\d{1,3}(?:(?:\.|[^\S\r\n\v\f\x1c-\x1e\x85\u2028\u2029])\d{3
 # Apply the address check before both style inference and value conversion.
 _OCTET = r"(?:[01]?\d?\d|2[0-4]\d|25[0-5])"
 _ADDRESS_RE = re.compile(rf"(?:{_OCTET}\.){{3}}{_OCTET}")
+_ADDRESS_HEADER_RE = re.compile(
+    r"(?:^|[\s_.-])(?:ip(?:v4)?(?:address)?|address)$", re.I
+)
+# An amount like 1.200.000.000 has a nonzero leading group and ends in
+# three zeros. Keep padded addresses such as 0.000.000.000 out of sums.
+_ROUND_BILLIONS_RE = re.compile(r"[1-9]\d{0,2}\.\d{3}\.\d{3}\.000")
 #: Only a decimal comma explains these: "12,50", "1.234,50", "1.234.567".
 _COMMA_DECIMAL_RE = re.compile(
     rf"{_GROUPED_INTEGER},\d+"
@@ -2774,7 +2780,9 @@ def _amount_digits(text: str) -> Optional[str]:
         text = text[1:-1].strip()
     if text.startswith(("+", "-")):
         text = text[1:].lstrip()
-    if text.startswith(("+", "-")) or _ADDRESS_RE.fullmatch(text):
+    if text.startswith(("+", "-")) or (
+        _ADDRESS_RE.fullmatch(text) and not _ROUND_BILLIONS_RE.fullmatch(text)
+    ):
         return None
     return text
 
@@ -3412,8 +3420,12 @@ def analyze_tabular_file(
         if style in ("comma", "mostly comma")
     }
     all_rows = rows
+    # An explicit address label resolves ambiguous padded values like 192.168.100.000.
+    address_columns = {c for c in all_columns if _ADDRESS_HEADER_RE.search(c.strip())}
 
     def _number(row: Dict[str, Any], col: str) -> Optional[float]:
+        if col in address_columns:
+            return None
         return _read_number(row.get(col), col in decimal_comma)
 
     def _filled(value: Any) -> bool:
@@ -3575,7 +3587,11 @@ def analyze_tabular_file(
     column_types = {}
     for col in all_columns:
         col_values = [row.get(col) for row in rows]
-        column_types[col] = _infer_column_type(col_values, col in decimal_comma)
+        column_types[col] = (
+            "text"
+            if col in address_columns
+            else _infer_column_type(col_values, col in decimal_comma)
+        )
     result["column_types"] = column_types
     if not amount_cols:
         numeric = [

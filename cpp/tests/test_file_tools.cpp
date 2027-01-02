@@ -363,6 +363,19 @@ TEST_F(FileToolsTest, FileRead_PaidAmountsAndIdentifiersAreDistinct) {
     }
 }
 
+TEST_F(FileToolsTest, FileRead_BidAmountsDoNotMakeJobIdsNumeric) {
+    const auto file = writeFile(
+        "bids.csv", "JobID;Bid;Highest BID;winningBid;ClubId\n"
+                    "101;12;30;15;401\n102;10;20;13;402\n103;20;25;21;403\n");
+    const auto read = FileIOTools::fileRead().callback({{"path", file}});
+    const auto summary = read.value("summary", "");
+    for (const std::string total : {"Bid: total 42 over", "Highest BID: total 75 over", "winningBid: total 49 over"}) {
+        EXPECT_NE(summary.find(total), std::string::npos) << summary;
+    }
+    EXPECT_EQ(summary.find("JobID: total"), std::string::npos) << summary;
+    EXPECT_EQ(summary.find("ClubId: total"), std::string::npos) << summary;
+}
+
 TEST_F(FileToolsTest, FileRead_ACsvComesWithItsTotals) {
     ToolInfo tool = FileIOTools::fileRead();
     const std::string messy = writeFile(
@@ -539,6 +552,12 @@ TEST_F(FileToolsTest, FileRead_AGermanCsvIsTotalledByMonth) {
     EXPECT_NE(grouped.find("Amount: total 1235802.00 over 4 rows"), std::string::npos) << grouped;
     const auto large = summarize("Item;Amount\nA;123.256.100.200\nB;1.000.000.256\n");
     EXPECT_NE(large.find("Amount: total 124256100456 over 2 rows"), std::string::npos) << large;
+    for (const std::string header : {"IP Address", "Address", "IP", "source_ipv4", "IPv4Address"}) {
+        const auto hosts = summarize("Host;" + header + ";Amount\na;192.168.100.000;1.200.000.000\n"
+                                    "b;192.168.101.000;1.000.000.000\n");
+        EXPECT_EQ(hosts.find(header + ": total"), std::string::npos) << hosts;
+        EXPECT_NE(hosts.find("Amount: total 2200000000 over 2 rows"), std::string::npos) << hosts;
+    }
     // A line break inside a cell never groups thousands.
     const std::string split = summarize("Item;Amount\nA;12,50\nB;\"1\n234\"\nC;20\nD;10\nE;5\n");
     EXPECT_NE(split.find("Amount: total 47.50 over 4 rows"), std::string::npos) << split;

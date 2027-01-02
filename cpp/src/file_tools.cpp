@@ -1061,7 +1061,10 @@ NumberShape numberShape(const std::string& text) {
                     if (width == 3 && digits.compare(at, width, "255") > 0) address = false;
                     at += width + 1;
                 }
-                if (address) return {};
+                // A rounded amount like 1.200.000.000 ends in three zeros.
+                // Keep padded addresses such as 0.000.000.000 out of sums.
+                const bool roundAmount = digits[0] != '0' && detail::endsWith(digits, ".000");
+                if (address && !roundAmount) return {};
             }
             shape.kind = NumberShape::CommaDecimal;
         }
@@ -1258,6 +1261,12 @@ static std::string tableSummary(const std::vector<std::string>& names,
     for (size_t c = 0; c < names.size(); ++c) {
         size_t filled = 0, numeric = 0, dated = 0;
         bool shortText = true;
+        // The same dotted value can be a round amount or a padded network address.
+        const auto header = gaia::detail::trimAllSpace(names[c]);
+        const auto name = gaia::detail::lowerAscii(header);
+        const auto tail = name.substr(name.find_last_of(" \t\r\n_.-") + 1);
+        const bool address = tail == "ip" || tail == "ipv4" || tail == "address" ||
+                             tail == "ipaddress" || tail == "ipv4address";
         Column& col = cols[c];
         col.style = decimalStyle(data, c);
         col.decimalComma = col.style == DecimalStyle::Comma || col.style == DecimalStyle::MostlyComma;
@@ -1268,7 +1277,7 @@ static std::string tableSummary(const std::vector<std::string>& names,
             if (!cell.empty()) {
                 ++filled;
                 double v = 0;
-                if (readNumber(cell, col.decimalComma, v)) {
+                if (!address && readNumber(cell, col.decimalComma, v)) {
                     ++numeric;
                     if (v != std::floor(v)) col.whole = false;
                 }
@@ -1282,12 +1291,14 @@ static std::string tableSummary(const std::vector<std::string>& names,
             }
             col.keys.push_back(key);
         }
-        const auto header = gaia::detail::trimAllSpace(names[c]);
-        const auto name = gaia::detail::lowerAscii(header);
         // "Amount Paid" ends like "Order ID". Keep the word boundary in "SepaID" and "SpaId".
         const bool paid = detail::endsWith(name, "paid") && !detail::endsWith(header, "aID") &&
                           !detail::endsWith(header, "Id");
-        const bool identifier = name == "year" || name == "zip" || (detail::endsWith(name, "id") && !paid);
+        // "Bid" and "Highest Bid" are amounts. "JobID" ends in the same letters.
+        const bool bid = detail::endsWith(name, "bid") &&
+                         (name.size() == 3 || detail::endsWith(header, "Bid") ||
+                          !std::isalnum(static_cast<unsigned char>(name[name.size() - 4])));
+        const bool identifier = name == "year" || name == "zip" || (detail::endsWith(name, "id") && !paid && !bid);
         if (!filled) continue;
         if (dated == filled) col.kind = Kind::Month;
         else if (numeric * 5 >= filled * 4 && !identifier) {
