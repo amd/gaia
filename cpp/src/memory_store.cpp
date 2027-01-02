@@ -1088,27 +1088,32 @@ std::vector<MemoryEntry> retireCorrected(Database& db, const std::string& newId,
     return retired;
 }
 
-// Deletion has its own confirmation. Find the role without assuming how
-// it was requested ("forget about my therapist", "remove my therapist
-// from memory"). A role may precede a more specific reference.
-using ProviderMentions = std::multimap<std::string, std::pair<size_t, size_t>>;
+// Tool filtering uses the row that was deleted. A mention in the request
+// only identifies text to remove from the user's instructions.
+struct ProviderMention {
+    std::string role;
+    size_t start;
+    size_t name;
+};
+using ProviderMentions = std::vector<ProviderMention>;
 
 ProviderMentions providerMentions(const std::string& request) {
     static const std::regex target = detail::longTextRegex(
-        R"(\bmy\s+([a-z]+)\b(\s+(?:is\s+)?(?:dr\.?|doctor)\s+)?)",
+        R"(\b(?:(?:my|the)\s+([a-z]+)\s+(?:is\s+)?)?(?:dr\.?|doctor)\s+)"
+        R"(|\b(?:forget|delete|erase|remove)(?:\s+about)?\s+(?!(?:my|the|that|dr\.?|doctor)\b))",
         std::regex::icase);
     ProviderMentions mentions;
     for (std::sregex_iterator i(request.begin(), request.end(), target), end; i != end; ++i) {
-        const bool named = (*i)[2].matched;
-        const auto role = detail::lowerAscii(i->str(1));
         const auto start = static_cast<size_t>(i->position());
-        mentions.emplace(role, std::make_pair(start, named ? start + i->length() : std::string::npos));
+        mentions.push_back({detail::lowerAscii(i->str(1)), start, start + i->length()});
     }
     return mentions;
 }
 
 bool providerBoundary(const std::string& text, size_t end) {
-    static const std::regex boundary = detail::longTextRegex(R"(^(?:[,;.!?]|\s+(?:and|then|but)\b|\s*$))");
+    // A period can also belong to a filename in an independent task.
+    static const std::regex boundary = detail::longTextRegex(
+        R"(^(?:\s+from\s+(?:(?:my|your|the)\s+)?memory)?(?:[,;!?]|\.(?=\s|$)|\s+(?:and|then|but)\b|\s*$))");
     return std::regex_search(text.cbegin() + end, text.cend(), boundary);
 }
 
@@ -1117,8 +1122,7 @@ bool providerLabel(const std::string& word) {
     return labels.count(word) != 0;
 }
 
-// An exact name takes precedence over any bare mention of the same role.
-// A request can omit the clinic but must include the whole person's name.
+// Only redact complete names. The request can omit the clinic.
 size_t providerEnd(const std::string& request, size_t start, const std::vector<std::string>& words, size_t nameSize) {
     auto end = start;
     for (size_t i = 0; i < words.size(); ++i) {
@@ -1139,16 +1143,18 @@ size_t providerEnd(const std::string& request, size_t start, const std::vector<s
 // Use only the current request's words for the span that needs redaction.
 std::shared_ptr<const MemoryStore::TurnProvider> confirmedProvider(
     const ProviderMentions& mentions, const std::string& request, const std::string& content) {
-    static const std::regex contact = detail::longTextRegex(
-        R"(^\s*my\s+([a-z]+)\s+is\s+(?:dr\.?|doctor)\s+)"
-        R"(([a-z]{2,64}(?:\s+(?!at\b)[a-z]{2,64})?(?:\s+at(?:\s+[a-z]{2,64}){1,6})?)[.!]?\s*$)",
-        std::regex::icase);
+    static const std::string name =
+        R"((?:dr\.?|doctor)\s+([a-z]{2,64}(?:\s+(?!at\b)[a-z]{2,64})?(?:\s+at(?:\s+[a-z]{2,64}){1,6})?))";
+    static const std::regex roleFirst = detail::longTextRegex(
+        R"(^\s*my\s+([a-z]+)\s+is\s+)" + name + R"([.!]?\s*$)", std::regex::icase);
+    static const std::regex nameFirst = detail::longTextRegex(
+        R"(^\s*)" + name + R"(\s+is\s+my\s+([a-z]+)[.!]?\s*$)", std::regex::icase);
     std::smatch match;
-    if (!std::regex_match(content, match, contact)) return {};
-    const auto [begin, limit] = mentions.equal_range(detail::lowerAscii(match.str(1)));
-    if (begin == limit) return {};
+    const bool startsWithRole = std::regex_match(content, match, roleFirst);
+    if (!startsWithRole && !std::regex_match(content, match, nameFirst)) return {};
+    const auto role = detail::lowerAscii(match.str(startsWithRole ? 1 : 2));
     auto provider = std::make_shared<MemoryStore::TurnProvider>();
-    std::istringstream words(detail::lowerAscii(match.str(2)));
+    std::istringstream words(detail::lowerAscii(match.str(startsWithRole ? 2 : 1)));
     std::vector<std::string> terms;
     bool clinic = false;
     std::string first, last;
@@ -1164,19 +1170,13 @@ std::shared_ptr<const MemoryStore::TurnProvider> confirmedProvider(
             last = word;
         }
     }
-    bool byRole = false;
-    for (auto it = begin; it != limit; ++it) {
-        const auto [startOfRole, startOfName] = it->second;
-        if (startOfName == std::string::npos) {
-            byRole = true;
-            continue;
-        }
-        const auto end = providerEnd(request, startOfName, terms, provider->names.size());
+    for (const auto& mention : mentions) {
+        if (!mention.role.empty() && mention.role != role) continue;
+        const auto end = providerEnd(request, mention.name, terms, provider->names.size());
         if (end == std::string::npos) continue;
-        provider->span = request.substr(startOfRole, end - startOfRole);
+        provider->span = request.substr(mention.start, end - mention.start);
         break;
     }
-    if (!byRole && provider->span.empty()) return {};
     // A two-word practice such as "Wellpath Counseling" also goes by
     // its name. Keep longer phrases such as "Family Health Clinic" intact.
     provider->clinicAlias =
@@ -1347,7 +1347,7 @@ std::optional<MemoryEntry> MemoryStore::forget(const std::string& id, const std:
                "VALUES (?, ?, ?, ?, NULLIF(?, ''))")
             .bindAll(tombstone, m.category, groupSensitive ? 1 : 0, now, sessionId)
             .execute();
-        if (!mentions.empty()) {
+        if (providers) {
             auto provider = confirmedProvider(mentions, asked, m.content);
             if (provider) confirmed.emplace(db_->lastInsertRowId(), std::move(provider));
         }
@@ -1795,8 +1795,12 @@ public:
             if (currentContacts_.empty()) return false;
             const auto lower = detail::lowerAscii(part);
             for (const auto& span : currentContacts_) {
-                const auto start = lower.find(span);
-                if (start != std::string::npos && providerBoundary(lower, start + span.size())) return true;
+                // An earlier filename can share the words of a later deletion.
+                size_t from = 0;
+                while ((from = lower.find(span, from)) != std::string::npos) {
+                    from += span.size();
+                    if (providerBoundary(lower, from)) return true;
+                }
             }
             return false;
         };

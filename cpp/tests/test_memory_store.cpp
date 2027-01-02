@@ -3758,14 +3758,78 @@ TEST(ForgottenTurns, ARoleMentionBeforeTheDeletedNameStillHidesShortNames) {
     }
 }
 
-TEST(ForgottenTurns, APartialPersonOrDifferentClinicDoesNotConfirmAContact) {
+TEST(ForgottenTurns, TheDeletedRowIdentifiesTheProviderEvenWhenTheRequestOmitsTheRole) {
+    for (const bool sensitive : {false, true}) {
+        SCOPED_TRACE(sensitive);
+        for (const auto* fact : {"My therapist is Dr. Okafor at Wellpath Counseling.",
+                                 "Dr. Okafor at Wellpath Counseling is my therapist."}) {
+            SCOPED_TRACE(fact);
+            for (const auto* prefix : {"Forget Dr. Okafor", "Forget the therapist", "Forget my therapist",
+                                       "Forget Okafor", "Forget that"}) {
+                SCOPED_TRACE(prefix);
+                ForgetCase c;
+                MemoryStore::TurnProviders providers;
+                const auto id = c.m->remember(fact, "fact", "", "", sensitive);
+                const auto input = std::string(prefix) + ", then summarize report.txt.";
+                ASSERT_TRUE(c.m->forget(id, "friends", &providers, input));
+                ASSERT_EQ(providers.size(), 1u);
+                std::vector<Message> history{{MessageRole::USER, input},
+                                             {MessageRole::TOOL, "Therefore the report is ready."},
+                                             {MessageRole::TOOL, "Okafor.txt"},
+                                             {MessageRole::TOOL, "Wellpath Counseling"}};
+                c.m->filterForgottenHistory("friends", history, {}, 0, 0, providers);
+                EXPECT_TRUE(has(history[0].content, "summarize report.txt"));
+                EXPECT_FALSE(has(history[0].content, "Okafor"));
+                EXPECT_EQ(history[1].content, "Therefore the report is ready.");
+                EXPECT_TRUE(has(history[2].content, "omitted"));
+                EXPECT_TRUE(has(history[3].content, "omitted"));
+            }
+        }
+    }
+}
+
+TEST(ForgottenTurns, ForgettingAShortNameLeavesAnIndependentFileWithTheSameName) {
+    for (const bool sensitive : {false, true}) {
+        SCOPED_TRACE(sensitive);
+        for (const auto* input : {"Delete Wu.txt, then forget that my therapist is Dr. Wu.",
+                                  "Forget Dr. Wu from memory, then delete Wu.txt.",
+                                  "Delete Wu.txt, then remove Dr. Wu from your memory.",
+                                  "Delete Wu.txt, then delete Wu from memory.",
+                                  "Delete Wu from memory, then delete Wu.txt.",
+                                  "Erase Wu from memory, then delete Wu.txt."}) {
+            SCOPED_TRACE(input);
+            ForgetCase c;
+            MemoryStore::TurnProviders providers;
+            const auto id = c.m->remember("My therapist is Dr. Wu at Family Medical Clinic.",
+                                          "fact", "", "", sensitive);
+            ASSERT_TRUE(c.m->forget(id, "friends", &providers, input));
+            std::vector<Message> history{{MessageRole::USER, input}, {MessageRole::TOOL, "Dr. Wu"}};
+            c.m->filterForgottenHistory("friends", history, {}, 0, 0, providers);
+            EXPECT_TRUE(has(history[0].content, "Wu.txt"));
+            EXPECT_FALSE(has(history[0].content, "Dr. Wu"));
+            EXPECT_FALSE(has(history[0].content, "Wu from memory"));
+            EXPECT_TRUE(has(history[1].content, "omitted"));
+        }
+    }
+}
+
+TEST(ForgottenTurns, APartialPersonOrDifferentClinicDoesNotReplaceTheDeletedContact) {
     for (const auto* request : {"Dr. Sarah", "Dr. Sarah Williams", "Dr. Sarah Willis at Wellness Center"}) {
         SCOPED_TRACE(request);
         ForgetCase c;
         MemoryStore::TurnProviders providers;
         const auto id = c.m->remember("My therapist is Dr. Sarah Willis at Wellpath Counseling.", "fact", "", "", true);
-        ASSERT_TRUE(c.m->forget(id, "friends", &providers, std::string("Forget that my therapist is ") + request + "."));
-        EXPECT_TRUE(providers.empty());
+        const auto input = std::string("Forget that my therapist is ") + request + ", then list the files.";
+        ASSERT_TRUE(c.m->forget(id, "friends", &providers, input));
+        ASSERT_EQ(providers.size(), 1u);
+        std::vector<Message> history{{MessageRole::USER, input}, {MessageRole::TOOL, "Willis.txt"},
+                                     {MessageRole::TOOL, "Williams.txt"}, {MessageRole::TOOL, "Wellness Center"},
+                                     {MessageRole::TOOL, "Wellpath Counseling"}};
+        c.m->filterForgottenHistory("friends", history, {}, 0, 0, providers);
+        EXPECT_TRUE(has(history[1].content, "omitted"));
+        EXPECT_EQ(history[2].content, "Williams.txt");
+        EXPECT_EQ(history[3].content, "Wellness Center");
+        EXPECT_TRUE(has(history[4].content, "omitted"));
     }
 }
 
@@ -3779,7 +3843,7 @@ TEST(ForgottenTurns, TwoDeletedProvidersCanLeaveTheSamePrivateMarker) {
     MemoryStore::TurnProviders providers;
     ASSERT_TRUE(c.m->forget(newer, "friends", &providers, input));
     ASSERT_EQ(c.m->count(), 0u);
-    ASSERT_EQ(providers.size(), 1u);
+    ASSERT_EQ(providers.size(), 2u);
     std::vector<Message> history{{MessageRole::USER, input}, {MessageRole::TOOL, "William.txt"},
                                  {MessageRole::TOOL, "Willis.txt"}, {MessageRole::TOOL, "Autumn.txt"}};
     c.m->filterForgottenHistory("friends", history, {}, 0, 0, providers);
