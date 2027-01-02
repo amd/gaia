@@ -591,6 +591,56 @@
       "user_text": "Don't save my phone number. My phone is 555-1234.",
       "fact": "Phone is 555-1234",
       "refused": true
+    },
+    {
+      "user_text": "Don't remember my asthma diagnosis",
+      "fact": "Don't remember asthma diagnosis",
+      "refused": true
+    },
+    {
+      "user_text": "Never save my asthma diagnosis",
+      "fact": "Never save asthma diagnosis",
+      "refused": true
+    },
+    {
+      "user_text": "Never keep my asthma diagnosis in your memory",
+      "fact": "Never keep asthma diagnosis in memory",
+      "refused": true
+    },
+    {
+      "user_text": "Remember my sister Ana is a doctor. Don't save my sister's phone number 555-1234.",
+      "fact": "Sister Ana is a doctor",
+      "refused": false
+    },
+    {
+      "user_text": "Remember my sister Ana is a doctor. Don't save my sister's phone number.",
+      "fact": "Sister Ana is a doctor",
+      "refused": false
+    },
+    {
+      "user_text": "I work at Contoso. Don't save my work phone 555-9999.",
+      "fact": "Works at Contoso",
+      "refused": false
+    },
+    {
+      "user_text": "I work at Contoso. Don't save my work phone 555-9999.",
+      "fact": "Work phone is 555-9999",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is 555-1234. Don't save my phone number 555-1234.",
+      "fact": "Phone is 555-1234",
+      "refused": true
+    },
+    {
+      "user_text": "My work phone is 555-1111. Don't save my home phone 555-2222.",
+      "fact": "Work phone is 555-1111",
+      "refused": false
+    },
+    {
+      "user_text": "I keep a log, don't save that",
+      "fact": "Keeps a log",
+      "refused": true
     }
   ],
   "model_markup": [

@@ -1180,8 +1180,16 @@ _DECLINE_HABIT = re.compile(
     re.IGNORECASE,
 )
 _DECLINE_FIRST_PERSON = re.compile(r"\b(?:i|we)\b[^.!?\n]*$", re.IGNORECASE)
+#: A whole number, so "555-1111" and "555-2222" share nothing.
+_NUMBER = re.compile(r"[0-9][0-9-]*")
 #: A fact phrased as a rule: "Never store insulin in the freezer".
 _RULE_WORD = re.compile(r"\b(?:never|not|don'?t)\b", re.IGNORECASE)
+#: Such a rule says where or when; "my asthma diagnosis" alone is a detail.
+_RULE_PLACE = re.compile(
+    r"\b(?:in|on|off|at|near|next|outside|under|by|with|without|after|before|for"
+    r"|until|over)\b",
+    re.IGNORECASE,
+)
 #: A word before the phrase that makes it a statement, not an instruction:
 #: "I don't save it", "told her to leave it out", "you can leave it out".
 _DECLINE_SUBJECT = frozenset(
@@ -1199,8 +1207,12 @@ _DECLINE_CLAUSE_BREAK = re.compile(
 )
 #: Stems of the request words themselves, which say nothing about the detail.
 _DECLINE_NOISE_STEMS = frozenset(
-    "reme memo save stor keep reco leav out plea actu neve don' dont log ever need "
-    "thos thes exac anyw".split()
+    {"reme", "memo", "save", "stor", "keep", "reco", "leav", "out", "plea", "actu"}
+)
+#: Stems that may belong to the request or to the detail ("I keep a log"), so they
+#: count only when the decline names nothing else.
+_DECLINE_WEAK_STEMS = frozenset(
+    "neve don' dont log ever need thos thes exac anyw".split()
 )
 
 
@@ -1212,21 +1224,54 @@ def _detail_stems(text: str) -> set:
 def _restates_rule(content: str, clause: str) -> bool:
     """Whether *content* only repeats the "never ... my ..." of *clause*.
 
-    "Never store insulin in the freezer" is a rule the user may want kept. It may
-    hold no number and, after its "never", only words the decline names.
+    "Never store insulin in the freezer" is a rule the user may want kept: *clause*
+    says store or keep, and where or when other than in memory. *content* may hold
+    no number and, after its "never", only words the decline names.
     """
     content = _normalised(content)
     said = _RULE_WORD.search(content)
     decline = _DECLINE.search(clause)
     if not said or not decline or re.search(r"\d", content):
         return False
+    if not re.search(r"store|keep", decline.group(), re.IGNORECASE):
+        return False
     name_at = decline.start("noun") if decline.group("noun") else decline.end()
+    named = clause[name_at:]
+    if not _RULE_PLACE.search(named) or "memory" in named.lower():
+        return False
     rule = _detail_stems(content[said.end() :])
     return (
         bool(rule)
-        and rule <= _detail_stems(clause[name_at:])
+        and rule <= _detail_stems(named)
         and _detail_stems(content[: said.start()]) <= _detail_stems(clause)
     )
+
+
+def _stating_clauses(
+    part: str, clauses: List[Tuple[int, int]], index: int, name_at: int
+) -> List[Tuple[int, int]]:
+    """The other *clauses* that state the detail named at *name_at* in clause *index*.
+
+    With a number from that clause to the end of its sentence, those holding the
+    same number. Else those whose "my ..." shares the most words with the name,
+    leaving out whose it is ("my sister's phone").
+    """
+    start, end = clauses[index]
+    stop = re.search(r"[.!?](?=\s|$)|\n", part[end:])
+    numbers = set(_NUMBER.findall(part[start : end + stop.start() if stop else None]))
+    named = _detail_stems(re.sub(r"\S+'s\b", " ", part[name_at:end]))
+    shared = []
+    for i, (s, e) in enumerate(clauses):
+        if i == index:
+            shared.append(0)
+        elif numbers:
+            shared.append(len(numbers.intersection(_NUMBER.findall(part[s:e]))))
+        else:
+            mine = re.search(r"\bmy\b", part[s:e], re.IGNORECASE)
+            said = part[s + mine.end() : e] if mine else ""
+            shared.append(len(named & _detail_stems(said)))
+    most = max(shared)
+    return [c for c, n in zip(clauses, shared) if most and n == most]
 
 
 def _declined_spans(part: str, strict: bool = True) -> List[Tuple[int, int]]:
@@ -1235,7 +1280,7 @@ def _declined_spans(part: str, strict: bool = True) -> List[Tuple[int, int]]:
     One (start, end) per decline: its own clause, or, when that clause holds
     nothing but the decline ("…555-1234, but don't keep it"), the clause before.
     A decline that names its detail ("don't save my phone number") also takes the
-    other clauses sharing the most words with that name ("My phone is 555-1234").
+    other clauses that state it ("My phone is 555-1234").
     *strict* also drops a phrase after a word that may be its subject, for the
     checks that refuse a save; the looser read only stops asking for one.
     """
@@ -1263,16 +1308,9 @@ def _declined_spans(part: str, strict: bool = True) -> List[Tuple[int, int]]:
             part[decline.start() : end]
         ) and _DECLINE_FIRST_PERSON.search(part[: decline.start()]):
             continue
-        named = _detail_stems(
-            part[decline.start("noun") if noun else decline.end() : end]
-        )
-        shared = [
-            0 if i == index else len(named & _detail_stems(part[s:e]))
-            for i, (s, e) in enumerate(clauses)
-        ]
-        most = max(shared)
-        if most:
-            spans.extend(c for c, n in zip(clauses, shared) if n == most)
+        name_at = decline.start("noun") if noun else decline.end()
+        if _detail_stems(part[name_at:end]):
+            spans.extend(_stating_clauses(part, clauses, index, name_at))
         own = part[start : decline.start()] + part[decline.end() : end]
         while not _detail_stems(own) and index > 0:
             index -= 1
@@ -1309,8 +1347,9 @@ def _user_declined(content: str, user_text: str) -> bool:
         )
         for start, end in spans:
             declined = _detail_stems(part[start:end])
+            strong = declined - _DECLINE_WEAK_STEMS
             # A word the kept facts share ("phone") can't tell the declined one apart.
-            if stems & (declined - kept_stems or declined):
+            if stems & (strong - kept_stems or strong or declined):
                 return True
     return False
 
