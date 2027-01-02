@@ -350,6 +350,19 @@ TEST(DecodeLegacyText, DecodesWhatFileReadDecodes) {
     EXPECT_EQ(decodeLegacyText(russian), russian) << "other code pages are left as they are";
 }
 
+TEST_F(FileToolsTest, FileRead_PaidAmountsAndIdentifiersAreDistinct) {
+    const auto file = writeFile(
+        "paid.csv", "OrderID;Amount Paid;Paid Id;Unpaid;SepaID;SpaId;SEPAId\n"
+                    "200;100.75;700;12;810;901;411\n201;-25.50;710;15;811;902;412\n202;80.00;720;7;812;903;413\n");
+    const auto read = FileIOTools::fileRead().callback({{"path", file}});
+    const auto summary = read.value("summary", "");
+    EXPECT_NE(summary.find("Amount Paid: total 155.25 over 3 rows"), std::string::npos) << summary;
+    EXPECT_NE(summary.find("Unpaid: total 34 over 3 rows"), std::string::npos) << summary;
+    for (const std::string id : {"OrderID", "Paid Id", "SepaID", "SpaId", "SEPAId"}) {
+        EXPECT_EQ(summary.find(id + ": total"), std::string::npos) << summary;
+    }
+}
+
 TEST_F(FileToolsTest, FileRead_ACsvComesWithItsTotals) {
     ToolInfo tool = FileIOTools::fileRead();
     const std::string messy = writeFile(
@@ -511,6 +524,21 @@ TEST_F(FileToolsTest, FileRead_AGermanCsvIsTotalledByMonth) {
     // Addresses are not amounts.
     const std::string hosts = summarize("Host;Address\na;192.168.100.200\nb;192.168.100.201\n");
     EXPECT_EQ(hosts.find("Address: total"), std::string::npos) << hosts;
+    // Check the same rules when the other cells make this an amount column.
+    for (const std::string invalidCell : {"192.168.100.200", "1.000.000.255", "255.255.255.255", "10 20",
+                                          "1  234", "12 34,55", "2 345 67", "10.00 20"}) {
+        const std::string mixed = summarize("Item;Amount\nA;12,50\nB;" + invalidCell + "\nC;20\nD;10\nE;5\n");
+        EXPECT_NE(mixed.find("Amount: total 47.50 over 4 rows"), std::string::npos) << invalidCell << mixed;
+        EXPECT_NE(mixed.find("1 cells are not numbers"), std::string::npos) << invalidCell << mixed;
+    }
+    const auto repeated = summarize("Item;Amount\nA;1.234\nB;42\nC;15\nD;10\nE;--90,50\n");
+    EXPECT_NE(repeated.find("Amount: total 68.23 over 4 rows"), std::string::npos) << repeated;
+    const auto bare = summarize("Item;Amount\nA;1 234.\nB;10\n");
+    EXPECT_NE(bare.find("Amount: total 1244 over 2 rows"), std::string::npos) << bare;
+    const auto grouped = summarize("Item;Amount\nA;1 234,50\nB;1 234.50\nC;( 1 234 )\nD;1 234 567\n");
+    EXPECT_NE(grouped.find("Amount: total 1235802.00 over 4 rows"), std::string::npos) << grouped;
+    const auto large = summarize("Item;Amount\nA;123.256.100.200\nB;1.000.000.256\n");
+    EXPECT_NE(large.find("Amount: total 124256100456 over 2 rows"), std::string::npos) << large;
     // A line break inside a cell never groups thousands.
     const std::string split = summarize("Item;Amount\nA;12,50\nB;\"1\n234\"\nC;20\nD;10\nE;5\n");
     EXPECT_NE(split.find("Amount: total 47.50 over 4 rows"), std::string::npos) << split;

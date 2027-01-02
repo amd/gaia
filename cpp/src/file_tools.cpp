@@ -978,7 +978,7 @@ std::string amountText(const std::string& raw) {
 }
 
 struct NumberShape {
-    enum Kind { Other, CommaDecimal, PointDecimal, CommaThousands, Either };
+    enum Kind { Other, CommaDecimal, PointDecimal, CommaThousands, Either, Invalid };
     Kind kind = Other;
     bool weakComma = false;       // "12,5" may be a slip in a column of "45,000"
     bool zeroLed = false;         // "0,750" can't be thousands
@@ -990,6 +990,9 @@ NumberShape numberShape(const std::string& text) {
     NumberShape shape;
     const size_t from = text.find_first_not_of("()+- ");
     if (from == std::string::npos) return shape;
+    // A rejected cell must not decide how to read the rest of the column.
+    const size_t sign = text.find_first_of("+-");
+    if (sign < from && text.find_first_of("+-", sign + 1) < from) return {NumberShape::Invalid};
     const std::string digits = text.substr(from, text.find_last_not_of("()+- ") - from + 1);
     std::string marks;            // the separators, in order
     std::vector<size_t> runs{0};  // how many digits stand around them
@@ -1018,7 +1021,23 @@ NumberShape numberShape(const std::string& text) {
     shape.readsWithComma = (commas == 0 || commaEnds) && (grouping == 0 || thousands(grouping));
     if (n == 0) return shape;
 
-    if (n == 1 && marks[0] != ' ') {
+    if (n > 1 && commaEnds && shape.readsWithComma) {
+        // The thousands groups can mix dots and spaces: "1.234 567,89".
+        shape.kind = NumberShape::CommaDecimal;
+        return shape;
+    }
+    if (marks.find(' ') != std::string::npos) {
+        // In a decimal-comma column "1 234.567" can also be a grouped integer.
+        if (shape.readsWithComma) return shape;
+        // Spaces must group thousands. Allow a decimal point, including
+        // the bare point in Excel's "1 234.", but never turn "10 20" into 1020.
+        const bool point = marks.back() == '.';
+        const size_t groups = point ? n - 1 : n;
+        if (!thousands(groups) || marks.find_first_not_of(' ') < groups) return {NumberShape::Invalid};
+        if (point) shape.kind = NumberShape::PointDecimal;
+        return shape;
+    }
+    if (n == 1) {
         const bool comma = marks[0] == ',';
         const bool zeros = runs[0] > 0 && digits.find_first_not_of('0') >= runs[0];
         if (last > 0 && (last != 3 || runs[0] > 3 || zeros)) {
@@ -1032,18 +1051,23 @@ NumberShape numberShape(const std::string& text) {
         return shape;
     }
     if (commas == 0) {
-        // Four groups of up to 255 are an IP address, not thousands.
-        bool address = n == 3;
-        for (size_t i = 0, at = 0; address && i <= n; at += runs[i++] + 1) address = runs[i] < 3 || digits[at] <= '2';
-        if (n >= 2 && marks.find(' ') == std::string::npos && thousands(n) && !address) {
+        if (thousands(n)) {
+            // Even in a decimal-comma column, 192.168.100.200 is an address.
+            // A group over 255 rules out an address, as in 123.256.100.200.
+            if (n == 3) {
+                bool address = true;
+                size_t at = 0;
+                for (size_t width : runs) {
+                    if (width == 3 && digits.compare(at, width, "255") > 0) address = false;
+                    at += width + 1;
+                }
+                if (address) return {};
+            }
             shape.kind = NumberShape::CommaDecimal;
         }
         return shape;
     }
-    if (commaEnds) {
-        if (shape.readsWithComma) shape.kind = NumberShape::CommaDecimal;
-        return shape;
-    }
+    if (commaEnds) return shape;
     const bool pointEnds = marks.back() == '.';
     if (commas != (pointEnds ? n - 1 : n)) return shape;
     bool indian = commas >= 2 && (runs[0] == 1 || runs[0] == 2) && runs[commas] == 3;  // "12,34,567"
@@ -1099,6 +1123,7 @@ std::string decimalNote(DecimalStyle style) {
 bool readNumber(const std::string& raw, bool decimalComma, double& value) {
     std::string text = amountText(raw);
     const NumberShape shape = numberShape(text);
+    if (shape.kind == NumberShape::Invalid) return false;
     const auto drop = [&text](char c) { text.erase(std::remove(text.begin(), text.end(), c), text.end()); };
     if (shape.kind == NumberShape::PointDecimal || (shape.kind == NumberShape::CommaThousands && !decimalComma)) {
         drop(',');
@@ -1257,9 +1282,12 @@ static std::string tableSummary(const std::vector<std::string>& names,
             }
             col.keys.push_back(key);
         }
-        const std::string name = gaia::detail::lowerAscii(gaia::detail::trimAllSpace(names[c]));
-        const bool identifier = name == "id" || name == "year" || name == "zip" ||
-                                (name.size() > 2 && (name.compare(name.size() - 2, 2, "id") == 0));
+        const auto header = gaia::detail::trimAllSpace(names[c]);
+        const auto name = gaia::detail::lowerAscii(header);
+        // "Amount Paid" ends like "Order ID". Keep the word boundary in "SepaID" and "SpaId".
+        const bool paid = detail::endsWith(name, "paid") && !detail::endsWith(header, "aID") &&
+                          !detail::endsWith(header, "Id");
+        const bool identifier = name == "year" || name == "zip" || (detail::endsWith(name, "id") && !paid);
         if (!filled) continue;
         if (dated == filled) col.kind = Kind::Month;
         else if (numeric * 5 >= filled * 4 && !identifier) {
