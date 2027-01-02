@@ -34,6 +34,8 @@ rather than inline hexes.
 | Accent / focus | Brass `#D9B77C` | Deep brass `#755C40` | The `>` prompt, focus ring, selection, the one primary action |
 | Accent fill | Deep brass `#755C40` | Deep brass `#755C40` | A filled primary button; carries white text |
 
+The shared accent fill carries white at 6.25:1.
+
 Most of the screen is neutral. Colour marks the prompt, focus, selection, the one
 primary action — and, in rendered markdown, headings and inline code. Nothing
 else; ordinary prose stays uncoloured.
@@ -69,6 +71,7 @@ The TUI and Agent UI share the brass accent: `#D9B77C` in dark mode and
 light terminal background and to keep that floor after 256-colour conversion.
 It rounds to `#875F5F`, a muted warm neutral, instead of Warning's amber
 `#875F00`. The dark value rounds to `#D7AF87` and keeps its brass tone.
+**6.62:1 dark, 4.98:1 light**
 
 The terminal and Agent UI values are paired by
 `website/src/design/cross-surface.test.ts`, while the TUI contrast tests check
