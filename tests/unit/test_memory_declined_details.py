@@ -61,8 +61,9 @@ REQUESTS = [
 
 @pytest.mark.parametrize("text", DECLINES)
 def test_a_decline_names_the_detail_and_is_not_a_request(text):
-    (clause,) = declined_details(text)
-    assert "555-1234" in clause or "phone" in clause
+    clauses = declined_details(text)
+    assert clauses
+    assert all("555-1234" in clause or "phone" in clause for clause in clauses)
     assert not asks_to_keep_in_memory(text)
 
 

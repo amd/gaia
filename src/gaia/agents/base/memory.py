@@ -1246,6 +1246,8 @@ def _declined_spans(part: str, strict: bool = True) -> List[Tuple[int, int]]:
 
     One (start, end) per decline: its own clause, or, when that clause holds
     nothing but the decline ("…555-1234, but don't keep it"), the clause before.
+    A decline that names its detail ("don't save my phone number") also takes the
+    earlier clauses sharing the most words with that name ("My phone is 555-1234").
     *strict* also drops a phrase after a word that may be its subject, for the
     checks that refuse a save; the looser read only stops asking for one.
     """
@@ -1269,14 +1271,23 @@ def _declined_spans(part: str, strict: bool = True) -> List[Tuple[int, int]]:
         noun = decline.group("noun") or ""
         if noun and _DECLINE_FILE_WORK.search(part[decline.start("noun") : end]):
             continue
-        if noun.lower().startswith(("my", "any")) and _is_remembered_rule(
-            part[: decline.start()], part[decline.end() : end]
+        if (
+            decline.group().lower().startswith("never")
+            and noun.lower().startswith(("my", "any"))
+            and _is_remembered_rule(part[: decline.start()], part[decline.end() : end])
         ):
             continue
         if _DECLINE_HABIT.match(
             part[decline.start() : end]
         ) and _DECLINE_FIRST_PERSON.search(part[: decline.start()]):
             continue
+        named = _detail_stems(
+            part[decline.start("noun") if noun else decline.end() : end]
+        )
+        shared = [len(named & _detail_stems(part[s:e])) for s, e in clauses[:index]]
+        most = max(shared, default=0)
+        if most:
+            spans.extend(c for c, n in zip(clauses, shared) if n == most)
         own = part[start : decline.start()] + part[decline.end() : end]
         while not _detail_stems(own) and index > 0:
             index -= 1

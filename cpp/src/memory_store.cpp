@@ -2469,6 +2469,8 @@ bool isRememberedRule(const std::string& before, const std::string& rest) {
 
 // Python's _declined_spans: where in `part` sits a detail the user said to leave out of memory.
 // One range per decline: its own clause, or the clause before when its own holds nothing else.
+// A decline that names its detail ("don't save my phone number") also takes the earlier clauses
+// sharing the most words with that name ("My phone is 555-1234").
 std::vector<std::pair<size_t, size_t>> declinedSpans(const std::string& part) {
     static const std::regex clauseBreak(R"([.!?]+(?=\s|$)|[;,\n]+|\b(?:and|but)\b)", std::regex::icase);
     // Except after remember/memorize, the object is a pronoun, "my ..." or a named detail, so
@@ -2551,7 +2553,8 @@ std::vector<std::pair<size_t, size_t>> declinedSpans(const std::string& part) {
             if (std::regex_search(part.substr(object, end - object), fileWork)) continue;
             const std::string noun = gaia::detail::lowerAscii((*d)[1].str());
             const std::string rest = stop < end ? part.substr(stop, end - stop) : "";
-            if ((noun.rfind("my", 0) == 0 || noun.rfind("any", 0) == 0) &&
+            if (gaia::detail::lowerAscii(d->str()).rfind("never", 0) == 0 &&
+                (noun.rfind("my", 0) == 0 || noun.rfind("any", 0) == 0) &&
                 isRememberedRule(part.substr(0, at), rest)) {
                 continue;
             }
@@ -2561,6 +2564,23 @@ std::vector<std::pair<size_t, size_t>> declinedSpans(const std::string& part) {
             const size_t sentence = stopMark == std::string::npos ? 0 : stopMark + 1;
             if (std::regex_search(part.substr(sentence, at - sentence), firstPerson)) continue;
         }
+        const size_t nameAt = (*d)[1].matched ? static_cast<size_t>(d->position(1)) : stop;
+        const std::set<std::string> named = detailStems(nameAt < end ? part.substr(nameAt, end - nameAt) : "");
+        size_t most = 0;
+        std::vector<std::pair<size_t, size_t>> stated;
+        for (size_t i = 0; i < index; ++i) {
+            const auto& clause = clauses[i];
+            size_t shared = 0;
+            for (const auto& w : detailStems(part.substr(clause.first, clause.second - clause.first))) {
+                shared += named.count(w);
+            }
+            if (shared > most) {
+                most = shared;
+                stated.clear();
+            }
+            if (shared && shared == most) stated.push_back(clause);
+        }
+        spans.insert(spans.end(), stated.begin(), stated.end());
         std::string own = part.substr(start, at - start) + (stop < end ? part.substr(stop, end - stop) : "");
         while (detailStems(own).empty() && index > 0) {
             --index;

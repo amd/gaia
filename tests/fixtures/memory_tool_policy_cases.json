@@ -536,6 +536,31 @@
       "user_text": "Remember: never keep my passport in the car",
       "fact": "Never keep the passport in the car",
       "refused": false
+    },
+    {
+      "user_text": "My phone is 555-1234. Don't save my phone number.",
+      "fact": "Phone is 555-1234",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is 555-1234. Don't save my phone number.",
+      "fact": "Reachable at 555-1234",
+      "refused": true
+    },
+    {
+      "user_text": "My home phone is 555-2222 and my work phone is 555-1111, don't save my home phone",
+      "fact": "Work phone is 555-1111",
+      "refused": false
+    },
+    {
+      "user_text": "I live at 12 Elm Street, don't save that",
+      "fact": "Lives at 12 Elm Street",
+      "refused": true
+    },
+    {
+      "user_text": "Remember: don't save my weight for now, it's 90kg",
+      "fact": "Weight is 90kg",
+      "refused": true
     }
   ],
   "model_markup": [
