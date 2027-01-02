@@ -25,6 +25,7 @@ export const ROUTE_ACCESS: Readonly<Record<string, RouteAccessClass>> = {
     'DELETE /api/gpu-memory/pending': 'not_on_listener',
     'DELETE /api/memory/all': 'not_on_listener',
     'DELETE /api/memory/knowledge/{knowledge_id}': 'not_on_listener',
+    'DELETE /api/memory/knowledge/{knowledge_id}/suggestion': 'not_on_listener',
     'DELETE /api/providers/local/custom/{model_id}': 'not_on_listener',
     'DELETE /api/providers/{provider}': 'not_on_listener',
     'DELETE /api/providers/{provider}/key': 'not_on_listener',
