@@ -506,3 +506,48 @@ def test_held_runs_are_listed_with_the_commit_to_approve():
 
 def test_deleted_account_is_not_a_bot():
     assert not ts.assess_pr(make_pr(author=None), TEAM)["bot"]
+
+
+def _held_page(sha, suites, more=False):
+    return {
+        "headRefOid": sha,
+        "commits": {
+            "nodes": [
+                {
+                    "commit": {
+                        "checkSuites": {
+                            "pageInfo": {"hasNextPage": more},
+                            "nodes": suites,
+                        }
+                    }
+                }
+            ]
+        },
+    }
+
+
+def test_held_runs_come_from_each_open_head(monkeypatch):
+    """The repo-wide list stops at 1,000 runs, which hid an old PR's held tests."""
+    held = {"conclusion": "ACTION_REQUIRED", "workflowRun": {"databaseId": 11}}
+    done = {"conclusion": "SUCCESS", "workflowRun": {"databaseId": 12}}
+    app = {"conclusion": "ACTION_REQUIRED", "workflowRun": None}
+    pages = [
+        {
+            "pageInfo": {"hasNextPage": True, "endCursor": "c"},
+            "nodes": [_held_page("aaa", [held, done, app]), _held_page("bbb", [done])],
+        },
+        {
+            "pageInfo": {"hasNextPage": False, "endCursor": None},
+            "nodes": [_held_page("ccc", [done], more=True)],
+        },
+    ]
+    monkeypatch.setattr(ts, "graphql", lambda *a: {"pullRequests": pages.pop(0)})
+    asked = []
+
+    def run(cmd, **kw):
+        asked.append(cmd[2])
+        return type("R", (), {"returncode": 0, "stdout": "21\n22\n", "stderr": ""})()
+
+    monkeypatch.setattr(ts.subprocess, "run", run)
+    assert ts.awaiting_approval("gh", "amd/gaia") == {"aaa": [11], "ccc": [21, 22]}
+    assert len(asked) == 1 and "head_sha=ccc&status=action_required" in asked[0]

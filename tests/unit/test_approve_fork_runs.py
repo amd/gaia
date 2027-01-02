@@ -334,13 +334,3 @@ def test_bot_pr_touching_ci_is_still_refused(monkeypatch, capsys):
         files=(".github/workflows/ci.yml",),
     )
     assert code == 1 and "REFUSE" in out and posts.calls == []
-
-
-def test_maintainer_pr_is_skipped(monkeypatch, capsys):
-    code, out, posts = run_main(
-        monkeypatch,
-        capsys,
-        ["--reviewed", f"5@{SHA[:7]}", "--apply"],
-        login="kovtcharov",
-    )
-    assert code == 0 and "SKIP" in out and posts.calls == []

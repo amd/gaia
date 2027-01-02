@@ -123,31 +123,64 @@ def fetch_all(gh, query, field, repo):
         cursor = page["pageInfo"]["endCursor"]
 
 
-def awaiting_approval(gh, repo):
-    """Map head SHA -> run ids of workflow runs a maintainer must approve.
+# Read from each PR's head: the repo-wide `status=action_required` list stops at 1,000.
+_HELD_QUERY = """
+query($owner:String!,$name:String!,$cursor:String){
+  repository(owner:$owner,name:$name){
+    pullRequests(states:OPEN,first:50,after:$cursor){
+      pageInfo{hasNextPage endCursor}
+      nodes{
+        headRefOid
+        commits(last:1){nodes{commit{
+          checkSuites(first:100){
+            pageInfo{hasNextPage}
+            nodes{conclusion workflowRun{databaseId}}
+          }
+        }}}
+      }
+    }
+  }
+}
+"""
 
-    Fork runs carry no PR link, so SHA is the only join key.
-    """
+
+def awaiting_approval(gh, repo):
+    """Map each open PR's head SHA -> run ids a maintainer must approve."""
+    runs = {}
+    for pr in fetch_all(gh, _HELD_QUERY, "pullRequests", repo):
+        for node in pr["commits"]["nodes"]:
+            suites = node["commit"]["checkSuites"]
+            if suites["pageInfo"]["hasNextPage"]:
+                held = _held_runs_of(gh, repo, pr["headRefOid"])
+            else:
+                held = [
+                    s["workflowRun"]["databaseId"]
+                    for s in suites["nodes"]
+                    if s["conclusion"] == "ACTION_REQUIRED" and s["workflowRun"]
+                ]
+            if held:
+                runs[pr["headRefOid"]] = held
+    return runs
+
+
+def _held_runs_of(gh, repo, sha):
+    """Held run ids of one commit, for a head with more suites than one page."""
     done = subprocess.run(
         [
             gh,
             "api",
-            f"repos/{repo}/actions/runs?status=action_required&per_page=100",
+            f"repos/{repo}/actions/runs?head_sha={sha}&status=action_required&per_page=100",
             "--paginate",
             "--jq",
-            r'.workflow_runs[] | "\(.head_sha) \(.id)"',
+            ".workflow_runs[].id",
         ],
         capture_output=True,
         text=True,
         encoding="utf-8",
     )
     if done.returncode != 0:
-        sys.exit(f"Could not list workflow runs of {repo}: {done.stderr.strip()}")
-    runs = {}
-    for line in done.stdout.splitlines():
-        sha, run_id = line.split()
-        runs.setdefault(sha, []).append(int(run_id))
-    return runs
+        sys.exit(f"Could not list workflow runs of {sha}: {done.stderr.strip()}")
+    return [int(run_id) for run_id in done.stdout.split()]
 
 
 def resolve_unknown_mergeability(gh, repo, pr_nodes, attempts=4, wait=3):

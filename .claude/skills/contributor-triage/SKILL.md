@@ -110,7 +110,7 @@ review-bot verdict" means nobody has reviewed it, and its tests may still wait f
   opened a fix, compare the two and prefer theirs when it is as good. Push a repair to the
   bot's branch, or close it as superseded. Never leave one parked without a reason.
 - **Coverage raises (`bot/coverage-baseline-*`)**: check that only
-  `tests/coverage-baseline.json` changed and every percentage rose, then merge. Hold them while
+  `tests/coverage-baseline.json` changed and every changed percentage rose, then merge. Hold them while
   a release is being tagged, since a higher floor can turn `main` red.
 - **Dependency bumps (Dependabot)**: read red checks first. Ask for `@dependabot rebase` when
   the branch is stale, and read a major version's release notes.

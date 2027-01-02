@@ -70,7 +70,8 @@ queue.
 ## The merge bar
 
 For maintainer and bot PRs, the review bot's verdict plus CI is the gate; velocity comes
-first, so don't re-review what the bot cleared. Outside contributors' PRs need a line-by-line
+first, so don't re-review what the bot cleared. A bot PR usually has no verdict:
+an independent reviewer stands in. Outside contributors' PRs need a line-by-line
 security review first; report a vulnerability privately to the maintainer, never in a comment.
 
 - **The review approves** (`Approve` or `Approve with suggestions`, on any recent head),
