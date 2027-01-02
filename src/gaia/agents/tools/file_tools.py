@@ -2987,6 +2987,21 @@ _GROUP_ONLY = {"limit", "limits", "count"}
 _CURRENCY_CODES = ("usd", "eur", "gbp", "jpy", "cad", "aud", "inr", "cny", "chf")
 _CURRENCY_UNITS = {*_CURRENCY_CODES, "pounds", "sterling"}
 _VALUE_TERMS = {"value", "sales", "revenue"}
+_ESTIMATE_TERMS = {
+    "budget",
+    "budgeted",
+    "planned",
+    "estimated",
+    "estimate",
+    "projected",
+    "proposed",
+    "quoted",
+    "maximum",
+    "forecast",
+    "expected",
+    "target",
+    "stock",
+}
 _PAYMENT_TERMS = {
     "debit",
     "credit",
@@ -3042,6 +3057,9 @@ def _header_words(label: str) -> set[str]:
         label,
     )
     label = re.sub(r"\bnumber\s+(?:of\b|(?=sold\b))", "count ", label)
+    # Only the modifier after "after" is part of the final figure.
+    # "Tax Amount After Discount" still describes a tax component.
+    label = re.sub(r"\bafter\s+(?:tax(?:es)?|vat|discounts?)\b", "after", label)
     # "Payment No" is a label. "Amount (no VAT)" is a payment.
     label = re.sub(r"\bno\s+(?=(?:tax(?:es)?|vat|fees?)\b)", "excluding ", label)
     words = set(re.findall(r"[^\W_]+", label))
@@ -3056,6 +3074,8 @@ def _header_words(label: str) -> set[str]:
         words.add("quantity")
     if words & {"periode", "période", "periodo", "período", "yearmonth", "monthyear"}:
         words.add("period")
+    if "in" in words and words & {"amount", "amounts"} and words & _QUANTITY_TOTALS:
+        words.add("count")
     if (
         words & {"total", "totals"}
         and words & _QUANTITY_TOTALS
@@ -3082,9 +3102,17 @@ def _outstanding_amount(words: set[str]) -> bool:
     )
 
 
+def _estimated_amount(words: set[str]) -> bool:
+    return bool(words & _ESTIMATE_TERMS) and _has_measure(
+        words, _PAYMENT_TERMS | _VALUE_TERMS
+    )
+
+
 def _auxiliary_amount(words: set[str]) -> bool:
     """A running total, fee or balance may cover more or less than this row."""
-    return bool(_balance_or_fee(words) or _outstanding_amount(words))
+    return bool(
+        _balance_or_fee(words) or _outstanding_amount(words) or _estimated_amount(words)
+    )
 
 
 def _component_amount(words: set[str]) -> bool:
@@ -3107,14 +3135,15 @@ def _component_amount(words: set[str]) -> bool:
 
 def _ledger_columns(
     columns: List[str],
-) -> tuple[List[str], List[str], Dict[str, set[str]]]:
-    """Choose the same date and amount for filters, spending and trends.
+) -> tuple[List[str], List[str], Dict[str, set[str]], Optional[str]]:
+    """Choose columns for monthly totals and a date for filtering.
 
     Prefer explicit headers, breaking ties in file order. Keep the other amount
     columns for split debits and credits. A missing formula or a bad date must
     still be reported under its own header, not silently replaced by numeric IDs.
     """
     dates: Dict[str, int] = {}
+    full_dates = set()
     amounts: Dict[str, int] = {}
     measures = {}
     metadata = {
@@ -3146,6 +3175,7 @@ def _ledger_columns(
         if words & {"date", "dates", "datetime", "timestamp"}:
             if label <= {"reference", "ref", "status"}:
                 dates[col] = 0 if col.casefold() == "date" else 1
+                full_dates.add(col)
             continue
         if words == {"number"}:
             # A bare Number can be a count. Payment Number is still an ID.
@@ -3166,6 +3196,10 @@ def _ledger_columns(
             or ("per" in words and _has_measure(words, _PAYMENT_TERMS))
         ):
             dates[col] = 2 if "time" in words else 1
+        elif _estimated_amount(words):
+            # Retain a budget when it is the only figure, but keep it
+            # behind actual payments in both column orders.
+            amounts[col] = 7
         elif _outstanding_amount(words):
             # On an invoice the amount due can be the actual payment.
             # A previous balance still outranks tax when it is all we have.
@@ -3174,17 +3208,24 @@ def _ledger_columns(
             # A course fee can be the purchase. Prefer it to just the tax
             # or discount, but keep it separate from debits and credits.
             amounts[col] = (
-                3 if words & {"fee", "fees"} and not _component_amount(words) else 5
+                4 if words & {"fee", "fees"} and not _component_amount(words) else 6
             )
         elif _has_measure(words, _PAYMENT_TERMS):
-            amounts[col] = 4 if _component_amount(words) else 1
+            if {"sub", "total"} <= words and not _component_amount(words - {"sub"}):
+                # When there is no final total, prefer a subtotal to just
+                # delivery fees, tax or discounts, regardless of file order.
+                amounts[col] = 3
+            else:
+                amounts[col] = 5 if _component_amount(words) else 1
         elif "posted" in words:
             dates[col] = 2
+            full_dates.add(col)
         elif "datum" in words:
             # Prefer an English date, since a survey's Datum is a map reference.
             dates[col] = 3
+            full_dates.add(col)
         elif "value" in words or any(w.endswith("betrag") for w in words):
-            amounts[col] = 4 if _component_amount(words) else 2
+            amounts[col] = 5 if _component_amount(words) else 2
         elif words and words <= {"transaction", "effective", "settlement", "booking"}:
             dates[col] = 4
         elif (
@@ -3216,21 +3257,17 @@ def _ledger_columns(
             return True
         if not has_quantity:
             return False
-        # "Budget Amount" or "Total Budget" is a separate figure. Require
-        # evidence of a line total or a payment before demoting a unit cost.
-        if words & {"line", "transaction", "grand", "order", "totale"}:
-            return True
-        # A second money term (for example "Total Package Amounts")
-        # also identifies the total rather than the unit price.
-        if _has_measure(
-            words, (_PAYMENT_TERMS | _VALUE_TERMS) - {"amount", "total"}
-        ) or (_has_measure(words, {"total"}) and _has_measure(words, {"amount"})):
-            return True
-        # Accept "Amount in EUR" and named currencies, but leave
-        # "Amount in kg" and "Budget Amount in EUR" in file order.
+        # A heading like "Total Weight Charge" is money, even though the
+        # heading also names a physical measure. "Amount in kg" is not.
+        if words & _QUANTITY_TOTALS:
+            return _has_measure(
+                words, (_PAYMENT_TERMS | _VALUE_TERMS) - {"amount", "total"}
+            ) or (_has_measure(words, {"total"}) and _has_measure(words, {"amount"}))
+        # In "Total in ..." allow units known to be currencies. Do not
+        # limit the other ways a vendor can label their line totals.
         label = " ".join(col.casefold().split())
         unit = re.fullmatch(r"(?:amounts?|totals?) in (.+)", label)
-        if unit and unit[1] in _CURRENCY_UNITS | {
+        return not unit or unit[1] in _CURRENCY_UNITS | {
             "british pounds",
             "pounds sterling",
             "dollars",
@@ -3238,10 +3275,7 @@ def _ledger_columns(
             "euros",
             "yen",
             "rupees",
-        }:
-            return True
-        qualifiers = words - {"amount", "amounts", "total", "totals"}
-        return qualifiers <= _CURRENCY_UNITS or bool(words & {"tax", "taxes", "vat"})
+        }
 
     if any(rank == 1 and line_amount(c) for c, rank in amounts.items()):
         for c, rank in amounts.items():
@@ -3251,11 +3285,14 @@ def _ledger_columns(
                 and not _has_measure(measures[c], {"amount", "total"})
             ):
                 measures[c].add("unit")
-                amounts[c] = 4
+                amounts[c] = 5
+    # A period can be the intended filter, even with a later export date.
+    # For monthly totals prefer a complete date. A month alone has no year.
     return (
-        sorted(dates, key=dates.__getitem__),
+        sorted(dates, key=lambda c: (c not in full_dates, dates[c])),
         sorted(amounts, key=amounts.__getitem__),
         measures,
+        min(dates, key=dates.__getitem__, default=None),
     )
 
 
@@ -3329,7 +3366,7 @@ def analyze_tabular_file(
                 date_orders[col] = order
         return date_orders.get(col) == "day-first"
 
-    date_cols, amount_cols, measures = _ledger_columns(all_columns)
+    date_cols, amount_cols, measures, date_col_filter = _ledger_columns(all_columns)
 
     # --- Date range filtering ---
     if date_range:
@@ -3346,7 +3383,7 @@ def analyze_tabular_file(
             }
         start_ym, end_ym = parsed_range
 
-        if not date_cols:
+        if date_col_filter is None:
             return {
                 "status": "error",
                 "error": (
@@ -3358,7 +3395,6 @@ def analyze_tabular_file(
                 "has_errors": True,
                 "operation": "analyze_data_file",
             }
-        date_col_filter = date_cols[0]
 
         filtered = []
         unreadable = []

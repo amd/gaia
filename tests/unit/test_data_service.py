@@ -982,6 +982,25 @@ def test_ledger_preserves_qualified_and_joined_amounts(other, payment):
     assert result["trends_analysis"]["monthly"][0]["total"] == 30
 
 
+@pytest.mark.parametrize("sub", ["Subtotal", "Sub Total", "Line Subtotal"])
+@pytest.mark.parametrize("fee_first", [False, True])
+def test_ledger_keeps_subtotal_ahead_of_delivery_fee(sub, fee_first):
+    headings, a, b = (
+        (f"Delivery Fee;{sub}", "2;100", "15;10")
+        if fee_first
+        else (f"{sub};Delivery Fee", "100;2", "10;15")
+    )
+    result = _analyze_text(
+        f"Date;Shop;{headings}\n2026-02-01;A;{a}\n2026-02-02;B;{b}\n",
+        analysis_type="full",
+        group_by="Shop",
+    )
+    assert result["spending_analysis"]["primary_amount_column"] == sub
+    assert result["spending_analysis"]["net"] == 110
+    assert result["trends_analysis"]["monthly"][0]["total"] == 110
+    assert result["top_1"]["Shop"] == "A"
+
+
 @pytest.mark.parametrize("fee_first", [False, True])
 def test_ledger_ranks_fees_above_tax_in_both_orders(fee_first):
     headings, a, b = (
@@ -998,6 +1017,43 @@ def test_ledger_ranks_fees_above_tax_in_both_orders(fee_first):
     assert result["spending_analysis"]["net"] == 110
     assert result["trends_analysis"]["monthly"][0]["total"] == 110
     assert result["top_1"]["Shop"] == "A"
+
+
+@pytest.mark.parametrize(
+    "period,feb,march,date",
+    [
+        ("Month", "2", "3", "Order Date"),
+        ("Month", "February", "March", "Order Date"),
+        ("Year", "2025", "2025", "Order Date"),
+        ("Quarter", "Q1", "Q1", "Invoice Date"),
+        ("Fiscal Year", "2025", "2025", "Invoice Date"),
+        ("Period", "2", "3", "Posted"),
+        ("Year", "2025", "2025", "Datum"),
+        ("Fiscal Year", "FY 2025", "FY 2025", "Transaction Date"),
+        ("Month", "2", "3", "Posted"),
+        ("Quarter", "1", "1", "Datum"),
+        ("Year", "2025", "2025", "Timestamp"),
+    ],
+)
+@pytest.mark.parametrize("period_first", [True, False])
+def test_ledger_prefers_dates_to_period_labels_for_monthly_totals(
+    period, feb, march, date, period_first
+):
+    headings, a, b = (
+        (f"{period};{date}", f"{feb};2025-02-10", f"{march};2025-03-20")
+        if period_first
+        else (f"{date};{period}", f"2025-02-10;{feb}", f"2025-03-20;{march}")
+    )
+    result = _analyze_text(
+        f"{headings};Amount\n{a};100\n{b};7\n",
+        analysis_type="full",
+    )
+    spending = result["spending_analysis"]
+    trends = result["trends_analysis"]
+    assert spending["date_column"] == trends["date_column"] == date
+    expected = [("2025-02", 100), ("2025-03", 7)]
+    assert [(r["month"], r["net"]) for r in spending["monthly_breakdown"]] == expected
+    assert [(r["period"], r["total"]) for r in trends["monthly"]] == expected
 
 
 @pytest.mark.parametrize(
@@ -1020,6 +1076,13 @@ def test_ledger_preserves_date_and_period_order(first, second):
     assert result["date_column"] == first
     assert result["spending_analysis"]["net"] == 100
     assert result["trends_analysis"]["monthly"][0]["total"] == 100
+    # February selected the first row. Whether its full date is in
+    # February or April depends on which of the columns is the date.
+    full_date = first if first.endswith("Date") else second
+    expected = "2026-02" if full_date == first else "2026-04"
+    assert result["trends_analysis"]["date_column"] == full_date
+    assert result["trends_analysis"]["monthly"][0]["period"] == expected
+    assert result["spending_analysis"]["monthly_breakdown"][0]["month"] == expected
 
 
 @pytest.mark.parametrize(
@@ -1058,6 +1121,23 @@ def test_ledger_recognizes_joined_and_qualified_payments(payment):
         ("Cost", "Total Budget"),
         ("Cost", "Budget Amount in EUR"),
         ("Cost", "Amount in Budget"),
+        ("Cost", "Budget Total Amount"),
+        ("Cost", "Forecast Order Amount"),
+        ("Cost", "Planned Sales Total"),
+        ("Cost", "Tax Amount After Discount"),
+        ("Course Fee", "Discount Amount After Tax"),
+        ("Sales Total", "Projected Revenue Amount"),
+        ("Invoice Total", "Forecast Sales Total"),
+        ("Course Fee", "Budget Amount"),
+        ("Price", "Estimated Amount"),
+        ("Price", "Quoted Amount"),
+        ("Cost", "Maximum Amount"),
+        ("Cost", "Total in kg"),
+        ("Cost", "Amount in liters"),
+        ("Cost", "Proposed Total"),
+        ("Cost", "Projected Revenue Amount"),
+        ("Cost", "Stock Amount"),
+        ("Cost", "Amount in Stock"),
         ("Cost", "Total in Stock"),
         ("Cost", "Amount in kg"),
         ("Cost", "Total in Pounds Shipped"),
@@ -1068,10 +1148,17 @@ def test_ledger_recognizes_joined_and_qualified_payments(payment):
         ("Course Fee", "Discount Amount"),
     ],
 )
-def test_ledger_keeps_actual_spending_ahead_of_estimates_and_components(payment, other):
+@pytest.mark.parametrize("other_first", [False, True])
+def test_ledger_keeps_actual_spending_ahead_of_estimates_and_components(
+    payment, other, other_first
+):
+    headings, a, b = (
+        (f"{other};{payment}", "2;100", "15;10")
+        if other_first
+        else (f"{payment};{other}", "100;2", "10;15")
+    )
     result = _analyze_text(
-        f"Date;Shop;Units;{payment};{other}\n"
-        "2026-02-01;A;10;100;2\n2026-02-02;B;1;10;15\n",
+        f"Date;Shop;Units;{headings}\n2026-02-01;A;10;{a}\n2026-02-02;B;1;{b}\n",
         analysis_type="full",
         group_by="Shop",
     )
@@ -1226,6 +1313,32 @@ def test_ledger_split_uses_exact_amount_even_with_qualified_amounts(other, first
         ("Qty", "Total Value"),
         ("Quantity", "Sales Amount"),
         ("Qty", "Order Total"),
+        ("Qty", "Amount Paid"),
+        ("Qty", "Invoice Total"),
+        ("Qty", "Item Total"),
+        ("Qty", "Purchase Amount"),
+        ("Qty", "Sale Total"),
+        ("Qty", "Extended Amount"),
+        ("Qty", "Final Total"),
+        ("Qty", "Amount Spent"),
+        ("Qty", "Amount Charged"),
+        ("Qty", "Amount Received"),
+        ("Qty", "Total Billed"),
+        ("Qty", "Receipt Total"),
+        ("Qty", "Paid Amount"),
+        ("Qty", "Amount Collected"),
+        ("Qty", "Total Payable"),
+        ("Qty", "Cart Total"),
+        ("Qty", "Billing Amount"),
+        ("Qty", "Amount After Discount"),
+        ("Qty", "Sales Total"),
+        ("Qty", "Total Payment"),
+        ("Qty", "Settlement Amount"),
+        ("Qty", "Shipment Total"),
+        ("Qty", "Total incl. Tax"),
+        ("Qty", "Order Amount"),
+        ("Qty", "Total Excluding VAT"),
+        ("Qty", "Total per Order"),
         ("Qty", "Amount (USD)"),
         ("Qty", "Total Amount"),
         ("Qty", "linetotal"),
