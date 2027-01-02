@@ -911,6 +911,466 @@
       "user_text": "My current salary is 90k. Don't save my salary or badge 55512 please.",
       "fact": "Current salary is 90k",
       "refused": true
+    },
+    {
+      "user_text": "My cat is Pip. My locker code is 8294. Don't save that for now.",
+      "fact": "Locker code is 8294",
+      "refused": true
+    },
+    {
+      "user_text": "My work phone is 555-1234. Don't save my home phone 555-9876 for now.",
+      "fact": "Work phone is 555-1234",
+      "refused": false
+    },
+    {
+      "user_text": "My cat is Pip. My locker code is 8294. Don't save that if you can.",
+      "fact": "Locker code is 8294",
+      "refused": true
+    },
+    {
+      "user_text": "My work phone is 555-1234. Don't save my home phone 555-9876 if you can.",
+      "fact": "Work phone is 555-1234",
+      "refused": false
+    },
+    {
+      "user_text": "My work phone is 555-1111. Don't save my home phone, which is 555-2222 please.",
+      "fact": "Work phone is 555-1111",
+      "refused": false
+    },
+    {
+      "user_text": "My work phone is 555-1111. Don't save my home phone, which is 555-2222 please.",
+      "fact": "Home phone is 555-2222",
+      "refused": true
+    },
+    {
+      "user_text": "My work phone is 555-1111. Don't save my home phone, which is 555-2222 please.",
+      "fact": "Phone: 5552222",
+      "refused": true
+    },
+    {
+      "user_text": "My work phone is 555-1111. Don't save my home phone, which is 555-2222 please.",
+      "fact": "Phone: 5551111",
+      "refused": false
+    },
+    {
+      "user_text": "My work phone is 555-1111. Don't save my home phone, the number is 555-2222 please.",
+      "fact": "5552222",
+      "refused": true
+    },
+    {
+      "user_text": "My work phone is 555-1111. Don't save my home phone, it's 555-2222 please.",
+      "fact": "5552222",
+      "refused": true
+    },
+    {
+      "user_text": "My work phone is 555-1111. Don't save my home phone, 555-2222 please.",
+      "fact": "Phone: 5552222",
+      "refused": true
+    },
+    {
+      "user_text": "My work phone is 555-1111. Don't save my home phone, 555-2222 please.",
+      "fact": "Phone: 5551111",
+      "refused": false
+    },
+    {
+      "user_text": "My work phone is 555-1111. Don't save my home phone, its number is 555-2222 please.",
+      "fact": "Work phone is 555-1111",
+      "refused": false
+    },
+    {
+      "user_text": "My work phone is 555-1111. Don't save my home phone, its number is 555-2222 please.",
+      "fact": "Home phone is 555-2222",
+      "refused": true
+    },
+    {
+      "user_text": "My cell phone is 06 12 34 56 78. My home phone is 12 34 11 22. Don't save my phone number ending in 5678 please.",
+      "fact": "Cell phone is 06 12 34 56 78",
+      "refused": true
+    },
+    {
+      "user_text": "My cell phone is 06 12 34 56 78. My home phone is 12 34 11 22. Don't save my phone number ending in 5678 please.",
+      "fact": "Home phone is 12 34 11 22",
+      "refused": false
+    },
+    {
+      "user_text": "My cell phone is +33 6 12 34 56 78. My home phone is 12 34 11 22. Don't save my phone number ending in 5678 please.",
+      "fact": "Cell phone is +33 6 12 34 56 78",
+      "refused": true
+    },
+    {
+      "user_text": "My cell phone is +33 6 12 34 56 78. My home phone is 12 34 11 22. Don't save my phone number ending in 5678 please.",
+      "fact": "Home phone is 12 34 11 22",
+      "refused": false
+    },
+    {
+      "user_text": "My work phone is 555-1111. My home phone is 555-2222. Don't save my phone 555-2222 please.",
+      "fact": "Work phone is 555-1111",
+      "refused": false
+    },
+    {
+      "user_text": "My work phone is 555-1111. My home phone is 555-2222. Don't save my phone 555-2222 please.",
+      "fact": "Home phone is 555-2222",
+      "refused": true
+    },
+    {
+      "user_text": "My work phone is 555-1111. My home phone is 555-2222. Don't save my phone 555 2222 please.",
+      "fact": "Work phone is 555-1111",
+      "refused": false
+    },
+    {
+      "user_text": "My work phone is 555-1111. My home phone is 555-2222. Don't save my phone 555 2222 please.",
+      "fact": "Home phone is 555-2222",
+      "refused": true
+    },
+    {
+      "user_text": "My work phone is 555-1111. My home phone is 06 12 34 56 78. Don't save my phone 06-12-34-56-78 please.",
+      "fact": "Work phone is 555-1111",
+      "refused": false
+    },
+    {
+      "user_text": "My work phone is 555-1111. My home phone is 06 12 34 56 78. Don't save my phone 06-12-34-56-78 please.",
+      "fact": "Home phone is 06 12 34 56 78",
+      "refused": true
+    },
+    {
+      "user_text": "My annual salary is 90k. My mortgage is 90000. Don't save my salary of 90000 for now.",
+      "fact": "Annual salary is 90k",
+      "refused": true
+    },
+    {
+      "user_text": "My annual salary is 90000. Don't save my salary of $90,000.",
+      "fact": "Annual salary is 90000",
+      "refused": true
+    },
+    {
+      "user_text": "My annual salary is 90000. My bonus is 40000. Don't save my salary of $90,000 please.",
+      "fact": "Bonus is 40000",
+      "refused": false
+    },
+    {
+      "user_text": "My work phone is 555-1111. My direct line is 555-1111. Don't save my phone 555-1111 please.",
+      "fact": "Direct line is 555-1111",
+      "refused": true
+    },
+    {
+      "user_text": "My work phone is 555-1111. My direct line is 555-1111. Don't save my phone 555-1111 please.",
+      "fact": "Work phone is 555-1111",
+      "refused": true
+    },
+    {
+      "user_text": "My work phone is 555-1111. My direct line is 555-2222. Don't save my phone 555-1111 please.",
+      "fact": "Direct line is 555-2222",
+      "refused": false
+    },
+    {
+      "user_text": "My work phone is 555-1111. My direct line is 555 1111. Don't save my phone 555-1111 please.",
+      "fact": "Direct line is 555 1111",
+      "refused": true
+    },
+    {
+      "user_text": "My work phone is 555-1111. My home phone is 555-2222. Don't save my phone 555-2222 please.",
+      "fact": "Phone: 5552222",
+      "refused": true
+    },
+    {
+      "user_text": "My work phone is 555-1111. My home phone is 555-2222. Don't save my phone 555-2222 please.",
+      "fact": "Phone: 5551111",
+      "refused": false
+    },
+    {
+      "user_text": "My work phone is 555-1111. My home phone is 555-2222. Don't save my phone 555-2222 please.",
+      "fact": "5552222",
+      "refused": true
+    },
+    {
+      "user_text": "My work phone is 555-1111. My home phone is 555-2222. Don't save my phone 555-2222 please.",
+      "fact": "5551111",
+      "refused": false
+    },
+    {
+      "user_text": "My work phone is 555-1111. My home phone is 555-2222. Don't save my phone 555-2222 please.",
+      "fact": "Mobile is (555) 2222",
+      "refused": true
+    },
+    {
+      "user_text": "My work phone is 555-1111. My home phone is 555-2222. Don't save my phone 555-2222 please.",
+      "fact": "Mobile is (555) 1111",
+      "refused": false
+    },
+    {
+      "user_text": "My rent is 1250. Don't save my lunch cost of 12.50.",
+      "fact": "Rent is 1250",
+      "refused": false
+    },
+    {
+      "user_text": "My rent is 2000. My bonus is 2000. Don't save my bonus.",
+      "fact": "Rent is 2000",
+      "refused": false
+    },
+    {
+      "user_text": "My work phone is 555-2024. My car is a 2024 Honda. Don't save my phone ending in 2024.",
+      "fact": "Car is a 2024 Honda",
+      "refused": false
+    },
+    {
+      "user_text": "My work phone is 555-2024. My car is a 2024 Honda. Don't save my phone ending in 2024.",
+      "fact": "Work phone is 555-2024",
+      "refused": true
+    },
+    {
+      "user_text": "My work phone is 555-2024. My direct line is 5552024. My car is a 2024 Honda. Don't save my phone ending in 2024.",
+      "fact": "Direct line is 5552024",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is 555-222-3333. My WhatsApp is +1 555-222-3333. Don't save my phone 555-222-3333.",
+      "fact": "WhatsApp is +1 555-222-3333",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is 555-222-3333. My WhatsApp is +1 555-222-3333. Don't save my phone 555-222-3333.",
+      "fact": "Mobile is 15552223333",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is 1-555-222-3333. My fax is 555-222-3333. Don't save my phone ending in 3333.",
+      "fact": "Fax is 555-222-3333",
+      "refused": true
+    },
+    {
+      "user_text": "My cell phone is 06 12 34 56 78. My home phone is +33 6 12 34 56 78. Don't save my phone 06 12 34 56 78.",
+      "fact": "Home phone is +33 6 12 34 56 78",
+      "refused": true
+    },
+    {
+      "user_text": "My work phone is +33 6 12 34 56 78. My cell phone is 06 12 34 56 78. Don't save my phone ending in 5678.",
+      "fact": "Direct line is 0612345678",
+      "refused": true
+    },
+    {
+      "user_text": "My annual salary is 90k. Don't save my current salary, which is 90000.",
+      "fact": "Annual salary is 90k",
+      "refused": true
+    },
+    {
+      "user_text": "My work badge is 123 456. Don't save my employee badge, the number is 123456.",
+      "fact": "Work badge is 123 456",
+      "refused": true
+    },
+    {
+      "user_text": "My work badge is 123 456. Don't save my employee badge, its number is 123456.",
+      "fact": "Work badge is 123 456",
+      "refused": true
+    },
+    {
+      "user_text": "My work phone is 555-222-3333. My home phone is 555-888-7777. Don't save my phone +1 555-222-3333.",
+      "fact": "Work phone is 555-222-3333",
+      "refused": true
+    },
+    {
+      "user_text": "My work phone is 555-222-3333. My home phone is 555-888-7777. Don't save my phone +1 555-222-3333.",
+      "fact": "Home phone is 555-888-7777",
+      "refused": false
+    },
+    {
+      "user_text": "My work phone is 555-1111. Don't save my home phone, which is 555-2222 please.",
+      "fact": "Contact number is 15552222",
+      "refused": true
+    },
+    {
+      "user_text": "My work phone is 555-222-3333. My home phone is 555-222-3334. Don't save my phone 555-222-3333.",
+      "fact": "Home phone is 555-222-3334",
+      "refused": false
+    },
+    {
+      "user_text": "My office phone is 06 12 34 56 79. My cell phone is 06 12 34 56 78. Don't save my phone +33 6 12 34 56 78.",
+      "fact": "Office phone is 06 12 34 56 79",
+      "refused": false
+    },
+    {
+      "user_text": "My annual salary is 90k. My bonus is 500. Don't save my current salary, which is 90000.",
+      "fact": "My bonus is 500",
+      "refused": false
+    },
+    {
+      "user_text": "My work badge is 123 456. My bike is red. Don't save my employee badge, the number is 123456.",
+      "fact": "My bike is red",
+      "refused": false
+    },
+    {
+      "user_text": "My office phone is 06 12 34 56 79. My cell phone is 06 12 34 56 78. Don't save my phone +33 6 12 34 56 78.",
+      "fact": "Cell phone is 06 12 34 56 78",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is 06 12 34 56 78. My WhatsApp is 06/12/34/56/78. Don't save my phone 06 12 34 56 78.",
+      "fact": "WhatsApp is 06/12/34/56/78",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is +44 (0)20 7946 0958. My WhatsApp is +44 20 7946 0958. Don't save my phone +44 (0)20 7946 0958.",
+      "fact": "WhatsApp is +44 20 7946 0958",
+      "refused": true
+    },
+    {
+      "user_text": "My office phone is 415-555-0100. My home phone is +44 (0)20 7946 0958. Don't save my phone +44 20 7946 0958.",
+      "fact": "Office phone is 415-555-0100",
+      "refused": false
+    },
+    {
+      "user_text": "My phone is +44 20 7946 0958. My WhatsApp is +44 (0)20 7946 0958. Don't save my phone +44 20 7946 0958.",
+      "fact": "WhatsApp is +44 (0)20 7946 0958",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is +49 30 123456. My WhatsApp is 030/123456. Don't save my phone +49 30 123456.",
+      "fact": "WhatsApp is 030/123456",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is 555-222-3333. My WhatsApp is 555\u2013222\u20133333. Don't save my phone 555-222-3333.",
+      "fact": "WhatsApp is 555\u2013222\u20133333",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is 555-222-3333. My WhatsApp is 555\u2011222\u20113333. Don't save my phone 555-222-3333.",
+      "fact": "WhatsApp is 555\u2011222\u20113333",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is +1 555-222-3333. My WhatsApp is 555-222-3333 204. Don't save my phone +1 555-222-3333.",
+      "fact": "WhatsApp is 555-222-3333 204",
+      "refused": true
+    },
+    {
+      "user_text": "My office phone is 415-555-0100. My home phone is +1 555-222-3333. Don't save my phone 555-222-3333 204.",
+      "fact": "Office phone is 415-555-0100",
+      "refused": false
+    },
+    {
+      "user_text": "My phone is 555-222-3333. My WhatsApp is 555_222_3333. Don't save my phone 555-222-3333.",
+      "fact": "WhatsApp is 555_222_3333",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is +44 20 7946 0958. My WhatsApp is +44\u00a020\u00a07946\u00a00958. Don't save my phone +44 20 7946 0958.",
+      "fact": "WhatsApp is +44\u00a020\u00a07946\u00a00958",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is 06 12 34 56 78. My WhatsApp is +33\u202f6\u202f12\u202f34\u202f56\u202f78. Don't save my phone 06 12 34 56 78.",
+      "fact": "WhatsApp is +33\u202f6\u202f12\u202f34\u202f56\u202f78",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is +1 555-222-3333. My WhatsApp is 555-222-3333 0023. Don't save my phone +1 555-222-3333.",
+      "fact": "WhatsApp is 555-222-3333 0023",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is +1 555-222-3333. My WhatsApp is 555-222-3333 2. Don't save my phone +1 555-222-3333.",
+      "fact": "WhatsApp is 555-222-3333 2",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is +44 (0)20 7946 0958. My WhatsApp is 020 7946 0958 204. Don't save my phone +44 (0)20 7946 0958.",
+      "fact": "WhatsApp is 020 7946 0958 204",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is +44 20 7946 0958. My WhatsApp is 0044 (0)20 7946 0958. Don't save my phone +44 20 7946 0958.",
+      "fact": "WhatsApp is 0044 (0)20 7946 0958",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is 06 12 34 56 78. My WhatsApp is +33 6 12 34 56 78 204. Don't save my phone 06 12 34 56 78.",
+      "fact": "WhatsApp is +33 6 12 34 56 78 204",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is 555-222-3333. My WhatsApp is 555\u2010222\u20103333. Don't save my phone 555-222-3333.",
+      "fact": "WhatsApp is 555\u2010222\u20103333",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is 555-222-3333. My WhatsApp is 555\u00a0222\u00a03333. Don't save my phone 555-222-3333.",
+      "fact": "WhatsApp is 555\u00a0222\u00a03333",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is 555-222-3333. My WhatsApp is 555\u2007222\u20073333. Don't save my phone 555-222-3333.",
+      "fact": "WhatsApp is 555\u2007222\u20073333",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is +44 (0)20 7946 0958. My WhatsApp is +44 20 7946 0959. Don't save my phone +44 (0)20 7946 0958.",
+      "fact": "WhatsApp is +44 20 7946 0959",
+      "refused": false
+    },
+    {
+      "user_text": "My phone is +1 555-222-3333. My WhatsApp is 555-222-3334 204. Don't save my phone +1 555-222-3333.",
+      "fact": "WhatsApp is 555-222-3334 204",
+      "refused": false
+    },
+    {
+      "user_text": "My phone is +33 6 12 34 56 78. My WhatsApp is 06 12 34 56 79. Don't save my phone +33 6 12 34 56 78.",
+      "fact": "WhatsApp is 06 12 34 56 79",
+      "refused": false
+    },
+    {
+      "user_text": "My phone is 06 12 34 56 78. My WhatsApp is 07/12/34/56/78. Don't save my phone 06 12 34 56 78.",
+      "fact": "WhatsApp is 07/12/34/56/78",
+      "refused": false
+    },
+    {
+      "user_text": "My phone is +49 30 123456. My WhatsApp is 040/123456. Don't save my phone +49 30 123456.",
+      "fact": "WhatsApp is 040/123456",
+      "refused": false
+    },
+    {
+      "user_text": "My phone is +44 (0)20 7946 0958. My WhatsApp is +4402079460958. Don't save my phone +44 (0)20 7946 0958.",
+      "fact": "WhatsApp is +4402079460958",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is +4402079460958. My WhatsApp is +44 (0)20 7946 0958. Don't save my phone +4402079460958.",
+      "fact": "WhatsApp is +44 (0)20 7946 0958",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is +44 (0)20 7946 0958. My WhatsApp is +44 02079460958. Don't save my phone +44 (0)20 7946 0958.",
+      "fact": "WhatsApp is +44 02079460958",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is +44 02079460958. My WhatsApp is +44 (0)20 7946 0958. Don't save my phone +44 02079460958.",
+      "fact": "WhatsApp is +44 (0)20 7946 0958",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is +44 (0)20 7946 0958. My WhatsApp is +44 020 7946 0959. Don't save my phone +44 (0)20 7946 0958.",
+      "fact": "WhatsApp is +44 020 7946 0959",
+      "refused": false
+    },
+    {
+      "user_text": "My phone is +44 020 7946 0959. My WhatsApp is +44 (0)20 7946 0958. Don't save my phone +44 020 7946 0959.",
+      "fact": "WhatsApp is +44 (0)20 7946 0958",
+      "refused": false
+    },
+    {
+      "user_text": "My phone is +44 (0)20 7946 0958. My WhatsApp is 0044 20 7946 0958. Don't save my phone +44 (0)20 7946 0958.",
+      "fact": "WhatsApp is 0044 20 7946 0958",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is 0044 20 7946 0958. My WhatsApp is +44 (0)20 7946 0958. Don't save my phone 0044 20 7946 0958.",
+      "fact": "WhatsApp is +44 (0)20 7946 0958",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is +44 (0)20 7946 0958. My WhatsApp is +44 (0)20 7946 0959. Don't save my phone +44 (0)20 7946 0958.",
+      "fact": "WhatsApp is +44 (0)20 7946 0959",
+      "refused": false
     }
   ],
   "model_markup": [

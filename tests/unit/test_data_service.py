@@ -1747,6 +1747,32 @@ def test_large_grouped_amounts_can_resemble_addresses():
     assert file_tools._read_number("123.256.257.123") == 123256257123
 
 
+@pytest.mark.parametrize(
+    "header",
+    [
+        "IP Address",
+        "Address",
+        "IP",
+        "source_ipv4",
+        "IPv4Address",
+        "Host",
+        "Subnet",
+        "ClientIP",
+        "serverIPv4",
+        "remoteip",
+    ],
+)
+def test_padded_ip_addresses_stay_text_beside_rounded_amounts(header):
+    result = _analyze_text(
+        f"Item;{header};Amount;Tip\na;192.168.100.000;1.200.000.000;3\n"
+        "b;192.168.101.000;1.000.000.000;2\n"
+    )
+    assert result["column_types"][header] == "text"
+    assert "sum" not in result["summary"][header]
+    assert result["summary"]["Amount"]["sum"] == 2200000000
+    assert result["summary"]["Tip"]["sum"] == 5
+
+
 def test_ip_addresses_are_not_amounts():
     result = _analyze_text("Host;Address\na;192.168.100.200\nb;192.168.100.201\n")
     assert result["column_types"]["Address"] == "text"

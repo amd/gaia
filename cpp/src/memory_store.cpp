@@ -16,6 +16,7 @@
 #include <set>
 #include <regex>
 #include <sstream>
+#include <string_view>
 #include <unordered_map>
 
 #include "gaia/json_utils.h"
@@ -2472,7 +2473,8 @@ const std::regex& declinePattern() {
         const std::string object = R"((?:it|that|this|them|those|these|that\s+one))";
         const std::string finish =
             R"((?:\s+(?:of|from|in|to)\s+(?:(?:your|my|the)\s+)?memory)?)"
-            R"((?=\W*$|\s*[.!?,;:)\n]|\s+(?:and|but|please|thanks|thank|ok|okay|though)\b))";
+            R"((?=\W*$|\s*[.!?,;:)\n]|\s+(?:and|but|please|thanks|thank|ok|okay|though)"
+            R"(|for\s+now|if\s+you\s+can)\b))";
         const std::string noun =
             R"((?:(?:any\s+of\s+)?my\s+(?=\w)|(?:that|this|these|those)\s+)"
             R"((?:(?!(?:as|at|because|for|if|in|into|is|on|to|under|until|when|with)\b)[\w'-]+\s+){0,2}?)"
@@ -2492,7 +2494,7 @@ const std::regex& declinePattern() {
 std::string withoutClosing(const std::string& text) {
     static const std::regex closing(
         R"((?:\W+(?:please|thanks(?:\s+(?:a\s+lot|so\s+much|very\s+much))?)"
-        R"(|thank\s+you(?:\s+(?:so|very)\s+much)?|ok|okay|though)"
+        R"(|thank\s+you(?:\s+(?:so|very)\s+much)?|ok|okay|though|for\s+now|if\s+you\s+can)"
         R"(|(?:of|from|in|to)\s+(?:(?:your|my|the)\s+)?memory)\b)+\W*$)",
         std::regex::icase);
     return std::regex_replace(text, closing, "");
@@ -2543,6 +2545,125 @@ std::set<std::string> numbersIn(const std::string& text) {
     return found;
 }
 
+// Python's _PHONE_SEPARATORS. Normalize only the copies used to compare
+// phones, never a salary, badge number or the text written to memory.
+std::string phoneText(std::string_view raw) {
+    std::string out;
+    out.reserve(raw.size());
+    while (!raw.empty()) {
+        // No-break space, figure space, thin space and narrow no-break space.
+        if (detail::startsWith(raw, "\xC2\xA0")) {
+            out += ' ';
+            raw.remove_prefix(2);
+        } else if (detail::startsWith(raw, "\xE2\x80\x87") || detail::startsWith(raw, "\xE2\x80\x89") ||
+                   detail::startsWith(raw, "\xE2\x80\xAF")) {
+            out += ' ';
+            raw.remove_prefix(3);
+        } else if ((raw.size() >= 3 && detail::startsWith(raw, "\xE2\x80") &&
+                    static_cast<unsigned char>(raw[2]) >= 0x90 && static_cast<unsigned char>(raw[2]) <= 0x95) ||
+                   detail::startsWith(raw, "\xE2\x88\x92")) {
+            // U+2010 to U+2015 (hyphens and dashes) or the minus sign.
+            out += '-';
+            raw.remove_prefix(3);
+        } else {
+            const char c = raw.front();
+            out += c == '/' || c == '_' ? '-' : c;
+            raw.remove_prefix(1);
+        }
+    }
+    return out;
+}
+
+struct PhoneNumber {
+    std::string digits;
+    std::string national;
+    std::string international;
+};
+
+// Python's _phone_number. Only split off a marked country code, as in
+// "+44 (0)20 ...". A zero elsewhere can belong to the number itself.
+PhoneNumber phoneNumber(std::string_view value) {
+    const size_t start = detail::startsWith(value, "+") ? 1 : detail::startsWith(value, "00") ? 2 : 0;
+    size_t pos = start;
+    if (start && pos < value.size() && value[pos] != '0') {
+        while (pos < value.size() && pos < start + 3 && value[pos] >= '0' && value[pos] <= '9') ++pos;
+    }
+    const bool marked = pos > start && pos < value.size() &&
+                        std::string_view(" .-(").find(value[pos]) != std::string_view::npos;
+    PhoneNumber number;
+    for (char c : value) {
+        if (c >= '0' && c <= '9') number.digits += c;
+    }
+    if (marked) {
+        number.international = value.substr(start, pos - start);
+        value.remove_prefix(pos);
+        const auto first = value.find_first_not_of(" .-");
+        if (first != std::string_view::npos) value.remove_prefix(first);
+        if (detail::startsWith(value, "(0)")) value.remove_prefix(3);
+        for (char c : value) {
+            if (c >= '0' && c <= '9') number.national += c;
+        }
+        number.international += number.national;
+    }
+    return number;
+}
+
+// Python's _phone_numbers: join groups in a phone value, never across words.
+std::vector<PhoneNumber> phoneNumbers(const std::string& raw, bool labeled = false) {
+    const auto text = phoneText(raw);
+    static const std::regex phone(
+        R"(\b(?:phone|mobile|cell)(?:\s+number)?(?:\s*,\s*|[\s:]+))"
+        R"((?:(?:is|which\s+is|(?:it|that)(?:'s|\s+is)|(?:the|its)\s+number\s+is)\s+)?)"
+        R"([+( ]*([0-9]))",
+        std::regex::icase);
+    std::vector<PhoneNumber> found;
+    // A proposed fact has not yet been trimmed to kMaxFact. Scan the
+    // digits directly instead of repeating a regex over an entire value.
+    auto collect = [&](size_t start) {
+        size_t pos = start;
+        if (start && text[start - 1] == '+') --start;
+        while (pos < text.size()) {
+            const char c = text[pos];
+            if ((c < '0' || c > '9') && c != '(' && c != ')' && c != ' ' && c != '.' && c != '-') break;
+            ++pos;
+        }
+        auto number = phoneNumber(std::string_view(text).substr(start, pos - start));
+        if (number.digits.size() >= 4) found.push_back(std::move(number));
+        return pos;
+    };
+    if (labeled) {
+        for (std::sregex_iterator n(text.begin(), text.end(), phone), end; n != end; ++n) {
+            collect(static_cast<size_t>(n->position(1)));
+        }
+    } else {
+        size_t pos = 0;
+        while ((pos = text.find_first_of("0123456789", pos)) != std::string::npos) pos = collect(pos);
+    }
+    return found;
+}
+
+// Python's _same_phone: allow country codes and a dropped national zero,
+// without confusing a year with a phone ending in the same digits.
+bool samePhone(const PhoneNumber& a, const PhoneNumber& b) {
+    // A copy may keep the optional zero but lose the parentheses.
+    const auto& one = a.international.empty() ? a.digits : a.international;
+    const auto& other = b.international.empty() ? b.digits : b.international;
+    if (a.digits == b.digits || one == other) return true;
+    // A local copy can have an extension in place of the country code.
+    if (a.national.empty() != b.national.empty()) {
+        const auto& national = a.national.empty() ? b.national : a.national;
+        std::string_view local = a.national.empty() ? one : other;
+        if (detail::startsWith(local, "0")) local.remove_prefix(1);
+        if (local.size() >= 7 && national.size() >= 7 &&
+            (detail::startsWith(local, national) || detail::startsWith(national, local))) return true;
+    }
+    const auto& shorter = one.size() < other.size() ? one : other;
+    const auto& longer = one.size() < other.size() ? other : one;
+    if (shorter.size() < 7 || shorter.size() == longer.size()) return false;
+    return longer.find(shorter) != std::string::npos ||
+           (shorter.front() == '0' && detail::endsWith(longer, shorter.substr(1)));
+}
+
 // Python's _same_number: two numbers match, or one is a part of the other ("ending 1234").
 bool sameNumber(std::string one, std::string other) {
     one.erase(std::remove(one.begin(), one.end(), '-'), one.end());
@@ -2569,6 +2690,11 @@ std::vector<std::pair<size_t, size_t>> statingClauses(const std::string& part,
         R"((?:[\s:]+(?!(?:i|we|my|or|and|of)\b)[^\s:(),]{1,40}){0,2})"
         R"((?:\W+(?:it|that)(?:'s|\s+is))?[\s:,(+#$-]+(?:[0-9][() .-]*){3,}\W*)",
         std::regex::icase);
+    // Keep "which is" specific to phone labels. A badge number or a
+    // salary may be written differently in the statement and decline.
+    static const std::regex phoneLink(
+        R"(\b(phone|mobile|cell)(?:\s+number)?\W+(?:which\s+is|(?:the|its)\s+number\s+is)\b)",
+        std::regex::icase);
     static const std::regex nameEnd(R"(\b(?:is|are|was|were)\b|[0-9:=])");
     const size_t start = clauses[index].first, end = clauses[index].second;
     const std::string after = part.substr(end);
@@ -2578,9 +2704,44 @@ std::vector<std::pair<size_t, size_t>> statingClauses(const std::string& part,
     const std::set<std::string> numbers = numbersIn(part.substr(start, stop - start));
     const std::string name = withoutClosing(part.substr(nameAt, end - nameAt));
     const std::set<std::string> named = detailStems(std::regex_replace(name, owner, " "));
+    // Prefer a stated phone number (or its last digits) to the shared
+    // label. An unrelated number must never narrow the decline.
+    static const std::regex phone(
+        R"(\s*(?:my\s+)?phone(?:\s+number)?\s+(ending(?:\s+(?:in|with))?\s+)?([+(0-9][0-9() .-]*))",
+        std::regex::icase);
+    const auto formatted = phoneText(name);
+    if (std::regex_match(formatted, m, phone)) {
+        const auto target = phoneNumber(m[2].str());
+        const bool suffix = m[1].matched;
+        // Resolve a suffix against stated phones before finding repetitions.
+        // A year matching the last four digits is a different fact.
+        std::vector<PhoneNumber> phones;
+        for (const auto& [s, e] : clauses) {
+            if (s == start) continue;
+            const auto clause = part.substr(s, e - s);
+            if (!std::regex_search(clause, says)) continue;
+            for (const auto& n : phoneNumbers(clause, /*labeled=*/true)) {
+                if (suffix ? detail::endsWith(n.digits, target.digits) : samePhone(n, target)) phones.push_back(n);
+            }
+        }
+        if (target.digits.size() >= 4 && !phones.empty()) {
+            std::vector<std::pair<size_t, size_t>> matching;
+            for (const auto& [s, e] : clauses) {
+                if (s == start) continue;
+                const auto held = phoneNumbers(part.substr(s, e - s));
+                for (const auto& n : held) {
+                    if (std::any_of(phones.begin(), phones.end(), [&](const auto& p) { return samePhone(n, p); })) {
+                        matching.emplace_back(s, e);
+                        break;
+                    }
+                }
+            }
+            return matching;
+        }
+    }
     // "my salary for 2026" ends in a date, not in the salary.
     const auto givesValue = [](const std::string& text) {
-        return std::regex_match(text, statesValue) && !saysWhereOrWhen(text);
+        return std::regex_match(std::regex_replace(text, phoneLink, "$1"), statesValue) && !saysWhereOrWhen(text);
     };
     std::set<std::string> nameWords;
     for (const auto& w : named) {
@@ -2843,8 +3004,22 @@ bool MemoryStore::userDeclined(const std::string& fact, const std::string& userT
         for (const auto& [s, e] : spans) std::fill(kept.begin() + static_cast<std::ptrdiff_t>(s),
                                                    kept.begin() + static_cast<std::ptrdiff_t>(e), ' ');
         const std::set<std::string> keptStems = detailStems(kept);
+        if (spans.empty()) continue;
+        const auto savedNumbers = phoneNumbers(fact);
+        const std::unordered_map<size_t, size_t> ends(spans.begin(), spans.end());
         for (const auto& [s, e] : spans) {
-            const std::set<std::string> declined = detailStems(part.substr(s, e - s));
+            const auto clause = part.substr(s, e - s);
+            // "My phone, which is 555-2222" spans two clauses. Keep the
+            // label when comparing digits, only if both were declined.
+            const auto next = ends.find(e + 1);
+            const bool joined = e < part.size() && part[e] == ',' && next != ends.end();
+            for (const auto& n : phoneNumbers(joined ? part.substr(s, next->second - s) : clause, /*labeled=*/true)) {
+                if (std::any_of(savedNumbers.begin(), savedNumbers.end(),
+                                [&](const auto& saved) { return samePhone(n, saved); })) {
+                    return true;
+                }
+            }
+            const std::set<std::string> declined = detailStems(clause);
             // A word the kept facts share ("phone") can't tell the declined one apart.
             std::set<std::string> strong, telling;
             for (const auto& w : declined) {
