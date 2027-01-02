@@ -2028,7 +2028,8 @@ def build_parser(argv=None):
     )
 
     s_decline = slack_subparsers.add_parser(
-        "decline", help="Record that you do not want Slack set up"
+        "decline",
+        help="Record that you do not want Slack set up, and stop sending automations there",
     )
     s_decline.add_argument(
         "--never",

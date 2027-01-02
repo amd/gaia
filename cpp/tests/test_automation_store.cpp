@@ -527,13 +527,17 @@ TEST(AutomationStoreTest, GaiaAgentRegistersAndRunsAutomationTools) {
     json misspelled = agent.toolRegistry().executeTool("edit_automation", json{{"ref", "Call Sam"}, {"colour", "x"}});
     EXPECT_EQ(misspelled.value("status", ""), "error") << "the schema is still checked: " << misspelled.dump();
 
-    // A terminal can't show it, so the card says where it will: the desktop app, unless Discord is paired too.
+    // A terminal can't show it, so the card says where it will: the desktop app, unless a chat bridge is connected too.
     EXPECT_EQ(agent.automationDeliveryWarning("create_automation"), kDesktopAppOnlyNote);
     EXPECT_NE(created.value("message", "").find("It arrives in the GAIA desktop app."), std::string::npos)
         << created.dump();
     EXPECT_EQ(agent.automationDeliveryWarning("list_automations"), "");
     fs::create_directories(dir.path / "discord");
     std::ofstream(dir.path / "discord" / "bridge.json") << R"({"owner_id": "1234"})";
+    EXPECT_EQ(agent.automationDeliveryWarning("create_automation"), "");
+    fs::remove_all(dir.path / "discord");
+    fs::create_directories(dir.path / "slack");
+    std::ofstream(dir.path / "slack" / "bridge.json") << R"({"member_id": "U024BE7LH"})";
     EXPECT_EQ(agent.automationDeliveryWarning("create_automation"), "");
 }
 
@@ -892,6 +896,42 @@ TEST(AutomationStoreTest, AReminderSaysWhenNothingHereCanDeliverIt) {
     const json app = create("Call Lee");
     EXPECT_TRUE(says(app, "It arrives in the GAIA desktop app and in your Discord DM.")) << app.dump();
     EXPECT_EQ(app.value("desktop_app", false), true);
+    EXPECT_EQ(app.value("slack", true), false);
+}
+
+TEST(AutomationStoreTest, AReminderNamesSlackOnceItsBridgeHasConnected) {
+    TempDir dir;
+    AutomationStore store((dir.path / "automations" / "automations.json").u8string());
+    ToolRegistry reg;
+    store.registerTools(reg);
+    reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    const auto message = [&](const std::string& name) {
+        const json r = reg.executeTool("create_automation", json{{"name", name}, {"at", "10m"}, {"say", name}});
+        EXPECT_EQ(r.value("slack", false), store.reachesSlack()) << r.dump();
+        return r.value("message", "");
+    };
+    const auto connect = [&](const char* app, const char* config) {
+        fs::create_directories(dir.path / app);
+        std::ofstream(dir.path / app / "bridge.json") << config;
+    };
+
+    connect("slack", R"({"member_id": ""})");
+    EXPECT_NE(message("a").find("neither Discord nor Slack is connected"), std::string::npos);
+
+    connect("slack", R"({"member_id": "U024BE7LH", "team_id": "T1", "dm_channel_id": ""})");
+    const std::string alone = message("b");
+    EXPECT_NE(alone.find("It arrives in your Slack DM."), std::string::npos) << alone;
+    EXPECT_NE(alone.find("`gaia daemon start`"), std::string::npos) << "the bridge alone runs nothing: " << alone;
+
+    connect("discord", R"({"owner_id": "1234"})");
+    const std::string both = message("c");
+    EXPECT_NE(both.find("It arrives in your Discord DM and in your Slack DM."), std::string::npos) << both;
+    EXPECT_EQ(both.find("gaia daemon start"), std::string::npos) << both;
+
+    std::ofstream(dir.path / "electron-install-state.json") << "{}";
+    const std::string all = message("d");
+    EXPECT_NE(all.find("It arrives in the GAIA desktop app, in your Discord DM and in your Slack DM. If the app is closed"),
+              std::string::npos) << all;
 }
 
 // ---- The trigger check's own runner, on each OS ----

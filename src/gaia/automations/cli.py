@@ -35,23 +35,35 @@ _REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 
 def _delivery_note() -> str:
     """Where the user will see what was just set up."""
-    from gaia.automations.daemon_tick import discord_paired
+    from gaia.automations.daemon_tick import discord_paired, slack_linked
 
-    paired = discord_paired()
-    if not store.desktop_app_used():
+    discord, slack = discord_paired(), slack_linked()
+    app = store.desktop_app_used()
+    if not (app or discord or slack):
         return (
-            " It arrives in your Discord DM."
-            if paired
-            else " But nothing here can deliver it yet: the GAIA desktop app, which "
-            "shows these, has never been opened with this data folder, and Discord "
-            "isn't connected. It is saved, but it won't reach you until the GAIA "
-            "desktop app is opened."
+            " But nothing here can deliver it yet: the GAIA desktop app, which "
+            "shows these, has never been opened with this data folder, and neither "
+            "Discord nor Slack is connected. It is saved, but it won't reach you "
+            "until the GAIA desktop app is opened."
         )
-    where = "the GAIA desktop app" + (" and in your Discord DM" if paired else "")
-    return (
-        f" It arrives in {where}. If the app is closed when it is due, it shows "
-        "the next time you open it."
+    places = (
+        ["in the GAIA desktop app"] * app
+        + ["in your Discord DM"] * discord
+        + ["in your Slack DM"] * slack
     )
+    where = " and ".join(filter(None, [", ".join(places[:-1]), places[-1]]))
+    note = f" It arrives {where}."
+    if app:
+        note += (
+            " If the app is closed when it is due, it shows the next time you open it."
+        )
+    elif not discord:
+        # Unlike Discord's, the Slack bridge does not run what is due itself.
+        note += (
+            " For that, GAIA's background service has to be running when it is due: "
+            "`gaia daemon start`."
+        )
+    return note
 
 
 def _when(item: store.Automation) -> str:
@@ -92,8 +104,17 @@ def _watches() -> list:
 _WAITING_FOR = {
     "app": "shows when the GAIA desktop app is open",
     "discord": "reaches your Discord DM when the Discord bridge runs",
+    "slack": "reaches your Slack DM when the Slack bridge runs",
     "either": "runs when the GAIA desktop app or the Discord bridge does",
 }
+
+
+def _waiting_for(place: str) -> str:
+    from gaia.automations.daemon_tick import slack_linked
+
+    if place == "either" and slack_linked():
+        return "runs when the GAIA desktop app, the Discord bridge or the Slack bridge does"
+    return _WAITING_FOR[place]
 
 
 def _waiting() -> list:
@@ -115,7 +136,7 @@ def _waiting() -> list:
             "status": "due "
             + time.strftime("%a %H:%M", time.localtime(group[0].due_at))
             + "; "
-            + "; ".join(_WAITING_FOR[d.to] for d in group),
+            + "; ".join(_waiting_for(d.to) for d in group),
         }
         for group in groups
     ]

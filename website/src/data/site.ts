@@ -271,7 +271,7 @@ export const CAPABILITIES: Bullet[] = [
   },
   {
     title: 'Works while you are away',
-    body: 'Reminders, alerts and scheduled summaries arrive in the desktop app, and on Discord if you connect it. Your PC has to be on.',
+    body: 'Reminders, alerts and scheduled summaries arrive in the desktop app, and on Discord or Slack if you connect them. Your PC has to be on.',
   },
   {
     title: 'More with a larger model',

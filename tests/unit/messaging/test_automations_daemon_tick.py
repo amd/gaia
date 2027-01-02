@@ -239,7 +239,7 @@ def test_a_newer_run_does_not_replace_the_one_being_answered():
     assert outbox.claim(turn.id)
     run(now + 601)
     assert len(outbox.pending()) == 2
-    assert outbox.finish_turn(turn, outbox.answers_for(turn, "3 new", discord=False))
+    assert outbox.finish_turn(turn, outbox.answers_for(turn, "3 new", bridges=()))
     assert [d.text for d in outbox.pending("app") if d.to == "app"] == ["3 new"]
     store.remove(item.id)
     assert outbox.pending() == []

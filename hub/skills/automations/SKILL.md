@@ -68,7 +68,7 @@ use an alert when it takes reading the web, mail or files and judging.
 Run each on its own, with double quotes only. Refer to an automation by its
 name (or id). `gaia automation list` shows GitHub watches too, each with the
 command that changes or removes it. A `waiting:` row is a message that came due
-and waits for the app or Discord to open. Removing its automation drops it; to
+and waits for the app, Discord or Slack to open. Removing its automation drops it; to
 drop only the message, `gaia automation remove "waiting:<id>"`.
 
 For a watch, pin down which GitHub accounts are the user's own: their activity

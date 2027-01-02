@@ -3024,7 +3024,7 @@ const messages: Messages = {
     'notifications.devices.openChat': 'Chat öffnen',
     'notifications.devices.denyFailed': 'Das Gerät konnte nicht entkoppelt werden und ist weiterhin gekoppelt. Versuche es erneut oder entferne es unter Einstellungen › Connectors › Handys und Tablets.',
     'settings.section.automations': 'Automatisierungen',
-    'settings.automations.lede': 'Erinnerungen, Zusammenfassungen, Warnungen und Auslöser, die GAIA selbstständig ausführt. Sie kommen in dem Chat an, in dem du sie eingerichtet hast, oder in den Benachrichtigungen, und per Discord-Direktnachricht, sobald Discord verbunden ist. Um eine hinzuzufügen oder zu ändern, was sie tut, frag GAIA im Chat.',
+    'settings.automations.lede': 'Erinnerungen, Zusammenfassungen, Warnungen und Auslöser, die GAIA selbstständig ausführt. Sie kommen in dem Chat an, in dem du sie eingerichtet hast, oder in den Benachrichtigungen, und per Discord- oder Slack-Direktnachricht, sobald verbunden. Um eine hinzuzufügen oder zu ändern, was sie tut, frag GAIA im Chat.',
     'settings.automations.openMessaging': 'Messaging öffnen',
     'settings.automations.loadFailed': 'Deine Automatisierungen konnten nicht geladen werden: {error}',
     'settings.automations.retry': 'Erneut versuchen',

@@ -19,8 +19,8 @@ that path is gone, stopping its sidecars on the way out.
 A daemon that has served a GAIA app (the desktop app, ``npx @amd-gaia/agent-ui``
 or the TUI) exits :data:`APPS_CLOSED_GRACE_SECONDS` after the last app has
 gone, once nothing else uses it: no ``gaia`` command, request to GAIA's model
-server, busy sidecar, model-slot lease, scheduled job, active automation or
-Discord bridge. Each app's lease names its processes, so one that was killed
+server, busy sidecar, model-slot lease, scheduled job, active automation,
+Discord bridge or Slack bridge. Each app's lease names its processes, so one that was killed
 rather than closed counts as gone too. A daemon only ``gaia`` commands have used
 keeps the rules below.
 

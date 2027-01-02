@@ -903,7 +903,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "What you can do \342\200\272 Connect and extend \342\200\272 Discord and automations",
-     "Message GAIA from Discord on your phone and it answers from your PC. Ask for a reminder or an alert and it arrives in the app, and as a DM once Discord is connected.\n"
+     "Message GAIA from Discord on your phone and it answers from your PC. Ask for a reminder or an alert and it arrives in the app, and as a DM once Discord or Slack is connected.\n"
          "\n"
          "**Good for:** asking your PC a question from the couch or the train. \302\267 Discord",
      "",
@@ -3267,7 +3267,7 @@ constexpr SectionEntry kSections[] = {
      "settings.privacy"},
     {"agent_ui",
      "Connect and extend",
-     "Connectors give GAIA access to your accounts, and skills teach it new jobs. Scheduled tasks run a prompt on a timer and answer inside the app; automations run on their own and message you in the app, and on Discord once it is connected.",
+     "Connectors give GAIA access to your accounts, and skills teach it new jobs. Scheduled tasks run a prompt on a timer and answer inside the app; automations run on their own and message you in the app, and on Discord or Slack once connected.",
      "",
      ""},
     {"agent_ui",
@@ -3414,7 +3414,7 @@ constexpr SectionEntry kSections[] = {
      "Connect and extend \342\200\272 Automations",
      "Automations are reminders, summaries, alerts and triggers that GAIA runs on its own. Ask GAIA in chat to add one or change it (\"remind me at 5pm to call Sam\"), and manage them in **Settings \342\206\222 Abilities \342\206\222 Automations**. See Automations.\n"
          "\n"
-         "Each one arrives as a card in the chat where you asked for it, with the time it was due, or in **Notifications** if that chat is gone. One that came due while the app was closed shows when you open it, marked **Late**. Once Discord is connected you get it there too.",
+         "Each one arrives as a card in the chat where you asked for it, with the time it was due, or in **Notifications** if that chat is gone. One that came due while the app was closed shows when you open it, marked **Late**. Once Discord or Slack is connected you get it there too.",
      "",
      "settings.automations"},
     {"agent_ui",

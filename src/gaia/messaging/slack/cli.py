@@ -382,8 +382,20 @@ def run_decline(*, never: bool = False, emit: Callable[[str], None] = print) -> 
 
     Exists as a command so the TUI records the decision through the same state
     machine the CLI uses, rather than writing the file itself and drifting from
-    it.
+    it. A bridge that ran before stops getting automations.
     """
+    from gaia.automations import outbox
+    from gaia.automations.files import StateFileError
+    from gaia.messaging.slack import state as bridge_state
+
+    try:
+        if bridge_state.config_path().exists():
+            bridge_state.clear_config()
+            outbox.drop_place(outbox.TO_SLACK)
+            emit("Automations no longer go to Slack.")
+    except (StateFileError, OSError) as e:
+        emit(f"❌ Could not stop sending automations to Slack: {e}")
+        return 1
     detected = onboarding.detect_slack()
     state = onboarding.STATE_NEVER if never else onboarding.STATE_SKIPPED
     onboarding.record_decision(state, detected=detected)

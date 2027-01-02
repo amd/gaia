@@ -40,6 +40,13 @@ def _discord_runs_turns() -> bool:
     )
 
 
+def _slack_runs_turns() -> bool:
+    """The same for a running Slack bridge."""
+    from gaia.messaging.slack import state
+
+    return daemon_tick.slack_linked() and state.is_running()
+
+
 class AutomationDelivery:
     """Delivers the outbox to one chat database, until stopped."""
 
@@ -93,11 +100,11 @@ class AutomationDelivery:
         self._show_waiting()
         now = time.time()
         if tick.claim(tick.OWNER_APP, now):
-            discord = daemon_tick.discord_paired()
+            bridges = daemon_tick.connected_bridges()
             try:
-                daemon_tick.run_due(now, discord=discord)
+                daemon_tick.run_due(now, bridges=bridges)
             except files.DamagedStateFile as e:
-                daemon_tick.report_damage(e, now, discord=discord)
+                daemon_tick.report_damage(e, now, bridges=bridges)
             self._show_waiting()
 
     def _show_waiting(self) -> None:
@@ -151,7 +158,7 @@ class AutomationDelivery:
         waiting = [
             d for d in outbox.pending(outbox.TO_APP) if d.kind == outbox.KIND_TURN
         ]
-        if not waiting or _discord_runs_turns():
+        if not waiting or _discord_runs_turns() or _slack_runs_turns():
             return None
         taken = next((d for d in waiting if outbox.claim(d.id)), None)
         if taken is None:
@@ -179,14 +186,5 @@ class AutomationDelivery:
 
     @staticmethod
     def _finish(turn: outbox.Delivery, text: str, failed: bool) -> None:
-        keep = None if failed else outbox.answer_filter(turn)
-        kept = keep(text) if keep is not None else text
-        answers = (
-            []
-            if kept is None
-            else outbox.answers_for(
-                turn, kept, discord=daemon_tick.discord_paired(), failed=failed
-            )
-        )
-        if not outbox.finish_turn(turn, answers):
-            log.info("Automation %r was stopped while it ran", turn.name)
+        bridges = daemon_tick.connected_bridges()
+        outbox.answer_turn(turn, text, bridges=bridges, failed=failed)

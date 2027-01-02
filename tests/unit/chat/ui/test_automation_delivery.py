@@ -9,6 +9,7 @@ import pytest
 
 from gaia.automations import daemon_tick, outbox, runner, store, tick
 from gaia.messaging.discord import state
+from gaia.messaging.slack import state as slack_state
 from gaia.ui import automation_delivery
 from gaia.ui._chat_helpers import model_context_messages
 from gaia.ui.automation_delivery import AutomationDelivery
@@ -220,6 +221,20 @@ def test_a_connected_discord_bridge_runs_the_prompts(db, monkeypatch):
     _run(delivery)
     assert delivery.asked == []
     assert len(outbox.pending()) == 1
+
+
+def test_a_running_slack_bridge_runs_the_prompts_and_a_stopped_one_does_not(db):
+    slack_state.save_config(slack_state.BridgeConfig("U1", "T1"))
+    _summary(time.time() - 1)
+    delivery = _delivery(db)
+    with slack_state.bridge_lock():
+        _run(delivery)
+    assert delivery.asked == []
+    _run(delivery)
+    assert len(delivery.asked) == 1
+    assert [r["text"] for r in db.automation_deliveries()] == ["3 new"]
+    (copy,) = outbox.pending()
+    assert (copy.to, copy.text) == (outbox.TO_SLACK, "🗓️ **Digest**\n3 new")
 
 
 def test_closing_the_app_mid_run_runs_it_again_next_time(db):

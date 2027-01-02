@@ -82,7 +82,7 @@ You can start on the PC you have. If you are choosing one for local AI, look for
 - **Answers from your documents:** PDFs, Office files and notes, indexed on your PC ([guide](https://amd-gaia.ai/docs/guides/chat))
 - **Works on your files and code:** reads, edits and runs commands in the folders you allow
 - **Looks things up on the web:** searches and reads pages, with no search key
-- **Works while you are away:** reminders, alerts and scheduled summaries, in the desktop app and on Discord ([guide](https://amd-gaia.ai/docs/guides/automations))
+- **Works while you are away:** reminders, alerts and scheduled summaries, in the desktop app and on Discord or Slack ([guide](https://amd-gaia.ai/docs/guides/automations))
 - **Mail and calendar:** Gmail or Outlook, best with a large local model or a cloud model ([guide](https://amd-gaia.ai/docs/guides/email))
 - **Voice and pictures:** talk to it, transcribe recordings (switch this on in Settings with 32 GB of RAM or less), or create images with a larger model ([guide](https://amd-gaia.ai/docs/guides/talk))
 - **Learns new tasks:** add a skill, or write one in a `SKILL.md` with no code ([guide](https://amd-gaia.ai/docs/guides/starter-skills))
