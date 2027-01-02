@@ -14,7 +14,7 @@ import { readFileSync } from 'node:fs';
 
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
-import { ANSWER_SESSION, AUTOMATIONS, CHAT_CONTEXT_FIT, CHAT_PERFORMANCE, DEVICE_STATES, DISCORD_STATES, MESSAGES, MODEL_LIST, MODEL_THINKING, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, USAGE_REPORT, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDevices, withDiscord, withMemory, withModelPage, runModes, withSettingsPanes, withoutFlagship, answersLike, withAgentPrograms, withResourceStrip, harness, withHarness, AUTO_LIGHT_16GB, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
+import { ANSWER_SESSION, AUTOMATIONS, CHAT_CONTEXT_FIT, CHAT_PERFORMANCE, DEVICE_STATES, DISCORD_STATES, MESSAGES, MODEL_LIST, MODEL_THINKING, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, USAGE_REPORT, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDevices, withDevicesOff, withDiscord, withMemory, withModelPage, runModes, withSettingsPanes, withoutFlagship, answersLike, withAgentPrograms, withResourceStrip, harness, withHarness, AUTO_LIGHT_16GB, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
 import { ARABIC_DOCUMENT_TEXT, DOCUMENT_PATH, DOCUMENT_TEXT, GROUP_DOCUMENTS, WRAPPED_DOCUMENT_TEXT, declineDraft, holdOnDraft, withDocument, withDocumentGroup } from './document-scenes';
 import { ENGINE_FAILED, NARROW_SCENES, PLAN_COLD, SETUP_SCENES, scene, withSetup } from './setup-scenes';
 import { CHAT_ICONS, type ChatIconName } from '../src/utils/chatIcons';
@@ -8497,6 +8497,117 @@ for (const locale of ['ar', 'en']) {
         if (locale === 'ar') expect(await untranslated(page, '.notification-center', '.notification-agent, .notification-title, .notification-message, bdi')).toEqual([]);
     });
 }
+
+/** The phones and tablets switch, in its four states and its turn-off question; dark, as the review shots are. */
+for (const locale of ['en', 'de', 'ar']) {
+    for (const width of locale === 'en' ? [1280, 390] : [390]) {
+        const size = width === 390 ? '-390' : '';
+        const openAt = async (page: Page, before: BeforeOpen) => {
+            if (width === 390) await page.setViewportSize({ width, height: 844 });
+            await open(page, '', locale, before, 'dark');
+            if (width === 390) await page.getByRole('button', { name: /Open sidebar|Seitenleiste öffnen|فتح الشريط الجانبي/ }).click();
+            await page.getByRole('button', { name: /Settings|Einstellungen|الإعدادات/ }).first().click();
+            await openSection(page.getByRole('dialog'), 'devices');
+            await expect(page.locator('.devices-pane')).toBeVisible();
+        };
+
+        test(`settings devices: switched off, ${width} px (${locale})`, async ({ page }) => {
+            await openAt(page, (p) => withDevicesOff(p));
+            await expect(page.locator('#devices-enable-switch')).not.toBeChecked();
+            await expect(page.locator('#devices-enable-hint')).toBeVisible();
+            // Off is the lede and the switch, nothing else.
+            await expect(page.locator('.devices-access')).toHaveCount(0);
+            await expect(page.locator('.devices-pane .settings-card')).toHaveCount(1);
+            await shot(page, `devices-${locale}-featureOff${size}`);
+            expect(await audit(page)).toEqual([]);
+            if (locale === 'ar') expect(await untranslated(page, '.settings-scroll', 'bdi')).toEqual([]);
+        });
+
+        test(`settings devices: turn-off question, ${width} px (${locale})`, async ({ page }) => {
+            await openAt(page, (p) => withDevices(p, DEVICE_STATES.waiting));
+            await page.locator('#devices-enable-title').click();
+            const dialog = page.getByRole('alertdialog');
+            await expect(dialog).toBeVisible();
+            // The safe choice has the focus.
+            await expect(dialog.locator('.btn-danger')).not.toBeFocused();
+            // One of the two is paired (the other still waits for the PC's OK): one device needs no number.
+            await expect(dialog.locator('.confirm-body bdi')).toHaveCount(0);
+            await expect(dialog.locator('.confirm-body')).not.toContainText('1');
+            await shot(page, `devices-${locale}-disable${size}`);
+            expect(await audit(page)).toEqual([]);
+        });
+
+        test(`settings devices: turning on fails, ${width} px (${locale})`, async ({ page }) => {
+            await openAt(page, (p) => withDevicesOff(p, { failTurnOn: true }));
+            await page.locator('#devices-enable-title').click();
+            // A plain sentence in red, then the raw cause on its own line, read left to right.
+            await expect(page.locator('.devices-enable-failed .settings-error')).toHaveText(
+                { en: "Couldn't turn this on. Try again, or restart GAIA.", de: 'Konnte nicht eingeschaltet werden. Versuche es erneut oder starte GAIA neu.', ar: /تعذّر تفعيل هذا/ }[locale] as string | RegExp,
+            );
+            await expect(page.locator('.devices-error-detail bdi[dir="ltr"]')).toHaveText('~/.gaia/config.json: Permission denied');
+            await expect(page.locator('#devices-enable-switch')).not.toBeChecked();
+            await expect(page.locator('.devices-access')).toHaveCount(0);
+            await shot(page, `devices-${locale}-enableFailed${size}`);
+            expect(await audit(page)).toEqual([]);
+        });
+    }
+}
+
+for (const locale of ['en', 'ar']) {
+    for (const width of [390, 1024]) {
+        test(`settings devices: Tailscale waiting shows on with its note (${locale}, ${width}px, dark)`, async ({ page }) => {
+            await page.setViewportSize({ width, height: 900 });
+            await page.emulateMedia({ colorScheme: 'dark' });
+            await open(page, '', locale, (p) => withDevices(p, DEVICE_STATES.tailnetWaiting), 'dark');
+            const sidebar = page.getByRole('button', { name: /Open sidebar|فتح الشريط الجانبي/ });
+            if (await sidebar.isVisible()) await sidebar.click();
+            await page.getByRole('button', { name: /Settings|الإعدادات/ }).first().click();
+            await openSection(page.getByRole('dialog'), 'devices');
+            await expect(page.locator('.devices-pane')).toBeVisible();
+            const note = page.locator('.devices-pane .devices-route-waiting[role="status"]');
+            await expect(note).toBeVisible();
+            await expect(note).not.toContainText(locale === 'ar' ? 'مُفعّل' : 'On.');
+            await note.scrollIntoViewIfNeeded();
+            // The clock sits on the first line, at the start edge.
+            const icon = (await note.locator('.devices-route-waiting-icon').boundingBox())!;
+            const text = (await note.locator('span').boundingBox())!;
+            if (locale === 'ar') expect(icon.x).toBeGreaterThan(text.x + text.width - 1);
+            else expect(icon.x + icon.width).toBeLessThan(text.x + 1);
+            expect(icon.y).toBeLessThan(text.y + 20);
+            if (locale === 'ar') {
+                const [gloss, own] = await Promise.all([note.locator('.i18n-gloss').evaluate((el) => getComputedStyle(el).color), note.evaluate((el) => getComputedStyle(el).color)]);
+                expect(gloss).not.toBe(own);
+            }
+            await expect(page.locator('.devices-pane [role="switch"][aria-describedby="devices-tailnet-hint"]')).toBeChecked();
+            await expect(page.locator('.devices-pane .form-need')).toHaveCount(0);
+            await shot(page, `devices-${locale}-tailnetWaiting-${width}-dark`);
+            expect(await audit(page)).toEqual([]);
+        });
+    }
+}
+
+
+test('settings devices: on, not listening (en)', async ({ page }) => {
+    await open(page, '', 'en', (p) => withDevices(p, DEVICE_STATES.off), 'dark');
+    await openDevices(page);
+    await expect(page.locator('#devices-enable-switch')).toBeChecked();
+    await expect(page.locator('#devices-connect-switch')).not.toBeChecked();
+    // Pair works with connect off: it turns connect on first.
+    await expect(page.getByRole('button', { name: 'Pair a phone or tablet' })).toBeEnabled();
+    await shot(page, 'devices-en-onNotListening');
+    expect(await audit(page)).toEqual([]);
+});
+
+test('settings devices: pairing from connect off (en)', async ({ page }) => {
+    await open(page, '', 'en', (p) => withDevices(p, DEVICE_STATES.off), 'dark');
+    await openDevices(page);
+    await page.getByRole('button', { name: 'Pair a phone or tablet' }).click();
+    await expect(page.locator('.devices-qr img')).toBeVisible();
+    await expect(page.getByText('Allow paired devices to connect is now on')).toBeVisible();
+    await expect(page.locator('#devices-connect-switch')).toBeChecked();
+    await shot(page, 'devices-en-pairFromOff');
+    expect(await audit(page)).toEqual([]);
+});
 
 /** Local times, so the picture reads the same in every time zone. */
 const dueAt = (day: number, hour: number) => new Date(2026, 10, day, hour, 5).getTime() / 1000;

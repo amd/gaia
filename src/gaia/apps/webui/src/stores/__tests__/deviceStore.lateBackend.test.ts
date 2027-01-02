@@ -10,12 +10,13 @@ let mode: 'down' | 'up' | 'forbidden';
 
 beforeEach(() => {
     mode = 'down';
-    useDeviceStore.setState({ available: null, status: null, devices: [], loadError: null });
+    useDeviceStore.setState({ available: null, enabled: null, status: null, devices: [], loadError: null });
     vi.spyOn(console, 'error').mockImplementation(() => {});
     vi.stubGlobal('fetch', vi.fn(async (input: string) => {
         if (mode === 'down') throw new TypeError('Failed to fetch');
         if (mode === 'forbidden') return new Response(JSON.stringify({ detail: 'off' }), { status: 403, headers: { 'content-type': 'application/json' } });
         const path = new URL(input, 'http://localhost').pathname;
+        if (path === '/api/devices/feature') return Response.json({ enabled: true });
         if (path === '/api/devices/status') return Response.json({ listening: true, failed_redemptions: [] });
         return Response.json({ devices: [] });
     }));
