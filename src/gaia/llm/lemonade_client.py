@@ -12978,7 +12978,10 @@ class LemonadeClient:
         *first_wait* caps the wait when nothing was reported before.
         """
         info, _live = read_system_info(
-            self.base_url, self.get_system_info, first_wait=first_wait
+            self.base_url,
+            self.get_system_info,
+            first_wait=first_wait,
+            **_key_arg(self.given_api_key),
         )
         return info
 

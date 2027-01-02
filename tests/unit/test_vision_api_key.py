@@ -13,7 +13,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from gaia.llm import model_fit
+from gaia.llm import hardware_facts, model_fit
+from gaia.llm.lemonade_client import LemonadeClient, LemonadeClientError
 from gaia.llm.providers.lemonade import LemonadeProvider
 from tests.unit.image_bytes import PNG
 
@@ -77,3 +78,19 @@ def test_vision_loads_the_model_and_reads_with_the_providers_key(server):
 
     assert answer == "a red square"
     assert refused == []
+
+
+def test_hardware_lookup_does_not_join_a_request_made_without_the_key(server):
+    url, _ = server
+    release = threading.Event()
+
+    def unkeyed(timeout=None):
+        release.wait(10)
+        raise LemonadeClientError("401 Unauthorized")
+
+    hardware_facts._join_or_start(url, unkeyed)
+    threading.Timer(0.2, release.set).start()
+
+    client = LemonadeClient(base_url=url, api_key=KEY, verbose=False)
+
+    assert client.get_hardware_info()["Physical Memory"] == "64 GB"
