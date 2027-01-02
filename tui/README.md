@@ -311,7 +311,7 @@ that their agent-side context is unchanged, because their protocol has no reset.
 
 ## The `tui` prefix
 
-A leading `tui` word is accepted and dropped — `gaia-cli tui status` and
+A leading `tui` word is accepted and dropped. `gaia-cli tui status` and
 `gaia-cli status` are the same command. It keeps older scripts that invoke
 `gaia-cli tui …` working; new commands should omit the prefix.
 
