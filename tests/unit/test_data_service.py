@@ -420,6 +420,20 @@ def _analyze_text(text, **options):
         (["45,000", "12,5", "1.234,50"], 1292),
         (["45,000", "12,5", "0,500"], 58),
         (["89,90", "12,50"], 102.4),
+        # In a mixed column the majority settles the cells that fit both styles.
+        (["12,50", "1.234,50", "89,90", "7.25", "1.234"], 2578.15),
+        (["12,50", "1,250", "89,90", "7,25"], 110.9),
+        # "0,750" is zero-led, so "1,250" is no vote against the comma.
+        (["0,750", "1,250", "2,500", "12,50", "7.25"], 24.25),
+        # "1.234,50" is not zero-led, so "45,000" keeps its vote.
+        (["45,000"] * 10 + ["1,234.50", "1.234,50", "2.500,75"], 454969.75),
+        # "0,75" has two decimals, so it says nothing about "45,000".
+        (["45,000"] * 10 + ["1,234.50", "0,75", "0,50"], 451235.75),
+        (["12.50", "1,234.50", "89.90", "7,25", "1,250"], 2594.15),
+        (["12.50", "89.90", "7,25", "1.234"], 110.88),
+        # A tie keeps the decimal point, and "45,000" counts for it.
+        (["12,50", "7.25", "1.234"], 20.98),
+        (["45,000", "30,000", "1,234.50", "12,5", "89,90"], 76336.9),
     ],
 )
 def test_amounts_are_read_in_their_columns_decimal_style(cells, total):
@@ -599,12 +613,15 @@ def test_a_date_range_keeps_the_columns_decimal_style():
         (["1.234,50", "12.5"], "mixed decimal commas"),
         (["45,000", "12,5"], "Tell the user to check them"),
         (["89,90", "12,5"], "read with a decimal comma"),
+        (["1.234,50", "12.5", "89,90"], "('1.234', '1,234') with a decimal comma"),
+        (["1.234,50", "12.5", "89.90"], "('1.234', '1,234') with a decimal point"),
         (["1,234.50", "12.5"], None),
         (["45,000", "30,000"], None),
     ],
 )
 def test_an_unsettled_decimal_style_is_reported(cells, said):
-    note = _analyze_text("Item;Amount\nA;{}\nB;{}\n".format(*cells)).get("decimal_note")
+    text = "Item;Amount\n" + "".join(f"A;{cell}\n" for cell in cells)
+    note = _analyze_text(text).get("decimal_note")
     assert note is None if said is None else said in note
 
 
