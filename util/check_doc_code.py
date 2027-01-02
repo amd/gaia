@@ -12,12 +12,14 @@ and validates them:
 Usage:
     python util/check_doc_code.py                    # Check all code blocks
     python util/check_doc_code.py --check-imports    # Also verify imports resolve
+    python util/check_doc_code.py --strict-imports   # Fail on unresolved imports
     python util/check_doc_code.py --verbose          # Show all blocks checked
     python util/check_doc_code.py --lang python      # Only check Python blocks
 """
 
 import argparse
-import importlib
+import ast
+import importlib.machinery
 import os
 import re
 import sys
@@ -42,9 +44,7 @@ SKIP_LANGS = {
 # Directories whose code blocks are design-doc pseudo-code, not runnable examples
 PSEUDO_CODE_DIRS = {"docs/spec", "docs/plans", "docs\\spec", "docs\\plans"}
 
-IMPORT_RE = re.compile(r"^\s*(?:from\s+([\w.]+)\s+import|import\s+([\w.]+))")
-
-# stdlib + common third-party that may not be in a lint environment
+# Common third-party modules that may not be installed in a lightweight check.
 _KNOWN_MODULES = {
     "os", "sys", "re", "json", "time", "datetime", "pathlib", "typing",
     "collections", "functools", "itertools", "subprocess", "asyncio",
@@ -60,7 +60,17 @@ _KNOWN_MODULES = {
     "click", "typer", "jinja2", "yaml", "toml", "dotenv",
     "PIL", "cv2", "transformers", "huggingface_hub",
     "docker", "redis", "celery", "boto3", "aiohttp", "websockets",
-    "blender", "bpy",
+    "blender", "bpy", "mcp", "watchdog",
+}
+
+# These names are intentionally created by following the examples, not installed
+# packages in the documentation-check environment.
+_DOCUMENTATION_EXAMPLE_MODULES = {
+    "gaia_agent_hello",
+    "gaia_agent_hello_world",
+    "my_agent",
+    "my_package",
+    "step4_with_mixins",
 }
 
 
@@ -307,21 +317,53 @@ def check_python_syntax(source: str, filename: str = "<doc>") -> Optional[str]:
         return f"SyntaxError{col}: {e.msg}"
 
 
+def _module_exists(module: str) -> bool:
+    """Resolve a dotted module path without importing or executing it."""
+    search_path = sys.path
+    parts = module.split(".")
+    for index, part in enumerate(parts):
+        if index == 0 and part in sys.builtin_module_names:
+            spec = importlib.machinery.BuiltinImporter.find_spec(part)
+        else:
+            spec = importlib.machinery.PathFinder.find_spec(part, search_path)
+        if spec is None:
+            return False
+        if index < len(parts) - 1:
+            search_path = spec.submodule_search_locations
+            if search_path is None:
+                return False
+    return True
+
+
+def _imported_modules(source: str) -> List[str]:
+    """Return absolute module paths imported by a documentation example."""
+    normalized = _normalize_python_source(source)
+    try:
+        tree = ast.parse(normalized)
+    except SyntaxError:
+        return []
+
+    modules = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules.extend(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            modules.append(node.module)
+    return modules
+
+
 def check_imports(source: str) -> List[str]:
-    """Best-effort check that imported top-level modules exist."""
+    """Return unresolved imports, excluding known optional and example modules."""
     issues: List[str] = []
-    for line in source.splitlines():
-        m = IMPORT_RE.match(line)
-        if not m:
-            continue
-        module = m.group(1) or m.group(2)
+    for module in _imported_modules(source):
         top_level = module.split(".")[0]
-        if top_level in _KNOWN_MODULES:
+        if top_level in _DOCUMENTATION_EXAMPLE_MODULES:
             continue
-        try:
-            importlib.import_module(top_level)
-        except ImportError:
-            issues.append(f"import {module}: top-level module '{top_level}' not found")
+        if _module_exists(module):
+            continue
+        if top_level in _KNOWN_MODULES and not _module_exists(top_level):
+            continue
+        issues.append(f"import {module}: module path '{module}' not found")
     return issues
 
 
@@ -334,6 +376,7 @@ class CheckSummary(NamedTuple):
 def check_code_blocks(
     repo_root: str,
     check_imports_flag: bool = False,
+    strict_imports_flag: bool = False,
     verbose: bool = False,
     lang_filter: Optional[str] = None,
 ) -> CheckSummary:
@@ -367,17 +410,33 @@ def check_code_blocks(
                         "error", err, block.title,
                     ))
                 else:
-                    ok_count += 1
-                    if check_imports_flag:
-                        for w in check_imports(block.source):
-                            results.append(CodeResult(
-                                block.file, block.line, block.lang,
-                                "warning", w, block.title,
-                            ))
-                    if verbose:
+                    import_issues = []
+                    if check_imports_flag or strict_imports_flag:
+                        import_issues = check_imports(block.source)
+                        if strict_imports_flag and import_issues:
+                            for issue in import_issues:
+                                results.append(CodeResult(
+                                    block.file, block.line, block.lang,
+                                    "error", issue, block.title,
+                                ))
+                        else:
+                            ok_count += 1
+                        for issue in import_issues:
+                            if not strict_imports_flag:
+                                results.append(CodeResult(
+                                    block.file, block.line, block.lang,
+                                    "warning", issue, block.title,
+                                ))
+                    else:
+                        ok_count += 1
+                    if verbose and not (strict_imports_flag and import_issues):
                         results.append(CodeResult(
                             block.file, block.line, block.lang,
-                            "ok", "syntax ok", block.title,
+                            "ok",
+                            "syntax and imports ok"
+                            if check_imports_flag or strict_imports_flag
+                            else "syntax ok",
+                            block.title,
                         ))
 
             elif block.lang in SKIP_LANGS:
@@ -407,7 +466,7 @@ def format_results(summary: CheckSummary) -> str:
     warn_list = [r for r in summary.results if r.status == "warning"]
 
     if errors:
-        out.append("SYNTAX ERRORS:")
+        out.append("ERRORS:")
         out.append("=" * 80)
         for r in errors:
             title_suffix = f" ({r.title})" if r.title else ""
@@ -435,10 +494,10 @@ def format_results(summary: CheckSummary) -> str:
 
     if errors:
         out.append("")
-        out.append("FAILED: Found syntax errors in documentation code examples")
+        out.append("FAILED: Found errors in documentation code examples")
     else:
         out.append("")
-        out.append("PASSED: All code examples are syntactically valid")
+        out.append("PASSED: All code examples passed validation")
 
     return "\n".join(out)
 
@@ -450,7 +509,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument(
         "--check-imports",
         action="store_true",
-        help="Also verify that imported modules can be resolved (best-effort)",
+        help="Also verify that imported modules can be resolved",
+    )
+    parser.add_argument(
+        "--strict-imports",
+        action="store_true",
+        help="Fail on unresolved imports (implies --check-imports)",
     )
     parser.add_argument(
         "--verbose",
@@ -476,6 +540,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     summary = check_code_blocks(
         repo_root,
         check_imports_flag=args.check_imports,
+        strict_imports_flag=args.strict_imports,
         verbose=args.verbose,
         lang_filter=args.lang,
     )

@@ -519,7 +519,7 @@ Add RAG capability to enable document search and retrieval.
     from gaia.agents.base.tools import tool
     from gaia.rag.sdk import RAGSDK, RAGConfig
 
-    class DocQAAgent(Agent):
+    class DocumentAssistantAgent(Agent):
         """Agent with document Q&A capability."""
 
         def __init__(self, documents=None, **kwargs):
@@ -568,7 +568,7 @@ Add RAG capability to enable document search and retrieval.
                 }
 
     # Use it
-    agent = DocQAAgent(documents=["./manual.pdf"])
+    agent = DocumentAssistantAgent(documents=["./manual.pdf"])
     response = agent.process_query("What does the manual say about installation?")
     print(response)
     ```
@@ -577,7 +577,7 @@ Add RAG capability to enable document search and retrieval.
   <Tab title="Usage">
     ```python
     # Create agent with document
-    agent = DocQAAgent(documents=["./manual.pdf"])
+    agent = DocumentAssistantAgent(documents=["./manual.pdf"])
 
     # Query it
     result = agent.process_query("What are the system requirements?")
@@ -600,7 +600,7 @@ Add RAG capability to enable document search and retrieval.
 <Accordion title="Under the Hood: Indexing and Retrieval">
 **Indexing phase (`__init__`):**
 ```python
-DocQAAgent(documents=["manual.pdf"])
+DocumentAssistantAgent(documents=["manual.pdf"])
   → RAGSDK instance created
   → For each PDF:
       → pypdf extracts text

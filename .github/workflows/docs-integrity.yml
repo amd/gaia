@@ -1,0 +1,38 @@
+name: Documentation Integrity
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  docs-integrity:
+    name: Verify published documentation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Install pytest
+        run: python -m pip install pytest
+
+      - name: Run deterministic documentation checks
+        env:
+          PYTHONPATH: src:hub/agents/gaia/python
+        run: |
+          # These are filesystem-only tests, with no need for application fixtures.
+          python -m pytest --noconftest \
+            tests/unit/test_doc_staleness.py \
+            tests/unit/test_docs_navigation_integrity.py \
+            tests/unit/test_no_stale_agent_paths.py \
+            tests/unit/test_doc_code_validation.py \
+            -q
+          python util/check_doc_code.py --lang python --strict-imports

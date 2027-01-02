@@ -82,6 +82,8 @@ jobs:
           python-version: '3.12'
 
       - name: Check documentation code examples
+        env:
+          PYTHONPATH: src:hub/agents/gaia/python
         run: |
-          echo "Validating Python code examples in docs..."
-          python util/check_doc_code.py --lang python
+          echo "Validating Python code examples and imports in docs..."
+          python util/check_doc_code.py --lang python --strict-imports
