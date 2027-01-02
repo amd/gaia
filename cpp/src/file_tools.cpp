@@ -1198,6 +1198,62 @@ struct NumericDate {
     }
 };
 
+// A malformed clock must not establish a date order for the other rows.
+// Read only the local time and offset ranges. Never shift the day to UTC.
+bool validTimeSuffix(const std::string& value, size_t at) {
+    if (at == value.size()) return true;
+    const auto take = [&](char ch) {
+        if (at == value.size() || value[at] != ch) return false;
+        ++at;
+        return true;
+    };
+    const auto digit = [&] { return at < value.size() && value[at] >= '0' && value[at] <= '9'; };
+    const auto pair = [&] {
+        if (!digit()) return -1;
+        const int tens = value[at++] - '0';
+        return digit() ? tens * 10 + value[at++] - '0' : -1;
+    };
+    if (!take(' ') && !take('T') && !take('t') && !take(',')) return false;
+    while (take(' ')) {}
+    if (!digit()) return false;
+    int hour = value[at++] - '0';
+    if (digit()) hour = hour * 10 + value[at++] - '0';
+    if (hour > 23 || !take(':')) return false;
+    const int minute = pair();
+    if (minute < 0 || minute > 59) return false;
+    if (take(':')) {
+        const int second = pair();
+        if (second < 0 || second > 59) return false;
+        if (take('.') || take(',')) {
+            if (!digit()) return false;
+            while (digit()) ++at;
+        }
+    }
+    while (take(' ')) {}
+    if (at == value.size()) return true;
+    const auto marker = detail::lowerAscii(value.substr(at, 2));
+    if (marker == "am" || marker == "pm") {
+        if (hour < 1 || hour > 12) return false;
+        at += 2;
+        while (take(' ')) {}
+        if (at == value.size()) return true;
+    }
+    if (!take('+') && !take('-')) {
+        // A local zone abbreviation such as CET or CEST doesn't change the date.
+        if (at + 1 == value.size()) return value[at] == 'Z' || value[at] == 'z';
+        if (value.size() - at < 3 || value.size() - at > 5) return false;
+        const auto zone = detail::lowerAscii(value.substr(at));
+        return zone == "utc" || zone == "gmt" ||
+               std::all_of(value.begin() + at, value.end(), [](char c) { return c >= 'A' && c <= 'Z'; });
+    }
+    const int offset = pair();
+    if (offset < 0 || offset > 23) return false;
+    if (at == value.size()) return true;
+    take(':');
+    const int minutes = pair();
+    return minutes >= 0 && minutes < 60 && at == value.size();
+}
+
 bool numericDate(const std::string& cell, NumericDate& date) {
     size_t at = 0, width = 0;
     const auto number = [&](int& out) {
@@ -1212,7 +1268,7 @@ bool numericDate(const std::string& cell, NumericDate& date) {
     if (date.mark != '.' && date.mark != '/' && date.mark != '-') return false;
     if (!number(date.b) || width > 2 || at >= cell.size() || cell[at++] != date.mark) return false;
     if (!number(date.year) || (width != 2 && width != 4)) return false;
-    if (at < cell.size() && cell[at] != ' ' && cell[at] != 'T' && cell[at] != ',') return false;
+    if (!validTimeSuffix(cell, at)) return false;
     if (width == 2) date.year = -1;
     return width == 2 || (date.a <= 31 && date.b <= 31);
 }
@@ -1274,7 +1330,7 @@ static std::string tableSummary(const std::vector<std::string>& names,
             return true;
         };
         if (v.size() < 10 || !digits(0, 4) || (v[4] != '-' && v[4] != '/') || !digits(5, 2) || v[7] != v[4] ||
-            !digits(8, 2)) {
+            !digits(8, 2) || !validTimeSuffix(v, 10)) {
             return "";
         }
         return v.substr(0, 4) + "-" + v.substr(5, 2);
