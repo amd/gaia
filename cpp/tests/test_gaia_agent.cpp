@@ -9260,6 +9260,60 @@ TEST(GaiaAgentTest, LookingUpExistingRemindersDoesNotAskForAnotherOne) {
     }
 }
 
+TEST(GaiaAgentTest, APlanIsNotEvidenceThatAReminderWillRun) {
+    const GaiaAgent::CallSeen plan = {"update_plan", json::object(), R"({"status":"success"})", true};
+    const GaiaAgent::CallSeen listed = {"list_automations", json::object(), R"({"automations":[]})", true};
+    const GaiaAgent::CallSeen created = {"create_automation", json::object(), R"({"status":"success"})", true};
+    const std::string request = "Set up a reminder for every weekday at 5pm.";
+    for (const auto* reply : {"I'll set up a reminder for you.", "I will schedule a daily reminder.",
+                              "I’ll set a weekday reminder.", "I'll create an automation for you.",
+                              "I'll notify you every weekday.", "I will automatically notify you at five.",
+                              "Your alarm will go off at 5pm.", "The reminder will trigger on weekdays at 17:00.",
+                              "The reminder has been configured.", "I have configured the reminder.",
+                              "No problem, you'll receive a notification at five.", "No problem, I set your alarm.",
+                              "I checked if the reminder is set and the reminder will trigger at 5pm.",
+                              "Your reminder for Friday, October 2, is set for 5pm.",
+                              "After checking, the reminder is set.", "You will get a reminder at five."}) {
+        SCOPED_TRACE(reply);
+        EXPECT_TRUE(GaiaAgent::claimsReminderSet(reply));
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(request, reply, {listed, plan}));
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim("Set up a daily reminder at 5pm.", reply, {plan}));
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(request, reply, {created}));
+    }
+    for (const auto* reply : {"I cannot promise I'll set up a reminder.", "I'll check what time the reminder is set for.",
+                              "I'll show you how to create a reminder.", "I'll set up a reminder template.",
+                              "I'll create an automation guide.", "No reminder was created.",
+                              "If you create it, the reminder will trigger at five.", "I'll set up a meeting about alarms.",
+                              "I'll check when your alarm will go off.", "I'll check whether I set your alarm.",
+                              "If you set it, then the reminder will trigger at five.",
+                              "The reminder will trigger at five if you create it.",
+                              "Once you create it, you'll receive a notification.",
+                              "After you set it, the reminder will trigger at five.",
+                              "The reminder will trigger at five once you create it.",
+                              "The reminder wasn't set, but the plan was created.",
+                              "The reminder was not set, the plan was created.",
+                              "I checked the reminder; a draft was created.",
+                              "I won't set a reminder.", "I don't know if the reminder will trigger."}) {
+        SCOPED_TRACE(reply);
+        EXPECT_FALSE(GaiaAgent::claimsReminderSet(reply));
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(request, reply, {listed, plan}));
+    }
+}
+
+TEST(GaiaAgentTest, RepeatedPromisesWithoutSchedulingWarnTheUser) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("I'll create an automation for you."));
+    mock.pushResponse(answer("I'll set up a reminder. The reminder will trigger on the next available weekday."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    const json r = agent.processQuery("Remind me to send my timesheet every weekday at 5pm.");
+    ASSERT_EQ(mock.receivedBodies().size(), 2u);
+    EXPECT_EQ(r.at("stop_reason"), "reminder_not_set");
+    const auto text = r.at("result").get<std::string>();
+    EXPECT_EQ(text.find("I didn't set a reminder"), 0u);
+    EXPECT_EQ(text.find("will trigger"), std::string::npos);
+}
+
 TEST(GaiaAgentTest, AnHonestReminderCorrectionStands) {
     Workdir w;
     bench::MockLlmServer mock;
@@ -9641,6 +9695,106 @@ TEST(GaiaAgentTest, WritingAnEmailDoesNotOfferToSendIt) {
          "send_now", "bcc", true, "bob@example.com", "", "Summaries"},
         {"Email Sam and Bob the notes, but don't send Bob a copy of the file for the audit.",
          "send_now", "cc", true, "bob@example.com", "", "Meeting notes"},
+        {"Email Sam and Bob the report.pdf, but don't send Bob a copy of the file for privacy reasons.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "report.pdf"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for privacy reasons.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "notes"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for a good reason.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "notes"},
+        {"Email Sam and Bob the report.pdf, but don't send Bob a copy of the file for legal reasons.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "report.pdf"},
+        {"Email Sam and Bob the report.pdf, but don't send Bob a copy of the file for security reasons.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "report.pdf"},
+        {"Email Sam and Bob the report.pdf, but don't send Bob a copy of the file for a bit.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "report.pdf"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for a few seconds.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "notes"},
+        {"Email Sam and Bob the report.pdf, but don't send Bob a copy of the file for the next half hour.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "report.pdf"},
+        {"Email Sam and Bob the summary for the board, plus the contract, but don't send Bob a copy of the original document.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Board summary"},
+        {"Email Sam and Bob the summary for the board, and the contract, but don't send Bob a copy of the original document.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Board summary"},
+        {"Email Sam and Bob the summary for the board, the file and the contract, but don't send Bob a copy of the original document.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Board summary"},
+        {"Email Sam and Bob the summary, the report, but don't send Bob a copy of the original document.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Board summary"},
+        {"Email Sam and Bob the summary for the board, but don't send Bob a copy of the file for legal.",
+         "send_now", "bcc", true, "bob@example.com", "", "Board summary"},
+        {"Email Sam and Bob the summary for the board, but don't send Bob a copy of the file for our audit.",
+         "send_now", "bcc", true, "bob@example.com", "", "Board summary"},
+        {"Email Sam and Bob the summary for the board, but don't send Bob a copy of the file for the board.",
+         "send_now", "bcc", false, "bob@example.com", "excluded a recipient", "Board summary"},
+        {"Email Sam and Bob the summary for legal, but don't send Bob a copy of the file for the board.",
+         "send_now", "bcc", true, "bob@example.com", "", "Legal summary"},
+        {"Email Sam and Bob the summary for the board, but don't send Bob a copy of the file for legal.",
+         "send_now", "bcc", false, "bob@example.com", "excluded a recipient", "Legal"},
+        {"Email Sam and Bob the summary for the board, but don't send Bob a copy of the file for the next meeting.",
+         "send_now", "bcc", false, "bob@example.com", "excluded a recipient", "Meeting"},
+        {"Email Sam and Bob the summary for the board, but don't send Bob a copy of the file for the next meeting.",
+         "send_now", "bcc", true, "bob@example.com", "", "Board summary"},
+        {"Email Sam and Bob the summary for the board, but don't send Bob a copy of the file for me.",
+         "send_now", "bcc", false, "bob@example.com", "excluded a recipient", "Board summary"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for our audit.",
+         "send_now", "cc", true, "bob@example.com", "", "Notes"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for legal.",
+         "send_now", "cc", true, "bob@example.com", "", "Notes"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for the next meeting.",
+         "send_now", "cc", true, "bob@example.com", "", "Notes"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for the annual meeting.",
+         "send_now", "cc", true, "bob@example.com", "", "Notes"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for a committee.",
+         "send_now", "cc", true, "bob@example.com", "", "Notes"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for finance.",
+         "send_now", "cc", true, "bob@example.com", "", "Notes"},
+        {"Email Sam and Bob the summary for the board, but don't send Bob a copy of the original document.",
+         "send_now", "bcc", true, "bob@example.com", "", "Summary"},
+        {"Email Sam and Bob the summary for our team, but don't send Bob a copy of the original document.",
+         "send_now", "bcc", true, "bob@example.com", "", "Summary"},
+        {"Email Sam and Bob the summary for legal, but don't send Bob a copy of the original document.",
+         "send_now", "bcc", true, "bob@example.com", "", "Summary"},
+        {"Email Sam and Bob the summary for Bob, but don't send Bob a copy of the original document.",
+         "send_now", "bcc", true, "bob@example.com", "", "Summary"},
+        {"Email Sam and Bob the summary for the next meeting, but don't send Bob a copy of the original document.",
+         "send_now", "bcc", true, "bob@example.com", "", "Summary"},
+        {"Email Sam and Bob the summary for my department, but don't send Bob a copy of the original document.",
+         "send_now", "bcc", true, "bob@example.com", "", "Summary"},
+        {"Email Sam and Bob the summary for the board, but don't send Bob a copy of the original document.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Original document"},
+        {"Email Sam and Bob the summary for the board, but don't send Bob a copy of it.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Summary"},
+        {"Email Sam and Bob the report for legal, but don't send Bob a copy of the original document.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Report"},
+        {"Email Sam and Bob the summary for the board and the report, but don't send Bob a copy of the original document.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Summary"},
+        {"Email Sam and Bob the report containing a summary for the board, but don't send Bob a copy of the original document.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Summary"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for legal.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Legal"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for our audit.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Audit"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for now.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Notes"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for the time being.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Notes"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for the weekend.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Notes"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for tomorrow.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Notes"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for a year.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Notes"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for a little while.",
+         "send_now", "cc", false, "bob@example.com", "excluded a recipient", "Notes"},
+        {"Email Sam and Bob the summary for the board and the contract, but don't send Bob a copy of the original document.",
+         "send_now", "bcc", false, "bob@example.com", "excluded a recipient", "Summary"},
+        {"Email Sam and Bob the summary for legal with the attachment, but don't send Bob a copy of the original document.",
+         "send_now", "bcc", false, "bob@example.com", "excluded a recipient", "Summary"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for next Tuesday.",
+         "send_now", "bcc", false, "bob@example.com", "excluded a recipient", "Subject"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for two hours.",
+         "send_now", "bcc", false, "bob@example.com", "excluded a recipient", "Subject"},
+        {"Email Sam and Bob the notes, but don't send Bob a copy of the file for six minutes.",
+         "send_now", "bcc", false, "bob@example.com", "excluded a recipient", "Subject"},
         {"Email Sam and Bob the notes, but don't send Bob a copy of the document for the board.",
          "send_now", "bcc", true, "bob@example.com", "", "Notes"},
         {"Email Sam and Bob the notes, but don't send Bob a copy of the file for me.",

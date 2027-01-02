@@ -1075,6 +1075,7 @@ std::optional<json> emailDraftRefusal(const json& args, const std::string& reque
         std::set<std::string> copies;
         std::string subject;
         bool complete = false;
+        size_t afterName = 0;
 
         void addRecipients(const std::string& who) {
             const auto split = who.find(" and ");
@@ -1092,6 +1093,7 @@ std::optional<json> emailDraftRefusal(const json& args, const std::string& reque
         }
         if (!std::regex_search(at, words.cend(), object, item)) return result;
         result.name = detail::lowerAscii(object[1].str());
+        result.afterName = static_cast<size_t>(object[1].second - words.cbegin());
         // A prefix is enough to withhold a copy, never to restore one.
         static const std::regex endOfRequest(R"((?:[.!?,;](?=\s|$)|\s*$))");
         result.complete = std::regex_search(object[1].second, words.cend(), endOfRequest,
@@ -1141,7 +1143,8 @@ std::optional<json> emailDraftRefusal(const json& args, const std::string& reque
         for (std::sregex_iterator w(name.begin(), name.end(), token), end; w != end; ++w) {
             const auto word = w->str();
             if (std::regex_match(word, boundary)) break;
-            if (word == "the" || word == "a" || word == "or" || word == "and") continue;
+            // Sharing "for" alone does not make two items the same.
+            if (word == "the" || word == "a" || word == "or" || word == "and" || word == "for") continue;
             const auto stem = itemStem(word);
             const auto matches = [&](const ItemTerms& source) {
                 return source.words.count(itemWord(word)) || source.words.count(itemWord(stem)) ||
@@ -1164,19 +1167,26 @@ std::optional<json> emailDraftRefusal(const json& args, const std::string& reque
             std::regex::icase);
         bool named = false;
         for (std::sregex_iterator w(name.begin(), name.end(), token), end; w != end; ++w) {
-            const auto word = w->str();
+            auto word = w->str();
+            if (word == "for") {
+                // A purpose can name a file ("for our audit"). A recipient
+                // or duration qualifies only the request ("for me", "for a day").
+                if (named || ++w == end) break;
+                static const std::regex determiner(R"(the|an?|my|your|our|their|his|her)");
+                if (std::regex_match(w->str(), determiner) && ++w == end) break;
+                if ((w->str() == "next" || w->str() == "last") && ++w == end) break;
+                static const std::regex adjunct(R"(me|us|him|you|any|present|foreseeable|rest|duration)");
+                word = w->str();
+                // Check the full phrase. In "for privacy reasons" and "for
+                // a few days" the explanation or duration comes at the end.
+                static const std::regex qualifier(
+                    R"(\b(?:tomorrow|tonight|weekend|while|bit|\w+day|)"
+                    R"((?:reason|moment|time|second|minute|hour|day|week|month|year)s?)\b)");
+                if (std::regex_match(word, adjunct) || std::regex_search((*w)[0].first, name.end(), qualifier)) break;
+            }
             if (std::regex_match(word, boundary)) break;
             if (word.find('_') != std::string::npos || std::regex_match(word, message) ||
                 itemWord(word) == "copy") return false;
-            if (word == "for") {
-                // "For me" or "for any reason" describes the request. Only a
-                // concrete purpose like "for the audit" can identify an unnamed file.
-                if (named || ++w == end || w->str() != "the") break;
-                auto purpose = w;
-                static const std::regex time(R"(moment|time|present|foreseeable|next|last|rest|duration|day|week|month|year)");
-                if (++purpose == end || std::regex_match(purpose->str(), time)) break;
-                continue;
-            }
             if (word == "the" || word == "a" || word == "an") continue;
             if (!std::regex_match(word, generic)) named = true;
         }
@@ -1287,9 +1297,16 @@ std::optional<json> emailDraftRefusal(const json& args, const std::string& reque
                             static const std::regex summary(
                                 R"(^(?:[\w-]+\s+){0,2}summar(?:y|ies)(?:\s+of\s+(?:the\s+)?[\w-]+(?:\s+[\w-]+)?)?$)");
                             static const std::regex extra(
-                                R"(\b(?:no|not|and|or|with|without|plus|for|including|containing|excluding|also|attach\w*)\b)");
+                                R"(\b(?:no|not|and|or|with|without|plus|including|containing|excluding|also|attach\w*)\b)");
                             const auto item = std::regex_replace(outgoing.name, recipients, "");
-                            summaryOnly = std::regex_match(item, summary) && !std::regex_search(item, extra);
+                            // An audience can follow the summary. It cannot hide another attachment.
+                            const auto title = item.substr(0, item.find(" for "));
+                            // The title can stop at a comma before another document.
+                            static const std::regex separator(R"([\s,.;!?]*(?:(?:but|and)\s+)?(?:(?:please|kindly)\s+)?)",
+                                                              std::regex::icase);
+                            const auto rest = words.cbegin() + static_cast<std::ptrdiff_t>(outgoing.afterName);
+                            summaryOnly = rest <= (*it)[0].first && std::regex_match(rest, (*it)[0].first, separator) &&
+                                          std::regex_match(title, summary) && !std::regex_search(item, extra);
                         }
                         if ((specific || summaryOnly) && differentItem(withheld.subject, compareSubject)) continue;
                     } else if (specific && excludeCopy && !sending) {
@@ -12534,6 +12551,13 @@ std::optional<std::string> unconfirmedDeletion(const std::string& request, const
 
 enum class ReminderClaim { None, Report, Created, Promise };
 
+constexpr const char* kReminderModifiers = R"((?:(?:daily|weekly|weekday|recurring|monthly|repeating|new)\s+){0,2})";
+const std::regex& reminderBoundary() {
+    static const std::regex boundary(R"([,;.!?\n]|:(?!\d{2}(?:[ap]m)?\b)|\b(?:but|so|no\s+(?:problem|worries))\b)",
+                                     std::regex::icase);
+    return boundary;
+}
+
 // Return the affirmative clause, so introductory or trailing sentences
 // don't hide the subject of the confirmation.
 std::optional<std::ssub_match> affirmativeReminderClause(const std::string& text, const std::regex& claim,
@@ -12541,13 +12565,11 @@ std::optional<std::ssub_match> affirmativeReminderClause(const std::string& text
     // Only a denial leading into a claim counts. "I can't promise I'll remind
     // you" declines, while "I paused it, so it won't run" asserts success.
     // A clock time in the reminder title (5:00 pm) stays in the clause.
-    static const std::regex boundary(R"([,;.!?\n]|:(?!\d{2}(?:[ap]m)?\b)|\b(?:but|so|no\s+(?:problem|worries))\b)",
-                                     std::regex::icase);
     // "I'll check whether the reminder is paused" reports no change.
     // A conditional promise to remind the user still needs a schedule.
     static const std::regex condition(
         R"(\b(?:if|whether)\s+(?:(?!(?:and|then|yet)\b)[\w'-]+\s+){0,6}$)", std::regex::icase);
-    for (std::sregex_token_iterator it(text.begin(), text.end(), boundary, -1), end; it != end; ++it) {
+    for (std::sregex_token_iterator it(text.begin(), text.end(), reminderBoundary(), -1), end; it != end; ++it) {
         // A check can precede an actual claim in the same sentence.
         for (std::sregex_iterator m(it->first, it->second, claim), last; m != last; ++m) {
             if (status && std::regex_search(it->first, (*m)[0].first, condition)) continue;
@@ -12558,20 +12580,59 @@ std::optional<std::ssub_match> affirmativeReminderClause(const std::string& text
     return std::nullopt;
 }
 
+// Match the whole confirmation before looking for a denial. A date
+// inside the reminder name can also contain commas.
+bool claimsSchedule(const std::string& text, const std::regex& claim) {
+    static const std::string prerequisite =
+        R"(\b(?:if|when|once|after)\s+you\s+(?:set|add|enable|schedule|create|configure|activate)\b)";
+    static const std::regex inquiry(
+        std::string(R"((?:\b(?:whether|what\s+time|when|if|unless)\b|)") + prerequisite +
+        R"()(?:(?!\b(?:but|yet|and)\b)[^.!?\n]){0,96}$)", std::regex::icase);
+    static const std::regex dependsOnUser(std::string(R"(^[^.!?\n]{0,64})") + prerequisite, std::regex::icase);
+    for (const auto& sentence : claimSentences(text)) {
+        auto clause = sentence.begin();
+        for (std::sregex_iterator it(sentence.begin(), sentence.end(), claim), end; it != end; ++it) {
+            const auto& report = (*it)[0];
+            for (std::sregex_iterator b(clause, report.first, reminderBoundary()); b != end; ++b) {
+                clause = (*b)[0].second;
+            }
+            if (std::regex_search(clause, report.second, memoryClaimDenied())) continue;
+            // A lookup or instructions for creating a reminder can describe
+            // what would happen without claiming anything has been set.
+            if (std::regex_search(sentence.begin(), report.first, inquiry) ||
+                std::regex_search(report.second, sentence.end(), dependsOnUser)) continue;
+            return true;
+        }
+    }
+    return false;
+}
+
 // "Your reminder is set" can describe a saved reminder. "I'll remind
 // you" makes a commitment even when the topic itself is a schedule.
 ReminderClaim reminderClaim(const std::string& answer) {
-    static const std::regex promise(R"(\bi(?:'ll|\s+will)\s+remind\s+you\b)", std::regex::icase);
+    // Planning a reminder is not the same as creating it. A commitment
+    // to schedule one needs the same evidence as "I'll remind you".
+    static const std::regex promise(
+        std::string(R"(\bi(?:'ll|\s+will)\s+(?:)") +
+        R"((?:automatically\s+)?(?:remind|alert|notify)\s+you|)"
+        R"((?:set(?:\s+up)?|create|add|schedule|configure)\s+(?:a|an|the|your)\s+)" +
+        kReminderModifiers + R"((?:reminder|alarm|automation))"
+        R"((?!\s+(?:template|example|guide|tutorial|script|file|draft|plan)\b))\b)", std::regex::icase);
     static const std::regex created(
-        R"(\bi(?:'ve|\s+have)?\s+(?:now\s+|also\s+)?(?:set|set\s+up|created|added|scheduled)\s+(?:a|an|the|your)\s+)"
-        R"((?:\S+\s+){0,2}?(?:reminder|alarm)\b)", std::regex::icase);
+        R"(\bi(?:'ve|\s+have)?\s+(?:now\s+|also\s+)?(?:set(?:\s+up)?|created|added|scheduled|configured)\s+)"
+        R"((?:a|an|the|your)\s+(?:\S+\s+){0,2}?(?:reminder|alarm|automation)\b)"
+        R"((?!\s+(?:template|example|guide|tutorial|script|file|draft|plan)\b))", std::regex::icase);
     static const std::regex report(
-        R"(\b(?:reminder|alarm)\b[^.!?]{0,60}\b(?:is|has\s+been|was)\s+(?:now\s+|all\s+)?(?:set|set\s+up|created|added|scheduled)\b)",
+        R"(\b(?:(?:reminder|alarm)\b(?:(?!\b(?:but|yet|however|so)\b)[^.!?;]){0,60}?\b)"
+        R"((?:(?:is|has\s+been|was)\s+(?:now\s+|all\s+)?)"
+        R"((?:set|created|added|scheduled|configured)|will\s+(?:trigger|go\s+off|fire|ring))|)"
+        R"(you(?:'ll|\s+will)\s+(?:get|receive)\s+(?:a|an|the|your)\s+(?:reminder|alert|notification))\b)",
         std::regex::icase);
     const auto text = plainPunctuation(answer, "-");
     if (affirmativeReminderClause(text, promise)) return ReminderClaim::Promise;
-    if (claimsInSentence(text, created)) return ReminderClaim::Created;
-    return claimsInSentence(text, report) ? ReminderClaim::Report : ReminderClaim::None;
+    if (claimsSchedule(text, created)) return ReminderClaim::Created;
+    if (claimsSchedule(text, report)) return ReminderClaim::Report;
+    return ReminderClaim::None;
 }
 }  // namespace
 
@@ -12581,8 +12642,9 @@ bool GaiaAgent::claimsReminderSet(const std::string& answer) {
 
 namespace {
 const std::regex& reminderRequest() {
-    static const std::regex asks(R"(\b(remind\s+me)\b|\b(?:set|create|add|schedule)\s+(?:a|an|me\s+a)\s+(?:reminder|alarm)\b)",
-                                 std::regex::icase);
+    static const std::regex asks(
+        std::string(R"(\b(remind\s+me)\b|\b(?:set(?:\s+up)?|create|add|schedule)\s+(?:a|an|me\s+a)\s+)") +
+        kReminderModifiers + R"((?:reminder|alarm)\b)", std::regex::icase);
     return asks;
 }
 
