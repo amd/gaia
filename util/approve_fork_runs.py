@@ -5,9 +5,10 @@
 
 A first-time contributor's workflows, and those of a PR our own bot opened with
 `GITHUB_TOKEN`, wait in `action_required` until a maintainer approves them, and an
-approved run executes the PR's code on our runners. So the approval is tied to the exact commit you read: pass `--reviewed N@<sha>` (the
-head SHA you reviewed, 7+ hex chars). A contributor who pushes again after your
-review gets new runs for a new SHA, which this tool will not approve.
+approved run executes the PR's code on our runners. So the approval is tied to the
+exact commit you read: pass `--reviewed N@<sha>` (the head SHA you reviewed, 7+ hex
+chars). A contributor who pushes again after your review gets new runs for a new SHA,
+which this tool will not approve.
 
 Dry run by default; nothing is approved without `--apply`. A PR that touches CI,
 install, packaging or test-harness paths is refused unless you also pass
