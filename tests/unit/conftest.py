@@ -33,7 +33,7 @@ from tests.unit.real_home_guard import (  # noqa: F401  pylint: disable=unused-i
 
 
 @pytest.fixture(scope="session")
-def python_with_pip(tmp_path_factory):
+def _pip_python(tmp_path_factory):
     """A Python with ``-m pip``, which a ``uv venv`` dev environment does not have."""
     if importlib.util.find_spec("pip") is not None:
         return sys.executable
@@ -41,6 +41,15 @@ def python_with_pip(tmp_path_factory):
     venv.create(env_dir, with_pip=True)
     bin_dir = "Scripts" if sys.platform == "win32" else "bin"
     return str(env_dir / bin_dir / Path(sys.executable).name)
+
+
+@pytest.fixture
+def python_with_pip(_pip_python, tmp_path_factory, monkeypatch):
+    """A Python with a real pip that keeps its cache out of the checkout."""
+    # With the home redirected, Windows pip caches in ./pip, which then imports as pip.
+    monkeypatch.setenv("PIP_CACHE_DIR", str(tmp_path_factory.mktemp("pip-cache")))
+    yield _pip_python
+    assert not Path("pip").exists(), "a pip run left its cache in the checkout"
 
 
 @pytest.fixture

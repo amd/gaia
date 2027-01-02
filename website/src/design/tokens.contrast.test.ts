@@ -132,9 +132,8 @@ const ROLES: Record<string, { role: Role; on: 'page' | 'code' }> = {
   '--g-muted': { role: 'text', on: 'page' },
   '--g-faint': { role: 'recessive', on: 'page' },
 
-  // Accent. The brand red is display-size only; the lifted red is a text
-  // colour, so it carries the text floor even where it is only a dot or a bar.
-  '--g-brand': { role: 'large', on: 'page' },
+  // Accent.
+  '--g-brand': { role: 'text', on: 'page' },
   '--g-accent': { role: 'text', on: 'page' },
   '--g-accent2': { role: 'text', on: 'page' },
   '--g-accent-text': { role: 'text', on: 'page' },
@@ -263,7 +262,7 @@ describe('every token holds its floor', () => {
 
 describe('filled buttons carry their text', () => {
   // The pair covers the ground, so it is judged against itself.
-  it.each(['--g-accent-fill', '--g-accent-fill2'])('white on %s', (fillToken) => {
+  it.each(['--g-accent-fill', '--g-accent-fill2'])('dark text on %s', (fillToken) => {
     const fill = paint(fillToken).rgb;
     const on = paint('--g-on-accent').rgb;
     const ratio = contrast(on, fill);
@@ -272,40 +271,28 @@ describe('filled buttons carry their text', () => {
       `${hex(on)} on ${hex(fill)} — ${ratio.toFixed(2)}:1, floor ${FLOOR.text}:1`,
     ).toBeGreaterThanOrEqual(FLOOR.text);
   });
-
-  // AMD red itself is 4.38:1 under white: a button filled with it would ship
-  // below the floor. Pinning the gap is what stops a "use the real brand red"
-  // edit from going green.
-  it('is not the brand red, which cannot carry white text', () => {
-    expect(vars.get('--g-accent-fill')).not.toBe(vars.get('--g-brand'));
-    expect(contrast([255, 255, 255], paint('--g-brand').rgb)).toBeLessThan(FLOOR.text);
-  });
 });
 
-// AMD's brand literals. The black ground, white type, AMD red and AMD orange
-// are the brand's own values, so a "small tweak" here is a brand change, not a
-// design tweak. "The website" in docs/spec/gaia-design-language.mdx.
+// "The website" in docs/spec/gaia-design-language.mdx.
 const PINNED: Array<[string, string]> = [
   ['--g-bg', '#000000'],
   ['--g-text', '#ffffff'],
-  ['--g-brand', '#ed1c24'],
-  ['--g-rc', '#f26522'],
-  ['--g-sky-hot', '#ed1c24'],
+  ['--g-brand', '#d9b77c'],
+  ['--g-sky-hot', '#d9b77c'],
 ];
 
-describe('the palette is AMD brand', () => {
+describe('the palette is brass', () => {
   it.each(PINNED)('%s', (token, expected) => {
     expect(hex(paint(token).rgb)).toBe(expected);
   });
 
-  // Every red role stays red: within a few degrees of the brand hue. A copper,
-  // a gold or a pink that slips in reads as a different brand.
-  it.each(['--g-accent', '--g-accent2', '--g-accent-text', '--g-accent-fill', '--g-accent-fill2', '--g-focus', '--g-code-accent'])(
-    '%s is in the red family',
+  // Red read as an error on this site, so every accent stays in the brass family.
+  it.each(['--g-accent', '--g-accent2', '--g-accent-text', '--g-accent-fill', '--g-accent-fill2', '--g-focus', '--g-code-accent', '--g-rc'])(
+    '%s is in the brass family',
     (token) => {
       const h = hue(paint(token).rgb)!;
-      const off = Math.min(h, 360 - h);
-      expect(off, `${token} hue ${h.toFixed(1)}° is ${off.toFixed(1)}° off red`).toBeLessThan(6);
+      const off = Math.abs(h - hue(paint('--g-brand').rgb)!);
+      expect(off, `${token} hue ${h.toFixed(1)}° is ${off.toFixed(1)}° off brass`).toBeLessThan(6);
     },
   );
 
@@ -345,8 +332,8 @@ describe('the design language quotes the ratios its values actually hold', () =>
   const onFill = /carries white at ([\d.]+):1/.exec(spec);
   const band =
     /pale stone measures \*\*([\d.]+):1\*\*[\s\S]{0,60}?warm slate \*\*([\d.]+):1\*\*/.exec(spec);
-  const siteRed = /AMD red `#ED1C24` measures \*\*([\d.]+):1\*\*/.exec(spec);
-  const siteFill = /deepened to `#D3121A`, which carries white at \*\*([\d.]+):1\*\*/.exec(spec);
+  const siteBrass = /Site brass `#D9B77C` measures \*\*([\d.]+):1\*\*/.exec(spec);
+  const siteFill = /carries `#20201E` text at \*\*([\d.]+):1\*\*/.exec(spec);
 
   it('still states the sentences this suite checks', () => {
     // Reworded prose must fail loudly rather than skip the cases below.
@@ -356,7 +343,7 @@ describe('the design language quotes the ratios its values actually hold', () =>
     expect(headline, `${SPEC_PATH} no longer says "N:1 dark, N:1 light"`).not.toBeNull();
     expect(onFill, `${SPEC_PATH} no longer says "carries white at N:1"`).not.toBeNull();
     expect(band, `${SPEC_PATH} no longer measures pale stone and warm slate`).not.toBeNull();
-    expect(siteRed, `${SPEC_PATH} no longer measures AMD red on the website`).not.toBeNull();
+    expect(siteBrass, `${SPEC_PATH} no longer measures brass on the website`).not.toBeNull();
     expect(siteFill, `${SPEC_PATH} no longer states the website's button fill`).not.toBeNull();
   });
 
@@ -392,20 +379,20 @@ describe('the design language quotes the ratios its values actually hold', () =>
   });
 
   // The website's own figures are measured off tokens.css.
-  it("AMD red's lowest ratio on the website's grounds", () => {
+  it("brass's lowest ratio on the website's grounds", () => {
     const actual = Number(
       Math.min(...pageGrounds().map((g) => contrast(paint('--g-brand').rgb, g.rgb))).toFixed(2),
     );
-    expect(Number(siteRed![1]), `${SPEC_PATH} says ${siteRed![1]}:1; tokens.css measures ${actual}:1`).toBe(
+    expect(Number(siteBrass![1]), `${SPEC_PATH} says ${siteBrass![1]}:1; tokens.css measures ${actual}:1`).toBe(
       actual,
     );
   });
 
-  it("white on the website's button fill", () => {
-    const actual = Number(contrast([255, 255, 255], paint('--g-accent-fill').rgb).toFixed(2));
+  it("dark text on the website's button fill", () => {
+    const actual = Number(contrast(paint('--g-on-accent').rgb, paint('--g-accent-fill').rgb).toFixed(2));
     expect(Number(siteFill![1]), `${SPEC_PATH} says ${siteFill![1]}:1; tokens.css measures ${actual}:1`).toBe(
       actual,
     );
-    expect(hex(paint('--g-accent-fill').rgb)).toBe('#d3121a');
+    expect(hex(paint('--g-accent-fill').rgb)).toBe('#d9b77c');
   });
 });

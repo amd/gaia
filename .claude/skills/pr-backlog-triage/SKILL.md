@@ -70,7 +70,8 @@ queue.
 ## The merge bar
 
 For maintainer and bot PRs, the review bot's verdict plus CI is the gate; velocity comes
-first, so don't re-review what the bot cleared. Outside contributors' PRs need a line-by-line
+first, so don't re-review what the bot cleared. A bot PR usually has no verdict:
+an independent reviewer stands in. Outside contributors' PRs need a line-by-line
 security review first; report a vulnerability privately to the maintainer, never in a comment.
 
 - **The review approves** (`Approve` or `Approve with suggestions`, on any recent head),
@@ -101,7 +102,9 @@ security review first; report a vulnerability privately to the maintainer, never
   `gh api "search/issues?q=repo:amd/gaia+is:pr+is:open+no:milestone" --paginate`.
 - **Compute time windows, never type them:** `date -u -d '2 hours ago' +%Y-%m-%dT%H:%M:%SZ`.
   A hand-typed timestamp in the wrong timezone hides PRs.
-- **Approve held fork or bot runs** (`gh run list --status action_required`) only after
+- **Check our bots' PRs every round;** nobody else finishes them. See "Bot PRs" in
+  [`contributor-triage`](../contributor-triage/SKILL.md).
+- **Approve held fork or bot runs** (`python util/triage_scan.py` lists them first) only after
   reading the head diff. If it touches `.github/` or an installer, flag it to the maintainer
   instead. Skip superseded runs; they only burn quota.
 

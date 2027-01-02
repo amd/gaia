@@ -627,13 +627,13 @@ shares no word with either, so name the casual synonyms too (mail, unread, deal
 with, rundown).
 </Note>
 
-The list depends only on what is installed, so it is identical on every turn and
-stays in the cached head of the prompt. It costs about one line per skill (roughly
-1,300 tokens for the 20 skills the `gaia` agent bundles) plus a ~96-token sourcing rule: facts about live
-external state must come from a tool call, never from memory. A description is
-cut at 480 characters in the list, so put the "use when" triggers early. A skill
-already under LOADED SKILLS stays listed, and the model is told not to load it
-again — dropping it would change the block from turn to turn. The project's own
+GAIA keeps the list stable across turns so the model can reuse the start of
+the prompt. With its full prompt, `gaiacpp` shows each description up to 480
+UTF-8 bytes. With the short prompt that small models and small context windows
+get, it shows only the first sentence, shortened to about 160 bytes, so put what
+the skill does and when to use it at the start of that sentence. The model must check
+live facts with a tool. A skill already under LOADED SKILLS stays listed,
+and the model is told to skip reloading it. The project's own
 `.claude/skills` (`claude-project`) are listed, as Claude Code lists them, for a
 model that gets the full project context (Claude by default; see
 [Project instructions and skills](/guides/project-map#project-instructions-and-skills)).

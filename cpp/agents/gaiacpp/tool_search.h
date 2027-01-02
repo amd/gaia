@@ -28,7 +28,7 @@ inline constexpr size_t kMaxToolSearchChars = 500;
 /// Same shape as the Python tool: {status, tools, skills, docs, next_step}, or a "Nothing matches"
 /// message, or {status: "error", executed: false} for an empty query.
 json searchTools(const ToolRegistry& registry, const std::map<std::string, std::string>& skills,
-                 const std::string& query, const std::vector<ToolInfo>& skillTools = {});
+                 const std::string& query, const std::vector<ToolInfo>& skillTools = {}, bool compact = false);
 
 /// Each open skill's tools as "skill/tool", with the parameters it declares.
 std::vector<ToolInfo> searchableSkillTools(const std::vector<std::pair<std::string, SkillTool>>& open);
@@ -38,7 +38,8 @@ std::vector<ToolInfo> searchableSkillTools(const std::vector<std::pair<std::stri
 ToolInfo searchToolsTool(const ToolRegistry& registry,
                          std::function<std::map<std::string, std::string>()> skills,
                          std::function<int()> searchesThisTurn,
-                         std::function<std::vector<ToolInfo>()> skillTools = nullptr);
+                         std::function<std::vector<ToolInfo>()> skillTools = nullptr,
+                         std::function<bool()> compact = nullptr);
 
 /// The one always-listed route to a held-back tool: runs it through the
 /// registry's own checks, so finding a tool never changes the sent list.

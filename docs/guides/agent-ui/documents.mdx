@@ -45,6 +45,21 @@ the library.
 
 </Accordion>
 
+<Accordion title="Files that hold passwords and keys">
+
+When GAIA recognizes a settings file such as `.env`, `.env.staging`, `secrets.yaml`
+or `terraform.tfstate`, its file reader shows the model the setting names and
+hides the values and comments.
+
+You can still ask it to check which settings a file has, change one, add one or
+remove one. Settings it doesn't touch keep their values. If a task needs a hidden
+value, GAIA tells you which setting it is and you can fill it in yourself.
+
+GAIA doesn't open files that are a secret on their own, such as SSH keys, certificates
+and token files.
+
+</Accordion>
+
 <Accordion title="The library, and which chat a document goes to">
 
 A chat searches only the documents attached to it, never the whole Document
@@ -218,6 +233,16 @@ When you search file contents for "passport", GAIA shows only lines with
 If nothing matches, the search stops at that folder. In **Ask** mode, GAIA
 asks about each additional folder before searching it. Choosing **Deny**
 keeps that folder out of the search. You can ask again in a later message.
+
+### See what is filling your disk
+
+> *"What's using the most space in this project folder?"*
+
+GAIA shows which files and subfolders take up the most space in the folder you choose. It checks names and sizes without reading file contents, downloading cloud files or changing anything.
+
+For a folder outside this chat, give its path. In **Ask** mode, GAIA asks for permission before scanning it. Choose **Deny** to leave it out.
+
+GAIA spends up to about 20 seconds on the scan. If time runs out or GAIA can't read part of a folder, it marks the result as partial. A size marked "at least" can be larger than shown. Ask about a smaller folder to narrow the search.
 
 ## The folder GAIA works in
 

@@ -2,17 +2,15 @@
 // Copyright(C) 2024-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-// Sticky 66px header. Text-only wordmark — there is deliberately no logo glyph:
-// the real GAIA mark (public/gaia-icon.png) is a detailed illustration that
-// turns to mush at 22-26px, and inventing a substitute would put a fabricated
-// brand mark in the most identity-critical position on the site.
+// Sticky 66px header with the pixel robot head, shown at its drawn size so it stays sharp.
 // Section anchors are absolute so they resolve from any path, including a
 // redirect landing.
 import { getStableRelease } from '../data/github';
 import { installTargets } from '../data/install-targets';
 
 const NAV = [
-  { label: 'Hub', href: '/hub' },
+  { label: 'Results', href: '/results' },
+  { label: 'Skills', href: '/hub' },
   { label: 'Build', href: '/#build' },
   { label: 'Docs', href: 'https://amd-gaia.ai/docs', external: true },
 ];
@@ -32,7 +30,7 @@ const INSTALL_TARGETS = JSON.stringify(installTargets(await getStableRelease()))
   <nav aria-label="Main" class="g-shell flex h-[66px] items-center justify-between">
     <!-- Wordmark -->
     <a href="/" class="flex items-center gap-2.5">
-      <span class="h-2 w-2 flex-none bg-g-brand" aria-hidden="true"></span>
+      <img src="/gaia-head.svg" width="32" height="32" alt="" class="h-8 w-8 flex-none" />
       <span class="font-display text-[24px] font-semibold uppercase leading-none tracking-[0.2em] text-g-text">GAIA</span>
       <span class="mono text-[12.5px] text-g-faint">/ AMD</span>
     </a>

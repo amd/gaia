@@ -37,10 +37,15 @@
 # audit a night). Run by hand any time with `gh workflow run claude-nightly-audit.yml`.
 #
 # MODES (resolved by scripts/audit/audit_history.py from this workflow's own history):
-#   normal — reviews everything merged since the last ROTATION run that SUCCEEDED, so a
+#   Per reviewer lens: each dimension tracks its own last completed run and deep
+#   sweep. A lens that is cut off fails its job after uploading findings, so only
+#   that reviewer rolls back next turn; synthesis still files partial findings.
+#   Repeated cut-off deep sweeps back off to a capped normal window and retry deep
+#   after the backoff window.
+#   normal - reviews everything merged since that reviewer last completed a run, so a
 #            turn lost to the Claude usage limit is covered by the next one instead of
 #            silently skipped. Skips a turn with no commits.
-#   deep   — whole-codebase latent-debt sweep whenever the last successful deep sweep is
+#   deep   - whole-codebase latent-debt sweep whenever the last successful deep sweep is
 #            over 8 days old: every third turn (~9 days), and the very next turn after a
 #            deep sweep fails. Also used when there is no usable history or the gap
 #            exceeds 7 days. Interval-based on purpose: a weekday rule ("Sunday") would
@@ -173,6 +178,11 @@ jobs:
       mode: ${{ steps.scope.outputs.mode }}
       since: ${{ steps.scope.outputs.since }}
       base_sha: ${{ steps.scope.outputs.base_sha }}
+      reason: ${{ steps.scope.outputs.reason }}
+      mode_by_dimension: ${{ steps.scope.outputs.mode_by_dimension }}
+      since_by_dimension: ${{ steps.scope.outputs.since_by_dimension }}
+      base_sha_by_dimension: ${{ steps.scope.outputs.base_sha_by_dimension }}
+      reason_by_dimension: ${{ steps.scope.outputs.reason_by_dimension }}
       dimensions: ${{ steps.dims.outputs.dimensions }}
       dimension_count: ${{ steps.dims.outputs.dimension_count }}
       claude_account: ${{ steps.claude_account.outputs.account }}
@@ -202,21 +212,29 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           DISPATCH_MODE: ${{ github.event.inputs.mode || 'auto' }}
           WINDOW_DAYS: ${{ github.event.inputs.window_days || '' }}
+          DIMENSIONS_JSON: ${{ steps.dims.outputs.dimensions }}
         run: |
           set -euo pipefail
-          # From this workflow's own history, not the clock: the window opens at the last
-          # rotation run that SUCCEEDED, and a whole-codebase sweep runs whenever the last
-          # successful one is over 8 days old (every third turn at a 3-night cadence; a
-          # failed deep turn is retried on the next). See scripts/audit/audit_history.py.
+          # From this workflow's own history, not the clock: each reviewer lens
+          # opens its window at the last run it completed and synthesized, and a
+          # whole-codebase sweep runs whenever that reviewer's last successful
+          # deep sweep is over 8 days old. One cut-off lens rolls back alone.
+          # See scripts/audit/audit_history.py.
+          dims_csv="$(DIMENSIONS_JSON="$DIMENSIONS_JSON" python3 - <<'PY'
+          import json, os
+          print(",".join(json.loads(os.environ["DIMENSIONS_JSON"])))
+          PY
+          )"
           python3 scripts/audit/audit_history.py window \
             --repo "${{ github.repository }}" --workflow claude-nightly-audit.yml \
             --mode "$DISPATCH_MODE" --window-days "$WINDOW_DAYS" --deep-every-days 8 \
+            --dimensions "$dims_csv" \
             > "$RUNNER_TEMP/scope.txt"
           cat "$RUNNER_TEMP/scope.txt"
-          mode=$(sed -n 's/^mode=//p' "$RUNNER_TEMP/scope.txt")
-          since=$(sed -n 's/^since=//p' "$RUNNER_TEMP/scope.txt")
-          reason=$(sed -n 's/^reason=//p' "$RUNNER_TEMP/scope.txt")
-          base_sha=$(sed -n 's/^base_sha=//p' "$RUNNER_TEMP/scope.txt")
+          mode=$(sed -n 's/^mode=//p' "$RUNNER_TEMP/scope.txt" | head -1)
+          since=$(sed -n 's/^since=//p' "$RUNNER_TEMP/scope.txt" | head -1)
+          reason=$(sed -n 's/^reason=//p' "$RUNNER_TEMP/scope.txt" | head -1)
+          base_sha=$(sed -n 's/^base_sha=//p' "$RUNNER_TEMP/scope.txt" | head -1)
           skip=false
           if [ "$mode" = "normal" ]; then
             count=$(git log --since="$since" --oneline | wc -l | tr -d ' ')
@@ -227,12 +245,42 @@ jobs:
             echo "mode=$mode"
             echo "since=$since"
             echo "base_sha=$base_sha"
+            echo "reason=$reason"
             echo "skip=$skip"
           } >> "$GITHUB_OUTPUT"
+          SCOPE_FILE="$RUNNER_TEMP/scope.txt" python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          dims = json.loads(os.environ["DIMENSIONS_JSON"])
+          values = {k: {} for k in ("mode", "since", "base_sha", "reason")}
+          for line in open(os.environ["SCOPE_FILE"], encoding="utf-8"):
+              line = line.rstrip("\n")
+              for key in values:
+                  prefix = f"{key}_"
+                  if line.startswith(prefix):
+                      rest = line[len(prefix):]
+                      dim, _, value = rest.partition("=")
+                      if dim in dims:
+                          values[key][dim] = value
+          for key in values:
+              for dim in dims:
+                  if dim not in values[key]:
+                      raise SystemExit(f"missing {key} for dimension {dim!r} in scope.txt")
+              print(f"{key}_by_dimension={json.dumps(values[key], separators=(',', ':'))}")
+          with open(os.environ["RUNNER_TEMP"] + "/scope_rows.md", "w", encoding="utf-8") as out:
+              for dim in dims:
+                  since = values["since"][dim] or "(deep sweep)"
+                  base = values["base_sha"][dim] or "(none on record)"
+                  reason = values["reason"][dim].replace("|", "/")
+                  out.write(f"| {dim} | {values['mode'][dim]} | {since} / `{base}` | {reason} |\n")
+          PY
           {
             echo "### Code audit scope"
             echo ""
-            echo "**Mode:** $mode — $reason"
+            echo "**Mode:** $mode: $reason"
+            echo ""
+            echo "| Reviewer | Mode | Since / base | Why |"
+            echo "| --- | --- | --- | --- |"
+            cat "$RUNNER_TEMP/scope_rows.md"
             if [ "$skip" = "true" ]; then
               echo ""
               echo "No commits in the window, so no lens runs tonight."
@@ -240,28 +288,47 @@ jobs:
             echo ""
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # What merged since this audit's last successful run, once, deterministically, so
-      # no lens spends turns reconstructing it. Bounded (30 KB) so five sessions reading
-      # it stay cheap. Exact when the last run's commit is known; otherwise the last 3
-      # days, and the summary says so. See scripts/audit/recent_changes.py.
+      # What merged since each reviewer last completed a run, deterministically, so
+      # no lens spends turns reconstructing it. Bounded (30 KB) per reviewer so five
+      # sessions reading it stay cheap. Exact when the last completed run's commit is
+      # known; otherwise the last 3 days, and the summary says so. See
+      # scripts/audit/recent_changes.py.
       - name: Collect recent changes on main
         if: steps.scope.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          BASE_SHA: ${{ steps.scope.outputs.base_sha }}
+          DIMENSIONS_JSON: ${{ steps.dims.outputs.dimensions }}
+          BASE_SHA_BY_DIMENSION: ${{ steps.scope.outputs.base_sha_by_dimension }}
         run: |
-          python3 scripts/audit/recent_changes.py --repo "${{ github.repository }}" \
-            --base-sha "$BASE_SHA" --fallback-days 3 --max-bytes 30000 \
-            --out recent-changes.md --paths-out changed-paths.txt \
-            --summary "$GITHUB_STEP_SUMMARY"
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, subprocess, sys
+          dims = json.loads(os.environ["DIMENSIONS_JSON"])
+          base_by_dim = json.loads(os.environ["BASE_SHA_BY_DIMENSION"])
+          repo = os.environ["GITHUB_REPOSITORY"]
+          summary = os.environ["GITHUB_STEP_SUMMARY"]
+          for dim in dims:
+              base_sha = base_by_dim.get(dim, "")
+              args = [
+                  sys.executable, "scripts/audit/recent_changes.py",
+                  "--repo", repo,
+                  "--base-sha", base_sha,
+                  "--fallback-days", "3",
+                  "--max-bytes", "30000",
+                  "--out", f"recent-changes-{dim}.md",
+                  "--paths-out", f"changed-paths-{dim}.txt",
+                  "--summary", summary,
+              ]
+              subprocess.run(args, check=True)
+          PY
       - name: Upload the recent-changes context
         if: steps.scope.outputs.skip != 'true'
         uses: actions/upload-artifact@v7
         with:
           name: recent-changes
           path: |
-            recent-changes.md
-            changed-paths.txt
+            recent-changes-*.md
+            changed-paths-*.txt
           if-no-files-found: error
 
       # One cheap probe before any lens. It picks the account the whole run
@@ -284,7 +351,7 @@ jobs:
   audit:
     # The mode is in the job name so audit_history.py can tell a past deep sweep
     # from a normal one.
-    name: audit (${{ matrix.dimension }}, ${{ needs.preflight.outputs.mode }})
+    name: audit (${{ matrix.dimension }}, ${{ fromJSON(needs.preflight.outputs.mode_by_dimension)[matrix.dimension] }})
     needs: preflight
     # Explicit status check (#3929): run only after preflight succeeded and chose to
     # audit. The repo gate keeps a fork, where preflight is skipped, from running.
@@ -316,19 +383,41 @@ jobs:
 
       - name: Build audit scope
         env:
-          MODE: ${{ needs.preflight.outputs.mode }}
+          DIMENSION: ${{ matrix.dimension }}
+          MODE_BY_DIMENSION: ${{ needs.preflight.outputs.mode_by_dimension }}
+          SINCE_BY_DIMENSION: ${{ needs.preflight.outputs.since_by_dimension }}
+          BASE_SHA_BY_DIMENSION: ${{ needs.preflight.outputs.base_sha_by_dimension }}
+          REASON_BY_DIMENSION: ${{ needs.preflight.outputs.reason_by_dimension }}
         run: |
           set -euo pipefail
+          eval "$(python3 - <<'PY'
+          import json, os, shlex
+          dim = os.environ["DIMENSION"]
+          mode = json.loads(os.environ["MODE_BY_DIMENSION"])[dim]
+          since = json.loads(os.environ["SINCE_BY_DIMENSION"]).get(dim, "")
+          reason = json.loads(os.environ["REASON_BY_DIMENSION"]).get(dim, "")
+          print(f"MODE={shlex.quote(mode)}")
+          print(f"SINCE={shlex.quote(since)}")
+          print(f"REASON={shlex.quote(reason)}")
+          PY
+          )"
+          CHANGES_FILE="recent-changes-${DIMENSION}.md"
+          PATHS_FILE="changed-paths-${DIMENSION}.txt"
+          cp "$CHANGES_FILE" recent-changes.md
+          cp "$PATHS_FILE" changed-paths.txt
           {
             echo "# Audit scope"
+            echo "dimension: $DIMENSION"
             echo "mode: $MODE"
+            echo "since: ${SINCE:-full codebase sweep}"
+            echo "reason: $REASON"
             echo ""
           } > audit-scope.txt
           if [ "$MODE" = "normal" ]; then
-            echo "Review what recent-changes.md lists, and the code next to it." >> audit-scope.txt
-            files=$(grep -E '\.py$' changed-paths.txt | while read -r f; do [ -f "$f" ] && echo "$f"; done || true)
+            echo "Review what ${CHANGES_FILE} lists, and the code next to it." >> audit-scope.txt
+            files=$(grep -E '\.py$' "$PATHS_FILE" | while read -r f; do [ -f "$f" ] && echo "$f"; done || true)
           else
-            echo "Deep sweep: review the whole codebase; recent-changes.md says where to start." >> audit-scope.txt
+            echo "Deep sweep: review the whole codebase; ${CHANGES_FILE} says where to start." >> audit-scope.txt
             files=$(git ls-files 'src/*.py' 'hub/*.py')
           fi
           # Deterministic candidates for the "No deadline" class in
@@ -370,7 +459,7 @@ jobs:
             1. Read `CLAUDE.md` — project conventions and the rules the lenses enforce.
             2. Read `audit-scope.txt` — whether this is a `normal` (recent-diff) or `deep`
                (whole-codebase) run, plus deterministic candidates for the hang class.
-            3. Read `recent-changes.md` — what merged since this audit last ran, with PR
+            3. Read `recent-changes-${{ matrix.dimension }}.md`: what merged since this reviewer last completed a run, with PR
                titles and the paths each touched. Look hardest there and at the code next
                to it (regressions), re-check docs those PRs touched or made wrong, and do
                not report anything a PR there already fixed.
@@ -616,6 +705,24 @@ jobs:
           # means the lens never ran. Fail the job — a silent skip reads as "audited, clean".
           if-no-files-found: error
 
+      - name: Require this lens to have finished its sweep
+        run: |
+          set -euo pipefail
+          python3 - <<'EOF'
+          import json
+          try:
+              done = (
+                  json.loads(open("findings-${{ matrix.dimension }}.json", encoding="utf-8").read())
+                  .get("complete")
+                  is True
+              )
+          except Exception:
+              done = False
+          if not done:
+              print("::error title=Nightly audit lens incomplete::The '${{ matrix.dimension }}' lens did not finish its sweep. Its findings are uploaded and will be filed, but its window rolls back to its last completed run next turn (#10788).")
+              raise SystemExit(1)
+          EOF
+
   # Collect the four dimension outputs, run the DETERMINISTIC dedup pass over them, and
   # file one issue per surviving defect. This is the only job with issues: write.
   synthesize:
@@ -747,6 +854,7 @@ jobs:
 
             REPO: ${{ github.repository }}
             AUDIT MODE: ${{ needs.preflight.outputs.mode }}
+            AUDIT MODES BY LENS: ${{ needs.preflight.outputs.mode_by_dimension }}
             DRY RUN: ${{ github.event.inputs.dry_run || 'false' }}
             RUN LOG: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
@@ -756,7 +864,7 @@ jobs:
                issues. Defects already filed or suppressed are listed at the bottom and are
                **already handled — do not act on them at all**.
             2. Read `CLAUDE.md` → "How You Communicate" for the tone to write in.
-            3. Before filing, check `audit-findings/recent-changes/recent-changes.md`: drop a
+            3. Before filing, check `audit-findings/recent-changes/recent-changes-*.md`: drop a
                defect a PR listed there already fixed (open the code to confirm), and drop
                anything `scripts/audit/missed_bug_classes.md` lists under "Don't report"
                (for a known umbrella, comment on it instead).
@@ -911,9 +1019,11 @@ jobs:
           if [ -f triage-report.md ]; then
             cat triage-report.md >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "## ⚠️ No triage report" >> "$GITHUB_STEP_SUMMARY"
-            echo "" >> "$GITHUB_STEP_SUMMARY"
-            echo "The synthesis step wrote no \`triage-report.md\`. See the step status below." >> "$GITHUB_STEP_SUMMARY"
+            {
+              echo "## ⚠️ No triage report"
+              echo ""
+              echo "The synthesis step wrote no \`triage-report.md\`. See the step status below."
+            } >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Verify the audit filed output

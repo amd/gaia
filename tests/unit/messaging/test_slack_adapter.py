@@ -144,6 +144,7 @@ def test_empty_allowlist_is_refused_at_construction(empty):
     with pytest.raises(SlackAllowlistError) as excinfo:
         SlackAdapter("xoxb-t", "xapp-t", allowed_users=empty)
     assert "--allowed-users" in str(excinfo.value)
+    assert "U024BE7LH,U0G9QF9C6" not in str(excinfo.value)
 
 
 def test_omitted_allowlist_is_refused():

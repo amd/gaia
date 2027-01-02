@@ -89,7 +89,7 @@ TEST(WindowsFileNames, AReadOrEditSpelledWithATrailingDotOrStreamIsRefused) {
     for (const std::string spelling : {".env.", ".env ", ".env::$DATA", ".ENV. ", ".env:"}) {
         const std::string path = (dir / spelling).string();
         const json read = FileIOTools::fileRead().callback({{"path", path}});
-        EXPECT_TRUE(read.contains("error")) << spelling << " was read: " << read.dump();
+        EXPECT_TRUE(read.contains("error") || read.value("values_hidden", false)) << spelling << ": " << read.dump();
         EXPECT_EQ(read.dump().find("hunter2"), std::string::npos) << spelling;
         const json edit = FileIOTools::fileEdit().callback(
             {{"path", path}, {"old_string", "API_TOKEN_VALUE"}, {"new_string", "OTHER"}});
@@ -169,7 +169,7 @@ TEST(WindowsFileNames, EverySpellingWindowsResolvesToACredentialFileIsRefused) {
             if (n > 0 && n < MAX_PATH && fs::path(shortPath).filename() != entry.path().filename()) {
                 ++shortNamesTried;
                 const json r = FileIOTools::fileRead().callback({{"path", fs::path(shortPath).string()}});
-                EXPECT_TRUE(r.contains("error")) << "short name of " << real << " was read";
+                EXPECT_TRUE(r.contains("error") || r.value("values_hidden", false)) << "short name of " << real << " was read";
             }
         }
     }

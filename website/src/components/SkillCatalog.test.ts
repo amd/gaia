@@ -33,7 +33,7 @@ describe('SkillCatalog.astro', () => {
 
     expect(html).not.toContain('No skills published yet');
     expect(html.match(/data-skill="/g)).toHaveLength(2);
-    expect(html).toContain('Summarize a document.');
+    expect(html).toContain('Summarizes a document, meeting transcript or email.');
     expect(html).toContain('v1.2.0');
     expect(html).toContain('>verified<');
     expect(html).toContain('>experimental<');

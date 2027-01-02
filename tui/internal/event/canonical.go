@@ -328,9 +328,11 @@ type ProviderError struct {
 // CanonicalFinalEvent — terminal answer. Usage is an optional
 // {steps?, tools_used?, elapsed?, tokens?, ttft?} object.
 //
-// Context is the HTTP sidecar's context measurement: it sends no
-// context_usage event to a caller that pushes no turns. ContextError is why
-// it has none.
+// Context is the HTTP sidecar's context measurement for the finished turn.
+// ContextError is why it has none.
+//
+// ModelMessages is the turn as the model saw it, tool results included, for the
+// next request's `turns`. Raw, so a field this client doesn't know survives.
 type CanonicalFinalEvent struct {
 	Type          string          `json:"type"`
 	Answer        string          `json:"answer"`
@@ -339,6 +341,7 @@ type CanonicalFinalEvent struct {
 	Usage         json.RawMessage `json:"usage,omitempty"`
 	Context       json.RawMessage `json:"context,omitempty"`
 	ContextError  string          `json:"context_error,omitempty"`
+	ModelMessages json.RawMessage `json:"model_messages,omitempty"`
 }
 
 // ContextUsage is the measurement a final carries, when it has one.

@@ -80,18 +80,22 @@ class VisionModelMissingError(VLMExtractionError):
     """The vision model isn't on this PC, so no image is read until it is downloaded."""
 
 
+class VisionAnswerCutOffError(VLMExtractionError):
+    """The model works, but reached its token limit before it wrote any text."""
+
+
 class VLMClient:
     """
     VLM client for extracting text from images using Lemonade server.
 
     Handles:
-    - Model loading (default: Qwen3-VL-4B-Instruct-GGUF)
+    - Model loading (default: the model GAIA reads images with on this PC)
     - Image-to-markdown conversion
     """
 
     def __init__(
         self,
-        vlm_model: str = "Gemma-4-E4B-it-GGUF",
+        vlm_model: Optional[str] = None,
         base_url: Optional[str] = None,
         auto_load: bool = True,
         api_key: Optional[str] = None,
@@ -100,7 +104,9 @@ class VLMClient:
         Initialize VLM client.
 
         Args:
-            vlm_model: Vision model to use for image extraction
+            vlm_model: Vision model to use for image extraction. Default:
+                :func:`~gaia.llm.lemonade_client.resolve_local_vision_model`,
+                a cloud model only when it is the saved ``vision_model``.
             base_url: Lemonade server API URL (defaults to LEMONADE_BASE_URL env var)
             auto_load: Load the VLM on each request when needed. A model the
                 catalog lists as missing is reported before the request instead
@@ -110,16 +116,26 @@ class VLMClient:
                 AS-IS to the inner ``LemonadeClient``, which handles the
                 ``LEMONADE_API_KEY`` env-var fallback. VLMClient does NOT
                 pre-resolve the env var (single source of truth).
+
+        Raises:
+            VLMExtractionError: no ``vlm_model`` was passed and reading images
+                is off, because chat runs on an NPU model that reads none.
         """
         from gaia.llm.lemonade_client import (
             LemonadeClient,
             resolve_lemonade_base_url,
+            resolve_local_vision_model,
+            vision_off_reason,
         )
 
         # The one resolver: argument, LEMONADE_BASE_URL, GAIA's own embedded
         # server (a port chosen at start time), then the default. An inline
         # env-var default could not see the embedded server at all.
         base_url = resolve_lemonade_base_url(base_url)
+
+        vlm_model = vlm_model or resolve_local_vision_model()
+        if vlm_model is None:
+            raise VLMExtractionError(vision_off_reason(base_url, api_key))
 
         self.vlm_model = vlm_model
         self.base_url = base_url
@@ -279,7 +295,20 @@ Output format: Clean markdown with the ACTUAL text from the image."""
                 and "choices" in response
                 and len(response["choices"]) > 0
             ):
-                extracted_text = response["choices"][0]["message"]["content"]
+                choice = response["choices"][0]
+                extracted_text = choice["message"]["content"]
+                # Thinking counts against the limit, so it can leave no answer.
+                # A blank image is empty too, but the model stops by itself.
+                if (
+                    not (extracted_text or "").strip()
+                    and choice.get("finish_reason") == "length"
+                ):
+                    raise VisionAnswerCutOffError(
+                        f"{self.vlm_model} reached its token limit before it "
+                        "wrote any text. Try a smaller or simpler image.",
+                        page_num,
+                        image_num,
+                    )
                 size_kb = len(image_bytes) / 1024
                 logger.debug(
                     f"Extracted {len(extracted_text)} chars from image {image_num} "
@@ -435,15 +464,27 @@ Output format: Clean markdown with the ACTUAL text from the image."""
                 },
                 ...
             ]
+            A picture whose answer was cut off has empty text and an "error".
+
+        Raises:
+            VisionAnswerCutOffError: a picture was cut off and no other picture
+                on the page gave any text.
         """
         results = []
+        cut_off = None
 
         for img_idx, img_data in enumerate(images, 1):
-            extracted_text = self.extract_from_image(
-                image_bytes=img_data["image_bytes"],
-                image_num=img_idx,
-                page_num=page_num,
-            )
+            error = None
+            try:
+                extracted_text = self.extract_from_image(
+                    image_bytes=img_data["image_bytes"],
+                    image_num=img_idx,
+                    page_num=page_num,
+                )
+            except VisionAnswerCutOffError as e:
+                logger.warning(str(e))
+                extracted_text, error = "", e
+                cut_off = cut_off or e
 
             results.append(
                 {
@@ -453,7 +494,11 @@ Output format: Clean markdown with the ACTUAL text from the image."""
                     "size_kb": img_data["size_kb"],
                 }
             )
+            if error:
+                results[-1]["error"] = error
 
+        if cut_off and not any((r["text"] or "").strip() for r in results):
+            raise cut_off
         return results
 
     def cleanup(self):

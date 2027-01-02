@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -290,6 +291,23 @@ def test_self_hosted_and_mass_failures_are_not_rerun():
     reasons = {r["reason"] for r in plan["records"]}
     assert "self-hosted runner: not re-run" in reasons
     assert any("a real break" in r for r in reasons)
+
+
+def test_a_failure_on_another_python_is_not_rerun():
+    # Re-runs use Python 3.12, so a break only 3.13 shows would pass as flaky.
+    api = FakeApi(
+        {
+            UNIT_RUNS: {"workflow_runs": [_run(run_attempt=1)]},
+            "repos/amd/gaia/actions/runs/900/attempts/1/jobs": {
+                "jobs": [_job(1, "failure", name="Unit Tests (Linux, py3.13)")]
+            },
+            "repos/amd/gaia/actions/jobs/1/logs": FAIL_LOG,
+        }
+    )
+    plan = fr.collect("amd/gaia", SINCE, api, max_groups=5)
+    assert plan["groups"] == []
+    [rec] = plan["records"]
+    assert rec["group"] == "" and "Python 3.13" in rec["reason"]
 
 
 def test_budget_caps_groups_and_build_errors_are_ignored():
@@ -754,6 +772,11 @@ def test_a_hung_gh_call_is_retried_then_raises(monkeypatch):
 
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "flaky_rerun.yml"
 RERUN_JOBS = ("rerun", "rerun-vitest")
+
+
+def test_the_rerun_python_matches_the_workflow():
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert set(re.findall(r"python-version: '([\d.]+)'", text)) == {fr.RERUN_PYTHON}
 
 
 @pytest.fixture(scope="module")

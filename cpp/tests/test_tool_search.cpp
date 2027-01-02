@@ -138,6 +138,42 @@ TEST(SearchToolsTest, NothingMatchingSaysSoAndASearchIsNotItsOwnHit) {
     EXPECT_NE(out["message"].get<std::string>().find("search_skill_hub"), std::string::npos);
 }
 
+TEST(SearchToolsTest, OnlySuggestACatalogSearchTheChatCanUse) {
+    ToolRegistry r;
+    r.registerTool(tool("search_skill_hub", "Search published skills."));
+    const auto named = [&] { return searchTools(r, {}, "published").at("tools").size(); };
+    bool compact = false;
+    const auto testSearch = searchToolsTool(r, nullptr, nullptr, nullptr, [&] { return compact; });
+    const auto guidance = [&] { return testSearch.callback({{"query", "juggle a zebra"}}).value("message", ""); };
+    const auto suggested = [&] { return guidance().find("search_skill_hub") != std::string::npos; };
+    bool allow = true;
+    r.setSettingsCheck([&](const ToolInfo& t, const json&) -> std::optional<json> {
+        if (!allow && t.name == "search_skill_hub") return json{{"status", "error"}};
+        return std::nullopt;
+    });
+    EXPECT_NE(guidance().find("call search_skill_hub"), std::string::npos);
+    EXPECT_EQ(named(), 1u);
+    compact = true;
+    EXPECT_FALSE(suggested());
+    EXPECT_NE(guidance().find("Settings > Abilities > Skills > Add skills"), std::string::npos);
+    compact = false;
+    allow = false;
+    EXPECT_FALSE(suggested());
+    EXPECT_EQ(named(), 0u);
+    allow = true;
+    ASSERT_TRUE(r.setListed("search_skill_hub", false));
+    EXPECT_FALSE(suggested()) << "no call_tool";
+    r.registerTool(callToolTool(r));
+    EXPECT_NE(guidance().find("call_tool with name search_skill_hub"), std::string::npos);
+    EXPECT_EQ(guidance().find("call search_skill_hub"), std::string::npos);
+    r.setSettingsCheck([](const ToolInfo& t, const json& args) -> std::optional<json> {
+        if (t.name == "call_tool" && args.value("name", "") == "search_skill_hub") return json{{"status", "error"}};
+        return std::nullopt;
+    });
+    EXPECT_FALSE(suggested());
+    EXPECT_EQ(named(), 0u);
+}
+
 TEST(SearchToolsTest, AnEmptyQueryIsNotRun) {
     ToolRegistry r = sampleRegistry();
     json out = searchTools(r, {}, "   ");

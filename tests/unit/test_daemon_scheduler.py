@@ -126,9 +126,12 @@ def test_in_memory_path_rejected():
         DaemonClock(":memory:", executors={})
 
 
-def test_nonpositive_poll_rejected(tmp_path):
+@pytest.mark.parametrize(
+    "bad_poll", [0, -1, float("nan"), float("inf"), float("-inf"), 1e12]
+)
+def test_nonpositive_poll_rejected(tmp_path, bad_poll):
     with pytest.raises(ValueError, match="poll_seconds"):
-        DaemonClock(str(tmp_path / "c.db"), executors={}, poll_seconds=0)
+        DaemonClock(str(tmp_path / "c.db"), executors={}, poll_seconds=bad_poll)
 
 
 def test_schema_initialized_once_not_per_poll_pass(tmp_path, monkeypatch):

@@ -16,7 +16,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional, Tuple
 
-from gaia.llm.per_model_config import per_model_value, set_per_model_value
+from gaia.llm.per_model_config import per_model_value
 
 
 class ThinkingChoiceError(ValueError):
@@ -62,7 +62,12 @@ def saved_thinking_level(
 def save_thinking_level(
     model_id: str, level: Optional[str], *, path: Optional[Path] = None
 ) -> None:
-    """Remember *level* for *model_id*; None returns it to the model's default."""
+    """Remember *level* for *model_id*; None returns it to the model's default.
+
+    Also clears any thinking switch or native reasoning level saved for the
+    same model under ``chat_sampling`` so chat never sees conflicting choices,
+    while keeping its sampling overrides.
+    """
     if level is not None:
         offered = thinking_levels(model_id)
         if not offered:
@@ -76,4 +81,6 @@ def save_thinking_level(
                 f"Choose one of: {', '.join(offered)}."
             )
 
-    set_per_model_value("thinking_levels", model_id, level, path=path)
+    from gaia.llm.chat_sampling import save_chat_choice
+
+    save_chat_choice(model_id, sampling=None, level=level, native=False, path=path)

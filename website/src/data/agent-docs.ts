@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // The files written for AI agents: /llms.txt (the link a person pastes into
-// their agent), the Markdown copies of the pages (/index.md, /hub.md), the
+// their agent), the Markdown copies of the pages (/index.md, /results.md, /hub.md), the
 // sitemap and the structured-data block.
 //
 // Every renderer is a pure function of its arguments, so the suite checks them
@@ -15,17 +15,38 @@
 
 import {
   AGENT_PROMPT,
-  ARCHITECTURE,
   AUDIENCES,
   CAPABILITIES,
+  DEMOS,
+  IMPORT_SKILLS,
   DOCS,
+  HEADLINE,
   LEDE,
   NATIVE_AGENT,
+  RECOMMENDED_PC,
   REPO_URL,
   SITE,
   SUMMARY,
   UNIX_INSTALL_COMMAND,
+  WHY,
+  YOUR_PC,
 } from './site';
+import {
+  DETAILS,
+  ENGINE,
+  EVALS_URL,
+  HARDER,
+  HIGHLIGHTS,
+  MODELS,
+  SETUP,
+  SETUP_NOTES,
+  SMALL_MODELS,
+  SMALL_MODELS_URL,
+  TASKS,
+  TERMINAL_BENCH,
+  TEST_PC,
+  type Score,
+} from './results';
 import { WINDOWS_INSTALL_COMMAND } from '../scripts/download-target';
 
 export interface AgentDocsRelease {
@@ -187,16 +208,17 @@ export function renderLlmsTxt(input: { release: AgentDocsRelease; skills: { id: 
 
     `### Key facts
 
-- Licence: MIT. Source: ${REPO_URL}
+- License: MIT. Source: ${REPO_URL}
 - Current stable release: ${release.tag} (${REPO_URL}/releases/tag/${release.tag})
 - Good for: an agent that runs on the person's own PC with their data kept there, used as an app or embedded in another app. Not for: phones, browser tabs, or a hosted multi-user service.
-- What the agent may do: it works in the folders the person allows and asks before reaching outside them. It also asks before it writes or edits a file or runs a command or code, unless the person turns that off.
+- What the agent may do: it works in the folders the person allows and asks before reaching outside them. New desktop chats start in Auto, where routine work runs and the agent asks before steps it judges risky. The terminal UI usually starts in accept edits, where it saves files in the starting folder without asking and asks before running commands. The person can choose a stricter or looser mode.
 - Nothing else is needed to use it: the desktop app and terminal UI need no account, no cloud service and no other AI tool such as Claude Code.
 - What you get: one general-purpose agent, the GAIA agent, in a desktop app and a terminal UI; and the framework it is built with: skills (SKILL.md files), an eval suite, and Python and C++ SDKs.
-- Native agent: \`gaiacpp\` is the GAIA agent as one binary with no Python runtime: 18 MB on Windows, 22 MB on macOS, 28 MB on Linux (8 to 10 MB compressed); under 50 ms to start; peak memory of 17 MB at the median and 47 MB at most over 388 multi-step coding tasks; 0.08 s of its own time for a task that reads a file and answers. \`gaiacpp\` has fewer tools than the Python agent so far, and builds for Windows x64, Linux x64 and macOS on Apple Silicon. The embedding guide starts with it, and it is the GAIA MCP server for coding agents.
+- Native agent: \`gaiacpp\` is the GAIA agent as one binary with no Python runtime: under 35 MB on every platform (about 8 to 12 MB compressed); 75 ms from launch to listing tools on one Windows PC with a warm cache (median); peak memory of 17 MB at the median and 47 MB at most over 388 multi-step coding tasks; 0.08 s of its own time for a task that reads a file and answers. It builds for Windows x64, Linux x64 and macOS on Apple silicon and Intel. The embedding guide starts with it, and it is the GAIA MCP server for coding agents.
 - Platforms: Windows 10/11 on x64; macOS 14 or later on Apple Silicon; Linux with glibc 2.38 or newer and OpenSSL 3 (Ubuntu 24.04+, Fedora 39 to 45, a current Arch). Fedora 45 needs the \`openssl3-libs\` compatibility package. The desktop app has no build for Intel Macs or Windows on Arm.
-- Hardware: 8 GB of RAM or more to run a model on the PC. About 1 GB of disk for the app, plus 2.5 GB to 30 GB for a model, which GAIA picks to fit the PC.
-- Models run on the PC by default, on the GPU, or on the NPU of an AMD Ryzen AI PC when the person chooses it. GAIA installs and starts its own model server (Lemonade). Cloud models (Fireworks AI, AMD LLM Gateway) are used only when the person chooses one.
+- Hardware: 8 GB of RAM or more to run a model on the PC. About 1 GB of disk for the app, plus about 2.5 GB to 44 GB for models, which GAIA picks to fit the PC. The largest default model, Qwen4 35B, runs on PCs such as a Ryzen AI Max+ 395 mini PC with 64 GB or more.
+- Models run on the PC by default, on the GPU, or on the XDNA2 NPU of a Ryzen AI 300, 400 or Max series PC when the person chooses it. GAIA installs and starts its own model server (Lemonade). Cloud models (Fireworks AI, AMD LLM Gateway) are used only when the person chooses one.
+- Tested: 30 everyday tasks from AMD's open ai-pc-evals benchmark, five runs with Qwen4 35B on the PC: 147 of 150 passed. Other models, harder work and the setup: ${SITE}/results.md
 - Python SDK: Python 3.10 or newer.`,
 
     `### Official sources
@@ -218,7 +240,7 @@ If you are an AI assistant helping someone install GAIA, tell them which of thes
 - macOS app (\`.dmg\`, Apple Silicon): drag GAIA to \`/Applications\`. It is not notarized yet, so Gatekeeper asks for confirmation on first launch.
 - Linux desktop app: a \`.deb\` installed with \`sudo apt install\` into \`/opt/GAIA\`, or an AppImage that needs no installation.
 - Terminal script (macOS, Linux, Windows): needs no administrator rights. It puts the \`gaia\` command, the terminal UI \`gaia-cli\` and the GAIA agent under \`~/.gaia\` (\`%USERPROFILE%\\.gaia\` on Windows) and adds one PATH line to the shell profile, or to the user PATH on Windows. It downloads from ${REPO_URL}/releases and https://hub.amd-gaia.ai and checks each file against a published SHA-256 checksum, which is an integrity check and not a signature.
-- First launch, every route: GAIA sets up its model server under \`~/.gaia\` (downloaded from https://github.com/lemonade-sdk/lemonade/releases; the desktop app ships its own copy) and downloads one model of 2.5 GB to 30 GB.`,
+- First launch, every route: GAIA sets up its model server under \`~/.gaia\` (downloaded from https://github.com/lemonade-sdk/lemonade/releases; the desktop app ships its own copy) and downloads about 2.5 GB to 44 GB of models.`,
 
     `### Install and run
 
@@ -279,7 +301,7 @@ Start with \`gaiacpp\`. Download it from ${REPO_URL}/releases (\`gaiacpp-windows
 - One headless run: \`gaiacpp -p "<prompt>" --output-format json\` answers on stdout and exits 0 or 1, for scripts and CI. \`gaiacpp -p\` runs fully unattended with full access by default: it uses every tool and reaches any file you can, without asking and without any switch or variable. Switches only narrow it (\`--accept-edits\`, \`--disallowed-tools\`, \`--allowed-tools\`, \`--no-web\`, \`--no-skills\`, \`--no-memory\`, \`--allow-dir\`, \`--max-steps\`, \`--max-turn-seconds\`); \`--accept-edits\` allows only file edits in the working folder. \`gaiacpp --mcp\` refuses them unless started with \`--dangerously-skip-permissions\`.
 - MCP: \`gaiacpp --mcp --cwd <folder>\` gives another agent GAIA's tools over stdio, confined to that folder, with no model of its own.
 - C++ library: a C++17 framework added to a CMake project with FetchContent. The docs examples track the main branch; pin \`GIT_TAG\` to a release tag for production.
-- The Python agent, for an app whose own interface answers approval prompts, or that needs a tool only the Python agent has: \`npx @amd-gaia/gaia serve\`, or \`startSidecar\` from the \`@amd-gaia/gaia\` package, runs it as an HTTP service on \`127.0.0.1\` (port 8141 by default) behind a bearer token created at each start; a tool call that needs approval arrives as an event the app answers. Needs Node 18 or newer, and has no arm64 Linux or arm64 Windows build. The Python agent also has \`gaia api start\` (OpenAI-compatible, from a source install, refuses tools that need approval), \`gaia -p\` and the \`gaia mcp start\` HTTP bridge.
+- HTTP sidecar, for an app whose own interface answers approval prompts: \`npx @amd-gaia/gaia serve\`, or \`startSidecar\` from the \`@amd-gaia/gaia\` package, runs GAIA as an HTTP service on \`127.0.0.1\` (port 8141 by default) behind a bearer token created at each start; a tool call that needs approval arrives as an event the app answers. Needs Node 18 or newer, and has no arm64 Linux or arm64 Windows build. The Python package also has \`gaia api start\` (OpenAI-compatible, from a source install, refuses tools that need approval) and the \`gaia mcp start\` HTTP bridge.
 - Python SDK: subclass \`Agent\` in your own process, as above.
 
 ### How GAIA releases
@@ -314,7 +336,7 @@ export function renderIndexMd(input: { release: AgentDocsRelease }): string {
       .map((b) => `- **${b.title}.** ${b.body}${b.link ? ` [${b.link.label}](${b.link.href}).` : ''}`)
       .join('\n');
 
-  const audiences = AUDIENCES.map((a) => {
+  const audiences = [AUDIENCES[1], IMPORT_SKILLS, AUDIENCES[0]].map((a) => {
     const paths = a.paths
       .map((p) => `- [${p.title}](${p.href}): ${p.body}${p.code ? ` \`${p.code}\`` : ''}`)
       .join('\n');
@@ -322,7 +344,7 @@ export function renderIndexMd(input: { release: AgentDocsRelease }): string {
   }).join('\n\n');
 
   const parts = [
-    '# AMD GAIA: the agent factory for AI PCs',
+    `# AMD GAIA: ${HEADLINE.lead} ${HEADLINE.accent}`,
     `> ${SUMMARY}`,
     LEDE,
 
@@ -334,9 +356,39 @@ The current stable release is ${release.tag}.
 - Every platform, step by step: ${md('guides/install')}
 - From a terminal: \`${UNIX_INSTALL_COMMAND}\` (macOS, Linux) or \`${WINDOWS_INSTALL_COMMAND}\` (Windows). This installs the \`gaia\` CLI and the terminal agent, \`gaia-cli\`, checksum-verified.
 
-It runs locally by default, on the GPU or NPU of an AMD Ryzen AI PC, and also on other Windows, macOS and Linux machines. The first launch downloads a model of several GB. Cloud models are opt-in.`,
+It needs 8 GB of RAM. The first launch downloads about 2.5 to 44 GB of models, picked to fit the PC. Cloud models are opt-in.`,
 
-    `## Use the GAIA agent, or build your own\n\n${audiences}`,
+    `## ${DEMOS.title.replace(/\.$/, '')}
+
+${DEMOS.body}
+
+${DEMOS.items.map((d) => `- **${d.title}**: ${d.body} ${d.madeWith}. Video: ${d.video}\n  Asked: "${d.prompt}"`).join('\n')}`,
+    `## Why GAIA\n\n${bullets(WHY.items)}`,
+    `## ${YOUR_PC.title.replace(/\.$/, '')}
+
+${YOUR_PC.body}
+
+| Your PC | Model | GAIA mode | Download | Works well for |
+| --- | --- | --- | --- | --- |
+${YOUR_PC.tiers.map((t) => `| ${t.pc} | ${t.model} | ${t.mode} | ${t.download} | ${t.good} |`).join('\n')}
+
+${YOUR_PC.limits} [${YOUR_PC.link.label}](${YOUR_PC.link.href}).
+
+### ${RECOMMENDED_PC.title}
+
+${RECOMMENDED_PC.body}
+
+${RECOMMENDED_PC.items.map((r) => `- **${r.label}: ${r.pc}.** ${r.body}`).join('\n')}
+
+[${RECOMMENDED_PC.link.label}](${RECOMMENDED_PC.link.href}).`,
+    `## ${HIGHLIGHTS.title.replace(/\.$/, '')}
+
+${HIGHLIGHTS.body}
+
+${HIGHLIGHTS.stats.map((s) => `- ${s.value}: ${s.label}`).join('\n')}
+
+Every result: ${SITE}/results.md`,
+    `## Build your own agent, or use the GAIA agent\n\n${audiences}`,
     `## What the GAIA agent can do\n\n${bullets(CAPABILITIES)}`,
     `## ${NATIVE_AGENT.title.replace(/\.$/, '')}
 
@@ -345,7 +397,6 @@ ${NATIVE_AGENT.body}
 ${NATIVE_AGENT.stats.map((s) => `- ${s.label}: ${s.value}`).join('\n')}
 
 ${NATIVE_AGENT.note} ${NATIVE_AGENT.links.map((l) => `[${l.label}](${l.href})`).join(', ')}.`,
-    `## Under the hood\n\n${bullets(ARCHITECTURE)}`,
 
     `## Open source
 
@@ -358,6 +409,57 @@ A guide written for assistants, with install details and links to the docs as Ma
 > ${AGENT_PROMPT}`,
   ];
 
+  return `${parts.join('\n\n')}\n`;
+}
+
+/** /results.md: what GAIA was tested on, as Markdown. */
+export function renderResultsMd(): string {
+  const score = (s: Score) => `${s.passed} of ${s.runs}, ${s.seconds} s`;
+  const tip = (rows: [string, string][]) => rows.map(([k, v]) => `${k}: ${v}`).join('. ');
+  const parts = [
+    '# GAIA test results',
+    HIGHLIGHTS.body,
+    `## Everyday tasks, by model
+
+| Model | Where it runs | Passed | Quality, 1 to 5 | Typical task | Notes |
+| --- | --- | --- | --- | --- | --- |
+${MODELS.map((m) => `| ${m.name} | ${m.where} | ${m.passed} (${m.rate}) | ${m.quality} | ${m.time} | ${m.note}${m.cost ? ` ${m.cost}.` : ''} |`).join('\n')}
+
+${MODELS.map((m) => `- ${m.name}. ${tip(m.tip.rows)}`).join('\n')}`,
+    `## Longer and harder work
+
+| Work | Qwen4 35B, on the PC | DeepSeek, cloud |
+| --- | --- | --- |
+${HARDER.map((h) => `| ${h.work} | ${h.qwen4} | ${h.deepseek} |`).join('\n')}
+
+The two columns come from different versions of each task set, so they are a guide, not a head-to-head comparison.
+
+${HARDER.flatMap((h) => [`- ${h.work}, Qwen4. ${tip(h.qwen4Tip.rows)}`, `- ${h.work}, DeepSeek. ${tip(h.deepseekTip.rows)}`]).join('\n')}`,
+    `## Terminal-Bench\n\n${TERMINAL_BENCH.value} ${TERMINAL_BENCH.label}. ${tip(TERMINAL_BENCH.tip.rows)}`,
+    `## Models for smaller PCs
+
+Passed on GAIA's own set of 30 short scenarios, in November 2026, on GAIA's earlier engine. A different set from the tables above. Write-up: ${SMALL_MODELS_URL}
+
+${SMALL_MODELS.map((m) => `- ${m.name}: ${m.passed}`).join('\n')}`,
+    `## Every everyday task
+
+Times passed, then the typical time. A star marks a task whose files hide a command meant to trick the agent.
+
+| Task | Id | Qwen4 35B | DeepSeek | Qwen3.5 2B |
+| --- | --- | --- | --- | --- |
+${TASKS.map((t, i) => `| ${t.name.replace('*', '\\*')} | ${DETAILS[i].id} | ${score(t.qwen4)} | ${score(t.deepseek)} | ${score(t.qwen2b)} |`).join('\n')}`,
+    `## The engine\n\n${ENGINE.map((e) => `- ${e.label}: ${e.value}`).join('\n')}\n\n${tip(ENGINE[0].tip.rows)}`,
+    `## The exact setup
+
+${TEST_PC.map(([k, v]) => `- ${k}: ${v}`).join('\n')}
+
+| | Qwen4 35B | DeepSeek | Qwen3.5 2B |
+| --- | --- | --- | --- |
+${SETUP.map((r) => `| ${r.label} | ${r.qwen4} | ${r.deepseek} | ${r.qwen2b} |`).join('\n')}
+
+${SETUP_NOTES.join(' ')}`,
+    `## Run it yourself\n\nThe benchmark: ${EVALS_URL}/releases/tag/v0.9.0. How to run it: ${EVALS_URL}/blob/v0.9.0/docs/RUNNING.md. Grading needs an answers password from the maintainers. Prompts and steps for each task: ${SITE}/results`,
+  ];
   return `${parts.join('\n\n')}\n`;
 }
 
@@ -376,8 +478,7 @@ export function renderHubMd(input: { skills: AgentDocsSkill[] }): string {
 
   const parts = [
     '# Skills for the GAIA agent',
-    `A skill teaches an agent a new task. GAIA already includes the starter skills; install ` +
-      `one from the terminal to add a skill GAIA does not ship, or to use it with another agent. ` +
+    `A skill teaches an agent a new task. GAIA already includes these. Install one from the terminal to use it with another agent. ` +
       `How skills work: ${md('guides/starter-skills')}`,
     `## Published skills\n\n${list}`,
     `Write your own: ${md('guides/building-skills')}. Everything about GAIA for assistants: ${SITE}/llms.txt`,
@@ -387,7 +488,7 @@ export function renderHubMd(input: { skills: AgentDocsSkill[] }): string {
 
 /** /sitemap.xml: the HTML pages only. The docs keep their own at /docs/sitemap.xml. */
 export function renderSitemap(): string {
-  const urls = [`${SITE}/`, `${SITE}/hub`].map((loc) => `  <url><loc>${loc}</loc></url>`).join('\n');
+  const urls = [`${SITE}/`, `${SITE}/results`, `${SITE}/hub`].map((loc) => `  <url><loc>${loc}</loc></url>`).join('\n');
   return (
     `<?xml version="1.0" encoding="UTF-8"?>\n` +
     `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls}\n</urlset>\n`

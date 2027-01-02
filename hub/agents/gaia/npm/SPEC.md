@@ -283,7 +283,8 @@ The fetcher preserves newer versions, even with `--force`, and refreshes
 the record for pinned bytes. An unreadable or mismatched record causes
 replacement. With no record it checks `--version` and preserves unrecognized
 builds. Older versions are upgraded. An equal version can be replaced with
-`--force`. A valid `GAIA_GAIACPP_PATH` overrides engine downloads.
+`--force`. A set `GAIA_GAIACPP_PATH` overrides engine downloads; if it names no
+executable file, the fetch raises `BinaryNotFoundError`.
 
 `--platform` for another host stages `gaiacpp` in the TUI's cache directory, with no
 record.
@@ -352,6 +353,7 @@ use 1–128 characters from `A–Z a–z 0–9 _ . : -`. A UUID works for either
 | `turns_complete` | Use only with `turns` and `session_id` when sending the complete transcript and the version advertises this capability. Allows history compaction. |
 | `model`, `provider` | Choose a model on Lemonade. Omit `provider` or send `lemonade` or `local`. Other providers return 400. |
 | `vision_model`, `reasoning_effort`, `ctx_size` | Check the corresponding capabilities. Effort is a single word. Context size is an integer of at least 1024 tokens. |
+| `sampling` | Requires `capabilities.sampling: true` on `gaiacpp`. Omit for `gaiapy` and older agents. Send only the fields to override on this turn. |
 | `max_steps` | Positive integer limiting agent steps. |
 | `can_answer_questions` | Set to `true` only when the client will handle interactive events. A session is required. |
 | `reasoning` | Request separate reasoning deltas. |
@@ -362,6 +364,14 @@ use 1–128 characters from `A–Z a–z 0–9 _ . : -`. A UUID works for either
 | `internet_off` | Set `true` to filter recognised online tools and commands. Scripts can still use the network. Set `false` to remove the filter. A retained session keeps the last value if omitted. Use the session route for a change during the turn. |
 | `workspace_folders` | Requires a session and `capabilities.workspace_folders`. Existing absolute project folders enable scoped changes. Send `[]` to revoke or omit to preserve the current grant. |
 | `changes_turn_id` | Request undo snapshots for tracked edits in a session. Use a fresh ID of 14 digits, a hyphen and eight lowercase hex digits. |
+
+For example, `"sampling": {"temperature": 0, "top_p": 0.9}` keeps all other
+model defaults. The object accepts `temperature` (0–2), `top_p` and `min_p`
+(0–1), `top_k` (integer 0–2147483647) and `repeat_penalty` (0 or higher).
+For local Lemonade models, `sampling.enable_thinking` accepts `true` or
+`false` and replaces any launch or saved effort. Sending this switch with
+a `reasoning_effort` string returns 422, as do unknown fields, nulls or
+invalid values inside `sampling`.
 
 Workspace access permits eligible edits. Commands still require confirmation
 when the workspace guard is unavailable. Check `capabilities.workspace_commands_ask`
@@ -535,7 +545,11 @@ leave the listener alive on port `8141`. Teardown targets the process tree.
 
 `autoCleanup` (default `true`) also reaps on `exit`, `SIGINT`, `SIGTERM`,
 `SIGHUP`, `uncaughtException`, and `unhandledRejection`. A `SIGKILL` of the parent
-is the one case no in-process handler can catch.
+is the one case no in-process handler can catch. A host with its own handler for a
+signal keeps ownership of it, and the sidecar is left running for that handler.
+
+`gaia serve` uses both: Ctrl+C before it is ready kills the sidecar at once and
+ends `serve` by that signal; once ready, it shuts the sidecar down gracefully.
 
 `startSidecar()` shuts the sidecar down before rethrowing on any failure, so a
 failed start never leaks a process.
@@ -566,7 +580,7 @@ All extend `GaiaError`, so `instanceof GaiaError` catches any of ours.
 | `PlatformError`        | Unsupported platform, missing/incomplete entry, placeholder hash, malformed lock |
 | `HealthTimeoutError`   | The sidecar did not report healthy within the timeout          |
 | `VersionMismatchError` | `apiVersion` major differs from this package's                 |
-| `BinaryNotFoundError`  | A binary is absent from disk when spawning                     |
+| `BinaryNotFoundError`  | A binary is absent from disk when spawning, or `GAIA_GAIACPP_PATH` names no executable file |
 | `PortInUseError`       | The bind port was already taken; nothing was spawned            |
 | `SidecarExitedError`   | The spawned sidecar died while the port answered — something else owns it |
 | `HttpError`            | A non-2xx from a sidecar probe                                 |

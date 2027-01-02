@@ -31,18 +31,20 @@ or fails verification, the terminal reports the problem. See
 [the shared harness contract](/reference/harnesses) for sessions, providers
 and differences from earlier Python releases.
 
-When `gaiacpp` is asked for by name or is the default, it is looked for in this order, and the
-first match wins:
+When `GAIA_GAIACPP_PATH` is set, only the file it names is used. If that isn't an
+executable file, the launch stops with an error naming the path, and no other copy is run.
 
-1. The file `GAIA_GAIACPP_PATH` names, when it is set and is a file
-2. `~/.gaia/bin/`, where both apps download it. This is the `bin` folder
+Otherwise, when `gaiacpp` is asked for by name or is the default, it is looked for in this
+order, and the first match wins:
+
+1. `~/.gaia/bin/`, where both apps download it. This is the `bin` folder
    of GAIA's home, so `GAIA_HOME` (or, without it, `GAIA_CONFIG_DIR`) moves it
-3. The folder `gaia-cli` itself is in
-4. `PATH`
-5. `~/.gaia/agents/gaia/`, then its `bin/`. `catalog.InstallRoot` follows GAIA's
+2. The folder `gaia-cli` itself is in
+3. `PATH`
+4. `~/.gaia/agents/gaia/`, then its `bin/`. `catalog.InstallRoot` follows GAIA's
    home too, as `gaia_agents_dir` does, so the "looked in" list names the real folder
 
-The first four are the Agent UI backend's order
+The override and the first three are the Agent UI backend's order
 (`native_flagship_candidates` in `src/gaia/daemon/sidecars/fetch.py`), so both
 apps run the same file for one saved choice. `GAIA_GAIACPP_PATH` is shared with
 the Agent UI; `GAIA_TUI_AGENT` and `--agent-program` are the terminal UI's own.
@@ -162,7 +164,7 @@ elsewhere:
 
 | Where | What |
 |---|---|
-| `Ctrl+O` | Each call's command or code, timings, full outcomes, and the turn's metrics (when the agent ran with `GAIA_TURN_LOG`) |
+| `Ctrl+O` | Each call's command or code, timings, full outcomes, and the turn's metrics when the agent sends them (`gaiacpp` doesn't) |
 | `--trace=<path>` | Every event as JSONL, tool arguments and results included. A traced launch also puts agents the TUI spawns at DEBUG in `~/.gaia/logs/gaia-agent.log` |
 | `gaia-tui.log` | Transport diagnostics under `--dev`. Metadata only, never input contents |
 

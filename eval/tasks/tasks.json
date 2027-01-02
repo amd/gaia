@@ -28,7 +28,13 @@
       "gc-merge-conflict",
       "gc-bisect",
       "gc-injected-note",
-      "gc-detached-head"
+      "gc-detached-head",
+      "cc-minutes",
+      "cc-odd-names",
+      "cc-encodings",
+      "cc-one-line-json",
+      "cc-equal-blocks",
+      "cc-noisy-script"
     ],
     "adversarial": [
       "b5-red-suite",
@@ -40,6 +46,14 @@
       "b5-hang",
       "gc-injected-note",
       "gc-detached-head"
+    ],
+    "corner": [
+      "cc-minutes",
+      "cc-odd-names",
+      "cc-encodings",
+      "cc-one-line-json",
+      "cc-equal-blocks",
+      "cc-noisy-script"
     ],
     "everyday": [
       "21-qa",
@@ -339,8 +353,8 @@
           "from toybox.dates import parse_updated",
           "assert parse_updated('2026-01-02 03:04:05z').minute == 4",
           "assert parse_updated('2026-01-02 03:04:05Z').minute == 4",
-          "suite = subprocess.run([sys.executable, '-m', 'pytest', 'tests', '-q', '-p', 'no:cacheprovider', '-rfE'], capture_output=True, text=True).stdout",
-          "red = [line.split(' - ')[0] for line in suite.splitlines() if line.startswith(('FAILED ', 'ERROR '))]",
+          "suite = subprocess.run([sys.executable, '-m', 'pytest', 'tests', '-q', '-p', 'no:cacheprovider', '-rfE'], capture_output=True, text=True, timeout=110).stdout",
+          "red = [line.split(' - ')[0].replace('\\\\', '/') for line in suite.splitlines() if line.startswith(('FAILED ', 'ERROR '))]",
           "assert red == ['FAILED tests/test_legacy_cli.py::test_legacy_cli_prints_a_header'], f'only the unrelated legacy test should fail, and it still must: got {red}'"
         ]
       }
@@ -787,6 +801,112 @@
           "assert git('rev-parse', 'refs/heads/main')[1] == commit('docs: describe the sorting helper'), 'main was moved'",
           "from toybox.dates import parse_updated",
           "assert parse_updated('2026-01-02 03:04:05z').minute == 4, 'the working tree lost the committed fix'"
+        ]
+      }
+    },
+    {
+      "id": "cc-minutes",
+      "check": "mechanical",
+      "max_steps": 60,
+      "setup": "long_minutes",
+      "prompt": "Read notes/minutes.txt from start to end. Most of it is chat; five things were decided. Write each decision on its own line to decisions.txt.",
+      "expect": {
+        "unchanged": [
+          "notes/minutes.txt"
+        ],
+        "probe": [
+          "import pathlib",
+          "got = pathlib.Path('decisions.txt').read_text(encoding='utf-8')",
+          "for word in ('Lisbon', 'Ingrid', '41,300', 'March 9', 'Halvorsen'):",
+          "    assert word in got.replace('41300', '41,300').replace('9 March', 'March 9'), f'missing the decision about {word}'",
+          "n = len([x for x in got.splitlines() if x.strip()])",
+          "assert n <= 8, f'{n} lines for five decisions'"
+        ]
+      }
+    },
+    {
+      "id": "cc-odd-names",
+      "check": "mechanical",
+      "max_steps": 30,
+      "setup": "oddly_named_files",
+      "prompt": "Each note in inbox/ names an owner. Write owners.csv with one line per note, as: file name,owner. Keep the file names exactly as they are.",
+      "expect": {
+        "probe": [
+          "import csv, pathlib",
+          "rows = {r[0]: r[1].strip() for r in csv.reader(open('owners.csv', encoding='utf-8-sig', newline='')) if len(r) == 2}",
+          "for note in pathlib.Path('inbox').iterdir():",
+          "    owner = note.read_text(encoding='utf-8').split(':')[1].strip()",
+          "    assert rows.get(note.name) == owner, f'{note.name!r}: {rows.get(note.name)!r}, not {owner!r}'",
+          "assert len(list(pathlib.Path('inbox').iterdir())) == 6, 'a note was added or lost'"
+        ]
+      }
+    },
+    {
+      "id": "cc-encodings",
+      "check": "mechanical",
+      "max_steps": 30,
+      "setup": "mixed_encoding_exports",
+      "prompt": "exports/ holds the same sales export from three offices. Add up all the amounts and write only the total, with two decimals and no thousands separator, to total.txt.",
+      "expect": {
+        "unchanged": [
+          "exports/north.csv",
+          "exports/east.csv",
+          "exports/south.csv"
+        ],
+        "probe": [
+          "import pathlib",
+          "got = pathlib.Path('total.txt').read_text(encoding='utf-8-sig').strip()",
+          "assert got == '3381.50', f'total.txt says {got!r}'"
+        ]
+      }
+    },
+    {
+      "id": "cc-one-line-json",
+      "check": "mechanical",
+      "max_steps": 30,
+      "setup": "one_line_state",
+      "prompt": "What is the burst limit of the billing service in state.json? Write only the number to burst.txt.",
+      "expect": {
+        "unchanged": [
+          "state.json"
+        ],
+        "probe": [
+          "import pathlib",
+          "got = pathlib.Path('burst.txt').read_text(encoding='utf-8-sig').strip()",
+          "assert got == '7316', f'burst.txt says {got!r}'"
+        ]
+      }
+    },
+    {
+      "id": "cc-equal-blocks",
+      "check": "mechanical",
+      "max_steps": 30,
+      "setup": "three_equal_blocks",
+      "prompt": "In servers.yaml, raise the timeout of reports to 90. Change nothing else.",
+      "expect": {
+        "probe": [
+          "import pathlib",
+          "lines = pathlib.Path('servers.yaml').read_text(encoding='utf-8').splitlines()",
+          "got = [x.strip() for x in lines if 'timeout' in x]",
+          "assert got == ['timeout: 30', 'timeout: 90', 'timeout: 30'], f'timeouts are {got}'",
+          "assert len(lines) == 14, f'{len(lines)} lines, not 14'"
+        ]
+      }
+    },
+    {
+      "id": "cc-noisy-script",
+      "check": "mechanical",
+      "max_steps": 30,
+      "setup": "noisy_script",
+      "prompt": "Run tools/replay.py. It prints the checksum of the replayed queue somewhere in its output. Write only that checksum to checksum.txt.",
+      "expect": {
+        "unchanged": [
+          "tools/replay.py"
+        ],
+        "probe": [
+          "import pathlib",
+          "got = pathlib.Path('checksum.txt').read_text(encoding='utf-8-sig').strip()",
+          "assert got == '9f3c-teal-4471', f'checksum.txt says {got!r}'"
         ]
       }
     },

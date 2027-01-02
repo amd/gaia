@@ -978,3 +978,53 @@ def test_the_search_still_stops_without_a_repository_above(tmp_path, monkeypatch
     monkeypatch.delenv(PROJECT_ROOT_ENV, raising=False)
     monkeypatch.chdir(nested)
     assert resolve_project_root() is None
+
+
+def test_commands_section_uses_spare_budget_to_keep_approval_line():
+    """The approval-required line must not be dropped when the map has spare room."""
+    pm = ProjectMap(
+        root="/tmp/demo",
+        is_repository=True,
+        vcs=".git",
+        manifests=["pyproject.toml"],
+        top_level_dirs=["src", "tests"],
+        tools_absent=["cargo", "docker", "go", "mvn", "rustc"],
+        shell_commands=[f"cmd{i}" for i in range(40)],
+        tools_present=[
+            "bash",
+            "curl",
+            "git",
+            "node",
+            "npm",
+            "npx",
+            "python",
+            "python3",
+            "uv",
+        ],
+    )
+    rendered = render_project_map(pm, token_budget=PROJECT_MAP_TOKEN_BUDGET)
+    assert count_tokens(rendered) <= PROJECT_MAP_TOKEN_BUDGET
+    approval_lines = [
+        line
+        for line in rendered.splitlines()
+        if line.startswith(
+            "Also on the PATH; run_shell_command runs them once the user approves:"
+        )
+    ]
+    assert len(approval_lines) == 1
+    for tool in ("git", "python", "node", "npm"):
+        assert tool in approval_lines[0]
+
+
+@pytest.mark.parametrize("n", [40, 80, 120, 160])
+def test_longer_command_lists_never_push_out_the_index_line(n):
+    pm = ProjectMap(
+        root="/tmp/demo",
+        is_repository=True,
+        vcs=".git",
+        shell_commands=[f"cmd{i}" for i in range(n)],
+        tools_present=["git", "node", "python"],
+    )
+    rendered = render_project_map(pm, index_status="not built")
+    assert "Code index: not built" in rendered
+    assert count_tokens(rendered) <= PROJECT_MAP_TOKEN_BUDGET

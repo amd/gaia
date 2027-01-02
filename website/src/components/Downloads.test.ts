@@ -315,7 +315,7 @@ describe('Downloads.astro', () => {
     expect(hrefsIn(theList())).toContain(tuiUrl('linux-x64-rpm'));
   });
 
-  it('puts each surface button under its own preview card', () => {
+  it('puts each surface button in its own card', () => {
     const cards = descendants(rendered.root).filter((e) => e.tag === 'section');
     expect(cards.map((c) => textOf(descendants(c).find((e) => e.tag === 'h3')!))).toEqual([
       'GAIA Agent UI',
@@ -480,7 +480,7 @@ describe('Downloads.astro with the one Windows setup', () => {
     // With no setup line to contrast with, the desktop file is not "only" anything.
     const listNames = descendants(theList()).filter((e) => e.tag === 'a').map(textOf);
     expect(listNames.filter((n) => n.includes('Desktop app only'))).toEqual([]);
-    expect(listNames).toContain('Windows (x64) — Installer (.exe) · 94.2 MB');
+    expect(listNames).toContain('Windows (x64): Installer (.exe) · 94.2 MB');
   });
 });
 

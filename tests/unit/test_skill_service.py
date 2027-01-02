@@ -48,6 +48,92 @@ def test_service_refuses_other_methods_and_offline_fetches(packages, tmp_path):
     assert result["status"] == "error" and "GAIA_ALLOWED_PATHS" in result["error"]
 
 
+def test_offline_capture_refuses_url_before_downloading():
+    fetcher = Mock()
+    with pytest.raises(capture.SkillCaptureError, match="Internet access is off"):
+        capture.capture_skill(
+            "https://example.org/SKILL.md", web_client=fetcher, offline=True
+        )
+    assert not fetcher.mock_calls
+
+
+@pytest.mark.parametrize(
+    "cache",
+    [
+        None,
+        b"{",
+        b"\xff",
+        b'{"agents": []}',
+        b'{"agents": "bad"}',
+        b'{"agents": [{"id": "notes"}]}',
+        b'{"agents": [{"id": " ", "name": "Notes", "type": "skill"}]}',
+        b'{"agents": [{"id": 5, "name": "Notes", "type": "skill"}]}',
+    ],
+)
+def test_offline_capture_needs_a_saved_skill_list(packages, monkeypatch, cache):
+    from gaia.hub.catalog import default_cache_path
+
+    monkeypatch.setattr(capture, "published_skill_names", _real_published_skill_names)
+    lookup = Mock(side_effect=AssertionError("Offline capture tried a live lookup"))
+    monkeypatch.setattr(hub, "load_index", lookup)
+    if cache is not None:
+        path = default_cache_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(cache)
+    params = {
+        "online": False,
+        "cwd": str(Path.cwd()),
+        "args": {"source": "---\nname: notes\ndescription: Notes.\n---\nRead notes.\n"},
+    }
+    for surface in ("agent_ui", "cli"):
+        reply = packages.dispatch("capture_skill", {**params, "surface": surface})
+        assert reply["status"] == "error"
+        assert "Internet access" in reply["error"]
+        assert "published" in reply["error"]
+        assert not (default_cache_path().parent / "skills" / "notes").exists()
+    lookup.assert_not_called()
+
+
+def test_offline_capture_checks_both_names_and_respects_the_next_chat(
+    packages, monkeypatch
+):
+    from gaia.hub.catalog import CatalogResult, default_cache_path
+
+    monkeypatch.setattr(capture, "published_skill_names", _real_published_skill_names)
+    lookup = Mock(
+        return_value=CatalogResult(agents=[], offline=False, source="network")
+    )
+    monkeypatch.setattr(hub, "load_index", lookup)
+    cache = default_cache_path()
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_text(
+        '{"agents": [{"id": "minutes", "name": "Notes", "type": "skill"}]}',
+        encoding="utf-8",
+    )
+
+    def save(source, name, online=False):
+        text = f"---\nname: {source}\ndescription: Notes.\n---\nRead notes.\n"
+        return packages.dispatch(
+            "capture_skill",
+            {
+                "args": {"source": text, "name": name},
+                "cwd": str(Path.cwd()),
+                "online": online,
+            },
+        )
+
+    for source, alias in [("notes", "local-notes"), ("local-notes", "minutes")]:
+        reply = save(source, alias)
+        assert reply["status"] == "error" and "published" in reply["error"]
+        assert not (cache.parent / "skills" / alias).exists()
+    saved = save("local-notes", "local-notes")
+    assert saved["status"] == "success"
+    assert (Path(saved["path"]) / "SKILL.md").is_file()
+    lookup.assert_not_called()
+    assert save("online-notes", "online-notes", online=True)["status"] == "success"
+    lookup.assert_called_once()
+
+
 @pytest.mark.parametrize("tool", ["search_skill_hub", "install_skill", "remove_skill"])
 def test_skill_descriptions_use_the_names_users_see(packages, tool):
     description = packages._tools[tool]["description"].lower()

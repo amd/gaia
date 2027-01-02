@@ -307,10 +307,10 @@ async def test_document_downloads_and_is_indexed(
     def fake_rag(path, session):
         with open(path, "rb") as handle:
             ingested.append((path, handle.read()))
-        return True
+        return True, ""
 
     monkeypatch.setattr(telegram.tempfile, "gettempdir", lambda: str(tmp_path))
-    monkeypatch.setattr(telegram, "ingest_document_to_rag", fake_rag)
+    monkeypatch.setattr(telegram, "index_uploaded_document", fake_rag)
 
     await _poll_until_idle(adapter, fake)
 
@@ -370,7 +370,7 @@ async def test_a_group_document_is_not_downloaded(adapter, fake, monkeypatch):
     def fail(*_args):
         raise AssertionError("indexed a file sent in a group")
 
-    monkeypatch.setattr(telegram, "ingest_document_to_rag", fail)
+    monkeypatch.setattr(telegram, "index_uploaded_document", fail)
     fake.files["doc-1"] = ("documents/file_3.pdf", b"%PDF-1.7")
     fake.updates = [
         _message(

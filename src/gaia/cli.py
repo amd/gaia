@@ -226,22 +226,48 @@ def initialize_lemonade_for_agent(
     return True, resolved_url
 
 
-def _lemonade_answers(base_url: str | None = None) -> bool:
-    """Whether the Lemonade Server a command uses answers its health check now."""
+def _lemonade_probe_client(base_url: str | None = None):
+    """A client for the Lemonade Server a command uses; None if GAIA's is stopped."""
     from gaia.llm.lemonade_client import LemonadeClient, running_embedded_lemonade_url
     from gaia.llm.lemonade_launcher import gaia_runs_lemonade
-    from gaia.llm.lemonade_supervisor import _probe
 
     if gaia_runs_lemonade(base_url):
         # A stopped GAIA server's stand-in address may be another Lemonade.
         base_url = running_embedded_lemonade_url()
         if not base_url:
-            return False
+            return None
     if base_url:
-        client = LemonadeClient(base_url=base_url, keep_alive=True, verbose=False)
-    else:
-        client = LemonadeClient(keep_alive=True, verbose=False)
-    return _probe(client)
+        return LemonadeClient(base_url=base_url, keep_alive=True, verbose=False)
+    return LemonadeClient(keep_alive=True, verbose=False)
+
+
+def _lemonade_answers(base_url: str | None = None) -> bool:
+    """Whether the Lemonade Server a command uses answers its health check now."""
+    from gaia.llm.lemonade_supervisor import _probe
+
+    client = _lemonade_probe_client(base_url)
+    return client is not None and _probe(client)
+
+
+def _lemonade_state() -> str:
+    """``running``, ``busy``, ``key_refused`` or ``down``, from one health check."""
+    from gaia.llm.lemonade_client import LemonadeAuthError, LemonadeUnresponsiveError
+    from gaia.llm.lemonade_supervisor import _PROBE_TIMEOUT
+
+    client = _lemonade_probe_client()
+    if client is None:
+        return "down"
+    try:
+        client.health_check(timeout=_PROBE_TIMEOUT)
+    except LemonadeAuthError:
+        return "key_refused"
+    except LemonadeUnresponsiveError:
+        return "busy"
+    except Exception as e:  # noqa: BLE001 — as in _probe: any other failure is "down"
+        # Only the type: the message can quote the address or the key.
+        get_logger(__name__).debug("Lemonade health check: %s", type(e).__name__)
+        return "down"
+    return "running"
 
 
 def _cli_wording(e: BaseException) -> str:
@@ -1954,8 +1980,8 @@ def build_parser(argv=None):
     s_start.add_argument(
         "--allowed-users",
         help=(
-            "Comma-separated Slack member IDs allowed to use the agent "
-            "(required — every member of a workspace can DM a bot). Find "
+            "Slack member ID allowed to use the agent "
+            "(required, exactly one — every member of a workspace can DM a bot). Find "
             "yours under your avatar -> Profile -> ... -> Copy member ID."
         ),
     )
@@ -10030,8 +10056,60 @@ def _handle_daemon_status():
     print(f"  uptime:     {_fmt_uptime(body.get('uptime_seconds', 0))}")
     print(f"  api:        v{body.get('api_version')}")
     print(f"  url:        {inst.base_url}")
+    _print_model_server_status()
     print("Sidecar agents:")
     _print_daemon_agents(inst, indent="  ")
+
+
+def _print_model_server_status() -> None:
+    """Say whether the Lemonade Server GAIA uses answers, and what to do if not."""
+    from gaia.config import GaiaConfigError
+    from gaia.credential_shapes import redact_url_userinfo
+    from gaia.llm.lemonade_choice import LemonadeChoiceError
+    from gaia.llm.lemonade_client import resolve_lemonade_base_url
+    from gaia.llm.lemonade_launcher import describe_start_hint, gaia_runs_lemonade
+
+    try:
+        try:
+            url = redact_url_userinfo(resolve_lemonade_base_url())
+        except LemonadeChoiceError:
+            raise
+        except ValueError:
+            # The parser's own message can quote part of a password.
+            print(
+                "Model server: unknown (the Lemonade address isn't valid. Check "
+                "LEMONADE_BASE_URL)"
+            )
+            return
+        state = _lemonade_state()
+        if state == "running":
+            print(f"Model server: running at {url}")
+            return
+        gaias_own = gaia_runs_lemonade()
+        if state == "busy":
+            print(f"Model server: busy at {url}")
+            print("  It is up but didn't answer in time, for example because it is")
+            print("  loading a model. Try again in a moment.")
+            return
+        if state == "key_refused":
+            fix = (
+                "restart GAIA's server with `gaia daemon restart`"
+                if gaias_own
+                else "save the server's key with `gaia lemonade connect <url>`"
+            )
+            print(f"Model server: running at {url}, but it refused GAIA's API key")
+            print(f"  Check LEMONADE_API_KEY. If it isn't set, {fix}.")
+            return
+        # GAIA's own server picks its port when it starts, so a stopped one has none.
+        where = "" if gaias_own else f" at {url}"
+        hint = describe_start_hint().instruction
+    except (GaiaConfigError, LemonadeChoiceError) as e:
+        print(f"Model server: unknown ({e})")
+        return
+    print(f"Model server: not answering{where}")
+    print(f"  {hint}")
+    if gaias_own:
+        print("  Where to look: `gaia daemon logs --lines 100`.")
 
 
 def _daemon_http_detail(response) -> str:

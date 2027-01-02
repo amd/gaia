@@ -7,11 +7,13 @@
 #include "support/mock_llm_server.h"
 #include "../agents/gaiacpp/gaia_agent.h"
 #include "../agents/gaiacpp/skill_suggester.h"
+#include "../agents/gaiacpp/tool_search.h"
 
 #include <gaia/agent_events.h>
 #include <gaia/api_server.h>
 #include <gaia/automation_store.h>
 #include <gaia/browser_pane.h>
+#include <gaia/context_eviction.h>
 #include <gaia/model_registry.h>
 #include <gaia/skill_library.h>
 #include <gaia/tool_registry.h>
@@ -322,6 +324,63 @@ TEST(SkillLibraryTest, CatalogListsOnlyListedRootsAndNoBodies) {
     EXPECT_NE(prompt.find("- data-explore: Explore a CSV or spreadsheet."), std::string::npos);
     EXPECT_EQ(prompt.find("imported"), std::string::npos) << "imports are loadable, not listed";
     EXPECT_EQ(prompt.find("SECRET-BODY-TEXT"), std::string::npos) << "bodies load on demand";
+}
+
+TEST(SkillLibraryTest, ABriefCatalogGivesEachSkillOneSentence) {
+    TempTree t;
+    t.skill("user", "coding", "Work on a codebase, e.g. a script. Use when the user asks to fix a bug.", "Body.");
+    t.skill("user", "long", "Pull " + std::string(40, 'x') + " and " + std::string(150, 'y') + " from notes. Use it.", "Body.");
+    SkillLibrary lib({t.root("user", "user")});
+    lib.setBriefCatalog(true);
+    const std::string prompt = lib.renderPrompt();
+    EXPECT_NE(prompt.find("- coding: Work on a codebase, e.g. a script.\n"), std::string::npos) << prompt;
+    EXPECT_NE(prompt.find("- long: Pull " + std::string(40, 'x') + " and\xE2\x80\xA6\n"), std::string::npos) << prompt;
+    EXPECT_NE(prompt.find("call load_skill"), std::string::npos);
+    lib.setBriefCatalog(false);
+    const std::string full = lib.renderPrompt();
+    EXPECT_NE(full.find("Use when the user asks to fix a bug."), std::string::npos) << full;
+    EXPECT_NE(full.find("call load_skill for EVERY skill"), std::string::npos) << full;
+}
+
+TEST(SkillLibraryTest, ASkillCalledAsAToolIsPointedAtLoadSkill) {
+    TempTree t;
+    t.skill("user", "data-explore", "Explore a CSV.", "Body.");
+    SkillLibrary lib({t.root("user", "user")});
+    ToolRegistry tools;
+    lib.registerTools(tools);
+    for (const char* name : {"data-explore", "data_explore"}) {
+        const std::string reply = tools.executeTool(name, json::object()).dump();
+        EXPECT_NE(reply.find("call load_skill with name=data-explore"), std::string::npos) << reply;
+    }
+    EXPECT_EQ(tools.executeTool("no_such_skill", json::object()).dump().find("call load_skill"), std::string::npos);
+    tools.setEnabled("load_skill", false);
+    EXPECT_EQ(tools.executeTool("data-explore", json::object()).dump().find("call load_skill"), std::string::npos);
+}
+
+TEST(SkillLibraryTest, StatusMatchesBriefAndDisabledCatalogs) {
+    TempTree t;
+    t.skill("user", "coding", "Fix code. Add a test for the reported defect.", "Use the project test command.");
+    SkillLibrary lib({t.root("user", "user")});
+    ToolRegistry tools;
+    lib.registerTools(tools);
+    const auto checkStatus = [&] {
+        const auto status = tools.executeTool("skill_status", json::object());
+        EXPECT_EQ(status.at("total_prompt_tokens_estimate"), estimateTokens(lib.renderPrompt()));
+    };
+    checkStatus();
+    lib.setBriefCatalog(true);
+    EXPECT_EQ(lib.renderPrompt().find("Add a test"), std::string::npos);
+    checkStatus();
+    tools.setEnabled("load_skill", false);
+    EXPECT_TRUE(lib.renderPrompt().empty());
+    checkStatus();
+    tools.setEnabled("load_skill", true);
+    ASSERT_TRUE(lib.loadSkill("coding"));
+    lib.setCatalogEnabled(false);
+    const auto prompt = lib.renderPrompt();
+    EXPECT_EQ(prompt.find("call load_skill"), std::string::npos);
+    EXPECT_NE(prompt.find("Use the project test command."), std::string::npos);
+    checkStatus();
 }
 
 TEST(SkillLibraryTest, TheCatalogLeavesOutASkillWhoseToolIsWithheld) {
@@ -837,6 +896,160 @@ TEST(SkillLibraryTest, ListSkillsSaysWhichSkillsTheModelOpened) {
     const json after = reg.executeTool("list_skills", json::object());
     EXPECT_EQ(loaded(after), std::set<std::string>{"coding"}) << after.dump();
     EXPECT_NE(after.value("note", std::string()).find("load_skill"), std::string::npos);
+}
+
+// Asked for a skill it lacked, the agent read only the installed list and said there was none.
+TEST(SkillLibraryTest, ListSkillsSaysHowToSearchTheHub) {
+    TempTree t;
+    t.skill("user", "notes", "Take notes.", "Keep them short.");
+    SkillLibrary lib({t.root("user", "user")});
+    ToolRegistry reg;
+    lib.registerTools(reg);
+    std::string searched;
+    reg.registerTool("search_skill_hub", "Search published skills.", [&](const json& args) {
+        searched = args.value("query", "");
+        return json{{"status", "success"}};
+    }, {{"query", ToolParamType::STRING, false, "Words."}}, false, ToolPolicy::ALLOW);
+    reg.registerTool(callToolTool(reg));
+    const auto note = [&] { return reg.executeTool("list_skills", json::object()).value("note", std::string()); };
+
+    EXPECT_NE(note().find("call search_skill_hub"), std::string::npos) << note();
+    EXPECT_EQ(note().find("call_tool"), std::string::npos) << "call_tool refuses a listed tool: " << note();
+
+    ASSERT_TRUE(reg.setListed("search_skill_hub", false));
+    EXPECT_NE(note().find("call_tool with name search_skill_hub"), std::string::npos) << note();
+    const json ran = reg.executeTool(
+        "call_tool", json{{"name", "search_skill_hub"}, {"arguments", json{{"query", "miles"}}}});
+    EXPECT_EQ(ran.value("status", ""), "success") << ran.dump();
+    EXPECT_EQ(searched, "miles") << "the route the note gives must run";
+
+    // One note carries both messages.
+    ASSERT_EQ(reg.executeTool("load_skill", json{{"name", "notes"}})["status"], "success");
+    EXPECT_NE(note().find("search_skill_hub"), std::string::npos) << note();
+    EXPECT_NE(note().find("call load_skill again"), std::string::npos) << note();
+}
+
+TEST(SkillLibraryTest, ListSkillsLeavesOutAHubTheModelCannotReach) {
+    TempTree t;
+    t.skill("user", "notes", "Take notes.", "Keep them short.");
+    SkillLibrary lib({t.root("user", "user")});
+    const auto addHub = [](ToolRegistry& reg, ToolPolicy policy) {
+        reg.registerTool("search_skill_hub", "Search published skills.", [](const json&) { return json::object(); },
+                         {}, false, policy);
+    };
+    const auto hasNote = [](ToolRegistry& reg) {
+        const json listed = reg.executeTool("list_skills", json::object());
+        EXPECT_EQ(listed.value("status", ""), "success") << listed.dump();
+        return listed.contains("note");
+    };
+    {
+        ToolRegistry reg;
+        lib.registerTools(reg);
+        reg.registerTool(callToolTool(reg));
+        EXPECT_FALSE(hasNote(reg)) << "no hub tool";
+    }
+    {
+        ToolRegistry reg;
+        lib.registerTools(reg);
+        reg.registerTool(callToolTool(reg));
+        addHub(reg, ToolPolicy::DENY);
+        EXPECT_FALSE(hasNote(reg)) << "denied";
+    }
+    {
+        ToolRegistry reg;
+        lib.registerTools(reg);
+        reg.registerTool(callToolTool(reg));
+        addHub(reg, ToolPolicy::ALLOW);
+        reg.allowOnlyTools({"list_skills", "load_skill", "call_tool"});
+        EXPECT_FALSE(hasNote(reg)) << "outside the allowed tools";
+    }
+    ToolRegistry reg;
+    lib.registerTools(reg);
+    reg.registerTool(callToolTool(reg));
+    addHub(reg, ToolPolicy::ALLOW);
+    EXPECT_TRUE(hasNote(reg));
+    ASSERT_TRUE(reg.setEnabled("search_skill_hub", false));
+    EXPECT_FALSE(hasNote(reg)) << "switched off";
+    ASSERT_TRUE(reg.setEnabled("search_skill_hub", true));
+    lib.setCompact(true);
+    EXPECT_FALSE(hasNote(reg)) << "compact model";
+    lib.setAppGuidance(true);
+    const auto appNote = [&] { return reg.executeTool("list_skills", json::object()).value("note", ""); };
+    EXPECT_NE(appNote().find("Settings > Abilities > Skills > Add skills"), std::string::npos);
+    EXPECT_EQ(appNote().find("search_skill_hub"), std::string::npos);
+    lib.setAppGuidance(false);
+    lib.setCompact(false);
+
+    // Held back, it can only be run through call_tool.
+    ASSERT_TRUE(reg.setListed("search_skill_hub", false));
+    EXPECT_TRUE(hasNote(reg));
+    ASSERT_TRUE(reg.setListed("call_tool", false));
+    EXPECT_FALSE(hasNote(reg)) << "call_tool is not in the model's list";
+    ASSERT_TRUE(reg.setListed("call_tool", true));
+    ASSERT_TRUE(reg.setEnabled("call_tool", false));
+    EXPECT_FALSE(hasNote(reg)) << "call_tool is off";
+}
+
+TEST(SkillLibraryTest, ListSkillsChecksTheCurrentInternetAndAttendanceSettings) {
+    TempTree tree;
+    testsupport::EnvGuard home("GAIA_HOME");
+    home.set(tree.path().u8string());
+    tree.skill("user", "notes", "Take notes.", "Keep them short.");
+    SkillLibrary lib({tree.root("user", "user")});
+    GaiaAgent::Options options;
+    options.skills = false;  // Use the private library below and no Python service.
+    options.webTools = false;
+    options.memoryPath = ":memory:";
+    options.workspaceRoots = {tree.path().u8string()};
+    options.internetOff = std::make_shared<std::atomic<bool>>(false);
+    AgentConfig cfg;
+    cfg.modelId = "Qwen4-35B-A3B-GGUF";
+    cfg.silentMode = true;
+    bool unattended = false;
+    int searches = 0;
+    GaiaAgent agent(cfg, options);
+    agent.setUnattendedCheck([&] { return unattended; });
+    auto& reg = agent.toolRegistry();
+    lib.registerTools(reg);
+    reg.registerTool("search_skill_hub", "Search published skills.", [&](const json&) {
+        ++searches;
+        return json{{"status", "success"}};
+    }, {{"query", ToolParamType::STRING, false, "Words."}}, false, ToolPolicy::ALLOW);
+    const auto note = [&] {
+        const auto listed = reg.executeTool("list_skills", json::object());
+        EXPECT_EQ(listed.value("status", ""), "success") << listed.dump();
+        EXPECT_EQ(listed.at("skills").size(), 1u);
+        return listed.value("note", "");
+    };
+    for (bool direct : {true, false}) {
+        ASSERT_TRUE(reg.setListed("search_skill_hub", direct));
+        const auto expected = direct ? "call search_skill_hub" : "call_tool with name search_skill_hub";
+        EXPECT_NE(note().find(expected), std::string::npos);
+        options.internetOff->store(true);
+        EXPECT_TRUE(note().empty());
+        const auto offline = reg.executeTool("search_skill_hub", json::object());
+        EXPECT_EQ(offline.value("status", ""), "error");
+        EXPECT_FALSE(offline.value("executed", true));
+        EXPECT_NE(offline.value("error", "").find("Turn it on"), std::string::npos);
+        lib.setAppGuidance(true);
+        for (bool compact : {false, true}) {
+            lib.setCompact(compact);
+            EXPECT_NE(note().find("installed skills only"), std::string::npos);
+            EXPECT_NE(note().find("Settings > Abilities > Skills > Add skills"), std::string::npos);
+            EXPECT_EQ(note().find("search_skill_hub"), std::string::npos);
+        }
+        lib.setCompact(false);
+        options.internetOff->store(false);
+        unattended = true;
+        EXPECT_NE(note().find("Add skills"), std::string::npos);
+        EXPECT_EQ(note().find("search_skill_hub"), std::string::npos);
+        lib.setAppGuidance(false);
+        EXPECT_TRUE(note().empty());
+        EXPECT_EQ(reg.executeTool("search_skill_hub", json::object()).value("status", ""), "error");
+        unattended = false;
+        EXPECT_NE(note().find(expected), std::string::npos);
+    }
+    EXPECT_EQ(searches, 0);
 }
 
 TEST(SkillLibraryTest, LoaderSeamPutsBodyInPrompt) {
@@ -2151,6 +2364,23 @@ TEST_F(MatchingFixture, CancelledQueryLeavesTheEmbeddingCacheUsableImmediately) 
     EXPECT_NE(match(finder, lib, "Prepare slides").find("slides"), std::string::npos);
     ASSERT_EQ(mock.embeddingRequests().size(), 3u);
     EXPECT_EQ(json::parse(mock.embeddingRequests().back())["input"].size(), 1u);
+}
+
+TEST_F(MatchingFixture, AutomaticSkillLoadsRespectTheUsersActualModelWindow) {
+    autoload.set("1");
+    cfg.usersServer = true;
+    cfg.contextSize = 65536;
+    cfg.loadedContextSize = 8192;
+    tree.skill("pack", "slides", "Prepare a slide deck.", std::string(6000, 'x'));
+    SkillSuggester finder;
+    SkillLibrary lib({tree.root("agent-bundled", "pack")});
+    lib.setBundleVerifier([](const Skill&) { return true; });
+    match(finder, lib, "Build slides");
+    EXPECT_FALSE(lib.isLoaded("slides"));
+    cfg.loadedContextSize = 65536;
+    mock.setEmbeddingResponse(R"({"data":[{"embedding":[1,0]}]})");
+    match(finder, lib, "Build updated slides");
+    EXPECT_TRUE(lib.isLoaded("slides"));
 }
 
 TEST_F(MatchingFixture, OptInLoadsTheBestSkillOnceAndHonorsUnloading) {

@@ -424,7 +424,7 @@ json GitTools::doGitShow(const json& args) {
     const size_t colon = ref.find(':');
     if (colon != std::string::npos) {
         const std::string name = ref.substr(ref.find_last_of(":/\\") + 1);
-        if (isCredentialFileName(name)) {
+        if (isCredentialFileName(name) || isCredentialSettingsName(name)) {
             return json{{"error", "'" + name + "' holds credentials, keys or secrets, so the agent may not show it. "
                                   "Open it yourself if you need its contents."}};
         }

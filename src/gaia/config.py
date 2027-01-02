@@ -375,6 +375,8 @@ class GaiaConfig:
         thinking_levels: How hard a local model thinks before it answers, as
             the user chose per model in the Agent UI (model id -> level). A
             model not listed thinks as it does by default.
+        chat_sampling: Per-model chat overrides shared by Agent UI, the TUI
+            and gaiacpp. Omitted controls retain their model defaults.
         undo_retention_days: Keep the copies that let a turn's file changes be
             undone for this many days.
         undo_max_mb: Keep at most this many megabytes of those copies; the
@@ -493,6 +495,7 @@ class GaiaConfig:
     context_sizes: Dict[str, int] = field(default_factory=dict)
     max_context_tokens: int = 0
     thinking_levels: Dict[str, str] = field(default_factory=dict)
+    chat_sampling: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     undo_retention_days: int = 7
     undo_max_mb: int = 500
     chat_retention_days: int = 0
@@ -1031,6 +1034,21 @@ class GaiaConfig:
             cls._check_context_sizes(data["context_sizes"], config_file)
         if "thinking_levels" in data:
             cls._check_thinking_levels(data["thinking_levels"], config_file)
+        if "chat_sampling" in data:
+            from gaia.llm.chat_sampling import validate_sampling
+
+            choices = data["chat_sampling"]
+            if not isinstance(choices, dict):
+                raise GaiaConfigError(
+                    f"GAIA config at {config_file}: chat_sampling must map model IDs to settings."
+                )
+            for model, values in choices.items():
+                try:
+                    validate_sampling(values, stored=True)
+                except ValueError as exc:
+                    raise GaiaConfigError(
+                        f"GAIA config at {config_file}: invalid chat_sampling for {model}: {exc}"
+                    ) from exc
         if "skipped_models" in data:
             skipped = data["skipped_models"]
             if not isinstance(skipped, list) or not all(
@@ -1391,6 +1409,10 @@ class GaiaConfig:
                 "`gaia config set context_sizes.<model> <tokens|auto>`, choose a "
                 "context size in the Agent UI under Settings › Models, or edit "
                 "config.json by hand."
+            )
+        if key == "chat_sampling":
+            raise GaiaConfigError(
+                "Set chat_sampling per model in Agent UI under Settings › Models."
             )
         if key == "thinking_levels":
             raise GaiaConfigError(

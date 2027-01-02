@@ -1200,17 +1200,29 @@ class LemonadeManager:
                 # ``_maybe_validate_device`` (runs on every call, before this
                 # init block), so there is nothing to re-check here.
 
-                # A just-completed preload already clamped ctx_size to the
-                # model's real ceiling and reported honestly (#2992) —
-                # retrying via ``_try_reload_with_ctx`` below would just hit
-                # the same ceiling again with a wasted reload.
+                # A just-completed preload used the window GAIA chose for this
+                # model, so never reload it here. Blame the model's trained
+                # context only when that is what capped it.
                 if (
                     just_preloaded
                     and cls._context_size > 0
                     and cls._context_size < min_context_size
                     and llm_models_loaded
                 ):
-                    cls._report_capped_at_ceiling(min_context_size, quiet)
+                    if (
+                        cls._context_ceiling is not None
+                        and cls._context_size >= cls._context_ceiling
+                    ):
+                        cls._report_capped_at_ceiling(min_context_size, quiet)
+                    else:
+                        cls._log.info(
+                            "%s loaded with the %d-token window GAIA chose for "
+                            "it, below the device profile's %d; settings or free "
+                            "memory set that window, not the model's limit.",
+                            chat_model,
+                            cls._context_size,
+                            min_context_size,
+                        )
                     return True
 
                 # Only warn if:

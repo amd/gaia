@@ -127,40 +127,7 @@
 .usage-table thead th { border-top: 0; font-size: 12px; font-weight: var(--fw-text); color: var(--text-muted); }
 .usage-table .num { text-align: end; }
 
-.usage-info {
-    position: relative;
-    display: inline-grid;
-    place-items: center;
-    width: 16px;
-    height: 16px;
-    margin-inline-start: 6px;
-    padding: 0;
-    border: 1px solid var(--border);
-    border-radius: 50%;
-    background: none;
-    color: var(--text-muted);
-    font: var(--fw-title) 10px var(--font-sans);
-    vertical-align: 2px;
-    cursor: help;
-}
-.usage-tip {
-    position: absolute;
-    z-index: 20;
-    top: calc(100% + 6px);
-    inset-inline-start: 0;
-    display: none;
-    width: max-content;
-    max-width: min(300px, 70vw);
-    padding: 6px 9px;
-    border-radius: 6px;
-    background: var(--text-primary);
-    color: var(--bg-primary);
-    font: 400 12px/1.4 var(--font-sans);
-    text-align: start;
-    white-space: normal;
-}
-.usage-info:hover .usage-tip,
-.usage-info:focus-visible .usage-tip { display: block; }
+.usage-panel-head .info-bubble-icon { margin-inline-start: 4px; vertical-align: middle; }
 
 .usage-note { margin: 0; font-size: 12px; color: var(--text-muted); }
 .usage-empty { margin: 0; padding: 40px 0; font-size: 14px; color: var(--text-secondary); text-align: center; }

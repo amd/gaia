@@ -32,6 +32,7 @@ on:
       - 'tests/fixtures/undo_record/**'
       - 'tests/fixtures/acp/gaiacpp_acp_wire.json'
       - 'tests/fixtures/gaiacpp_tools.json'
+      - 'tests/fixtures/scripted_decline_cases.json'
       # gaiacpp's app_help is held to what these answer.
       - 'docs/guides/agent-ui.mdx'
       - 'docs/guides/agent-ui/*.mdx'
@@ -86,6 +87,7 @@ on:
       - 'tests/fixtures/undo_record/**'
       - 'tests/fixtures/acp/gaiacpp_acp_wire.json'
       - 'tests/fixtures/gaiacpp_tools.json'
+      - 'tests/fixtures/scripted_decline_cases.json'
       # gaiacpp's app_help is held to what these answer.
       - 'docs/guides/agent-ui.mdx'
       - 'docs/guides/agent-ui/*.mdx'
@@ -259,6 +261,17 @@ jobs:
           py=python
           [ "${RUNNER_OS}" = "macOS" ] && py=python3
           "${py}" cpp/tests/chaos/chaos_gaiacpp.py --binary "${bin}" --runs 200 --jobs 4 --replay-failures 1
+
+      # Messy files, odd settings and small windows, with a scripted model.
+      - name: Corner cases for gaiacpp
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin="$(find cpp/build -type f \( -name gaiacpp -o -name gaiacpp.exe \) | head -n1)"
+          [ -n "${bin}" ] || { echo "::error::the build produced no gaiacpp binary"; exit 1; }
+          py=python
+          [ "${RUNNER_OS}" = "macOS" ] && py=python3
+          "${py}" cpp/tests/chaos/corner_gaiacpp.py --binary "${bin}"
 
   # Verify cmake --install + find_package round-trip works
   install-test:
@@ -601,6 +614,7 @@ jobs:
 
               # Run the tool-call suite in a single Gemma window, then hand the
               # server back to the remaining tests (Qwen, vision and MCP).
+              Set-Content -Path integration-phase.txt -Value "pull $env:GAIA_CPP_TOOL_MODEL" -Encoding ascii
               $pullOutput = & lemonade pull $env:GAIA_CPP_TOOL_MODEL 2>&1
               $pullExit = $LASTEXITCODE
               if ($pullOutput) { $pullOutput | ForEach-Object { Write-Host "  $_" } }
@@ -630,6 +644,7 @@ jobs:
                   llamacpp_args = "--parallel 1 --no-warmup"
                   save_options = $false
               } | ConvertTo-Json
+              Set-Content -Path integration-phase.txt -Value "load $env:GAIA_CPP_TOOL_MODEL" -Encoding ascii
               Invoke-RestMethod -Method Post -Uri "$env:GAIA_CPP_BASE_URL/load" -Body $gemma -ContentType "application/json" -TimeoutSec 180
               Set-Content -Path integration-phase.txt -Value "tests" -Encoding ascii
               # Both groups must discover and pass real tests, one at a time.

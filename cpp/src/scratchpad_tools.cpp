@@ -334,6 +334,8 @@ std::function<void()> registerScratchpadTools(ToolRegistry& registry, std::funct
                 tool.allowAlways = false;
                 tool.needsConfirm = [](const json& args) { return args.value("scope", "chat") == "saved"; };
             }
+        } else {
+            tool.withheldArgs = {"scope"};
         }
         tool.parameters = std::move(parameters);
         tool.atomic = true;

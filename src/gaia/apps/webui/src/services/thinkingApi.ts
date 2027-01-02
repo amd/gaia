@@ -3,7 +3,7 @@
 
 /** How hard a local model thinks before it answers (`/api/providers/local/thinking`). */
 
-import type { ThinkingChoice } from '../types';
+import type { SamplingValues, ThinkingChoice } from '../types';
 import { apiFetch } from './api';
 
 export async function getThinkingChoice(model: string): Promise<ThinkingChoice> {
@@ -13,4 +13,14 @@ export async function getThinkingChoice(model: string): Promise<ThinkingChoice> 
 /** Remember a thinking level for a model; null returns it to the model's default. */
 export async function setThinkingChoice(model: string, level: string | null): Promise<ThinkingChoice> {
     return apiFetch('PUT', '/providers/local/thinking', { model, level });
+}
+
+/** Replace only sampling overrides. An empty object restores all sampling defaults. */
+export async function setSampling(model: string, sampling: SamplingValues): Promise<ThinkingChoice> {
+    return apiFetch('PUT', '/providers/local/thinking', { model, sampling });
+}
+
+/** Restore both thinking and sampling in one write, leaving context size alone. */
+export async function resetModelChoices(model: string): Promise<ThinkingChoice> {
+    return apiFetch('PUT', '/providers/local/thinking', { model, reset: true });
 }

@@ -444,7 +444,7 @@ def run_ci_status(*, repo: str, branch: str, emit: Emit = print) -> int:
     try:
         failing = github.ci_failures(repo, branch, github.github_token())
     except Exception as e:  # noqa: BLE001 - httpx errors, reported as a failed check
-        emit(f"❌ Could not read CI for {repo}@{branch}: {e}")
+        print(f"❌ Could not read CI for {repo}@{branch}: {e}", file=sys.stderr)
         return 1
     if failing:
         emit(f"{repo}@{branch}: failing — {', '.join(failing)}")

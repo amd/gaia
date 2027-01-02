@@ -58,6 +58,24 @@ def test_a_restarted_answer_crosses_to_the_host_every_time():
     assert translator.translate(event) == expected
 
 
+def test_sampling_contract_tracks_the_native_request_schema():
+    schemas = json.loads(OPENAPI.read_text(encoding="utf-8"))["components"]["schemas"]
+    contract = CONTRACT.read_text(encoding="utf-8")
+    block = contract.split("// JSON Schema (draft 2020-12) — request body", 1)[1].split(
+        "```", 1
+    )[0]
+    request = json.loads(
+        "\n".join(line.split("//", 1)[0] for line in block.splitlines())
+    )
+    sampling = request["properties"]["sampling"]
+    assert sampling["additionalProperties"] is False
+    assert request["not"] == schemas["QueryRequest"]["not"]
+    assert sampling["properties"] == {
+        key: {k: v for k, v in field.items() if k in ("type", "minimum", "maximum")}
+        for key, field in schemas["ChatSampling"]["properties"].items()
+    }
+
+
 def test_openapi_and_human_contract_document_emitted_final_fields():
     description = json.loads(OPENAPI.read_text(encoding="utf-8"))["paths"][
         "/v1/gaia/query"

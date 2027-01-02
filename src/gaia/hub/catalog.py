@@ -343,7 +343,7 @@ def _read_disk_cache(cache_path: Path) -> Optional[Dict[str, Any]]:
         return None
     try:
         return json.loads(cache_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         logger.warning("catalog: could not read cache %s: %s", cache_path, exc)
         return None
 

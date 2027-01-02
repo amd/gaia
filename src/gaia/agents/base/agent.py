@@ -2403,6 +2403,20 @@ def _thought_only(reply: Any) -> bool:
     return reply.get("plan") in (None, [])
 
 
+def _answer_envelope(reply: Any) -> bool:
+    """The agent's own ``thought`` + ``answer`` reply, with nothing to act on.
+
+    Any field outside the protocol makes it data the user asked for.
+    """
+    return (
+        isinstance(reply, dict)
+        and "thought" in reply
+        and reply.get("answer") is not None
+        and _PROTOCOL_KEYS.issuperset(reply)
+        and not any(reply.get(key) for key in _ACTION_KEYS)
+    )
+
+
 def _is_json(text: str) -> bool:
     if not text.startswith("{"):
         return False
@@ -9137,6 +9151,8 @@ Do NOT wrap conversational replies in JSON.
                     inner = None
                 if _thought_only(inner):
                     return {**inner, "thought_only": True}
+                if _answer_envelope(inner):
+                    return inner
             # Check for embedded tool call JSON: look for {"tool" or {"thought"
             # patterns that indicate a structured response is buried in the text
             embedded_json = self._extract_embedded_tool_call(response)
@@ -10631,6 +10647,10 @@ Do NOT wrap conversational replies in JSON.
         With thin schemas the model has parameter names but not how to fill
         them in, so the first invalid call to a tool each turn carries its
         ``[Tool docs: ...]`` block under ``tool_docs``.
+
+        This is internal to the agent runtime and is not a stable surface for
+        embedding applications; integrators should use the sidecar contract
+        (``docs/reference/stability.mdx``) and ``docs/guides/embed.mdx`` instead.
         """
         result = self._dispatch_tool(tool_name, tool_args)
         if (
@@ -14906,6 +14926,11 @@ Do NOT wrap conversational replies in JSON.
 
         Returns:
             Dict containing the final result and operation details
+
+        Calling this is the supported way to run an ``Agent`` subclass in your own
+        process; do not patch or replace it. The Python API can change in a 0.x
+        minor release. For a versioned contract, use the sidecar
+        (``docs/reference/stability.mdx``, ``docs/guides/embed.mdx``).
         """
         ns_id = self._namespaced_agent_id()
         # getattr: hosts built with __new__ reach process_query without __init__.

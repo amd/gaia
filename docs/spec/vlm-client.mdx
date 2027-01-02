@@ -34,7 +34,7 @@ VLMClient provides Vision-Language Model capabilities for extracting text from i
 ### Functional Requirements
 
 1. **Model Management**
-   - Load VLM model (Gemma-4-E4B-it-GGUF)
+   - Load VLM model (default: the saved `vision_model`, else `default_model` when it is a local model tested for images, else Gemma-4-E4B-it-GGUF)
    - Missing-model guidance via Settings → Models → Model provider or `gaia download --agent vlm`
    - Model availability checking
    - Every request re-checks the model is loaded at its required context size
@@ -104,7 +104,7 @@ class VLMClient:
     VLM client for extracting text from images using Lemonade server.
 
     Handles:
-    - Model loading (Gemma-4-E4B-it-GGUF)
+    - Model loading (default: the model GAIA reads images with on this PC)
     - Image-to-markdown conversion
 
     Usage:
@@ -120,7 +120,7 @@ class VLMClient:
 
     def __init__(
         self,
-        vlm_model: str = "Gemma-4-E4B-it-GGUF",
+        vlm_model: Optional[str] = None,
         base_url: Optional[str] = None,
         auto_load: bool = True,
     ):
@@ -128,7 +128,9 @@ class VLMClient:
         Initialize VLM client.
 
         Args:
-            vlm_model: Vision model to use for image extraction
+            vlm_model: Vision model to use for image extraction. Default: the
+                saved ``vision_model``, else ``default_model`` when it is a local
+                model tested for images, else Gemma 4 E4B.
             base_url: Lemonade server API URL (defaults to LEMONADE_BASE_URL env var)
             auto_load: Load the VLM on each request when needed, at the
                 context size GAIA requires for it. A model the catalog lists as
@@ -446,7 +448,7 @@ import pytest
 from unittest.mock import Mock, patch
 from gaia.llm import VLMClient
 from gaia.llm import VLMExtractionError
-from gaia.llm.lemonade_client import LemonadeClientError
+from gaia.llm.lemonade_client import LemonadeClientError, resolve_local_vision_model
 
 def test_vlm_client_can_be_imported():
     """Verify VLMClient can be imported."""
@@ -457,7 +459,7 @@ def test_initialize_vlm_client():
     """Test VLM client initialization."""
     with patch('gaia.llm.vlm_client.LemonadeClient'):
         vlm = VLMClient()
-        assert vlm.vlm_model == "Gemma-4-E4B-it-GGUF"
+        assert vlm.vlm_model == resolve_local_vision_model()
         assert vlm.auto_load is True
 
 def test_initialize_with_custom_model():

@@ -10,6 +10,13 @@ Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
 
 ### Changed
 
+- **Files that hold secrets.** `.env.staging`, `secrets.yaml`, `credentials`,
+  `kubeconfig`, `terraform.tfstate`, `.vault-token`, `.git-credentials` and
+  similar files are now treated like `.env`. `file_read` shows the setting names
+  in these files with every value hidden, instead of refusing `.env` outright, and
+  `file_edit` can change a setting without losing the hidden ones. Key and token
+  files stay closed. A password in an ordinary settings file such as `app.yaml`
+  can now be changed too, and content search hides the same values as `file_read`.
 - **Internet setting.** The API reference now explains that `internet_off`
   filters recognised online tool calls. Scripts can still use the network.
 - **One native engine.** Chat, terminal and Python sessions now run on
@@ -41,8 +48,34 @@ Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
   If the server stops again, the turn ends with a plain sentence. It used to end with
   the server's own error.
 
+- **GAIA says when a document doesn't add up.** When parts of a document disagree,
+  such as two totals or two dates, or a deadline in it has passed, `gaiacpp` tells
+  the user in one line. Gemma 4 E4B and the
+  Qwen3.5 models keep their short rules without this.
+- **`--append-system-prompt` text now goes under `## More instructions for this run`.**
+  `## Instructions for this run` holds one of GAIA's own rules.
+
 ### Fixed
 
+- **Asking to save a file under a long path is no longer taken for a memory request.**
+  `gaiacpp` then added a false note that the answer claimed something was saved to
+  memory, and could mark finished work incomplete.
+- **Shell commands start faster on Windows.** `gaiacpp` starts Git Bash directly and
+  no longer runs a second process after each command.
+- **Fewer harmless commands are refused.** A division or a closing HTML tag in a script
+  is no longer taken for a folder. With the internet off, a command that only writes
+  one script and runs it is read and allowed when the script stays offline, and so does
+  any file it replaces.
+- **A skill can be used as soon as it is installed.** `gaiacpp` could install or save a
+  skill and then say no such skill was installed when it tried to load it in the same
+  message.
+- **An unattended run keeps its answer.** When GAIA's last check found nothing to
+  change, `gaiacpp -p` could print its note about the check in place of the answer.
+- **A tool argument that doesn't exist is refused, not ignored.** The model is told
+  which arguments the tool takes and calls it again.
+- **A mistyped `GAIA_GAIACPP_PATH` is an error.** `gaia run`, `gaia fetch` and
+  `gaia serve` ignored it and used or downloaded another copy of the engine. They now
+  stop with a `BinaryNotFoundError` that names the path.
 - **A forgotten memory no longer comes back from an earlier chat.** `gaiacpp`'s
   `search_past_conversations` returned the old messages that stated it. It now leaves
   them out, along with replies that repeat it or only its value ("Saved: B7K2X9"),
@@ -50,6 +83,12 @@ Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
   result says when messages were left out. The Python agent now also leaves out earlier
   messages that give only a code or number from it.
   Private memories are covered too, but have no Undo.
+- **The first word comes sooner on a small PC.** `gaiacpp` now starts Gemma 4 E4B and
+  the Qwen3.5 models with a short set of rules and the core tools: about 5,000 tokens
+  to read instead of 11,000. Larger and cloud models start with fewer tools too. The
+  rest are found with `search_tools`. `--prompt-size full` brings the long rules back.
+- **A long chat no longer re-reads old tool results on every message.** Shortened
+  results stay shortened and keep one id, so a local model can reuse what it has read.
 - **A new chat on a local model starts without reading the whole prompt again.**
   `gaiacpp` added tools to its list to match the first request, so most new chats
   waited while the model read about 15,000 tokens. The list now stays the same, and the
@@ -61,6 +100,8 @@ Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
   before every message. It now asks that only before a chat's first reply.
 - **A long paste no longer delays the first reply twice.** That question about stages
   read the whole message. It now gets the first and last 1,500 characters, in every mode.
+- **Ctrl+C while `gaia serve` is starting stops the agent too.** On Linux and macOS
+  the agent kept running and held its port, so the next `gaia serve` failed.
 - **`gaia serve` reports an agent that stopped on its own.** It ended silently with
   exit code 0, so a supervisor set to restart on failure never did. It now prints the
   agent's exit code or signal and exits 1.

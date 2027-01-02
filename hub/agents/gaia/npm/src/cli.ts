@@ -490,13 +490,12 @@ async function cmdServe(args: ParsedArgs): Promise<number> {
         force: opts.force,
       });
 
-  // We own the lifecycle here (autoCleanup off) so the graceful shutdown below
-  // actually runs; the default auto-reaper would SIGKILL the tree first.
+  // The default auto-cleanup covers a signal during start-up; it steps aside
+  // once the graceful handlers below are installed.
   const sidecar = await startSidecar({
     binaryPath: result.binaryPath,
     env: { GAIA_GAIACPP_PATH: engine.binaryPath },
     port,
-    autoCleanup: false,
   });
   try {
     process.stdout.write(`\n  ▸ GAIA agent: ${sidecar.baseUrl}/v1/gaia/query\n`);

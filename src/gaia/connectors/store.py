@@ -232,6 +232,14 @@ def verify_keyring_backend() -> None:
         )
 
 
+def no_credential_store() -> bool:
+    """True when keyring found no store (``fail``) or it is turned off (``null``)."""
+    return type(keyring.get_keyring()).__module__ in (
+        "keyring.backends.fail",
+        "keyring.backends.null",
+    )
+
+
 def keyring_read_refusal() -> Optional[WeakKeyringError]:
     """Why keyring reads are refused (a weak or uninspectable backend), else None.
 

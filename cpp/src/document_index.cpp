@@ -2610,6 +2610,12 @@ struct PassageCoverage {
 constexpr const char* kNoTextNote =
     "The pages in pages_without_text hold no text, so they are blank or scanned images and were not searched. Tell "
     "the user when their question may depend on those pages.";
+constexpr const char* kNotInTextNote =
+    "All of the indexed text was searched and this exact text is not in it. Don't search for it again. If another "
+    "common word for it is missing too, say the documents don't state it.";
+constexpr const char* kNotInFileNote =
+    "This exact text is not in the file you named. Don't search that file for it again. The other indexed files were "
+    "not searched.";
 constexpr const char* kDamagedNote =
     "The pages in pages_damaged are damaged in the file, so they could not be read and were not searched. They are not "
     "blank. Tell the user which pages are missing when their question may depend on them.";
@@ -2619,6 +2625,22 @@ constexpr const char* kPartlyReadNote =
 
 void addNote(json& out, const char* note) {
     out["note"] = out.contains("note") ? out.value("note", "") + " " + note : note;
+}
+
+// A phrase that wraps onto the next line of a page is still that phrase.
+std::string phraseForm(const std::string& text) {
+    std::string out;
+    bool gap = false;
+    for (const char c : searchLower(text)) {
+        if (c == ' ' || (c >= '\t' && c <= '\r')) {
+            gap = true;
+            continue;
+        }
+        if (gap && !out.empty()) out += ' ';
+        gap = false;
+        out += c;
+    }
+    return out;
 }
 
 json retrievalResult(const json& args, const std::string& mode, json results) {
@@ -2661,6 +2683,42 @@ json retrievalResult(const json& args, const std::string& mode, json results) {
 
 bool matchesDocument(const std::string& path, const std::string& filter, bool exact) {
     return exact ? path == filter : filter.empty() || path.find(filter) != std::string::npos;
+}
+
+// Turns a name or path as a model writes it into one the index stores: "docs/a.pdf" for "C:\\work\\docs\\a.pdf".
+// Returns what to tell the model when it fits no indexed document, or more than one that exact_file could mean.
+std::string resolveDocument(const std::map<std::string, size_t>& indexed, std::string& filter, bool& exact) {
+    if (filter.empty() || indexed.empty()) return "";
+    const auto form = [](std::string s) {
+        std::replace(s.begin(), s.end(), '\\', '/');
+        s = detail::lowerAscii(std::move(s));
+        while (s.rfind("./", 0) == 0) s.erase(0, 2);
+        return s;
+    };
+    const std::string wanted = form(filter);
+    std::vector<std::string> fits;
+    std::string all;
+    size_t listed = 0;
+    for (const auto& [path, chunks] : indexed) {
+        if (matchesDocument(path, filter, exact)) return "";
+        const std::string stored = form(path), tail = "/" + wanted;
+        const bool ends = stored.size() > tail.size() && stored.compare(stored.size() - tail.size(), tail.size(), tail) == 0;
+        if (stored == wanted || ends || (!exact && stored.find(wanted) != std::string::npos)) fits.push_back(path);
+        if (listed++ < 10) all += "\n" + path;
+    }
+    if (fits.size() == 1) {
+        filter = fits.front();
+        exact = true;
+        return "";
+    }
+    if (!fits.empty()) {
+        std::string which;
+        for (size_t i = 0; i < std::min<size_t>(fits.size(), 10); ++i) which += "\n" + fits[i];
+        return "Nothing was searched: several indexed documents fit " + filter + ". Use exact_file with one of:" + which;
+    }
+    if (listed > 10) all += "\n(" + std::to_string(listed - 10) + " more; list_indexed_documents names them all)";
+    return "Nothing was searched: no indexed document fits " + filter +
+           ". Index it with index_document first, or use one of these:" + all;
 }
 
 
@@ -3387,6 +3445,12 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
 void DocumentIndex::registerTools(ToolRegistry& registry,
                                   std::function<std::string(const std::string&)> checkPath,
                                   size_t maxChunks) {
+    registerTools(registry, std::move(checkPath), maxChunks, {});
+}
+
+void DocumentIndex::registerTools(ToolRegistry& registry,
+                                  std::function<std::string(const std::string&)> checkPath,
+                                  size_t maxChunks, std::function<bool()> canOpenFile) {
     const std::string mode = usesEmbeddings() ? "hybrid (keyword + " + embeddingModel_ + ")"
                                               : "keyword only (no embedding model configured)";
 
@@ -3487,8 +3551,8 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
     query.name = "query_documents";
     query.description =
         "Find the passages in indexed documents that answer a question. Returns text with file "
-        "and page. Index the documents first. Quote and cite what it returns; if nothing "
-        "relevant comes back, say the documents don't contain it.";
+        "and page. Quote and cite what it returns. If nothing relevant comes back, say "
+        "the documents don't contain it.";
     query.parameters = {
         {"query", ToolParamType::STRING, true, "The question or key terms."},
         {"top_k", ToolParamType::INTEGER, false, "Most passages (1-20). Omit to cover every file."},
@@ -3505,15 +3569,18 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
     // usual byte cutoff. Use the wider limit and keep normal paging beyond it.
     query.wideResult = true;
     query.usesWorkingFolder = false;
-    query.callback = [this, mode, maxChunks](const json& args) -> json {
+    query.callback = [this, mode, maxChunks, canOpenFile = std::move(canOpenFile)](const json& args) -> json {
         if (files().empty()) {
             // A document taken off the chat lands here too: never steer the model back to it.
+            std::string note;
+            if (!canOpenFile || canOpenFile()) {
+                note = "Open a file with index_document only when the user names it in this message. ";
+            }
+            note += "If they ask about a document that isn't attached, tell them it isn't attached and that they can "
+                    "attach it; don't look for a copy on disk.";
             return {{"status", "error"},
                     {"error", "No documents are attached to this chat."},
-                    {"note",
-                     "Index a file only when the user names it in this message. If they ask about a "
-                     "document that isn't attached, tell them it isn't attached and that they can "
-                     "attach it; don't look for a copy on disk."}};
+                    {"note", note}};
         }
         size_t k = static_cast<size_t>(std::clamp<long long>(args.value("top_k", 5LL), 1, 20));
         if (maxChunks) k = std::min(k, maxChunks);
@@ -3530,10 +3597,13 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
             }
         };
         try {
-            const bool exact = args.contains("exact_file");
-            const auto filter = args.value(exact ? "exact_file" : "file", "");
+            bool exact = args.contains("exact_file");
+            auto filter = args.value(exact ? "exact_file" : "file", "");
             if (exact && (filter.empty() || args.contains("file"))) {
                 return {{"status", "error"}, {"error", "Supply a nonempty exact_file without file."}};
+            }
+            if (const auto unmatched = resolveDocument(files(), filter, exact); !unmatched.empty()) {
+                return {{"status", "error"}, {"error", unmatched}};
             }
             const auto text = args.value("query", "");
             {
@@ -3547,16 +3617,37 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
                 }
             }
             if (args.value("literal", false)) {
-                const auto pattern = searchLower(text);
-                if (pattern.find_first_not_of(" \t\r\n") == std::string::npos) {
+                const auto pattern = phraseForm(text);
+                if (pattern.empty()) {
                     return {{"status", "error"}, {"error", "Supply text to match."}};
                 }
                 json results = json::array();
                 size_t count = 0;
+                std::set<std::string> searched;
+                bool leftOut = false;
+                json blank = json::object();
                 std::lock_guard<std::mutex> lock(mutex_);
+                const auto holds = [&pattern](const std::string& s) { return phraseForm(s).find(pattern) != std::string::npos; };
+                const DocumentChunk* before = nullptr;
                 for (const auto& chunk : chunks_) {
-                    if (!matchesDocument(chunk.file, filter, exact) ||
-                        searchLower(chunk.text).find(pattern) == std::string::npos) continue;
+                    if (!matchesDocument(chunk.file, filter, exact)) {
+                        leftOut = true;
+                        continue;
+                    }
+                    searched.insert(chunk.file);
+                    const DocumentChunk* last = std::exchange(before, &chunk);
+                    if (!holds(chunk.text)) {
+                        // A sentence can run over a page break.
+                        if (!last || last->file != chunk.file || last->page + 1 != chunk.page || holds(last->text) ||
+                            !holds(last->text + "\n" + chunk.text)) {
+                            continue;
+                        }
+                        if (++count > k) continue;
+                        if (maxFiles_ || maxTotalChunks_) lastUsed_.at(chunk.file) = ++accessOrder_;
+                        results.push_back({{"file", chunk.file}, {"text", last->text + "\n" + chunk.text},
+                                           {"page", last->page}, {"to_page", chunk.page}});
+                        continue;
+                    }
                     if (++count > k) continue;
                     if (maxFiles_ || maxTotalChunks_) lastUsed_.at(chunk.file) = ++accessOrder_;
                     json item = {{"file", chunk.file}, {"text", chunk.text}};
@@ -3565,6 +3656,18 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
                 }
                 auto response = retrievalResult(args, "literal", std::move(results));
                 response["count"] = count;
+                if (count == 0) {
+                    for (const auto& file : searched) {
+                        const auto pages = pagesWithoutText_.find(file);
+                        if (pages != pagesWithoutText_.end()) blank[file] = detail::pageRanges(pages->second);
+                    }
+                    if (!blank.empty()) {
+                        response["pages_without_text"] = blank;
+                        addNote(response, kNoTextNote);
+                    } else if (!searched.empty() && damaged.empty() && partlyRead.empty()) {
+                        addNote(response, leftOut ? kNotInFileNote : kNotInTextNote);
+                    }
+                }
                 addDamaged(response);
                 return response;
             }

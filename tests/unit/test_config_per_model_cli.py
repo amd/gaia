@@ -413,3 +413,119 @@ def test_per_model_config_keeps_default_arg_arity_when_path_is_none(monkeypatch)
     assert per_model_value("thinking_levels", "m") == "high"
     set_per_model_value("thinking_levels", "m", "low")
     assert seen == {"thinking_levels": {"m": "low"}}
+
+
+@pytest.mark.parametrize(
+    "prior_thinking",
+    [
+        {"enable_thinking": True},
+        {"reasoning_effort": "high"},
+    ],
+)
+def test_thinking_level_set_clears_chat_sampling_thinking_but_keeps_sampling(
+    tmp_path, prior_thinking
+):
+    config_file = tmp_path / "config.json"
+    config_file.write_text(
+        json.dumps(
+            {
+                "chat_sampling": {
+                    f"user.{LARGE_DEFAULT_MODEL_NAME}": {
+                        "temperature": 0.6,
+                        "top_k": 40,
+                        **prior_thinking,
+                    },
+                    "Other-GGUF": {"enable_thinking": False},
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    _run("set", f"thinking_levels.{LARGE_DEFAULT_MODEL_NAME}", config_file, "high")
+
+    assert _read(config_file) == {
+        "thinking_levels": {LARGE_DEFAULT_MODEL_NAME: "high"},
+        "chat_sampling": {
+            LARGE_DEFAULT_MODEL_NAME: {"temperature": 0.6, "top_k": 40},
+            "Other-GGUF": {"enable_thinking": False},
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    "prior_thinking",
+    [
+        {"enable_thinking": False},
+        {"reasoning_effort": "medium"},
+    ],
+)
+def test_thinking_level_auto_clears_chat_sampling_thinking_and_keeps_sampling(
+    tmp_path, prior_thinking
+):
+    config_file = tmp_path / "config.json"
+    config_file.write_text(
+        json.dumps(
+            {
+                "thinking_levels": {LARGE_DEFAULT_MODEL_NAME: "low"},
+                "chat_sampling": {
+                    LARGE_DEFAULT_MODEL_NAME: {
+                        "temperature": 0.3,
+                        **prior_thinking,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    _run("set", f"thinking_levels.{LARGE_DEFAULT_MODEL_NAME}", config_file, "auto")
+
+    assert _read(config_file) == {
+        "chat_sampling": {
+            LARGE_DEFAULT_MODEL_NAME: {"temperature": 0.3},
+        }
+    }
+
+
+def test_thinking_level_auto_drops_chat_sampling_when_only_thinking_was_saved(tmp_path):
+    config_file = tmp_path / "config.json"
+    config_file.write_text(
+        json.dumps(
+            {
+                "chat_sampling": {
+                    LARGE_DEFAULT_MODEL_NAME: {"enable_thinking": True},
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    _run("set", f"thinking_levels.{LARGE_DEFAULT_MODEL_NAME}", config_file, "auto")
+
+    assert _read(config_file) == {}
+
+
+def test_save_chat_choice_keeps_default_arg_arity_when_path_is_none(monkeypatch):
+    from gaia.llm.chat_sampling import save_chat_choice
+
+    seen = {
+        "chat_sampling": {
+            LARGE_DEFAULT_MODEL_NAME: {
+                "temperature": 0.7,
+                "enable_thinking": True,
+            }
+        }
+    }
+    monkeypatch.setattr(config_mod.GaiaConfig, "edit_doc", lambda fn: fn(seen))
+
+    save_chat_choice(
+        LARGE_DEFAULT_MODEL_NAME,
+        sampling=None,
+        level="low",
+        native=False,
+    )
+    assert seen == {
+        "thinking_levels": {LARGE_DEFAULT_MODEL_NAME: "low"},
+        "chat_sampling": {LARGE_DEFAULT_MODEL_NAME: {"temperature": 0.7}},
+    }

@@ -515,6 +515,7 @@ class SkillService(SkillLibraryToolsMixin):
         # The native client supplies the surface per request. An older caller
         # that omits it must not inherit the previous chat's app wording.
         self.config.surface = params.get("surface", "cli")
+        self.config.skill_catalog_offline = not params["online"]
         if method == "check_skill_install":
             # Asked before the approval card. Nothing is written, and the
             # install after a yes runs every check again.
@@ -556,7 +557,7 @@ class SkillService(SkillLibraryToolsMixin):
             "capture_skill",
         }:
             result["next_step"] = (
-                "Installed. Check list_skills next turn before loading instructions. "
+                "Installed. Call load_skill to use its instructions now. "
                 "Declared Python tools require trusted code and approval on each call."
             )
         return result

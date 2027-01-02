@@ -18,10 +18,10 @@ stdout is one JSON record ([its fields](/spec/gaiacpp-wire-protocol#headless-p))
 |---|---|
 | `--accept-edits` | Only file edits inside the working folder run; every other gated tool and every command GAIA can't check is refused, and the first refusal ends the run with exit 1 |
 | `--disallowed-tools` / `--allowed-tools` | Withhold the named tools, or allow only those |
-| `--no-web` | No web tools, and shell fetches are refused |
+| `--no-web` | Turns off web tools and blocks recognized shell requests. Package installs, connected MCP servers and other programs can still go online. |
 | `--no-skills` | Leave out installed skills |
 | `--no-memory` | Don't remember or recall facts across sessions. `GAIA_MEMORY_DISABLED=1` does the same |
-| `--allow-dir DIR` (repeatable) or `GAIA_ALLOWED_PATHS` | Holds the run to the working folder plus those folders, with the shell guardrails back on (credential files, protected folders and paths outside are refused). A command GAIA can't check (`python`, a script) still runs and is not held to the folders. `--allow-dir .` holds a run to just its working folder |
+| `--allow-dir DIR` (repeatable) or `GAIA_ALLOWED_PATHS` | Holds the run to the working folder plus each `DIR`, with the shell guardrails back on (credential files, protected folders and paths outside are refused). `GAIA_ALLOWED_PATHS` adds no folder: it closes every folder it does not cover, even the working folder. A command GAIA can't check (`python`, a script) still runs and is not held to the folders. `--allow-dir .` holds a run to just its working folder |
 | `--max-steps`, `--max-turn-seconds` | Bound the run by steps or time |
 
 `--cwd` only sets where the run works; to hold a run to that folder, add `--allow-dir .`. For example, a run that can change things, but only inside `./sandbox`:
@@ -309,4 +309,5 @@ Behind the Agent UI, `POST /v1/gaia/events` hands an event to a chat. See [the w
 | `<url> didn't say whether <model> takes native tool calls (…), so tools are called through the JSON text protocol.` | The server answered none of the checks for tool-calling support | `--native-tools always` if the model calls tools, `never` to silence it |
 | `<url> answered without advertising native tool calls for <model> (…), so tools are called through the JSON text protocol.` | The server answered, but labels the model as not taking tools | `--native-tools always` if the model does take tool calls |
 | `This conversation has outgrown the model's context window, so the oldest turns are no longer sent to the model.` | The conversation exceeds the window. Summaries may be off, the window may be too small for a summary, or the model server may have refused the first request as too long | Start a new chat for a new topic, raise `--ctx-size`, or turn summaries back on (`GAIA_HISTORY_COMPACTION=on`) |
+| `The model's context window is too small for this set-up. This request needs N tokens and the window holds M.` | The instructions and tools leave no room for a chat | Load the model with a larger window (`--ctx-size`, or the model server's own setting), or list only the tools you need with `--allowed-tools` |
 | `Couldn't summarize earlier messages (...), so the oldest N turns are no longer sent to the model.` | The call that summarizes old turns failed or took over 5 minutes, and the chat no longer fits | Check the model server; repeat what the model should still know. It tries again once the chat outgrows the window |

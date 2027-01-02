@@ -81,7 +81,7 @@ uv venv .venv --python 3.12
 ```
 
 > **Note:** GAIA supports Python **≥3.10** (classifiers cover 3.10, 3.11, 3.12
-> in `setup.py`), but linting configs (`black`/`mypy` in `pyproject.toml`) are
+> and 3.13 in `setup.py`), but linting configs (`black`/`mypy` in `pyproject.toml`) are
 > pinned to `py312`, so **3.12 is recommended for contributors.** `uv` will
 > download 3.12 automatically if it's not installed.
 
@@ -383,9 +383,9 @@ path helpers, the Lemonade launch and client code, the CLI, and every module
 that branches on macOS) or a test that makes OS calls. Every push to main runs the full
 suite on Linux, and Windows and macOS run what the changes since the last green
 push reach. The nightly run
-is the full suite on all three operating systems at the head of main, and a red
-one files an issue that the next green one closes. A final release needs a
-dispatched or nightly run on its commit, never a selected one. The check to
+is the full suite on all three operating systems at the head of main, plus Linux
+on Python 3.13, and a red one files an issue that the next green one closes. A
+final release needs a dispatched or nightly run on its commit, never a selected one. The check to
 require is **Unit Tests Result**, which passes only when every lane passed or was
 meant to be skipped. The coverage map has one known blind
 spot: code behind a cache or a shared fixture is credited only to the first test
@@ -457,7 +457,7 @@ UI (Vitest) runs, on `main` and on pull requests, up to three times on the commi
 | `flaky` | It passed on a re-run of the same commit (the job's, or a person's re-run attempt) |
 | `consistent` | It failed every re-run: a real bug, usually in that PR |
 | `infrastructure` | Runner setup, network, apt or a model server failed, not a test |
-| `unverified` | Not re-run: a self-hosted runner, a fork pull request whose author can't write to the repo, too many failures in one job, or the night's budget ran out |
+| `unverified` | Not re-run: a self-hosted runner, a job on another Python than 3.12, a fork pull request whose author can't write to the repo, too many failures in one job, or the night's budget ran out |
 
 **Reading the report:** open the latest run's summary for the table, or download the
 `flaky-report` artifact for `flaky-report.json`; its schema is documented at the top of the
@@ -736,19 +736,26 @@ are re-sent on every LLM call, so prompt size converts directly into seconds.
 None of that is visible in the default stats line, which shows only elapsed
 time.
 
-Set `GAIA_TURN_LOG` to a file path to turn on per-turn recording:
+Set `GAIA_TURN_LOG` to a file path to record each `-p` run:
 
 ```bash
 export GAIA_TURN_LOG=~/.gaia/turns.jsonl
-gaia-cli --dev
+gaia -p "What is in this folder?"
 ```
 
-Each turn appends one JSON object (schema `gaia.turn/1`) with the fixed prefill
+`gaiacpp` appends one JSON object per run (schema `gaiacpp.turn/1`), described
+under [Headless runs](/cpp/gaia-agent#headless-runs). It doesn't write this file
+for `gaia chat` or for chats in the terminal UI and the Agent UI. That section
+also says which log has the timings of the two UIs' chats.
+
+An agent built on the Python SDK's `Agent` class records every turn. Each turn
+appends one JSON object (schema `gaia.turn/1`) with the fixed prefill
 size, cached-vs-new input tokens per call, output tokens, the wall-time split
 across model / tools / agent overhead, and absolute timestamps — so a session
 is greppable and two builds are diffable.
 
-In the TUI, `Ctrl+O` draws the same breakdown under each answer:
+When an agent sends the TUI this record, `Ctrl+O` draws it under the answer.
+`gaiacpp` doesn't send one:
 
 ```
 34.5s · ttft 2.1s · 14.2 tok/s · 3 steps · 17.0k prefill
@@ -770,9 +777,9 @@ not as exact model token counts. `out` is the backend's own count.
 
 ### Is GAIA keeping the model server busy?
 
-On a local llama.cpp model, each call in the record also carries the server's
-own accounting for that request, read from the stream's `timings`, so it never
-mixes in another client's request:
+On a local llama.cpp model, each call in a `gaia.turn/1` record also carries the
+server's own accounting for that request, read from the stream's `timings`, so it
+never mixes in another client's request:
 
 | Field | Meaning |
 |---|---|
@@ -788,11 +795,12 @@ timings; a partial sum would understate the model and overstate GAIA. Work that
 runs after the answer (memory writes) is appended as a second line with schema
 `gaia.turn_post/1` and the same `turn_id`.
 
-The flagship sidecar also serves the last records at
-`GET /v1/gaia/debug/turns?limit=N` (with its caller token) while `GAIA_TURN_LOG`
-is set. The route is off the versioned contract and returns 404 otherwise. It
-returns every session's records, queries included, to anyone holding the
-caller token, so keep turn recording on only on a machine you use alone.
+The Python reference server (`gaia_reference/server.py`) also serves the last
+records at `GET /v1/gaia/debug/turns?limit=N` (with its caller token) while
+`GAIA_TURN_LOG` is set. The route is off the versioned contract and returns 404
+otherwise. It returns every session's records, queries included, to anyone
+holding the caller token, so keep turn recording on only on a machine you use
+alone.
 
 To watch the server itself, `util/perf_turns.py` drives `/v1/gaia/query` and
 samples the llama.cpp server behind Lemonade: `/slots` for per-slot busy time
@@ -808,13 +816,14 @@ python util/perf_turns.py --sidecar http://127.0.0.1:4311 --token TOKEN --query 
 
 ### Seeing which tools the model was given
 
-A `--trace` run writes `agent_output_<timestamp>.json`, and its `tool_schema`
-block records what went out to the backend as `tools=` on that run — the tool
-names, the per-turn filter (`null` when the full registry was sent), the
-serialized schema size in chars and tokens, and the schema text itself. With
-the file's `system_prompt` and `conversation` alongside it, a prompt can be
-split into system / tools / history shares from one artifact, and a tool that
-never reached the model is visible by its absence from `tool_names`.
+A Python SDK agent run with `process_query(..., trace=True)` writes
+`agent_output_<timestamp>.json`, and its `tool_schema` block records what went
+out to the backend as `tools=` on that run — the tool names, the per-turn filter
+(`null` when the full registry was sent), the serialized schema size in chars
+and tokens, and the schema text itself. With the file's `system_prompt` and
+`conversation` alongside it, a prompt can be split into system / tools / history
+shares from one artifact, and a tool that never reached the model is visible by
+its absence from `tool_names`.
 
 The schema text is the bulky part. Set `GAIA_TRACE_TOOL_SCHEMA=0` to drop just
 that text — the names and sizes stay, and the artifact records a

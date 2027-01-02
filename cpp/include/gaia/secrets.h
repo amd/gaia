@@ -43,7 +43,8 @@ GAIA_API std::string redactCredentials(const std::string& text);
 GAIA_API std::string redactFileText(const std::string& text);
 
 /// Settings file text with named secret values hidden before chunking and embedding.
-GAIA_API std::string redactConfigSecrets(const std::string& text);
+/// @p keepLines puts kHiddenRest on each further line of a value, so line numbers stay right.
+GAIA_API std::string redactConfigSecrets(const std::string& text, bool keepLines = false);
 
 /// True when redactFileText() would change @p text.
 GAIA_API bool holdsCredentials(const std::string& text);
@@ -51,6 +52,23 @@ GAIA_API bool holdsCredentials(const std::string& text);
 /// True for a file the agent may not read by name: ".env", "id_rsa", "*.pem" and the like.
 /// On Windows the name is judged as Windows opens it, so ".env." and ".env::$DATA" count.
 GAIA_API bool isCredentialFileName(const std::string& name);
+
+/// True for a credential file made of named settings (".env", ".env.staging", "secrets.yaml",
+/// "terraform.tfstate"), which can be shown by name; false for one that is a secret itself.
+GAIA_API bool isCredentialSettingsName(const std::string& name);
+
+/// True when @p path is such a file outside the credential folders, judged by the real file's name.
+GAIA_API bool isCredentialSettingsFile(const std::string& path);
+
+/// What stands in for a value credentialSettingNames() leaves out.
+GAIA_API extern const char* const kHiddenValue;
+
+/// What stands in for each further line of a hidden value that runs over several lines.
+GAIA_API extern const char* const kHiddenRest;
+
+/// @p text with its setting names and section headings kept and every value and every line it
+/// doesn't recognize hidden. One line out for each line in; line breaks come back as "\n".
+GAIA_API std::string credentialSettingNames(const std::string& text);
 
 /// The credential folder @p path is in (~/.ssh, ~/.gnupg, ~/.aws, ~/.azure, ~/.kube, ~/.docker
 /// or gcloud's), as written or once links are resolved; "" when it is in none. Every file

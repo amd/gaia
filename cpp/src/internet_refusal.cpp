@@ -1295,6 +1295,23 @@ bool readScript(const std::string& path, std::string& text) {
     return true;
 }
 
+// The file and its text when a command does only this: cat > f <<'EOF' … EOF, then run f. Anything more
+// (another file, an unquoted marker, a command between) could change what runs, so it doesn't match.
+bool writesAndRunsOne(const std::string& command, std::string& text) {
+    static const std::regex head(R"(^cat > ([A-Za-z0-9_][A-Za-z0-9_./-]*) <<'([A-Za-z_]+)'\n)");
+    static const std::regex tail(R"(^(?:python3?|py(?: -3)?|bash|sh|node) ([A-Za-z0-9_./-]+)((?: [A-Za-z0-9_][A-Za-z0-9_./-]*)*)\s*$)");
+    if (command.find('\r') != std::string::npos) return false;
+    std::smatch start, run;
+    if (!std::regex_search(command, start, head, std::regex_constants::match_continuous)) return false;
+    const std::string rest = "\n" + start.suffix().str(), end = "\n" + start[2].str() + "\n";
+    const size_t at = rest.find(end);
+    if (at == std::string::npos) return false;
+    const std::string after = rest.substr(at + end.size());
+    if (!std::regex_match(after, run, tail) || run[1] != start[1]) return false;
+    text = at == 0 ? "" : rest.substr(1, at);
+    return true;
+}
+
 // Why a command can't be shown to stay offline by what the shell guard found in it: a program that
 // reaches another computer, a fetch hidden in a wrapper, a script that connects, or a command whose
 // program is decided while it runs. "" when none was found.
@@ -1316,30 +1333,42 @@ std::string guardedRouteOnline(const std::string& asked, const std::map<std::str
     }
     for (const auto& [language, path] : judged.scripts) {
         // Written and run by one line: what will run is not there to read yet.
-        if (std::find(judged.written.begin(), judged.written.end(), path) != judged.written.end()) {
-            return "which writes " + path + " and then runs it, so GAIA can't read what will run";
+        std::string text;
+        const bool written = std::find(judged.written.begin(), judged.written.end(), path) != judged.written.end();
+        if (written && (depth > 0 || !writesAndRunsOne(asked, text))) {
+            return "which writes " + path + " and then runs it, so GAIA can't read what will run. Write it in one command and run it in the next";
         }
         if (detail::offLimitsShare(path, cwd, outsideShare)) {
             return "which runs " + path + ", a script on another computer, so GAIA can't read what will run";
         }
-        std::string text;
-        if (!readScript(path, text)) continue;
-        if (text.find('\0') != std::string::npos) continue;  // a compiled program
-        std::string kind = language;
-        if (kind == "file") {
-            const std::string first = text.substr(0, text.find('\n'));
-            kind = first.rfind("#!", 0) != 0 ? "" : first.find("python") != std::string::npos ? "python"
-                   : first.find("node") != std::string::npos ? "node" : first.find("perl") != std::string::npos ? "perl"
-                   : first.find("ruby") != std::string::npos ? "ruby" : first.find("php") != std::string::npos ? "php" : "sh";
+        if (!written && !readScript(path, text)) continue;
+        const auto scriptGoesOnline = [&, &scriptLanguage = language](const std::string& code) {
+            if (code.find('\0') != std::string::npos) return false;  // a compiled program
+            std::string kind = scriptLanguage;
+            if (kind == "file") {
+                const std::string first = code.substr(0, code.find('\n'));
+                kind = first.rfind("#!", 0) != 0 ? "" : first.find("python") != std::string::npos ? "python"
+                       : first.find("node") != std::string::npos ? "node" : first.find("perl") != std::string::npos ? "perl"
+                       : first.find("ruby") != std::string::npos ? "ruby" : first.find("php") != std::string::npos ? "php" : "sh";
+            }
+            if (decodesAndRuns(code) || spawnsNetworkProgram(code)) return true;
+            if (kind == "sh") {
+                return !tooLongToCheck(code).empty() || lineGoesOnline(code) ||
+                       (depth < 2 && !guardedRouteOnline(code, env, cwd, outsideShare, lineGoesOnline, depth + 1).empty());
+            }
+            return !kind.empty() && codeGoesOnline(kind, code, false);
+        };
+        if (scriptGoesOnline(text)) return "which runs " + path + ", a script that goes online or hides what it runs";
+        if (!written) continue;
+        // The script already there counts too: it is what runs if it can't be replaced.
+        std::error_code ec;
+        const auto there = std::filesystem::status(std::filesystem::u8path(path), ec).type();
+        if (there == std::filesystem::file_type::not_found) continue;
+        std::string old;
+        if (there != std::filesystem::file_type::regular || !readScript(path, old) || scriptGoesOnline(old)) {
+            return "which replaces " + path + " and then runs it, and GAIA can't tell that the file"
+                   " already there stays offline. Write it in one command and run it in the next";
         }
-        bool online = decodesAndRuns(text) || spawnsNetworkProgram(text);
-        if (kind == "sh") {
-            online = online || !tooLongToCheck(text).empty() || lineGoesOnline(text) ||
-                     (depth < 2 && !guardedRouteOnline(text, env, cwd, outsideShare, lineGoesOnline, depth + 1).empty());
-        } else if (!kind.empty()) {
-            online = online || codeGoesOnline(kind, text, false);
-        }
-        if (online) return "which runs " + path + ", a script that goes online or hides what it runs";
     }
     if (!judged.hidden.empty()) return "because " + judged.hidden + ", so GAIA can't tell whether it goes online";
     return "";

@@ -23,6 +23,7 @@ from gaia.connectors.errors import (
     FlowTimeoutError,
     OAuthClientNotConfiguredError,
     ScopeMismatchError,
+    UnknownAgentError,
 )
 
 
@@ -269,3 +270,13 @@ class TestOAuthClientNotConfiguredError:
         assert "For the email agent" not in s
         assert "gaia connectors connect google --grant-agent <agent-id>" in s
         assert "<scope" not in s
+
+
+class TestUnknownAgentError:
+    def test_mentions_gaia_init_for_installed_gaia(self):
+        err = UnknownAgentError(["installed:gaia"])
+        assert "gaia init" in str(err)
+
+    def test_omits_gaia_init_hint_for_other_agent_ids(self):
+        err = UnknownAgentError(["installed:other"])
+        assert "gaia init" not in str(err)

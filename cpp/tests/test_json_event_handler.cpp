@@ -858,6 +858,8 @@ TEST(JsonEventStdio, PreviewAndNarrationAreTheStdioServersOwn) {
     EXPECT_EQ(toolNarration("delegate_task", {{"tasks", json::array({1, 2})}}), "Handing 2 tasks to helpers");
     EXPECT_EQ(toolNarration("search_skill_hub", json::object()), "Searching skills");
     EXPECT_EQ(toolNarration("unknown_tool", json::object()), "");
+    EXPECT_EQ(toolNarration("file_search", {{"pattern", "*"}}), "Searching files");
+    EXPECT_EQ(toolNarration("file_search", {{"pattern", "*"}, {"largest", true}}), "Adding up folder sizes");
 }
 
 // The replies these tools really send: fields for the model, with no line for a person.
@@ -1072,6 +1074,17 @@ TEST(JsonEventHandlerTest, AReplyCutOffPartWayKeepsItsTextAndEndsInAPlainError) 
     ASSERT_EQ(ev.size(), 2u);
     EXPECT_EQ(ev[0], json({{"type", "token"}, {"delta", "Once upon a time"}}));
     EXPECT_EQ(ev[1], json({{"type", "error"}, {"detail", note}}));
+}
+
+TEST(JsonEventStdio, AFullContextIsAnErrorThatNeverSaysTheServerDidNotAnswer) {
+    LineSink sink;
+    std::ostream out(&sink);
+    JsonEventOutputHandler h(stdioOptions(out));
+    h.emitRunResult({{"status", "error"}, {"result", "The window is too small."}, {"context_full", true}});
+    const auto ev = sink.events();
+    expectStdioContract(sink.lines());
+    ASSERT_EQ(ev.size(), 1u);
+    EXPECT_EQ(ev[0], json({{"type", "error"}, {"detail", "The window is too small."}}));
 }
 
 // The terminal UI keeps a line in the chat only when it carries history_cut.

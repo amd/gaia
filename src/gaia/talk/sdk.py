@@ -7,7 +7,7 @@ Gaia Talk SDK - Unified voice and text chat integration
 """
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Any, AsyncGenerator, Callable, Dict, Optional
 
@@ -298,7 +298,7 @@ class TalkSDK:
             self.log.info("Voice chat session ended")
 
     async def halt_generation(self) -> None:
-        """Halt the current LLM generation."""
+        """Stop the reply being spoken. Has no effect before speech starts."""
         try:
             await self.audio_client.halt_generation()
         except Exception as e:
@@ -323,13 +323,29 @@ class TalkSDK:
         """
         Update configuration dynamically.
 
+        A new ``base_url`` applies to messages at once, and to listening and
+        speaking when the next voice session starts.
+
         Args:
-            **kwargs: Configuration parameters to update
+            **kwargs: TalkConfig fields to update
+
+        Raises:
+            TypeError: A name is not a TalkConfig field.
         """
+        replace(self.config, **kwargs)  # refuses a misspelled name before any change
+
+        # The chat goes first: if it refuses a change, nothing changes
+        chat_updates = {
+            key: value
+            for key, value in kwargs.items()
+            if hasattr(self.chat_sdk.config, key)
+        }
+        if chat_updates:
+            self.chat_sdk.update_config(**chat_updates)
+
         # Update our config
         for key, value in kwargs.items():
-            if hasattr(self.config, key):
-                setattr(self.config, key, value)
+            setattr(self.config, key, value)
 
         # Update show_stats
         if "show_stats" in kwargs:
@@ -338,22 +354,11 @@ class TalkSDK:
         # Update AudioClient configuration
         if "silence_threshold" in kwargs:
             self.audio_client.silence_threshold = kwargs["silence_threshold"]
-
-        # Update AgentSDK configuration
-        chat_updates = {}
+        if "base_url" in kwargs:
+            self.audio_client.base_url = kwargs["base_url"]
         if "system_prompt" in kwargs:
-            chat_updates["system_prompt"] = kwargs["system_prompt"]
             # Also update AudioClient's system prompt for consistency
             self.audio_client.llm_client.system_prompt = kwargs["system_prompt"]
-        if "max_tokens" in kwargs:
-            chat_updates["max_tokens"] = kwargs["max_tokens"]
-        if "max_history_length" in kwargs:
-            chat_updates["max_history_length"] = kwargs["max_history_length"]
-        if "assistant_name" in kwargs:
-            chat_updates["assistant_name"] = kwargs["assistant_name"]
-
-        if chat_updates:
-            self.chat_sdk.update_config(**chat_updates)
 
     def clear_history(self) -> None:
         """Clear the conversation history."""

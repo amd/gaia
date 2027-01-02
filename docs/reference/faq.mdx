@@ -88,17 +88,17 @@ icon: "circle-question"
   </Accordion>
 
   <Accordion title="What are the system requirements?" icon="computer">
-    GAIA is designed for AMD Ryzen AI systems:
+    GAIA runs on the PC you have. A Ryzen AI Max+ 395 PC with 128 GB is the one we recommend for long jobs on a local model:
 
     | Component | Requirement |
     |-----------|-------------|
-    | **Processor** | AMD Ryzen AI 300-series (for optimal performance) |
-    | **RAM** | 16GB minimum, 64GB recommended |
-    | **Storage** | 20GB free space |
+    | **Processor** | No AMD processor or NPU needed. On a Mac, the desktop app needs Apple Silicon |
+    | **RAM** | 8 GB minimum. For Qwen4 35B, use a PC with at least 64 GB of shared memory and about 42 GB available to the GPU, or a 48 GB graphics card. |
+    | **Storage** | About 1 GB for the app, plus about 2.5 to 44 GB for models |
     | **OS** | Windows 10/11, macOS 14+ (Apple Silicon), or Linux with glibc 2.38+ (e.g. Ubuntu 24.04+) |
 
-    On a 16GB PC, close other large apps before starting GAIA: the default model
-    needs about 8GB free to load, and about 11GB for its full context window.
+    On a PC with 16 GB or less, close other large apps before starting GAIA: the model
+    setup picks there, Qwen3.5 2B, needs about 4 GB free.
     GAIA shrinks the window or refuses with a message rather than running out of
     memory. See [Not enough free memory](/reference/troubleshooting#not-enough-free-memory).
 

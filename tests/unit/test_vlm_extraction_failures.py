@@ -23,9 +23,20 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from gaia.llm.lemonade_client import LemonadeClientError
+from gaia.llm.lemonade_client import (
+    VISION_NOT_INSTALLED,
+    VISION_OFF_ON_NPU,
+    InsufficientMemoryError,
+    LemonadeClientError,
+    LemonadeServerDownError,
+)
 from gaia.llm.surface_hints import VISION_DOWNLOAD_HINT
-from gaia.llm.vlm_client import VLMClient, VLMExtractionError
+from gaia.llm.vlm_client import (
+    VisionAnswerCutOffError,
+    VisionModelMissingError,
+    VLMClient,
+    VLMExtractionError,
+)
 from tests.unit.image_bytes import PNG
 
 
@@ -36,6 +47,15 @@ def vlm():
         client = VLMClient(base_url="http://localhost:13305/api/v1")
     client.client = MagicMock()
     return client
+
+
+def _wrapped(cause):
+    """``cause`` as it reaches ingest: behind the load error and the VLM error."""
+    load = LemonadeClientError("Failed to load model")
+    load.__cause__ = cause
+    error = VLMExtractionError("x", 1, 1)
+    error.__cause__ = load
+    return error
 
 
 # ============================================================================
@@ -87,6 +107,32 @@ class TestTheThreeFailureSites:
         }
 
         assert vlm.extract_from_image(PNG) == "# Real page text"
+
+    @pytest.mark.parametrize("content", ["", "\n\n", None])
+    def test_an_empty_answer_cut_off_by_the_token_limit_raises(self, vlm, content):
+        """A model that thinks can use up the limit before it answers."""
+        vlm.client.chat_completions.return_value = {
+            "choices": [{"message": {"content": content}, "finish_reason": "length"}]
+        }
+
+        with pytest.raises(VLMExtractionError, match="token limit") as excinfo:
+            vlm.extract_from_image(PNG, page_num=4, image_num=2)
+
+        assert (excinfo.value.page_num, excinfo.value.image_num) == (4, 2)
+
+    @pytest.mark.parametrize(
+        "content,finish_reason", [("", "stop"), ("# Half a page", "length")]
+    )
+    def test_a_blank_image_and_a_long_page_are_still_read(
+        self, vlm, content, finish_reason
+    ):
+        vlm.client.chat_completions.return_value = {
+            "choices": [
+                {"message": {"content": content}, "finish_reason": finish_reason}
+            ]
+        }
+
+        assert vlm.extract_from_image(PNG) == content
 
 
 class TestModelLoading:
@@ -331,6 +377,38 @@ class TestIngestReportsAnError:
 
         assert result["status"] == "error"
         assert "text" not in result
+
+    @pytest.mark.parametrize(
+        "error, says",
+        [
+            (VisionModelMissingError("Vision model 'x'", 1, 1), "isn't downloaded"),
+            (
+                _wrapped(LemonadeServerDownError("10.0.0.5:13305")),
+                "isn't answering",
+            ),
+            (_wrapped(InsufficientMemoryError("x")), "enough free memory"),
+            (VisionAnswerCutOffError("x", 1, 1), "smaller or simpler photo"),
+            (VLMExtractionError(VISION_OFF_ON_NPU), VISION_OFF_ON_NPU),
+            (
+                VLMExtractionError(VISION_NOT_INSTALLED),
+                "(GAIA offers to download it). Then send",
+            ),
+            (ConnectionError("http://10.0.0.5:13305 /home/me/key sk-123"), ""),
+        ],
+    )
+    def test_the_reason_for_a_chat_never_repeats_the_error(self, tmp_path, error, says):
+        from gaia.messaging import ingest
+
+        image = tmp_path / "photo.png"
+        image.write_bytes(b"not-really-a-png")
+
+        with patch.object(ingest, "VLMClient", side_effect=error):
+            reason = ingest.ingest_image_to_vlm(str(image))["reason"]
+
+        assert says in reason if says else reason == ""
+        assert "ask again" not in reason
+        assert not says or "photo" in reason
+        assert "page 1" not in reason and "10.0.0.5" not in reason
 
 
 # ============================================================================

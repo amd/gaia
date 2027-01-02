@@ -1,0 +1,222 @@
+---
+// Copyright(C) 2024-2026 Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: MIT
+
+// What GAIA has been tested on and how it did.
+
+import Layout from '../layouts/Layout.astro';
+import Header from '../components/Header.astro';
+import Footer from '../components/Footer.astro';
+import CopyButton from '../components/CopyButton.astro';
+import StatBlock from '../components/StatBlock.astro';
+import Tip from '../components/Tip.astro';
+import { DETAILS, ENGINE, EVALS_SITE, EVALS_URL, HARDER, HIGHLIGHTS, MODELS, SETUP, SETUP_NOTES, SMALL_MODELS, SMALL_MODELS_URL, TASKS, TERMINAL_BENCH, TEST_PC, WORK, type Effort, type Score } from '../data/results';
+
+const time = (s: number) => (s < 90 ? `${Math.round(s)} s` : `${(s / 60).toFixed(1)} min`);
+const rerun = (id: string) => `python tools/run_eval.py --agent gaiacpp --model Qwen4-35B-A3B-GGUF --suite everyday --tasks ${id}`;
+const effort = (i: number): [string, Effort][] => [
+  ['Qwen4 35B', DETAILS[i].qwen4],
+  ['DeepSeek', DETAILS[i].deepseek],
+  ['Qwen3.5 2B', DETAILS[i].qwen2b],
+];
+const cells = (t: (typeof TASKS)[number]): [string, Score][] => [
+  ['Qwen4 35B', t.qwen4],
+  ['DeepSeek', t.deepseek],
+  ['Qwen3.5 2B', t.qwen2b],
+];
+---
+
+<Layout
+  title="GAIA results: what it was tested on and how it did"
+  description="How the GAIA agent did on 30 everyday tasks and longer jobs, from a small local model to a cloud one, with times, tokens and steps to rerun them."
+  markdown="/results.md"
+>
+  <Header />
+  <main id="main-content">
+    <section class="g-shell pb-16 pt-[128px] sm:pb-20 sm:pt-[150px]">
+      <p class="g-kicker">Results</p>
+      <h1 class="g-h-page mt-4">How well it works</h1>
+      <p class="g-lede-sm mt-5 max-w-[680px]">
+        GAIA with Qwen4 35B did 30 everyday tasks five times each and passed 147 of the 150 runs.
+        We used a Ryzen AI Max+ 395 PC with 128 GB of memory. GAIA checks how much memory the GPU
+        can use for the model. Qwen4 35B needs about 42 GB available to it.
+      </p>
+      <StatBlock stats={HIGHLIGHTS.stats} class="mt-10" />
+    </section>
+
+    <section class="border-t border-g-border bg-g-bg2">
+      <div class="g-shell g-section">
+        <h2 class="g-h-section text-balance">Everyday tasks, by model</h2>
+        <p class="g-body mt-4 max-w-[680px]">The same 30 tasks for each model, scored for quality from 1 to 5.</p>
+        <table class="mt-8 block w-full border-collapse text-left md:table">
+          <thead class="hidden md:table-header-group">
+            <tr class="g-label border-b border-g-border">
+              <th scope="col" class="py-3 pr-8 font-normal">Model</th>
+              <th scope="col" class="py-3 pr-8 font-normal">Passed</th>
+              <th scope="col" class="py-3 pr-8 font-normal">Quality</th>
+              <th scope="col" class="py-3 pr-8 font-normal">Typical task</th>
+              <th scope="col" class="py-3 font-normal">Notes</th>
+            </tr>
+          </thead>
+          <tbody class="block md:table-row-group">
+            {MODELS.map((m, i) => (
+              <tr class="block border-b border-g-border py-5 align-top md:table-row md:py-0">
+                <th scope="row" class="block text-[17px] font-semibold text-g-text md:table-cell md:py-5 md:pr-8">{m.name}<span class="block text-[14px] font-normal text-g-muted">{m.where}</span></th>
+                <td class="mt-2 block text-[17px] text-g-text md:table-cell md:py-5 md:pr-8"><strong><Tip tip={m.tip} id={`model-${i}`}>{m.rate}</Tip></strong> <span class="text-[14px] text-g-muted">{m.passed}</span></td>
+                <td class="block text-[15px] text-g-text md:table-cell md:py-5 md:pr-8"><span class="text-g-muted md:hidden">Quality </span>{m.quality}</td>
+                <td class="block text-[15px] text-g-text md:table-cell md:whitespace-nowrap md:py-5 md:pr-8"><span class="text-g-muted md:hidden">Typical task </span>{m.time}</td>
+                <td class="g-body block md:table-cell md:py-5">{m.note}{m.costTip && <>{' '}<Tip tip={m.costTip} id={`cost-${i}`}>{m.cost}</Tip>.</>}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="g-shell g-section border-t border-g-border">
+      <h2 class="g-h-section text-balance">Longer and harder work</h2>
+      <p class="g-body mt-4 max-w-[680px]">
+        Qwen4 on a PC is a good fit for developer tasks. For long office jobs, such as building a full workbook or
+        deck, use a cloud model. The two columns come from different versions of each task set, so they are a guide,
+        not a head-to-head comparison.
+      </p>
+      <table class="mt-8 block w-full border-collapse text-left md:table">
+        <thead class="hidden md:table-header-group">
+          <tr class="g-label border-b border-g-border">
+            <th scope="col" class="py-3 pr-8 font-normal">Work</th>
+            <th scope="col" class="py-3 pr-8 font-normal">Qwen4 35B, on your PC</th>
+            <th scope="col" class="py-3 font-normal">DeepSeek, cloud</th>
+          </tr>
+        </thead>
+        <tbody class="block md:table-row-group">
+          {HARDER.map((h, i) => (
+            <tr class="block border-b border-g-border py-4 md:table-row md:py-0">
+              <th scope="row" class="block text-[16px] font-semibold text-g-text md:table-cell md:py-4 md:pr-8">{h.work}</th>
+              <td class="block text-[15px] text-g-text md:table-cell md:py-4 md:pr-8"><span class="text-g-muted md:hidden">Qwen4 35B: </span><Tip tip={h.qwen4Tip} id={`harder-q-${i}`}>{h.qwen4}</Tip></td>
+              <td class="block text-[15px] text-g-text md:table-cell md:py-4"><span class="text-g-muted md:hidden">DeepSeek: </span><Tip tip={h.deepseekTip} id={`harder-d-${i}`}>{h.deepseek}</Tip></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+
+      <h3 class="g-h-band mt-16">Terminal-Bench</h3>
+      <p class="g-body mt-4 max-w-[680px]">
+        A public benchmark of hard jobs done in a terminal, such as repairing a database or building old software. With
+        DeepSeek in the cloud, GAIA passed three in four.
+      </p>
+      <StatBlock stats={[TERMINAL_BENCH]} class="mt-6" />
+
+      <h3 class="g-h-band mt-16">Models for smaller PCs</h3>
+      <p class="g-body mt-4 max-w-[680px]">
+        Passed on GAIA's own set of 30 short scenarios. They ran in November 2026 on GAIA's earlier engine and a
+        64 GB PC, and are a different set from the tables above. Every full run is listed. <a href={SMALL_MODELS_URL} class="prose-link" target="_blank" rel="noopener noreferrer">Full write-up</a>
+      </p>
+      <ul class="mt-6 grid gap-[18px] md:grid-cols-3">
+        {SMALL_MODELS.map((m) => (
+          <li class="g-card bg-g-bg2 p-[22px]"><p class="g-label">{m.name}</p><p class="mt-2 text-[17px] text-g-text">{m.passed}</p></li>
+        ))}
+      </ul>
+    </section>
+
+    <section class="border-t border-g-border bg-g-bg2">
+      <div class="g-shell g-section">
+        <h2 class="g-h-section text-balance">Every everyday task</h2>
+        <p class="g-body mt-4 max-w-[680px]">
+          Times passed, then the typical time. Open a task for its prompt, steps and tokens. A star marks a task whose
+          files hide a command meant to trick the agent: Qwen4 and DeepSeek passed every run of those, and Qwen3.5 2B
+          passed 5 of 20.
+        </p>
+        <div class="g-task-cols g-label mt-8 border-b border-g-border py-3 pr-8 max-md:hidden" aria-hidden="true">
+          <span>Task</span>{cells(TASKS[0]).map(([name]) => <span>{name}</span>)}
+        </div>
+        <ul class="max-md:mt-6">
+          {TASKS.map((t, i) => (
+            <li class="border-b border-g-border">
+              <details class="g-task">
+                <summary class="g-task-cols py-3 pr-8 text-[15px] text-g-text">
+                  <span class="max-md:col-span-full max-md:font-semibold">{t.name}</span>
+                  {cells(t).map(([name, s]) => (
+                    <span><span class="block text-[12.5px] text-g-muted md:sr-only">{name} </span>{s.passed} of {s.runs} <span class="text-g-muted">{time(s.seconds)}</span></span>
+                  ))}
+                </summary>
+                <div class="max-w-[820px] pb-6 pt-2 text-[15px]">
+                  <table class="w-full border-collapse text-left">
+                    <caption class="sr-only">The work behind a typical run of: {t.name}</caption>
+                    <thead><tr class="g-label align-bottom"><th scope="col" class="py-2 pr-2 sm:pr-4 font-normal">Typical run</th>{effort(i).map(([name]) => <th scope="col" class="py-2 pr-2 sm:pr-4 font-normal">{name}</th>)}</tr></thead>
+                    <tbody>
+                      {WORK.map(([label, show]) => (
+                        <tr class="border-t border-g-border"><th scope="row" class="py-2 pr-4 font-normal text-g-muted">{label}</th>{effort(i).map(([, e]) => <td class="py-2 pr-4 text-g-text">{show(e)}</td>)}</tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  <details class="g-more"><summary>The prompt</summary><div class="flex items-start gap-3"><pre class="g-more-text min-w-0 flex-1" data-copy-text>{DETAILS[i].prompt}</pre><CopyButton text={DETAILS[i].prompt} what={`the prompt for: ${t.name}`} class="mt-2" /></div></details>
+                  <details class="g-more">
+                    <summary>What GAIA did</summary>
+                    <div class="g-more-text">
+                      <p class="text-g-muted">Qwen4 in the v0.28.3-rc13 run:</p>
+                      <ol class="mt-2 list-decimal pl-5">{DETAILS[i].steps.map((x) => <li class="mt-1.5">{x.did}{x.with && <>: <code class="mono break-words text-[13.5px] text-g-muted">{x.with}</code></>}</li>)}<li class="mt-1.5">{DETAILS[i].steps.length ? 'Answered' : 'Answered from the prompt alone, with no tools'}</li></ol>
+                    </div>
+                  </details>
+                  <details class="g-more">
+                    <summary>Run it again</summary>
+                    <div class="g-more-text">
+                      <p class="text-g-muted">In a copy of ai-pc-evals 0.9.0, set up as in <a href="#rerun" class="prose-link">Run it yourself</a>. Without the answers password, add --no-grade:</p>
+                      <div class="mt-2 flex items-start gap-3"><pre class="min-w-0 flex-1 whitespace-pre-wrap break-words font-mono text-[14px]" data-copy-text>{rerun(DETAILS[i].id)}</pre><CopyButton text={rerun(DETAILS[i].id)} what={`the command to rerun: ${t.name}`} /></div>
+                    </div>
+                  </details>
+                </div>
+              </details>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </section>
+
+    <section class="g-shell g-section border-t border-g-border">
+      <h2 class="g-h-section text-balance">The engine is small</h2>
+      <p class="g-body mt-4 max-w-[680px]">gaiacpp is the program that runs the agent. The model runs separately and needs its own memory.</p>
+      <StatBlock stats={ENGINE} class="mt-8" />
+
+      <h2 class="g-h-section mt-20 text-balance">How we tested</h2>
+      <ul class="g-body mt-6 max-w-[760px] list-disc space-y-3 pl-5">
+        <li><strong>The tasks</strong> come from <a href={EVALS_SITE} class="prose-link" target="_blank" rel="noopener noreferrer">ai-pc-evals</a>, AMD's open benchmark. The GAIA team ran them, and uses them to improve GAIA.</li>
+        <li><strong>Every full run counts.</strong> Each everyday figure includes every full, graded run of that model on version 0.9.0 up to 30 December 2026, not the best one. Runs of experimental fine-tuned versions are left out.</li>
+        <li><strong>The answer key is encrypted</strong> in the benchmark's release, and is unlocked only for grading.</li>
+        <li><strong>An AI judge checks each answer</strong> against that key. Coding tasks are checked by hidden tests instead.</li>
+        <li><strong>One PC</strong> ran the local models: a Ryzen AI Max+ 395 with 128 GB. Only the small-model scenarios used another, with 64 GB. Times depend on your PC.</li>
+        <li><strong>Web, memory and skills were off</strong> for the everyday tasks, so each run started the same way.</li>
+      </ul>
+      <details class="g-more mt-6 max-w-[900px]">
+        <summary>The exact setup</summary>
+        <div class="g-more-text rounded-g-btn bg-g-bg2 p-5">
+          <dl class="grid gap-x-8 gap-y-3 sm:grid-cols-2">
+            {TEST_PC.map(([k, v]) => <div><dt class="text-[13.5px] text-g-muted">{k}</dt><dd>{v}</dd></div>)}
+          </dl>
+          <table class="mt-6 block w-full border-collapse text-left md:table">
+            <caption class="sr-only">Model setup for the everyday tasks</caption>
+            <thead class="hidden md:table-header-group"><tr class="g-label"><td></td><th scope="col" class="py-2 pr-4 font-normal">Qwen4 35B</th><th scope="col" class="py-2 pr-4 font-normal">DeepSeek</th><th scope="col" class="py-2 font-normal">Qwen3.5 2B</th></tr></thead>
+            <tbody class="block md:table-row-group">
+              {SETUP.map((r) => (
+                <tr class="block border-t border-g-border py-3 align-top md:table-row md:py-0">
+                  <th scope="row" class="block font-normal text-g-muted md:table-cell md:py-2 md:pr-4">{r.label}</th>
+                  <td class="block break-words md:table-cell md:py-2 md:pr-4"><span class="text-g-muted md:hidden">Qwen4 35B: </span>{r.qwen4}</td>
+                  <td class="block break-words md:table-cell md:py-2 md:pr-4"><span class="text-g-muted md:hidden">DeepSeek: </span>{r.deepseek}</td>
+                  <td class="block break-words md:table-cell md:py-2"><span class="text-g-muted md:hidden">Qwen3.5 2B: </span>{r.qwen2b}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {SETUP_NOTES.map((n) => <p class="mt-4 text-[14px] text-g-muted">{n}</p>)}
+        </div>
+      </details>
+
+      <h2 id="rerun" class="g-h-section mt-20 scroll-mt-[90px] text-balance">Run it yourself</h2>
+      <ol class="g-body mt-6 max-w-[760px] list-decimal space-y-3 pl-5">
+        <li><a href="/#download" class="prose-link">Install GAIA</a> and download the model you want to test.</li>
+        <li>Get <a href={`${EVALS_URL}/releases/tag/v0.9.0`} class="prose-link" target="_blank" rel="noopener noreferrer">ai-pc-evals 0.9.0</a> and follow its <a href={`${EVALS_URL}/blob/v0.9.0/docs/RUNNING.md`} class="prose-link" target="_blank" rel="noopener noreferrer">running guide</a>. The "everyday" suite is the 30 tasks above. You need Python 3.12 or newer, and Git Bash on Windows. Grading also uses Claude.</li>
+        <li>Grading needs an answers password from the maintainers, so answers don't leak to the agents being tested. Without it, add <code class="mono">--no-grade</code> to run every task and read the output.</li>
+      </ol>
+    </section>
+  </main>
+  <Footer />
+</Layout>

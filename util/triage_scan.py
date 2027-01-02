@@ -123,31 +123,67 @@ def fetch_all(gh, query, field, repo):
         cursor = page["pageInfo"]["endCursor"]
 
 
-def awaiting_approval(gh, repo):
-    """Map head SHA -> run ids of workflow runs a maintainer must approve.
+# Read from each PR's head: the repo-wide `status=action_required` list stops at 1,000.
+_HELD_QUERY = """
+query($owner:String!,$name:String!,$cursor:String){
+  repository(owner:$owner,name:$name){
+    pullRequests(states:OPEN,first:50,after:$cursor){
+      pageInfo{hasNextPage endCursor}
+      nodes{
+        headRefOid
+        commits(last:1){nodes{commit{
+          oid
+          checkSuites(first:100){
+            pageInfo{hasNextPage}
+            nodes{conclusion workflowRun{databaseId}}
+          }
+        }}}
+      }
+    }
+  }
+}
+"""
 
-    Fork runs carry no PR link, so SHA is the only join key.
-    """
+
+def awaiting_approval(gh, repo):
+    """Map each open PR's head SHA -> run ids a maintainer must approve."""
+    runs = {}
+    for pr in fetch_all(gh, _HELD_QUERY, "pullRequests", repo):
+        for node in pr["commits"]["nodes"]:
+            suites = node["commit"]["checkSuites"]
+            # Never file another commit's runs under the head a maintainer read.
+            stale = node["commit"]["oid"] != pr["headRefOid"]
+            if stale or suites["pageInfo"]["hasNextPage"]:
+                held = _held_runs_of(gh, repo, pr["headRefOid"])
+            else:
+                held = [
+                    s["workflowRun"]["databaseId"]
+                    for s in suites["nodes"]
+                    if s["conclusion"] == "ACTION_REQUIRED" and s["workflowRun"]
+                ]
+            if held:
+                runs[pr["headRefOid"]] = held
+    return runs
+
+
+def _held_runs_of(gh, repo, sha):
+    """Held run ids of one commit, for a head with more suites than one page."""
     done = subprocess.run(
         [
             gh,
             "api",
-            f"repos/{repo}/actions/runs?status=action_required&per_page=100",
+            f"repos/{repo}/actions/runs?head_sha={sha}&status=action_required&per_page=100",
             "--paginate",
             "--jq",
-            r'.workflow_runs[] | "\(.head_sha) \(.id)"',
+            ".workflow_runs[].id",
         ],
         capture_output=True,
         text=True,
         encoding="utf-8",
     )
     if done.returncode != 0:
-        sys.exit(f"Could not list workflow runs of {repo}: {done.stderr.strip()}")
-    runs = {}
-    for line in done.stdout.splitlines():
-        sha, run_id = line.split()
-        runs.setdefault(sha, []).append(int(run_id))
-    return runs
+        sys.exit(f"Could not list workflow runs of {sha}: {done.stderr.strip()}")
+    return [int(run_id) for run_id in done.stdout.split()]
 
 
 def resolve_unknown_mergeability(gh, repo, pr_nodes, attempts=4, wait=3):
@@ -395,6 +431,7 @@ def assess_pr(pr, team, stalled=(), required=REQUIRED_CHECKS):
         "title": pr["title"],
         "author": author,
         "third_party": is_third_party(pr["author"], team),
+        "bot": pr["author"] is not None and is_bot(author),
         "kind": classify_kind(pr["title"], labels),
         "fork": fork,
         "lines": size,
@@ -457,14 +494,29 @@ def issue_rank(row):
 
 
 def render(prs, issues):
-    out = ["## Third-party PRs (bug fixes first)", ""]
+    out = ["## CI runs awaiting your approval", ""]
+    out += _approval_list(prs) or ["_none_"]
+    out += ["", "## Third-party PRs (bug fixes first)", ""]
     third = [p for p in prs if p["third_party"]]
     out += _pr_table(third) or ["_none open_"]
+    out += ["", "## Bot PRs (bug fixes first)", ""]
+    out += _pr_table([p for p in prs if p["bot"]]) or ["_none open_"]
     out += ["", "## Maintainer PRs (bug fixes first)", ""]
-    out += _pr_table([p for p in prs if not p["third_party"]]) or ["_none open_"]
+    team = [p for p in prs if not p["third_party"] and not p["bot"]]
+    out += _pr_table(team) or ["_none open_"]
     out += ["", "## Third-party issues (unanswered first)", ""]
     out += _issue_table(issues) or ["_none open_"]
     return "\n".join(out)
+
+
+def _approval_list(rows):
+    """One line per open PR with held runs, with the argument that approves them."""
+    return [
+        f"- #{r['number']} ({r['author']}): {len(r['stalled_runs'])} run(s), "
+        f"`--reviewed {r['number']}@{r['head_sha'][:9]}`"
+        for r in rows
+        if r["stalled_runs"]
+    ]
 
 
 def _pr_table(rows):

@@ -64,14 +64,14 @@ class StructuredVLMExtractor:
 
     def __init__(
         self,
-        vlm_model: str = "Gemma-4-E4B-it-GGUF",
+        vlm_model: Optional[str] = None,
         base_url: Optional[str] = None,
     ):
         """
         Initialize structured extractor.
 
         Args:
-            vlm_model: VLM model to use
+            vlm_model: VLM model to use (default: as :class:`VLMClient`)
             base_url: Lemonade server URL
         """
         self.vlm = VLMClient(vlm_model=vlm_model, base_url=base_url)
