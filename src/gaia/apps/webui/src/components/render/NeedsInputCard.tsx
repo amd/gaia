@@ -149,10 +149,10 @@ export function NeedsInputCard({ data, ownField = false, onDraft }: { data: unkn
     const answerShown = useChatStore((s) => s.questionAnswers[requestId] ?? null);
     const closeQuestion = useChatStore((s) => s.closeQuestion);
     const left = useTimeLeft(live?.expiresAt);
-    const shown = useRef(true);
+    const mounted = useRef(true);
     useEffect(() => {
-        shown.current = true;
-        return () => { shown.current = false; };
+        mounted.current = true;
+        return () => { mounted.current = false; };
     }, []);
 
     // The backend stops waiting at its own deadline; close the card then too.
@@ -186,7 +186,7 @@ export function NeedsInputCard({ data, ownField = false, onDraft }: { data: unkn
                 setState({ status: 'pending' });
                 return;
             }
-            if (!data.sensitive && shown.current) onDraft?.(freeText);
+            if (!data.sensitive && mounted.current) onDraft?.(freeText);
             setState({ status: 'error', message: err instanceof Error ? err.message : t('question.sendFailed') });
         }
     };
