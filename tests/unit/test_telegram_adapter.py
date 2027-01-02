@@ -474,9 +474,7 @@ async def test_photo_ingest_is_included_in_session_input(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_document_ingest_failure_is_visible_in_session_input(
-    monkeypatch, tmp_path
-):
+async def test_unread_document_does_not_send_the_caption_to_chat(monkeypatch, tmp_path):
     adapter = TelegramAdapter(token="fake-token", allowed_users={12345})
     streamed_reply = AsyncMock()
     reply_text = AsyncMock(return_value=streamed_reply)
@@ -518,7 +516,9 @@ async def test_document_ingest_failure_is_visible_in_session_input(
     await adapter._handle_message(update, None)
 
     _assert_private_download(downloaded_file, tmp_path, ".pdf")
-    assert sent_inputs == ["Summarize this [file uploaded: notes.pdf - index failed]"]
+    assert not sent_inputs
+    reply_text.assert_awaited_once_with(telegram_module.DOCUMENT_NOT_READ_REPLY)
+    streamed_reply.edit_text.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -842,11 +842,13 @@ async def test_document_index_error_is_reported_and_download_removed(
         "gaia.messaging.telegram.get_or_create_session", lambda user_id: StubSession()
     )
 
-    await adapter._handle_message(
-        _document_update("document-4", "bad.pdf", download), None
-    )
+    update = _document_update("document-4", "bad.pdf", download)
+    await adapter._handle_message(update, None)
 
-    assert sent_inputs == ["[file uploaded: bad.pdf - index failed]"]
+    assert not sent_inputs
+    update.message.reply_text.assert_awaited_once_with(
+        telegram_module.DOCUMENT_NOT_READ_REPLY
+    )
     assert not written[0].exists()
 
 
@@ -1190,3 +1192,56 @@ async def test_an_upload_that_cannot_be_fetched_says_why(
 
     assert sent == [said]
     assert list(tmp_path.iterdir()) == [], "the temp file was left behind"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["unavailable", "session"])
+async def test_failed_document_gets_one_explanation_without_a_chat(
+    monkeypatch, tmp_path, failure
+):
+    api, sent = _bot_api(FOUND)
+    adapter = TelegramAdapter(token="1:x", allowed_users={1})
+    monkeypatch.setattr(telegram_module.tempfile, "gettempdir", lambda: str(tmp_path))
+    attempts = []
+    indexed = []
+    prompts = []
+
+    class Session:
+        rag_enabled = True
+
+        def add_document(self, path):
+            indexed.append(Path(path).read_bytes())
+            return False
+
+        def send_stream(self, text):
+            prompts.append(text)
+            return iter([SimpleNamespace(text="answer without the file")])
+
+    def session(user_id):
+        attempts.append(user_id)
+        if failure == "session":
+            raise RuntimeError("local setup failed")
+        return Session()
+
+    monkeypatch.setattr(telegram_module, "get_or_create_session", session)
+    message = {
+        "message_id": 5,
+        "from": {"id": 1},
+        "chat": {"id": 1, "type": "private"},
+        "caption": "Summarize this",
+        "document": {"file_id": "f", "file_name": "report.pdf"},
+    }
+    try:
+        update = TelegramUpdate(api, {"update_id": 1, "message": message})
+        await adapter._handle_message(update, None)
+    finally:
+        await api.aclose()
+
+    assert attempts == [1]
+    assert indexed == ([b"gone"] if failure == "unavailable" else [])
+    assert not prompts
+    assert sent == [
+        "I couldn't read that file, so I didn't answer. "
+        "Send the file again with your question, or paste the relevant text."
+    ]
+    assert list(tmp_path.iterdir()) == []

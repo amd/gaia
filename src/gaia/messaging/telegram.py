@@ -153,6 +153,13 @@ FINAL_CONTENT_WARNING = (
 )
 
 
+#: The temporary file is gone, so resending only the caption cannot help.
+DOCUMENT_NOT_READ_REPLY = (
+    "I couldn't read that file, so I didn't answer. "
+    "Send the file again with your question, or paste the relevant text."
+)
+
+
 #: Posted instead of an answer when an upload could not be fetched.
 FILE_TOO_BIG_REPLY = (
     "That file is too big for me to download: Telegram limits bots to 20 MB. "
@@ -474,10 +481,10 @@ class TelegramAdapter:
                 indexed = False
             finally:
                 _remove_download(tmp_path)
-            if indexed:
-                media_note = f"[file indexed: {file_name}]"
-            else:
-                media_note = f"[file uploaded: {file_name} - index failed]"
+            if not indexed:
+                await update.message.reply_text(DOCUMENT_NOT_READ_REPLY)
+                return
+            media_note = f"[file indexed: {file_name}]"
         elif any(
             getattr(update.message, media_type, None)
             for media_type in (

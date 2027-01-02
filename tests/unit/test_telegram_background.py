@@ -51,7 +51,20 @@ def test_background_test_mode_does_not_start_threads(mock_home, monkeypatch):
     assert adapter.api is None
 
 
-def test_cli_reports_a_rejected_token_without_traceback(monkeypatch, capsys):
+@pytest.fixture
+def cli_output(capsys, monkeypatch):
+    """Keep the process-wide console usable after pytest closes this capture."""
+    from gaia.logger import configure
+
+    # If this is the first CLI call, create the handler outside the capture.
+    # Otherwise monkeypatch would restore the same short-lived stream.
+    with capsys.disabled():
+        handler = configure().console_handler
+    monkeypatch.setattr(handler, "stream", sys.stderr)
+    return capsys
+
+
+def test_cli_reports_a_rejected_token_without_traceback(monkeypatch, cli_output):
     """A bad token reaches the user as the adapter's remedy, not a traceback."""
     calls = []
 
@@ -72,17 +85,12 @@ def test_cli_reports_a_rejected_token_without_traceback(monkeypatch, capsys):
         ["gaia", "telegram", "start", "--token", "1:bad", "--allowed-users", "1"],
     )
     from gaia import cli
-    from gaia.logger import configure
-
-    # An earlier test's cli.main() may have bound the shared console handler
-    # to a capture stream that is now closed.
-    monkeypatch.setattr(configure().console_handler, "stream", sys.stderr)
 
     with pytest.raises(SystemExit) as exc_info:
         cli.main()
 
     assert exc_info.value.code == 1
-    err = capsys.readouterr().err
+    err = cli_output.readouterr().err
     assert "getMe failed (error 401)" in err
     assert "@BotFather" in err
     assert "Traceback" not in err
@@ -118,7 +126,7 @@ def unrelated_process():
 
 
 def test_stop_does_not_signal_a_reused_pid(
-    mock_home, monkeypatch, capsys, unrelated_process
+    mock_home, monkeypatch, cli_output, unrelated_process
 ):
     pid_path = mock_home / ".gaia" / "telegram.pid"
     pid_path.parent.mkdir(parents=True)
@@ -128,10 +136,10 @@ def test_stop_does_not_signal_a_reused_pid(
 
     assert unrelated_process.poll() is None, "stop signalled an unrelated process"
     assert not pid_path.exists()
-    assert "not a Telegram adapter" in capsys.readouterr().out
+    assert "not a Telegram adapter" in cli_output.readouterr().out
 
 
-def test_stop_signals_the_adapter(mock_home, monkeypatch, capsys):
+def test_stop_signals_the_adapter(mock_home, monkeypatch, cli_output):
     # The trailing argv makes the cmdline look like `gaia telegram start`.
     adapter = subprocess.Popen(
         [sys.executable, "-c", "import time; time.sleep(60)", "telegram", "start"]
@@ -144,13 +152,13 @@ def test_stop_signals_the_adapter(mock_home, monkeypatch, capsys):
         _run_cli(monkeypatch, "stop")
 
         assert adapter.wait(timeout=10) is not None
-        assert "Sent SIGTERM" in capsys.readouterr().out
+        assert "Sent SIGTERM" in cli_output.readouterr().out
     finally:
         adapter.kill()
         adapter.wait(timeout=10)
 
 
-def test_force_stop_kills_the_adapter(mock_home, monkeypatch, capsys):
+def test_force_stop_kills_the_adapter(mock_home, monkeypatch, cli_output):
     """--force must take the hard-stop path rather than repeating SIGTERM."""
     adapter = subprocess.Popen(
         [sys.executable, "-c", "import time; time.sleep(60)", "telegram", "start"]
@@ -164,7 +172,7 @@ def test_force_stop_kills_the_adapter(mock_home, monkeypatch, capsys):
 
         assert adapter.wait(timeout=10) is not None
         assert not pid_path.exists()
-        assert "Force-stopped" in capsys.readouterr().out
+        assert "Force-stopped" in cli_output.readouterr().out
     finally:
         if adapter.poll() is None:
             adapter.kill()
@@ -172,7 +180,7 @@ def test_force_stop_kills_the_adapter(mock_home, monkeypatch, capsys):
 
 
 def test_status_reports_a_reused_pid_as_not_running(
-    mock_home, monkeypatch, capsys, unrelated_process
+    mock_home, monkeypatch, cli_output, unrelated_process
 ):
     pid_path = mock_home / ".gaia" / "telegram.pid"
     pid_path.parent.mkdir(parents=True)
@@ -181,7 +189,7 @@ def test_status_reports_a_reused_pid_as_not_running(
     # A port nothing listens on, so the health probe fails fast.
     _run_cli(monkeypatch, "status", "--health-port", "1")
 
-    assert "not running" in capsys.readouterr().out
+    assert "not running" in cli_output.readouterr().out
 
 
 def test_background_polling_exit_removes_pid(mock_home, monkeypatch):
@@ -218,7 +226,7 @@ def test_background_polling_exit_removes_pid(mock_home, monkeypatch):
     ],
 )
 def test_stop_does_not_signal_a_lookalike_cmdline(
-    mock_home, monkeypatch, capsys, argv_suffix
+    mock_home, monkeypatch, cli_output, argv_suffix
 ):
     """A cmdline that merely contains both words is not the adapter."""
     proc = subprocess.Popen(
@@ -232,7 +240,7 @@ def test_stop_does_not_signal_a_lookalike_cmdline(
         _run_cli(monkeypatch, "stop")
 
         assert proc.poll() is None, "stop signalled a non-adapter process"
-        assert "not a Telegram adapter" in capsys.readouterr().out
+        assert "not a Telegram adapter" in cli_output.readouterr().out
     finally:
         proc.kill()
         proc.wait(timeout=10)
@@ -242,7 +250,7 @@ def test_stop_does_not_signal_a_lookalike_cmdline(
     "contents", [pytest.param("", id="empty"), pytest.param("garbage", id="garbage")]
 )
 def test_status_reports_an_unreadable_pid_file(
-    mock_home, monkeypatch, capsys, contents
+    mock_home, monkeypatch, cli_output, contents
 ):
     """A crash mid-write leaves a file `status` must report, not crash on."""
     pid_path = mock_home / ".gaia" / "telegram.pid"
@@ -251,10 +259,10 @@ def test_status_reports_an_unreadable_pid_file(
 
     _run_cli(monkeypatch, "status", "--health-port", "1")
 
-    assert "unreadable PID file" in capsys.readouterr().out
+    assert "unreadable PID file" in cli_output.readouterr().out
 
 
-def test_stop_removes_an_unreadable_pid_file(mock_home, monkeypatch, capsys):
+def test_stop_removes_an_unreadable_pid_file(mock_home, monkeypatch, cli_output):
     pid_path = mock_home / ".gaia" / "telegram.pid"
     pid_path.parent.mkdir(parents=True, exist_ok=True)
     pid_path.write_text("", encoding="utf-8")
@@ -262,11 +270,11 @@ def test_stop_removes_an_unreadable_pid_file(mock_home, monkeypatch, capsys):
     _run_cli(monkeypatch, "stop")
 
     assert not pid_path.exists()
-    assert "Unreadable PID file" in capsys.readouterr().out
+    assert "Unreadable PID file" in cli_output.readouterr().out
 
 
 def test_stop_and_status_read_the_pid_file_under_gaia_home(
-    tmp_path, monkeypatch, capsys
+    tmp_path, monkeypatch, cli_output
 ):
     """A custom GAIA_HOME must not hide the adapter from `stop` and `status`."""
     import sys
@@ -284,7 +292,7 @@ def test_stop_and_status_read_the_pid_file_under_gaia_home(
             cli.main()
         except SystemExit:
             pass
-    out = capsys.readouterr().out
+    out = cli_output.readouterr().out
     assert str(tmp_path / "other") not in out
 
     (home / "telegram.pid").write_text("not-a-pid", encoding="utf-8")
@@ -293,4 +301,4 @@ def test_stop_and_status_read_the_pid_file_under_gaia_home(
         cli.main()
     except SystemExit:
         pass
-    assert f"Unreadable PID file {home / 'telegram.pid'}" in capsys.readouterr().out
+    assert f"Unreadable PID file {home / 'telegram.pid'}" in cli_output.readouterr().out

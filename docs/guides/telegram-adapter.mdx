@@ -117,6 +117,8 @@ The adapter deletes `~/.gaia/telegram.pid` when it exits. `stop` signals the rec
 
 ## How It Works
 
+If GAIA cannot read an uploaded document, the bot tells you and leaves the question unanswered. It deletes the temporary copy. Send the file again with your question, or paste the relevant text.
+
 - **Long polling** — the adapter asks Telegram for new messages over HTTPS, so it needs no public URL or open port. Only new messages are fetched: edits to a message already sent are not answered, and commands other than `/start` are ignored. Only one process can poll a bot at a time; a second one stops with an error naming the conflict.
 - **Token stays out of logs** — the bot token is replaced with `REDACTED` in every logged URL and error message.
 - **Allowlist first** — every update, including `/start`, is checked against `--allowed-users` before a session is created or any model is called.
