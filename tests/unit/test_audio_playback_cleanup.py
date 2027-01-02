@@ -83,6 +83,53 @@ def test_stalled_device_times_out_instead_of_hanging():
         assert closed.wait(2)
 
 
+@pytest.mark.parametrize("text", ["One sentence.", "Final words"])
+def test_interrupt_during_preprocessing_prevents_the_request(text):
+    interrupt = threading.Event()
+    chunks = queue.Queue()
+    chunks.put(text)
+    chunks.put("__END__")
+    tts = KokoroTTS(client=MagicMock())
+    tts.client.synthesize.return_value = (
+        np.ones(24, dtype=np.float32),
+        TTS_SAMPLE_RATE,
+    )
+
+    def preprocess(words):
+        interrupt.set()
+        return words
+
+    tts.preprocess_text = preprocess
+    with patch("gaia.audio.kokoro_tts.sd") as sd:
+        tts.generate_speech_streaming(chunks, interrupt_event=interrupt)
+    tts.client.synthesize.assert_not_called()
+    sd.OutputStream.return_value.write.assert_not_called()
+
+
+def test_timed_out_speaker_does_not_resume_the_rest_of_a_chunk():
+    tts = KokoroTTS(client=MagicMock())
+    tts.PLAYBACK_TIMEOUT_SLACK = 0.1
+    samples = np.ones(TTS_SAMPLE_RATE // 10 + 7, dtype=np.float32)
+    tts.client.synthesize.return_value = (samples, TTS_SAMPLE_RATE)
+    chunks = queue.Queue()
+    chunks.put("Hello.")
+    chunks.put("__END__")
+    release = threading.Event()
+    closed = threading.Event()
+    with patch("gaia.audio.kokoro_tts.sd") as sd:
+        stream = sd.OutputStream.return_value
+        stream.write.side_effect = lambda _audio: release.wait(5)
+        stream.close.side_effect = closed.set
+        try:
+            with pytest.raises(TimeoutError, match="microphone remains paused"):
+                tts.generate_speech_streaming(chunks)
+        finally:
+            release.set()
+            assert closed.wait(5)
+        stream.write.assert_called_once()
+        np.testing.assert_array_equal(stream.write.call_args.args[0], samples[:-7])
+
+
 @pytest.mark.parametrize("stop_after", [1, 2, None])
 def test_long_audio_stops_between_blocks_without_losing_the_tail(stop_after):
     interrupt = threading.Event()
@@ -214,6 +261,44 @@ def test_interrupt_mid_stream_stops_synthesis_and_closes_the_stream():
     stream.stop.assert_called_once()
     stream.close.assert_called_once()
     assert status == [False]
+
+
+def test_interrupt_cuts_the_playing_chunk_and_skips_the_rest():
+    client = MagicMock()
+    interrupt = threading.Event()
+
+    second_request = threading.Event()
+
+    def synthesize(_text, voice):
+        if client.synthesize.call_count > 1:
+            second_request.set()
+            assert interrupt.wait(5)
+        return np.ones(TTS_SAMPLE_RATE * 5, dtype=np.float32), TTS_SAMPLE_RATE
+
+    client.synthesize.side_effect = synthesize
+    tts = KokoroTTS(client=client)
+    tts.chunk_size = 2
+    text_queue = queue.Queue()
+    text_queue.put("One two. Three four. Five six. Seven eight.")
+    text_queue.put("__END__")
+
+    # Interrupt while the second request is in flight. If playback wins the
+    # race, the earlier check would correctly skip that request altogether.
+    def write(_audio):
+        assert second_request.wait(5)
+        interrupt.set()
+
+    stream = MagicMock()
+    stream.write.side_effect = write
+
+    with patch("gaia.audio.kokoro_tts.sd") as sd:
+        sd.OutputStream.return_value = stream
+        tts.generate_speech_streaming(text_queue, interrupt_event=interrupt)
+
+    assert sum(len(c.args[0]) for c in stream.write.call_args_list) <= (
+        TTS_SAMPLE_RATE // 10
+    )
+    assert client.synthesize.call_count == 2
 
 
 def test_speaker_open_failure_drains_the_producer_and_reports_not_speaking(capsys):
