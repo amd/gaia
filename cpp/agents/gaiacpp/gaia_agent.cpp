@@ -1168,7 +1168,16 @@ std::optional<json> emailDraftRefusal(const json& args, const std::string& reque
             if (std::regex_match(word, boundary)) break;
             if (word.find('_') != std::string::npos || std::regex_match(word, message) ||
                 itemWord(word) == "copy") return false;
-            if (word == "for") break;  // "the file for me" still leaves the file unnamed.
+            if (word == "for") {
+                // "For me" or "for any reason" describes the request. Only a
+                // concrete purpose like "for the audit" can identify an unnamed file.
+                if (named || ++w == end || w->str() != "the") break;
+                auto purpose = w;
+                static const std::regex time(R"(moment|time|present|foreseeable|next|last|rest|duration|day|week|month|year)");
+                if (++purpose == end || std::regex_match(purpose->str(), time)) break;
+                continue;
+            }
+            if (word == "the" || word == "a" || word == "an") continue;
             if (!std::regex_match(word, generic)) named = true;
         }
         return named;
@@ -1269,10 +1278,19 @@ std::optional<json> emailDraftRefusal(const json& args, const std::string& reque
                     if (namedItem(outgoing)) {
                         // "The document" can refer to the very contract being sent.
                         // A summary, however, is distinct from its original or attachment.
-                        static const std::regex summary(R"(^summar(?:y|ies)(?:\s+to\s+)" + people + ")?$");
                         static const std::regex sourceFile(R"((?:original|attached)\s+(?:document|file)s?)");
-                        const bool summaryOnly = outgoing.complete && std::regex_match(outgoing.name, summary) &&
-                                                 std::regex_match(withheld.subject, sourceFile);
+                        bool summaryOnly = false;
+                        if (!specific && outgoing.complete && std::regex_match(withheld.subject, sourceFile)) {
+                            // A summary may have a topic before or after it. Strip trailing
+                            // recipients so "and Bob" cannot be mistaken for another item.
+                            static const std::regex recipients(R"(\s+to\s+)" + people + "$");
+                            static const std::regex summary(
+                                R"(^(?:[\w-]+\s+){0,2}summar(?:y|ies)(?:\s+of\s+(?:the\s+)?[\w-]+(?:\s+[\w-]+)?)?$)");
+                            static const std::regex extra(
+                                R"(\b(?:no|not|and|or|with|without|plus|for|including|containing|excluding|also|attach\w*)\b)");
+                            const auto item = std::regex_replace(outgoing.name, recipients, "");
+                            summaryOnly = std::regex_match(item, summary) && !std::regex_search(item, extra);
+                        }
                         if ((specific || summaryOnly) && differentItem(withheld.subject, compareSubject)) continue;
                     } else if (specific && excludeCopy && !sending) {
                         // "Summarize the notes and email them" names the item
