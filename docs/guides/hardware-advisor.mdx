@@ -87,7 +87,7 @@ The agent uses three tools:
   ```
 
 - **Extras required:** `[api]` — the script itself imports only `gaia` and its Lemonade client, but `gaia daemon`, which starts the model server, needs FastAPI and Uvicorn from `[api]`.
-- **Model server:** nothing to start. If Lemonade isn't installed yet, run `gaia init --profile minimal`. A plain `gaia init` also installs the flagship agent, which this example doesn't use and a clone can't download.
+- **Model server:** nothing to start. If Lemonade isn't installed yet, run `gaia init --profile minimal --skip-webui-build`. A plain `gaia init` also installs the flagship agent, which a clone can't download, and builds the Agent UI. This example uses neither.
 
 <Tip>
 Hardware detection reads from the model server, but you don't start that yourself — `gaia daemon` resolves, starts and supervises it.
@@ -108,7 +108,7 @@ If no daemon is running, start it: `gaia daemon start`
 
 If the daemon is up but the model server isn't, the reason is in the daemon log: `gaia daemon logs --lines 100`
 
-The usual cause is that Lemonade isn't installed at all. `gaia init --profile minimal` installs the server and pulls the model.
+The usual cause is that Lemonade isn't installed at all. `gaia init --profile minimal --skip-webui-build` installs the server and pulls the model.
 </Accordion>
 
 <Accordion title="GPU not detected">

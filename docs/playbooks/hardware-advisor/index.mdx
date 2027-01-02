@@ -96,7 +96,7 @@ Get a working agent running to understand the basic flow.
         cd my-hardware-advisor
         uv venv .venv
         source .venv/bin/activate  # On Windows: .\.venv\Scripts\Activate.ps1
-        uv pip install amd-gaia
+        uv pip install "amd-gaia[api]"
         ```
 
         <Info>
@@ -112,7 +112,7 @@ Get a working agent running to understand the basic flow.
         cd gaia
         uv venv .venv
         source .venv/bin/activate  # On Windows: .\.venv\Scripts\Activate.ps1
-        uv pip install -e ".[dev]"
+        uv pip install -e ".[dev,api]"
         ```
 
         <Info>
@@ -124,7 +124,7 @@ Get a working agent running to understand the basic flow.
 
   <Step title="Install the model backend">
     ```bash
-    gaia init --profile minimal
+    gaia init --profile minimal --skip-webui-build
     ```
 
     <Info>
