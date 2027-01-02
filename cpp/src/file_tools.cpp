@@ -24,8 +24,11 @@
 #include <fstream>
 #include <initializer_list>
 #include <iterator>
+#include <locale>
 #include <map>
 #include <mutex>
+#include <optional>
+#include <regex>
 #include <set>
 #include <sstream>
 #include <string>
@@ -948,56 +951,172 @@ std::string encodingChangeReason(const std::string& path, const std::string& cur
            "for example Python's open(path, encoding='cp1252').";
 }
 
+namespace {
+
+// Keep the grouping rules in sync with _decimal_style in file_tools.py.
+struct TableNumbers {
+    size_t commas = 0, points = 0, thousands = 0;
+    bool strongComma = false, zeroLed = false, ambiguousDot = false;
+
+    bool mixed() const { return commas && (points || (thousands && !strongComma)); }
+    bool decimalComma() const {
+        // A weight like 0,750 lets 1,250 stand for 1.25 in a mixed column.
+        return commas && (!mixed() || commas > points + (zeroLed ? 0 : thousands));
+    }
+
+    struct Cell {
+        std::string text;
+        bool ambiguous = false;
+
+        std::optional<double> read(bool comma) {
+            if (text.empty()) return std::nullopt;
+            if (ambiguous) {
+                const auto mark = text.find_first_of(",.");
+                if (text[mark] == (comma ? ',' : '.')) text[mark] = '.';
+                else text.erase(mark, 1);
+            }
+            std::istringstream in(text);
+            in.imbue(std::locale::classic());
+            double value = 0;
+            if (!(in >> value) || !in.eof() || !std::isfinite(value)) return std::nullopt;
+            return value;
+        }
+    };
+
+    Cell inspect(std::string digits) {
+        // Keep the grammar bounded even for a file-sized free-text cell.
+        if (digits.empty() || digits.size() > 256) return {};
+        static const std::regex spaces("\xc2\xa0|\xe2\x80\xaf|\t");
+        if (digits.find_first_of("\t\xc2\xe2") != std::string::npos) {
+            digits = detail::trimAllSpace(std::regex_replace(digits, spaces, " "));
+        }
+        auto stripCurrency = [&] {
+            for (const std::string_view mark : {"$", "\xc2\xa3", "\xe2\x82\xac"}) {
+                if (detail::startsWith(digits, mark)) digits.erase(0, mark.size());
+                if (detail::endsWith(digits, mark)) digits.resize(digits.size() - mark.size());
+            }
+            digits = detail::trimAllSpace(digits);
+        };
+        const bool percent = !digits.empty() && digits.back() == '%';
+        if (percent) digits.pop_back();
+        stripCurrency();
+        const bool accounting = digits.size() >= 2 && digits.front() == '(' && digits.back() == ')';
+        if (accounting) {
+            digits = detail::trimAllSpace(digits.substr(1, digits.size() - 2));
+            if (!percent && !digits.empty() && digits.back() == '%') digits.pop_back();
+        }
+        const bool negative = accounting || detail::startsWith(digits, "-");
+        if (!digits.empty() && (digits.front() == '+' || digits.front() == '-')) {
+            digits = detail::trimAllSpace(digits.substr(1));
+        }
+        stripCurrency();
+        if (digits.empty() || digits.find_first_not_of("0123456789., eE+-") != std::string::npos ||
+            digits.front() == '+' || digits.front() == '-') return {};
+
+        // Four octets can be an address even in a column that uses decimal commas.
+        static const std::regex address(R"((?:(?:[01]?\d?\d|2[0-4]\d|25[0-5])\.){3}(?:[01]?\d?\d|2[0-4]\d|25[0-5]))");
+        if (std::regex_match(digits, address)) return {};
+        static const std::regex comma(
+            R"(\d{1,3}(?:[. ]\d{3})+,\d+|\d{1,3}(?:\.\d{3}){2,}|)"
+            R"(0+,\d+|\d*,\d{1,2}|\d*,\d{4,}|\d{4,},\d+)");
+        static const std::regex weak(R"([1-9]\d{0,2},(?:\d{1,2}|\d{4,}))");
+        static const std::regex zero(R"(0+,\d{3})");
+        static const std::regex point(
+            R"(\d{1,3}(?:,\d{3})+\.\d*|\d{1,3}(?:,\d{3}){2,}|\d{1,2}(?:,\d{2})+,\d{3}(?:\.\d*)?|)"
+            R"(0+\.\d+|\d*\.\d{1,2}|\d*\.\d{4,}|\d{4,}\.\d+)");
+        static const std::regex either(R"(\d{1,3},\d{3}|[1-9]\d{0,2}\.\d{3})");
+        static const std::regex spaced(R"(\d{1,3}(?: \d{3})+(?:\.\d*)?)");
+        bool ambiguous = false;
+        if (std::regex_match(digits, comma)) {
+            ++commas;
+            strongComma = strongComma || !std::regex_match(digits, weak);
+            zeroLed = zeroLed || std::regex_match(digits, zero);
+            digits.erase(std::remove(digits.begin(), digits.end(), '.'), digits.end());
+            std::replace(digits.begin(), digits.end(), ',', '.');
+        } else if (std::regex_match(digits, point)) {
+            ++points;
+            digits.erase(std::remove(digits.begin(), digits.end(), ','), digits.end());
+        } else if (std::regex_match(digits, either)) {
+            ambiguous = true;
+            if (digits.find(',') != std::string::npos) ++thousands;
+            else ambiguousDot = true;
+        } else if (digits.find(' ') != std::string::npos && !std::regex_match(digits, spaced)) {
+            return {};
+        }
+        digits.erase(std::remove(digits.begin(), digits.end(), ' '), digits.end());
+        if (negative) digits.insert(digits.begin(), '-');
+        return {std::move(digits), ambiguous};
+    }
+};
+
+struct TableDates {
+    bool dayFirst = false, monthFirst = false;
+    struct Cell {
+        std::string dmy, mdy;
+        bool shaped = false;
+    };
+
+    Cell inspect(const std::string& s) {
+        if (s.size() < 6 || s.size() > 48) return {};
+        static const std::regex date(
+            R"((\d{1,2}|\d{4})([./-])(\d{1,2})\2(\d{1,2}|\d{4}))"
+            R"((?:[ T](\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?)"
+            R"((?: ?([aApP][mM])|Z|[+-](\d{2}):?(\d{2}))?)?)");
+        std::smatch m;
+        if (!std::regex_match(s, m, date)) return {};
+        const bool iso = m[1].length() == 4;
+        if (iso ? m[4].length() > 2 : m[4].length() < 2) return {};
+        // An invalid timestamp must not set the date order for the whole column.
+        if (m[5].matched) {
+            const int hour = std::stoi(m[5].str());
+            const bool validHour = m[8].matched ? hour >= 1 && hour <= 12 : hour < 24;
+            if (!validHour || std::stoi(m[6].str()) >= 60 || (m[7].matched && std::stoi(m[7].str()) >= 60) ||
+                (m[9].matched && (std::stoi(m[9].str()) >= 24 || std::stoi(m[10].str()) >= 60))) {
+                return {"", "", true};
+            }
+        }
+        int y = std::stoi(m[iso ? 1 : 4].str());
+        if (!iso && m[4].length() == 2) y += y < 69 ? 2000 : 1900;
+        const int a = std::stoi(m[1].str()), b = std::stoi(m[3].str());
+        auto month = [y](int mo, int day) -> std::string {
+            static constexpr int days[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+            const bool leap = mo == 2 && y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+            if (!y || mo < 1 || mo > 12 || day < 1 || day > days[mo - 1] + leap) return "";
+            char buf[16];
+            std::snprintf(buf, sizeof(buf), "%04d-%02d", y, mo);
+            return buf;
+        };
+        if (iso) {
+            const auto key = month(b, std::stoi(m[4].str()));
+            return {key, key, true};
+        }
+        Cell cell{month(b, a), month(a, b), true};
+        // Impossible dates cannot change the interpretation of other rows.
+        if (!cell.mdy.empty() && b > 12) monthFirst = true;
+        if (!cell.dmy.empty() && (a > 12 || m[2].str() == ".")) dayFirst = true;
+        return cell;
+    }
+
+    const std::string& key(const Cell& cell) const {
+        if ((!monthFirst && dayFirst && !cell.dmy.empty()) || cell.mdy.empty()) return cell.dmy;
+        return cell.mdy;
+    }
+};
+
+}  // namespace
+
 /// Totals a small model otherwise adds up wrongly: each numeric column, split by each
 /// short label column and by month.
 static std::string tableSummary(const std::vector<std::string>& names,
                                 const std::vector<std::vector<std::string>>& data) {
     if (data.size() < 2 || names.size() < 2 || names.size() > 12) return "";
-    auto number = [](const std::string& raw, double& value) {
-        std::string v;
-        bool negative = false;
-        std::string cell = gaia::detail::trimAllSpace(raw);
-        // 1200,50 is a decimal comma; a thousands comma is followed by three digits.
-        const size_t lastComma = cell.rfind(','), lastDot = cell.rfind('.');
-        if (lastComma != std::string::npos && lastDot != std::string::npos && lastDot < lastComma) {
-            cell.erase(std::remove(cell.begin(), cell.end(), '.'), cell.end());
-        }
-        const size_t comma = cell.find(',');
-        if (comma != std::string::npos && cell.find(',', comma + 1) == std::string::npos &&
-            cell.find('.') == std::string::npos && cell.size() - comma - 1 <= 2 && comma + 1 < cell.size()) {
-            cell[comma] = '.';
-        }
-        for (char c : cell) {
-            if (c == '(') negative = true;
-            else if (c != ')' && c != ',' && c != '$' && c != '%' && c != ' ') v.push_back(c);
-        }
-        if (v.empty()) return false;
-        char* end = nullptr;
-        value = std::strtod(v.c_str(), &end);
-        if (end != v.c_str() + v.size() || !std::isfinite(value)) return false;
-        if (negative) value = -value;
-        return true;
-    };
-    auto month = [](const std::string& raw) -> std::string {
-        const std::string v = gaia::detail::trimAllSpace(raw);
-        auto digits = [&v](size_t from, size_t count) {
-            for (size_t i = from; i < from + count; ++i) {
-                if (i >= v.size() || !std::isdigit(static_cast<unsigned char>(v[i]))) return false;
-            }
-            return true;
-        };
-        if (v.size() < 10 || !digits(0, 4) || (v[4] != '-' && v[4] != '/') || !digits(5, 2) || v[7] != v[4] ||
-            !digits(8, 2)) {
-            return "";
-        }
-        return v.substr(0, 4) + "-" + v.substr(5, 2);
-    };
-
     enum class Kind { Other, Number, Label, Month };
     struct Column {
         Kind kind{};  // Other
         bool whole = true;
-        size_t notNumbers = 0;
+        size_t notNumbers = 0, invalidDates = 0;
+        std::string decimalNote;
+        std::vector<std::optional<double>> values;
         std::vector<std::string> keys;         // per row; empty when the cell is
         std::map<std::string, std::string> shown;  // key -> first spelling seen
     };
@@ -1006,35 +1125,58 @@ static std::string tableSummary(const std::vector<std::string>& names,
         size_t filled = 0, numeric = 0, dated = 0;
         bool shortText = true;
         Column& col = cols[c];
+        TableNumbers numbers;
+        TableDates dates;
+        std::vector<TableNumbers::Cell> amounts;
+        std::vector<TableDates::Cell> calendar;
         for (const auto& row : data) {
             const std::string cell = c < row.size() ? gaia::detail::trimAllSpace(row[c]) : "";
-            std::string key = gaia::detail::lowerAscii(cell);
+            amounts.push_back(numbers.inspect(cell));
+            calendar.push_back(dates.inspect(cell));
             if (!cell.empty()) {
                 ++filled;
-                double v = 0;
-                if (number(cell, v)) {
-                    ++numeric;
-                    if (v != std::floor(v)) col.whole = false;
-                }
-                const std::string m = month(cell);
-                if (!m.empty()) {
-                    ++dated;
-                    key = m;
-                }
+                if (calendar.back().shaped) ++dated;
                 if (cell.size() > 30) shortText = false;
-                col.shown.emplace(key, m.empty() ? cell : m);
             }
-            col.keys.push_back(key);
+            col.keys.push_back(cell);
+        }
+        if (!filled) continue;
+        const bool comma = numbers.decimalComma();
+        for (size_t r = 0; r < data.size(); ++r) {
+            auto& key = col.keys[r];
+            col.values.push_back(amounts[r].read(comma));
+            if (const auto v = col.values.back()) {
+                ++numeric;
+                if (*v != std::floor(*v)) col.whole = false;
+            }
+            if (key.empty()) continue;
+            if (dated == filled) {
+                key = dates.key(calendar[r]);
+                if (key.empty()) ++col.invalidDates;
+                else col.shown.emplace(key, key);
+            } else {
+                const auto folded = gaia::detail::lowerAscii(key);
+                col.shown.emplace(folded, key);
+                key = folded;
+            }
         }
         const std::string name = gaia::detail::lowerAscii(gaia::detail::trimAllSpace(names[c]));
         const bool identifier = name == "id" || name == "year" || name == "zip" ||
-                                (name.size() > 2 && (name.compare(name.size() - 2, 2, "id") == 0));
-        if (!filled) continue;
-        if (dated == filled) col.kind = Kind::Month;
+                                (detail::endsWith(name, "id") && !detail::endsWith(name, "paid"));
+        if (dated == filled && !col.shown.empty()) col.kind = Kind::Month;
         else if (numeric * 5 >= filled * 4 && !identifier) {
             col.kind = Kind::Number;
             col.notNumbers = filled - numeric;
-        } else if (numeric == 0 && shortText && col.shown.size() <= 12) col.kind = Kind::Label;
+            if (numbers.mixed()) {
+                col.decimalNote = comma ? ". Mixed formats. Check ambiguous amounts read with a decimal comma"
+                                        : ". Mixed formats. Check ambiguous amounts read with a decimal point";
+            } else if (comma) col.decimalNote = " (decimal comma)";
+            else if (numbers.ambiguousDot && !numbers.points) {
+                col.decimalNote = ". The format is ambiguous. Check that the dot is a decimal point";
+            }
+        } else if (numeric == 0 && shortText && !col.shown.empty() && col.shown.size() <= 12) {
+            col.kind = Kind::Label;
+        }
     }
 
     auto shown = [](double v, bool whole) {
@@ -1056,9 +1198,9 @@ static std::string tableSummary(const std::vector<std::string>& names,
     for (size_t n : numbers) {
         double total = 0, low = 0, high = 0;
         size_t count = 0;
-        for (const auto& row : data) {
-            double v = 0;
-            if (n >= row.size() || !number(row[n], v)) continue;
+        for (const auto& value : cols[n].values) {
+            if (!value) continue;
+            const double v = *value;
             low = count ? std::min(low, v) : v;
             high = count ? std::max(high, v) : v;
             total += v;
@@ -1069,6 +1211,7 @@ static std::string tableSummary(const std::vector<std::string>& names,
                            shown(count ? total / static_cast<double>(count) : 0, false) + ", lowest " +
                            shown(low, cols[n].whole) + ", highest " +
                            shown(high, cols[n].whole) + ")";
+        line += cols[n].decimalNote;
         if (cols[n].notNumbers) line += "; " + std::to_string(cols[n].notNumbers) + " cells are not numbers and are left out";
         add(line);
     }
@@ -1082,6 +1225,10 @@ static std::string tableSummary(const std::vector<std::string>& names,
         std::string line = "rows by " + gaia::detail::trimAllSpace(names[g]) + ":";
         for (const auto& [key, count] : counts) line += " " + group.shown.at(key) + " " + std::to_string(count) + ",";
         line.pop_back();
+        if (group.invalidDates) {
+            line += ". Left out " + std::to_string(group.invalidDates) +
+                    (group.invalidDates == 1 ? " invalid date." : " invalid dates.");
+        }
         add(line);
         for (size_t n : numbers) {
             std::map<std::string, double> sums;
@@ -1089,8 +1236,8 @@ static std::string tableSummary(const std::vector<std::string>& names,
             double total = 0;
             bool signedValues = false;
             for (size_t r = 0; r < data.size(); ++r) {
-                double v = 0;
-                if (group.keys[r].empty() || n >= data[r].size() || !number(data[r][n], v)) continue;
+                if (group.keys[r].empty() || !cols[n].values[r]) continue;
+                const double v = *cols[n].values[r];
                 sums[group.keys[r]] += v;
                 ++cells[group.keys[r]];
                 total += v;
