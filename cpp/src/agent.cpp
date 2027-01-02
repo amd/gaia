@@ -8163,8 +8163,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                         serverStopped = false;
                         llmError = e.what();
                         classifyLlmFailure(e);
-                    } else if (answerBeforeCheck.empty() && dynamic_cast<const StreamedProviderRefusal*>(&e)) {
-                        // No answer to keep: the provider refused the closing request itself.
+                    } else if (answerBeforeCheck.empty() && (dynamic_cast<const StreamedProviderRefusal*>(&e) ||
+                                                             dynamic_cast<const IncoherentReply*>(&e))) {
+                        // No answer to keep: the provider refused the closing request, or its reply was word salad.
                         serverStopped = false;
                         llmError = e.what();
                         classifyLlmFailure(e);

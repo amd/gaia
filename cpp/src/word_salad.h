@@ -32,10 +32,12 @@ public:
     bool add(const std::string& piece) {
         for (const char c : piece) {
             if (found_) break;
-            ticks_ = c == '`' ? ticks_ + 1 : 0;
+            // A code block's backticks come before any word on their line.
+            ticks_ = c == '`' && !lineHasWord_ ? ticks_ + 1 : 0;
             if (ticks_ == 3) inCode_ = !inCode_;
+            lineHasWord_ = c != '\n' && (lineHasWord_ || isLetter(c));
             if (inCode_) continue;
-            if (isLetter(c)) {
+            if (isLetter(c) || joinsWord(c)) {
                 word_ += c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
             } else if (c == ' ') {
                 endWord();
@@ -58,6 +60,14 @@ private:
         };
         if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || lead(c)) return true;
         return (static_cast<unsigned char>(c) & 0xC0) == 0x80 && !word_.empty() && lead(word_.back());
+    }
+
+    // The apostrophe or hyphen in "don't" and "well-known", or a byte of a curly apostrophe (U+2019).
+    bool joinsWord(char c) const {
+        if (word_.empty()) return false;
+        const char last = word_.back();
+        return c == '\'' || c == '-' || c == '\xE2' || (c == '\x80' && last == '\xE2') ||
+               (c == '\x99' && last == '\x80');
     }
 
     static bool isShort(const std::string& word) {
@@ -84,6 +94,7 @@ private:
     std::unordered_map<std::string, int> counts_;
     size_t short_ = 0;
     int ticks_ = 0;
+    bool lineHasWord_ = false;
     bool inCode_ = false;
     bool found_ = false;
 };

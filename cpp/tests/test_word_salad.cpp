@@ -113,6 +113,19 @@ TEST(WordSalad, AReplyThatStartsWellAndThenCollapsesIsStopped) {
     EXPECT_NE(stoppedAfter(start + kSalad), std::string::npos);
 }
 
+TEST(WordSalad, ABackticksMentionInASentenceDoesNotTurnTheCheckOff) {
+    EXPECT_NE(stoppedAfter("Wrap the code in ``` fences. " + kSalad), std::string::npos);
+}
+
+TEST(WordSalad, ApostrophesAndHyphensArePartOfTheWord) {
+    for (const std::string word : {"don't", "don\xE2\x80\x99t", "well-known"}) {
+        std::string salad = kSalad;
+        salad.insert(salad.find("rescue "), word + " ");
+        salad = salad.substr(0, stoppedAfter(kSalad)) + "instance ";
+        EXPECT_NE(stoppedAfter(salad), std::string::npos) << word;
+    }
+}
+
 TEST(WordSalad, AccentedWordsCountAsWords) {
     std::string reply;
     for (char a = 'a'; a <= 'z'; ++a) {
@@ -143,6 +156,9 @@ TEST(WordSalad, OrdinaryAnswersAreLeftAlone) {
         {"tab-separated values", wordsJoinedBy("\t")},
         {"a JSON array", "[\"" + wordsJoinedBy("\", \"") + "\"]"},
         {"words in a code block", "Here they are:\n\n```text\n" + kSalad + "\n```\nAnything else?"},
+        {"words in a code block in a list", "1. Here they are:\n\n   - ```text\n" + kSalad + "\n     ```\n"},
+        {"words between spaced dashes", wordsJoinedBy(" - ")},
+        {"words between em dashes", wordsJoinedBy("\xE2\x80\x94")},
         {"code",
          "for (const auto& row : rows) {\n    if (row.empty()) continue;\n    total += parse(row, separator);\n}\n"
          "return total > limit ? std::nullopt : std::make_optional(total);\n"},

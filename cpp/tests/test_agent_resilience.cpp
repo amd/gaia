@@ -4101,6 +4101,22 @@ TEST(AgentStreaming, AProviderRefusalOnTheClosingCallExplainsWhyTheTurnFailed) {
     }
 }
 
+TEST(AgentStreaming, AClosingAnswerOfUnrelatedWordsSaysWhyTheTurnFailed) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream(addCallSse());
+    mock.pushSseStream(sse({delta({{"content", wordSalad(300)}}, "stop")}));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.maxSteps = 1;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const json r = agent.processQuery("add 1 and 2");
+    EXPECT_EQ(mock.requestCount(), 2);
+    EXPECT_EQ(r["status"], "error") << r.dump();
+    EXPECT_NE(r["result"].get<std::string>().find("lost coherence"), std::string::npos) << r.dump();
+}
+
 TEST(AgentStreaming, ARefusedClosingCallIsNotLoggedAsMalformedCalls) {
     json half = json::object();
     half["tool_calls"] = json::array({{{"index", 0}, {"id", "c2"}, {"type", "function"},
