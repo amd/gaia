@@ -456,14 +456,15 @@ def _parse_date_value(value: str):
 
 #: "10.02.2026", "3/2/26": the day or the month comes first.
 _NUMERIC_DATE_RE = re.compile(
-    r"(?P<a>\d{1,2})(?P<sep>[./-])(?P<b>\d{1,2})(?P=sep)(?:\d{4}|\d{2})(?!\d)"
+    r"(?P<a>[0-2]?\d|3[01])(?P<sep>[./-])(?P<b>[0-2]?\d|3[01])(?P=sep)"
+    r"(?:\d{4}|\d{2})(?!\d)"
 )
 
 
 def _is_day_first(values) -> bool:
     """Whether a column writes 10 February as "10.02.2026".
 
-    A part above 12 can only be the day. Without one, dotted dates are day-first
+    A part from 13 to 31 can only be the day. Without one, dotted dates are day-first
     and the others month-first.
     """
     dotted = day_first = month_first = False
@@ -2736,6 +2737,9 @@ _POINT_DECIMAL_RE = re.compile(
     r"|\d{1,3}(?:,\d{3}){2,}"
     r"|0+\.\d+|\d*\.\d{1,2}|\d*\.\d{4,}|\d{4,}\.\d+"
 )
+#: "12,5" is a decimal comma, or a slip in a column of "45,000" thousands.
+_WEAK_COMMA_DECIMAL_RE = re.compile(r"[1-9]\d{0,2},(?:\d{1,2}|\d{4,})")
+_COMMA_THOUSANDS_RE = re.compile(r"[1-9]\d{0,2},\d{3}")
 #: "1.234" is 1.234 with a decimal point and 1234 with a decimal comma.
 _EITHER_DECIMAL_RE = re.compile(r"[1-9]\d{0,2}\.\d{3}")
 _COMMA_NUMBER_RE = re.compile(r"(?:\d{1,3}(?:[.\s]\d{3})+|\d*)(?:,\d+)?")
@@ -2755,18 +2759,22 @@ def _decimal_style(values: list) -> Optional[str]:
     "unclear" means "1.234" and nothing that settles it. None means no cell
     depends on the style. Workbook numbers are not text, so they say nothing.
     """
-    comma = point = either = False
+    comma = proven_comma = point = thousands = either = False
     for val in values:
         if not isinstance(val, str) or not ("," in val or "." in val):
             continue
         digits = _unsigned(_without_currency(val))
         if _COMMA_DECIMAL_RE.fullmatch(digits):
             comma = True
+            if not _WEAK_COMMA_DECIMAL_RE.fullmatch(digits):
+                proven_comma = True
         elif _POINT_DECIMAL_RE.fullmatch(digits):
             point = True
+        elif _COMMA_THOUSANDS_RE.fullmatch(digits):
+            thousands = True
         elif _EITHER_DECIMAL_RE.fullmatch(digits):
             either = True
-    if comma and point:
+    if comma and (point or (thousands and not proven_comma)):
         return "mixed"
     if comma:
         return "comma"
