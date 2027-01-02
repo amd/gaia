@@ -936,6 +936,27 @@ bool steersShellPrograms(std::string name) {
 std::string normalizeQuotes(const std::string& text);
 bool opensQuotedPath(const std::string& s, size_t at);
 
+// For "don't send Bob a copy", check the proposed envelope. A display
+// name or mailbox can name Bob. A domain or a substring of Bobby cannot.
+bool namesCopyRecipient(const std::string& names, const std::string& addresses) {
+    static const std::regex domain(R"(@[^,;\s>]+)");
+    static const std::regex separator(R"([^a-z0-9'-]+)");
+    const auto local = std::regex_replace(detail::lowerAscii(addresses), domain, " ");
+    const auto words = " " + std::regex_replace(local, separator, " ") + " ";
+    return words.find(" " + names + " ") != std::string::npos;
+}
+
+bool excludesProposedCopy(const json& args, const std::string& recipient) {
+    if (!args.contains("arguments")) return false;
+    const auto& params = args["arguments"];
+    for (const char* field : {"to", "cc", "bcc"}) {
+        const auto value = params.find(field);
+        if (value != params.end() && value->is_string() &&
+            namesCopyRecipient(recipient, value->get_ref<const std::string&>())) return true;
+    }
+    return false;
+}
+
 // Writing a reply and sending it are different requests. Keep an explicit
 // writing request out of the send approval flow. A later "send it" still
 // goes through the ordinary preview and confirmation in the mail skill.
@@ -990,13 +1011,26 @@ std::optional<json> emailDraftRefusal(const json& args, const std::string& reque
     // ("don't send the raw data") leaves the message subject to normal approval.
     // A pronoun, the message itself, or a repeated item withdraws the request.
     const bool sending = std::regex_search(words, deliver);
+    // An indirect object can come before the item: "don't send Bob a copy".
+    // A preposition ("send Alice to the airport") is not a surname.
+    static const std::string person =
+        R"([a-z][\w'-]{0,39}(?:[ \t]+(?!(?:and|instead|too|now|as|today|later|only|if|when|until|)"
+        R"(with|without|to|in|from|at|before|after|via|using|about|by|for|on)\b)[a-z][\w'-]{0,39})?)";
+    static const std::string people = "(" + person + "(?:[ \\t]+and[ \\t]+" + person + ")?)";
+    static const std::regex recipient(
+        R"(^[ \t]+(?!(?:it|this|that|with|without|to|in|as|until|before|after|from|unless|via|using)\b))" +
+            people + R"((?=[ \t]+(?:the|an?|any|my|your|our)\b))", std::regex::icase);
+    // Tokenize the original and any later copies alike, including invoice
+    // numbers and versions. "#123" and "1.2" identify particular items.
+    static const std::string wordPattern = R"([#\w-]+(?:\.[#\w-]+)*)";
     static const std::regex item = detail::longTextRegex(
         R"(^\s+(?:(?:the|an?|any|my|your|our)\s+|(?=(?:attachments?|cop(?:y|ies)|spreadsheets?)\b)))"
-        R"(([\w-]+(?:[ \t]+[\w-]+){0,9})(?![\w-]))", std::regex::icase);
-    static const std::regex token(R"([\w-]+)");
+        "(" + wordPattern + "(?:[ \\t]+" + wordPattern + R"(){0,9})(?![#\w-]))", std::regex::icase);
+    static const std::regex token(wordPattern);
     static const std::regex boundary(R"(to|with|from|before|after|until|today|yet|now|later|if|when|but|instead)");
     static const std::regex message(
-        R"(it|this|that|anything|thing|one|same|e-?mails?|messages?|reply|replies|response|drafts?|more)");
+        R"(it|this|that|anything|thing|one|same|(?:e-?)?mails?|messages?|correspondence)"
+        R"(|reply|replies|responses?|drafts?|more)");
     auto itemWord = [](const std::string& name) {
         if (name == "copies") return std::string("copy");
         return name.size() > 3 && name.back() == 's' ? name.substr(0, name.size() - 1) : name;
@@ -1007,7 +1041,45 @@ std::optional<json> emailDraftRefusal(const json& args, const std::string& reque
         R"((?!\s+(?:subject|address|signature|body|or|and|nor)\b)|reply\s+to)|forward)\b)"
         R"((?![^.,;!?]{0,64}\blater\b))"
         R"((?:\s+(?!(?:is|was|only|in|from)\b)[\w'-]+|[.!]?$))", std::regex::icase);
+    // Both "send Bob a copy" and "send a copy to Bob" name the recipient.
+    struct DeliveryItem {
+        std::string name;
+        std::set<std::string> copies;
+        std::string subject;
+        bool complete = false;
+    };
+    const auto deliveryItem = [&](std::string::const_iterator at) {
+        std::smatch object;
+        DeliveryItem result;
+        std::string who;
+        if (std::regex_search(at, words.cend(), object, recipient)) {
+            who = detail::lowerAscii(object[1].str());
+            at = object[0].second;
+        }
+        if (!std::regex_search(at, words.cend(), object, item)) return result;
+        result.name = detail::lowerAscii(object[1].str());
+        // A prefix is enough to withhold a copy, never to restore one.
+        static const std::regex endOfRequest(R"((?:[.!?,;](?=\s|$)|\s*$))");
+        result.complete = std::regex_search(object[1].second, words.cend(), endOfRequest,
+                                            std::regex_constants::match_continuous);
+        // "Sales invoice" and "sales summary" refer to different deliveries.
+        static const std::regex copy(
+            R"(^(?:cop(?:y|ies)|cc|bcc)\b(?:\s+of\s+(?:(?:the|my|our)\s+)?)"
+            "(" + wordPattern + R"((?:[ \t]+(?!(?:to|too|instead|also|now|today)\b))" + wordPattern +
+            R"(){0,7}))?(?:\s+to\s+)" + people + ")?");
+        if (!std::regex_search(result.name, object, copy)) return result;
+        static const std::regex afterCopy(R"((?:\s+(?:too|instead|also|now|today))?)");
+        result.complete = result.complete && std::regex_match(object[0].second, result.name.cend(), afterCopy);
+        result.subject = object[1].str();
+        if (who.empty()) who = object[2].str();
+        if (who.empty()) return result;
+        const auto split = who.find(" and ");
+        result.copies.insert(who.substr(0, split));
+        if (split != std::string::npos) result.copies.insert(who.substr(split + 5));
+        return result;
+    };
     std::set<std::string> requested;
+    std::string requestedWords;
     auto start = words.cbegin();
     std::sregex_iterator delivery(words.begin(), words.end(), send);
     size_t stopped = 0;
@@ -1026,12 +1098,36 @@ std::optional<json> emailDraftRefusal(const json& args, const std::string& reque
             }
             if (requested.empty()) {
                 const auto first = detail::lowerAscii(std::string(start, (*it)[0].first));
-                for (std::sregex_iterator w(first.begin(), first.end(), token); w != end; ++w)
+                requestedWords = " ";
+                for (std::sregex_iterator w(first.begin(), first.end(), token); w != end; ++w) {
                     requested.insert(itemWord(w->str()));
+                    requestedWords += w->str() + " ";
+                }
             }
-            std::smatch object;
-            if (std::regex_search((*it)[0].second, words.cend(), object, item)) {
-                const auto name = detail::lowerAscii(object[1].str());
+            const auto withheld = deliveryItem((*it)[0].second);
+            const auto& name = withheld.name;
+            if (!name.empty()) {
+                // A later instruction can restore a particular person's copy
+                // of this message, but a copy of another item is independent.
+                for (const auto& excluded : withheld.copies) {
+                    if (!excludesProposedCopy(args, excluded)) continue;
+                    bool restored = false;
+                    for (auto later = delivery; later != end; ++later) {
+                        if (!(*later)[1].matched) continue;
+                        const auto next = deliveryItem((*later)[1].second);
+                        if (!next.complete || !next.copies.count(excluded)) continue;
+                        if (next.subject.empty() || next.subject == "it" || next.subject == "that" ||
+                            requestedWords.find(" " + next.subject + " ") != std::string::npos) {
+                            restored = true;
+                            break;
+                        }
+                    }
+                    if (!restored) {
+                        return json{{"status", "error"}, {"executed", false},
+                                    {"error", "The user excluded a recipient. Nothing was sent. "
+                                              "Remove that recipient before asking for approval."}};
+                    }
+                }
                 bool different = false;
                 for (std::sregex_iterator w(name.begin(), name.end(), token); w != end; ++w) {
                     const auto word = w->str();
@@ -11963,22 +12059,76 @@ bool GaiaAgent::claimsMemoryErase(const std::string& answer) {
 namespace {
 // In an editing request, "remove the memory leak" is about the program.
 std::string withoutMemoryTermsFromCode(const std::string& text) {
-    static const std::regex code(R"(\bmemory[ -]+(?:leaks?|usage|allocations?|buffers?|limits?)\b)",
-                                 std::regex::icase);
+    static const std::regex code(
+        R"(\bmemory[ -]+(?:leaks?|usage|allocations?|buffers?|limits?|sections?|columns?|headings?|tables?)\b)"
+        R"(|\b(?:section|paragraph|chapter|heading|column)\s+(?:on|about)\s+(?:(?:your|my|our)\s+)?memory\b)",
+        std::regex::icase);
     return std::regex_replace(text, code, " ");
+}
+
+struct DeletionRequest {
+    bool saved = false;
+    bool wipe = false;
+    bool separate = false;
+    std::set<std::string> subjects;
+};
+
+// Only the object of a request to forget belongs to memory. "I always forget"
+// and "don't forget to ..." can accompany an unrelated edit in the same sentence.
+DeletionRequest deletionRequest(const std::string& request) {
+    // Checking a reply covers more verbs than the permission check in MemoryStore.
+    // Capture a request to forget separately: the other verbs need a memory target.
+    static const std::string verb =
+        R"((?:(forget|(?:would|could|do)\s+you\s+mind\s+forgetting)|delete|remove|clear|erase|wipe|purge)\b)";
+    static const std::regex actionWord("\\b" + verb);
+    const auto text = detail::lowerAscii(memoryClaimText(reviewedPart(request)));
+    if (!std::regex_search(text, actionWord)) return {};
+    static const std::string lead =
+        R"((?:(?:please|kindly|also|then|now|just|instead|actually|permanently|completely|)"
+        R"((?:can|could|would|will)\s+you|i(?:(?:'d|\s+would)\s+like|(?:'m|\s+am)\s+asking|\s+(?:ask|want|need)))"
+        R"(\s+(?:for\s+)?you\s+to)\s+){0,4})";
+    static const std::regex split(
+        R"([;!?:\n]|\.(?=\s|$)|(?:,|\b(?:and|but|then)\b)\s*(?=)" + lead +
+            R"((?:(?:do\s+not|don'?t|never)\s+)?)" + verb + ")");
+    static const std::regex command("^\\s*" + lead + verb + R"((?!\s+to\b)\s*)");
+    static const std::regex store(
+        R"(\b(?:from|in|out\s+of)\s+(?:(?:your|my|our|the|gaia's)\s+)?(?:(?:saved|stored|long[- ]term)\s+)?memor(?:y|ies)\b)"
+        R"(|^(?:all\s+(?:of\s+)?)?(?:(?:the|a|my|your|our|this|that)\s+)?(?:(?:saved|stored|long[- ]term)\s+)?memor(?:y|ies)\b)"
+        R"((?=\s*(?:$|(?:of|about|that|for|please|you(?:'ve|\s+have)?\s+(?:saved|stored))\b)))"
+        R"(|^(?:what\s+you\s+(?:remember|know|saved|stored)|(?:my\s+)?data\s+about\s+me)\b)"
+        R"(|\byou(?:'ve|\s+have)?\s+(?:remember|know|saved|stored)\s+about\s+me\b)");
+    static const std::regex word(R"([\w'-]+)");
+    static const std::regex filler(
+        R"(a|the|this|that|my|your|our|it|of|me|for|from|in|on|about|all|is|was|i|you|to|now|please)"
+        R"(|delete|forget|remove|erase|clear|wipe|purge|memory|memories|remember|saved|stored)");
+    DeletionRequest result;
+    const auto ask = withoutMemoryTermsFromCode(text);
+    for (std::sregex_token_iterator it(ask.begin(), ask.end(), split, -1), end; it != end; ++it) {
+        const auto clause = it->str();
+        std::smatch action;
+        if (!std::regex_search(clause, action, command)) continue;
+        const auto target = action.suffix().str();
+        const bool wipe = MemoryStore::asksToForgetEverything(clause);
+        if (!wipe && !action[1].matched && !std::regex_search(target, store)) {
+            result.separate = true;
+            continue;
+        }
+        result.saved = true;
+        result.wipe = result.wipe || wipe;
+        for (std::sregex_iterator w(target.begin(), target.end(), word), last; w != last; ++w) {
+            if (!std::regex_match(w->str(), filler)) result.subjects.insert(w->str());
+        }
+    }
+    return result;
 }
 
 // Validate the final reply only. The wording here must never authorize a deletion:
 // honourMemoryRequest uses a narrower claim before it can act on a request to wipe memory.
 std::optional<std::string> unconfirmedDeletion(const std::string& request, const std::string& answer,
                                                const std::vector<GaiaAgent::CallSeen>& seen) {
-    static const std::regex forget(R"(\bforget\b)", std::regex::icase);
-    const bool wipe = MemoryStore::asksToForgetEverything(request);
-    if (!wipe && !(MemoryStore::asksToForget(request) &&
-                   (std::regex_search(withoutMemoryTermsFromCode(reviewedPart(request)), memoryWords()) ||
-                    std::regex_search(request, forget)))) {
-        return std::nullopt;
-    }
+    const auto scope = deletionRequest(request);
+    if (!scope.saved) return std::nullopt;
+    const bool wipe = scope.wipe;
     bool deleted = false, failed = false;
     for (const auto& call : seen) {
         if (call.name != "forget" && call.name != "forget_everything") continue;
@@ -12015,40 +12165,17 @@ std::optional<std::string> unconfirmedDeletion(const std::string& request, const
     static const std::regex fromMemory(R"(\bfrom\s+(?:(?:my|your|our)\s+)?memor(?:y|ies)\b)", std::regex::icase);
     static const std::regex otherTarget(
         R"(\b(?:file|folder|email|draft|event|appointment|reminder|notification)s?\b|\w\.[a-zA-Z]{1,8}\b)", std::regex::icase);
-    // "Forget the chart. Delete the Notes column." The second deletion
-    // says nothing about saved information. Match only the subject of the
-    // first request, or a pronoun when there is no competing deletion.
-    static const std::regex split(
-        R"([.;!?\n]|(?:,|\b(?:and|but|then)\b)\s*(?=(?:(?:please|and|then|instead)\s+){0,3})"
-        R"((?:delete|remove|clear|erase|wipe|purge)\b))", std::regex::icase);
-    static const std::regex remove(R"(\b(?:delete|remove|clear|erase|wipe|purge)\b)", std::regex::icase);
     static const std::regex word(R"([\w'-]+)");
-    static const std::regex filler(
-        R"(a|the|this|that|my|your|our|it|of|me|for|from|in|on|about|all|is|was|i|you|to|now|please)"
-        R"(|delete|forget|remove|erase|clear|wipe|purge|memory|memories|remember|saved|stored)");
     static const std::regex personal(
         R"(\b(?:forgot|forgotten|saved|stored|memor(?:y|ies))\b)", std::regex::icase);
     static const std::regex pronoun(
         lead + "it\\b|\\b" + past + R"(\s+it\b|\b(?:this|that)(?:\s+(?:detail|fact|information))?)"
         R"(\s*(?:[.!?,;]|$|\b(?:has|is|was|now|for|as)\b))", std::regex::icase);
-    std::set<std::string> subjects;
-    bool separate = false;
-    const auto ask = detail::lowerAscii(withoutMemoryTermsFromCode(reviewedPart(request)));
-    for (std::sregex_token_iterator it(ask.begin(), ask.end(), split, -1), end; it != end; ++it) {
-        const std::string clause = it->str();
-        if (std::regex_search(clause, forget) || std::regex_search(clause, memoryWords())) {
-            for (std::sregex_iterator w(clause.begin(), clause.end(), word), last; w != last; ++w) {
-                if (!std::regex_match(w->str(), filler)) subjects.insert(w->str());
-            }
-        } else if (std::regex_search(clause, remove)) {
-            separate = true;
-        }
-    }
     auto aboutMemory = [&](const std::string& text) {
-        if (wipe || std::regex_search(text, personal) || (!separate && std::regex_search(text, pronoun)))
+        if (wipe || std::regex_search(text, personal) || (!scope.separate && std::regex_search(text, pronoun)))
             return true;
         for (std::sregex_iterator w(text.begin(), text.end(), word), end; w != end; ++w) {
-            if (subjects.count(detail::lowerAscii(w->str()))) return true;
+            if (scope.subjects.count(detail::lowerAscii(w->str()))) return true;
         }
         return false;
     };
@@ -12728,10 +12855,8 @@ std::optional<std::string> GaiaAgent::unbackedMemoryClaim(const std::string& req
             return false;
         });
     };
-    const bool wipeAsked = MemoryStore::asksToForgetEverything(request) ||
-                           (MemoryStore::asksToForget(request) &&
-                            std::regex_search(withoutMemoryTermsFromCode(reviewedPart(request)), memoryWords()));
-    if (wipeAsked && claimsMemoryErase(withoutMemoryTermsFromCode(answer)) && !did({"forget", "forget_everything"})) {
+    if (!did({"forget", "forget_everything"}) && deletionRequest(request).saved &&
+        claimsMemoryErase(withoutMemoryTermsFromCode(answer))) {
         return std::string("the answer says memory was erased, but no forget call ran, so nothing was erased");
     }
     if (MemoryStore::asksToStore(request) && claimsMemorySave(answer) && !did({"remember", "update_memory"}) &&
