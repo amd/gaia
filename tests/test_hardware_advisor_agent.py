@@ -310,3 +310,51 @@ class TestLinuxGpuMemory:
         assert result["gpus"] == [{"name": "X", "integrated": False, "memory_gb": None}]
         assert "memory" in result["gpu_error"]
         assert result["amd_igpu"]["memory_source"] is None
+
+
+class TestWindowsGpuMemory:
+    """AdapterRAM is only a fallback for the memory Lemonade measured (#12243)."""
+
+    IGPU = "AMD Radeon(TM) 890M Graphics"
+
+    def _igpu(self, devices):
+        from gaia.agents.base.tools import _TOOL_REGISTRY
+
+        with patch("examples.hardware_advisor_agent.LemonadeClient") as cls:
+            cls.return_value.get_system_info.return_value = {
+                "OS Version": "Windows 11",
+                "Physical Memory": "32.0 GB",
+                "devices": devices,
+            }
+            HardwareAdvisorAgent()
+            adapter_ram = f'"Name","AdapterRAM"\n"{self.IGPU}","{512 * 1024**2}"\n'
+            with (
+                patch("platform.system", return_value="Windows"),
+                patch(
+                    "subprocess.run",
+                    return_value=MagicMock(returncode=0, stdout=adapter_ram),
+                ),
+            ):
+                result = _TOOL_REGISTRY["get_hardware_info"]["function"]()
+        return result["amd_igpu"], result["gpus"]
+
+    def test_measured_memory_wins(self):
+        igpu, gpus = self._igpu(
+            {
+                "amd_gpu": [
+                    {
+                        "name": self.IGPU,
+                        "available": True,
+                        "integrated": True,
+                        "vram_gb": 0.5,
+                        "virtual_mem_gb": 15.43,
+                    }
+                ]
+            }
+        )
+        assert igpu["memory_gb"] == gpus[0]["memory_gb"] == 15.93
+        assert igpu["memory_source"] == "AMD iGPU"
+
+    def test_adapter_ram_is_used_when_nothing_was_measured(self):
+        igpu, _ = self._igpu({})
+        assert (igpu["memory_mb"], igpu["memory_source"]) == (512, "detected")
