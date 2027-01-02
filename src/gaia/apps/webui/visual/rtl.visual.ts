@@ -11121,6 +11121,21 @@ test('voice mode fades both edges it cuts with a permission card and a question 
     expect(await maskAt('end')).toContain('gradient');
 });
 
+test('voice mode leaves a timed-out question note whole above the message box (en, 390x844)', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openVoiceQuestion(page, 'en', questionStream('en', 3));
+    const held = page.locator('.voice-screen .render-needs-input');
+    await expect(held).toBeVisible();
+    await expect(held).toHaveCount(0, { timeout: 10_000 });
+    await page.keyboard.press('Escape');
+    const note = page.locator('.render-needs-input__expired-note');
+    await expect(note).toBeVisible();
+    await expect.poll(async () => {
+        const [box, composer] = await Promise.all([note.boundingBox(), page.locator('.input-area').boundingBox()]);
+        return box!.y + box!.height - composer!.y;
+    }).toBeLessThanOrEqual(0);
+});
+
 test('voice mode sends what was said during a turn once that turn ends (en)', async ({ page }) => {
     const FIRST = 'Please read the garden list file in my documents folder.';
     const HELD = 'What should I do first?';

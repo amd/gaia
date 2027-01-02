@@ -427,3 +427,47 @@ describe('voice mode: the question card layout', () => {
         expect(document.querySelector('.render-needs-input__scroll')).toBeNull();
     });
 });
+
+describe('voice mode: the question stays in view in the chat', () => {
+    const scroll = () => HTMLElement.prototype.scrollIntoView as ReturnType<typeof vi.fn>;
+    const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 250)));
+    const readFurtherUp = () => {
+        const list = document.querySelector('.messages-scroll') as HTMLElement;
+        Object.defineProperty(list, 'scrollHeight', { configurable: true, value: 2000 });
+        Object.defineProperty(list, 'clientHeight', { configurable: true, value: 500 });
+        fireEvent.wheel(list, { deltaY: -100 });
+    };
+    beforeEach(() => {
+        useChatStore.setState({ liveQuestions: {}, questionAnswers: {} });
+    });
+
+    it('follows to the end when voice mode closes and hands the card back', async () => {
+        await askDuringVoiceTurn();
+        await settle();
+        scroll().mockClear();
+        act(() => closeVoice());
+        await settle();
+        expect(scroll()).toHaveBeenCalled();
+    });
+
+    it('follows when the question turns into its note', async () => {
+        await askDuringVoiceTurn();
+        act(() => closeVoice());
+        await settle();
+        scroll().mockClear();
+        act(() => useChatStore.getState().closeQuestion('req-1'));
+        await settle();
+        expect(scroll()).toHaveBeenCalled();
+    });
+
+    it('leaves someone reading further up where they are', async () => {
+        await askDuringVoiceTurn();
+        await settle();
+        readFurtherUp();
+        scroll().mockClear();
+        act(() => closeVoice());
+        act(() => useChatStore.getState().closeQuestion('req-1'));
+        await settle();
+        expect(scroll()).not.toHaveBeenCalled();
+    });
+});

@@ -417,6 +417,14 @@ export function ChatView({ sessionId }: ChatViewProps) {
     });
     const { allRows, firstShown, shownRows, jumpToMessage } = useTranscriptRows(rows, messagesScrollRef, isNearBottomRef);
 
+    const followToEnd = useCallback(() => {
+        // Re-check: the user may have scrolled up since this was scheduled.
+        if (!isNearBottomRef.current || userScrolling()) return;
+        lastScrollRef.current = Date.now();
+        // Instant: a smooth follow still in flight would override the reader's wheel.
+        messagesEndRef.current?.scrollIntoView({ behavior: 'instant' });
+    }, [userScrolling]);
+
     // Auto-scroll (throttled) — scrolls at most once per 100ms while
     // streaming, and also schedules a trailing scroll so the final chunk
     // is never missed.  Only fires when the user hasn't scrolled away.
@@ -427,20 +435,12 @@ export function ChatView({ sessionId }: ChatViewProps) {
         const elapsed = now - lastScrollRef.current;
         const THROTTLE_MS = 100;
 
-        const doScroll = () => {
-            // Re-check: the user may have scrolled up since this was scheduled.
-            if (!isNearBottomRef.current || userScrolling()) return;
-            lastScrollRef.current = Date.now();
-            // Instant: a smooth follow still in flight would override the reader's wheel.
-            messagesEndRef.current?.scrollIntoView({ behavior: 'instant' });
-        };
-
         // A loaded history lands on its end before it paints; only streaming chunks wait.
-        if (!isStreaming || elapsed >= THROTTLE_MS) doScroll();
+        if (!isStreaming || elapsed >= THROTTLE_MS) followToEnd();
 
         // Always schedule a trailing scroll so the very last update is caught
         if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
-        scrollTimerRef.current = setTimeout(doScroll, THROTTLE_MS);
+        scrollTimerRef.current = setTimeout(followToEnd, THROTTLE_MS);
     }, [messages, streamingContent, agentSteps, isStreaming, allRows]);
 
     useSendFlight(rows, openingShown, inputRef, messagesScrollRef, messagesEndRef, sentFromRef);
@@ -1509,6 +1509,13 @@ export function ChatView({ sessionId }: ChatViewProps) {
         }
         voiceDrafts.current.clear();
     }, [voiceOpen, sessionId, setInput]);
+
+    // A card handed back by voice mode, or turning into its note, is followed like new text.
+    useLayoutEffect(() => {
+        followToEnd();
+        const late = setTimeout(followToEnd, 100);
+        return () => clearTimeout(late);
+    }, [voiceOpen, liveQuestions, followToEnd]);
 
     // Re-attach to a turn still running server-side (#1580), whenever this view
     // isn't streaming it: on open, on reload, and after leaving a chat that was
