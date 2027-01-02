@@ -34,7 +34,7 @@ import { classifyChatError, isStreamInterrupted, mayStillFinish, MAX_STREAM_RECO
 import { isAuthRequiredMessage } from './email/EmailConnectCta';
 import { connectCardAccounts, connectCardProviders, hasConnectCard } from './render/ConnectAccountCard';
 import { ConnectorRetryBanner } from './ConnectorRetryBanner';
-import { answerQuestion, NeedsInputCard, QuestionGoneError, resolveTypedAnswer, waitingQuestionId } from './render/NeedsInputCard';
+import { answerQuestion, QuestionGoneError, resolveTypedAnswer, waitingQuestionId } from './render/NeedsInputCard';
 import type { Message, StreamEvent, AgentStep, RenderCardData, ContextUsage, SystemStatus } from '../types';
 
 import './ChatView.css';
@@ -99,9 +99,8 @@ import { getT, useT } from '../i18n/useT';
 import { STOP_GRACE_MS } from '../utils/turnEnding.core';
 import { withVoiceTap, type VoiceTurnTap } from '../voice/turnTap';
 import { useVoiceMode } from '../hooks/useVoiceMode';
-import { questionTyped } from '../voice/controller';
+import { useVoiceQuestions } from '../hooks/useVoiceQuestions';
 import { useTurnTiming } from '../hooks/useTurnTiming';
-import { VoiceScreen } from './voice/VoiceScreen';
 import { describeFailedTurn } from '../utils/failedTurn';
 import { reportUnexpected } from '../utils/unexpectedErrors';
 import { TerminalToggle, useTerminalShortcut } from './terminal/TerminalToggle';
@@ -1492,31 +1491,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
 
     const { phone, voiceOpen, openVoiceMode } = useVoiceMode(sessionId, isStreaming, sendMessageRef, handleStop);
 
-    // An open question moves to the voice screen, so there is only ever one card to answer.
-    const liveQuestions = useChatStore((s) => s.liveQuestions);
-    const voiceQuestions = useMemo(() => (voiceOpen ? cards.filter((card) => card.render === 'needs_input'
-        && liveQuestions[(card.data as { request_id: string }).request_id]?.sessionId === sessionId) : NO_CARDS),
-    [voiceOpen, cards, liveQuestions, sessionId]);
-    const chatCards = useMemo(() => (voiceQuestions.length ? cards.filter((card) => !voiceQuestions.includes(card)) : cards),
-        [cards, voiceQuestions]);
-
-    // A half-typed answer left on the voice screen moves to the message box, which now answers that question.
-    const voiceDrafts = useRef(new Map<string, string>());
-    useEffect(() => {
-        if (voiceOpen) return;
-        for (const [requestId, text] of voiceDrafts.current) {
-            const open = useChatStore.getState().liveQuestions[requestId]?.sessionId === sessionId;
-            if (open && text.trim()) setInput((current) => current || text);
-        }
-        voiceDrafts.current.clear();
-    }, [voiceOpen, sessionId, setInput]);
-
-    // A card handed back by voice mode, or turning into its note, is followed like new text.
-    useLayoutEffect(() => {
-        followToEnd();
-        const late = setTimeout(followToEnd, 100);
-        return () => clearTimeout(late);
-    }, [voiceOpen, liveQuestions, followToEnd]);
+    const { chatCards, voiceScreen } = useVoiceQuestions({ sessionId, voiceOpen, phone, cards, setInput, followToEnd });
 
     // Re-attach to a turn still running server-side (#1580), whenever this view
     // isn't streaming it: on open, on reload, and after leaving a chat that was
@@ -2201,25 +2176,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                 </div>
             )}
 
-            {voiceOpen && (
-                <VoiceScreen
-                    phone={phone}
-                    prompt={(
-                        <>
-                            <PermissionPrompt sessionId={sessionId} />
-                            {voiceQuestions.map((card) => (
-                                <NeedsInputCard
-                                    key={(card.data as { request_id: string }).request_id}
-                                    data={card.data}
-                                    ownField
-                                    onDraft={(text) => voiceDrafts.current.set((card.data as { request_id: string }).request_id, text)}
-                                    onTyping={(hasText) => questionTyped((card.data as { request_id: string }).request_id, hasText)}
-                                />
-                            ))}
-                        </>
-                    )}
-                />
-            )}
+            {voiceScreen}
 
             <div className="input-area">
                 {showScrollBtn && (
