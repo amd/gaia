@@ -12,7 +12,7 @@ description: "One agent for every GAIA app, Send feedback, better document readi
 - GAIA reads past the start of long web pages and doesn't repeat an order it already placed.
 - A crash of the local model server no longer costs you the message or the reply so far.
 - Deleting a memory, goal or message can be undone.
-- 16 contributors merged 438 PRs and closed 200 issues since v0.28.2.
+- 15 contributors merged 437 PRs and closed 200 issues since v0.28.2.
 
 ## Breaking Changes
 
@@ -158,7 +158,7 @@ description: "One agent for every GAIA app, Send feedback, better document readi
 - **GAIA tells you when a document contradicts itself** — or when a deadline in it has already passed; on a model larger than Gemma 4 E4B. (PR [#12207](https://github.com/amd/gaia/pull/12207))
 - **GAIA adds tests when it changes code in a project that has them** — unless you tell it what to change; on a model larger than Gemma 4 E4B. (PR [#12207](https://github.com/amd/gaia/pull/12207))
 - **Shell commands start faster on Windows** (PR [#12207](https://github.com/amd/gaia/pull/12207))
-- **Totals are right in data files with decimal commas** — `1.234,50` used to be added as 1.2345, and `10.02.2026` is now February, not October. (PRs [#12284](https://github.com/amd/gaia/pull/12284), [#12289](https://github.com/amd/gaia/pull/12289), [#12291](https://github.com/amd/gaia/pull/12291))
+- **Totals are right in data files with decimal commas** — `1.234,50` used to be added as 1.2345, and `10.02.2026` is now February, not October. (PRs [#12284](https://github.com/amd/gaia/pull/12284), [#12289](https://github.com/amd/gaia/pull/12289))
 - **Enter keeps working after it stops a spoken reply in `gaia talk`** — and the sound stops sooner. (PRs [#12275](https://github.com/amd/gaia/pull/12275), [#12281](https://github.com/amd/gaia/pull/12281))
 - **Telegram says why it couldn't read a photo or document** — and what to do next, instead of answering without having read it. (PRs [#12273](https://github.com/amd/gaia/pull/12273), [#12283](https://github.com/amd/gaia/pull/12283))
 - **The hardware advisor example reads GPU memory correctly on Windows** — and its guide sets up only what the example needs. (PRs [#12287](https://github.com/amd/gaia/pull/12287), [#12286](https://github.com/amd/gaia/pull/12286))
@@ -181,10 +181,9 @@ Thanks to the community members who contributed to this release:
 - [@sujalmallick](https://github.com/sujalmallick) — no duplicate entries for models Lemonade already lists, and accurate messages for refused skills; a first contribution. (PRs [#12257](https://github.com/amd/gaia/pull/12257), [#12258](https://github.com/amd/gaia/pull/12258))
 - [@naslouby-salahe](https://github.com/naslouby-salahe) — which settings apply only to Python agents, in the command-line reference; a first contribution. (PR [#11908](https://github.com/amd/gaia/pull/11908))
 - [@ChinmayShringi](https://github.com/ChinmayShringi) — a corrected file access guide; a first contribution. (PR [#12108](https://github.com/amd/gaia/pull/12108))
-- [@nabeelbaghoor](https://github.com/nabeelbaghoor) — right totals in mostly German data files with a few decimal points, and testing of the decimal comma fix. (PR [#12291](https://github.com/amd/gaia/pull/12291))
 
 ## Full Changelog
 
-**439 commits** since v0.28.2. The PR links above are the changelog.
+**438 commits** since v0.28.2. The PR links above are the changelog.
 
 Full Changelog: [v0.28.2...v0.28.3](https://github.com/amd/gaia/compare/v0.28.2...v0.28.3)
