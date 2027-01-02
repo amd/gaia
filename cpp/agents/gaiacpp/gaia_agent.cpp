@@ -4677,7 +4677,7 @@ std::string GaiaAgent::turnContext() const {
 }
 
 std::string GaiaAgent::turnOnlyContext() const {
-    return voiceTurn_ && !fastMode() ? voiceTurnNote() : std::string();
+    return voiceTurn_ ? voiceTurnNote() : std::string();
 }
 
 std::string GaiaAgent::shellFolderNow() const {

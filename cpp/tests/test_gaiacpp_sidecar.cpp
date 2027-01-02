@@ -899,6 +899,37 @@ TEST_F(GaiacppSidecar, AVoiceTurnKeepsItsNoteOnEveryRequestAndTheNextVoiceTurnCa
     EXPECT_NE(lastUserText(sent[2]).find("[Voice turn:"), std::string::npos) << lastUserText(sent[2]);
 }
 
+TEST_F(GaiacppSidecar, AFastModeVoiceTurnCarriesTheNoteAndTheTypedTurnAfterItDoesNot) {
+    mock().pushResponse(answerReply("<spoken>I can run things for you.</spoken>"));
+    mock().pushResponse(answerReply("Tuesday."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_FAST", std::string("1")}}));
+    Turn voice(port_, queryBody("run-fast-voice", "what can you do?", {{"session_id", "chat-fast-voice"},
+                                                                       {"turns", json::array()},
+                                                                       {"reply_style", "voice"}}));
+    ASSERT_TRUE(voice.waitDone()) << voice.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(voice.events(), "final")) << voice.describe();
+    const json turns = json::array({voice.events().back().at("model_messages")});
+    EXPECT_EQ(voiceNotes(turns), 0u) << turns.dump(2);
+    EXPECT_NE(turns.dump().find("Current time: "), std::string::npos) << "the rest of the turn's context stays saved";
+    Turn typed(port_, queryBody("run-fast-typed", "and the date?", {{"session_id", "chat-fast-voice"}, {"turns", turns}}));
+    ASSERT_TRUE(typed.waitDone()) << typed.describe();
+
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 2u);
+    EXPECT_EQ(voiceNotes(sent[0]["messages"]), 1u) << sent[0]["messages"].dump(2);
+    // All the guidance fast mode leaves out would follow the time; only the note may.
+    const std::string spoken = lastUserText(sent[0]);
+    const size_t time = spoken.find("Current time: ");
+    ASSERT_NE(time, std::string::npos) << spoken;
+    const size_t rest = spoken.find('\n', time);
+    EXPECT_EQ(spoken.find("\n[Voice turn:"), rest) << spoken;
+    EXPECT_NE(spoken.find("Begin your final answer with <spoken>"), std::string::npos) << spoken;
+    EXPECT_EQ(spoken.substr(spoken.find('\n', rest + 1)), "\n[End GAIA Memory Context]") << spoken;
+    EXPECT_NE(sent[1]["messages"].dump().find("what can you do?"), std::string::npos) << "the voice turn is resent";
+    EXPECT_EQ(voiceNotes(sent[1]["messages"]), 0u) << sent[1]["messages"].dump(2);
+    EXPECT_EQ(sent[0]["messages"][0], sent[1]["messages"][0]) << "the system prompt is the same for both";
+}
+
 TEST_F(GaiacppSidecar, AFailedOrStoppedVoiceTurnLeavesNoNoteBehind) {
     mock().setResponder([](const std::string&) { return answerReply("Typed answer."); });
     mock().pushResponse(R"({"error":{"message":"bad request"}})", 400);

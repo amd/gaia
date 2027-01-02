@@ -3353,6 +3353,30 @@ TEST_F(GaiacppStdio, AVoiceTurnKeepsItsNoteOnEveryRequestAndTheNextVoiceTurnCarr
     }
 }
 
+TEST_F(GaiacppStdio, AFastModeVoiceTurnCarriesTheNoteAndTheTypedTurnAfterItDoesNot) {
+    testsupport::EnvGuard fast("GAIA_FAST");
+    fast.set("1");
+    mock_.pushResponse(answer("<spoken>It's noon.</spoken>"));
+    mock_.pushResponse(answer("Tuesday."));
+    start();
+    ASSERT_TRUE(agent_->fastMode());
+    askRaw(voiceQuery("what time is it"));
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    ask("and the date?");
+    ASSERT_TRUE(waitTerminal(2).is_object());
+
+    const auto bodies = mock_.receivedBodies();
+    ASSERT_EQ(bodies.size(), 2u);
+    EXPECT_EQ(voiceNotes(bodies[0]), 1u) << bodies[0];
+    EXPECT_NE(lastUserText(json::parse(bodies[0])).find(gaia::voiceTurnNote()), std::string::npos);
+    EXPECT_NE(bodies[1].find("what time is it"), std::string::npos) << "the voice turn is in the history";
+    EXPECT_EQ(voiceNotes(bodies[1]), 0u) << bodies[1];
+    for (const auto& m : agent_->history()) {
+        EXPECT_EQ(m.content.find("[Voice turn:"), std::string::npos) << m.content;
+    }
+    finish();
+}
+
 TEST_F(GaiacppStdio, AFailedOrStoppedVoiceTurnLeavesNoNoteBehind) {
     mock_.pushResponse(R"({"error":{"message":"bad request"}})", 400);
     start();
