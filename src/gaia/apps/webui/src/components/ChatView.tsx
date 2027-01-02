@@ -1499,6 +1499,17 @@ export function ChatView({ sessionId }: ChatViewProps) {
     const chatCards = useMemo(() => (voiceQuestions.length ? cards.filter((card) => !voiceQuestions.includes(card)) : cards),
         [cards, voiceQuestions]);
 
+    // A half-typed answer left on the voice screen moves to the message box, which now answers that question.
+    const voiceDrafts = useRef(new Map<string, string>());
+    useEffect(() => {
+        if (voiceOpen) return;
+        for (const [requestId, text] of voiceDrafts.current) {
+            const open = useChatStore.getState().liveQuestions[requestId]?.sessionId === sessionId;
+            if (open && text.trim()) setInput((current) => current || text);
+        }
+        voiceDrafts.current.clear();
+    }, [voiceOpen, sessionId, setInput]);
+
     // Re-attach to a turn still running server-side (#1580), whenever this view
     // isn't streaming it: on open, on reload, and after leaving a chat that was
     // still streaming. The replay brings back a pending permission prompt (#5247).
@@ -2189,7 +2200,12 @@ export function ChatView({ sessionId }: ChatViewProps) {
                         <>
                             <PermissionPrompt sessionId={sessionId} />
                             {voiceQuestions.map((card) => (
-                                <NeedsInputCard key={(card.data as { request_id: string }).request_id} data={card.data} ownField />
+                                <NeedsInputCard
+                                    key={(card.data as { request_id: string }).request_id}
+                                    data={card.data}
+                                    ownField
+                                    onDraft={(text) => voiceDrafts.current.set((card.data as { request_id: string }).request_id, text)}
+                                />
                             ))}
                         </>
                     )}

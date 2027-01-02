@@ -135,8 +135,11 @@ function useTimeLeft(expiresAt: number | null | undefined): number | null {
     return expiresAt ? Math.max(0, expiresAt - now) : null;
 }
 
-/** `ownField`: free text gets its own field, where no message box is in reach. */
-export function NeedsInputCard({ data, ownField = false }: { data: unknown; ownField?: boolean }) {
+/**
+ * `ownField`: free text gets its own field, where no message box is in reach.
+ * `onDraft` hears what is typed there, never a hidden answer.
+ */
+export function NeedsInputCard({ data, ownField = false, onDraft }: { data: unknown; ownField?: boolean; onDraft?: (text: string) => void }) {
     const t = useT();
     const [state, setState] = useState<SubmitState>({ status: 'pending' });
     const [freeText, setFreeText] = useState('');
@@ -251,7 +254,10 @@ export function NeedsInputCard({ data, ownField = false }: { data: unknown; ownF
                             : t('composer.answerQuestion')}
                         aria-label={data.sensitive ? undefined : t('composer.answerQuestion')}
                         dir={data.sensitive ? undefined : 'auto'}
-                        onChange={(e) => setFreeText(e.target.value)}
+                        onChange={(e) => {
+                            setFreeText(e.target.value);
+                            if (!data.sensitive) onDraft?.(e.target.value);
+                        }}
                         autoComplete="off"
                         autoFocus={data.sensitive}
                     />

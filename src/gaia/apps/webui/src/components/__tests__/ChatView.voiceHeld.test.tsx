@@ -258,3 +258,58 @@ describe('voice mode: a question GAIA asks mid-turn', () => {
         expect(voice().queryByText('Which list should I use?')).toBeNull();
     });
 });
+
+const box = () => document.querySelector('.composer-input') as HTMLTextAreaElement;
+const typeOnCard = (text: string) =>
+    fireEvent.change(voice().getByRole('textbox', { name: 'Answer GAIA\'s question' }), { target: { value: text } });
+
+describe('voice mode: an answer left half-typed on the card', () => {
+    beforeEach(() => {
+        useChatStore.setState({ liveQuestions: {}, questionAnswers: {} });
+        localStorage.clear();
+        sessionStorage.clear();
+    });
+
+    it('moves to the message box when voice mode closes, and is not sent', async () => {
+        await askDuringVoiceTurn();
+        typeOnCard('the shed');
+        act(() => closeVoice());
+        expect(box().value).toBe('the shed');
+        expect(mockedApi.respondToInput).not.toHaveBeenCalled();
+        expect(sent()).toEqual([FIRST]);
+    });
+
+    it('is dropped, and never stored, for a hidden question', async () => {
+        await askDuringVoiceTurn({ options: [], sensitive: true });
+        const field = document.querySelector('.voice-screen input[type="password"]') as HTMLInputElement;
+        fireEvent.change(field, { target: { value: 'hunter2' } });
+        act(() => closeVoice());
+        expect(box().value).toBe('');
+        expect(JSON.stringify([{ ...localStorage }, { ...sessionStorage }])).not.toContain('hunter2');
+        expect(document.body.innerHTML).not.toContain('hunter2');
+    });
+
+    it('is dropped once the question is no longer open', async () => {
+        await askDuringVoiceTurn();
+        typeOnCard('the shed');
+        act(() => useChatStore.getState().closeQuestion('req-1'));
+        act(() => closeVoice());
+        expect(box().value).toBe('');
+    });
+
+    it('never overwrites what is already in the message box', async () => {
+        await askDuringVoiceTurn();
+        typeOnCard('the shed');
+        fireEvent.change(box(), { target: { value: 'my own words' } });
+        act(() => closeVoice());
+        expect(box().value).toBe('my own words');
+    });
+
+    it('stays out of the box when the question belongs to another chat', async () => {
+        await askDuringVoiceTurn();
+        typeOnCard('the shed');
+        act(() => useChatStore.setState((s) => ({ liveQuestions: { 'req-1': { ...s.liveQuestions['req-1'], sessionId: 'session-2' } } })));
+        act(() => closeVoice());
+        expect(box().value).toBe('');
+    });
+});
