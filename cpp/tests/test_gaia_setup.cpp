@@ -479,6 +479,44 @@ TEST_F(GaiaSetup, SiblingPathsReadANonAnsiProfileAndOverrides) {
 }
 #endif
 
+TEST_F(GaiaSetup, AutomaticFireworksRoutingKeepsOnlyTheMatchingSavedPreferences) {
+    const std::string standard = "fireworks.deepseek-v4p1-flash-1214";
+    const std::string router = "fireworks.accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast";
+    writeConfig({{"last_model", standard}, {"thinking_levels", {{standard, "none"}, {router, "high"}}},
+                 {"reply_token_limits", {{standard, 8192}, {router, 16384}}}});
+    const auto pick = resolveGaiaModel();
+    AgentConfig cfg;
+    cfg.contextSize = 1048576;
+    cfg.modelId = fireworksModelId(pick);
+    ASSERT_EQ(cfg.modelId, "accounts/fireworks/models/deepseek-v4p1-flash-1214");
+    EXPECT_EQ(savedThinkingLevel(modelSettingsKey(cfg.modelId, pick)), "none");
+    applySavedEffort(cfg, [] { return true; }, pick);
+    EXPECT_EQ(cfg.reasoningEffort, "none");
+    EXPECT_FALSE(cfg.reasoningEffortOptional);
+    EXPECT_EQ(automaticReplyLimit(cfg, true, pick), 8192);
+    EXPECT_EQ(automaticReplyLimit(cfg, false, pick), 65536);
+    EXPECT_EQ(automaticReplyLimit(cfg, true, ""), 32768) << "explicit direct model";
+    cfg.modelId = router;
+    EXPECT_EQ(savedThinkingLevel(modelSettingsKey(cfg.modelId, pick)), "high");
+    applySavedEffort(cfg, [] { return true; }, pick);
+    EXPECT_EQ(cfg.reasoningEffort, "high");
+    EXPECT_EQ(automaticReplyLimit(cfg, true, pick), 16384);
+}
+
+TEST_F(GaiaSetup, SavedReplyLimitValidatesSettingsAndMatchesLemonadeNames) {
+    EXPECT_EQ(savedReplyLimit("other"), 0);
+    writeConfig({{"reply_token_limits", {{"user.Model", 5000}, {"other", 16384}}}});
+    EXPECT_EQ(savedReplyLimit("model"), 5000);
+    EXPECT_EQ(savedReplyLimit("OTHER"), 16384);
+    EXPECT_EQ(savedReplyLimit("new"), 0);
+    for (const auto& value : json::array({nullptr, false, 0, -1, "8192", 1.5, 2147483648LL})) {
+        writeConfig({{"reply_token_limits", {{"model", value}}}});
+        EXPECT_THROW(savedReplyLimit("model"), std::invalid_argument) << value.dump();
+    }
+    writeConfig({{"reply_token_limits", 32768}});
+    EXPECT_THROW(savedReplyLimit("model"), std::invalid_argument);
+}
+
 // gaia -p, the TUI and the Agent UI read last_model first (resolve_chat_model).
 TEST_F(GaiaSetup, ModelIsLastModelThenDefaultModelThenGemma) {
     EXPECT_EQ(resolveGaiaModel(), kGaiaFallbackModel) << "no config.json";

@@ -292,8 +292,8 @@ void printUsage() {
         "                            Add --allowed-tools for the smallest prompt\n"
         "                            (settings \"promptSize\")\n"
         "  --ctx-size N              Context window to load the model with\n"
-        "  --max-tokens N            Max tokens per reply (default: sized from the\n"
-        "                            window the model is loaded with)\n"
+        "  --max-tokens N            Max tokens per reply (default: saved model limit\n"
+        "                            or sized from the serving window)\n"
         "  --temperature T           Sampling temperature (0 to 2)\n"
         "  --top-p P                 Nucleus probability (0 to 1)\n"
         "  --top-k K                 Candidate token count (0 disables the limit)\n"
@@ -1254,6 +1254,8 @@ struct Settings {
     gaia::ChatLaunch chat;
     std::string appendSystemPrompt;  // the settings file's "appendSystemPrompt" (-p only)
     bool windowSet = false;  // A flag, environment variable or settings file chose the window
+    bool useSavedReplyLimits = false;
+    bool useAutomaticEffort = false;
 };
 
 // The window a model starts from when nobody set one, before its own floor.
@@ -1294,6 +1296,7 @@ Settings buildSettings(const Cli& cli) {
     std::string settingsFrom = "The settings";
     std::string settingsFile;
     bool fileSetsWindow = false;
+    bool userBudget = cli.reasoningBudget >= 0;
     bool userTemperature = false;  // a settings-file temperature overrides only that field in chat
 
     fs::path file;
@@ -1310,6 +1313,7 @@ Settings buildSettings(const Cli& cli) {
             j.erase("mcpConfig");
         }
         fileSetsWindow = j.contains("contextSize");
+        userBudget = userBudget || j.contains("reasoningBudget");
         if (j.contains("provider")) {
             provider = j["provider"].get<std::string>();
             applyProvider(merged, provider, "Settings file " + file.string());
@@ -1361,6 +1365,7 @@ Settings buildSettings(const Cli& cli) {
         merged["timeLimitSec"] = n;
     }
     if (const std::string v = gaia::getEnvVar("GAIA_REASONING_BUDGET"); !v.empty()) {
+        userBudget = true;
         const int n = toInt("GAIA_REASONING_BUDGET", v);
         if (n < 0) usageError("GAIA_REASONING_BUDGET needs a whole number, 0 for no budget, got '" + v + "'");
         merged["reasoningBudget"] = n;
@@ -1433,9 +1438,11 @@ Settings buildSettings(const Cli& cli) {
     const bool appChild = cli.appChild();
     const gaia::ModelOrder order = appChild ? gaia::ModelOrder::SavedDefaultFirst : gaia::ModelOrder::LastPickFirst;
     std::optional<gaia::GaiaServer> resolvedServer;  // resolveGaiaServer(), when already read
+    std::string routedPick;
     if (!merged.contains("modelId") && provider == "fireworks") {
         // GAIA's local default isn't served by Fireworks.
-        merged["modelId"] = reachesModel ? gaia::resolveFireworksModel(order) : gaia::kFireworksDefaultModel;
+        merged["modelId"] =
+            reachesModel ? gaia::resolveFireworksModel(order, &routedPick) : gaia::kFireworksDefaultModel;
     } else if (!merged.contains("modelId") && !reachesModel) {
         merged["modelId"] = gaia::kGaiaFallbackModel;
     } else if (!merged.contains("modelId")) {
@@ -1458,6 +1465,7 @@ Settings buildSettings(const Cli& cli) {
             }
             server = {gaia::ServerSource::Provider, "The Fireworks model picked in GAIA (" + chosen + ")"};
             merged["modelId"] = onFireworks;
+            routedPick = chosen;
         } else {
             merged["modelId"] = chosen;
         }
@@ -1488,6 +1496,8 @@ Settings buildSettings(const Cli& cli) {
     }
 
     Settings s;
+    s.useSavedReplyLimits = !explicitTarget;
+    s.useAutomaticEffort = !userBudget && !cli.chat.automaticThinking;
     s.windowSet = windowGiven;
     if (merged.contains("appendSystemPrompt")) {
         // Read by -p only; every other mode ignores the key with a note, blank or not.
@@ -1559,6 +1569,7 @@ Settings buildSettings(const Cli& cli) {
     s.file = settingsFile;
     s.server = server;
     s.chat = cli.chat;
+    s.chat.routedPick = routedPick;
     s.chat.effort = explicitEffort;
     if (userTemperature && !s.chat.sampling.contains("temperature")) s.chat.sampling["temperature"] = s.cfg.temperature;
     if (s.cfg.topP && !s.chat.sampling.contains("top_p")) s.chat.sampling["top_p"] = *s.cfg.topP;
@@ -1756,6 +1767,9 @@ gaia::GaiaAgent::Options agentOptions(const Cli& cli, const Settings& settings) 
     if (!cli.noMedia) o.transcribeModel = settings.transcribeModel;
     o.audioBaseUrl = settings.audioBaseUrl;
     if (o.imageTools) o.imageModel = settings.imageModel;
+    o.useSavedReplyLimits = settings.useSavedReplyLimits;
+    o.routedPick = settings.chat.routedPick;
+    o.useAutomaticEffort = settings.useAutomaticEffort;
     o.visionModel = cli.visionModel;
     o.webTools = !cli.noWeb && !cli.bareWeb;
     o.webOff = cli.noWeb;
@@ -2613,7 +2627,11 @@ int runPrint(const Cli& cli) {
                       << "); asking the model once to fix it\n";
             // A failed repair request fails the run like a bad repair, keeping the record and session.
             try {
-                const std::string repaired = repairToSchema(cfg, *resultSchema, answer, schemaErrors, result);
+                // Reuse the serving window and the same per-model policy as the main turn.
+                auto repair = agent.config();
+                if (repair.maxTokensFromWindow)
+                    repair.maxTokens = gaia::automaticReplyLimit(repair, options.useSavedReplyLimits, options.routedPick);
+                const std::string repaired = repairToSchema(repair, *resultSchema, answer, schemaErrors, result);
                 schemaErrors = schemaProblems(repaired, *resultSchema, value);
             } catch (const std::exception& e) {
                 schemaErrors = {std::string("$: the repair request failed: ") + e.what()};

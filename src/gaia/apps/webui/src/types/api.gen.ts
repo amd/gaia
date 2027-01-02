@@ -296,6 +296,7 @@ export interface ApiSchemas {
   QuickLink: QuickLink;
   RateCard: RateCard;
   RemoveModelRequest: RemoveModelRequest;
+  ReplyLimitRequest: ReplyLimitRequest;
   ResourceUsage: ResourceUsage;
   RestartRequest: RestartRequest;
   RetryChoiceRequest: RetryChoiceRequest;
@@ -3683,6 +3684,13 @@ export interface RateCard {
 }
 export interface RemoveModelRequest {
   model_id: string;
+}
+/**
+ * A positive limit in tokens. An explicit null restores automatic sizing.
+ */
+export interface ReplyLimitRequest {
+  model: string;
+  reply_limit: number | null;
 }
 export interface ResourceUsage {
   cpu?: CpuUsage | null;

@@ -703,6 +703,16 @@ protected:
     /// A broader test run after focused checks passed may use at most the usual shell timeout.
     virtual bool optionalSuite(const std::string& /*command*/) const { return false; }
 
+    /// Only for window-sized requests. A harness can read per-model preferences
+    /// once the serving model and its actual window are known for this turn.
+    virtual int automaticReplyTokens(const AgentConfig& cfg) const {
+        return localMaxOutputTokens(cfg.servedWindow());
+    }
+
+    /// Provider-specific reasoning_effort (a named level or integer token allowance)
+    /// for automatic tool requests. Null leaves the field unset. Explicit choices win.
+    virtual json automaticReasoningEffort(const AgentConfig&, int /*replyTokens*/) const { return nullptr; }
+
     /// For a subclass acting on the turn's answer: run a tool as the loop would, recorded in the turn.
     json runToolForTurn(const std::string& name, const json& args) { return executeTool(name, args); }
     /// One plain reply from the model with no tools offered and thinking off: a short side answer.
@@ -903,12 +913,13 @@ private:
     /// @param deadline  Optional cutoff for a tool's own model request.
     /// @param newFiles  When set, offer only creation of these files.
     /// @param sampling  Per-turn choices for chat requests only. Internal calls omit them.
+    /// @param autoEffortSent  Records an automatic effort on this attempt for targeted error handling.
     LlmResult callLlm(const std::vector<Message>& messages, const std::string& systemPrompt,
                       const AgentConfig& cfg, bool allowTools = true,
                       std::optional<bool> thinkingOverride = std::nullopt,
                       std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt,
                       const std::vector<std::string>& newFiles = {},
-                      const ChatSampling* sampling = nullptr);
+                      const ChatSampling* sampling = nullptr, bool* autoEffortSent = nullptr);
 
     /// callLlm with cfg.llmRetries extra attempts on transient failures, and
     /// a single attempt to restore a shrunken window before trimming the request in stages.
@@ -1158,6 +1169,8 @@ private:
     bool reasoningRefused_ = false;
     /// The model that refused an optional reasoning effort; it is sent none for the rest of the run.
     std::string effortRefusedBy_;
+    /// A refused automatic app budget does not disable a user's named effort.
+    std::string autoEffortRefusedBy_;
     /// When the turn's time limit (cfg.timeLimitSec) runs out; a tool's own timeout is cut to it.
     std::optional<std::chrono::steady_clock::time_point> turnDeadline_;
     /// The clock the time limit is measured on: the steady clock, moved on by `clockSkew_`, which

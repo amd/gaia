@@ -1052,7 +1052,7 @@ json StdioServer::runApiRequest(const std::string& line) {
     if (options_.chat.effort.empty()) {
         applySavedEffort(cfg, [&] {
             return isHostedModel(cfg.modelId, cfg.baseUrl) || !agent_.resolveCloudProvider(cfg).empty();
-        });
+        }, options_.chat.routedPick);
     }
     agent_.setConfig(cfg);
     agent_.setHistory(std::move(history));

@@ -13838,6 +13838,36 @@
     "title": "RemoveModelRequest",
     "type": "object"
   },
+  "ReplyLimitRequest": {
+    "description": "A positive limit in tokens. An explicit null restores automatic sizing.",
+    "properties": {
+      "model": {
+        "maxLength": 512,
+        "minLength": 1,
+        "title": "Model",
+        "type": "string"
+      },
+      "reply_limit": {
+        "anyOf": [
+          {
+            "exclusiveMinimum": 0.0,
+            "maximum": 2147483647.0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Reply Limit"
+      }
+    },
+    "required": [
+      "model",
+      "reply_limit"
+    ],
+    "title": "ReplyLimitRequest",
+    "type": "object"
+  },
   "ResourceUsage": {
     "properties": {
       "cpu": {

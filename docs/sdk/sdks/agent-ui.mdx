@@ -4104,12 +4104,26 @@ credential store (the slot the TUI uses). A key is never echoed back or logged.
     outside 8,192 to 16,777,216 (nothing is saved then).
   </Accordion>
 
+  <Accordion title="PUT /api/providers/reply-limit">
+    Send `{"model": "your-model-id", "reply_limit": 32768}` to set the maximum
+    output tokens for each model call starting with the next message. This
+    leaves the context window unchanged. Send `null` for `reply_limit` to restore
+    automatic sizing. The response matches `GET /api/providers/context-cap` for
+    that model and includes `reply_limit` and `reply_limit_locked`.
+
+    **409** means `GAIA_MAX_TOKENS` controls the limit. **422** means the
+    request needs a specific serving model and a positive integer up to
+    2,147,483,647 or an explicit `null`. Set each model used by Hybrid
+    separately. **503** means GAIA could not access its configuration.
+  </Accordion>
+
   <Accordion title="GET /api/providers/local/thinking">
-    Pass the local model ID in `model`. The response includes `options`,
+    Pass the model ID in `model`. The response includes `options`,
     `chosen` (null for Automatic), `stale` (a saved level no longer offered),
     `sampling` (explicit overrides) and `defaults` (known model card values).
     Loaded models can report their own levels through Lemonade. Otherwise
-    GAIA offers registered levels or the template switch. Cloud models return **422**.
+    GAIA offers registered levels or the local template switch. Supported
+    Fireworks Flash routes offer thinking levels only.
   </Accordion>
 
   <Accordion title="PUT /api/providers/local/thinking">
@@ -4123,7 +4137,8 @@ credential store (the slot the TUI uses). A key is never echoed back or logged.
       defaults. An empty object clears the sampling overrides.
     - `reset: true` clears both thinking and sampling for this model.
 
-    Invalid inputs and cloud models return **422** without changing settings.
+    Invalid inputs, unknown cloud models and sampling overrides for cloud
+    models return **422** without changing settings.
   </Accordion>
 
   <Accordion title="GET /api/providers/local/status">

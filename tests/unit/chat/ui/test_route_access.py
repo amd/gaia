@@ -368,6 +368,7 @@ UNLISTED = {
     "PUT /api/memory/knowledge/{knowledge_id}",
     "PUT /api/memory/settings",
     "PUT /api/providers/context-cap",
+    "PUT /api/providers/reply-limit",
     "PUT /api/providers/local/context",
     "PUT /api/providers/local/thinking",
     "PUT /api/run-modes/{mode}",

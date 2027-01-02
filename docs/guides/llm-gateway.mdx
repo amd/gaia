@@ -256,13 +256,19 @@ caches the tool schemas, so they get native calls from their first request.
 
 ### Reasoning
 
-Some gateway models reason only when the request asks them to:
-`DeepSeek-V4.1-Flash` answers with its thinking off unless it is sent
-`reasoning_effort`. GAIA sends none by default, so every model runs in its
-provider's default mode. Reasoning is opt-in because it costs more input tokens
-and makes each reply slower, without a reliable gain in answer quality.
+The default `cloud_reasoning_effort` value, `off`, turns off GAIA's global
+preference. The provider can still enable thinking when a request omits
+`reasoning_effort`. Check the provider and the exact model version.
 
-Turn it on with a level:
+For example, [Fireworks](https://docs.fireworks.ai/api-reference/post-chatcompletions)
+uses high effort for DeepSeek V4.1 when the field is omitted. For a single
+`gaiacpp` run on that route, `--effort none` explicitly disables thinking
+on the main requests. For Flash 1214, the equivalent desktop choice is
+**Settings → Models → Agent → Thinking level → Off**. This per-model choice
+takes precedence over the global preference. `--effort low` still allows thinking. Other providers
+and models can accept different values. Image reviews use separate requests.
+
+To request a level across cloud models, run the following command.
 
 ```bash
 gaia config set cloud_reasoning_effort medium   # off (default) | low | medium | high
@@ -283,11 +289,13 @@ probe runs.
 - `gaiacpp` uses the same setting for every hosted model but runs no probe of its own.
   A model the lists don't rule out is sent your level; one that refuses it is asked
   again without it and runs in its provider's default mode for that session.
-- Short side calls, such as session titles and memory summaries, never get it, so
-  they don't spend their small token budget reasoning.
+- Session titles and memory summaries have their own request settings. A model
+  that reasons by default can still use part of its reply for thinking.
 
-Reasoning tokens count against the reply's output limit (32K for cloud models
-in the agent). A reply cut off at that limit is reported as cut off, never
+The context window covers the input and the generated reply for one request.
+Thinking, tool arguments and visible text share a separate output limit.
+See the [native agent settings](/cpp/gaiacpp-reference#settings-file) to
+adjust that limit. A reply cut off at that limit is reported as cut off, never
 treated as the answer. The model is asked to continue twice; a third cut-off
 in a row ends the turn as failed, with what the agent had run and found so far, a
 suggestion to ask for the work in smaller parts, and the turn's token counts.

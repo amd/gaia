@@ -339,7 +339,7 @@ ENV_VARS: dict[str, EnvVar] = {
         "Steps per request, as `--max-steps`; 0 = no limit",
     ),
     "GAIA_MAX_TOKENS": EnvVar(
-        "gaiacpp sized from the window, library `4096`",
+        "gaiacpp uses the saved model limit or automatic sizing, library `4096`",
         "Reply limit in tokens, as `--max-tokens`",
     ),
     "GAIA_MEMORY_DB": EnvVar("`$GAIA_HOME/memory.db`", "Memory database path"),

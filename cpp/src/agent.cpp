@@ -1452,7 +1452,8 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                                 const AgentConfig& cfg, bool allowTools,
                                 std::optional<bool> thinkingOverride,
                                 std::optional<std::chrono::steady_clock::time_point> deadline,
-                                const std::vector<std::string>& newFiles, const ChatSampling* sampling) {
+                                const std::vector<std::string>& newFiles, const ChatSampling* sampling,
+                                bool* autoEffortSent) {
     lastReasoning_.clear();
     lastReasoningField_.clear();
     lastToolSchemaBytes_ = 0;
@@ -1550,8 +1551,17 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         requestBody["max_tokens"] = std::min(cfg.replyTokenLimit(), std::max(1, window / 2));
     }
     requestBody["temperature"] = cfg.temperature;
-    if (!cfg.reasoningEffort.empty()) requestBody["reasoning_effort"] = cfg.reasoningEffort;
     if (!thinkingOverride && sampling) thinkingOverride = sampling->enableThinking;
+    if (!cfg.reasoningEffort.empty()) {
+        requestBody["reasoning_effort"] = cfg.reasoningEffort;
+    } else if (autoEffortSent && allowTools && !thinkingOverride.has_value() && !cfg.reasoningEffortOptional &&
+               sideCallTimeoutSec_ == 0 && autoEffortRefusedBy_ != cfg.modelId) {
+        const auto effort = automaticReasoningEffort(cfg, requestBody.at("max_tokens").get<int>());
+        if (!effort.is_null()) {
+            requestBody["reasoning_effort"] = effort;
+            *autoEffortSent = true;
+        }
+    }
     const std::optional<bool> thinking =
         thinkingOverride.has_value() ? thinkingOverride : knownThinking(cfg.modelId, cfg.reasoningEffort);
     if (cfg.cardSampling) {
@@ -2554,7 +2564,9 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
     const auto dropEffort = [&] {
         plain = cfg;
         plain->reasoningEffort.clear();
+        plain->reasoningEffortOptional = true;  // Also suppress automatic effort on the retry.
     };
+    bool retryingAutomatic = false;
     const bool effortOptional = cfg.reasoningEffortOptional && !cfg.reasoningEffort.empty();
     if (effortOptional && effortRefusedBy_ == cfg.modelId) dropEffort();
     // Free more each time: the reasoning sent back with earlier replies (the newest kept, then none),
@@ -2590,11 +2602,12 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
     bool creditChecked = false;
     for (;;) {
         const auto attemptStarted = std::chrono::steady_clock::now();
+        bool autoEffortSent = false;
         try {
             // Keep the ordinary request by reference. Only a crash retry needs a copy.
             const auto send = [&](const std::vector<Message>& request) {
                 return callLlm(request, sysPrompt, plain ? *plain : cfg, allowTools, thinkingOverride,
-                               std::nullopt, {}, &cfg.chatSampling);
+                               std::nullopt, {}, &cfg.chatSampling, &autoEffortSent);
             };
             LlmResult r = sendLonger ? send(lengthened(messages)) : send(messages);
             // Asking again with the history as it is would leave the reply no more room than this one had.
@@ -2613,7 +2626,11 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                 lastReasoning_.clear();
                 continue;
             }
-            if (plain && withheld.empty() && effortRefusedBy_ != cfg.modelId) {
+            if (retryingAutomatic && withheld.empty() && autoEffortRefusedBy_ != cfg.modelId) {
+                autoEffortRefusedBy_ = cfg.modelId;
+                console_->printWarning(cfg.modelId + " refused automatic reasoning effort for app work. "
+                                       "GAIA retried successfully using the model's default.");
+            } else if (plain && effortOptional && withheld.empty() && effortRefusedBy_ != cfg.modelId) {
                 effortRefusedBy_ = cfg.modelId;
                 console_->printWarning(cfg.modelId + " refused a request with the reasoning effort \"" + cfg.reasoningEffort +
                                        "\" set in GAIA (cloud_reasoning_effort), so it runs without one.");
@@ -2723,7 +2740,9 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
             const auto refusal = windowRefusal(e);
             if (const auto* http = dynamic_cast<const HttpError*>(&e);
                 http && (http->status() == 400 || http->status() == 422) &&
-                refusal == WindowRefusal::None && effortOptional && !plain && namesReasoningEffort(*http)) {
+                refusal == WindowRefusal::None && (effortOptional || autoEffortSent) && !plain &&
+                namesReasoningEffort(*http)) {
+                retryingAutomatic = autoEffortSent;
                 dropEffort();
                 continue;
             }
@@ -5686,7 +5705,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         } else if (loaded && h.contextSize > cfg.contextSize) {
             cfg.loadedContextSize = cappedLoadedWindow(cfg, h.contextSize, console_.get());
         }
-        if (cfg.maxTokensFromWindow) cfg.maxTokens = localMaxOutputTokens(cfg.servedWindow());
+        if (cfg.maxTokensFromWindow) cfg.maxTokens = automaticReplyTokens(cfg);
     }
 
     applyContextEvictionEnv(cfg);

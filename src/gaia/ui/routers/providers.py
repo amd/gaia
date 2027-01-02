@@ -29,7 +29,7 @@ from urllib.parse import urlparse
 
 import requests
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, StrictBool
+from pydantic import BaseModel, Field, StrictBool
 
 from gaia.llm.hybrid import HybridConfigError, is_hybrid_model
 from gaia.llm.local_only import (
@@ -3551,6 +3551,25 @@ class ContextCapRequest(BaseModel):
     model: Optional[str] = None
 
 
+def _reply_limit_override() -> Optional[int]:
+    """The native agent takes its launch override ahead of the saved setting."""
+    from gaia.config import GaiaConfigError
+
+    raw = os.environ.get("GAIA_MAX_TOKENS", "").strip()
+    if not raw:
+        return None
+    if (
+        raw.isascii()
+        and raw.isdecimal()
+        and len(raw) <= 10
+        and 0 < int(raw) <= 2_147_483_647
+    ):
+        return int(raw)
+    raise GaiaConfigError(
+        "GAIA_MAX_TOKENS must be a positive whole number that fits a signed 32-bit integer."
+    )
+
+
 def _context_cap_view(model_id: Optional[str]) -> Dict[str, Any]:
     from gaia.config import MAX_CONTEXT_TOKENS_MAX, MAX_CONTEXT_TOKENS_MIN
     from gaia.llm.context_choice import (
@@ -3569,13 +3588,25 @@ def _context_cap_view(model_id: Optional[str]) -> Dict[str, Any]:
         note = cap_below_floor(cap, req.min_ctx_size, display_name(model_id))
     elif model_id and not _is_cloud(model_id):
         note = cap_below_floor(cap, UNREGISTERED_MIN_CTX, display_name(model_id))
-    return {
+    from gaia.llm.per_model_config import per_model_value
+    from gaia.llm.thinking_choice import cloud_thinking_levels
+
+    view: Dict[str, Any] = {
+        "cloud_thinking": bool(cloud_thinking_levels(model_id)),
         "max_context_tokens": cap,
         "min": MAX_CONTEXT_TOKENS_MIN,
         "max": MAX_CONTEXT_TOKENS_MAX,
         "options": list(CONTEXT_STEPS),
         "note": note,
     }
+    # Hybrid picks a serving model per request. Only that model's limit applies.
+    if not is_hybrid_model(model_id):
+        override = _reply_limit_override()
+        view["reply_limit"] = override or per_model_value(
+            "reply_token_limits", model_id
+        )
+        view["reply_limit_locked"] = override is not None
+    return view
 
 
 @router.get("/api/providers/context-cap")
@@ -3604,9 +3635,39 @@ def set_context_cap(body: ContextCapRequest) -> Dict[str, Any]:
         raise HTTPException(status_code=503, detail=str(e)) from e
 
 
-_CLOUD_THINKING_DETAIL = (
-    "Cloud models think at their provider's level; there is nothing to choose."
-)
+class ReplyLimitRequest(BaseModel):
+    """A positive limit in tokens. An explicit null restores automatic sizing."""
+
+    model: str = Field(min_length=1, max_length=512)
+    reply_limit: Optional[int] = Field(..., strict=True, gt=0, le=2_147_483_647)
+
+
+@router.put("/api/providers/reply-limit")
+def set_reply_limit(body: ReplyLimitRequest) -> Dict[str, Any]:
+    """Save the next turn's output budget without changing the context window."""
+    from gaia.config import GaiaConfigError
+    from gaia.llm.per_model_config import set_per_model_value
+
+    model_id = body.model.strip()
+    if not model_id:
+        raise HTTPException(status_code=422, detail="A model ID is required.")
+    if is_hybrid_model(model_id):
+        raise HTTPException(
+            status_code=422,
+            detail="Set the reply limit on each model used by Hybrid.",
+        )
+    try:
+        if _reply_limit_override() is not None:
+            raise HTTPException(
+                status_code=409, detail="GAIA_MAX_TOKENS sets the reply limit."
+            )
+        set_per_model_value("reply_token_limits", model_id, body.reply_limit)
+        return _context_cap_view(model_id)
+    except GaiaConfigError as e:
+        raise HTTPException(status_code=503, detail=str(e)) from e
+
+
+_CLOUD_THINKING_DETAIL = "GAIA has no tested thinking choices for this cloud model."
 
 
 def _reported_levels(model_id: str) -> List[str]:
@@ -3626,10 +3687,12 @@ def _reported_levels(model_id: str) -> List[str]:
 
 def _thinking_options(model_id: str) -> Tuple[List[str], bool]:
     from gaia.llm.lemonade_client import find_model_requirement
-    from gaia.llm.thinking_choice import thinking_levels
+    from gaia.llm.thinking_choice import cloud_thinking_levels, thinking_levels
 
     if not model_id:
         raise HTTPException(status_code=422, detail="No model given.")
+    if levels := cloud_thinking_levels(model_id):
+        return list(levels), False
     if _is_cloud(model_id):
         raise HTTPException(status_code=422, detail=_CLOUD_THINKING_DETAIL)
 
@@ -3651,10 +3714,11 @@ def _thinking_view(model_id: str, options: List[str], native: bool) -> Dict[str,
         _model_ids_match,
         requested_thinking,
     )
-    from gaia.llm.thinking_choice import stored_thinking_level
+    from gaia.llm.thinking_choice import cloud_thinking_levels, stored_thinking_level
 
+    hosted = bool(cloud_thinking_levels(model_id))
     try:
-        settings = overrides(model_id)
+        settings = {} if hosted else overrides(model_id)
         stored = settings.get("reasoning_effort") or stored_thinking_level(model_id)
     except GaiaConfigError as e:
         raise HTTPException(status_code=503, detail=str(e)) from e
@@ -3667,6 +3731,15 @@ def _thinking_view(model_id: str, options: List[str], native: bool) -> Dict[str,
         if stored not in options:
             options = [*options, stored]
     chosen = stored if stored in options else None
+    view = {
+        "model": model_id,
+        "display_name": display_name(model_id),
+        "chosen": chosen,
+        "stale": stored if stored is not None and not chosen else None,
+        "options": options,
+    }
+    if hosted:
+        return view
     defaults = {}
     for name, profile in MODEL_SAMPLING_PROFILES.items():
         if _model_ids_match(name, model_id):
@@ -3678,11 +3751,7 @@ def _thinking_view(model_id: str, options: List[str], native: bool) -> Dict[str,
             defaults = {k: v for k, v in profile.for_mode(mode).items() if k in LIMITS}
             break
     return {
-        "model": model_id,
-        "display_name": display_name(model_id),
-        "chosen": chosen,
-        "stale": stored if stored is not None and not chosen else None,
-        "options": options,
+        **view,
         "sampling": {k: v for k, v in settings.items() if k in LIMITS},
         "defaults": defaults,
     }
@@ -3690,7 +3759,7 @@ def _thinking_view(model_id: str, options: List[str], native: bool) -> Dict[str,
 
 @router.get("/api/providers/local/thinking")
 def get_thinking(model: str) -> Dict[str, Any]:
-    """Thinking modes and chat sampling for a local model."""
+    """Supported thinking levels and, for local models, chat sampling."""
     model_id = model.strip()
     options, native = _thinking_options(model_id)
     return _thinking_view(model_id, options, native)
@@ -3710,6 +3779,7 @@ def set_thinking(body: ThinkingRequest) -> Dict[str, Any]:
     """Remember the choice for the next Agent UI turn."""
     from gaia.config import GaiaConfigError
     from gaia.llm.chat_sampling import save_chat_choice, validate_sampling
+    from gaia.llm.thinking_choice import cloud_thinking_levels
 
     model_id = body.model.strip()
     options, native = _thinking_options(model_id)
@@ -3719,6 +3789,10 @@ def set_thinking(body: ThinkingRequest) -> Dict[str, Any]:
         if body.reset and body.model_fields_set.intersection({"level", "sampling"}):
             raise ValueError("Reset cannot be combined with other changes.")
         if "sampling" in body.model_fields_set:
+            if cloud_thinking_levels(model_id):
+                raise ValueError(
+                    "Sampling settings are only available for local models."
+                )
             if "level" in body.model_fields_set:
                 raise ValueError("Save thinking and sampling separately.")
             validate_sampling(body.sampling)

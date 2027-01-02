@@ -28,6 +28,7 @@ type Case = [query: string, label: MessageKey, within?: number];
 const FINDS: Case[] = [
     // The name, or the start of it.
     ['language', 'settings.language', 1],
+    ['reply limit', 'settings.reply.label', 1],
     ['Keyboard shortcuts', 'settings.shortcuts', 1],
     ['keyboard', 'settings.shortcuts', 1],
     ['api key', 'settings.key.title', 1],

@@ -9009,6 +9009,48 @@ TEST(GaiaAgentTest, ADeclinedWriteReportedHonestlyIsNotSentBack) {
     }
 }
 
+TEST(GaiaAgentTest, AppGuidanceReadsOnlyTheUsersWordsInAFolderChat) {
+    const std::string folder = "[This chat is working in the folder /notes. When the user says "
+                               "\"this folder\" or \"here\", they mean it.]\n\n";
+    const std::string folders = "[This chat is working in these folders: /old, /new. When the user says "
+                                "\"this folder\" or \"here\", they mean these.]\n\n";
+    const std::string memory = "\n\n[GAIA Memory Context]\nBuild an app. No preview.\n[End GAIA Memory Context]";
+    const std::string build = "Build an interactive notes app.";
+    for (const auto& prefix : {folder, folders}) {
+        const auto request = GaiaAgent::appBrief(prefix + build + memory);
+        EXPECT_EQ(request, build);
+        EXPECT_TRUE(GaiaAgent::appRequest(request));
+        EXPECT_FALSE(GaiaAgent::appRequest(GaiaAgent::appBrief(prefix + "What time is it?" + memory)));
+        EXPECT_EQ(GaiaAgent::appBrief(prefix + build + "\nNo preview." + memory), build + " No preview.");
+    }
+}
+
+TEST(GaiaAgentTest, AppGuidanceFollowsTheRequestedAction) {
+    for (const auto* text : {"Write a job application.", "Write a README for this app.",
+                             "What does this app's code do?", "Review this app's code for readability.",
+                             "Generate a static visualization.", "How do I build an app?",
+                             "Update the app's README.", "Write the app documentation.",
+                             "Write an email about the app launch.", "Create a slide deck about our app.",
+                             "Write the app's press release.", "Build a web app. Analysis only.",
+                             "Explain how to code an app. No code changes.",
+                             "How can I build an app, then make it responsive?"}) {
+        EXPECT_FALSE(GaiaAgent::appRequest(text)) << text;
+    }
+    for (const auto* text : {"Code a drawing app.", "Implement an interactive map.",
+                             "Please fix the app's controls.", "Build a web app for job applications.",
+                             "Build a Three.js interactive simulation.", "Build a D3.js dashboard.",
+                             "Build a loan app.", "Create a test runner app.",
+                             "Build an app with no browser storage.", "Build a mail app. No tests needed.",
+                             "Build an interactive email app.", "Build a web app but do not run it.",
+                             "Could you make a budget dashboard?", "Explain how to build an app, then implement it.",
+                             "Review the issue. Then build an interactive timeline."}) {
+        EXPECT_TRUE(GaiaAgent::appRequest(text)) << text;
+    }
+    const auto* existing = "No code changes. Check the Save button in index.html.";
+    EXPECT_TRUE(GaiaAgent::appBuildForbidden(existing));
+    EXPECT_FALSE(GaiaAgent::appRequest(existing));
+}
+
 TEST(GaiaAgentTest, RequestsNotToActAreRecognised) {
     for (const char* request :
          {"I want net revenue by region for a sales CSV I will attach later. Do NOT run anything in this "

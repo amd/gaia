@@ -78,8 +78,8 @@ export function ModelInUse({ row, providerName }: Props) {
                 </span>
             )}
             {model && !lost && !remote && active?.downloaded !== false && <ModelContextSize model={model} />}
-            {model && <ContextCap model={model} />}
-            {model && !lost && !remote && active?.downloaded !== false && <ModelThinkingLevel key={model} model={model} />}
+            {model && <ContextCap key={model} model={model} cloud={remote && !lost} />}
+            {model && !lost && !remote && active?.downloaded !== false && <ModelThinkingLevel key={'thinking-' + model} model={model} />}
         </section>
     );
 }

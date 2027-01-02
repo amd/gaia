@@ -25,7 +25,7 @@ const LEVEL_LABEL: Record<string, MessageKey> = {
 };
 
 /** Keyed by model so an old response cannot replace a new model’s settings. */
-export function ModelThinkingLevel({ model }: { model: string }) {
+export function ModelThinkingLevel({ model, cloud = false }: { model: string; cloud?: boolean }) {
     const t = useT();
     const [view, setView] = useState<ThinkingChoice | null>(null);
     const [error, setError] = useState<string | null>(null);
@@ -106,6 +106,10 @@ export function ModelThinkingLevel({ model }: { model: string }) {
     }
     if (!view) return retrying ? retryButton : null;
 
+    const label = (level: string) => {
+        if (cloud && level === 'none') return t.bare('env.off');
+        return Object.prototype.hasOwnProperty.call(LEVEL_LABEL, level) ? t.bare(LEVEL_LABEL[level]) : level;
+    };
     const feedback = (<>
         {saving && <span className="settings-hint"><Loader2 size={13} className="spin" /> {t('settings.ctx.applying')}</span>}
         {saved && <p className="settings-ok" role="status">{t('settings.think.saved')}</p>}
@@ -134,25 +138,27 @@ export function ModelThinkingLevel({ model }: { model: string }) {
                     >
                         <option value={AUTOMATIC}>{t.bare('settings.think.automatic')}</option>
                         {view.options.map((o) => (
-                            <option key={o} value={o}>{Object.prototype.hasOwnProperty.call(LEVEL_LABEL, o) ? t.bare(LEVEL_LABEL[o]) : o}</option>
+                            <option key={o} value={o}>{label(o)}</option>
                         ))}
                     </select>
                 </div>
                 <details className="settings-more">
                     <summary><ChevronDown size={13} className="settings-disclosure-chevron" aria-hidden="true" /> {t('settings.think.about')}</summary>
-                    <span className="settings-hint">{t('settings.think.explain', { name: view.display_name })}</span>
+                    <span className="settings-hint">{cloud ? t('settings.think.hosted') : t('settings.think.explain', { name: view.display_name })}</span>
                 </details>
             </>)}
             {feedbackFor === 'thinking' && feedback}
-            <ModelSampling
-                values={view.sampling}
-                defaults={view.sampling ? view.defaults : undefined}
-                busy={busy || !view.sampling}
-                hasThinkingChoice={!!(view.chosen || view.stale)}
-                onSave={apply}
-                onEdit={() => setSaved(false)}
-            />
-            {!view.sampling && (
+            {!cloud && (
+                <ModelSampling
+                    values={view.sampling}
+                    defaults={view.sampling ? view.defaults : undefined}
+                    busy={busy || !view.sampling}
+                    hasThinkingChoice={!!(view.chosen || view.stale)}
+                    onSave={apply}
+                    onEdit={() => setSaved(false)}
+                />
+            )}
+            {!cloud && !view.sampling && (
                 <p className="settings-hint" role={feedbackFor === 'sampling' ? 'alert' : 'status'}>
                     {t('settings.sampling.unavailable')}{' '}{retryButton}
                 </p>

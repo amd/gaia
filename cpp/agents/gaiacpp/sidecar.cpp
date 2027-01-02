@@ -1142,6 +1142,8 @@ private:
         cfg.disallowedTools = opts_.disallowedTools;
         cfg.allowedTools = opts_.allowedTools;
         GaiaAgent::Options o;
+        o.useSavedReplyLimits = true;
+        o.useAutomaticEffort = getEnvVar("GAIA_REASONING_BUDGET").empty();
         o.maxHelpers = opts_.maxHelpers;
         if (roots.empty() && s.scoped) {
             // Detaching a chat's last file must not widen it to home: a folder GAIA owns grants nothing else.

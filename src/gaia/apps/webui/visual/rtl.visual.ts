@@ -14,7 +14,7 @@ import { readFileSync } from 'node:fs';
 
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
-import { ANSWER_SESSION, AUTOMATIONS, CHAT_CONTEXT_FIT, CHAT_PERFORMANCE, DEVICE_STATES, DISCORD_STATES, MESSAGES, MODEL_LIST, MODEL_THINKING, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, USAGE_REPORT, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDevices, withDiscord, withMemory, withModelPage, runModes, withSettingsPanes, withoutFlagship, answersLike, withAgentPrograms, withResourceStrip, harness, withHarness, AUTO_LIGHT_16GB, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
+import { ANSWER_SESSION, AUTOMATIONS, CHAT_CONTEXT_FIT, CHAT_PERFORMANCE, CONTEXT_CAP, DEVICE_STATES, DISCORD_STATES, MESSAGES, MODEL_LIST, MODEL_THINKING, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, USAGE_REPORT, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDevices, withDiscord, withMemory, withModelPage, runModes, withSettingsPanes, withoutFlagship, answersLike, withAgentPrograms, withResourceStrip, harness, withHarness, AUTO_LIGHT_16GB, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
 import { ARABIC_DOCUMENT_TEXT, DOCUMENT_PATH, DOCUMENT_TEXT, GROUP_DOCUMENTS, WRAPPED_DOCUMENT_TEXT, declineDraft, holdOnDraft, withDocument, withDocumentGroup } from './document-scenes';
 import { ENGINE_FAILED, NARROW_SCENES, PLAN_COLD, SETUP_SCENES, scene, withSetup } from './setup-scenes';
 import { CHAT_ICONS, type ChatIconName } from '../src/utils/chatIcons';
@@ -6970,6 +6970,52 @@ for (const locale of ['ar', 'en']) {
             expect(await audit(page)).toEqual([]);
         });
 
+        test('Settings › Models shows the model reply limit and explicit thinking off in the cloud', async ({ page }) => {
+            const model = 'fireworks.deepseek-v4p1-flash-1214';
+            const active = { provider: 'fireworks', model, label: 'DeepSeek Flash · Fireworks', remote: true, is_default: false };
+            const calls: unknown[] = [];
+            await open(page, '', locale, async (p) => {
+                await withModelPage(p, MODEL_LIST, SETUP_PLAN);
+                await p.route('**/api/providers/active', (r) => r.fulfill({ json: active }));
+                await p.route('**/api/providers/context-cap*', (r) =>
+                    r.fulfill({ json: { ...CONTEXT_CAP, cloud_thinking: true } }));
+                await p.route('**/api/providers/local/thinking*', (r) => {
+                    const body = r.request().method() === 'PUT' ? r.request().postDataJSON() : null;
+                    if (body) calls.push(body);
+                    return r.fulfill({ json: { model, display_name: 'DeepSeek Flash', options: ['none', 'low', 'high'], chosen: body?.level ?? null } });
+                });
+                await p.route('**/api/providers/reply-limit', (r) => {
+                    const body = r.request().postDataJSON();
+                    calls.push(body);
+                    return r.fulfill({ json: { ...CONTEXT_CAP, cloud_thinking: true, reply_limit: body.reply_limit } });
+                });
+            }, 'light');
+            const sidebar = page.getByRole('button', { name: /Open sidebar/ });
+            if (await sidebar.isVisible()) await sidebar.click();
+            await page.getByRole('button', { name: /Settings/ }).first().click();
+            await openSection(page.getByRole('dialog'), 'agent');
+            const limit = page.locator('#reply-limit');
+            const effort = page.locator('#thinking-level');
+            await expect(effort).toHaveValue('auto');
+            await expect(page.locator('#ctx-size')).toHaveCount(0);
+            await limit.selectOption('65536');
+            await expect(limit).toBeEnabled();
+            await expect(limit).toHaveValue('65536');
+            await effort.selectOption('none');
+            await expect(effort).toBeEnabled();
+            await expect(effort).toHaveValue('none');
+            await expect(limit).toHaveValue('65536');
+            await page.locator('.model-in-use-field:has(#thinking-level) + details > summary').click();
+            await scrollPane(page, 'top');
+            await expect(limit).toBeInViewport({ ratio: 1 });
+            await expect(effort).toBeInViewport({ ratio: 1 });
+            await shot(page, `model-${locale}-flash`);
+            expect(await audit(page)).toEqual([]);
+            await effort.selectOption('auto');
+            await expect(effort).toHaveValue('auto');
+            expect(calls).toEqual([{ model, reply_limit: 65536 }, { model, level: 'none' }, { model, level: null }]);
+        });
+
         test('an older server keeps thinking usable through a failed retry and recovery', async ({ page }) => {
             const requests: string[] = [];
             await openModelPage(page, locale, {
@@ -7003,6 +7049,8 @@ for (const locale of ['ar', 'en']) {
         test('Settings › Models shows the model in use with its context and thinking controls in view', async ({ page }) => {
             await openModelPage(page, locale, { section: 'agent' });
             await expect(page.locator('#ctx-size')).toBeVisible();
+            await expect(page.locator('#reply-limit')).toBeVisible();
+            await expect(page.locator('#reply-limit')).toHaveValue('none');
             await expect(page.locator('#thinking-level')).toBeVisible();
             await expect(page.locator('.model-sampling input')).toHaveCount(5);
             await page.locator('#sampling-temperature').fill('0');

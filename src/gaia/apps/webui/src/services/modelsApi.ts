@@ -84,6 +84,11 @@ export async function setContextCap(maxContextTokens: number | null, model: stri
     return apiFetch('PUT', '/providers/context-cap', { max_context_tokens: maxContextTokens, model });
 }
 
+/** Change only this model's reply budget. Null returns to automatic sizing. */
+export async function setReplyLimit(model: string, replyLimit: number | null): Promise<ContextCap> {
+    return apiFetch('PUT', '/providers/reply-limit', { model, reply_limit: replyLimit });
+}
+
 export async function getLocalModelStatus(): Promise<LocalModelStatus> {
     return apiFetch('GET', '/providers/local/status');
 }

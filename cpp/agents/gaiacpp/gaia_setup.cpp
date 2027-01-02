@@ -503,6 +503,39 @@ fs::path gaiaLemonadeDir() {
 
 fs::path gaiaConfigFile() { return paths::configFile(); }
 
+std::string modelSettingsKey(const std::string& model, const std::string& routedPick) {
+    if (!routedPick.empty() && !model.empty() && fireworksModelId(routedPick) == model) return routedPick;
+    return model;
+}
+
+int automaticReplyLimit(const AgentConfig& cfg, bool readSaved, const std::string& routedPick) {
+    const auto key = modelSettingsKey(cfg.modelId, routedPick);
+    if (readSaved) {
+        if (const int chosen = savedReplyLimit(key)) return chosen;
+    }
+    const int window = cfg.servedWindow();
+    if (window > 131072 && qualifiedFlashRoute(key)) return (std::min)(65536, window / 4);
+    return localMaxOutputTokens(window);
+}
+
+int savedReplyLimit(const std::string& modelId) {
+    const auto path = gaiaConfigFile();
+    const auto doc = readJsonObject(path);
+    const auto limits = doc.find("reply_token_limits");
+    if (limits == doc.end()) return 0;
+    if (!limits->is_object()) {
+        throw std::invalid_argument("GAIA's settings at " + path.u8string() +
+                                    " need a map of model IDs to token counts in reply_token_limits.");
+    }
+    for (const auto& [name, value] : limits->items()) {
+        if (!modelIdsMatch(name, modelId)) continue;
+        if (const int n = positiveInt(*limits, name.c_str())) return n;
+        throw std::invalid_argument("Invalid reply_token_limits value for " + name + " in " + path.u8string() +
+                                    ". Set a positive whole number of tokens or remove the entry.");
+    }
+    return 0;
+}
+
 bool historyCompactionEnabled() {
     if (const std::optional<bool> forced = history_summary::envOverride()) return *forced;
     const fs::path path = gaiaConfigFile();
@@ -624,11 +657,12 @@ std::string savedCloudEffort(const std::string& modelId) {
     return effort;
 }
 
-void applySavedEffort(AgentConfig& cfg, const std::function<bool()>& hosted) {
-    cfg.reasoningEffort = savedThinkingLevel(cfg.modelId);
+void applySavedEffort(AgentConfig& cfg, const std::function<bool()>& hosted, const std::string& routedPick) {
+    const auto key = modelSettingsKey(cfg.modelId, routedPick);
+    cfg.reasoningEffort = savedThinkingLevel(key);
     cfg.reasoningEffortOptional = false;
     if (!cfg.reasoningEffort.empty()) return;
-    const std::string effort = savedCloudEffort(cfg.modelId);
+    const std::string effort = savedCloudEffort(key);
     if (effort.empty() || !hosted()) return;
     cfg.reasoningEffort = effort;
     cfg.reasoningEffortOptional = true;
@@ -637,6 +671,7 @@ void applySavedEffort(AgentConfig& cfg, const std::function<bool()>& hosted) {
 bool applyChatChoices(AgentConfig& cfg, const ChatLaunch& launch, const std::function<bool()>& hosted,
                       bool explicitTarget) {
     const fs::path path = gaiaConfigFile();
+    const auto key = modelSettingsKey(cfg.modelId, launch.routedPick);
     json doc = json::object();
     try {
         doc = readJsonObject(path);
@@ -649,7 +684,7 @@ bool applyChatChoices(AgentConfig& cfg, const ChatLaunch& launch, const std::fun
     if (auto rows = doc.find("chat_sampling"); rows != doc.end()) {
         if (!rows->is_object()) throw std::invalid_argument(path.u8string() + ": chat_sampling must map model IDs to settings");
         for (const auto& [name, row] : rows->items()) {
-            if (choiceKey(name) != choiceKey(cfg.modelId)) continue;
+            if (choiceKey(name) != choiceKey(key)) continue;
             if (!row.is_object()) throw std::invalid_argument(path.u8string() + ": chat_sampling for " + name + " must be an object");
             if (!hosted()) choices = row;
             break;
@@ -663,7 +698,7 @@ bool applyChatChoices(AgentConfig& cfg, const ChatLaunch& launch, const std::fun
         choices.erase("enable_thinking");
         choices.erase("reasoning_effort");
     } else {
-        cfg.reasoningEffort = thinkingLevel(doc, path, cfg.modelId);
+        cfg.reasoningEffort = thinkingLevel(doc, path, key);
         if (auto effort = choices.find("reasoning_effort"); effort != choices.end()) {
             const std::string level = effort->is_string() ? effort->get<std::string>() : "";
             if (!cfg.reasoningEffort.empty() || level.empty() || level == "auto" || !validReasoningEffort(level)) {
@@ -677,7 +712,7 @@ bool applyChatChoices(AgentConfig& cfg, const ChatLaunch& launch, const std::fun
             throw std::invalid_argument("Conflicting thinking settings for " + cfg.modelId + ". Reset them in Settings > Models.");
         }
         if (cfg.reasoningEffort.empty() && !choices.contains("enable_thinking") && doc.contains("cloud_reasoning_effort")) {
-            const std::string effort = savedCloudEffort(cfg.modelId);
+            const std::string effort = savedCloudEffort(key);
             if (!effort.empty() && hosted()) {
                 cfg.reasoningEffort = effort;
                 cfg.reasoningEffortOptional = true;
@@ -1053,8 +1088,10 @@ std::string fireworksModelId(const std::string& model) {
     return name.find('/') == std::string::npos ? native + name : "";
 }
 
-std::string resolveFireworksModel(ModelOrder order) {
-    const std::string own = fireworksModelId(resolveGaiaModel(order));
+std::string resolveFireworksModel(ModelOrder order, std::string* routedPick) {
+    const auto chosen = resolveGaiaModel(order);
+    const auto own = fireworksModelId(chosen);
+    if (routedPick) *routedPick = own.empty() ? "" : chosen;
     return own.empty() ? kFireworksDefaultModel : own;
 }
 

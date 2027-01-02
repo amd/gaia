@@ -76,6 +76,7 @@ const SETTINGS: SearchEntry[] = [
     { label: 'settings.model.inUseTitle', section: 'agent', target: '.model-in-use' },
     { label: 'settings.ctx.label', section: 'agent', target: '#ctx-size', words: 'settings.search.words.context' },
     { label: 'settings.cap.label', section: 'agent', target: '#ctx-cap', also: ['settings.cap.hint'], words: 'settings.search.words.context' },
+    { label: 'settings.reply.label', section: 'agent', target: '#reply-limit', also: ['settings.reply.hint'], words: 'settings.search.words.context' },
     { label: 'settings.think.label', section: 'agent', target: '#thinking-level', words: 'settings.search.words.thinking' },
     { label: 'settings.sampling.temperature', section: 'agent', target: '#sampling-title', also: [
         'settings.sampling.title', 'settings.sampling.top_p', 'settings.sampling.top_k',

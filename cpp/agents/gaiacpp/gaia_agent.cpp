@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia_agent.h"
+#include "gaia_setup.h"
 #include "document_history.h"
 #include "tool_limits.h"
 
@@ -4313,6 +4314,27 @@ void GaiaAgent::onHistoryTrimmed(std::vector<Message>& messages, size_t turnStar
     }
 }
 
+json GaiaAgent::automaticReasoningEffort(const AgentConfig& cfg, int replyTokens) const {
+    if (!options_.useAutomaticEffort || fastMode()) return nullptr;
+    const auto key = modelSettingsKey(cfg.modelId, options_.routedPick);
+    const bool loom = modelIdsMatch(key, "Qwen4-35B-A3B-UD-Q4_K_XL-Loom");
+    if ((!loom && !qualifiedFlashRoute(key)) || !appBuildRequested()) return nullptr;
+    // This Loom build takes named levels. Keep all other quantizations and
+    // recipes on their server defaults until tested separately.
+    if (loom) return "high";
+    // On Fireworks V4.1 an integer >= 1024 limits thinking while the model
+    // can still write a tool call. Smaller integers select effort instead.
+    // See https://docs.fireworks.ai/api-reference/post-chatcompletions .
+    int allowance = (std::min)(8192, replyTokens / 2);
+    if (cfg.reasoningBudget > 0) allowance = (std::min)(allowance, cfg.reasoningBudget);
+    if (allowance < 1024) return nullptr;
+    return allowance;
+}
+
+int GaiaAgent::automaticReplyTokens(const AgentConfig& cfg) const {
+    return automaticReplyLimit(cfg, options_.useSavedReplyLimits, options_.routedPick);
+}
+
 void GaiaAgent::onTurnStart() {
     // Once a turn: the chat may have changed model, and a folder on a slow share takes time to check.
     std::string folders = describeUserFolders();
@@ -6013,6 +6035,88 @@ std::vector<std::string> GaiaAgent::claimedFiles(const std::string& answer) {
         if (std::regex_match(lead, sentenceLead)) out.push_back(std::move(*p));
     }
     return out;
+}
+
+// The former byte cutoffs dropped the same instruction when the user pasted
+// a long brief. Compact whitespace for the local intent checks only.
+std::string GaiaAgent::appBrief(const std::string& request) {
+    // Strip the desktop folder note and memory before flattening their line breaks.
+    const auto words = history_summary::userWords(request);
+    std::string text;
+    text.reserve(words.size());
+    for (unsigned char ch : words) {
+        if (!std::isspace(ch)) text.push_back(static_cast<char>(ch));
+        else if (!text.empty() && text.back() != ' ') text.push_back(' ');
+    }
+    for (size_t i = 0; (i = text.find(u8"\u2019", i)) != std::string::npos; ++i)
+        text.replace(i, 3, "'");
+    return text;
+}
+
+// Declining a test or a preview does not cancel a request to build the app.
+bool GaiaAgent::appBuildForbidden(const std::string& request) {
+    static const auto noBuild = detail::longTextRegex(
+        R"(\b(?:(?:analysis|explanation|plan) only|no implementation|(?:write )?no code(?: changes)?|)"
+        R"((?:don'?t|do not|never) (?:actually )?(?:(?:write|generate|change|edit) (?:any )?code|)"
+        R"((?:build|implement|create) (?:it|anything|(?:this|the) (?:app|application)))))"
+        R"((?:$|[.,;:?!]| (?:yet|now|until|here|for now)\b))",
+        std::regex::icase);
+    return std::regex_search(request, noBuild);
+}
+
+// Require an instruction to build or change the app. "Review the app's
+// code" and "write a README for the app" leave the ordinary defaults alone.
+bool GaiaAgent::appRequest(const std::string& request) {
+    static const auto surface = detail::longTextRegex(
+        R"(\b(?:apps?|application|interactive|interface|front[ -]?end|web[ -]?(?:site|page|app)|dashboard|game|visuali[sz]ation|simulator|editor|explorer|widget|ui)\b)",
+        std::regex::icase);
+    static const auto action = detail::longTextRegex(
+        R"((?:^|[.?!;,:] | and | then | also )(?:then |now )?(?:(?:can|could|would|will) you |)"
+        R"(i (?:want|need) you to |let'?s )?(?:please )?)"
+        R"((?:build|implement|write|make|create|develop|code|fix|redesign|improve|design|update|add|generate|change)\b)",
+        std::regex::icase);
+    static const auto otherTask = detail::longTextRegex(
+        R"(\b(?:readme|docs?|documentation|tutorial|tests?|report|review|proposal|plan|essay|cover letter|)"
+        R"(e-?mail|message|announcement|presentation|slides?|slide deck|article|blog post|press release) )"
+        R"((?:for|about|of|on|describing|explaining|to)\b|\b(?:static|non[ -]?interactive)\b)", std::regex::icase);
+    static const auto document = detail::longTextRegex(
+        R"(^('s)? (?:readme|docs?|documentation|tutorial|tests?|report|review|proposal|plan|)"
+        R"(e-?mail|announcement|presentation|slides?|slide deck|article|blog post|press release)\b)",
+        std::regex::icase);
+    static const auto form = detail::longTextRegex(
+        R"(\b(?:job|loan|college|visa|grant|admission|rental) application\b)", std::regex::icase);
+    static const auto followUp = detail::longTextRegex(R"(^(?:it|this|that|the app)\b)", std::regex::icase);
+    if (appBuildForbidden(request) || !std::regex_search(request, surface)) return false;
+    const auto last = request.find_last_not_of(' ');
+    static const auto advice = detail::longTextRegex(R"(^(?:(?:please )?(?:explain |describe ))?how\b)",
+                                                     std::regex::icase);
+    if (last != std::string::npos && request[last] == '?' && std::regex_search(request, advice)) return false;
+    for (std::sregex_iterator it(request.begin(), request.end(), action), end; it != end; ++it) {
+        const auto start = static_cast<size_t>(it->position() + it->length());
+        // A dot inside a dependency, file name or version stays in the same sentence.
+        auto stop = start;
+        while (stop < request.size() && request[stop] != ';' && !endsSentence(request, stop)) ++stop;
+        const auto object = request.substr(start, stop - start);
+        std::smatch noun;
+        if (std::regex_search(object, noun, surface)) {
+            const auto lead = object.substr(0, static_cast<size_t>(noun.position()));
+            if (!std::regex_search(lead, otherTask) && !std::regex_search(lead + noun.str(), form) &&
+                (detail::lowerAscii(noun.str()) == "interactive" ||
+                 !std::regex_search(noun.suffix().str(), document))) return true;
+        } else if (it->position() > 0 && last != std::string::npos && request[last] != '?' &&
+                   std::regex_search(detail::trimAllSpace(object), followUp)) {
+            // "Explain how to build an app, then implement it."
+            return true;
+        }
+    }
+    return false;
+}
+
+bool GaiaAgent::appBuildRequested() const {
+    if ((options_.unattended && !options_.operatorApproved) ||
+        !featureAvailable("file_write") || !featureAvailable("bash_execute")) return false;
+    const auto request = appBrief(turnRequest());
+    return appRequest(request) && !asksForNoAction(request);
 }
 
 bool GaiaAgent::asksForNoAction(const std::string& request) {

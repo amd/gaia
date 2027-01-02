@@ -407,6 +407,7 @@ struct Start {
     bool documents = false;
     bool asLaunched = false;  // the model settings main.cpp gives --stdio
     int llmRetries = 0;
+    std::string routedPick;
 };
 
 class GaiacppStdio : public ::testing::Test {
@@ -457,6 +458,8 @@ protected:
         o.webTools = s.webTools;
         o.documents = s.documents;
         o.vision = false;
+        o.useAutomaticEffort = !s.routedPick.empty();
+        o.routedPick = s.routedPick;
         o.workspaceRoots = {work_.string()};
         o.memory = s.memory;
         o.memoryPath = (work_ / "memory.db").string();
@@ -476,6 +479,7 @@ protected:
         so.memoryPath = o.memoryPath;
         so.nativeTools = s.nativeTools;
         so.chat.effort = s.launchEffort;
+        so.chat.routedPick = s.routedPick;
         so.unsetWindow = s.unsetWindow;
         so.log = &log_;
         so.hostAlive = s.hostAlive;
@@ -702,6 +706,43 @@ TEST_F(GaiacppStdio, ApiRequestKeepsMessagesAndSamplingAndCannotDispatchTerminal
     askRaw(request.dump());
     EXPECT_EQ(waitTerminal(2).value("type", ""), "error");
     EXPECT_EQ(mock_.requestCount(), 1);
+}
+
+TEST_F(GaiacppStdio, RoutedFireworksEffortFollowsTheSavedPickEvenAfterARefusal) {
+    const auto config = work_ / "config.json";
+    configGuard_.set(config.string());
+    Start s;
+    s.model = "accounts/fireworks/models/deepseek-v4p1-flash-1214";
+    s.routedPick = "fireworks.deepseek-v4p1-flash-1214";
+    s.shell = true;
+    const auto saved = [&](const char* level) {
+        const auto levels = level ? json{{s.routedPick, level}} : json::object();
+        std::ofstream(config) << json{{"thinking_levels", levels}}.dump();
+    };
+    saved("none");
+    mock_.pushResponse(answer("Off."));
+    mock_.pushResponse(R"({"error":{"message":"Unsupported reasoning_effort"}})", 400);
+    mock_.pushResponse(answer("Default."));
+    mock_.pushResponse(answer("Still default."));
+    mock_.pushResponse(answer("Low."));
+    start(s);
+    const std::string task = "Build an interactive notes app. No tests needed.";
+    ask(task);
+    ASSERT_EQ(waitTerminal(1).value("answer", ""), "Off.");
+    saved(nullptr);
+    ask(task);
+    ASSERT_EQ(waitTerminal(2).value("answer", ""), "Default.");
+    ask(task);
+    ASSERT_EQ(waitTerminal(3).value("answer", ""), "Still default.");
+    saved("low");
+    ask(task);
+    ASSERT_EQ(waitTerminal(4).value("answer", ""), "Low.");
+    const auto sent = mock_.receivedBodies();
+    ASSERT_EQ(sent.size(), 5u);
+    EXPECT_EQ(json::parse(sent[0]).at("reasoning_effort"), "none");
+    EXPECT_TRUE(json::parse(sent[1]).at("reasoning_effort").is_number_integer());
+    for (size_t i : {2, 3}) EXPECT_FALSE(json::parse(sent[i]).contains("reasoning_effort"));
+    EXPECT_EQ(json::parse(sent[4]).at("reasoning_effort"), "low");
 }
 
 namespace {

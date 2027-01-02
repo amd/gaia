@@ -10,4 +10,9 @@ export interface ContextCap {
     options: number[];
     /** Set when the cap is below the shown model's smallest window. */
     note: string | null;
+    /** Per-model output preference. Null means automatic. Older servers omit it. */
+    reply_limit?: number | null;
+    reply_limit_locked?: boolean;
+    /** The server lists per-model thinking choices for this hosted route. */
+    cloud_thinking?: boolean;
 }

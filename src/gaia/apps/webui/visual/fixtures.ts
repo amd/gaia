@@ -368,6 +368,7 @@ const VISION_PLAN = {
 };
 
 export const CONTEXT_CAP = {
+    reply_limit: null, reply_limit_locked: false,
     max_context_tokens: null, min: 8192, max: 16777216, options: [32768, 65536, 131072, 262144, 524288, 1048576], note: null,
 };
 
