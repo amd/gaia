@@ -743,6 +743,109 @@ def test_ledger_header_group_metrics_are_ranked(measure):
     assert result["top_1"]["Region"] == "B"
 
 
+@pytest.mark.parametrize("date", ["createddate", "txndate", "invoicedate", "paiddate"])
+def test_ledger_header_joined_dates_are_available_as_a_last_choice(date):
+    text = f"Candidate;Update;{date};Amount\nSam;1;2026-02-01;10\nJo;2;2026-03-02;12\n"
+    result = _analyze_text(text, analysis_type="full", date_range="2026-02")
+    assert result["date_column"] == date
+    assert result["spending_analysis"]["net"] == 10
+    assert result["trends_analysis"]["monthly"][0]["total"] == 10
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "Total Hours",
+        "Total Items",
+        "Total Orders",
+        "Total Units",
+        "Total Quantity",
+        "Total Transactions",
+        "Total Qty",
+    ],
+)
+def test_ledger_header_counts_do_not_replace_a_cost_or_split_entry(extra):
+    result = _analyze_text(
+        f"Date;Shop;Cost;{extra}\n2026-02-01;A;10;20\n2026-02-02;B;20;1\n",
+        analysis_type="full",
+        group_by="Shop",
+    )
+    assert result["spending_analysis"]["net"] == 30
+    assert result["trends_analysis"]["monthly"][0]["total"] == 30
+    assert result["group_by_sort_column"] == "Cost"
+    assert result["top_1"]["Shop"] == "B"
+    split = _analyze_text(
+        f"Date;Debit;Credit;{extra}\n2026-02-01;15;25;89\n", analysis_type="full"
+    )
+    assert split["spending_analysis"]["net"] == 10
+    assert split["trends_analysis"]["monthly"][0]["total"] == 10
+
+
+@pytest.mark.parametrize("debit_sign", [-1, 1])
+@pytest.mark.parametrize("credit_sign", [-1, 1])
+def test_ledger_header_infers_signs_before_filtering(debit_sign, credit_sign):
+    text = (
+        f"Date;Debit;Credit\n2026-01-01;{100 * debit_sign};{500 * credit_sign}\n"
+        f"2026-01-02;{50 * debit_sign};\n2026-02-01;{-20 * debit_sign};\n"
+    )
+    result = _analyze_text(text, analysis_type="full")
+    spending = result["spending_analysis"]
+    assert (spending["net"], spending["total_spending"]) == (370, 130)
+    assert (spending["total_debits"], spending["total_credits"]) == (130, 500)
+    assert spending["largest_expense"] == -100
+    assert [m["total"] for m in result["trends_analysis"]["monthly"]] == [350, 20]
+    feb = _analyze_text(text, analysis_type="full", date_range="2026-02")
+    assert feb["spending_analysis"]["net"] == 20
+    assert feb["trends_analysis"]["monthly"][0]["total"] == 20
+
+
+@pytest.mark.parametrize("refunds", [("-1000.00", "-0.30"), ("-0.30", "-1000.00")])
+def test_ledger_header_balanced_debits_do_not_flip_when_refunds_change_order(refunds):
+    text = (
+        "Date;Debit;Credit\n2026-01-01;0.30;0\n2026-01-02;1000.00;0\n"
+        f"2026-02-01;{refunds[0]};0\n2026-02-02;{refunds[1]};0\n"
+    )
+    result = _analyze_text(text, analysis_type="full", date_range="2026-01")
+    assert result["spending_analysis"]["net"] == -1000.30
+    assert result["trends_analysis"]["monthly"][0]["total"] == -1000.30
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_ledger_header_signed_amount_resolves_refund_majority(sign):
+    text = (
+        f"Date;Amount;Debit;Credit\n2026-01-01;-100;{100 * sign};0\n"
+        f"2026-02-01;10;{-10 * sign};0\n2026-02-02;20;{-20 * sign};0\n"
+        f"2026-01-01;200;0;{200 * sign}\n"
+        f"2026-02-03;-1;0;{-1 * sign}\n2026-02-04;-2;0;{-2 * sign}\n"
+    )
+    for month, expected in [(None, (127, 70, 197)), ("2026-02", (27, -30, -3))]:
+        result = _analyze_text(text, analysis_type="full", date_range=month)
+        spending = result["spending_analysis"]
+        assert (
+            spending["net"],
+            spending["total_debits"],
+            spending["total_credits"],
+        ) == expected
+        assert "Amount" in spending["separate_columns_note"]
+
+
+def test_ledger_header_reports_inconsistent_amount_and_components():
+    text = "Date;Amount;Debit;Credit\n2026-01-01;-100;20;0\n2026-01-02;50;0;10\n"
+    spending = _analyze_text(text, analysis_type="full")["spending_analysis"]
+    assert spending["net"] == -50
+    assert "do not match" in spending["separate_columns_note"]
+
+
+def test_ledger_header_reversals_on_credits_and_tied_signs():
+    text = "Date;Debit;Credit\n2026-01-01;-100;-500\n2026-02-01;20;150\n"
+    result = _analyze_text(text, analysis_type="full")
+    spending = result["spending_analysis"]
+    assert spending["net"] == 270
+    assert (spending["total_debits"], spending["total_credits"]) == (80, 350)
+    assert [m["total"] for m in result["trends_analysis"]["monthly"]] == [400, -130]
+    assert "tie" in spending["net_calculation"]
+
+
 def test_ledger_header_mixed_signs_preserve_reversals_after_filtering():
     text = "Date;Debit;Credit\n2026-01-01;100;30\n2026-02-01;-20;-5\n"
     result = _analyze_text(text, analysis_type="full")
@@ -762,7 +865,7 @@ def test_ledger_header_mixed_signs_preserve_reversals_after_filtering():
 )
 def test_ledger_header_filtered_count_is_distinct_from_file_total(month, matched):
     text = "Date;Reference;Amount\n" + "".join(
-        f"2026-0{2 if i%10 else 3}-01;Item-{i};10\n" for i in range(400)
+        f"2026-0{2 if i % 10 else 3}-01;Item-{i};10\n" for i in range(400)
     )
     result = _analyze_text(text, date_range=month)
     assert result["row_count"] == matched

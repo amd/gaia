@@ -2995,12 +2995,21 @@ def _header_words(label: str) -> set[str]:
         r"posting|posted|booking|order|trade|purchase|settlement|effective|"
         r"sales?|net|gross|total|debit|credit|unit|grand|sub|amount|tax|vat|discount|"
         r"trans|due|ship|shipping|delivery|issue|value|start|end)"
-        r"(dates?|time|amounts?|price|id|number|code|type|method|total|cost|paid|due|tax|vat|discount)\b",
+        r"(dates?|time|amounts?|price|id|number|code|type|method|total|cost|paid|due|tax|vat|discount|"
+        r"hours|items|orders|units|quantity|qty|transactions)\b",
         r"\1 \2",
         label.replace("_", " ").casefold(),
     )
     label = re.sub(r"\bnumber\s+(?:of\b|(?=sold\b))", "count ", label)
-    return set(re.findall(r"[^\W_]+", label))
+    words = set(re.findall(r"[^\W_]+", label))
+    if (
+        words & {"total", "totals"}
+        and words
+        & {"hours", "items", "orders", "units", "quantity", "qty", "transactions"}
+        and not words & {"price", "amount", "cost", "value", "sales", "revenue"}
+    ):
+        words.add("count")
+    return words
 
 
 def _component_amount(words: set[str]) -> bool:
@@ -3080,6 +3089,15 @@ def _ledger_columns(
             amounts[col] = 4 if _component_amount(words) else 3
         elif words and words <= {"transaction", "effective", "settlement", "booking"}:
             dates[col] = 4
+        elif any(
+            w.endswith(("date", "dates"))
+            and w.removesuffix("s")
+            not in {"candidate", "update", "mandate", "validate"}
+            for w in words
+        ):
+            # Exports also use unseparated names such as txndate. Prefer
+            # any explicit date or time column over this weaker match.
+            dates[col] = 5
         if col not in dates:
             measures[col] = words
     return (
@@ -3413,34 +3431,82 @@ def analyze_tabular_file(
         and "uncalculated" not in (column_types[debit_col], column_types[credit_col])
     )
 
-    # Signs apply to a whole column, even if a filter selects only a refund.
-    # A one-sign bank column gives magnitudes. When signs vary, preserve them.
-    mixed_signs = set()
-    if separate and analysis_type in ("full", "spending", "trends"):
-        for column in (debit_col, credit_col):
-            signs = set()
-            for row in all_rows:
-                value = _number(row, column)
+    # Read the sign convention from the whole statement. A filter might
+    # leave only the refunds. A signed amount, when present, is stronger
+    # evidence than the relative frequency of charges and corrections.
+    def _statement_signs():
+        sides = (debit_col, credit_col)
+        primary = amount_cols[0]
+        infer_from_amount = primary not in sides
+        counts = {c: [0, 0] for c in sides}
+        possible = [(1, 1), (-1, 1), (1, -1), (-1, -1)]
+        checked = False
+        for row in all_rows:
+            paid, received = (_number(row, c) for c in sides)
+            for col, value in zip(sides, (paid, received)):
                 if value:
-                    signs.add(value > 0)
-                    if len(signs) == 2:
-                        mixed_signs.add(column)
-                        break
-    calculation = (
-        "credits minus debits, keeping signs in columns with both signs"
-        if mixed_signs
-        else "absolute credits minus absolute debits"
-    )
+                    counts[col][int(value < 0)] += 1
+            if not infer_from_amount or not possible:
+                continue
+            amount = _number(row, primary)
+            if amount is None or any(
+                v is None and _entered(row.get(c))
+                for c, v in zip(sides, (paid, received))
+            ):
+                continue
+            checked = True
+            possible = [
+                (d, c)
+                for d, c in possible
+                if round(c * (received or 0) - d * (paid or 0), 2) == round(amount, 2)
+            ]
 
-    def _side_amount(row, column):
-        value = _number(row, column)
-        if value is None or column in mixed_signs:
-            return value
-        return abs(value)
+        direction, notes = {}, []
+        if not possible:
+            notes.append(
+                f"Some entries do not match {primary}. Check the separate columns."
+            )
+        for index, col in enumerate(sides):
+            choices = {pair[index] for pair in possible}
+            if checked and len(choices) == 1:
+                direction[col] = next(iter(choices))
+                notes.append(f"{col} follows {primary}.")
+                continue
+            positive, negative = counts[col]
+            flipped = negative > positive
+            if positive and positive == negative:
+                total = math.fsum(_number(row, col) or 0.0 for row in all_rows)
+                flipped = round(total, 2) < 0
+            direction[col] = -1 if flipped else 1
+            if positive and negative:
+                sign = "negative" if flipped else "positive"
+                basis = (
+                    "tie broken by column sum"
+                    if positive == negative
+                    else "more entries"
+                )
+                notes.append(f"{col} assumes {sign} entries are ordinary ({basis}).")
+        if checked and possible and tuple(direction[c] for c in sides) not in possible:
+            # Rows with both sides filled can constrain their signs together.
+            direction = dict(zip(sides, possible[0]))
+            notes = [f"Using one of several sign conventions that match {primary}."]
+        return direction, " ".join(notes)
 
     def _entered(value):
         # Accounting exports use a dash for the empty side of a transaction.
         return _filled(value) and _without_currency(value) not in {"-", "–", "—"}
+
+    if separate and analysis_type in ("full", "spending", "trends"):
+        direction, conventions = _statement_signs()
+        calculation = (
+            "credits minus debits. Opposite signs are corrections. " + conventions
+            if conventions
+            else "absolute credits minus absolute debits"
+        )
+
+    def _side_amount(row, column):
+        value = _number(row, column)
+        return value if value is None else direction[column] * value
 
     def _flows(row):
         if split:
@@ -3552,6 +3618,8 @@ def analyze_tabular_file(
                 spending["credit_column"] = credit_col
                 spending["total_debits"] = _side_total(debit_col)
                 spending["total_credits"] = _side_total(credit_col)
+                if not split and conventions:
+                    spending["separate_columns_note"] = conventions
 
             if missing_by_column:
                 # A separate debit or credit column may also be the primary one.
