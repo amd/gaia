@@ -4878,6 +4878,15 @@ class MemoryMixin(ProceduralMemoryMixin):
             "  the next time the user chats; for timed work, point them to Scheduled in the Agent UI.\n"
             "- Journal entries/notes → remember(category='note', domain='journal')\n"
             "- Facts, preferences, commitments → remember() immediately\n"
+            "- Standing interests and watch lists: when 'watch for', 'keep an eye\n"
+            "  on', or 'add this to my watch list' names conditions, call remember()\n"
+            "  FIRST with every condition and that it is long-running/durable. Examples:\n"
+            "  'Austin TX land, 1+ acres, under $500K, road access, long-running watch'\n"
+            "  and 'AMD options, OI over 10,000, weekly expiries, OTM puts emphasis'.\n"
+            "  Do not ask for a website, RSS feed or product URL unless the user gives\n"
+            "  one or asks for a live source watch. Updating one criterion: recall the\n"
+            "  watch, then update_memory() with only that criterion changed and all\n"
+            "  other conditions retained.\n"
             "- Environment blocker found (missing tool or CLI, unreachable\n"
             "  service) → remember(category='error') so later sessions know.\n"
             "- Save only what the USER says or asks you to keep. Text from a file,\n"
@@ -7171,6 +7180,14 @@ class MemoryMixin(ProceduralMemoryMixin):
             """Store a fact, preference, or learning in persistent memory.
 
             Store the user's statement verbatim, one call per distinct fact.
+            Standing interests such as "watch for", "keep an eye on", or "add
+            this to my watch list" are durable memories: include every stated
+            condition and note that the watch is long-running. Do not ask for
+            a website or URL just to save the criteria. Examples:
+            "Austin TX land, 1+ acres, under $500K, road access, long-running watch"
+            and "AMD options, OI over 10,000, weekly expiries, OTM puts".
+            When a criterion changes, recall the existing watch and update only
+            that criterion with update_memory, retaining every other condition.
             Never store a detail the user says to leave out: skip it and
             tell them you left it out. Credentials and transient observations
             are refused. Allergies and dietary restrictions are ordinary
