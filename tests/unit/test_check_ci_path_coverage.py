@@ -464,9 +464,10 @@ class TestChangedMode:
 # ---------------------------------------------------------------------------
 
 # Workflows that run on every PR by design: the skill audit is a no-op gate
-# when no skill changed, and the generated-files check regenerates from sources
-# in docs/ and src/ alike, so no path filter can say which changes stale an output.
-CATCH_ALL = {"skill_audit.yml", "generated_files.yml"}
+# when no skill changed, the generated-files check regenerates from sources
+# in docs/ and src/ alike, and docs-integrity scans docs, READMEs and imported
+# modules used by their examples.
+CATCH_ALL = {"skill_audit.yml", "generated_files.yml", "docs-integrity.yml"}
 
 
 @pytest.fixture(scope="module")

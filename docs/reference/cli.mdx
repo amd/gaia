@@ -4352,8 +4352,8 @@ binary is `tui/bin/gaia-cli` (`cd tui && make build`).
 
 <Note>
   The binary is `gaia-cli`; the Python `gaia` CLI rejects `gaia tui`. It still
-  accepts and drops a leading `tui` word (`gaia-cli tui status` is the same as
-  `gaia-cli status`) so older docs and scripts that spell it `gaia tui …` keep working.
+  accepts and drops a leading `tui` word, so `gaia-cli tui status` is the same as
+  `gaia-cli status`. New commands should omit the prefix.
 </Note>
 
 ```bash
