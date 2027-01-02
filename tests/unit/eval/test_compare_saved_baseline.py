@@ -76,6 +76,20 @@ def test_baseline_needs_three_iterations(monkeypatch, capsys, extra):
     assert "--iterations 3" in capsys.readouterr().err
 
 
+def test_baseline_from_a_fix_run_is_refused(monkeypatch, capsys):
+    def _no_run(*_args, **_kwargs):
+        raise AssertionError("refused before any scenario runs")
+
+    monkeypatch.setattr(runner.AgentEvalRunner, "run", _no_run)
+    monkeypatch.setattr(
+        sys, "argv", ["gaia", "eval", "agent", "--fix", "--save-baseline"]
+    )
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+    assert exc.value.code == 2
+    assert "can't be used with --fix" in capsys.readouterr().err
+
+
 def test_baseline_from_three_iterations_is_saved(monkeypatch, tmp_path):
     monkeypatch.setattr(runner, "RESULTS_DIR", tmp_path)
     monkeypatch.setattr(runner.AgentEvalRunner, "run", lambda *_a, **_k: {"ok": 1})

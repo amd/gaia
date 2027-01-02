@@ -692,7 +692,7 @@
 <span class="status-pass">Target pass rate reached!</span></pre>
 
         <h3 style="font-size: 22px; margin-top: 28px; margin-bottom: 16px; color: #fff;">Baseline Comparison</h3>
-        <pre style="font-size: 13px;"><span class="keyword">$</span> gaia eval agent <span class="flag">--save-baseline</span>
+        <pre style="font-size: 13px;"><span class="keyword">$</span> gaia eval agent <span class="flag">--iterations</span> <span class="number">3</span> <span class="flag">--save-baseline</span>
 <span class="keyword">$</span> <span class="comment"># ... make changes ...</span>
 <span class="keyword">$</span> gaia eval agent <span class="flag">--compare</span> <span class="string">baseline.json</span>
 
@@ -855,7 +855,7 @@
 <span class="keyword">$</span> gaia eval agent <span class="flag">--audit-only</span>
 
 <span class="comment"># Save as baseline for regressions</span>
-<span class="keyword">$</span> gaia eval agent <span class="flag">--save-baseline</span>
+<span class="keyword">$</span> gaia eval agent <span class="flag">--iterations</span> <span class="number">3</span> <span class="flag">--save-baseline</span>
 
 <span class="comment"># Compare after changes</span>
 <span class="keyword">$</span> gaia eval agent <span class="flag">--compare</span> <span class="string">baseline.json</span>

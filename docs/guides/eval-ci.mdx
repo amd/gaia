@@ -358,6 +358,7 @@ jobs:
         run: |
           uv run python -m gaia.ui.server &
           sleep 5
+      # --iterations 3 runs every scenario three times: about 3x the time and cost.
       - name: Run full eval and save baseline
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -422,6 +423,15 @@ Regressions should block the PR. The trace file (`traces/simple_factual_rag.json
 
 Even if the status stays PASS, a score drop of 2.0 points or more is reported as a score regression -- the scenario is getting closer to failing.
 
+### Flaky Scenarios
+
+```
+[~] FLAKY (1 scenario(s)) — passes some runs, not judged:
+    simple_factual_rag                       3/3 passed → 2/3 passed
+```
+
+A scenario that passed some runs and failed others under `--iterations`, in either scorecard, is listed here with how often it passed. It doesn't count as a regression of any kind, including a time regression.
+
 ### Verdict
 
 The comparison ends with a verdict:
@@ -433,7 +443,7 @@ The comparison ends with a verdict:
 ======================================================================
 ```
 
-When nothing regressed, it prints `[OK]   No status changes between runs.` instead, or `[OK]   Net improvement: N scenario(s) fixed, 0 regressions.` when scenarios went from FAIL to PASS. The command exits with code 2 when it finds any regression, so CI can fail the job on it.
+When nothing regressed, it prints `[OK]   No status changes between runs.` instead, `[OK]   Net improvement: N scenario(s) fixed, 0 regressions.` when scenarios went from FAIL to PASS, or `[OK]   No regressions outside the flaky scenarios.` when some scenarios are flaky. The command exits with code 2 when it finds any regression, so CI can fail the job on it.
 
 ---
 

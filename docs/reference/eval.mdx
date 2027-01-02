@@ -453,13 +453,13 @@ In `eval_flagship.yml`, a dispatched report-mode run that genuinely records a kn
 With `--iterations N`, each scenario in the scorecard says how often it passed.
 `--compare` lists a scenario that passed some runs and failed others, on either
 side, as **flaky**. A flaky scenario is not counted as improved, regressed or
-score-regressed, so it does not change the exit code. The list shows how often it
+score-regressed, and its run time is not checked, so it does not change the exit code. The list shows how often it
 passed on each side, so read it: a drop from 2/3 to 0/3 is listed there too. A
 scenario that passed every baseline run and fails every current run is still a
 regression. Scorecards from single runs compare as before.
 
 `--save-baseline` needs `--iterations 3` or more, and refuses before running
-anything otherwise.
+anything otherwise. It can't be combined with `--fix`.
 
 ### Same fixtures, same Lemonade
 

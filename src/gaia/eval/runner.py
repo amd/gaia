@@ -3820,11 +3820,19 @@ def compare_scorecards(baseline_path, current_path, require_same_setup=False):
             "delta": delta,
         }
 
+        b_stability = b.get("stability") or {}
+        c_stability = c.get("stability") or {}
+        is_flaky = "flaky" in (
+            b_stability.get("stability"),
+            c_stability.get("stability"),
+        )
+
         # Check for time regressions: compare per-scenario elapsed seconds
         b_elapsed = b.get("elapsed_s") or 0
         c_elapsed = c.get("elapsed_s") or 0
         time_regress = False
-        if isinstance(b_elapsed, (int, float)) and b_elapsed > 0:
+        # A flaky entry carries its worst run's time, so it is not judged on it.
+        if not is_flaky and isinstance(b_elapsed, (int, float)) and b_elapsed > 0:
             if isinstance(c_elapsed, (int, float)) and c_elapsed > (b_elapsed * 2):
                 time_regress = True
         if time_regress:
@@ -3845,9 +3853,7 @@ def compare_scorecards(baseline_path, current_path, require_same_setup=False):
         # for it — a PASS→FAIL that also ran long must still count as regressed.
         if entry.get("time_regressed"):
             time_regressed.append(entry)
-        b_stability = b.get("stability") or {}
-        c_stability = c.get("stability") or {}
-        if "flaky" in (b_stability.get("stability"), c_stability.get("stability")):
+        if is_flaky:
             for key, side, runs in (
                 ("baseline_passes", b, b_stability),
                 ("current_passes", c, c_stability),

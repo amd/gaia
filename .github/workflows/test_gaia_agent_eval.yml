@@ -786,7 +786,7 @@ jobs:
             exit 1
           }
           if ($regressed.Count -gt 0 -and $env:ENFORCE -eq "true") {
-            Write-Host "::error::Regressions in: $($regressed -join ' '). enforce=true - failing the build. Fix the prompt/tooling, or regenerate the baseline with --save-baseline and call it out in the PR."
+            Write-Host "::error::Regressions in: $($regressed -join ' '). enforce=true - failing the build. Fix the prompt/tooling, or (if the regression is intentional) call it out in the PR and replace the baseline from the next RC's run on the Strix Halo pool."
             exit 1
           }
           # GitHub appends an exit-$LASTEXITCODE trailer to PowerShell steps;

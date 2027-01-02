@@ -848,15 +848,16 @@ class TestCompareScorecards:
         assert len(result["corpus_changed"]) == 1
         assert len(result["unmeasured"]) == 1
 
-    def _runs(self, path, statuses):
+    def _runs(self, path, statuses, elapsed=None):
         """One scenario run once per status, folded the way --iterations folds it."""
         attempts = [
             {
                 "scenario_id": "s1",
                 "status": status,
                 "overall_score": 9.0 if status == "PASS" else 2.0,
+                "elapsed_s": seconds,
             }
-            for status in statuses
+            for status, seconds in zip(statuses, elapsed or [0] * len(statuses))
         ]
         self._write_scorecard(path, [summarize_attempts(attempts)])
 
@@ -878,6 +879,15 @@ class TestCompareScorecards:
         result = compare_scorecards(base, curr)
         buckets = ("improved", "regressed", "score_regressed", "flaky", "unchanged")
         assert [name for name in buckets if result[name]] == [bucket]
+
+    def test_slow_flaky_run_is_not_a_time_regression(self, tmp_path):
+        base = tmp_path / "base.json"
+        curr = tmp_path / "curr.json"
+        self._runs(base, ["PASS"] * 3, elapsed=[60, 60, 60])
+        self._runs(curr, ["PASS", "PASS", "FAIL"], elapsed=[60, 60, 130])
+        result = compare_scorecards(base, curr)
+        assert result["flaky"]
+        assert result["time_regressed"] == []
 
     def test_flaky_report_shows_pass_counts(self, tmp_path, capsys):
         base = tmp_path / "base.json"

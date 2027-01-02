@@ -6463,12 +6463,16 @@ Let me know your answer!
                     sys.exit(2)
 
             # Refused before the run, so a baseline that can't be saved costs nothing.
-            if getattr(args, "save_baseline", False) and iterations < 3:
-                print(
-                    "Error: --save-baseline needs --iterations 3 or more, because one "
-                    "run can't tell a flaky scenario from a stable one.",
-                    file=sys.stderr,
+            if getattr(args, "save_baseline", False) and (fix_mode or iterations < 3):
+                reason = (
+                    "--save-baseline can't be used with --fix, which runs each "
+                    "scenario once. Run --fix first, then `gaia eval agent "
+                    "--iterations 3 --save-baseline`."
+                    if fix_mode
+                    else "--save-baseline needs --iterations 3 or more, because one "
+                    "run can't tell a flaky scenario from a stable one."
                 )
+                print(f"Error: {reason}", file=sys.stderr)
                 sys.exit(2)
 
             from gaia.eval.runner import AgentEvalRunner
