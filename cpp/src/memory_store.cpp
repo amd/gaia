@@ -1791,7 +1791,14 @@ public:
                 bank price cost cash credit balance market stock share sale rate charge
                 page book chapter paper post message report list file block line column
                 key link map table chart graph code case sound power view state space
-            )" + detail::kProviderWords);
+                english french german spanish italian dutch polish russian chinese japanese korean
+                danish swedish finnish greek arabic hindi irish scottish welsh hungarian turkish
+                january february march april june july august september october november december
+                monday tuesday wednesday thursday friday saturday sunday
+                baker walker tailor porter hunter mason fisher farmer bishop judge knight driver
+                clerk painter brewer cook carter carpenter shepherd butcher weaver guard ward
+                fox wolf lamb hawk crow eagle swan dove bull crane deer bear lion hare rabbit
+            )" + detail::kProviderWords + " " + detail::kProseWords);
             std::set<std::string> vocabulary;
             for (std::string w; words >> w;) vocabulary.insert(w);
             return vocabulary;
@@ -1827,8 +1834,15 @@ public:
                 std::string_view("\n\r,;:!?\"'[").find(text[left]) != std::string_view::npos;
             if (!initial && previous != "please" && previous != "to" && previous != "you" &&
                 previous != "and" && previous != "then") return false;
-            static const std::regex passive(R"(^[ \t]+will[ \t]+(?:be|arrive|follow|come)\b)");
-            return !std::regex_search(text.cbegin() + end, text.cend(), passive);
+            // "Email price about the meeting" addresses a person, while
+            // "Email price lists to the team" names the thing to send.
+            // Require an end of phrase or a cue after the possible recipient.
+            static const std::regex recipient = detail::longTextRegex(
+                R"(^[ \t]+[a-z]{1,64}(?:$|[^\w\s-]|[\r\n]|[ \t]+(?:$|)"
+                R"((?:about|at|to|regarding|concerning|for|on|before|after|by|from|with|and|or|that|when|)"
+                R"(monday|tuesday|wednesday|thursday|friday|saturday|sunday|next|this|later|today|tomorrow|tonight|)"
+                R"(now|soon|again|back|directly|immediately|please|a|an|the|my|our|your|his|her|their)\b)))");
+            return std::regex_search(text.cbegin() + end, text.cend(), recipient);
         };
         bool title = false, firstName = false, afterName = false;
         bool correspondence = false, sender = false, scheduling = false;
@@ -1869,7 +1883,8 @@ public:
                               token == "rescheduled")) return true;
             if (scheduling && (token == "appointment" || token == "meeting" || token == "visit" ||
                                token == "session" || token == "call" || token == "consultation")) return true;
-            scheduling = (afterName && (token == "moved" || token == "confirmed")) ||
+            scheduling = (afterName && (token == "moved" || token == "confirmed" || token == "booked" ||
+                                        token == "canceled" || token == "cancelled" || token == "postponed")) ||
                          (scheduling && (token == "the" || token == "my" || token == "our" ||
                                          token == "a" || token == "an"));
             afterName = named || (afterName && (link || token == "my" || token == "our" || token == "the"));

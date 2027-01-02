@@ -3733,15 +3733,16 @@ TEST(ForgottenTurns, ADeletedProviderKeepsUnrelatedWordsInFolderNotesAndFileCont
                       "please contact cook about the results", "cook moved an appointment",
                       "notes_cook", "notes-cook.txt", "cook confirmed the visit",
                       "email cook about my visit", "can you email cook about my visit",
-                      "done. email cook about my visit"});
+                      "done. email cook about my visit", "please email cook next week",
+                      "email cook back", "email cook Monday"});
             exercise("Best", true,
-                     {"the best option", "best-practices", "our best year", "best practice"},
+                     {"the best option", "best-practices", "our best year", "best practice", "Email best practices"},
                      {"Dr. Best", "doctor best", "last_name=best", "best called the office"});
             exercise("Mark Lee", false,
                      {"mark each item done", "mark the invoice paid", "mark-all"},
                      {"mark lee", "dr-mark", "mark_invoice.pdf", "mark moved the meeting",
                       "ask mark about the report", "lee-notes", "mark@clinic.example",
-                      "emailing mark about the visit"});
+                      "emailing mark about the visit", "please email mark directly about my appointment"});
             exercise("Bell", true,
                      {"ring the bell twice", "door-bell system", "ring a bell tonight"},
                      {"Dr. Bell", "dr-bell", "bell's clinic", "an update from bell"});
@@ -3752,8 +3753,18 @@ TEST(ForgottenTurns, ADeletedProviderKeepsUnrelatedWordsInFolderNotesAndFileCont
                      {"cook the rice for ten minutes", "rice cooker", "wild rice recipe"},
                      {"dr. rice", "ask rice", "rice wrote to us"});
             exercise("Bill Price", false,
-                     {"bill the customer", "the bill was paid", "bill of materials"},
+                     {"bill the customer", "the bill was paid", "bill of materials", "email bill reminders"},
                      {"Dr. Bill", "bill price", "please ask bill for the details"});
+            exercise("Rose", true, {"sales rose 4% in June", "a rose garden"},
+                     {"Dr. Rose", "please email rose about the visit", "rose moved my appointment",
+                      "rose canceled my appointment", "rose cancelled my appointment",
+                      "rose booked an appointment", "rose postponed our session"});
+            exercise("Cross", false, {"cross the road"}, {"doctor cross", "email cross at noon"});
+            exercise("Rich", true, {"rich text editor"}, {"dr-rich", "email rich for details"});
+            exercise("Ward", false, {"the hospital ward reopened"}, {"Dr. Ward", "ask ward"});
+            exercise("Walker", true, {"a dog walker volunteered"}, {"dr-walker", "walker called"});
+            exercise("Fox", false, {"a red fox ran home"}, {"fox's office", "email fox tomorrow"});
+            exercise("English", true, {"an english lesson"}, {"doctor english", "contact english"});
             exercise("Stone", false, {"stone wall", "stone-floor"}, {"Dr. Stone", "dr-stone"});
             exercise("Bank", true, {"bank statement", "bank-account"}, {"Dr. Bank", "dr-bank"});
             exercise("Young", false, {"the young team", "young-report", "a young scientist"},
@@ -3765,11 +3776,14 @@ TEST(ForgottenTurns, ADeletedProviderKeepsUnrelatedWordsInFolderNotesAndFileCont
             exercise("Price", false, {"the price went up", "price-list", "sale-price.txt",
                                       "price went up", "see price list", "invoice-price.csv", "invoice_price.csv",
                                       "the price moved the market", "price moved higher",
+                                      "Email price list to the customer", "please email price information",
+                                      "Email price-list to the customer", "email price_list to the office",
                                       R"({"price":42})"},
                      {"Price", "price", "dr-price", "last_name=price", "price is my " + role,
                       "price, " + role, "contact price", "ask price", "price called the office.",
                       "my " + role + " was price", "price was my " + role,
-                      "appointment with price tomorrow"});
+                      "appointment with price tomorrow", "Email price about the appointment",
+                      "email price to confirm", "please email price", "email price my new number"});
             exercise("Park", true, {"meet in the park tomorrow", "park-map"}, {"park", "dr-park"});
             exercise("Page", false, {"turn to page 3", "See page 3 for details", "page_count",
                                       "a note from page 3"},
