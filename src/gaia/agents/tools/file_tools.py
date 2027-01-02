@@ -3133,6 +3133,29 @@ def _component_amount(words: set[str]) -> bool:
     return bool(words & _COMPONENTS)
 
 
+def _explicit_month(value: Any) -> bool:
+    """Does this cell give a calendar month without relying on defaults?"""
+    if isinstance(value, datetime):
+        return True
+    text = str(value).strip()
+    span = _parse_date_value(text)
+    if span is not None:
+        # A quarter or year still cannot place a row in a single month.
+        return span[0] == span[1]
+
+    # For "February 2026" or "02/2026", dateutil can verify that neither
+    # the year nor the month came from today's date. A bare "2" or
+    # "February" would produce different periods with different defaults.
+    from dateutil import parser as date_parser
+
+    try:
+        first = date_parser.parse(text, default=datetime(2000, 1, 1))
+        second = date_parser.parse(text, default=datetime(2001, 2, 1))
+    except (ValueError, TypeError, OverflowError):
+        return False
+    return (first.year, first.month) == (second.year, second.month)
+
+
 def _ledger_columns(
     columns: List[str],
 ) -> tuple[List[str], List[str], Dict[str, set[str]], Optional[str]]:
@@ -3196,10 +3219,10 @@ def _ledger_columns(
             or ("per" in words and _has_measure(words, _PAYMENT_TERMS))
         ):
             dates[col] = 2 if "time" in words else 1
-        elif _estimated_amount(words):
-            # Retain a budget when it is the only figure, but keep it
-            # behind actual payments in both column orders.
-            amounts[col] = 7
+        elif _estimated_amount(words) and not _component_amount(words):
+            # A forecast of the full cost is a better estimate than the
+            # tax alone. Keep it behind actual payments and fees.
+            amounts[col] = 5
         elif _outstanding_amount(words):
             # On an invoice the amount due can be the actual payment.
             # A previous balance still outranks tax when it is all we have.
@@ -3216,7 +3239,7 @@ def _ledger_columns(
                 # delivery fees, tax or discounts, regardless of file order.
                 amounts[col] = 3
             else:
-                amounts[col] = 5 if _component_amount(words) else 1
+                amounts[col] = 6 if _component_amount(words) else 1
         elif "posted" in words:
             dates[col] = 2
             full_dates.add(col)
@@ -3225,7 +3248,7 @@ def _ledger_columns(
             dates[col] = 3
             full_dates.add(col)
         elif "value" in words or any(w.endswith("betrag") for w in words):
-            amounts[col] = 5 if _component_amount(words) else 2
+            amounts[col] = 6 if _component_amount(words) else 2
         elif words and words <= {"transaction", "effective", "settlement", "booking"}:
             dates[col] = 4
         elif (
@@ -3285,7 +3308,7 @@ def _ledger_columns(
                 and not _has_measure(measures[c], {"amount", "total"})
             ):
                 measures[c].add("unit")
-                amounts[c] = 5
+                amounts[c] = 6
     # A period can be the intended filter, even with a later export date.
     # For monthly totals prefer a complete date. A month alone has no year.
     return (
@@ -3367,6 +3390,19 @@ def analyze_tabular_file(
         return date_orders.get(col) == "day-first"
 
     date_cols, amount_cols, measures, date_col_filter = _ledger_columns(all_columns)
+    if (
+        analysis_type in ("full", "spending", "trends")
+        and date_col_filter
+        and date_col_filter != date_cols[0]
+    ):
+        # A complete reporting period can be more relevant than a later
+        # export date. Decide on the whole file, before applying the filter.
+        periods = {
+            value for row in all_rows if _filled(value := row.get(date_col_filter))
+        }
+        if periods and all(_explicit_month(value) for value in periods):
+            date_cols.remove(date_col_filter)
+            date_cols.insert(0, date_col_filter)
 
     # --- Date range filtering ---
     if date_range:

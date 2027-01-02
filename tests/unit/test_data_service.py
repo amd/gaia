@@ -1026,6 +1026,9 @@ def test_ledger_ranks_fees_above_tax_in_both_orders(fee_first):
         ("Month", "February", "March", "Order Date"),
         ("Year", "2025", "2025", "Order Date"),
         ("Quarter", "Q1", "Q1", "Invoice Date"),
+        ("Quarter", "2025-Q1", "2025-Q1", "Invoice Date"),
+        ("Month", "", "", "Order Date"),
+        ("Period", " ", " ", "Posted"),
         ("Fiscal Year", "2025", "2025", "Invoice Date"),
         ("Period", "2", "3", "Posted"),
         ("Year", "2025", "2025", "Datum"),
@@ -1076,13 +1079,72 @@ def test_ledger_preserves_date_and_period_order(first, second):
     assert result["date_column"] == first
     assert result["spending_analysis"]["net"] == 100
     assert result["trends_analysis"]["monthly"][0]["total"] == 100
-    # February selected the first row. Whether its full date is in
-    # February or April depends on which of the columns is the date.
-    full_date = first if first.endswith("Date") else second
-    expected = "2026-02" if full_date == first else "2026-04"
-    assert result["trends_analysis"]["date_column"] == full_date
-    assert result["trends_analysis"]["monthly"][0]["period"] == expected
-    assert result["spending_analysis"]["monthly_breakdown"][0]["month"] == expected
+    # Both columns carry complete dates. Filtering and the breakdown
+    # should agree even if the export was in another month.
+    assert result["trends_analysis"]["date_column"] == first
+    assert result["trends_analysis"]["monthly"][0]["period"] == "2026-02"
+    assert result["spending_analysis"]["monthly_breakdown"][0]["month"] == "2026-02"
+
+
+def test_ledger_blank_period_does_not_move_february_to_export_month():
+    result = _analyze_text(
+        "Month;Amount;Export Date\n2026-02;50;2026-04-01\n;7;2026-04-01\n",
+        analysis_type="full",
+        date_range="2026-02",
+    )
+    assert result["spending_analysis"]["net"] == 50
+    assert result["spending_analysis"]["monthly_breakdown"][0]["month"] == "2026-02"
+    assert result["trends_analysis"]["monthly"][0]["period"] == "2026-02"
+
+
+@pytest.mark.parametrize("filter_month", [None, "2026-02"])
+@pytest.mark.parametrize(
+    "jan,feb",
+    [
+        ("2026-01", "2026-02"),
+        ("2026-01-20", "2026-02-10"),
+        ("January 2026", "February 2026"),
+        ("01/2026", "02/2026"),
+    ],
+)
+def test_ledger_dated_period_before_an_export_date(jan, feb, filter_month):
+    result = _analyze_text(
+        f"Month;Amount;Export Date\n{jan};100;2026-04-01\n{feb};50;2026-04-01\n",
+        analysis_type="full",
+        date_range=filter_month,
+    )
+    expected = [("2026-02", 50)]
+    if not filter_month:
+        expected.insert(0, ("2026-01", 100))
+    spending = result["spending_analysis"]
+    trends = result["trends_analysis"]
+    assert spending["date_column"] == trends["date_column"] == "Month"
+    assert [(r["month"], r["net"]) for r in spending["monthly_breakdown"]] == expected
+    assert [(r["period"], r["total"]) for r in trends["monthly"]] == expected
+
+
+@pytest.mark.parametrize(
+    "component", ["Tax", "Tax Amount", "VAT Amount", "Discount", "Discount Amount"]
+)
+@pytest.mark.parametrize(
+    "estimate", ["Estimated Cost", "Budget Amount", "Forecast Sales Total"]
+)
+@pytest.mark.parametrize("estimate_first", [True, False])
+def test_ledger_estimate_before_tax_or_discount(component, estimate, estimate_first):
+    headings, a, b = (
+        (f"{estimate};{component}", "100;2", "10;3")
+        if estimate_first
+        else (f"{component};{estimate}", "2;100", "3;10")
+    )
+    result = _analyze_text(
+        f"Date;Shop;{headings}\n2026-02-01;A;{a}\n2026-02-02;B;{b}\n",
+        analysis_type="full",
+        group_by="Shop",
+    )
+    assert result["spending_analysis"]["primary_amount_column"] == estimate
+    assert result["spending_analysis"]["net"] == 110
+    assert result["trends_analysis"]["monthly"][0]["total"] == 110
+    assert result["top_1"]["Shop"] == "A"
 
 
 @pytest.mark.parametrize(
