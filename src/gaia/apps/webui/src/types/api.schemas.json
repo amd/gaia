@@ -562,7 +562,7 @@
     "type": "object"
   },
   "AdminSeedItem": {
-    "description": "One row for the eval-only :func:`admin_seed` endpoint.\n\nThe shape mirrors :class:`KnowledgeCreate` but adds ``confidence`` and\n``source`` because seeding is meant to plant *known* memory state, not\nuser-generated content.  Dedup is bypassed in :meth:`MemoryStore.seed_bulk`\nso two near-identical items become two rows — the whole point of seeding.",
+    "description": "One row for the eval-only :func:`admin_seed` endpoint.\n\nThe shape mirrors :class:`KnowledgeCreate` but adds ``confidence``,\n``source`` and ``created_at`` (a past date or time, checked by the store)\nbecause seeding is meant to plant *known* memory state, not\nuser-generated content.  Dedup is bypassed in :meth:`MemoryStore.seed_bulk`\nso two near-identical items become two rows — the whole point of seeding.",
     "properties": {
       "category": {
         "default": "fact",
@@ -582,6 +582,17 @@
         "default": "global",
         "title": "Context",
         "type": "string"
+      },
+      "created_at": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Created At"
       },
       "domain": {
         "anyOf": [

@@ -1369,6 +1369,21 @@ def _now_iso() -> str:
     return datetime.now().astimezone().isoformat()
 
 
+def _past_iso(value: object, where: str) -> str:
+    """Return a past ISO 8601 date or time in the form ``_now_iso`` writes."""
+    try:
+        # Python 3.10 can't read a trailing Z.
+        moment = datetime.fromisoformat(re.sub("Z$", "+00:00", value)).astimezone()
+    # A year at the edge of the range overflows, as OSError on Windows.
+    except (TypeError, ValueError, OverflowError, OSError) as e:
+        raise ValueError(
+            f"{where} must be a valid ISO 8601 date or time, got {value!r}"
+        ) from e
+    if moment > datetime.now().astimezone():
+        raise ValueError(f"{where} must not be in the future, got {value!r}")
+    return moment.isoformat()
+
+
 def _safe_json_loads(value) -> object:
     """Deserialize a JSON string, returning None on failure.
 
@@ -7056,7 +7071,8 @@ class MemoryStore:
         Eval-only helper for stress scenarios that need a known cluttered
         memory state (e.g. "200 prior facts — does proactive surfacing still
         find the relevant one?").  Each item is a dict with the same keys
-        accepted by :meth:`store`.
+        accepted by :meth:`store`, plus ``created_at``: a past ISO 8601 date
+        or time for a row that must look old (default now).
 
         Bypassing dedup is the whole point — we want exact rows, not
         merged-by-similarity rows.  In return, callers are responsible for
@@ -7139,6 +7155,9 @@ class MemoryStore:
                 )
             confidence = float(item.get("confidence", 0.7))
             confidence = max(0.0, min(1.0, confidence))
+            created_at = item.get("created_at")
+            if created_at is not None:
+                created_at = _past_iso(created_at, f"{where}: item[{idx}].created_at")
             normalized.append(
                 {
                     "id": str(uuid4()),
@@ -7154,6 +7173,7 @@ class MemoryStore:
                     "sensitive": int(bool(item.get("sensitive", False))),
                     "entity": item.get("entity") or None,
                     "due_at": item.get("due_at") or None,
+                    "created_at": created_at,
                 }
             )
         return normalized
@@ -7163,6 +7183,7 @@ class MemoryStore:
         now = _now_iso()
         ids: List[str] = []
         for n in normalized:
+            created_at = n["created_at"] or now
             self._conn.execute(
                 """
                 INSERT INTO knowledge (
@@ -7186,8 +7207,8 @@ class MemoryStore:
                     n["context"],
                     n["sensitive"],
                     n["entity"],
-                    now,
-                    now,
+                    created_at,
+                    created_at,  # updated_at: not confirmed since
                     n["due_at"],
                 ),
             )

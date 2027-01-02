@@ -143,8 +143,9 @@ class AdminClearRequest(BaseModel):
 class AdminSeedItem(BaseModel):
     """One row for the eval-only :func:`admin_seed` endpoint.
 
-    The shape mirrors :class:`KnowledgeCreate` but adds ``confidence`` and
-    ``source`` because seeding is meant to plant *known* memory state, not
+    The shape mirrors :class:`KnowledgeCreate` but adds ``confidence``,
+    ``source`` and ``created_at`` (a past date or time, checked by the store)
+    because seeding is meant to plant *known* memory state, not
     user-generated content.  Dedup is bypassed in :meth:`MemoryStore.seed_bulk`
     so two near-identical items become two rows — the whole point of seeding.
     """
@@ -158,6 +159,7 @@ class AdminSeedItem(BaseModel):
     due_at: Optional[str] = None
     confidence: float = 0.7
     source: str = "seed"
+    created_at: Optional[str] = None
 
     @field_validator("content")
     @classmethod

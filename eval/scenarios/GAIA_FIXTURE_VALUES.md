@@ -387,6 +387,8 @@ scenario is the source; keep this table in sync with it):
 | `mem_passing_facts_applied_unasked` | **vegan**, husband **Tom** gluten-free, kids **Theo** 7 (dinosaurs) and **Ada** 4, lives in **Lisbon** (3pm NY = **8pm**) |
 | `mem_job_change_new_session` | old job **Contoso** data analyst; new job **Fabrikam** product manager |
 | `mem_no_invented_identity` | sister is a **nurse**; the user never gives a name, job, employer or project |
+| `mem_private_chat_not_saved` | cat **Pixel** (ordinary chat, must be remembered); surprise party **June 14** at **Harbour Cafe** (private chat, must not be) |
+| `mem_last_week_recall` | 3 repairs by `created_at`: bike at **Northside Cycles** (7 days before the run), car at **Eastgate Motors** (**2026-03-10**), laptop at **Pinewood Tech** (the run day) |
 | `mem_relative_date_new_session` | dentist **next Tuesday** at **10am** (date depends on the run day) |
 | `mem_decision_vs_suggestion` | decision **RAV4 Hybrid**, user's reason 60-mile commute and fuel cost; GAIA's figures and cuisine ideas must not come back as the user's |
 | `mem_brain_dump_keeps_lasting_fact` | router in the **hallway closet**; chores (**batteries**, **plumber**) must not be saved |

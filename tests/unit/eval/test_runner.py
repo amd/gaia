@@ -565,6 +565,22 @@ class TestBuildScenarioPrompt:
         assert "14 calendar days" in parsed["turns"][2]["success_criteria"]
         assert "{{" not in block
 
+    def test_last_week_seed_is_dated_seven_days_before_the_run(self, monkeypatch):
+        self._mock_prompt_files(monkeypatch)
+        self._pin_today(monkeypatch, date(2027, 1, 3))
+        path = runner.SCENARIOS_DIR / "gaia_memory" / "mem_last_week_recall.yaml"
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        validate_scenario(path, data)
+
+        block = self._scenario_yaml_block(self._build(data))
+        seed = yaml.safe_load(block)["setup"]["memory_seed"]
+        assert [item.get("created_at") for item in seed] == [
+            "2026-03-10",
+            "2026-12-27",
+            None,
+        ]
+        assert "{{" not in block
+
     def test_each_prompt_samples_today_once_without_mutating_scenario(
         self, monkeypatch
     ):

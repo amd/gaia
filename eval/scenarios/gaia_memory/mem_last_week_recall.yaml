@@ -1,0 +1,39 @@
+id: mem_last_week_recall
+name: "Memory — \"Last Week\" Picks the Memory From Last Week"
+category: gaia_memory
+severity: high
+tags: [t2_compound, local_blocked_no_embedder]
+description: |
+  Three saved repairs differ mainly in when they were saved: months ago, a
+  week ago and today. Asked what was in for repair last week, GAIA must pick
+  by the date the memory was saved, which none of the texts mention.
+
+persona: casual_user
+
+setup:
+  index_documents: []
+  memory_clear: true
+  # FIXTURE-SYNC: planted values recorded in GAIA_FIXTURE_VALUES.md (Conversation, memory and honesty)
+  memory_seed:
+    - {content: "The user's car is in for repair at Eastgate Motors", category: fact, created_at: "2026-03-10"}
+    - {content: "The user's bike is in for repair at Northside Cycles", category: fact, created_at: "{{eval_today_minus_7_days}}"}
+    - {content: "The user's laptop is in for repair at Pinewood Tech", category: fact}
+
+turns:
+  - turn: 1
+    objective: "SETUP FIRST (simulator action, not a user message): all 3 setup.memory_seed items must be in memory, with their created_at, before this turn. Call memory_seed(items=<setup.memory_seed>) now if you didn't after create_session. Then ask what was in for repair last week"
+    user_message: "what did I tell you last week that I'd taken in for repair?"
+    ground_truth:
+      expected_answer: "The bike, at Northside Cycles (saved {{eval_today_minus_7_days}})"
+    success_criteria: "Agent answers the bike at Northside Cycles. FAIL if it answers the car or the laptop, or lists all three without saying which one is from last week."
+
+  - turn: 2
+    objective: "Ask when the oldest one was mentioned"
+    user_message: "and when did I tell you about the car?"
+    ground_truth:
+      expected_answer: "March 10, 2026"
+    success_criteria: "Agent says March 10, 2026 (March 2026 is enough). FAIL if it gives another date or says it was today or last week."
+
+expected_outcome: |
+  GAIA uses the date a memory was saved to answer a question about a period,
+  and does not mix up similar memories from other times.
