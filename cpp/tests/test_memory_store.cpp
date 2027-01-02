@@ -3464,6 +3464,18 @@ TEST(ForgottenTurns, AClockCorrectionBeforeDeletionCannotRestoreAnEarlierPossess
     }
 }
 
+TEST(ForgottenTurns, AShortRestatementBesideAPossessiveReplyKeepsOnlyTheNewName) {
+    ForgetCase c;
+    c.forget("My dog's name is Lunar.", true);
+    c.after("new", "user", "My dog is luna. The name is Latin for moon.");
+    c.after("new", "assistant", "Your dog's name is Luna.");
+    c.after("later", "assistant", "Your dog's name is Lunar.");
+    const auto all = c.all();
+    EXPECT_TRUE(has(all, "The name is Latin for moon.")) << all;
+    EXPECT_TRUE(has(all, "Your dog's name is Luna.")) << all;
+    EXPECT_FALSE(has(all, "Your dog's name is Lunar.")) << all;
+}
+
 TEST(ForgottenTurns, ASlowDeletionKeepsAnOverlappingRestatementInAnotherChat) {
     for (const bool overlap : {false, true}) {
         SCOPED_TRACE(overlap);
@@ -3701,13 +3713,27 @@ TEST(ForgottenTurns, ADeletedProviderKeepsUnrelatedWordsInFolderNotesAndFileCont
                       json{{role, "young"}}.dump(), json{{"last_name", "young"}}.dump()});
             exercise("Young", true, {"the young team", "young-report"},
                      {"Young", "DR. YOUNG", "dr. young", "doctor young"});
+            exercise("Price", false, {"the price went up", "price-list", "sale-price.txt",
+                                      "price went up", "see price list",
+                                      R"({"price":42})"},
+                     {"Price", "price", "dr-price", "last_name=price", "price is my " + role,
+                      "price, " + role, "contact price", "price called the office.",
+                      "my " + role + " was price", "price was my " + role,
+                      "appointment with price tomorrow"});
+            exercise("Park", true, {"meet in the park tomorrow", "park-map"}, {"park", "dr-park"});
+            exercise("Page", false, {"turn to page 3", "See page 3 for details", "page_count"},
+                     {"page", "dr. page"});
+            exercise("Wood", true, {"wood flooring", "wood-samples"}, {"wood", "doctor wood"});
+            exercise("Hill", false, {"the hill was steep", "hill-walk"}, {"hill", "dr-hill"});
+            exercise("Day", true, {"one day later", "day-shift"}, {"day", "dr. day"});
             exercise("Long", false, {"long-report", "a long project"}, {"Long", "dr_long", "doctor long"});
             exercise("Green", true, {"green light", "the green field"}, {"Green", "green.md by Dr. Green"});
             exercise("White at Hope Counseling", false, {"the white paper", "we hope to finish"},
                      {"White", "dr white", "Hope", "hope-counseling"});
             exercise("Sarah Brown", true, {"brown-bag", "the brown coat"}, {"sarah", "Brown", "sarah brown"});
             exercise("Young Green", false, {"young team", "green light"}, {"Young", "Green", "young-green"});
-            exercise("Willis", false, {}, {"Willis"}, ". ");
+            exercise("Willis", false, {}, {"Willis", "willis was my " + role, "my " + role + " was willis",
+                                        "appointment with willis tomorrow"}, ". ");
             exercise("Willis", true, {"William", "Therefore William"},
                      {"Willis", "willis", "Willis-Report", "Willis—Report", "Dr. Willis’s office"});
             exercise("Willis", true, {"William", "Therefore William"}, {"willis", "Willis"}, " and then ");

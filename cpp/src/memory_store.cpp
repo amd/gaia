@@ -17,6 +17,7 @@
 #include <set>
 #include <regex>
 #include <sstream>
+#include <string_view>
 #include <unordered_map>
 
 #include "gaia/context_eviction.h"
@@ -1770,29 +1771,55 @@ public:
         const auto text = withoutAccents(detail::searchFold(content));
         std::vector<size_t> recent;
         recent.reserve(provider.clinic.size());
-        bool title = false, firstName = false;
+        // A lowercase surname can also be a common word. Treat a complete
+        // filename or path component as identifying, but not a prefix or
+        // suffix of another word like "price-list" or "sale-price".
+        const auto namedEntry = [&](size_t start, size_t end) {
+            const auto left = start ? text.find_last_not_of(" \t", start - 1) : std::string::npos;
+            const bool path = left != std::string::npos && (text[left] == '/' || text[left] == '\\');
+            if (!path && left != std::string::npos &&
+                std::string_view("\n\r[,;:\"'|=").find(text[left]) == std::string_view::npos) return false;
+            if (end == text.size()) return true;
+            const bool escaped = text.compare(end, 2, "\\\"") == 0;
+            if (text[end] == '"' || escaped) {
+                // A key such as "price": 42 is not a contact. The JSON
+                // itself may be quoted inside the arguments of a tool.
+                const auto next = text.find_first_not_of(" \t", end + (escaped ? 2 : 1));
+                return next == std::string::npos || text[next] != ':';
+            }
+            if (std::string_view("./\\,;|'\r\n]").find(text[end]) != std::string_view::npos) return true;
+            if (!path) return false;
+            // A report filed under that person's name may have a suffix.
+            const auto suffix = std::string_view(text).substr(end, 9);
+            return suffix.find("-report") == 0 || suffix.find("_report") == 0 ||
+                   suffix.find("—report") == 0 || text[end] == ':';
+        };
+        bool title = false, firstName = false, afterName = false;
         const auto match = [&](size_t start, size_t end) {
             if (end - start > 64) {
-                title = firstName = false;
+                title = firstName = afterName = false;
                 recent.clear();
                 return false;
             }
             const auto token = text.substr(start, end - start);
             const auto word = std::hash<std::string>{}(token);
-            if (isName(word)) {
-                // "The young team" and "long-report.txt" can be ordinary
-                // text. Keep protecting titled names and full names, even
-                // in lowercase filenames. Other names remain case-insensitive.
-                static const std::set<std::string> descriptive = {
-                    "black", "blue", "bright", "brown", "gold", "gray", "green", "grey", "little",
-                    "long", "new", "red", "short", "silver", "small", "strong", "white", "young"};
-                if (title || !descriptive.count(token) || (firstName && word == provider.names.back())) return true;
-            }
+            const bool named = isName(word);
+            const bool link = token == "is" || token == "was" || token == "named" || token == "called";
+            if (named && (title || (firstName && word == provider.names.back()) ||
+                          namedEntry(start, end) || text.compare(end, 2, "'s") == 0 ||
+                          text.compare(end, 4, "’s") == 0)) return true;
+            // "price is my therapist" and "price called" identify the
+            // person even without a title or capitalization.
+            if (afterName && (roles.count(token) || token == "doctor" || token == "joined" ||
+                              token == "called" || token == "emailed" || token == "wrote")) return true;
+            afterName = named || (afterName && (link || token == "my" || token == "our" || token == "the"));
             // A lowercased contact record or filename can identify the person
             // by role or by a name field, even without a doctor's title.
             title = token == "dr" || token == "doctor" || roles.count(token) ||
                     token == "name" || token == "surname" || token == "lastname" ||
-                    token == "provider" || (title && token == "is");
+                    token == "provider" || token == "contact" || token == "call" ||
+                    token == "appointment" || token == "consultation" || token == "session" ||
+                    (title && (link || token == "with" || token == "at"));
             firstName = provider.names.size() == 2 && word == provider.names.front();
             if (provider.clinic.empty()) return false;
             if (recent.size() == provider.clinic.size()) recent.erase(recent.begin());
@@ -1989,6 +2016,7 @@ public:
                 const auto it = fact.values.find({amount, ""});
                 if (it == fact.values.end() || it->second > Position{*said, turn.id}) return true;
             }
+            if (turn.role == "user" && restatedName(fact, turn.content, {*said, turn.id})) continue;
             // Three matching stems do not distinguish Luna from Lunar.
             if (turn.role == "assistant") {
                 if (confirmsProvider(fact, turn.content, {*said, turn.id}, providers, own)) continue;
@@ -3030,6 +3058,27 @@ private:
         const auto last = next.empty() ? text.cend() : next[0].first;
         if (!std::regex_match(text.cbegin(), last, m, stated)) return std::nullopt;
         return nameKey(fact, m);
+    }
+
+    // "My dog is Luna. The name is Latin for moon." can match a deleted
+    // possessive when the adjacent reply supplies "dog's". Keep only the
+    // exact statement accepted on this turn. Never promote its stems to
+    // permission for a later reply about Lunar.
+    static bool restatedName(const Fact& fact, const std::string& text, Position here) {
+        if (!fact.eitherSpelling || fact.values.empty() || !canCheckName(fact)) return false;
+        bool stated = false;
+        for (const auto& part : sentences(text)) {
+            if (const auto name = simplePrivateName(fact, part)) {
+                const auto it = fact.values.find(*name);
+                if (it == fact.values.end() || it->second != here) return false;
+                stated = true;
+            } else {
+                auto other = shared(fact, comparedStems(part));
+                other.erase("name");
+                if (!other.empty()) return false;
+            }
+        }
+        return stated;
     }
 
     static const std::regex& replyNamePattern() {
