@@ -1020,12 +1020,13 @@ std::optional<json> emailDraftRefusal(const json& args, const std::string& reque
     static const std::string people = "(" + person + "(?:[ \\t]+and[ \\t]+" + person + ")?)";
     static const std::regex recipient(
         R"(^[ \t]+(?!(?:it|this|that|the|an?|any|my|your|our|with|without|to|in|as|until|before|after|from|unless|via|using)\b))" +
-            people + R"((?=[ \t]+(?:the|an?|any|my|your|our|copies)\b))", std::regex::icase);
+            people + R"((?=[ \t]+(?:the|an?|any|my|your|our|copies|about)\b))", std::regex::icase);
     // Tokenize the original and any later copies alike, including invoice
     // numbers and versions. "#123" and "1.2" identify particular items.
     static const std::string wordPattern = R"([#\w-]+(?:\.[#\w-]+)*)";
     static const std::regex item = detail::longTextRegex(
-        R"(^\s+(?:(?:the|an?|any|my|your|our)\s+|(?=(?:attachments?|cop(?:y|ies)|spreadsheets?)\b)))"
+        R"(^\s+(?:about\s+(?:(?:the|an?|my|your|our)\s+)?|(?:the|an?|any|my|your|our)\s+|)"
+        R"((?=(?:attachments?|cop(?:y|ies)|spreadsheets?)\b)))"
         "(" + wordPattern + "(?:[ \\t]+" + wordPattern + R"(){0,9})(?![#\w-]))", std::regex::icase);
     static const std::regex token(wordPattern);
     static const std::regex boundary(R"(to|with|from|before|after|until|today|yet|now|later|if|when|but|instead)");
@@ -1056,7 +1057,7 @@ std::optional<json> emailDraftRefusal(const json& args, const std::string& reque
         std::string subject;
         bool complete = false;
     };
-    const auto deliveryItem = [&](std::string::const_iterator at) {
+    const auto deliveryItem = [&](std::string::const_iterator at, bool withholding = false) {
         std::smatch object;
         DeliveryItem result;
         std::string who;
@@ -1070,6 +1071,16 @@ std::optional<json> emailDraftRefusal(const json& args, const std::string& reque
         static const std::regex endOfRequest(R"((?:[.!?,;](?=\s|$)|\s*$))");
         result.complete = std::regex_search(object[1].second, words.cend(), endOfRequest,
                                             std::regex_constants::match_continuous);
+        // In "a copy of the contract because it's confidential", the
+        // reason belongs to the instruction, not the name of the document.
+        static const std::regex reason(
+            R"(\s+(?:because|since|as(?=\s+(?:it|that|this|they|we|i)\b))\s+)");
+        // Never shorten a later instruction that might restore delivery.
+        // "Invoices since January" is not permission for older invoices.
+        if (withholding && std::regex_search(result.name, object, reason)) {
+            result.name.erase(static_cast<size_t>(object.position()));
+            result.complete = true;
+        }
         // "Sales invoice" and "sales summary" refer to different deliveries.
         static const std::regex copy(
             R"(^(?:cop(?:y|ies)|cc|bcc)\b(?:\s+of\s+(?:(?:the|my|our)\s+)?)"
@@ -1145,7 +1156,7 @@ std::optional<json> emailDraftRefusal(const json& args, const std::string& reque
                     requestedWords += w->str() + " ";
                 }
             }
-            const auto withheld = deliveryItem((*it)[0].second);
+            const auto withheld = deliveryItem((*it)[0].second, /*withholding=*/true);
             const auto& name = withheld.name;
             if (!name.empty()) {
                 // Withholding a copy of the contract does not exclude a recipient
@@ -12151,18 +12162,11 @@ DeletionRequest deletionRequest(const std::string& request) {
             // Preserve the whole object. "Last row" and "first row" share
             // a noun, and "salary column" is not a claim about "my salary".
             static const std::regex tail(R"(from|in|on|instead|too|and|then|but|please)");
-            static const std::regex part(
-                R"((?:row|column|paragraph|line|item|note|cell|slide|table|sheet|field|section|chart|header)s?)");
             auto& edit = result.edits.emplace_back();
-            bool document = false;
             for (std::sregex_iterator w(target.begin(), target.end(), word), last; w != last; ++w) {
                 if (std::regex_match(w->str(), tail)) break;
-                if (std::regex_match(w->str(), part)) document = true;
                 if (!std::regex_match(w->str(), filler)) edit.push_back(w->str());
             }
-            // An unrelated command makes "it" ambiguous, but a qualifier
-            // alone ("home address" vs "address") can still name the saved fact.
-            if (!document) edit.clear();
             continue;
         }
         result.saved = true;
@@ -12170,6 +12174,38 @@ DeletionRequest deletionRequest(const std::string& request) {
         for (std::sregex_iterator w(target.begin(), target.end(), word), last; w != last; ++w) {
             if (!std::regex_match(w->str(), filler)) result.subjects.insert(w->str());
         }
+    }
+    // Compare both targets after reading the whole request. "Second image"
+    // can be distinguished from "first image" regardless of the noun or
+    // clause order. A personal qualifier such as "home address" is
+    // insufficient evidence that the saved address is a different object.
+    static const std::regex part(
+        R"((?:row|column|paragraph|line|item|note|cell|slide|table|sheet|field|section|chart|header)s?)");
+    // "First" and "1st" are the same position. Multiple positions on
+    // either side leave the request ambiguous.
+    const auto position = [](const auto& words) {
+        static const std::map<std::string, std::string> labels = {
+            {"first", "1st"}, {"second", "2nd"}, {"third", "3rd"}, {"fourth", "4th"},
+            {"fifth", "5th"}, {"sixth", "6th"}, {"seventh", "7th"}, {"eighth", "8th"},
+            {"ninth", "9th"}, {"tenth", "10th"}};
+        static const std::regex rank(R"(last|next|previous|[1-9]\d*(?:st|nd|rd|th))");
+        std::string found;
+        for (const auto& word : words) {
+            const auto it = labels.find(word);
+            if (it == labels.end() && !std::regex_match(word, rank)) continue;
+            if (!found.empty()) return std::string{};
+            found = it == labels.end() ? word : it->second;
+        }
+        return found;
+    };
+    const auto forgotten = position(result.subjects);
+    for (auto& edit : result.edits) {
+        if (!forgotten.empty() && edit.size() > 1) {
+            const auto changed = position(edit);
+            if (!changed.empty() && changed != forgotten) continue;
+        }
+        if (std::none_of(edit.begin(), edit.end(), [](const auto& s) { return std::regex_match(s, part); }))
+            edit.clear();
     }
     return result;
 }
@@ -12236,6 +12272,15 @@ std::optional<std::string> unconfirmedDeletion(const std::string& request, const
             if (std::all_of(edit.begin(), edit.end(), [&](const auto& w) { return scope.subjects.count(w); }))
                 continue;
             const auto at = std::search(words.begin(), words.end(), edit.begin(), edit.end());
+            // "I deleted it and the second image" still claims a separate
+            // deletion. A relative clause such as "the image that was
+            // blurred" only identifies the image.
+            static const std::regex direct(
+                lead + R"((?:it|this|that)\s+(?:has|is|was|and)\b|\b)" + past +
+                R"(\s+(?:it\b|(?:this|that)(?=\s*(?:[.!?,;]|$|\b(?:and|also|too|as)\b)))|)"
+                R"(\band\s+(?:it|this|that)\s*(?:[.!?,;]|$))", std::regex::icase);
+            if (!edit.empty() && scope.subjects.count(edit.back()) &&
+                std::regex_search(text, at == words.end() ? pronoun : direct)) return true;
             if (at != words.end()) words.erase(at, at + edit.size());
         }
         return std::any_of(words.begin(), words.end(), [&](const auto& w) { return scope.subjects.count(w); });
