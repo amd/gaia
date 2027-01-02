@@ -20,6 +20,7 @@ import functools
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -1705,6 +1706,23 @@ def summarize_attempts(attempts: list) -> dict:
         "statuses": [a.get("status") for a in attempts],
     }
     return result
+
+
+def _drop_is_not_chance(baseline: dict, current: dict) -> bool:
+    """True when *current* passes too rarely to be the baseline's flakiness.
+
+    Fisher's exact test, one-sided at 5%: how likely the current run is to get
+    this few of the passes if both runs were equally good. Three runs a side is
+    the fewest that can say so, and only for 3/3 to 0/3.
+    """
+    runs = current["judged"]
+    passes = baseline["pass_count"] + current["pass_count"]
+    total = baseline["judged"] + runs
+    as_bad = sum(
+        math.comb(passes, k) * math.comb(total - passes, runs - k)
+        for k in range(min(current["pass_count"], runs) + 1)
+    )
+    return 20 * as_bad <= math.comb(total, runs)
 
 
 def _check_mcp_server_commands() -> list:
@@ -3799,15 +3817,15 @@ def compare_scorecards(baseline_path, current_path, require_same_setup=False):
         c_unmeasured = c.get("status") in _NO_MEASUREMENT_STATUSES
         b_pass = b.get("status") == "PASS"
         c_pass = c.get("status") == "PASS"
-        b_score = (
-            b.get("overall_score")
-            if isinstance(b.get("overall_score"), (int, float))
-            else 0
-        )
-        c_score = (
-            c.get("overall_score")
-            if isinstance(c.get("overall_score"), (int, float))
-            else 0
+        b_stability = b.get("stability") or {}
+        c_stability = c.get("stability") or {}
+        # Repeated runs carry the worst one's score, so their mean is compared.
+        b_score, c_score = (
+            score if isinstance(score, (int, float)) else 0
+            for score in (
+                b_stability.get("score_avg", b.get("overall_score")),
+                c_stability.get("score_avg", c.get("overall_score")),
+            )
         )
         delta = c_score - b_score
 
@@ -3820,8 +3838,6 @@ def compare_scorecards(baseline_path, current_path, require_same_setup=False):
             "delta": delta,
         }
 
-        b_stability = b.get("stability") or {}
-        c_stability = c.get("stability") or {}
         is_flaky = "flaky" in (
             b_stability.get("stability"),
             c_stability.get("stability"),
@@ -3863,7 +3879,14 @@ def compare_scorecards(baseline_path, current_path, require_same_setup=False):
                     if runs
                     else side.get("status")
                 )
-            flaky.append(entry)
+            if (
+                b_stability
+                and c_stability
+                and _drop_is_not_chance(b_stability, c_stability)
+            ):
+                regressed.append(entry)
+            else:
+                flaky.append(entry)
         elif not b_pass and c_pass:
             improved.append(entry)
         elif b_pass and not c_pass:
@@ -3923,8 +3946,13 @@ def compare_scorecards(baseline_path, current_path, require_same_setup=False):
     if regressed:
         print(f"\n[!] REGRESSED ({len(regressed)} scenario(s)) — PASS → FAIL:")
         for e in regressed:
+            passes = (
+                f", {e['baseline_passes']} → {e['current_passes']}"
+                if "baseline_passes" in e
+                else ""
+            )
             print(
-                f"    {e['scenario_id']:<40} {e['baseline_score']:.1f} → {e['current_score']:.1f} ({e['delta']:+.1f})"
+                f"    {e['scenario_id']:<40} {e['baseline_score']:.1f} → {e['current_score']:.1f} ({e['delta']:+.1f}){passes}"
             )
 
     if score_regressed:

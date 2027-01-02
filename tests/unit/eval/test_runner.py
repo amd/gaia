@@ -869,6 +869,11 @@ class TestCompareScorecards:
             (["PASS", "PASS", "FAIL"], ["FAIL"], "flaky"),
             (["PASS", "PASS", "FAIL"], ["PASS"], "flaky"),
             (["PASS"], ["FAIL"], "regressed"),
+            (["PASS"] * 10, ["PASS"] + ["FAIL"] * 9, "regressed"),
+            (["PASS"] * 10, ["PASS"] * 7 + ["FAIL"] * 3, "flaky"),
+            (["PASS", "PASS", "FAIL"], ["FAIL"] * 3, "flaky"),
+            (["PASS", "PASS", "FAIL"], ["FAIL"] * 30, "regressed"),
+            (["PASS"], ["PASS"] + ["FAIL"] * 9, "flaky"),
         ],
     )
     def test_repeated_runs(self, tmp_path, before, after, bucket):
@@ -879,6 +884,15 @@ class TestCompareScorecards:
         result = compare_scorecards(base, curr)
         buckets = ("improved", "regressed", "score_regressed", "flaky", "unchanged")
         assert [name for name in buckets if result[name]] == [bucket]
+
+    def test_repeated_runs_compare_by_their_mean_score(self, tmp_path):
+        base = tmp_path / "base.json"
+        curr = tmp_path / "curr.json"
+        scored = {"scenario_id": "s1", "status": "PASS"}
+        attempts = [{**scored, "overall_score": s} for s in (10.0, 10.0, 7.0)]
+        self._write_scorecard(base, [summarize_attempts(attempts)])
+        self._write_scorecard(curr, [{**scored, "overall_score": 6.0}])
+        assert compare_scorecards(base, curr)["score_regressed"]
 
     def test_slow_flaky_run_is_not_a_time_regression(self, tmp_path):
         base = tmp_path / "base.json"

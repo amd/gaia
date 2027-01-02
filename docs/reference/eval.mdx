@@ -454,9 +454,12 @@ With `--iterations N`, each scenario in the scorecard says how often it passed.
 `--compare` lists a scenario that passed some runs and failed others, on either
 side, as **flaky**. A flaky scenario is not counted as improved, regressed or
 score-regressed, and its run time is not checked, so it does not change the exit code. The list shows how often it
-passed on each side, so read it: a drop from 2/3 to 0/3 is listed there too. A
-scenario that passed every baseline run and fails every current run is still a
-regression. Scorecards from single runs compare as before.
+passed on each side, so read it: a drop from 2/3 to 0/3 is listed there too.
+
+A drop too big to be chance (one-sided Fisher's exact test, 5%) is still a regression,
+such as 10/10 to 1/10. With three runs a side, only 3/3 to 0/3 is that clear, so use more
+runs to catch smaller drops. Scores compare by their mean over the runs. Scorecards from
+single runs compare as before.
 
 `--save-baseline` needs `--iterations 3` or more, and refuses before running
 anything otherwise. It can't be combined with `--fix`.
