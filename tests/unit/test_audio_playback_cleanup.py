@@ -10,7 +10,7 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import pytest
 
-from gaia.audio.kokoro_tts import KokoroTTS
+from gaia.audio.kokoro_tts import TTS_SAMPLE_RATE, KokoroTTS
 
 
 def _tts_and_text():
@@ -135,6 +135,34 @@ def test_interrupt_mid_stream_stops_synthesis_and_closes_the_stream():
     stream.stop.assert_called_once()
     stream.close.assert_called_once()
     assert status == [False]
+
+
+def test_interrupt_cuts_the_playing_chunk_and_skips_the_rest():
+    client = MagicMock()
+    interrupt = threading.Event()
+
+    def synthesize(_text, voice):
+        if client.synthesize.call_count > 1:
+            assert interrupt.wait(2)  # Enter comes while this one is made
+        return np.ones(TTS_SAMPLE_RATE * 5, dtype=np.float32), TTS_SAMPLE_RATE
+
+    client.synthesize.side_effect = synthesize
+    tts = KokoroTTS(client=client)
+    tts.chunk_size = 2
+    text_queue = queue.Queue()
+    text_queue.put("One two. Three four. Five six. Seven eight.")
+    text_queue.put("__END__")
+    stream = MagicMock()
+    stream.write.side_effect = lambda _audio: interrupt.set()
+
+    with patch("gaia.audio.kokoro_tts.sd") as sd:
+        sd.OutputStream.return_value = stream
+        tts.generate_speech_streaming(text_queue, interrupt_event=interrupt)
+
+    assert sum(len(c.args[0]) for c in stream.write.call_args_list) <= (
+        TTS_SAMPLE_RATE // 10
+    )
+    assert client.synthesize.call_count == 2
 
 
 def test_speaker_open_failure_drains_the_producer_and_reports_not_speaking(capsys):

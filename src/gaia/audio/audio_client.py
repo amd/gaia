@@ -511,5 +511,5 @@ class AudioClient:
                 self.tts_thread.join(timeout=1.0)  # Add timeout to thread join
 
     async def halt_generation(self):
-        """Stop the reply being spoken."""
+        """Stop the reply being spoken. Has no effect before speech starts."""
         self._playback_interrupt.set()
