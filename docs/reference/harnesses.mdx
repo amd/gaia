@@ -887,6 +887,10 @@ Totals include only numeric values. If a group or spending period has no
 numbers, its total is unavailable (`null`). A recorded zero still counts.
 Groups with a missing total appear below groups with a known total.
 
+In CSV and TSV files, GAIA keeps line breaks inside quoted cells. A region
+named `NorthEast` stays separate from `North` and `East` on two lines in one
+cell. An amount with `10` and `20` on separate lines is excluded from the total.
+
 The native agent checks the working folder and passes a snapshot to a local
 Python service. A small table comes back whole. A larger one comes back as its
 first five rows with totals that cover every row, and the result says which it
