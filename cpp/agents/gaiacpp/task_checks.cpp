@@ -1547,7 +1547,7 @@ bool insideAny(const std::vector<std::pair<size_t, size_t>>& spans, size_t at) {
 // What "leave tests/ alone" says after the name.
 const std::regex& leftAlone() {
     static const std::regex alone(
-        R"(\s+(?:alone|unchanged|untouched|intact|as-is|as\s+(?:is|it\s+is|they\s+are))\b)", std::regex::icase);
+        R"(\s+(?:alone|unchanged|untouched|intact|read[- ]?only|as-is|as\s+(?:is|it\s+is|they\s+are))\b)", std::regex::icase);
     return alone;
 }
 
@@ -1637,6 +1637,7 @@ bool savesEditedCopy(const std::smatch& save, const std::string& target, const s
     static const std::regex product = detail::longTextRegex(
         R"(it|them|this|that|(?:the|this|that|my|your|its)\s+(?:final\s+)?(?:files?|scripts?)|)"
         R"((?:(?:a|an|the|these|those|my|your|its)\s+)?(?:(?:new|final)\s+)?(?:)"
+        R"((?:[\w-]+ed|rewritten)\s+(?:version|code|file|script)|)"
         R"((?:clean|cleaned|converted|corrected|edited|fixed|filtered|modified|processed|revised|sorted|updated)\s+)"
         R"((?:[\w-]+\s+){0,2}[\w-]+|)"
         R"((?:results?|outputs?|cop(?:y|ies)|versions?|data|rows?|code|contents?)))", std::regex::icase);
@@ -1660,19 +1661,26 @@ bool savesEditedCopy(const std::smatch& save, const std::string& target, const s
     // "Create clean.csv as a corrected copy of the input" is explicit in either mode.
     if (at != std::string::npos && std::regex_match(what.cbegin() + at + target.size(), what.cend(), asCopy)) return true;
     const auto before = what.substr(0, at);
+    // Keeping the old version is a second deliverable, not a destination
+    // for the requested fix. An explicitly revised copy is still a redirect.
+    static const std::regex backup = detail::longTextRegex(
+        R"(^(?:(?:a|the)\s+)?(?:backup(?:\s+cop(?:y|ies))?|cop(?:y|ies)\s+of\s+(?:the\s+)?original(?:\s+file)?)\b)",
+        std::regex::icase);
+    if (target.empty() && std::regex_search(what, backup)) return false;
     // An unnamed destination still has an object. "Put the result in a new
     // file" redirects the edit, but "put the helper in a new file" doesn't.
     static const std::regex unnamed = detail::longTextRegex(
-        std::string(R"((?:^|\s+)(?:(?:in|into|to|as|on)\s+)?(?:only\s+)?(?:(?:an?|the)\s+)?)") +
+        std::string(R"((?:^|\s+)(?:only\s+)?(?:(?:in|into|to|as|on)\s+)?(?:only\s+)?(?:(?:an?|the)\s+)?)") +
             R"((?:(?:separate|new|another|other|different)\s+files?|)"
             R"((?:(?!(?:in|into|to|as|on|backup)\b)[\w-]+\s+){0,3})" +
-            copy + R"()(?:\s+(?:instead|only))?[.!?]?$)", std::regex::icase);
+            copy + R"()(?:\s+(?:(?:named|called)\s+.{1,512}|instead(?:\s+of\s+.{1,512})?|only))?[.!?]?$)",
+        std::regex::icase);
     const bool redirected = std::regex_search(before, m, target.empty() ? unnamed : destination);
     if (target.empty() && !redirected) {
         // "A copy of the notes" can be a second item. Preserve the
         // restriction for a copy of the edit or an unspecified object.
         static const std::regex copyOf(R"(\bcop(?:y|ies)\s+of\s+(.{1,96}?)[.!?]?$)", std::regex::icase);
-        if (!std::regex_search(what, m, copyOf)) return true;
+        if (!std::regex_search(what, m, copyOf)) return false;
         const auto object = m[1].str();
         return std::regex_match(object, product) || std::regex_match(object, changes);
     }
@@ -1797,15 +1805,18 @@ InputFiles inputFiles(const std::string& text, size_t ban, bool inferCopies) {
                 // still leaves the named file protected.
                 static const std::regex feature(
                     R"(^(?:support|handle|improve|implement|accept|reject)\s+)", std::regex::icase);
-                static const std::regex behavior = detail::longTextRegex(
-                    R"(\b(?:bugs?|crash(?:es)?|errors?|exceptions?|handling|parsing|memory\s+leaks?|)"
-                    R"(refactor|implement|optimize|parser|functions?|methods?|loops?|(?:add\s+)?support\s+for|)"
-                    R"((?:support|accept|reject)\s+.{1,64}\b(?:files?|data|input|formats?)|)"
-                    R"(handle\s+(?:missing|invalid|unexpected|empty|malformed)\b|)"
-                    R"((?:it|that)\s+(?:reads?|loads?|parses?|opens?))\b)", std::regex::icase);
-                static const std::regex textEdit(
-                    R"(\b(?:typos?|misspellings?|spelling|grammar|punctuation|formatting)\b)", std::regex::icase);
-                const bool codeChange = std::regex_search(task, behavior) && !std::regex_search(task, textEdit);
+                // The requested edit itself supplies the evidence. Do not
+                // require a particular feature name ("logging", a flag, etc.).
+                // A text correction or data cleanup can still be about the
+                // file as input. "Fix the formatting bug" changes behavior.
+                static const std::regex textEdit = detail::longTextRegex(
+                    R"(^(?:(?:please|only)\s+)*(?:(?:format|reformat)\b|)"
+                    R"((?:fix|correct|edit|change|update|remove|clean\s+up)\s+)"
+                    R"((?:(?:[\w-]+\s+){0,3}(?:typos?|misspellings?|spelling|grammar|punctuation|formatting)|)"
+                    R"((?:(?!(?:bugs?|crash(?:es)?|failures?|errors?|issues?|problems?|exceptions?)\b)[\w-]+\s+){0,3})"
+                    R"((?:dates?|rows?|values?|data))\b)"
+                    R"((?!\s+(?:bugs?|issues?|logic|handling|parsing)\b)))", std::regex::icase);
+                const bool codeChange = !std::regex_search(task, textEdit);
                 if (matchesAtStart(task, m, modify) ||
                     (codeChange && matchesAtStart(task, m, feature) && names.size() == 1 &&
                      std::regex_search(names.front(), program))) {
@@ -1820,15 +1831,20 @@ InputFiles inputFiles(const std::string& text, size_t ban, bool inferCopies) {
                         const auto targets = pathsNamedIn(next);
                         if (!targets.empty() && matchesAtStart(next, m, saveAs)) {
                             if (savesEditedCopy(m, targets.front(), names, inferCopies)) output = targets.front();
-                        } else if (std::regex_search(next, separateTarget)) {
-                            // Keep "do it in a copy" and "apply the fix to a copy"
-                            // as redirects. Only a distinct output leaves the edit in place.
+                        } else if (std::regex_search(next, m, separateTarget)) {
+                            // "Don't save a copy" negates the copy. "Save a
+                            // copy instead of editing the original" does not.
+                            if (forbids(m.prefix().str())) continue;
+                            // A separate file is only a destination if the
+                            // object being moved there is the requested edit.
+                            // "Move only the helper" still edits the source.
                             static const std::regex additional(
-                                R"((?:add|include|build|generate)\s+)", std::regex::icase);
-                            static const std::regex exclusive(R"(\b(?:only|instead|exclusively)\b)", std::regex::icase);
+                                R"((?:please\s+)?[a-z][\w-]*\s+(?:only\s+)?)", std::regex::icase);
+                            static const std::regex exclusive(
+                                R"(^(?:(?:only|just|exclusively)\s+)?(?:in|to|on|into|as)\s+)", std::regex::icase);
                             if (!std::regex_search(next, exclusive) &&
-                                (matchesAtStart(next, m, saveAs) || matchesAtStart(next, m, additional)) &&
-                                !savesEditedCopy(m, "", names, inferCopies)) continue;
+                                (!matchesAtStart(next, m, additional) ||
+                                 !savesEditedCopy(m, "", names, inferCopies))) continue;
                             inPlace = false;
                         } else if (targets.empty()) {
                             continue;
@@ -1877,7 +1893,7 @@ std::vector<OffLimits> offLimitsPaths(const std::string& request, bool inferCopi
     static const std::string other = R"((?:(?:delet|remov|creat|mov|renam|replac|writ)(?:e|ing)|add(?:ing)?))";
     static const std::string orElse = R"((?:\s*,\s*(?:or\s+)?|\s+or\s+))";
     // "Don't delete anything in src/" still allows edits, so a verb that means change must be among them.
-    // Group 1: "leave". Groups 2 and 3: "else" and "other files".
+    // Group 1: "leave" or "keep". Groups 2 and 3: "else" and "other files".
     static const std::regex ban = detail::longTextRegex(
         R"((?:(?:)" + opens +
             R"((?:do\s+(?:\*\*)?not|don'?t|never|avoid|I\s+(?:do\s+not|don'?t)\s+want\s+you\s+to|)"
@@ -1885,7 +1901,7 @@ std::vector<OffLimits> offLimitsPaths(const std::string& request, bool inferCopi
             R"((?:make|be)\s+sure\s+(?:you\s+(?:don't|do\s+not)|not\s+to))|\bwithout)(?:\*\*)?,?\s+(?:(?:you\s+)?(?:ever|even|dare)\s+)?)"
             R"((?:(?:(?:)" + change + "|" + other + ")" + orElse + "){0,3}" + change +
             "(?:" + orElse + "(?:" + change + "|" + other + R"()){0,3})|)" +
-            opens + R"((leave))(?:\*\*)?\s+)"
+            opens + R"((leave|keep))(?:\*\*)?\s+)"
             R"((?:(?:(?:anything|(?:any(?:\s+of\s+the)?\s+|the\s+)?(?:files?|tests?|code))\s+(else\s+)?|)"
             R"((?:(?:any|the|all)\s+)?(other\s+files?\s+))(?:in|inside|under|within|to|from)\s+)?)"
             R"((?:(?:the|my|our)\s+)?(?:(?:file|folder|directory)\s+)?(?:\*\*)?)",
@@ -1897,7 +1913,7 @@ std::vector<OffLimits> offLimitsPaths(const std::string& request, bool inferCopi
     static const std::regex closes(
         R"(\s*(?:$|[.,;:!?)*\n-]|(?:and|or|but|at\s+all|itself|please|except|other|apart|besides|aside|while|)"
         R"(even|because|since|as\s+(?:they|it)|in\s+any\s+way|under\s+any|no\s+matter|for\s+any|whatever|ever|again|anymore|)"
-        R"(when|during|alone|unchanged|untouched|intact|as-is|as\s+is)\b))",
+        R"(when|during|alone|unchanged|untouched|intact|read[- ]?only|as-is|as\s+is)\b))",
         std::regex::icase);
     // "Don't change app.py to make the test pass" asks for a better fix in app.py; for tests it is a ban.
     static const std::regex purpose(
