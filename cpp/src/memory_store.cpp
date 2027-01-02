@@ -1771,9 +1771,32 @@ public:
         const auto text = withoutAccents(detail::searchFold(content));
         std::vector<size_t> recent;
         recent.reserve(provider.clinic.size());
-        // A lowercase surname can also be a common word. Treat a complete
-        // filename or path component as identifying, but not a prefix or
-        // suffix of another word like "price-list" or "sale-price".
+        // Unknown words stay private regardless of capitalization or position.
+        // Use the context checks below only for ambiguous everyday English.
+        // Compare complete words. Stemming would turn a distinct name like
+        // "Parks" into the ordinary noun "park".
+        static const auto ordinary = [] {
+            std::istringstream words(std::string(kPlainWords) + R"(
+                i me my mine myself you your yours yourself we us our ours ourselves
+                he him his himself she her hers herself it its itself they them their theirs
+                this that these those who whom whose which what where how why when
+                will would shall should can could must might may not no and or as to for
+                in at on by with from of if then but an a the there here so than
+                red orange yellow green blue purple pink brown black white gray grey gold silver
+                dark light bright pale clear hard soft high low tall deep wide narrow young large
+                north south east west left right front back top middle bottom side center
+                hill valley field park lake river beach wood forest stone rock tree branch
+                road street lane path bridge wall gate house home room floor roof door window
+                bank price cost cash credit balance market stock share sale rate charge
+                page book chapter paper post message report list file block line column
+                key link map table chart graph code case sound power view state space
+            )");
+            std::set<std::string> vocabulary;
+            for (std::string w; words >> w;) vocabulary.insert(w);
+            return vocabulary;
+        }();
+        // A complete filename or path component can identify a person even
+        // when the same word in "price-list" or "sale-price" would not.
         const auto namedEntry = [&](size_t start, size_t end) {
             const auto left = start ? text.find_last_not_of(" \t", start - 1) : std::string::npos;
             const bool path = left != std::string::npos && (text[left] == '/' || text[left] == '\\');
@@ -1805,7 +1828,7 @@ public:
             const auto word = std::hash<std::string>{}(token);
             const bool named = isName(word);
             const bool link = token == "is" || token == "was" || token == "named" || token == "called";
-            if (named && (title || (firstName && word == provider.names.back()) ||
+            if (named && (!ordinary.count(token) || title || (firstName && word == provider.names.back()) ||
                           namedEntry(start, end) || text.compare(end, 2, "'s") == 0 ||
                           text.compare(end, 4, "’s") == 0)) return true;
             // "price is my therapist" and "price called" identify the
@@ -1817,7 +1840,7 @@ public:
             // by role or by a name field, even without a doctor's title.
             title = token == "dr" || token == "doctor" || roles.count(token) ||
                     token == "name" || token == "surname" || token == "lastname" ||
-                    token == "provider" || token == "contact" || token == "call" ||
+                    token == "provider" || token == "contact" || token == "call" || token == "ask" ||
                     token == "appointment" || token == "consultation" || token == "session" ||
                     (title && (link || token == "with" || token == "at"));
             firstName = provider.names.size() == 2 && word == provider.names.front();

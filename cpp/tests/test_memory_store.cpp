@@ -3707,6 +3707,20 @@ TEST(ForgottenTurns, ADeletedProviderKeepsUnrelatedWordsInFolderNotesAndFileCont
                 for (const auto& word : keep) check(word, false);
                 for (const auto& word : hide) check(word, true);
             };
+            exercise("Will Jones", false, {"we will ship on Friday"}, {"dr-will", "will jones", "jones-notes"});
+            exercise("He", true, {"he reviewed the report"}, {"dr-he", "doctor he"});
+            exercise("Smith", false, {"smithsonian"}, {"smith-notes.txt", "please ask smith for the details"});
+            exercise("Miller", true, {"millerstown"}, {"miller-notes", "miller moved the meeting"});
+            exercise("Okafor", false, {"preokaforpart", "okaford", "okaforest"},
+                     {"okafor-notes.txt", "okafor_invoice.pdf", "docs/okafor-notes.txt",
+                      "okafor moved the meeting", "an update from okafor about the report"});
+            exercise("Willis", true, {"williston", "somewillisfile"},
+                     {"willis-files", "notes_willis", "please ask willis for the details"});
+            exercise("Wu", true, {"wunderbar", "wuxi"},
+                     {"wu-notes", "notes_wu", "please ask wu for the details"});
+            exercise("Parks", false, {"park-map", "parkside"}, {"parks-notes", "ask parks"});
+            exercise("Stone", false, {"stone wall", "stone-floor"}, {"Dr. Stone", "dr-stone"});
+            exercise("Bank", true, {"bank statement", "bank-account"}, {"Dr. Bank", "dr-bank"});
             exercise("Young", false, {"the young team", "young-report", "a young scientist"},
                      {"Young", "YOUNG", "Dr. Young", "dr. young", "doctor young", "dr-young",
                       role + "-young", role + " is young", "name: young", "surname=young",
@@ -3717,7 +3731,7 @@ TEST(ForgottenTurns, ADeletedProviderKeepsUnrelatedWordsInFolderNotesAndFileCont
                                       "price went up", "see price list",
                                       R"({"price":42})"},
                      {"Price", "price", "dr-price", "last_name=price", "price is my " + role,
-                      "price, " + role, "contact price", "price called the office.",
+                      "price, " + role, "contact price", "ask price", "price called the office.",
                       "my " + role + " was price", "price was my " + role,
                       "appointment with price tomorrow"});
             exercise("Park", true, {"meet in the park tomorrow", "park-map"}, {"park", "dr-park"});
