@@ -11246,6 +11246,79 @@ for (const locale of ['en', 'ar'] as const) {
     });
 }
 
+for (const [width, height] of [[1280, 600], [390, 844]] as const) {
+    test(`voice mode: a double click on Allow doesn't answer the question after it (en, ${width}x${height})`, async ({ page }) => {
+        await page.setViewportSize({ width, height });
+        const answers: string[] = [];
+        page.on('request', (request) => { if (request.url().includes('/api/chat/user-input')) answers.push(request.url()); });
+        const push = await openVoicePermission(page, 'en', questionStream('en'));
+        const field = page.locator('.voice-screen .render-needs-input__free-text-input');
+        await field.fill('the shed list');
+        await push(permissionEvent('c1'));
+        const allow = page.locator('.voice-screen .perm-btn.is-primary');
+        await expect(allow).toBeVisible();
+        await page.waitForTimeout(600);
+        const box = (await allow.boundingBox())!;
+        const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+        await page.mouse.click(x, y);
+        await expect(page.locator('.voice-screen .perm-card')).toHaveCount(0);
+        // The second click of the double click.
+        await page.waitForTimeout(100);
+        await page.mouse.down({ clickCount: 2 });
+        await page.mouse.up({ clickCount: 2 });
+        await page.waitForTimeout(600);
+        expect(answers).toEqual([]);
+        await expect(field).toHaveValue('the shed list');
+        // The choice under the still pointer shows no hover until the pointer moves.
+        const look = () => page.evaluate(([px, py]) => {
+            const under = document.elementFromPoint(px, py)!.closest('.render-needs-input__option');
+            const other = Array.from(document.querySelectorAll('.voice-screen .render-needs-input__option')).find((o) => o !== under)!;
+            return under && getComputedStyle(under).backgroundColor !== getComputedStyle(other).backgroundColor ? 'hover' : under ? 'plain' : 'no choice';
+        }, [x, y]);
+        expect(await look()).toBe('plain');
+        await page.mouse.move(x + 2, y);
+        await expect.poll(look).toBe('hover');
+        // The same spot answers once the hold is over, so a choice really was under the pointer.
+        await page.mouse.click(x + 2, y);
+        await expect.poll(() => answers.length).toBe(1);
+    });
+
+    for (const key of ['Enter', 'Space']) {
+        test(`voice mode: ${key} held on Allow past the hold doesn't answer the question (en, ${width}x${height})`, async ({ page }) => {
+            await page.setViewportSize({ width, height });
+            const answers: string[] = [];
+            page.on('request', (request) => { if (request.url().includes('/api/chat/user-input')) answers.push(request.url()); });
+            const push = await openVoicePermission(page, 'en', questionStream('en'));
+            const field = page.locator('.voice-screen .render-needs-input__free-text-input');
+            await field.fill('the shed list');
+            await push(permissionEvent('c1'));
+            const allow = page.locator('.voice-screen .perm-btn.is-primary');
+            await allow.focus();
+            const perm = page.locator('.voice-screen .perm-card');
+            await page.keyboard.down(key);
+            await page.waitForTimeout(700);
+            // Enter allows on the way down, Space on the way up.
+            if (key === 'Enter') await expect(perm).toHaveCount(0);
+            await page.keyboard.down(key);
+            await page.keyboard.up(key);
+            await expect(perm).toHaveCount(0);
+            await page.waitForTimeout(700);
+            expect(await page.evaluate(() => document.activeElement?.closest('.vs-held') ?? null)).toBeNull();
+            // A held key that reaches a choice all the same sends nothing.
+            const choice = page.locator('.voice-screen .render-needs-input__option').first();
+            await page.keyboard.down(key);
+            await choice.focus();
+            await page.keyboard.down(key);
+            await page.keyboard.up(key);
+            await page.waitForTimeout(300);
+            expect(answers).toEqual([]);
+            await expect(field).toHaveValue('the shed list');
+            await choice.press('Enter');
+            await expect.poll(() => answers.length).toBe(1);
+        });
+    }
+}
+
 test('voice mode leaves a timed-out question note whole above the message box (en, 390x844)', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await openVoiceQuestion(page, 'en', questionStream('en', 3));

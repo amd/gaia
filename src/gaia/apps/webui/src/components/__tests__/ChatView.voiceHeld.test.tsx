@@ -529,8 +529,8 @@ describe('voice mode: a permission card is shown on its own', () => {
         expect(held()).toHaveAttribute('inert');
         expect(held()).toHaveClass('is-aside');
         allow();
-        expect(held()).not.toHaveAttribute('inert');
         expect(held()).not.toHaveClass('is-aside');
+        await waitFor(() => expect(held()).not.toHaveAttribute('inert'));
         expect(field()).toHaveValue('the shed li');
         expect(state()).toHaveTextContent('Waiting for you');
     });
@@ -553,7 +553,7 @@ describe('voice mode: a permission card is shown on its own', () => {
         expect(held()).toHaveAttribute('inert');
         expect(noted(QUESTION_LINE)).toBe(0);
         allow();
-        expect(held()).not.toHaveAttribute('inert');
+        expect(held()).not.toHaveClass('is-aside');
         expect(noted(QUESTION_LINE)).toBe(1);
     });
 
@@ -581,7 +581,7 @@ describe('voice mode: a permission card is shown on its own', () => {
         await waitFor(() => expect(useVoiceStore.getState().lapsed).toEqual(['req-1']));
         expect(held()).toHaveAttribute('inert');
         allow();
-        expect(held()).not.toHaveAttribute('inert');
+        expect(held()).not.toHaveClass('is-aside');
         expect(held()).toHaveTextContent('no longer waiting for an answer');
         expect(held().querySelector('button, input')).toBeNull();
         expect(state()).not.toHaveTextContent('Waiting for you');
@@ -618,6 +618,78 @@ describe('voice mode: a permission card is shown on its own', () => {
         allow();
         stop.focus();
         expect(document.activeElement).toBe(stop);
+    });
+
+    it('keeps a returned question out of reach for half a second, without looking different', async () => {
+        await askDuringVoiceTurn();
+        vi.useFakeTimers();
+        permission();
+        allow();
+        expect(held()).toHaveAttribute('inert');
+        expect(held()).not.toHaveClass('is-aside');
+        await act(() => vi.advanceTimersByTimeAsync(499));
+        expect(held()).toHaveAttribute('inert');
+        await act(() => vi.advanceTimersByTimeAsync(1));
+        expect(held()).not.toHaveAttribute('inert');
+    });
+
+    it('starts the hold again when another permission opens within it', async () => {
+        await askDuringVoiceTurn();
+        vi.useFakeTimers();
+        permission();
+        allow();
+        await act(() => vi.advanceTimersByTimeAsync(300));
+        event({ type: 'permission_request', confirm_id: 'c2', tool: 'run_python', args: {} });
+        await act(() => vi.advanceTimersByTimeAsync(1_000));
+        expect(held()).toHaveAttribute('inert');
+        event({ type: 'permission_resolved', confirm_id: 'c2', approved: true });
+        await act(() => vi.advanceTimersByTimeAsync(499));
+        expect(held()).toHaveAttribute('inert');
+        await act(() => vi.advanceTimersByTimeAsync(1));
+        expect(held()).not.toHaveAttribute('inert');
+    });
+
+    it('never delays a question that was not behind a permission', async () => {
+        await openVoiceMode();
+        serve({ type: 'final', text: FIRST });
+        await waitFor(() => expect(sent()).toEqual([FIRST]));
+        permission();
+        allow();
+        ask();
+        expect(held()).not.toHaveAttribute('inert');
+    });
+
+    it('fades the returned question in over the length of the hold', async () => {
+        await askDuringVoiceTurn();
+        expect(held().style.getPropertyValue('--duration-hold')).toBe('500ms');
+    });
+
+    it('ignores a repeated Enter or Space on the choices, Send and Enter in the field', async () => {
+        await askDuringVoiceTurn();
+        const choice = voice().getByRole('button', { name: 'Garden list' });
+        const send = voice().getByRole('button', { name: 'Send' });
+        for (const key of ['Enter', ' ']) {
+            expect(fireEvent.keyDown(choice, { key, repeat: true })).toBe(false);
+            expect(fireEvent.keyDown(send, { key, repeat: true })).toBe(false);
+            expect(fireEvent.keyDown(choice, { key })).toBe(true);
+        }
+        expect(fireEvent.keyDown(field(), { key: 'Enter', repeat: true })).toBe(false);
+        expect(fireEvent.keyDown(field(), { key: ' ', repeat: true })).toBe(true);
+    });
+
+    it('keeps the hover look off until the pointer really moves', async () => {
+        const pointer = (type: string, x: number) => act(() => {
+            window.dispatchEvent(new MouseEvent(type, { clientX: x, clientY: 20 }));
+        });
+        await askDuringVoiceTurn();
+        expect(held()).not.toHaveClass('is-still');
+        permission();
+        pointer('pointerdown', 10);
+        allow();
+        pointer('pointermove', 10);
+        expect(held()).toHaveClass('is-still');
+        pointer('pointermove', 12);
+        expect(held()).not.toHaveClass('is-still');
     });
 
     it('says a question comes next, with its time left, while it waits', async () => {

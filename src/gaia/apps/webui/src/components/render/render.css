@@ -441,7 +441,8 @@
     cursor: pointer;
 }
 
-.render-needs-input__option:hover:not(:disabled) {
+/* Voice mode turns the hover look off under a pointer that hasn't moved. */
+.render-needs-input__option:hover:not(:disabled):where(:not(.is-still *)) {
     background: var(--accent-blue-dim);
 }
 

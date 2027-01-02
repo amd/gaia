@@ -201,10 +201,11 @@
 }
 
 .vs-held {
+    /* Fades in over the hold after a permission card, which useVoiceQuestions sets. */
     display: flex;
     flex-direction: column;
     min-height: 0;
-    transition: opacity var(--duration) var(--ease);
+    transition: opacity var(--duration-hold) var(--ease);
 }
 
 .vs-held > .render-needs-input {

@@ -25,7 +25,7 @@ export function VoiceWaitingLine({ sessionId }: { sessionId: string }) {
     const text = !requestId ? ''
         : left ? t('voice.questionAfterTimed', { time: timeLeftText(left, t) }) : t('voice.questionAfter');
     // A screen reader hears it as it appears, not at every change of the figure.
-    const heard = useMemo(() => text, [requestId]);
+    const heard = useMemo(() => text, [requestId]); // eslint-disable-line react-hooks/exhaustive-deps -- the text then, not each change of the figure
 
     const words = useVoiceStore((s) => `${s.heard}\n${s.caption?.text ?? ''}`);
     const box = useRef<HTMLDivElement>(null);
