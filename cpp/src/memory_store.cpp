@@ -2543,33 +2543,19 @@ std::set<std::string> numbersIn(const std::string& text) {
     return found;
 }
 
-// Python's _ends_in_value: `text` ends in the declined value itself ("my home phone 555-2222").
-// Only a number of four digits or more that is no year: "my son is 12" and "my salary of 2026"
-// end in something else. Nor after another statement ("because my rent is 5000"), or where or when.
-bool endsInValue(const std::string& text) {
-    static const std::regex lastNumber(R"(([0-9][0-9-]*)\W*$)");
-    static const std::regex year(R"((?:19|20)[0-9]{2})");
-    static const std::regex lead(R"(^(?:any\s+of\s+)?my\b)", std::regex::icase);
-    static const std::regex otherStatement(
-        R"(\b(?:my|our|his|her|their|i|we|because|since|as|so|when|while)\b)", std::regex::icase);
-    std::smatch last;
-    if (!std::regex_search(text, last, lastNumber)) return false;
-    const std::string number = last[1].str();
-    const auto digits = std::count_if(number.begin(), number.end(), [](char c) { return c != '-'; });
-    return digits >= 4 && !std::regex_match(number, year) && !saysWhereOrWhen(text) &&
-           !std::regex_search(std::regex_replace(text, lead, ""), otherStatement);
-}
-
 // Python's _stating_clauses: the other clauses that state the detail named at `nameAt` in clause
-// `index`. Those sharing a number with the rest of its sentence and, unless that states the value
-// ("my home phone 555-2222"), those whose "my ..." or "I have ..." shares the most words with the
-// name, leaving out whose it is ("my sister's phone").
+// `index`. Those sharing a number with the rest of its sentence, and those whose "my ..." or "I have
+// ..." shares the most words with the name, leaving out whose it is ("my sister's phone"). When the
+// sentence ends in a number ("my home phone 555-2222"), only those whose name adds no word: "my
+// phone", not "my work phone".
 std::vector<std::pair<size_t, size_t>> statingClauses(const std::string& part,
                                                       const std::vector<std::pair<size_t, size_t>>& clauses,
                                                       size_t index, size_t nameAt) {
     static const std::regex sentenceEnd(R"([.!?](?=\s|$)|\n)");
     static const std::regex owner(R"(\S+'s\b)");
     static const std::regex says(R"(\b(?:my|i\s+(?:have|take|am)|i'(?:ve|m))\b)", std::regex::icase);
+    static const std::regex lastNumber(R"([0-9]\W*$)");
+    static const std::regex nameEnd(R"(\b(?:is|are|was|were)\b|[0-9:=])");
     const size_t start = clauses[index].first, end = clauses[index].second;
     const std::string after = part.substr(end);
     std::smatch m;
@@ -2578,12 +2564,11 @@ std::vector<std::pair<size_t, size_t>> statingClauses(const std::string& part,
     const std::set<std::string> numbers = numbersIn(part.substr(start, stop - start));
     const std::string name = withoutClosing(part.substr(nameAt, end - nameAt));
     const std::set<std::string> named = detailStems(std::regex_replace(name, owner, " "));
-    // The declined value given next: "...my home phone, it's 555-2222".
-    static const std::regex itsNumber(R"(\W*it(?:'s|\s+is)\W+[0-9][0-9-]*\W*)", std::regex::icase);
-    const std::string rest = withoutClosing(part.substr(nameAt, stop - nameAt));
-    const bool hasValue =
-        endsInValue(name) || (std::regex_match(rest.substr((std::min)(name.size(), rest.size())), itsNumber) &&
-                              endsInValue(rest));
+    // "my salary for 2026" ends in a date, not in the salary.
+    const auto endsInValue = [](const std::string& text) {
+        return std::regex_search(text, lastNumber) && !saysWhereOrWhen(text);
+    };
+    const bool hasValue = endsInValue(name) || endsInValue(withoutClosing(part.substr(nameAt, stop - nameAt)));
     size_t most = 0;
     std::vector<std::pair<size_t, size_t>> found, stated;
     for (size_t i = 0; i < clauses.size(); ++i) {
@@ -2593,9 +2578,18 @@ std::vector<std::pair<size_t, size_t>> statingClauses(const std::string& part,
         if (std::any_of(held.begin(), held.end(), [&](const std::string& n) { return numbers.count(n) > 0; })) {
             found.push_back(clauses[i]);
         }
-        if (hasValue || !std::regex_search(clause, m, says)) continue;
+        if (!std::regex_search(clause, m, says)) continue;
+        const std::string said = m.suffix().str();
+        if (hasValue) {
+            const std::set<std::string> words =
+                detailStems(std::regex_search(said, m, nameEnd) ? m.prefix().str() : said);
+            if (!words.empty() && std::includes(named.begin(), named.end(), words.begin(), words.end())) {
+                stated.push_back(clauses[i]);
+            }
+            continue;
+        }
         size_t shared = 0;
-        for (const auto& w : detailStems(m.suffix().str())) shared += named.count(w);
+        for (const auto& w : detailStems(said)) shared += named.count(w);
         if (shared > most) {
             most = shared;
             stated.clear();

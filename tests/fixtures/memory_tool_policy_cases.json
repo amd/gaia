@@ -806,6 +806,26 @@
       "user_text": "My phone is 555-1234. Don't save my phone number since rent is 5000 please.",
       "fact": "Phone is 555-1234",
       "refused": true
+    },
+    {
+      "user_text": "My salary is 90k. Don't save my salary of 90000 please.",
+      "fact": "Salary is 90k",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is 555-1234. Don't save my phone number ending 1234 please.",
+      "fact": "Phone is 555-1234",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is 555-1234. Don't save my phone number 5551234567 please.",
+      "fact": "Phone is 555-1234",
+      "refused": true
+    },
+    {
+      "user_text": "My gate code is 4242. Don't save my locker code 123.",
+      "fact": "Gate code is 4242",
+      "refused": false
     }
   ],
   "model_markup": [

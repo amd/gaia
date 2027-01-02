@@ -1182,14 +1182,6 @@ _DECLINE_HABIT = re.compile(
 _DECLINE_FIRST_PERSON = re.compile(r"\b(?:i|we)\b[^.!?\n]*$", re.IGNORECASE)
 #: A whole number, so "555-1111" and "555-2222" share nothing.
 _NUMBER = re.compile(r"[0-9][0-9-]*")
-_LAST_NUMBER = re.compile(r"([0-9][0-9-]*)\W*$")
-_YEAR = re.compile(r"(?:19|20)[0-9]{2}")
-#: The declined value given next: "…my home phone, it's 555-2222".
-_ITS_NUMBER = re.compile(r"\W*it(?:'s|\s+is)\W+[0-9][0-9-]*\W*", re.IGNORECASE)
-#: What starts another statement, so a number after it is not the declined value.
-_OTHER_STATEMENT = re.compile(
-    r"\b(?:my|our|his|her|their|i|we|because|since|as|so|when|while)\b", re.IGNORECASE
-)
 #: Where a clause starts to state a detail of the user's: "my phone is", "I have
 #: asthma". "I work at Contoso" is not one.
 _STATED = re.compile(r"\b(?:my|i\s+(?:have|take|am)|i'(?:ve|m))\b", re.IGNORECASE)
@@ -1265,33 +1257,15 @@ def _restates_rule(content: str, clause: str) -> bool:
     )
 
 
-def _ends_in_value(text: str) -> bool:
-    """Whether *text* ends in the declined value itself ("my home phone 555-2222").
-
-    Only a number of four digits or more that is no year: "my son is 12" and "my
-    salary of 2026" end in something else. Nor after another statement ("because my
-    rent is 5000"), or where or when.
-    """
-    last = _LAST_NUMBER.search(text)
-    return (
-        last is not None
-        and len(last[1].replace("-", "")) >= 4
-        and not _YEAR.fullmatch(last[1])
-        and not _RULE_PLACE.search(text)
-        and not _OTHER_STATEMENT.search(
-            re.sub(r"^(?:any\s+of\s+)?my\b", "", text, flags=re.IGNORECASE)
-        )
-    )
-
-
 def _stating_clauses(
     part: str, clauses: List[Tuple[int, int]], index: int, name_at: int
 ) -> List[Tuple[int, int]]:
     """The other *clauses* that state the detail named at *name_at* in clause *index*.
 
-    Those sharing a number with the rest of its sentence and, unless that states the
-    value ("my home phone 555-2222"), those whose "my ..." or "I have ..." shares the
-    most words with the name, leaving out whose it is ("my sister's phone").
+    Those sharing a number with the rest of its sentence, and those whose "my ..." or
+    "I have ..." shares the most words with the name, leaving out whose it is ("my
+    sister's phone"). When the sentence ends in a number ("my home phone 555-2222"),
+    only those whose name adds no word: "my phone", not "my work phone".
     """
     start, end = clauses[index]
     last = re.search(r"[.!?](?=\s|$)|\n", part[end:])
@@ -1301,11 +1275,23 @@ def _stating_clauses(
     named = _detail_stems(re.sub(r"\S+'s\b", " ", name))
     others = clauses[:index] + clauses[index + 1 :]
     found = [(s, e) for s, e in others if numbers & set(_NUMBER.findall(part[s:e]))]
-    rest = _DECLINE_CLOSING.sub("", part[name_at:stop])
-    if _ends_in_value(name) or (
-        _ITS_NUMBER.fullmatch(rest[len(name) :]) and _ends_in_value(rest)
+    # "my salary for 2026" ends in a date, not in the salary.
+    if any(
+        re.search(r"[0-9]\W*$", text) and not _RULE_PLACE.search(text)
+        for text in (name, _DECLINE_CLOSING.sub("", part[name_at:stop]))
     ):
-        return found
+        own = []
+        for s, e in others:
+            m = _STATED.search(part, s, e)
+            if not m:
+                continue
+            said = re.split(
+                r"\b(?:is|are|was|were)\b|[0-9:=]", part[m.end() : e], maxsplit=1
+            )[0]
+            words = _detail_stems(said)
+            if words and words <= named and (s, e) not in found:
+                own.append((s, e))
+        return found + own
     stated = [_STATED.search(part, s, e) for s, e in others]
     shared = [
         len(named & _detail_stems(part[m.end() : e])) if m else 0
