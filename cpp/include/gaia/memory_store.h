@@ -106,9 +106,10 @@ public:
     /// false when there is no such memory. Throws std::invalid_argument for a
     /// credential, model tool-call markup, or a memory the user set up under Memory › Profile setup.
     bool update(const std::string& id, const std::string& content);
-    /// A name already in the current request, keyed by the exact deletion it matches.
-    /// Owned by the caller for this turn only. Never part of the tool result or the stored marker.
-    using TurnProviders = std::map<std::int64_t, std::string>;
+    /// Opaque comparisons for tools in this turn, keyed by the exact deletion.
+    /// Cleared at turn end. Never sent to the model or written to the database.
+    struct TurnProvider;
+    using TurnProviders = std::map<std::int64_t, std::shared_ptr<const TurnProvider>>;
 
     /// The memory as it was before it was deleted; nullopt when there is no such memory.
     /// Supply the chat that ran the tool, or leave it empty for a deletion outside a chat.

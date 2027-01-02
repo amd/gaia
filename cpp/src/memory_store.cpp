@@ -36,6 +36,14 @@ namespace fs = std::filesystem;
 
 namespace gaia {
 
+// These comparison keys live only until the turn ends. They are not
+// anonymization. A collision can withhold an extra result, never reveal one.
+struct MemoryStore::TurnProvider {
+    std::string span;  // From the current request only.
+    std::vector<size_t> names;
+    std::vector<size_t> clinic;  // Ordered words in one phrase, at most six.
+};
+
 namespace {
 
 // The tables this store uses, exactly as the Python store's v10 schema writes them
@@ -1079,46 +1087,85 @@ std::vector<MemoryEntry> retireCorrected(Database& db, const std::string& newId,
     return retired;
 }
 
-// Match words against a complete saved name, including the clinic when
-// given. "Willis and then" ends at Willis, "Heart and Mind" stays intact.
-// Return the exact span from this request, never text from a deleted row.
-std::string confirmedProvider(const std::string& role, const std::string& stated, const std::string& content) {
+// Record where each role first occurs. A second task such as "delete
+// my notes.txt" cannot replace an earlier request about a therapist.
+using ProviderMentions = std::map<std::string, std::pair<size_t, size_t>>;
+
+ProviderMentions providerMentions(const std::string& request) {
+    static const std::regex target = detail::longTextRegex(
+        R"(\bmy\s+([a-z]+)\s+(?:is\s+)?(?:dr\.?|doctor)\s+)"
+        R"(|\b(?:forget|erase|remove|delete)\s+my\s+([a-z]+)(?=[,;.!?]|\s+(?:and|then|but)\b|\s*$))",
+        std::regex::icase);
+    ProviderMentions mentions;
+    for (std::sregex_iterator i(request.begin(), request.end(), target), end; i != end; ++i) {
+        const bool named = (*i)[1].matched;
+        const auto role = detail::lowerAscii(i->str(named ? 1 : 2));
+        const auto start = static_cast<size_t>(i->position());
+        mentions.emplace(role, std::make_pair(start, named ? start + i->length() : std::string::npos));
+    }
+    return mentions;
+}
+
+bool providerBoundary(const std::string& text, size_t end) {
+    static const std::regex boundary = detail::longTextRegex(R"(^(?:[,;.!?]|\s+(?:and|then|but)\b|\s*$))");
+    return std::regex_search(text.cbegin() + end, text.cend(), boundary);
+}
+
+bool providerLabel(const std::string& word) {
+    static const std::set<std::string> labels = {"well", "counseling", "clinic", "family", "medical", "medicine"};
+    return labels.count(word) != 0;
+}
+
+// The private marker for "therapist" can also match "Theresa" and
+// "Therefore". Compare complete words while the deleted row is available.
+// Use only the current request's words for the span that needs redaction.
+std::shared_ptr<const MemoryStore::TurnProvider> confirmedProvider(
+    const ProviderMentions& mentions, const std::string& request, const std::string& content) {
     static const std::regex contact = detail::longTextRegex(
         R"(^\s*my\s+([a-z]+)\s+is\s+(?:dr\.?|doctor)\s+)"
         R"(([a-z]{2,64}(?:\s+(?!at\b)[a-z]{2,64})?(?:\s+at(?:\s+[a-z]{2,64}){1,6})?)[.!]?\s*$)",
         std::regex::icase);
     std::smatch match;
-    if (!std::regex_match(content, match, contact) || role != detail::lowerAscii(match.str(1))) return {};
+    if (!std::regex_match(content, match, contact)) return {};
+    const auto it = mentions.find(detail::lowerAscii(match.str(1)));
+    if (it == mentions.end()) return {};
+    const auto [startOfRole, startOfName] = it->second;
+    const auto stated = startOfName == std::string::npos ? std::string{} : request.substr(startOfName);
+    auto provider = std::make_shared<MemoryStore::TurnProvider>();
     std::istringstream words(detail::lowerAscii(match.str(2)));
     size_t end = 0;
+    bool clinic = false, omitted = stated.empty();
+    std::string first, last;
     for (std::string word; words >> word;) {
-        if (end) {
-            const auto start = stated.find_first_not_of(" \t\n\r\f\v", end);
-            if (start == end || start == std::string::npos) return {};
-            end = start;
+        const bool at = !clinic && !provider->names.empty() && word == "at";
+        if (at && providerBoundary(stated, end)) omitted = true;  // The request stops after the person's name.
+        if (!omitted) {
+            if (end) {
+                const auto start = stated.find_first_not_of(" \t\n\r\f\v", end);
+                if (start == end || start == std::string::npos) return {};
+                end = start;
+            }
+            if (stated.compare(end, word.size(), word) != 0) return {};
+            end += word.size();
         }
-        if (stated.compare(end, word.size(), word) != 0) return {};
-        end += word.size();
-    }
-    static const std::regex boundary = detail::longTextRegex(R"(^(?:[,;.!?]|\s+(?:and|then|but)\b|\s*$))");
-    if (!std::regex_search(stated.cbegin() + end, stated.cend(), boundary)) return {};
-    return stated.substr(0, end);
-}
-
-std::set<std::string> providerWords(const std::string& contact) {
-    std::set<std::string> names;
-    bool clinic = false;
-    std::istringstream words(contact);
-    for (std::string word; words >> word;) {
-        if (!names.empty() && word == "at") {
+        if (at) {
             clinic = true;
-            continue;
+        } else if (!clinic) {
+            provider->names.push_back(std::hash<std::string>{}(word));
+        } else if (!provider->clinic.empty() || word != "the") {
+            if (provider->clinic.empty()) first = word;
+            provider->clinic.push_back(std::hash<std::string>{}(word));
+            last = word;
         }
-        // "The report for Monday" says nothing about a clinic.
-        static const std::set<std::string> connectors = {"the", "and", "for", "of", "in", "on", "an", "or", "to"};
-        if (!clinic || !connectors.count(word)) names.insert(word);
     }
-    return names;
+    if (!providerBoundary(stated, end)) return {};
+    if (end) provider->span = request.substr(startOfRole, startOfName + end - startOfRole);
+    // A two-word practice such as "Wellpath Counseling" also goes by
+    // its name. Keep longer phrases such as "Family Health Clinic" intact.
+    if (provider->clinic.size() == 2 && !providerLabel(first) && (last == "counseling" || last == "clinic")) {
+        provider->names.push_back(provider->clinic.front());
+    }
+    return provider;
 }
 
 }  // namespace
@@ -1259,20 +1306,11 @@ std::optional<MemoryEntry> MemoryStore::forget(const std::string& id, const std:
     bool groupSensitive = false;
     for (const auto& m : members) groupSensitive = groupSensitive || m.sensitive;
 
-    // Two contacts may leave identical private markers. Compare the entire
-    // name and any clinic before deleting the row, while we still can.
-    // Only carry words that were already in the user's current request.
+    // Two contacts may leave identical private markers. Use the complete
+    // row to identify a person or clinic even for a shorter request.
     TurnProviders confirmed;
-    std::string role, stated;
-    if (providers && request.size() <= 65536) {
-        static const std::regex named = detail::longTextRegex(
-            R"(\bmy\s+([a-z]+)\s+(?:is\s+)?(?:dr\.?|doctor)\s+)", std::regex::icase);
-        std::smatch m;
-        if (std::regex_search(request, m, named)) {
-            role = detail::lowerAscii(m.str(1));
-            stated = detail::lowerAscii(m.suffix().str());
-        }
-    }
+    const auto asked = providers && request.size() <= 65536 ? detail::lowerAscii(request) : std::string{};
+    const auto mentions = providerMentions(asked);
 
     // Recorded so the Python agent's review of old chats doesn't learn it again.
     // A sensitive group member keeps no copy of its text, only the stems Python blocks on.
@@ -1293,9 +1331,9 @@ std::optional<MemoryEntry> MemoryStore::forget(const std::string& id, const std:
                "VALUES (?, ?, ?, ?, NULLIF(?, ''))")
             .bindAll(tombstone, m.category, groupSensitive ? 1 : 0, now, sessionId)
             .execute();
-        if (!stated.empty()) {
-            auto name = confirmedProvider(role, stated, m.content);
-            if (!name.empty()) confirmed.emplace(db_->lastInsertRowId(), std::move(name));
+        if (!mentions.empty()) {
+            auto provider = confirmedProvider(mentions, asked, m.content);
+            if (provider) confirmed.emplace(db_->lastInsertRowId(), std::move(provider));
         }
         db_->prepare("DELETE FROM knowledge_fts WHERE rowid = (SELECT rowid FROM knowledge WHERE id = ?)")
             .bindAll(m.id)
@@ -1671,9 +1709,9 @@ public:
                 hasProviders_ = true;
                 if (!fact.sensitive) fact.providerWords = withoutAccents(wholeWords(kept));
                 const auto it = providers.find(s.columnInt64(4));
-                if (it != providers.end() && !it->second.empty()) {
-                    fact.toolProviderWords = providerWords(it->second);
-                    currentContacts_.insert(it->second);
+                if (it != providers.end() && it->second) {
+                    fact.toolProvider = it->second;
+                    if (!it->second->span.empty()) currentContacts_.insert(it->second->span);
                 }
             }
             fact.at = instantOf(s.columnText(2));
@@ -1686,18 +1724,33 @@ public:
 
     // The word boundaries in a filename include both an em dash and a
     // curly apostrophe. SQLite search terms keep some punctuation attached.
-    static bool containsProvider(const std::string& content, const std::set<std::string>& names) {
+    static bool containsProvider(const std::string& content, const MemoryStore::TurnProvider& provider) {
         const auto text = withoutAccents(detail::searchFold(content));
+        std::vector<size_t> recent;
+        recent.reserve(provider.clinic.size());
+        const auto match = [&](size_t start, size_t end) {
+            if (start == end) return false;
+            if (end - start > 64) {
+                recent.clear();
+                return false;
+            }
+            const auto word = std::hash<std::string>{}(text.substr(start, end - start));
+            if (std::find(provider.names.begin(), provider.names.end(), word) != provider.names.end()) return true;
+            if (provider.clinic.empty()) return false;
+            if (recent.size() == provider.clinic.size()) recent.erase(recent.begin());
+            recent.push_back(word);
+            return recent == provider.clinic;
+        };
         size_t start = 0;
         for (size_t i = 0; i < text.size();) {
             const auto [cp, len] = decodeUtf8At(text, i);
             if (!len || !wordCodePoint(cp)) {
-                if (names.count(text.substr(start, i - start))) return true;
+                if (match(start, i)) return true;
                 start = i + (len ? len : 1);
             }
             i += len ? len : 1;
         }
-        return names.count(text.substr(start)) != 0;
+        return match(start, text.size());
     }
 
     // The current request can contain work still to do. Redact the
@@ -1706,7 +1759,16 @@ public:
     void redactRequest(std::string& text, const std::string& session) {
         if (text.empty() || text.size() > 65536) return;
         const auto matches = [&](const std::string& part) {
-            return hides({0, session, "user", part, ""}, "", /*useStoredText=*/false);
+            if (hides({0, session, "user", part, ""}, "", /*useStoredText=*/false)) return true;
+            // A name without its clinic can be too short for the ordinary
+            // history test. Only redact a clinician confirmed for this request.
+            if (currentContacts_.empty()) return false;
+            const auto lower = detail::lowerAscii(part);
+            for (const auto& span : currentContacts_) {
+                const auto start = lower.find(span);
+                if (start != std::string::npos && providerBoundary(lower, start + span.size())) return true;
+            }
+            return false;
         };
         if (!matches(text)) return;
 
@@ -1836,10 +1898,10 @@ public:
                     continue;
                 }
             }
-            // Check every word in a confirmed name or clinic before using stems.
+            // Check a confirmed name or clinic before using stems.
             // "Therefore William" can otherwise look like "therapist Willis".
-            if (currentTool && !fact.toolProviderWords.empty()) {
-                if (containsProvider(turn.content, fact.toolProviderWords)) return true;
+            if (currentTool && fact.toolProvider) {
+                if (containsProvider(turn.content, *fact.toolProvider)) return true;
                 continue;
             }
             // Private memories can still contain the original quoted stems.
@@ -1908,7 +1970,7 @@ private:
         std::map<std::string, std::map<Position, bool>> salaryChanges;
         std::map<PrivateValue, Position> namedAgain;
         std::string providerWords;  // Whole words for ordinary records only, never private markers.
-        std::set<std::string> toolProviderWords;  // Only from this request. Never stored in the database.
+        std::shared_ptr<const MemoryStore::TurnProvider> toolProvider;
         std::optional<std::string> shortProvider;  // For this history check only.
         std::string statement;
         Stems core;                      // without "called" and "named": "my dog Biscuit" says it too
@@ -3664,8 +3726,7 @@ private:
             }
             if (!titled && word == line.substr(start, i - start)) continue;
             if (word.size() > 2 && word.compare(word.size() - 2, 2, "'s") == 0) word.resize(word.size() - 2);
-            static const Stems labels = {"well", "counseling", "clinic", "family", "medical", "medicine"};
-            if (fact.providers.count(word) || (!titled && labels.count(word))) continue;
+            if (fact.providers.count(word) || (!titled && providerLabel(word))) continue;
             // A role prefix is not evidence of a name. "Physical" shares
             // the first four letters of "physician", as does "Physics.pdf".
             if (currentTool && !titled && fact.sensitive && fact.stems.size() == 2 &&
