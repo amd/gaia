@@ -8595,6 +8595,36 @@ TEST(GaiaAgentTest, ReviewOfAnotherFileDoesNotHoldTheRequestedFix) {
     }
 }
 
+TEST(GaiaAgentTest, ApprovalCanDescribeWhatTheProgramShouldDo) {
+    for (const bool inferCopies : {true, false}) {
+        for (const auto* request : {"Change src/a.py to show a green badge when approved.",
+                                    "Change only src/a.py to show a green badge when approved.",
+                                    "Update src/a.py to send the invoice once approved.",
+                                    "Fix the bug in src/a.py where orders ship when approved."}) {
+            EXPECT_TRUE(task_checks::offLimitsPaths(request, inferCopies).empty()) << request;
+        }
+        for (const auto* request : {"Don't edit src/a.py until approved.",
+                                    "Edit src/a.py once approved.",
+                                    "Once approved, edit src/a.py.",
+                                    "Change src/a.py when approved by me.",
+                                    "Update src/a.py to send the invoice once approved by me.",
+                                    "Edit src/a.py as discussed once approved.",
+                                    "Update src/a.py with the proposed patch only when approved.",
+                                    "Change src/a.py to show a green badge only when approved.",
+                                    "Edit src/a.py to apply the patch once approved.",
+                                    "Edit 'src/a.py' in place only when approved.",
+                                    "Propose a fix for src/a.py. Apply it once approved.",
+                                    "Don't change src/a.py to show a green badge until approved.",
+                                    "Change src/a.py to show a green badge when I approve.",
+                                    "Update src/a.py to send the invoice. Ask me before editing it."}) {
+            const auto rules = task_checks::offLimitsPaths(request, inferCopies);
+            ASSERT_EQ(rules.size(), 1u) << request;
+            EXPECT_TRUE(rules.front().ask) << request;
+            EXPECT_EQ(rules.front().path, "src/a.py") << request;
+        }
+    }
+}
+
 TEST(GaiaAgentTest, ReviewAppliesToTheEditAndNotLaterWork) {
     for (const char* next : {"Ask me before applying it.", "Wait for my approval before editing.",
                              "Ask me before applying it in place.", "Wait for my approval before editing in place.",
@@ -8848,6 +8878,7 @@ TEST(GaiaAgentTest, AnEditReviewIsAnActualChoiceEvenWithAutomaticApproval) {
                                 "Propose a fix for tests/test_shop.py. Wait for my approval before changing the code.",
                                 "Draft a patch for tests/test_shop.py. Ask for my approval before applying it.",
                                 "Edit tests/test_shop.py after I approve the patch.",
+                                "Change tests/test_shop.py when approved by me.",
                                 "Propose a fix for tests/test_shop.py. Please ask me before applying it.",
                                 "After I approve the patch, edit tests/test_shop.py.",
                                 "Wait for my approval before editing tests/test_shop.py.",
@@ -8940,6 +8971,16 @@ TEST(GaiaAgentTest, AHeadlessEditCanProceedWhenOnlyTheDestinationSuggestsACopy) 
               "src/a.py", "src/a.pyi"},
              {"Read src/a.py, fix the bug and put the changes in src/b.py. Don't change anything else in src/.",
               "src/a.py", "src/b.py", true},
+             {"Read data/users.json, fix the typo and create data/orders.json. Don't change anything else in data/.",
+              "data/users.json", "data/orders.json"},
+             {"Read data/input.csv, fix the dates and create data/report.xlsx. Don't change anything else in data/.",
+              "data/input.csv", "data/report.xlsx"},
+             {"Read data/input.csv, fix the dates and create data/clean.csv as a corrected copy of the input. "
+              "Don't change anything else in data/.",
+              "data/input.csv", "data/clean.csv", true},
+             {"Read data/input.csv, fix the dates and create data/clean.csv as a corrected copy of the input file. "
+              "Don't change anything else in data/.",
+              "data/input.csv", "data/clean.csv", true},
              {"Read data/input.csv, fix the dates and save a separate copy as data/clean.csv. "
               "Don't change anything else in data/.",
               "data/input.csv", "data/clean.csv", true},
@@ -9019,10 +9060,73 @@ TEST(GaiaAgentTest, ATableExportIsNotACopyOfASourceProgram) {
     }
 }
 
+TEST(GaiaAgentTest, CreatingASecondDataFileOnlySuggestsACopy) {
+    for (const auto* request : {
+             "Read data/input.csv, fix the dates and create data/orders.csv. Don't change anything else in data/.",
+             "Read data/input.csv, fix the dates and create data/orders.csv as a copy of a template. "
+             "Don't change anything else in data/.",
+             "Read data/users.json, fix the typo and create a new file data/orders.json. Don't change anything else in data/.",
+             "Read config/app.json, fix the typo and create config/schema.json. Don't change anything else in config/."}) {
+        SCOPED_TRACE(request);
+        const auto interactive = task_checks::offLimitsPaths(request);
+        ASSERT_EQ(interactive.size(), 2u);
+        EXPECT_TRUE(interactive.front().ask);
+        EXPECT_EQ(interactive.front().allowed.size(), 1u);
+        const auto headless = task_checks::offLimitsPaths(request, /*inferCopies=*/false);
+        ASSERT_EQ(headless.size(), 1u);
+        EXPECT_FALSE(headless.front().ask);
+        EXPECT_EQ(headless.front().allowed.size(), 2u);
+    }
+}
+
+TEST(GaiaAgentTest, LeaveTheInputFileUnchangedProtectsTheNamedSource) {
+    const std::string request = "Read data/input.csv, fix the dates and create data/report.xlsx. ";
+    for (const bool inferCopies : {true, false}) {
+        for (const auto& edit : {request, std::string("Read data/input.csv and update data/input.csv. ")}) {
+            const auto rules = task_checks::offLimitsPaths(edit + "Leave the input file unchanged.", inferCopies);
+            ASSERT_EQ(rules.size(), 1u);
+            EXPECT_FALSE(rules.front().ask);
+            EXPECT_EQ(rules.front().path, "data/input.csv");
+        }
+        const auto report = task_checks::offLimitsPaths(request + "Leave data/report.xlsx unchanged.", inferCopies);
+        ASSERT_EQ(report.size(), 1u);
+        EXPECT_FALSE(report.front().ask);
+        EXPECT_EQ(report.front().path, "data/report.xlsx");
+        for (const auto* other : {"Leave the report unchanged.", "Leave the colors unchanged."}) {
+            EXPECT_TRUE(task_checks::offLimitsPaths(request + other, inferCopies).empty()) << other;
+        }
+    }
+}
+
+TEST(GaiaAgentTest, FileExceptionsMustBeInsideTheProtectedFolder) {
+    struct Example {
+        const char* request;
+        bool mayChange = false;
+        bool exists = true;
+    };
+    for (const auto& example : std::vector<Example>{
+             {"Only read data/input.csv and leave the input file unchanged."},
+             {"Read data/input.csv and update ./data/input.csv. Leave the input file unchanged."},
+             {"Read data/input.csv and update data/input.csv. Leave data/input.csv unchanged."},
+             {"Create ./data/input.csv. Leave data/input.csv unchanged.", false, false},
+             {"Update ./data/input.csv. Leave data/ alone.", true}}) {
+        SCOPED_TRACE(example.request);
+        ProtectedProject p;
+        const auto input = p.w.path / "data" / "input.csv";
+        fs::create_directories(input.parent_path());
+        if (example.exists) writeText(input, "original\n");
+        p.mock.pushResponse(toolCallResponse("file_write", {{"path", "data/input.csv"}, {"content", "changed\n"}}, "w"));
+        for (int i = 0; i < 4; ++i) p.mock.pushResponse(answer("Done."));
+        p.run(example.request);
+        if (example.exists) EXPECT_EQ(readText(input), example.mayChange ? "changed\n" : "original\n");
+        else EXPECT_FALSE(fs::exists(input));
+    }
+}
+
 TEST(GaiaAgentTest, ExplicitInputsAndCopiesStillNeedReviewWithoutGuessing) {
     for (const char* request : {"Read data/input.csv. Save data/clean.csv.",
                                 "Read data/input.csv, fix the dates and write data/clean.csv.",
-                                "Read data/input.csv, remove duplicates and save the unique rows to data/unique.csv.",
+                                "Read data/input.csv, remove duplicates and save the unique rows to data/clean.csv.",
                                 "Read data/input.csv, remove duplicates and write all rows to data/clean.csv.",
                                 "Read data/input.csv, remove duplicates and save the CSV to data/clean.csv.",
                                 "Read data/input.csv, remove duplicates and save the remaining rows to data/clean.csv.",
@@ -9030,6 +9134,11 @@ TEST(GaiaAgentTest, ExplicitInputsAndCopiesStillNeedReviewWithoutGuessing) {
                                 "Read data/input.csv, remove duplicates and save everything to data/clean.csv.",
                                 "Read data/input.csv, remove duplicates and save the rows with valid dates to data/clean.csv.",
                                 "Read data/input.csv, fix the dates and save it as data/clean.csv.",
+                                "Read data/input.csv, fix the dates and put the result in data/clean.csv.",
+                                "Read data/input.csv, fix the dates and create a copy named data/clean.csv.",
+                                "Read data/input.csv, fix the dates and create a corrected copy as data/clean.csv.",
+                                "Read data/input.csv, fix the dates and create data/clean.csv as a corrected copy of the input.",
+                                "Read data/input.csv, fix the dates and create data/clean.csv as a corrected copy of the original file.",
                                 "Read data/input.csv, fix the dates and save a copy of it as data/clean.csv.",
                                 "Read data/input.csv, fix the dates and save a separate copy as data/clean.csv.",
                                 "Read data/input.csv, fix the dates in a copy. Save it as data/clean.csv."}) {

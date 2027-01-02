@@ -12320,15 +12320,18 @@ std::string nameSome(std::vector<std::string> names) {
 
 void GaiaAgent::OffLimitsPlace::allow(const std::string& path, const std::string& here,
                                       const std::function<bool(const std::string&)>& outsideShare) {
+    // Exceptions name children, never the rule itself (including "./" aliases).
+    // A follow-up granting the whole place removes that rule in onFollowupTaken.
     if (anywhere) {
         const std::string tail = pathTail(path);
+        if (tail == root) return;
         allowed.push_back(hasTail(tail, root) ? tail : root + "/" + tail);
         return;
     }
     // "Update src/, but don't change src/a.py" still rules out src/a.py.
     const std::string full = resolvedPath(path, fs::u8path(here), outsideShare);
     if (samePlaceOrUnder(full, root)) {
-        allowed.push_back(full);
+        if (comparablePath(full) != comparablePath(root)) allowed.push_back(full);
         return;  // "data/clean.csv" never also means "data/data/clean.csv".
     }
     // A bare exception such as "except clean.csv" may be relative to the protected folder.
