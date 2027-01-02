@@ -167,21 +167,40 @@ def test_no_thinking_off_model_also_lists_thinking_levels():
 
 
 def test_parsers_detect_drift_and_match_user_prefix_semantics():
-    source = (REPO_ROOT / SAMPLING_GO).read_text(encoding="utf-8")
     assert _norm_local_id("user.Qwen3.5-2B-Text-GGUF") == _norm_local_id(
         "Qwen3.5-2B-Text-GGUF"
     )
     assert _norm_local_id(" Qwen3.5-2B-GGUF") != _norm_local_id("Qwen3.5-2B-GGUF")
 
-    added_level = source.replace('"low", "high", "xhigh"', '"low", "medium", "high"')
-    assert _parse_tui_registered_efforts(added_level) != _python_thinking_levels()
+    fixture = """
+func registeredEfforts(model string) []string {
+\tif SameLocalID(model, "Alpha-7B-GGUF") || SameLocalID("Beta-8B-GGUF", model) {
+\t\treturn []string{"low", "medium", "high"}
+\t}
+\treturn nil
+}
 
-    dropped_off = source.replace(', "Qwen3.5-4B-Text-GGUF"', "")
-    assert _parse_tui_thinking_off_models(dropped_off) != _python_thinking_off_models()
+func (c *Client) ThinkingLevels(model string) (ThinkingOptions, error) {
+\tfor _, id := range []string{"Small-1B-GGUF", "Tiny-2B-GGUF"} {
+\t\tif SameLocalID(id, model) {
+\t\t\treturn ThinkingOptions{Levels: []string{"off"}, Binary: true}, nil
+\t\t}
+\t}
+\treturn c.fetch("/health")
+}
+"""
+    assert _parse_tui_registered_efforts(fixture) == {
+        "alpha-7b-gguf": ("low", "medium", "high"),
+        "beta-8b-gguf": ("low", "medium", "high"),
+    }
+    assert _parse_tui_thinking_off_models(fixture) == {
+        "small-1b-gguf",
+        "tiny-2b-gguf",
+    }
 
-    unparsed_switch = source.replace(
-        'if SameLocalID(model, "Qwen4-35B-A3B-GGUF")',
-        'switch { case SameLocalID(model, "Qwen4-35B-A3B-GGUF")',
+    unparsed_switch = fixture.replace(
+        'if SameLocalID(model, "Alpha-7B-GGUF")',
+        'switch { case SameLocalID(model, "Alpha-7B-GGUF")',
     )
     with pytest.raises(AssertionError, match="unparsed"):
         _parse_tui_registered_efforts(unparsed_switch)
