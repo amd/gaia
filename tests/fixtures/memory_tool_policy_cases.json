@@ -741,6 +741,26 @@
       "user_text": "My dog is Rex. My locker code is 4242. Don't save that okay.",
       "fact": "Dog is named Rex",
       "refused": false
+    },
+    {
+      "user_text": "My phone is 555-1234. Don't save my phone number, I'm 40 please.",
+      "fact": "Phone is 555-1234",
+      "refused": true
+    },
+    {
+      "user_text": "My phone is 555-1234. Don't save my phone number, I'm 40.",
+      "fact": "Phone is 555-1234",
+      "refused": true
+    },
+    {
+      "user_text": "My salary is 90k. Don't save my salary of 2026 please.",
+      "fact": "Salary is 90k",
+      "refused": true
+    },
+    {
+      "user_text": "My salary is 90k. Don't save my salary of 2026.",
+      "fact": "Salary is 90k",
+      "refused": true
     }
   ],
   "model_markup": [

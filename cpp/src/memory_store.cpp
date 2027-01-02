@@ -2554,6 +2554,8 @@ std::vector<std::pair<size_t, size_t>> statingClauses(const std::string& part,
     static const std::regex owner(R"(\S+'s\b)");
     static const std::regex says(R"(\b(?:my|i\s+(?:have|take|am)|i'(?:ve|m))\b)", std::regex::icase);
     static const std::regex lastNumber(R"([0-9]\W*$)");
+    // Python's _NOT_THE_VALUE: "..., I'm 40", "my salary of 2026".
+    static const std::regex notTheValue(R"(\b(?:i|we)\b|\b(?:19|20)[0-9]{2}\W*$)", std::regex::icase);
     const size_t start = clauses[index].first, end = clauses[index].second;
     const std::string after = part.substr(end);
     std::smatch m;
@@ -2564,7 +2566,8 @@ std::vector<std::pair<size_t, size_t>> statingClauses(const std::string& part,
     const std::set<std::string> named = detailStems(std::regex_replace(name, owner, " "));
     // "my salary for 2026" ends in a date, not in the salary.
     const auto endsInValue = [](const std::string& text) {
-        return std::regex_search(text, lastNumber) && !saysWhereOrWhen(text);
+        return std::regex_search(text, lastNumber) && !saysWhereOrWhen(text) &&
+               !std::regex_search(text, notTheValue);
     };
     const bool hasValue = endsInValue(name) || endsInValue(withoutClosing(part.substr(nameAt, stop - nameAt)));
     size_t most = 0;
