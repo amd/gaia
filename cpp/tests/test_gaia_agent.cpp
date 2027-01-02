@@ -8600,6 +8600,13 @@ TEST(GaiaAgentTest, ApprovalCanDescribeWhatTheProgramShouldDo) {
         for (const auto* request : {"Change src/a.py to show a green badge when approved.",
                                     "Change only src/a.py to show a green badge when approved.",
                                     "Update src/a.py to send the invoice once approved.",
+                                    "Change src/a.py to hide the delete button once approved.",
+                                    "Update src/a.py to set the status to paid once approved.",
+                                    "Change src/a.py to enable the download link when approved.",
+                                    "Update src/a.py to mark the order as paid once approved.",
+                                    "Change src/a.py to email the customer once approved.",
+                                    "Change src/a.py to show \"Paid\" when approved.",
+                                    "Change src/a.py to send the customer's invoice once approved.",
                                     "Fix the bug in src/a.py where orders ship when approved."}) {
             EXPECT_TRUE(task_checks::offLimitsPaths(request, inferCopies).empty()) << request;
         }
@@ -8612,6 +8619,12 @@ TEST(GaiaAgentTest, ApprovalCanDescribeWhatTheProgramShouldDo) {
                                     "Update src/a.py with the proposed patch only when approved.",
                                     "Change src/a.py to show a green badge only when approved.",
                                     "Edit src/a.py to apply the patch once approved.",
+                                    "Edit src/a.py to make the requested changes once approved.",
+                                    "Edit src/a.py to fix the typo once approved.",
+                                    "Edit src/a.py to correct the typo once approved.",
+                                    "Edit src/a.py to implement the fix once approved.",
+                                    "Update src/a.py to set the status to paid only when approved.",
+                                    "Change src/a.py to hide the delete button once approved by me.",
                                     "Edit 'src/a.py' in place only when approved.",
                                     "Propose a fix for src/a.py. Apply it once approved.",
                                     "Don't change src/a.py to show a green badge until approved.",
@@ -9094,6 +9107,30 @@ TEST(GaiaAgentTest, LeaveTheInputFileUnchangedProtectsTheNamedSource) {
         EXPECT_EQ(report.front().path, "data/report.xlsx");
         for (const auto* other : {"Leave the report unchanged.", "Leave the colors unchanged."}) {
             EXPECT_TRUE(task_checks::offLimitsPaths(request + other, inferCopies).empty()) << other;
+        }
+    }
+}
+
+TEST(GaiaAgentTest, AnInputFileCanBeSeparateFromTheProgramBeingFixed) {
+    for (const bool inferCopies : {true, false}) {
+        for (const auto* request : {
+                 "Read src/parser.py and fix the crash when it loads a CSV. Leave the input file unchanged.",
+                 "Open src/convert.py and fix the date bug. Leave the input file unchanged.",
+                 "Read src/a.py and correct its handling of the input file. Leave the input file unchanged."}) {
+            EXPECT_TRUE(task_checks::offLimitsPaths(request, inferCopies).empty()) << request;
+        }
+        for (const auto* request : {
+                 "Read src/parser.py and fix the crash when it loads a CSV. Leave src/parser.py unchanged.",
+                 "Read src/parser.py and fix the typo. Leave the input file unchanged.",
+                 "Read src/parser.py and fix the crash, but only in a copy. Leave the input file unchanged.",
+                 "Read src/parser.py and fix the crash, but only in a copy named src/new.py. "
+                 "Leave the input file unchanged.",
+                 "Read src/parser.py and fix the crash. Save a copy instead. Leave the input file unchanged.",
+                 "Read src/parser.py and fix the crash in a copy. Leave the input file unchanged."}) {
+            const auto rules = task_checks::offLimitsPaths(request, inferCopies);
+            ASSERT_EQ(rules.size(), 1u) << request;
+            EXPECT_FALSE(rules.front().ask);
+            EXPECT_EQ(rules.front().path, "src/parser.py");
         }
     }
 }

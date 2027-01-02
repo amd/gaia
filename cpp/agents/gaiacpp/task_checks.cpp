@@ -1700,14 +1700,20 @@ bool savesEditedCopy(const std::smatch& save, const std::string& target, const s
 // to fix it. Only "don't change anything else" exempts a requested edit.
 struct InputFiles {
     std::set<std::string> names, edits;
+    bool fixingProgram = false;
     bool readOnly(const std::string& path) const { return names.count(path) && !edits.count(path); }
 };
 
+// The capture distinguishes removing code from a file from adding examples from it.
+const std::string kFileChange =
+    R"((?:fix|correct|implement|simplify|optimize|clean\s+up|)"
+    R"(make\s+(?:it|its|(?:the|this)\s+file)|edit|change|update|rewrite|refactor|modify|)"
+    R"(add|(remove|delete|move)|replace|rename|format|reformat))";
+
 InputFiles inputFiles(const std::string& text, size_t ban, bool inferCopies) {
     static const std::regex modify = detail::longTextRegex(
-        R"(\b(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?(?:fix|correct|implement|simplify|optimize|clean\s+up|)"
-        R"(make\s+(?:it|its|(?:the|this)\s+file)|edit|change|update|rewrite|refactor|modify|)"
-        R"(add|(remove|delete|move)|replace|rename|format|reformat)\s+(?:only\s+)?)", std::regex::icase);
+        R"(\b(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?)" + kFileChange + R"(\s+(?:only\s+)?)",
+        std::regex::icase);
     static const std::regex inFile(
         R"((?:(?!(?:and|but|then|so)\b)[\w-]+\s+){1,8}(?:(from)|in|inside|under|within|to)\s+(?:the\s+)?)",
         std::regex::icase);
@@ -1760,6 +1766,7 @@ InputFiles inputFiles(const std::string& text, size_t ban, bool inferCopies) {
         // "Find the bugs and fix them" can refer back to a list of inputs.
         // Another file, a comparison baseline or a separate task ends that reference.
         bool inPlace = (*i)[2].matched && pathsNamedIn(tail).empty();
+        bool programTask = false;
         std::string output;
         if (!names.empty() && !comparison && !(*i)[3].matched) {
             for (std::sregex_token_iterator part(tail.begin(), tail.end(), followUp, -1), last; part != last; ++part) {
@@ -1769,16 +1776,22 @@ InputFiles inputFiles(const std::string& text, size_t ban, bool inferCopies) {
                 if (matchesAtStart(task, m, modify)) {
                     if (names.size() > 1 && std::regex_search(task, oneInput)) break;
                     inPlace = true;
+                    static const std::regex behavior(
+                        R"(\b(?:bugs?|crash(?:es)?|handling|parsing|(?:it|that)\s+(?:reads?|loads?|parses?|opens?))\b)",
+                        std::regex::icase);
+                    programTask = std::regex_search(task, behavior);
                     // "Fix the dates, sort the rows and write clean.csv" edits a copy.
                     // A separate report or an explicit in-place edit doesn't redirect the edit.
                     if (std::regex_search(task, inPlaceModifier())) break;
                     while (++part != last) {
                         const auto next = detail::trim(part->str());
                         const auto targets = pathsNamedIn(next);
-                        if (targets.empty()) continue;
-                        if (matchesAtStart(next, m, saveAs) &&
-                            savesEditedCopy(m, targets.front(), names, inferCopies)) {
-                            output = targets.front();
+                        if (!targets.empty() && matchesAtStart(next, m, saveAs)) {
+                            if (savesEditedCopy(m, targets.front(), names, inferCopies)) output = targets.front();
+                        } else if (std::regex_search(next, separateTarget)) {
+                            inPlace = false;
+                        } else if (targets.empty()) {
+                            continue;
                         }
                         break;
                     }
@@ -1791,7 +1804,11 @@ InputFiles inputFiles(const std::string& text, size_t ban, bool inferCopies) {
             auto path = pathNamed(name, false);
             if (path.empty()) continue;
             // Saving to one of several inputs leaves the others read-only.
-            if (inPlace && (output.empty() || output == path)) inputs.edits.insert(path);
+            if (inPlace && (output.empty() || output == path)) {
+                inputs.edits.insert(path);
+                static const std::regex program(kSourceExtension + "$", std::regex::icase);
+                if (programTask && std::regex_search(path, program)) inputs.fixingProgram = true;
+            }
             inputs.names.insert(std::move(path));
         }
     }
@@ -1952,9 +1969,11 @@ std::vector<OffLimits> offLimitsPaths(const std::string& request, bool inferCopi
                         if (!files.empty()) {
                             const auto& file = files.back();
                             const auto tail = clause.substr(clause.rfind(file) + file.size());
-                            static const std::regex feature(
-                                R"([`'"]?\s+(?:to\s+(?:show|display|send|notify|log|return)|where\s+[\w-]+)\s+)"
-                                R"((?:[\w-]+\s+){0,7}[\w-]+)", std::regex::icase);
+                            // The verb after "to" describes behavior unless it asks for an edit.
+                            static const std::regex feature = detail::longTextRegex(
+                                std::string(R"([`'"]?\s+(?:to\s+(?!)") + edit + "|" + kFileChange +
+                                    R"(\b|make\b)|where\s+)[\w-]+(?:\s+[\w'"-]+){1,8})",
+                                std::regex::icase);
                             static const std::regex limited(R"(\b(?:only|just)$)", std::regex::icase);
                             if (std::regex_match(tail, feature) && !std::regex_search(tail, limited)) continue;
                         }
@@ -2040,7 +2059,9 @@ std::vector<OffLimits> offLimitsPaths(const std::string& request, bool inferCopi
         static const std::regex inputFile(R"(input\s+file(?=\s))", std::regex::icase);
         if ((*i)[1].matched && matchesAtStart(rest, m, inputFile)) {
             const auto inputs = inputFiles(text.substr(0, at), at, inferCopies);
-            if (inputs.names.size() != 1) continue;
+            // When fixing a parser, its input is a different file. A named
+            // prohibition below still protects the parser itself.
+            if (inputs.names.size() != 1 || inputs.fixingProgram) continue;
             named.push_back(*inputs.names.begin());
             rest = m.suffix().str();
         }
