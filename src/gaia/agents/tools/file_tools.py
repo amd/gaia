@@ -2749,6 +2749,8 @@ _POINT_DECIMAL_RE = re.compile(
 #: "12,5" is a decimal comma, or a slip in a column of "45,000" thousands.
 _WEAK_COMMA_DECIMAL_RE = re.compile(r"[1-9]\d{0,2},(?:\d{1,2}|\d{4,})")
 _COMMA_THOUSANDS_RE = re.compile(r"\d{1,3},\d{3}")
+#: "0,750" can't be thousands, so "1,250" beside it needn't be either.
+_ZERO_LED_COMMA_RE = re.compile(r"0+,\d+")
 #: "1.234" is 1.234 with a decimal point and 1234 with a decimal comma.
 _EITHER_DECIMAL_RE = re.compile(r"[1-9]\d{0,2}\.\d{3}")
 _COMMA_NUMBER_RE = re.compile(r"(?:\d{1,3}(?:[.\s]\d{3})+|\d*)(?:,\d+)?")
@@ -2768,12 +2770,12 @@ def _decimal_style(values: list) -> Optional[str]:
     "comma" and "point" hold for the whole column. In a mixed column each cell
     that proves a style keeps it, and the majority decides the ones that fit
     both: "mostly comma", or "mixed" (a decimal point, also in a tie). "45,000"
-    counts for the decimal point until a cell like "0,750" proves the comma.
+    counts for the decimal point unless a zero-led cell like "0,750" is there.
     "unclear" means "1.234" and nothing that settles it. Workbook numbers are
     not text, so they say nothing.
     """
     comma = point = thousands = 0
-    proven_comma = either = False
+    proven_comma = zero_led = either = False
     for val in values:
         if not isinstance(val, str) or not ("," in val or "." in val):
             continue
@@ -2782,6 +2784,8 @@ def _decimal_style(values: list) -> Optional[str]:
             comma += 1
             if not _WEAK_COMMA_DECIMAL_RE.fullmatch(digits):
                 proven_comma = True
+            if _ZERO_LED_COMMA_RE.fullmatch(digits):
+                zero_led = True
         elif _POINT_DECIMAL_RE.fullmatch(digits):
             point += 1
         elif _COMMA_THOUSANDS_RE.fullmatch(digits):
@@ -2789,7 +2793,7 @@ def _decimal_style(values: list) -> Optional[str]:
         elif _EITHER_DECIMAL_RE.fullmatch(digits):
             either = True
     if comma and (point or (thousands and not proven_comma)):
-        against = point if proven_comma else point + thousands
+        against = point if zero_led else point + thousands
         return "mostly comma" if comma > against else "mixed"
     if comma:
         return "comma"
