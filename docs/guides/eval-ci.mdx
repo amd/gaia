@@ -430,7 +430,7 @@ Even if the status stays PASS, a score drop of 2.0 points or more is reported as
     simple_factual_rag                       3/3 passed → 2/3 passed
 ```
 
-A scenario that passed some runs and failed others under `--iterations`, in either scorecard, is listed here with how often it passed. It doesn't count as a regression of any kind, including a time regression.
+A scenario that passed some runs and failed others under `--iterations`, in either scorecard, is listed here with how often it passed. It doesn't count as a regression of any kind, including a time regression, unless its pass rate dropped too far to be chance, such as 10/10 to 1/10. Then it is listed under REGRESSED with its pass counts. See [Repeated runs and flaky scenarios](/reference/eval#repeated-runs-and-flaky-scenarios).
 
 ### Verdict
 
