@@ -3,6 +3,7 @@
 
 #include "task_checks.h"
 #include <gaia/security.h>
+#include <gaia/shell_guard.h>
 #include "text_regex.h"
 #include "text_util.h"
 
@@ -11,6 +12,7 @@
 #include <cctype>
 #include <ctime>
 #include <filesystem>
+#include <map>
 #include <regex>
 #include <set>
 #include <sstream>
@@ -2088,10 +2090,25 @@ bool matchesFileGroup(FileGroup group, const std::string& relativePath) {
     return group == FileGroup::Config && std::regex_search(relativePath, configFile);
 }
 
+// A single output redirect can preserve an existing log. Use the shell's
+// parsed operator and destination. A second command or output is a different request.
+bool appendsToLog(const ShellJudgement& judged) {
+    if (judged.compound || judged.unlisted || !judged.opaque.empty() || judged.commands.size() != 1 ||
+        judged.writes.paths.size() != 1 || !judged.writes.into.empty() || !judged.writes.made.empty()) return false;
+    const auto& part = judged.commands.front();
+    if (!part.appendRedirect || part.expands || part.braces || part.words.empty()) return false;
+    const auto& words = part.words;
+    if (words[0] == "echo" || words[0] == "printf") return true;
+    const size_t runner = words.size() >= 3 && (words[0] == "python" || words[0] == "python3") &&
+                          words[1] == "-m" ? 2 : 0;
+    return words[runner] == "pytest" &&
+           (words.size() == runner + 1 || (words.size() == runner + 2 && words.back() == "-q"));
+}
+
 // "Append to log.md. Don't overwrite log.md." limits the operation.
 // A separate ban, a list of verbs or a request for a copy still protects the original.
 static LimitedEdit limitedEdit(const std::string& text, size_t at, const std::string& opening,
-                               const std::string& path, bool inferCopies) {
+                               const std::string& path, bool inferCopies, LimitedEdit intent) {
     static const std::regex preserve(
         R"(\b(?:not|don'?t|never|avoid|without|mustn't|shouldn't)(?:\*\*)?\s+(?:overwrit|rewrit)(?:e|ing)\s+)"
         R"((?:(?:the|my|our)\s+)?(?:file\s+)?(?:\*\*)?$)", std::regex::icase);
@@ -2104,10 +2121,15 @@ static LimitedEdit limitedEdit(const std::string& text, size_t at, const std::st
         R"(edit|update|modify|patch|fix(?:\s+(?:the\s+)?(?:bug|typo)\s+in)?)\s+(?:the\s+)?(?:file\s+)?)" +
         kPathToken + R"(\s*)", std::regex::icase);
     std::smatch m;
-    if (!std::regex_match(prior, m, requested) || pathNamed(m[2].matched ? m[2].str() : m[3].str(), false) != path)
-        return LimitedEdit::None;
-    if (redirectsEdit(text, path, inferCopies)) return LimitedEdit::None;
-    return m[1].matched ? LimitedEdit::Append : LimitedEdit::Partial;
+    // The output and change requests already handle introductions and
+    // trailing instructions, e.g. "Update a.py to handle empty input".
+    const bool direct = std::regex_match(prior, m, requested) &&
+                        pathNamed(m[2].matched ? m[2].str() : m[3].str(), false) == path;
+    if ((!direct && intent == LimitedEdit::None) || redirectsEdit(text, path, inferCopies)) return LimitedEdit::None;
+    if (direct && m[1].matched) {
+        return detail::lowerAscii(m[1].str()) == "add" ? LimitedEdit::Insert : LimitedEdit::Append;
+    }
+    return intent == LimitedEdit::None ? LimitedEdit::Partial : intent;
 }
 
 std::vector<OffLimits> offLimitsPaths(const std::string& request, bool inferCopies) {
@@ -2181,14 +2203,28 @@ std::vector<OffLimits> offLimitsPaths(const std::string& request, bool inferCopi
         bans.emplace_back(static_cast<size_t>(i->position()), static_cast<size_t>(i->position() + i->length()));
     }
     std::vector<std::string> requested;
+    // Naming an edit in a question ("show me how to update a.py")
+    // doesn't ask for it. Only a direct instruction can qualify a ban.
+    static const std::regex directive = detail::longTextRegex(
+        opens + R"((?:(?:can|could|would)\s+you\s+(?:please\s+)?|)"
+                R"(i\s+(?:need|want|would\s+like)\s+you\s+to\s+)?$)", std::regex::icase);
+    std::map<std::string, LimitedEdit> intents;
+    const auto requestChange = [&](size_t at, const std::string& path) {
+        requested.push_back(path);
+        if (!std::regex_search(text.cbegin(), text.cbegin() + at, directive)) return;
+        const auto verb = detail::lowerAscii(text.substr(at, 6));
+        const auto how = verb == "append" ? LimitedEdit::Append :
+                         verb.compare(0, 3, "add") == 0 ? LimitedEdit::Insert : LimitedEdit::Partial;
+        intents.emplace(path, how);
+    };
     const auto outputs = outputsNamed(text, bans);
-    for (const auto& output : outputs) requested.push_back(output.path);
+    for (const auto& output : outputs) requestChange(output.at, output.path);
     for (std::sregex_iterator i(text.begin(), text.end(), changeRequest()), end; i != end; ++i) {
         if (insideAny(bans, static_cast<size_t>(i->position())) ||
             forbids(lastClauseBefore(text, static_cast<size_t>(i->position())))) continue;
         std::string rest = text.substr(static_cast<size_t>(i->position() + i->length()), 1024);
         for (const auto& name : objectsNamed(rest)) {
-            if (auto path = pathNamed(name, false); !path.empty()) requested.push_back(std::move(path));
+            if (auto path = pathNamed(name, false); !path.empty()) requestChange(static_cast<size_t>(i->position()), path);
         }
     }
 
@@ -2442,8 +2478,14 @@ std::vector<OffLimits> offLimitsPaths(const std::string& request, bool inferCopi
                 for (const auto& path : named) out.push_back({path, exceptions, /*ask=*/true});
             }
         }
+        // "Save to log.md. Don't overwrite log.md, append to it."
+        static const std::regex appendInstead(R"([,;]\s*(?:please\s+)?append\b)", std::regex::icase);
+        const bool appendHere = std::regex_search(sentence, appendInstead);
         for (auto& path : named) {
-            const auto edit = limitedEdit(text, at, opening, path, inferCopies);
+            const auto found = intents.find(path);
+            const auto intent = found == intents.end() ? LimitedEdit::None :
+                                appendHere ? LimitedEdit::Append : found->second;
+            const auto edit = limitedEdit(text, at, opening, path, inferCopies, intent);
             out.push_back({std::move(path), allowed, false, FileGroup::Named, edit});
         }
     }

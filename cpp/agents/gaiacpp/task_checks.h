@@ -7,6 +7,10 @@
 #include <string>
 #include <vector>
 
+namespace gaia {
+struct ShellJudgement;
+}
+
 namespace gaia::task_checks {
 
 // A request for a repair is different from a question about a failure.
@@ -90,7 +94,10 @@ std::optional<std::string> weekStartMismatch(const std::string& request, const s
 enum class FileGroup { Named, Tests, Config };
 bool matchesFileGroup(FileGroup group, const std::string& relativePath);
 
-enum class LimitedEdit { None, Append, Partial };
+enum class LimitedEdit { None, Append, Insert, Partial };
+
+// True for a simple log append, with the actual target in writes.paths.
+bool appendsToLog(const ShellJudgement& judged);
 
 // A file, folder or group covered by an instruction about changing files.
 struct OffLimits {

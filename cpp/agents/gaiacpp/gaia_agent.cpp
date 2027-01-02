@@ -4005,12 +4005,16 @@ void GaiaAgent::onTurnEnd() {
 void GaiaAgent::onToolCallRecorded(const ToolCallRecord& call) {
     if (call.name == "bash_execute") {
         std::optional<ShellCheck> check;
+        decltype(pendingShellAppend_) append;
         std::set<fs::path> missing;
         {
             std::lock_guard<std::mutex> lock(turnListingMu_);
             check.swap(pendingShellCheck_);
+            append.swap(pendingShellAppend_);
             missing.swap(pendingMissingOutputs_);
         }
+        // Even a failed test can append a useful result to the requested log.
+        if (call.executed && append) noteLimitedEdit(append->first, &append->second);
         if (call.executed && call.ok()) {
             for (const auto& file : missing) {
                 std::error_code ec;
@@ -4316,6 +4320,7 @@ void GaiaAgent::onTurnStart() {
         foldersChanged = folders != userFolders_;
         userFolders_ = std::move(folders);
         pendingShellCheck_.reset();
+        pendingShellAppend_.reset();
         requestedDestinations_.reset();
         pendingMissingOutputs_.clear();
         createdOutputs_.clear();
@@ -12261,7 +12266,8 @@ std::string textState(std::string content) {
 }
 
 // What a file holds, so one put back as it was reads as unchanged. "" when there is no file.
-std::string fileState(const fs::path& path, const std::string& old = {}, bool* partial = nullptr) {
+std::string fileState(const fs::path& path, const json* change = nullptr,
+                      task_checks::LimitedEdit* edit = nullptr, std::optional<std::string>* bytes = nullptr) {
     if (const auto& watch = detail::beforeShellLookup()) watch(path.u8string());
     std::error_code ec;
     if (!fs::is_regular_file(path, ec)) return {};
@@ -12270,9 +12276,32 @@ std::string fileState(const fs::path& path, const std::string& old = {}, bool* p
     std::ifstream in(path, std::ios::binary);
     if (!in) return "unreadable";
     const std::string content(std::istreambuf_iterator<char>(in), {});
-    // Matching the entire file, apart from line endings or outer whitespace, is a rewrite.
-    if (partial && !old.empty()) {
-        *partial = textState(detail::trimAllSpace(content)) != textState(detail::trimAllSpace(old));
+    if (bytes) *bytes = content;
+    if (change && edit) {
+        using task_checks::LimitedEdit;
+        // Match the LF text returned by file_read on Windows.
+        const auto asRead = [](std::string value) {
+            value.erase(std::remove(value.begin(), value.end(), '\r'), value.end());
+            return value;
+        };
+        const auto shown = asRead(content);
+        const auto old = asRead(strArg(*change, "old_string"));
+        const auto replacement = asRead(strArg(*change, "new_string"));
+        // An insertion can repeat the entire original line. Only extending
+        // the last match at the end of the file counts as appending.
+        const auto at = shown.find(old);
+        if (!old.empty() && at != std::string::npos && replacement.size() > old.size() &&
+            (!change->contains("replace_all") || change->at("replace_all") == false) &&
+            (replacement.compare(0, old.size(), old) == 0 || detail::endsWith(replacement, old))) {
+            // An edit can add a line just before the last newline and leave
+            // every byte of the original file in place.
+            auto result = shown;
+            result.replace(at, old.size(), replacement);
+            *edit = result.compare(0, shown.size(), shown) == 0 ? LimitedEdit::Append : LimitedEdit::Insert;
+        } else if (!old.empty() && textState(detail::trimAllSpace(content)) != textState(detail::trimAllSpace(old))) {
+            // Outer whitespace alone cannot make a whole-file replacement a small edit.
+            *edit = LimitedEdit::Partial;
+        }
     }
     return FileStateTracker::hashContent(content) + textState(content);
 }
@@ -12450,7 +12479,7 @@ void GaiaAgent::onFollowupTaken(const std::string& text) {
 }
 
 // Remember the exact result, so the final check still catches a later write by a script.
-void GaiaAgent::noteLimitedEdit(const std::string& path) {
+void GaiaAgent::noteLimitedEdit(const std::string& path, const std::string* prefix) {
     using task_checks::LimitedEdit;
     {
         std::lock_guard<std::mutex> lock(turnListingMu_);
@@ -12461,6 +12490,14 @@ void GaiaAgent::noteLimitedEdit(const std::string& path) {
     const auto outsideShare = outsideShares(here);
     const auto full = resolvedPath(path, fs::u8path(here), outsideShare);
     if (outsideShare(full)) return;
+    if (prefix) {
+        // The append may have taken the log over the fileState hash limit.
+        // Read only the original bytes and the first new byte in either case.
+        std::ifstream in(fs::u8path(full), std::ios::binary);
+        std::string after(prefix->size() + 1, '\0');
+        if (!in.read(after.data(), static_cast<std::streamsize>(after.size())) ||
+            after.compare(0, prefix->size(), *prefix) != 0) return;
+    }
     const auto state = fileState(fs::u8path(full));
     std::lock_guard<std::mutex> lock(turnListingMu_);
     for (auto& place : turnOffLimits_) {
@@ -12481,7 +12518,7 @@ std::string GaiaAgent::offLimitsPlace(const std::string& path, bool ask, task_ch
             // Only an uninterrupted sequence of permitted edits can account for the final contents.
             if (edit == LimitedEdit::None) {
                 if (!place.afterEdit.empty() && *state == place.afterEdit) continue;
-            } else if (edit == LimitedEdit::Append || edit == place.edit) {
+            } else if (edit == LimitedEdit::Append || edit == place.edit || place.edit == LimitedEdit::Partial) {
                 const auto before = turnFilesBefore_.find(full);
                 if (before != turnFilesBefore_.end() &&
                     *state == (place.afterEdit.empty() ? before->second : place.afterEdit)) continue;
@@ -12501,11 +12538,32 @@ std::string GaiaAgent::offLimitsRefusal(const std::string& tool, const json& arg
     if (isShellTool(tool)) {
         {
             std::lock_guard<std::mutex> lock(turnListingMu_);
+            if (tool == "bash_execute") pendingShellAppend_.reset();
             if (turnOffLimits_.empty()) return {};
         }
         const std::string command = tool == "wait_for_condition" ? waitCommandAsRun(args) : strArg(args, "command");
-        const auto writes = judgeShellCommand(command, folder, {}, nullptr, outsideShares(folder)).writes;
+        const auto outsideShare = outsideShares(folder);
+        const auto judged = judgeShellCommand(command, folder, {}, nullptr, outsideShare);
+        const auto& writes = judged.writes;
         targets = writes.paths;
+        if (tool == "bash_execute" && task_checks::appendsToLog(judged)) {
+            const auto full = resolvedPath(paths::fromShellPath(targets.front()), fs::u8path(folder), outsideShare);
+            bool tracked;
+            {
+                std::lock_guard<std::mutex> lock(turnListingMu_);
+                tracked = turnFilesBefore_.count(full) != 0;
+            }
+            if (tracked && !outsideShare(full) && (!workspace_ || workspace_->checkPath(full).empty())) {
+                std::optional<std::string> prefix;
+                state = fileState(fs::u8path(full), nullptr, nullptr, &prefix);
+                if (prefix && offLimitsPlace(full, false, LimitedEdit::Append, &state).empty()) {
+                    edit = LimitedEdit::Append;
+                    targets.front() = full;
+                    std::lock_guard<std::mutex> lock(turnListingMu_);
+                    pendingShellAppend_.emplace(full, std::move(*prefix));
+                }
+            }
+        }
         for (const auto& [dest, names] : writes.into) {
             for (const auto& name : names) targets.push_back((fs::u8path(dest) / fs::u8path(name)).u8string());
         }
@@ -12513,11 +12571,9 @@ std::string GaiaAgent::offLimitsRefusal(const std::string& tool, const json& arg
         const auto outsideShare = outsideShares(workingFolder());
         const std::string full = resolvedPath(path, fs::u8path(workingFolder()), outsideShare);
         if (tool != "download_file" && !outsideShare(full)) {
-            bool partial = false;
-            state = fileState(fs::u8path(full), tool == "file_edit" ? strArg(args, "old_string") : "", &partial);
+            state = fileState(fs::u8path(full), tool == "file_edit" ? &args : nullptr, &edit);
             if (tool == "file_write" && args.contains("append") && args["append"] == true)
                 edit = LimitedEdit::Append;
-            else if (partial) edit = LimitedEdit::Partial;
             std::lock_guard<std::mutex> lock(turnListingMu_);
             const auto before = turnFilesBefore_.emplace(full, state).first;
             // Putting back what the file held is the one write that keeps the user's word.

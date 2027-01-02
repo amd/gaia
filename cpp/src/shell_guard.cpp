@@ -3065,6 +3065,7 @@ private:
             part.redirects = part.redirects || (!redirs[r]->hasBody && to != "/dev/null" && !stream);
             part.fed = part.fed || redirs[r]->text[0] == '<';
         }
+        part.appendRedirect = assigns.empty() && redirs.size() == 1 && redirs.front()->text == ">>";
         out_.commands.push_back(std::move(part));
     }
 

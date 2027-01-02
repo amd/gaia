@@ -887,7 +887,7 @@ private:
     std::string offLimitsPlace(const std::string& path, bool ask = false,
                                task_checks::LimitedEdit edit = task_checks::LimitedEdit::None,
                                const std::string* state = nullptr) const;
-    void noteLimitedEdit(const std::string& path);
+    void noteLimitedEdit(const std::string& path, const std::string* prefix = nullptr);
     /// Why a file tool or shell command may not run: it writes where the user said not to.
     std::string offLimitsRefusal(const std::string& tool, const json& args, const std::string& folder);
     /// Files that differ from before the turn, relative to the working folder where they can be.
@@ -910,6 +910,8 @@ private:
         bool editBeforeLast = false;  // a later command can fail after an earlier edit succeeded
     };
     std::optional<ShellCheck> pendingShellCheck_;
+    // An explicitly requested log append. Verify the original bytes after the command.
+    std::optional<std::pair<std::string, std::string>> pendingShellAppend_;
     // Explicit outputs absent before a command, and the versions it created this turn.
     std::optional<std::vector<std::filesystem::path>> requestedDestinations_;
     std::set<std::filesystem::path> pendingMissingOutputs_;
