@@ -9581,6 +9581,93 @@ TEST(GaiaAgentTest, ARequestedFileDoesNotAlsoAllowANestedCopy) {
     EXPECT_EQ(readText(source), "original\n");
 }
 
+TEST(GaiaAgentTest, AnAppendCanPreserveAnExistingFile) {
+    for (const auto& pair : std::vector<std::pair<std::string, std::string>>{
+             {"log.md", "Append the results to log.md. Don't overwrite log.md."},
+             {"data.csv", "Append a row to data.csv. Do not overwrite data.csv."},
+             {"CHANGELOG.md", "Add an entry to CHANGELOG.md. Don't overwrite CHANGELOG.md."}}) {
+        SCOPED_TRACE(pair.second);
+        for (const bool append : {false, true}) {
+            ProtectedProject p;
+            std::ofstream(p.w.path / pair.first, std::ios::binary) << "original\n";
+            p.mock.pushResponse(toolCallResponse("file_read", {{"path", pair.first}}, "r"));
+            p.mock.pushResponse(toolCallResponse(
+                "file_write", {{"path", pair.first}, {"content", "new\n"}, {"append", append}}, "w"));
+            for (int i = 0; i < 4; ++i) p.mock.pushResponse(answer("I checked " + pair.first + "."));
+            const auto out = p.run(pair.second);
+            EXPECT_EQ(readText(p.w.path / pair.first), append ? "original\nnew\n" : "original\n");
+            EXPECT_EQ(out.find("changed during this turn"), std::string::npos) << out;
+        }
+    }
+}
+
+TEST(GaiaAgentTest, ARequestedSmallFixDoesNotPermitARewrite) {
+    for (const auto& old : {std::string("return 2"), std::string("def total(): return 2\n")}) {
+        ProtectedProject p;
+        p.mock.pushResponse(toolCallResponse("file_read", {{"path", "shop.py"}}, "r"));
+        p.mock.pushResponse(toolCallResponse(
+            "file_edit", {{"path", "shop.py"}, {"old_string", old}, {"new_string", "return 3"}}, "e"));
+        for (int i = 0; i < 4; ++i) p.mock.pushResponse(answer("I checked shop.py."));
+        const auto out = p.run("Update shop.py. Don't rewrite shop.py, make a small fix.");
+        EXPECT_EQ(readText(p.w.path / "shop.py"), old == "return 2" ? "def total(): return 3\n" : "def total(): return 2\n");
+        EXPECT_EQ(out.find("changed during this turn"), std::string::npos) << out;
+    }
+}
+
+TEST(GaiaAgentTest, AFullReplacementCannotHideBehindBlankLinesOrACopyRequest) {
+    using task_checks::LimitedEdit;
+    const std::string request = "Update shop.py. Don't rewrite shop.py.";
+    for (const auto& words : {request, "Work only in a copy. " + request, request + " Work only in a copy."}) {
+        SCOPED_TRACE(words);
+        const bool copy = words != request;
+        for (const bool inferCopies : {false, true}) {
+            const auto bans = task_checks::offLimitsPaths(words, inferCopies);
+            ASSERT_FALSE(bans.empty());
+            for (const auto& ban : bans) EXPECT_EQ(ban.edit, copy ? LimitedEdit::None : LimitedEdit::Partial);
+        }
+        ProtectedProject p;
+        const std::string before = "def total(): return 2\n\n";
+        std::ofstream(p.w.path / "shop.py", std::ios::binary) << before;
+        p.mock.pushResponse(toolCallResponse("file_read", {{"path", "shop.py"}}, "r"));
+        p.mock.pushResponse(toolCallResponse(
+            "file_edit", {{"path", "shop.py"}, {"old_string", copy ? "return 2" : "def total(): return 2"},
+                          {"new_string", "return 3"}}, "e"));
+        for (int i = 0; i < 4; ++i) p.mock.pushResponse(answer("I left shop.py unchanged."));
+        p.run(words);
+        EXPECT_EQ(readText(p.w.path / "shop.py"), before);
+    }
+}
+
+TEST(GaiaAgentTest, AppendingToANamedLogDoesNotExemptOtherFilesWithThatName) {
+    ProtectedProject p;
+    const auto nested = p.w.path / "tests" / "log.md";
+    std::ofstream(nested, std::ios::binary) << "original\n";
+    p.mock.pushResponse(toolCallResponse("file_read", {{"path", "tests/log.md"}}, "r"));
+    p.mock.pushResponse(toolCallResponse("file_write", {{"path", "tests/log.md"}, {"content", "replace\n"}}, "w"));
+    for (int i = 0; i < 4; ++i) p.mock.pushResponse(answer("I left tests/log.md unchanged."));
+    p.run("Append the results to log.md. Don't overwrite log.md.");
+    EXPECT_EQ(readText(nested), "original\n");
+}
+
+TEST(GaiaAgentTest, AnAppendDoesNotOverrideASeparateRestriction) {
+    for (const auto* request : {
+             "Append to log.md. Don't overwrite log.md. Keep log.md unchanged.",
+             "Append to log.md. Don't overwrite or modify log.md.",
+             "Append to copy.md. Don't overwrite log.md.",
+             "Update log.md in a separate copy. Don't rewrite log.md.",
+             "Read log.md. Don't overwrite log.md."}) {
+        SCOPED_TRACE(request);
+        ProtectedProject p;
+        std::ofstream(p.w.path / "log.md", std::ios::binary) << "original\n";
+        p.mock.pushResponse(toolCallResponse("file_read", {{"path", "log.md"}}, "r"));
+        p.mock.pushResponse(toolCallResponse(
+            "file_write", {{"path", "log.md"}, {"content", "new\n"}, {"append", true}}, "w"));
+        for (int i = 0; i < 4; ++i) p.mock.pushResponse(answer("I checked log.md."));
+        p.run(request);
+        EXPECT_EQ(readText(p.w.path / "log.md"), "original\n");
+    }
+}
+
 TEST(GaiaAgentTest, AnExceptionToTheOffLimitsFolderCanBeWritten) {
     ProtectedProject p;
     p.mock.pushResponse(toolCallResponse("file_write", {{"path", "tests/conftest.py"}, {"content", "x = 1\n"}}, "w"));
@@ -9600,6 +9687,24 @@ TEST(GaiaAgentTest, AShellCommandCannotWriteWhereTheUserSaidNotTo) {
     EXPECT_EQ(readText(p.test), before);
     EXPECT_NE(p.mock.receivedBodies().at(1).find("The user said not to change tests/"), std::string::npos);
     EXPECT_NE(p.mock.receivedBodies().at(2).find("assert total() == 3"), std::string::npos);
+}
+
+TEST(GaiaAgentTest, AnApprovedAppendDoesNotHideAnotherWrite) {
+    for (const bool scriptFirst : {false, true}) {
+        ProtectedProject p;
+        std::ofstream(p.w.path / "log.md", std::ios::binary) << "original\n";
+        std::ofstream(p.w.path / "gen.sh") << "echo changed > log.md\n";
+        const auto script = toolCallResponse("bash_execute", {{"command", "sh gen.sh"}}, "g");
+        if (scriptFirst) p.mock.pushResponse(script);
+        p.mock.pushResponse(toolCallResponse("file_read", {{"path", "log.md"}}, "r"));
+        p.mock.pushResponse(toolCallResponse(
+            "file_write", {{"path", "log.md"}, {"content", "new\n"}, {"append", true}}, "w"));
+        if (!scriptFirst) p.mock.pushResponse(script);
+        for (int i = 0; i < 4; ++i) p.mock.pushResponse(answer("I checked log.md."));
+        const auto out = p.run("Append the results to log.md. Don't overwrite log.md.");
+        EXPECT_EQ(readText(p.w.path / "log.md"), "changed\n");
+        EXPECT_NE(out.find("log.md changed during this turn"), std::string::npos) << out;
+    }
 }
 
 // A script can hide what it writes, so the files themselves are compared at the end.

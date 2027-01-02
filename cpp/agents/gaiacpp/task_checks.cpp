@@ -2088,6 +2088,28 @@ bool matchesFileGroup(FileGroup group, const std::string& relativePath) {
     return group == FileGroup::Config && std::regex_search(relativePath, configFile);
 }
 
+// "Append to log.md. Don't overwrite log.md." limits the operation.
+// A separate ban, a list of verbs or a request for a copy still protects the original.
+static LimitedEdit limitedEdit(const std::string& text, size_t at, const std::string& opening,
+                               const std::string& path, bool inferCopies) {
+    static const std::regex preserve(
+        R"(\b(?:not|don'?t|never|avoid|without|mustn't|shouldn't)(?:\*\*)?\s+(?:overwrit|rewrit)(?:e|ing)\s+)"
+        R"((?:(?:the|my|our)\s+)?(?:file\s+)?(?:\*\*)?$)", std::regex::icase);
+    if (!at || !std::regex_search(opening, preserve)) return LimitedEdit::None;
+    const auto end = text.find_last_not_of(" \t\r\n.,;:!", at - 1);
+    if (end == std::string::npos) return LimitedEdit::None;
+    const std::string prior = sentenceBefore(text, end + 1);
+    static const std::regex requested(
+        std::string(R"(\s*(?:please\s+)?(?:(append|add)\s+(?:[^.;!?\n]{1,80}\s+)?to|)") +
+        R"(edit|update|modify|patch|fix(?:\s+(?:the\s+)?(?:bug|typo)\s+in)?)\s+(?:the\s+)?(?:file\s+)?)" +
+        kPathToken + R"(\s*)", std::regex::icase);
+    std::smatch m;
+    if (!std::regex_match(prior, m, requested) || pathNamed(m[2].matched ? m[2].str() : m[3].str(), false) != path)
+        return LimitedEdit::None;
+    if (redirectsEdit(text, path, inferCopies)) return LimitedEdit::None;
+    return m[1].matched ? LimitedEdit::Append : LimitedEdit::Partial;
+}
+
 std::vector<OffLimits> offLimitsPaths(const std::string& request, bool inferCopies) {
     if (request.empty() || request.size() > 16384) return {};
     const std::string text = ownWords(request);
@@ -2420,7 +2442,10 @@ std::vector<OffLimits> offLimitsPaths(const std::string& request, bool inferCopi
                 for (const auto& path : named) out.push_back({path, exceptions, /*ask=*/true});
             }
         }
-        for (auto& path : named) out.push_back({std::move(path), allowed});
+        for (auto& path : named) {
+            const auto edit = limitedEdit(text, at, opening, path, inferCopies);
+            out.push_back({std::move(path), allowed, false, FileGroup::Named, edit});
+        }
     }
     return out;
 }

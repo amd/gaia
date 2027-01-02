@@ -90,12 +90,15 @@ std::optional<std::string> weekStartMismatch(const std::string& request, const s
 enum class FileGroup { Named, Tests, Config };
 bool matchesFileGroup(FileGroup group, const std::string& relativePath);
 
+enum class LimitedEdit { None, Append, Partial };
+
 // A file, folder or group covered by an instruction about changing files.
 struct OffLimits {
     std::string path;                  // as the user wrote it
     std::vector<std::string> allowed;  // named exceptions to this rule
     bool ask = false;                  // ask for this edit instead of refusing it
     FileGroup group = FileGroup::Named;
+    LimitedEdit edit = LimitedEdit::None;  // only the requested operation on the named file
 };
 
 // Only a plain instruction that identifies files. A condition ("unless", "if possible"), a question,

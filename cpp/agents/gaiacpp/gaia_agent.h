@@ -884,7 +884,10 @@ private:
     /// `from`): those are compared as written and never looked up.
     std::function<bool(const std::string&)> outsideShares(const std::string& from) const;
     /// The place the user ruled out that holds `path`, as they wrote it, or "".
-    std::string offLimitsPlace(const std::string& path, bool ask = false) const;
+    std::string offLimitsPlace(const std::string& path, bool ask = false,
+                               task_checks::LimitedEdit edit = task_checks::LimitedEdit::None,
+                               const std::string* state = nullptr) const;
+    void noteLimitedEdit(const std::string& path);
     /// Why a file tool or shell command may not run: it writes where the user said not to.
     std::string offLimitsRefusal(const std::string& tool, const json& args, const std::string& folder);
     /// Files that differ from before the turn, relative to the working folder where they can be.
@@ -918,6 +921,9 @@ private:
         std::string root;                  // full path, or the tail to match when `anywhere`
         bool ask = false;
         task_checks::FileGroup group = task_checks::FileGroup::Named;
+        task_checks::LimitedEdit edit = task_checks::LimitedEdit::None;
+        std::string editTarget;  // the precise path, even when the ban also covers matching names
+        std::string afterEdit;   // fileState after a successful append or local change
         bool anywhere = false;             // nothing is at that path, so any folder of that name counts
         std::vector<std::string> allowed;  // places inside it that may change, in the form of `root`
         void allow(const std::string& path, const std::string& here,
