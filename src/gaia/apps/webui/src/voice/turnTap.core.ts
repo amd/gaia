@@ -6,8 +6,9 @@
  *
  * The answer opens with `<spoken>…</spoken>`; text written before a tool call is
  * narration, so every `commentary`, `tool_start` or retracted answer starts the
- * split over. The chat view keeps rendering the stream as usual; this only
- * listens alongside it.
+ * split over. A model may also write the answer beside its last call, so a block
+ * already said is remembered and not said again. The chat view keeps rendering
+ * the stream as usual; this only listens alongside it.
  */
 
 import { toolArgsUpdates } from '../utils/toolEvents.core';
@@ -50,13 +51,33 @@ export interface TurnTapOutput {
     finished: (outcome: TurnOutcome) => void;
 }
 
+const OPEN = '<spoken>';
+
+const collapse = (text: string) => text.replace(/\s+/g, ' ').trim();
+
+/** `text` without a trailing start of the open tag. */
+function withoutPartialTag(text: string): string {
+    for (let n = OPEN.length - 1; n > 0; n--) {
+        if (text.endsWith(OPEN.slice(0, n))) return text.slice(0, -n);
+    }
+    return text;
+}
+
 export class VoiceTurnTap {
     private splitter = new SpokenSplitter();
     /** Answer text fed since the last reset. */
     private fed = '';
     private detailText = '';
-    private spokenSent = false;
-    private completed = false;
+    /** This segment's spoken block as received, and how much of it has been said. */
+    private block = '';
+    private sent = 0;
+    /** Blocks said earlier this turn, and one a call cut off part-way. */
+    private said: string[] = [];
+    private cut = '';
+    /** Said something that `spokenComplete` has not closed yet. */
+    private unclosed = false;
+    /** The latest answer written before a call. */
+    private early?: { spoken: string; detail: string };
     private ended = false;
     private waiting = false;
     private fatalError = '';
@@ -65,32 +86,93 @@ export class VoiceTurnTap {
 
     constructor(private out: TurnTapOutput, private buildStep: StepBuilder) {}
 
-    private restart(): void {
+    private restart(shownDetail = ''): void {
         this.splitter.reset();
         this.fed = '';
         this.detailText = '';
-        this.spokenSent = false;
-        this.completed = false;
-        this.out.detail('');
+        this.block = '';
+        this.sent = 0;
+        this.out.detail(shownDetail);
     }
 
-    private feed(text: string): void {
-        this.fed += text;
+    /** Run text through the splitter; returns whether the detail grew. */
+    private split(text: string): boolean {
         let detailGrew = false;
         for (const [channel, piece] of this.splitter.feed(text)) {
             if (channel === 'spoken') {
-                this.spokenSent = true;
-                this.out.spokenPiece(piece);
+                this.block += piece;
             } else {
                 this.detailText += piece;
                 detailGrew = true;
             }
         }
-        if (this.spokenSent && !this.splitter.open && !this.completed) {
-            this.completed = true;
-            this.out.spokenComplete();
+        // A note ahead of the block: drop it, or the tags would be shown as detail.
+        const at = this.splitter.missing ? this.fed.indexOf(OPEN) : -1;
+        if (at < 0) return detailGrew;
+        this.splitter.reset();
+        this.detailText = '';
+        this.split(this.fed.slice(at));
+        return true;
+    }
+
+    /** Say what is new in this segment's block, holding it while it may be a repeat. */
+    private say(): void {
+        const key = collapse(this.block);
+        const closed = !this.splitter.open;
+        if (this.said.some((old) => (closed ? old === key : old.startsWith(key)))) return;
+        if (this.cut) {
+            if (this.block.startsWith(this.cut)) this.sent = Math.max(this.sent, this.cut.length);
+            else if (this.cut.startsWith(this.block)) return;
         }
-        if (detailGrew) this.out.detail(this.detailText);
+        if (this.block.length <= this.sent) return;
+        const gap = !this.sent && (this.said.length || this.cut) ? ' ' : '';
+        this.out.spokenPiece(gap + this.block.slice(this.sent));
+        this.sent = this.block.length;
+        this.unclosed = true;
+    }
+
+    private completeSpoken(): void {
+        if (!this.unclosed) return;
+        this.unclosed = false;
+        this.out.spokenComplete();
+    }
+
+    private feed(text: string): void {
+        this.fed += text;
+        const detailGrew = this.split(text);
+        this.say();
+        if (!this.splitter.open) this.completeSpoken();
+        if (!detailGrew) return;
+        this.out.detail(this.splitter.missing ? withoutPartialTag(this.detailText) : this.detailText);
+    }
+
+    /** This segment's block, if it was said now or earlier. */
+    private heard(): string {
+        const text = this.splitter.spokenText;
+        return text && (this.sent || this.said.includes(text)) ? text : '';
+    }
+
+    /** A call follows: remember what this segment said. */
+    private remember(): void {
+        const spoken = this.heard();
+        if (!spoken) return;
+        if (this.splitter.open) {
+            this.cut = this.block;
+        } else {
+            this.cut = '';
+            if (!this.said.includes(spoken)) this.said.push(spoken);
+        }
+        this.early = { spoken, detail: this.detailText.trim() };
+    }
+
+    /** Commentary that carries a spoken block is the answer, written before a call. */
+    private earlyAnswer(text: string): void {
+        this.remember();
+        this.restart(this.early?.detail);
+        this.feed(text);
+        this.remember();
+        this.completeSpoken();
+        this.restart(this.early?.detail);
     }
 
     /** The agent sends nothing while it waits on the user, so the next event ends the wait. */
@@ -114,14 +196,16 @@ export class VoiceTurnTap {
             this.feed(content.slice(this.fed.length));
             return;
         }
-        const split = splitSpoken(content);
+        const alreadySpoke = this.sent > 0;
+        this.remember();
+        this.splitter.reset();
         this.fed = content;
-        this.detailText = split.detail;
-        this.out.detail(split.detail);
-        if (!this.spokenSent && split.spoken) {
-            this.spokenSent = true;
-            this.out.spokenPiece(split.spoken);
-        }
+        this.detailText = '';
+        this.block = '';
+        this.split(content);
+        this.out.detail(this.detailText.trim());
+        if (alreadySpoke) this.sent = this.block.length;
+        else this.say();
     }
 
     agentEvent(event: StreamEvent): void {
@@ -134,13 +218,23 @@ export class VoiceTurnTap {
         const asks = event.type === 'permission_request' || event.type === 'needs_input';
         if (!asks) this.resume();
         if (event.type === 'commentary') {
-            this.restart();
             const line = (event.content || '').trim();
+            if (line.includes(OPEN)) {
+                this.earlyAnswer(line);
+                return;
+            }
+            this.remember();
+            this.completeSpoken();
+            this.restart();
             if (line) this.out.statusLine(line);
             return;
         }
         if (event.type === 'tool_start') {
-            if (this.fed) this.restart();
+            if (this.fed) {
+                this.remember();
+                this.completeSpoken();
+                this.restart();
+            }
             const step = this.buildStep(event, this.stepIds);
             if (step) this.out.toolStarted(step);
             return;
@@ -168,27 +262,29 @@ export class VoiceTurnTap {
     done(event: StreamEvent): void {
         if (this.ended) return;
         this.ended = true;
+        let cutTail = '';
         for (const [channel, piece] of this.splitter.finish()) {
-            if (channel === 'spoken') {
-                this.spokenSent = true;
-                this.out.spokenPiece(piece);
-            } else {
-                this.detailText += piece;
-            }
+            if (channel === 'spoken') cutTail += piece;
+            else this.detailText += piece;
         }
-        this.out.detail(this.detailText.trim());
-        if (this.spokenSent && !this.completed) {
-            this.completed = true;
-            this.out.spokenComplete();
+        if (cutTail) {
+            this.block += cutTail;
+            this.say();
         }
+        const block = this.splitter.spokenText;
+        const spoken = this.heard() || this.early?.spoken || '';
+        // The early answer's detail stands in only while nothing newer replaces it.
+        const stale = !!block && block !== this.early?.spoken;
+        this.out.detail(this.detailText.trim() || (stale ? '' : this.early?.detail ?? ''));
+        this.completeSpoken();
         const stopped = event.cancelled === true;
         // A stream cut before its `done` carries no message_id and no verdict.
         const failed = !stopped && (event.failed === true
             || (event.message_id == null && !!(this.fatalError || this.refusal)));
         const reason = this.fatalError || splitSpoken(event.content || '').detail.trim() || this.refusal;
         this.out.finished({
-            spoken: this.splitter.spokenText,
-            missing: this.splitter.missing,
+            spoken,
+            missing: !this.early && this.splitter.missing,
             failed,
             ...(failed && reason ? { reason } : {}),
             stopped,
@@ -199,7 +295,7 @@ export class VoiceTurnTap {
         if (this.ended) return;
         this.ended = true;
         this.out.finished({
-            spoken: this.splitter.spokenText, missing: true, failed: true, stopped: false,
+            spoken: this.heard() || this.early?.spoken || '', missing: true, failed: true, stopped: false,
             reason: this.fatalError || reason || this.refusal || undefined,
         });
     }

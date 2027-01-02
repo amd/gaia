@@ -79,7 +79,7 @@ import { WIN_PATH_ONLY_RE, findFilePaths } from '../utils/windowsPaths';
 import { isolateFilenames } from './render/filenameDirection';
 import { cleanToolCallContent } from '../utils/toolCallContent';
 export { cleanToolCallContent, escapeBareNumberLines } from '../utils/toolCallContent';
-import { leadLine } from '../voice/spoken';
+import { leadLine, untagged } from '../voice/spoken';
 import { dominantDirection } from '../voice/direction';
 import './MessageBubble.css';
 import { visibleName, markStrayDirection } from './CalendarApproval';
@@ -423,7 +423,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
     // Stopped before its answer: what it had written to the user is in its notes, so Copy takes those.
     const stoppedNotes = useMemo(
         () => (stopState && !hasAnswerText && !isStreaming
-            ? (echo.steps ?? []).filter((s) => s.type === 'commentary').map((s) => s.detail?.trim() ?? '').filter(Boolean).join('\n\n')
+            ? (echo.steps ?? []).filter((s) => s.type === 'commentary').map((s) => untagged(s.detail?.trim() ?? '')).filter(Boolean).join('\n\n')
             : ''),
         [stopState, hasAnswerText, isStreaming, echo.steps],
     );

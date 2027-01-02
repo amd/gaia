@@ -210,6 +210,23 @@ describe('voice mode turn loop', () => {
         expect(socket().speakEnd).toHaveBeenCalled();
     });
 
+    it.each([true, false])('says an answer written beside a last call once, with no tags anywhere (status updates %s)', async (status_updates) => {
+        await open(host(), { ...READY, status_updates });
+        serve({ type: 'ready', speech: true });
+        serve({ type: 'final', text: 'total the invoices' });
+        const answer = '<spoken>Four invoices.</spoken>\n\n| a | b |';
+        for (const c of answer) tap!.chunk(chunk(c));
+        tap!.agentEvent({ type: 'commentary', content: answer } as StreamEvent);
+        tap!.agentEvent({ type: 'plan', steps: ['Total them'], stage_statuses: ['completed'] } as unknown as StreamEvent);
+        tap!.chunk({ type: 'answer', content: answer } as StreamEvent);
+        tap!.done({ type: 'done', message_id: 1, content: answer } as StreamEvent);
+        expect(socket().speak.mock.calls.map(([text]: string[]) => text).join('')).toBe('Four invoices.');
+        expect(socket().speak.mock.calls.every(([, kind]: string[]) => kind === 'spoken')).toBe(true);
+        expect(socket().speakEnd).toHaveBeenCalledOnce();
+        expect(state().caption).toMatchObject({ kind: 'spoken', text: 'Four invoices.' });
+        expect(state().log.map(({ kind, text }) => [kind, text])).toEqual([['user', 'total the invoices'], ['answer', '| a | b |']]);
+    });
+
     it('shows why a turn was refused, and never says it is done', async () => {
         await open();
         serve({ type: 'ready', speech: true });

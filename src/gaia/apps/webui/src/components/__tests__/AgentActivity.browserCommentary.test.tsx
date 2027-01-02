@@ -184,3 +184,15 @@ describe('browser pre-tool commentary', () => {
         }
     });
 });
+
+describe('a voice turn note that carries the spoken block', () => {
+    it('shows its words without the tags', () => {
+        const rows = [commentary(1, '<spoken>Four invoices.</spoken>\n\nTable below.'), toolCall(2, 'file_read', 'Reading file: a.txt')];
+        const { container } = render(<AgentActivity steps={rows} isActive={false} />);
+        fireEvent.click(container.querySelector('.flow-steps-summary')!);
+        const note = container.querySelector('.flow-note')!;
+        expect(note.textContent).not.toContain('spoken>');
+        expect(note).toHaveTextContent('Four invoices.');
+        expect(note).toHaveTextContent('Table below.');
+    });
+});

@@ -147,3 +147,9 @@ export function leadLine(content: string): { lead: string; body: string } {
     const { spoken, detail } = splitSpoken(content);
     return { lead: spoken, body: detail };
 }
+
+/** The same message as one plain text, without the tags. */
+export function untagged(content: string): string {
+    const { lead, body } = leadLine(content);
+    return [lead, body].filter(Boolean).join('\n\n');
+}

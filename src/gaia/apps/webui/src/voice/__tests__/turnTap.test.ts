@@ -15,6 +15,7 @@ function tap() {
 }
 
 const chunk = (content: string) => ({ type: 'chunk', content }) as StreamEvent;
+const event = (e: object) => e as StreamEvent;
 const spoken = (out: ReturnType<typeof tap>['out']) => out.spokenPiece.mock.calls.map(([p]) => p).join('');
 
 describe('VoiceTurnTap', () => {
@@ -105,7 +106,6 @@ describe('VoiceTurnTap', () => {
     });
 });
 
-const event = (e: object) => e as StreamEvent;
 const REFUSAL = 'Voice mode needs a newer GAIA agent.';
 
 describe('VoiceTurnTap on a refused or failed turn', () => {
@@ -143,6 +143,156 @@ describe('VoiceTurnTap on a refused or failed turn', () => {
         t.chunk(chunk('<spoken>That folder is gone.</spoken>'));
         t.done(event({ type: 'done', message_id: 3, content: '' }));
         expect(out.finished).toHaveBeenCalledWith({ spoken: 'That folder is gone.', missing: false, failed: false, stopped: false });
+    });
+});
+
+describe('VoiceTurnTap when the answer is written beside a last call', () => {
+    const BLOCK = '<spoken>Found four invoices.</spoken>';
+    const ANSWER = `${BLOCK}\n\n| a | b |`;
+    type Tap = ReturnType<typeof tap>;
+    const stream = (t: Tap['t'], text: string) => { for (const c of text) t.chunk(chunk(c)); };
+    const commentary = (t: Tap['t'], content: string) => {
+        t.agentEvent(event({ type: 'commentary', content }));
+        t.agentEvent(event({ type: 'plan', steps: ['Total them'], stage_statuses: ['completed'] }));
+    };
+    const finish = (t: Tap['t'], content: string) => {
+        if (content) t.chunk(event({ type: 'answer', content }));
+        t.done(event({ type: 'done', message_id: 1, content }));
+    };
+    const outcome = (out: Tap['out']) => out.finished.mock.calls[0][0];
+    const shown = (out: Tap['out']) => out.detail.mock.lastCall?.[0];
+
+    it('says the block once across chunks, commentary and answer', () => {
+        const { t, out } = tap();
+        stream(t, ANSWER);
+        commentary(t, ANSWER);
+        finish(t, ANSWER);
+        expect(spoken(out)).toBe('Found four invoices.');
+        expect(out.spokenComplete).toHaveBeenCalledOnce();
+        expect(out.statusLine).not.toHaveBeenCalled();
+        expect(shown(out)).toBe('| a | b |');
+        expect(outcome(out)).toEqual({ spoken: 'Found four invoices.', missing: false, failed: false, stopped: false });
+    });
+
+    it('says the block of a commentary that never streamed', () => {
+        const { t, out } = tap();
+        commentary(t, ANSWER);
+        expect(spoken(out)).toBe('Found four invoices.');
+        expect(out.spokenComplete).toHaveBeenCalledOnce();
+        expect(shown(out)).toBe('| a | b |');
+        finish(t, ANSWER);
+        expect(spoken(out)).toBe('Found four invoices.');
+        expect(out.statusLine).not.toHaveBeenCalled();
+    });
+
+    it('does not say it again when the repeat streams, or a call follows without commentary', () => {
+        const { t, out } = tap();
+        stream(t, ANSWER);
+        t.agentEvent(event({ type: 'tool_start', tool: 'search_files' }));
+        stream(t, ANSWER);
+        finish(t, ANSWER);
+        expect(spoken(out)).toBe('Found four invoices.');
+        expect(out.spokenComplete).toHaveBeenCalledOnce();
+    });
+
+    it('never shows or says tags, even after a note in the same text', () => {
+        const { t, out } = tap();
+        const text = `Let me check that off. ${ANSWER}`;
+        stream(t, text);
+        commentary(t, text);
+        finish(t, text);
+        expect(spoken(out)).toBe('Found four invoices.');
+        expect(out.spokenComplete).toHaveBeenCalledOnce();
+        expect(out.statusLine).not.toHaveBeenCalled();
+        for (const [detail] of out.detail.mock.calls) expect(detail).not.toMatch(/<\/?s/);
+        expect(shown(out)).toBe('| a | b |');
+    });
+
+    it.each([
+        ['inside the block', '<spoken>Found fo'],
+        ['inside the closing tag', '<spoken>Found four invoices.</spo'],
+        ['after a note', 'Checking. <spoken>Found '],
+    ])('says the rest once when the commentary arrives %s', (_, half) => {
+        const { t, out } = tap();
+        const text = half.startsWith('Checking') ? `Checking. ${ANSWER}` : ANSWER;
+        stream(t, half);
+        commentary(t, text);
+        finish(t, text);
+        expect(spoken(out)).toBe('Found four invoices.');
+        expect(out.spokenComplete).toHaveBeenCalledOnce();
+        expect(outcome(out)).toMatchObject({ spoken: 'Found four invoices.', missing: false });
+    });
+
+    it('says a different block once, and none of it before it is known to differ', () => {
+        const { t, out } = tap();
+        stream(t, ANSWER);
+        commentary(t, ANSWER);
+        t.agentEvent(event({ type: 'tool_start', tool: 'search_files' }));
+        out.spokenPiece.mockClear();
+        stream(t, '<spoken>Found four ');
+        expect(out.spokenPiece).not.toHaveBeenCalled();
+        stream(t, 'more, eight in all.</spoken> New table.');
+        finish(t, '<spoken>Found four more, eight in all.</spoken> New table.');
+        expect(spoken(out).trim()).toBe('Found four more, eight in all.');
+        expect(out.spokenComplete).toHaveBeenCalledTimes(2);
+        expect(shown(out)).toBe('New table.');
+        expect(outcome(out)).toMatchObject({ spoken: 'Found four more, eight in all.', missing: false });
+    });
+
+    it('says a shorter block that only begins like the first, once it closes', () => {
+        const { t, out } = tap();
+        commentary(t, ANSWER);
+        out.spokenPiece.mockClear();
+        stream(t, '<spoken>Found four');
+        expect(out.spokenPiece).not.toHaveBeenCalled();
+        stream(t, '</spoken>');
+        expect(spoken(out).trim()).toBe('Found four');
+    });
+
+    it.each([
+        ['an empty answer', ''],
+        ['an answer with no block', 'All ticked off.'],
+    ])('counts the turn as answered after %s', (_, last) => {
+        const { t, out } = tap();
+        stream(t, ANSWER);
+        commentary(t, ANSWER);
+        finish(t, last);
+        expect(spoken(out)).toBe('Found four invoices.');
+        expect(outcome(out)).toMatchObject({ spoken: 'Found four invoices.', missing: false, failed: false });
+        expect(shown(out)).toBe(last || '| a | b |');
+    });
+
+    it('still speaks untagged commentary as a status line after an early answer', () => {
+        const { t, out } = tap();
+        commentary(t, ANSWER);
+        t.agentEvent(event({ type: 'tool_start', tool: 'search_files' }));
+        commentary(t, 'One more check.');
+        expect(out.statusLine).toHaveBeenCalledExactlyOnceWith('One more check.');
+    });
+
+    it('says a retracted block again, as the model gave it again', () => {
+        const { t, out } = tap();
+        t.chunk(chunk(BLOCK));
+        t.agentEvent(event({ type: 'status', status: 'warning', retracts_answer: true }));
+        t.chunk(chunk(BLOCK));
+        finish(t, BLOCK);
+        expect(out.spokenPiece.mock.calls).toEqual([['Found four invoices.'], ['Found four invoices.']]);
+    });
+
+    it('keeps the block it said when a differing answer has none', () => {
+        const { t, out } = tap();
+        stream(t, ANSWER);
+        finish(t, 'Something else entirely.');
+        expect(outcome(out)).toMatchObject({ spoken: 'Found four invoices.', missing: false });
+    });
+
+    it('reports the block of an answer that differs from what streamed', () => {
+        const { t, out } = tap();
+        stream(t, 'Draft text');
+        finish(t, ANSWER);
+        expect(spoken(out)).toBe('Found four invoices.');
+        expect(outcome(out)).toMatchObject({ spoken: 'Found four invoices.', missing: false });
+        expect(shown(out)).toBe('| a | b |');
     });
 });
 
